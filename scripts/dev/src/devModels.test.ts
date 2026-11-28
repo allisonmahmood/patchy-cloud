@@ -1,12 +1,14 @@
 // @effect-diagnostics globalFetch:off -- the test watches the process's own fetch, which a source would use.
 import { assert, it } from "@effect/vitest";
 import { ModelsSource } from "@patchy/integrations";
+import * as FakeModels from "@patchy/integrations/models-fake";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { devModels } from "./devModels.js";
 
 /** Every fetch the process makes while `effect` runs, none of them sent. */
@@ -43,6 +45,13 @@ const call = (env: Record<string, string>) =>
         dispatch
       )
     );
+    const written = yield* Effect.exit(
+      source.generate(
+        { provider: "anthropic", model: "claude-haiku-5-5" },
+        { input: "hello", maxOutputTokens: 16 },
+        dispatch
+      )
+    );
     const decided = yield* Effect.exit(
       source.decide(
         { provider: "openai", model: "gpt-6-luna" },
@@ -50,7 +59,7 @@ const call = (env: Record<string, string>) =>
         dispatch
       )
     );
-    return { generated, decided, sent: dispatch.attempt.sent };
+    return { generated, written, decided, sent: dispatch.attempt.sent };
   }).pipe(
     Effect.provide(
       devModels.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))))
@@ -62,7 +71,11 @@ it.effect("without the fake's address, a dev instance's model calls go nowhere",
     const { value, seen } = yield* watchingFetch(call({}));
     assert.deepStrictEqual(seen, []);
     assert.isFalse(value.sent);
-    const exits: ReadonlyArray<Exit.Exit<unknown, unknown>> = [value.generated, value.decided];
+    const exits: ReadonlyArray<Exit.Exit<unknown, unknown>> = [
+      value.generated,
+      value.written,
+      value.decided
+    ];
     for (const exit of exits) {
       assert.isTrue(Exit.isFailure(exit));
       if (Exit.isFailure(exit)) assert.include(String(exit.cause), "ModelsUnavailable");
@@ -86,4 +99,24 @@ it.effect("with the fake's loopback address, a dev instance calls only that", ()
     assert.isTrue(seen.length > 0);
     assert.isTrue(seen.every((url) => url.startsWith("http://127.0.0.1:9/v1/")));
   })
+);
+
+it.effect(
+  "with the fake running, a dev instance's Anthropic call answers from its Messages path",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* FakeModels.start();
+      // The process's own fetch, named: Effect keeps the first fetch it read, and the tests above
+      // read their stand-in.
+      const value = yield* call({ PATCHY_DEV_MODELS_URL: fake.url }).pipe(
+        Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch)
+      );
+      assert.isTrue(Exit.isSuccess(value.written), String(value.written));
+      if (Exit.isSuccess(value.written))
+        assert.deepInclude(value.written.value, { text: 'Read 1 words, starting "hello".' });
+      assert.include(
+        fake.entries.map((entry) => entry.path),
+        "/v1/messages"
+      );
+    }).pipe(Effect.scoped)
 );
