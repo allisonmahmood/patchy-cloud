@@ -60,6 +60,24 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 47,
+    date: "2026-11-28",
+    through: "6742dc629b5fee5b905bbce015c1ba2aef3eb025",
+    changes: [
+      {
+        kind: "New",
+        title: "Sign in with Google",
+        detail:
+          "Choose Continue with Google on the sign-in page instead of waiting for an emailed code. It opens the same account, as long as your Google account uses the email you joined Patchy with. Email codes still work.",
+        prs: [1572]
+      }
+    ],
+    behindTheScenes: [
+      "Patchy can now run a one-person company's tools on a smaller machine, and release it sooner once nobody is using them."
+    ],
+    patchChanges: []
+  },
+  {
     id: 46,
     date: "2026-11-27",
     through: "5f316063a0904ae31ac419721ada30a2d5f78355",
