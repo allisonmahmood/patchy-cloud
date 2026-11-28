@@ -725,6 +725,24 @@ describe("Anthropic refusals", () => {
           "source_unavailable",
           { sent: true, reason: "provider", upstreamStatus: 529 },
           undefined
+        ],
+        // A spend code is read on a 429 alone, and billing on a 402 alone.
+        [
+          "an overload carrying a spend code",
+          json(
+            error("overloaded_error", "Overloaded", { error_code: "enforced_spend_limit_reached" }),
+            529
+          ),
+          "source_unavailable",
+          { sent: true, reason: "provider", upstreamStatus: 529 },
+          undefined
+        ],
+        [
+          "a key refusal typed as billing",
+          json(error("billing_error", "Billing error."), 401),
+          "source_unavailable",
+          { sent: true, reason: "key", upstreamStatus: 401 },
+          undefined
         ]
       ];
       for (const [name, response, code, details, retryAfter] of cases) {

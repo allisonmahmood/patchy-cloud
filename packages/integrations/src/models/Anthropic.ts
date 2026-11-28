@@ -136,9 +136,9 @@ const reading: Wire.Reading<Envelope> = {
       ...(typeof code === "string" ? { code } : {})
     };
   },
-  // A billing problem is 402 `billing_error`; a spend cap is its code on a 429.
-  quota: (status, error) =>
-    status === 402 || error?.type === "billing_error" || spending.has(error?.code ?? "")
+  // A billing problem is a 402; a spend cap is its code on a 429. Neither is read on another
+  // status, so an overload or a key refusal stays what its status says.
+  quota: (status, error) => status === 402 || (status === 429 && spending.has(error?.code ?? ""))
 };
 
 /**
