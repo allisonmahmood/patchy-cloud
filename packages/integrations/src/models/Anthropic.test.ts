@@ -699,7 +699,17 @@ describe("Anthropic text calls", () => {
       // A well-formed block of a type Patchy doesn't read is passed over, and the answer is its
       // text; an empty list is the documented empty answer.
       const other = provider(() =>
-        json(message([{ type: "server_tool_use", id: "srvtoolu_1" }, textBlock("Fine.")]))
+        json(
+          message([
+            {
+              type: "server_tool_use",
+              id: "srvtoolu_1",
+              name: "web_search",
+              input: { query: "toner" }
+            },
+            textBlock("Fine.")
+          ])
+        )
       );
       assert.deepStrictEqual(
         yield* (yield* other.source).generate(target, generateArgs(), yield* dispatch()),
