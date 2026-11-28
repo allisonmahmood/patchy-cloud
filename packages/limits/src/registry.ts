@@ -1386,7 +1386,7 @@ export const registry = {
     unit: "calls",
     scope: "viewer",
     measure:
-      "patchy dev model calls per company, person and UTC day by the database's clock, across every repo, each counted once its first check passes and before it waits for capacity or the provider hears it",
+      "patchy dev model calls per company, person and UTC day by the database's clock, across every repo, each counted once its first check passes and before it waits for capacity or the provider hears it; a call with too little time left to be sent isn't counted",
     refusal: "rate_limited",
     overridable: false
   },
