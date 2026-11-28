@@ -746,6 +746,11 @@ describe("Anthropic text calls", () => {
           "a malformed block beside a readable text",
           message([{ type: 7 }, textBlock("Fine.")]),
           { inputTokens: 12, outputTokens: 7 }
+        ],
+        [
+          "a block of an empty type beside a readable text",
+          message([{ type: "" }, textBlock("Fine.")]),
+          { inputTokens: 12, outputTokens: 7 }
         ]
       ] as const) {
         const fake = provider(() => json(body));

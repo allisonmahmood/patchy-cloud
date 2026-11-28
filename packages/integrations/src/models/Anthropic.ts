@@ -175,8 +175,8 @@ const ending = (
 
 /**
  * The answer: its `text` blocks, in order, or undefined when it can't be read: its content isn't a
- * list, an element of it isn't a block (an object with a string `type`), or a text block has no
- * text. A block of another type is passed over; an empty list is the empty answer the
+ * list, an element of it isn't a block (an object with a non-empty string `type`), or a text block
+ * has no text. A block of another type is passed over; an empty list is the empty answer the
  * documentation describes.
  */
 const textOf = (envelope: Envelope | undefined): string | undefined => {
@@ -184,7 +184,7 @@ const textOf = (envelope: Envelope | undefined): string | undefined => {
   if (!Array.isArray(content)) return undefined;
   let text = "";
   for (const block of content) {
-    if (!isNode(block) || typeof block.type !== "string") return undefined;
+    if (!isNode(block) || typeof block.type !== "string" || block.type === "") return undefined;
     if (block.type !== "text") continue;
     if (typeof block.text !== "string") return undefined;
     text += block.text;
