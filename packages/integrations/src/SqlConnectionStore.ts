@@ -68,6 +68,7 @@ import {
 } from "./ConnectionStore.js";
 import * as CredentialKeys from "./CredentialKeys.js";
 import * as PostgresSource from "./postgres/Source.js";
+import { supabasePoolerProject } from "./postgres/Supabase.js";
 import * as PostHogSource from "./posthog/Source.js";
 import * as PidgeonKeys from "./pidgeon/Keys.js";
 import * as PidgeonLedger from "./pidgeon/Ledger.js";
@@ -167,7 +168,9 @@ const sameTarget = (current: Target, next: Target) =>
     ? next.integration === "postgres" &&
       next.display.host === current.display.host &&
       next.display.port === current.display.port &&
-      next.display.database === current.display.database
+      next.display.database === current.display.database &&
+      // Supabase's pooler is shared, so its username's project is part of the destination.
+      supabasePoolerProject(next.display) === supabasePoolerProject(current.display)
     : current.integration === "posthog"
       ? next.integration === "posthog" &&
         next.display.region === current.display.region &&

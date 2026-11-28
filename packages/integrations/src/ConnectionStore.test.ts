@@ -348,6 +348,37 @@ it.layer(fixture)("ConnectionStore", (it) => {
     })
   );
 
+  it.effect("counts the project on Supabase's shared pooler as part of the destination", () =>
+    Effect.gen(function* () {
+      const store = yield* ConnectionStore.ConnectionStore;
+      // Every project in a pooler region shares its host, port and database; the username's
+      // `.<project-ref>` is all that says which project it is.
+      const pooler = (role: string, password: string) =>
+        Redacted.make(
+          `postgresql://${role}:${password}@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=verify-full`
+        );
+      const connected = yield* store.connect({
+        ...input("supabase-pooler"),
+        credentials: pooler("patchy.abcdefghijklmnopqrst", "first")
+      });
+      const target = identity(connected);
+      const rotated = yield* store.rotate({
+        ...target,
+        credentials: pooler("reader.abcdefghijklmnopqrst", "second")
+      });
+      assert.strictEqual(rotated.credentialRevision, 2);
+      const elsewhere = pooler("patchy.tsrqponmlkjihgfedcba", "third");
+      assert.strictEqual(
+        (yield* store.rotate({ ...target, credentials: elsewhere }).pipe(Effect.flip)).code,
+        "connection_retarget_required"
+      );
+      assert.deepStrictEqual(yield* store.get(who.companyId, connected.id), rotated);
+      const retargeted = yield* store.retarget({ ...target, credentials: elsewhere });
+      assert.strictEqual(postgresDisplay(retargeted).role, "patchy.tsrqponmlkjihgfedcba");
+      assert.strictEqual(retargeted.metadataRevision, 2);
+    })
+  );
+
   it.effect(
     "retains immutable whole snapshots and preserves the current revision on failed discovery",
     () =>
