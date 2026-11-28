@@ -30,6 +30,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@effect/ai-anthropic": "catalog:",
     "@effect/ai-openai": "catalog:",
     "@electric-sql/pglite": "0.5.16",
     "@patchy/analytics": "workspace:*",
