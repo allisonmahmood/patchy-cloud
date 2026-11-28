@@ -510,6 +510,33 @@ describe("Anthropic text calls", () => {
         }
       })
   );
+
+  it.effect("says to shorten the input when the context window cut the answer off", () =>
+    Effect.gen(function* () {
+      const ended = (stop: string) =>
+        Effect.gen(function* () {
+          const fake = provider(() =>
+            json(message([textBlock("Order toner")], { stop_reason: stop }))
+          );
+          return failed(
+            yield* Effect.exit(
+              (yield* fake.source).generate(target, generateArgs(), yield* dispatch())
+            )
+          );
+        });
+      const window = yield* ended("model_context_window_exceeded");
+      assert.strictEqual(window.code, "output_truncated");
+      assert.deepStrictEqual(window.details, { sent: true, maxOutputTokens: 200 });
+      assert.include(window.message, "context window");
+      assert.include(window.message, "Shorten the input");
+      assert.notInclude(window.message, "Raise it");
+      const capped = yield* ended("max_tokens");
+      assert.strictEqual(
+        capped.message,
+        "The model reached maxOutputTokens (200) before it finished. Raise it, or ask for less."
+      );
+    })
+  );
 });
 
 describe("Anthropic refusals", () => {

@@ -151,8 +151,9 @@ const ending = (
     case "refusal":
       return new Errors.Refused({ usage });
     case "max_tokens":
-    case "model_context_window_exceeded":
       return new Errors.OutputTruncated({ maxOutputTokens, usage });
+    case "model_context_window_exceeded":
+      return new Errors.OutputTruncated({ maxOutputTokens, stop: "context_window", usage });
     default:
       // A stop sequence, a tool call or a paused turn, none of which Patchy asks for.
       return new Errors.Unavailable({ reason: "stopped", sent: true, usage });
