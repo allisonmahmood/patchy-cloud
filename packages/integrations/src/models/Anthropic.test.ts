@@ -553,40 +553,52 @@ describe("Anthropic text calls", () => {
       })
   );
 
-  it.effect("sends an empty object, at the root or nested, as a request for JSON", () =>
-    Effect.gen(function* () {
-      for (const [name, output, answer, native] of [
-        ["an empty root", { kind: "object", fields: {} }, {}, false],
-        [
-          "a nested empty object",
-          {
-            kind: "object",
-            fields: { meta: { kind: "object", fields: {} }, name: { kind: "text" } }
-          },
-          { meta: {}, name: "Refund" },
-          false
-        ],
-        [
-          "an object with fields",
-          { kind: "object", fields: { name: { kind: "text" } } },
-          { name: "Refund" },
-          true
-        ]
-      ] as const) {
-        const fake = provider(() => json(message([textBlock(JSON.stringify(answer))])));
+  it.effect(
+    "refuses an output with an object of no fields, on either provider, sending nothing",
+    () =>
+      Effect.gen(function* () {
+        const empty = { kind: "object", fields: {} } as const;
+        const text = { kind: "text" } as const;
+        for (const model of [target, { provider: "openai", model: "gpt-test" } as const]) {
+          for (const [name, output, path] of [
+            ["at the root", empty, ""],
+            ["nested", { kind: "object", fields: { meta: empty, name: text } }, "meta"],
+            [
+              "in an array",
+              { kind: "object", fields: { items: { kind: "array", element: empty } } },
+              "items[]"
+            ],
+            [
+              "nullable",
+              { kind: "object", fields: { maybe: { kind: "nullable", value: empty } } },
+              "maybe"
+            ]
+          ] as const) {
+            const fake = provider(() => json(message([textBlock("{}")])));
+            const call = yield* dispatch();
+            const error = failed(
+              yield* Effect.exit(
+                (yield* fake.source).generate(model, generateArgs({ output }), call)
+              )
+            );
+            const label = `${model.provider}, ${name}`;
+            assert.strictEqual(error.code, "invalid_request", label);
+            assert.deepStrictEqual(error.details, { sent: false, reason: "output", path }, label);
+            assert.include(error.message, "at least one field", label);
+            assert.strictEqual(fake.sent.length, 0, `${label}: nothing sent`);
+            assert.isFalse(call.attempt.sent, label);
+          }
+        }
+        // An object with fields is unaffected, and still goes natively.
+        const fake = provider(() => json(message([textBlock(JSON.stringify({ name: "Refund" }))])));
         const value = yield* (yield* fake.source).generate(
           target,
-          generateArgs({ output }),
+          generateArgs({ output: { kind: "object", fields: { name: { kind: "text" } } } }),
           yield* dispatch()
         );
-        assert.deepStrictEqual((value as { value: unknown }).value, answer, name);
-        assert.strictEqual(fake.sent.length, 1, `${name}: one request`);
-        const { body } = fake.sent[0]!;
-        assert.strictEqual("output_config" in body, native, `${name}: native`);
-        const system = body.system as ReadonlyArray<{ readonly text: string }>;
-        assert.strictEqual(system.length, native ? 1 : 2, `${name}: the ask for JSON`);
-      }
-    })
+        assert.deepStrictEqual((value as { value: unknown }).value, { name: "Refund" });
+        assert.property(fake.sent[0]!.body, "output_config");
+      })
   );
 
   it.effect("says to shorten the input when the context window cut the answer off", () =>

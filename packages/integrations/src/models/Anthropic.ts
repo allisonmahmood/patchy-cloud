@@ -255,8 +255,9 @@ const UNION_LIMIT = 16;
 /**
  * Whether a JSON Schema can go natively: an object at its root, every node saying what it is with
  * `type`, `anyOf` or `$ref` as the documentation's rules cover, and within those limits, every
- * nested schema counting toward them. An empty object converts to a node with none of them and
- * without `additionalProperties: false`, so it goes as the ask for JSON.
+ * nested schema counting toward them. An empty object, which converts to a node with none of them,
+ * is refused before it gets here, so no output Patchy builds fails the first two today; they stay
+ * as the guard for a schema the converter leaves untyped.
  */
 const sendable = (jsonSchema: unknown) => {
   let optional = 0;

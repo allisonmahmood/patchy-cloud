@@ -192,7 +192,7 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("Models
         this.kind === "decision"
           ? "This is a decision role: call decide, not generate."
           : "This is a text role: call generate, not decide.",
-      output: `A typed output is an object whose fields are all required, of text, integer, number, boolean, enum, nullable, object and array, at most ${registry["models.output.depth"].default} levels deep and ${registry["models.output.nodes"].default} parts in all. ${this.path === undefined || this.path === "" ? "The output" : `\`${this.path}\``} isn't one.`,
+      output: `A typed output is an object whose fields are all required, of text, integer, number, boolean, enum, nullable, object and array, every object with at least one field, at most ${registry["models.output.depth"].default} levels deep and ${registry["models.output.nodes"].default} parts in all. ${this.path === undefined || this.path === "" ? "The output" : `\`${this.path}\``} isn't one.`,
       provider: "The model provider refused the request as invalid."
     }[this.reason];
   }

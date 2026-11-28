@@ -87,8 +87,10 @@ const isInvalidRequest = Schema.is(Errors.InvalidRequest);
 
 /**
  * `output` as the schema the answer must match, or why Patchy can't send it: a root object, every
- * field required, of the kinds every provider's structured outputs take, within
- * `models.output.depth` and `models.output.nodes`. Checked before anything is converted or sent.
+ * field required and every object holding at least one, of the kinds every provider's structured
+ * outputs take, within `models.output.depth` and `models.output.nodes`. Checked before anything is
+ * converted or sent. An object of no fields asks nothing of a model and no provider's structured
+ * output takes it as one, so it is refused at the root and at any depth.
  */
 export const outputSchema = (output: HandlerSchema): Output | Errors.InvalidRequest => {
   let nodes = 0;
@@ -128,6 +130,7 @@ export const outputSchema = (output: HandlerSchema): Output | Errors.InvalidRequ
         return isInvalidRequest(element) ? element : described(Schema.Array(element));
       }
       case "object": {
+        if (Object.keys(descriptor.fields).length === 0) return refuse(path);
         const fields: Record<string, OutputSchema> = {};
         for (const [name, field] of Object.entries(descriptor.fields)) {
           const schema = walk(field, path === "" ? name : `${path}.${name}`, depth + 1);
