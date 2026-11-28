@@ -204,7 +204,7 @@ export const migrations: Migrations = {
   // does for `connections`, the step gives up after three seconds behind a long transaction
   // rather than queue every write to `users`; the batch rolls back and the host stops before it
   // listens.
-  "0047_model_dev_calls": ddl(
+  "0048_model_dev_calls": ddl(
     `SET LOCAL lock_timeout = '3s'`,
     `CREATE TABLE model_dev_calls (
       company_id TEXT NOT NULL,
