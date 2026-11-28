@@ -70,6 +70,14 @@ const Envelope = Schema.Struct({
 });
 type Envelope = typeof Envelope.Type;
 const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(Envelope));
+/** A refusal's body, `{ error: { type, code } }`, read leniently. */
+const ErrorBody = Schema.Struct({
+  error: Schema.Struct({
+    type: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    code: Schema.optionalKey(Schema.NullOr(Schema.String))
+  })
+});
+const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody));
 
 /** Spending limits OpenAI answers 429 with, which waiting doesn't clear. */
 const quota = new Set([
@@ -89,6 +97,13 @@ const usageOf = (envelope: Envelope | undefined) => ({
 const reading: Wire.Reading<Envelope> = {
   envelope: (body) => Option.getOrUndefined(decodeEnvelope(body)),
   usage: usageOf,
+  refusal: (body) => {
+    const error = Option.getOrUndefined(decodeErrorBody(body))?.error;
+    return {
+      ...(typeof error?.type === "string" ? { type: error.type } : {}),
+      ...(typeof error?.code === "string" ? { code: error.code } : {})
+    };
+  },
   quota: (status, error) =>
     status === 429 && (quota.has(error?.code ?? "") || error?.type === "insufficient_quota")
 };

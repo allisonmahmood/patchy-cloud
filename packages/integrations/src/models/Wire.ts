@@ -36,19 +36,6 @@ const ANSWER_BYTES = registry["models.answer.bytes"].default;
 const FLOOR_MS = registry["models.send.floor"].default;
 const CUTOFF_MS = registry["models.cutoff"].default;
 
-/** A refusal's body, read leniently: its type, and its code, OpenAI's or Anthropic's. */
-const ErrorBody = Schema.Struct({
-  error: Schema.Struct({
-    type: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    /** OpenAI's `error.code`. */
-    code: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    /** Anthropic's `error.details.error_code`. */
-    details: Schema.optionalKey(
-      Schema.NullOr(Schema.Struct({ error_code: Schema.optionalKey(Schema.NullOr(Schema.String)) }))
-    )
-  })
-});
-const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody));
 const utf8 = new TextDecoder();
 
 /** One call's view of the wire, which its outcome is decided from; `A` is a 2xx answer as read. */
@@ -60,8 +47,14 @@ export interface Wire<E, A> {
   /** The answer's HTTP status, and what it said, once read. */
   status?: number;
   retryAfter?: number;
-  error?: { readonly type?: string; readonly code?: string };
+  error?: Refusal;
   envelope?: A;
+}
+
+/** What a refusal's body says, in its provider's own fields: its type and its code. */
+export interface Refusal {
+  readonly type?: string;
+  readonly code?: string;
 }
 
 /** What a provider's adapter tells the wire about its answers. */
@@ -70,6 +63,8 @@ export interface Reading<A> {
   readonly envelope: (body: string) => A | undefined;
   /** What the provider counted, from that reading; unknown counts are null. */
   readonly usage: (envelope: A | undefined) => ModelUsage;
+  /** A refusal's body as the provider documents it, read leniently from its own fields. */
+  readonly refusal: (body: string) => Refusal;
   /** Whether a refusal is the account's credit, spend or usage limit, which waiting doesn't clear. */
   readonly quota: (status: number, error: Wire<unknown, A>["error"]) => boolean;
 }
@@ -204,12 +199,7 @@ const collect = <E, A>(
     else {
       const retry = retryAfter(response.headers["retry-after"], yield* Clock.currentTimeMillis);
       if (retry !== undefined) wire.retryAfter = retry;
-      const error = Option.getOrUndefined(decodeErrorBody(decoded))?.error;
-      const code = error?.code ?? error?.details?.error_code;
-      wire.error = {
-        ...(typeof error?.type === "string" ? { type: error.type } : {}),
-        ...(typeof code === "string" ? { code } : {})
-      };
+      wire.error = reading.refusal(decoded);
     }
     return HttpClientResponse.fromWeb(
       response.request,

@@ -83,6 +83,14 @@ const Envelope = Schema.Struct({
 });
 type Envelope = typeof Envelope.Type;
 const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(Envelope));
+/** A refusal's body, `{ type: "error", error: { type, message, details? } }`, read leniently. */
+const ErrorBody = Schema.Struct({
+  error: Schema.Struct({
+    type: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    details: Schema.optionalKey(Schema.Unknown)
+  })
+});
+const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody));
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -110,6 +118,17 @@ const usageOf = (envelope: Envelope | undefined) => {
 const reading: Wire.Reading<Envelope> = {
   envelope: (body) => Option.getOrUndefined(decodeEnvelope(body)),
   usage: usageOf,
+  // Its code is `error.details.error_code`, where the error has one.
+  refusal: (body) => {
+    const error = Option.getOrUndefined(decodeErrorBody(body))?.error;
+    const details = error?.details;
+    const code =
+      Predicate.isObject(details) && "error_code" in details ? details.error_code : undefined;
+    return {
+      ...(typeof error?.type === "string" ? { type: error.type } : {}),
+      ...(typeof code === "string" ? { code } : {})
+    };
+  },
   // A billing problem is 402 `billing_error`; a spend cap is its code on a 429.
   quota: (status, error) =>
     status === 402 || error?.type === "billing_error" || spending.has(error?.code ?? "")
