@@ -3,8 +3,10 @@ import { createServer } from "node:http";
 import { assert, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
+  authorizationClient,
   CURRENT_RELEASE,
   DevModelsGroup,
+  makeClient,
   type Manifest,
   type ModelsDecided,
   RuntimeFailure,
@@ -14,10 +16,19 @@ import * as WideEvents from "@patchy/analytics/wide-events";
 import { AgentConnections, Authorization, MachineTokens } from "@patchy/auth";
 import { Teams } from "@patchy/companies";
 import { ContractLimits, Limits } from "@patchy/limits";
-import { Binding, LoadedVersions, Runtime } from "@patchy/runtime";
+import {
+  Binding,
+  CallbackGateway,
+  InvocationCapabilities,
+  LoadedVersions,
+  Runtime,
+  RuntimeLog
+} from "@patchy/runtime";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -51,19 +62,22 @@ import * as Source from "./Source.js";
  * instance's dev door on a socket over a migrated database and the host's admission queue, and
  * the fake provider the role's provider is sent to, through a transport that records each final
  * request. One provider request runs at a time and one call may wait, so a test can hold a call in
- * the queue. Order comes from barriers: the queue saying it was asked, the transport saying a
- * request arrived, the fake saying it finished with one, and the event sink saying an attempt
- * settled. Time comes from the suite's clock, which a test moves forward. No real provider is
- * ever called.
+ * the queue. Order comes from barriers: the queue saying it was asked and holding a waiter, the
+ * transport saying a request arrived, the fake saying it finished with one, the event sink saying
+ * an attempt settled, and the database saying statements wait on a row. Time comes from the
+ * suite's clock, which a test moves forward, and an action's deadline is eight seconds here. No
+ * real provider is ever called.
  */
 
 const KEY = "sk-dev-calls-key-marker";
 const INPUT = "INPUT-MARKER-dev-4f1c";
 /**
- * The suite's `models.dev.calls.perMinute`. A layer's references reach the door it serves, not a
- * test's own body, so the test reads it from here.
+ * The suite's `models.dev.calls.perMinute` and `tier2.action.deadline`. A layer's references
+ * reach the door it serves, not a test's own body, so the tests read them from here.
  */
 const PER_MINUTE = 6;
+const CEILING = 8_000;
+const FLOOR = 2_000;
 
 /** The suite's clock: the real one, moved forward by `skew` when a test makes time pass. */
 const time = { skew: 0 };
@@ -114,10 +128,21 @@ const probes = Layer.effect(
 );
 const events: WideEvents.WideEvent[] = [];
 const requests: Arrival[] = [];
+/** Each provider record a call asked the queue for, in order. */
+const askedFor: string[] = [];
 const logs: string[] = [];
 const spans: Tracer.NativeSpan[] = [];
+const tracer = Tracer.make({
+  span: (options) => {
+    const span = new Tracer.NativeSpan(options);
+    spans.push(span);
+    return span;
+  }
+});
 /** How many times a call read the role with the provider's key, which is the key unsealed. */
 const unsealed = { count: 0 };
+/** Whether the host is draining. */
+const drain = { on: false };
 
 /** Faults a test lands at one moment; each runs once and clears. */
 const hooks: {
@@ -125,13 +150,28 @@ const hooks: {
   finalRead?: Effect.Effect<void, unknown>;
   /** While the door checks the token. */
   authenticate?: Effect.Effect<void, unknown>;
+  /**
+   * Inside the final check's snapshot, once the machine key has passed and before the role is
+   * read: says it has `reached` there, then waits until the test has `applied` its changes.
+   */
+  inSnapshot?: {
+    readonly reached: Deferred.Deferred<void>;
+    readonly applied: Deferred.Deferred<void>;
+  };
 } = {};
-const once = (name: keyof typeof hooks) =>
+const once = (name: "finalRead" | "authenticate") =>
   Effect.suspend(() => {
     const hook = hooks[name];
     delete hooks[name];
     return hook === undefined ? Effect.void : Effect.orDie(hook);
   });
+const inSnapshot = Effect.suspend(() => {
+  const hook = hooks.inSnapshot;
+  delete hooks.inSnapshot;
+  return hook === undefined
+    ? Effect.void
+    : Deferred.succeed(hook.reached, undefined).pipe(Effect.andThen(Deferred.await(hook.applied)));
+});
 
 const config = ConfigProvider.layer(
   ConfigProvider.fromUnknown({
@@ -159,18 +199,23 @@ const store = Layer.effect(
     });
   })
 );
-/** The machine keys as the door checks them, with the check's fault. */
+/** The machine keys as the door and its bearer check read them, with their faults. */
 const tokens = Layer.effect(
   MachineTokens.MachineTokens,
   Effect.gen(function* () {
     const real = yield* MachineTokens.MachineTokens;
     return MachineTokens.MachineTokens.of({
       ...real,
-      authenticate: (token) => Effect.andThen(once("authenticate"), real.authenticate(token))
+      authenticate: (token) => Effect.andThen(once("authenticate"), real.authenticate(token)),
+      valid: (input) =>
+        real.valid(input).pipe(Effect.tap((valid) => (valid ? inSnapshot : Effect.void)))
     });
   })
 );
-/** The host's real admission queue, saying each time a call asks it. */
+/**
+ * The host's real admission queue, saying each time a call asks it. A test's own look at the
+ * queue asks it until 0, and isn't counted.
+ */
 const admission = Layer.effect(
   Admission.Admission,
   Effect.gen(function* () {
@@ -178,7 +223,12 @@ const admission = Layer.effect(
     const { asked } = yield* Probes;
     return Admission.Admission.of({
       acquire: (provider, until) =>
-        Effect.andThen(Queue.offer(asked, provider), real.acquire(provider, until))
+        until === 0
+          ? real.acquire(provider, until)
+          : Effect.sync(() => void askedFor.push(provider)).pipe(
+              Effect.andThen(Queue.offer(asked, provider)),
+              Effect.andThen(real.acquire(provider, until))
+            )
     });
   })
 ).pipe(Layer.provide(config));
@@ -224,10 +274,28 @@ const transport = Layer.effect(
     );
   })
 ).pipe(Layer.provide(FetchHttpClient.layer));
+/**
+ * OpenAI at the fake, but for a decision whose input asks for `[nan]`: sent past the final check,
+ * then answered with a probability no JSON can carry, which a model answer's own schema takes.
+ */
 const source = Layer.effect(
   Source.Source,
   Effect.gen(function* () {
-    return yield* Source.makeAt((yield* Provider).url);
+    const real = yield* Source.makeAt((yield* Provider).url);
+    return Source.Source.of({
+      generate: real.generate,
+      decide: (target, args, dispatch) =>
+        JSON.stringify(args.input).includes("[nan]")
+          ? Effect.gen(function* () {
+              yield* dispatch.beforeSend;
+              dispatch.attempt.sent = true;
+              return {
+                answers: { team: { choice: "billing", probabilities: { billing: Number.NaN } } },
+                usage: { inputTokens: 1, outputTokens: 0 }
+              } satisfies ModelsDecided;
+            })
+          : real.decide(target, args, dispatch)
+    });
   })
 ).pipe(Layer.provide(transport));
 const provider = Layer.effect(
@@ -258,27 +326,21 @@ const observed = Layer.mergeAll(
   Logger.layer([Logger.make((event) => void logs.push(JSON.stringify(event.message)))], {
     mergeWithExisting: true
   }),
-  Layer.succeed(
-    Tracer.Tracer,
-    Tracer.make({
-      span: (options) => {
-        const span = new Tracer.NativeSpan(options);
-        spans.push(span);
-        return span;
-      }
-    })
-  )
+  Layer.succeed(Tracer.Tracer, tracer)
 );
 
-/** The runtime this door drains with; it serves no published versions here. */
+/** The runtime this door drains with, draining while `drain.on`; it serves no published versions. */
 const runtime = Layer.effect(
   Runtime.Runtime,
-  Runtime.make(
-    {},
-    {
-      origin: "https://patchy.example",
-      identity: () => Effect.fail(new Runtime.AccessDenied({}))
-    }
+  Effect.map(
+    Runtime.make(
+      {},
+      {
+        origin: "https://patchy.example",
+        identity: () => Effect.fail(new Runtime.AccessDenied({}))
+      }
+    ),
+    (real) => Runtime.Runtime.of({ ...real, draining: Effect.sync(() => drain.on) })
   )
 ).pipe(
   Layer.provide(
@@ -293,9 +355,7 @@ const runtime = Layer.effect(
 
 const layer = HttpRouter.serve(
   HttpApiBuilder.layer(HttpApi.make("patchy").add(DevModelsGroup)).pipe(
-    Layer.provide(
-      DevCalls.layer.pipe(Layer.provide(config), Layer.provide([store, tokens, admission]))
-    ),
+    Layer.provide(DevCalls.layer.pipe(Layer.provide(config), Layer.provide([store, tokens]))),
     Layer.provide(Authorization.layer.pipe(Layer.provide(tokens)))
   ),
   { disableLogger: true, disableListenLog: true }
@@ -303,13 +363,23 @@ const layer = HttpRouter.serve(
   Layer.provideMerge(NodeHttpServer.layerTest),
   Layer.provideMerge(runtime),
   Layer.provideMerge(
-    Layer.mergeAll(recording, MachineTokens.layer, AgentConnections.layer, Limits.layer, source)
+    Layer.mergeAll(
+      recording,
+      MachineTokens.layer,
+      AgentConnections.layer,
+      Limits.layer,
+      source,
+      admission
+    )
   ),
   Layer.provideMerge(provider),
   Layer.provideMerge(probes),
   Layer.provideMerge(Pages.services(PidgeonSource.layer)),
   Layer.provide(
-    Layer.succeed(ContractLimits.overrides, { "models.dev.calls.perMinute": PER_MINUTE })
+    Layer.succeed(ContractLimits.overrides, {
+      "models.dev.calls.perMinute": PER_MINUTE,
+      "tier2.action.deadline": CEILING
+    })
   ),
   Layer.provide(observed),
   Layer.provide(Layer.succeed(Clock.Clock, clock))
@@ -320,6 +390,7 @@ const origin = Effect.gen(function* () {
   if (server.address._tag === "UnixPathAddress") return assert.fail("Expected a TCP listener");
   return `http://127.0.0.1:${server.address.port}`;
 });
+const port = Effect.map(origin, (url) => Number(new URL(url).port));
 
 let companies = 0;
 /**
@@ -416,6 +487,14 @@ const text = (input: string) => ({
   maxOutputTokens: 64
 });
 
+/** The repo's model handlers in `patchy dev`, sending to `apiUrl` with `token`. */
+const handlers = (token: string, apiUrl?: string) =>
+  Effect.gen(function* () {
+    return yield* Dev.handlers({
+      apiUrl: apiUrl ?? (yield* origin),
+      token: Option.some(Redacted.make(token))
+    }).pipe(Effect.provide(FetchHttpClient.layer));
+  });
 /**
  * One action's model call through the repo's dev binding in `patchy dev`, with `token`, its action
  * ending `ms` from now by the suite's clock.
@@ -425,13 +504,11 @@ const ask = (
   token: string,
   op: "models.decide" | "models.generate",
   args: unknown,
-  ms = 60_000
+  ms = 60_000,
+  apiUrl?: string
 ) =>
   Effect.gen(function* () {
-    const made = yield* Dev.handlers({
-      apiUrl: yield* origin,
-      token: Option.some(Redacted.make(token))
-    }).pipe(Effect.provide(FetchHttpClient.layer));
+    const made = yield* handlers(token, apiUrl);
     return yield* made[op].run(args).pipe(
       Effect.provideService(Binding.Binding, local(scene, now() + ms)),
       // The suite's clock, as the door has it.
@@ -465,11 +542,14 @@ const door = Effect.fn("test.devCalls.door")(function* (token: string | undefine
   });
 });
 const writer = (scene: Scene, input: string, expiresAt = now() + 30_000) => ({
-  op: "models.generate",
+  op: "models.generate" as const,
   connection: { id: scene.writer.id, handle: "writer" },
   args: { input, maxOutputTokens: 64 },
   expiresAt
 });
+/** A request head for the door with `token`, for a body a raw socket sends. */
+const head = (token: string) =>
+  `POST /api/connections/dev-model HTTP/1.1\nhost: 127.0.0.1\nauthorization: Bearer ${token}\ncontent-type: application/json`;
 
 /** The next of `queue`'s items that `matches`, others passed over, within a few seconds. */
 const next = <A>(queue: Queue.Queue<A>, matches: (item: A) => boolean) =>
@@ -484,9 +564,27 @@ const next = <A>(queue: Queue.Queue<A>, matches: (item: A) => boolean) =>
       orElse: () => Effect.die(new Error("The barrier never came."))
     })
   );
-/** The queue was asked for the provider: past this, a call's client going finds it waiting. */
-const queued = (scene: Scene) =>
+/** A call asked the queue for the scene's provider. */
+const asked = (scene: Scene) =>
   Probes.use(({ asked }) => next(asked, (id) => id === scene.provider.id));
+/**
+ * A call asked the queue and waits in it: the queue's room for one waiter is taken, so a look
+ * that wouldn't wait is refused `models.queue.waiting` rather than for the provider being full.
+ */
+const waiting = (scene: Scene) =>
+  Effect.gen(function* () {
+    yield* asked(scene);
+    const queue = yield* Admission.Admission;
+    for (let look = 0; look < 1_000; look++) {
+      const probe = yield* Effect.exit(Effect.scoped(queue.acquire(scene.provider.id, 0)));
+      const refused = Exit.isFailure(probe)
+        ? Option.getOrUndefined(Cause.findErrorOption(probe.cause))
+        : undefined;
+      if (refused?.limitId === "models.queue.waiting") return;
+      yield* Effect.yieldNow;
+    }
+    return assert.fail("The call never waited in the queue.");
+  });
 /** A request whose body carries `marker` reached the transport. */
 const arrived = (marker: string) =>
   Probes.use(({ arrivals }) => next(arrivals, (arrival) => arrival.body.includes(marker)));
@@ -523,14 +621,26 @@ const calls = (userId: string) =>
       FROM runtime_calls WHERE user_id = ${userId} AND credential_kind = 'machine'
       ORDER BY at, id`
   );
+/** Until `count` of this database's statements wait on a lock. */
+const lockWaiters = (count: number) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (let look = 0; look < 500; look++) {
+      const [row] = yield* sql<{ readonly waiting: number }>`SELECT count(*)::int AS waiting
+        FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
+      if ((row?.waiting ?? 0) >= count) return;
+      yield* Effect.sleep("10 millis");
+    }
+    return assert.fail("The statements never waited on the row.");
+  });
 /**
  * Holds the one provider request with the owner's call, which the fake never answers, then starts
- * the member's call and waits until it waits in the host's queue. Releasing the holder lets the
- * member's call through to its final check.
+ * `waiting` and returns once it waits in the host's queue. Releasing the holder lets it through to
+ * its final check.
  */
-const holdThenQueue = Effect.fn("test.devCalls.holdThenQueue")(function* (
+const holdThenQueue = Effect.fn("test.devCalls.holdThenQueue")(function* <A>(
   scene: Scene,
-  waiting: Effect.Effect<unknown, Runtime.RuntimeError, HttpServer.HttpServer>
+  queued: Effect.Effect<A, Runtime.RuntimeError, HttpServer.HttpServer>
 ) {
   const holder = yield* write(
     scene,
@@ -538,13 +648,21 @@ const holdThenQueue = Effect.fn("test.devCalls.holdThenQueue")(function* (
     `[fake:hang] hold ${scene.owner.company.id}`
   ).pipe(Effect.exit, Effect.forkChild);
   yield* arrived(`hold ${scene.owner.company.id}`);
-  yield* queued(scene);
-  const waiter = yield* waiting.pipe(Effect.exit, Effect.forkChild);
-  yield* queued(scene);
+  yield* asked(scene);
+  const waiter = yield* queued.pipe(Effect.exit, Effect.forkChild);
+  yield* waiting(scene);
   return { holder, waiter };
 });
+/** The calls' journal in `patchy dev`, which keeps nothing locally. */
+const quiet = {
+  begin: (input: { readonly correlationId: string }) => Effect.succeed(input.correlationId),
+  finish: () => Effect.void,
+  find: () => Effect.succeed(null),
+  recent: () => Effect.succeed([]),
+  latest: () => Effect.succeed(new Map())
+} as unknown as RuntimeLog.RuntimeLog["Service"];
 
-it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
+it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
   "patchy dev model calls",
   (it) => {
     it.effect(
@@ -615,23 +733,35 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
               ["models.generate", scene.writer.id, "success"]
             ]
           );
-          // The answers reach no record, event or span, as a span is exported: its attributes,
-          // events and a failure's cause. A success's value lives only in memory; no tracer
-          // exports spans.
-          const kept = [
-            ...events.map((event) => JSON.stringify(event)),
-            ...spans.map((span) =>
-              JSON.stringify({
-                attributes: [...span.attributes],
-                events: span.events,
-                failure:
-                  span.status._tag === "Ended" && Exit.isFailure(span.status.exit)
-                    ? String(span.status.exit)
-                    : null
-              })
-            )
-          ];
-          for (const line of kept) assert.notInclude(line, "refund the second charge today");
+        })
+    );
+
+    it.effect(
+      "answer through the generated client, which sends the bearer the endpoint declares",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const answered = yield* Effect.gen(function* () {
+            const client = yield* makeClient(yield* origin);
+            return yield* client.devModel({
+              payload: writer(scene, "Through the generated client")
+            });
+          }).pipe(
+            Effect.provide(authorizationClient(Redacted.make(scene.keys.owner))),
+            Effect.provide(FetchHttpClient.layer)
+          );
+          assert.isTrue(answered.ok);
+          assert.include(JSON.stringify(answered.value), "through the generated client");
+        })
+    );
+
+    it.effect(
+      "answer a call with between two and three seconds of its action left, the cut-off applied once",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const written = yield* write(scene, scene.keys.owner, "Two and a half seconds", 2_500);
+          assert.include((written as { readonly text: string }).text, "two and a half seconds");
         })
     );
 
@@ -683,6 +813,76 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
     );
 
     it.effect(
+      "keep the machine key, the input and the answer out of the dev path's spans, through a real dev callback",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const made = yield* handlers(scene.keys.owner);
+          const capabilities = yield* InvocationCapabilities.make;
+          const gateway = yield* CallbackGateway.make(made).pipe(
+            Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+            Effect.provideService(RuntimeLog.RuntimeLog, quiet)
+          );
+          const capability = yield* capabilities.issue({
+            binding: {
+              ...local(scene, now() + 60_000),
+              invocationId: "inv_dev_spans",
+              effectivePrincipal: "patch"
+            },
+            attempt: {
+              invocationId: "inv_dev_spans",
+              attemptId: "attempt_dev_spans",
+              processGeneration: 1,
+              deadline: now() + 60_000
+            },
+            kind: "action",
+            readOnly: false
+          });
+          spans.length = 0;
+          const reply = yield* gateway
+            .callback(capability.token, capability.attempt, {
+              op: "models.generate",
+              args: text(`${INPUT} answers here`)
+            })
+            .pipe(Effect.withTracer(tracer), Effect.provideService(Clock.Clock, clock));
+          assert.isTrue(reply.ok);
+          const said = reply.ok && "value" in reply ? (reply.value as { text: string }).text : "";
+          // The fake answers with the input's first words in quotes; what comes before them is
+          // the answer's own, and JSON writes it unescaped, so a span that held it would show it.
+          const answer = said.slice(0, said.indexOf('"')).trim();
+          assert.match(answer, /^Read \d+ words/);
+          // Every span the dev path makes, its successes' exits included: on the CLI's side and
+          // the instance's. Three kinds hold a reply whatever the route, and are left as they are:
+          // the callback gateway's own `respond` and `callback`, which a published model call's
+          // answer passes through too, and the HTTP server's span for a route and the bearer
+          // check's inside it, which wrap every protected route's handler.
+          const ours = spans.filter(
+            (span) =>
+              !span.name.startsWith("CallbackGateway.") &&
+              span.name !== "Authorization.bearer" &&
+              ![...span.attributes.keys()].includes("http.route")
+          );
+          assert.isAbove(ours.length, 0);
+          for (const span of ours) {
+            const seen = JSON.stringify({
+              name: span.name,
+              attributes: [...span.attributes],
+              events: span.events,
+              exit: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+            });
+            for (const marker of [
+              INPUT,
+              answer,
+              scene.keys.owner,
+              KEY,
+              "/api/connections/dev-model"
+            ])
+              assert.notInclude(seen, marker, span.name);
+          }
+        })
+    );
+
+    it.effect(
       "refuse the call after the day's limit by the person's own allowance, sending nothing",
       () =>
         Effect.gen(function* () {
@@ -724,22 +924,39 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
         })
     );
 
-    it.effect("admit only one of two calls that arrive together for the day's last call", () =>
+    it.effect("admit only one of two calls contending for the day's last call", () =>
       Effect.gen(function* () {
         const scene = yield* setup();
         const sql = yield* SqlClient.SqlClient;
         const daily = yield* ContractLimits.get("models.dev.calls.daily");
         yield* write(scene, scene.keys.member, "Opens the day");
         yield* sql`UPDATE model_dev_calls SET calls = ${daily - 1} WHERE user_id = ${scene.member.id}`;
+        // The day's row is held, so both calls' counts wait on it together, then go one by one.
+        const locked = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const holding = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* sql`SELECT calls FROM model_dev_calls WHERE user_id = ${scene.member.id} FOR UPDATE`;
+              yield* Deferred.succeed(locked, undefined);
+              yield* Deferred.await(release);
+            })
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(locked);
         const both = yield* Effect.all(
           [
             Effect.exit(write(scene, scene.keys.member, "Together A")),
             Effect.exit(write(scene, scene.keys.member, "Together B"))
           ],
           { concurrency: 2 }
-        );
-        const refused = both.filter(Exit.isFailure).map(refusal);
-        assert.strictEqual(both.filter(Exit.isSuccess).length, 1);
+        ).pipe(Effect.forkChild);
+        yield* lockWaiters(2);
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(holding);
+        const results = yield* Fiber.join(both);
+        const refused = results.filter(Exit.isFailure).map(refusal);
+        assert.strictEqual(results.filter(Exit.isSuccess).length, 1);
         assert.deepStrictEqual(
           refused.map((failure) => [failure.limitId, failure.details]),
           [["models.dev.calls.daily", { sent: false }]]
@@ -787,12 +1004,11 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
     );
 
     it.effect(
-      "refuse past the person's calls a minute before the body is read or anything is recorded",
+      "refuse past the person's calls a minute before the body is read, closing an upload that never ends",
       () =>
         Effect.gen(function* () {
           const scene = yield* setup();
-          const perMinute = PER_MINUTE;
-          for (let call = 0; call < perMinute; call++)
+          for (let call = 0; call < PER_MINUTE; call++)
             yield* write(scene, scene.keys.member, `Minute ${call}`);
           const refused = refusal(
             yield* Effect.exit(write(scene, scene.keys.member, "Minute over"))
@@ -802,16 +1018,62 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
           assert.deepStrictEqual(refused.details, { sent: false });
           assert.include(refused.error, "in a minute");
           assert.include(refused.error, "Try again in ");
-          // An envelope nothing could decode is refused for the minute too, unread.
-          const malformed = yield* door(scene.keys.member, { not: "an envelope" });
-          assert.strictEqual(malformed.status, 429);
+          // A body that never finishes is refused unread, and its connection closed.
+          const at = yield* port;
+          const stalled = yield* Effect.promise(() =>
+            stalledUpload(at, head(scene.keys.member), { chunked: 64 })
+          );
+          assert.strictEqual(stalled.status, 429);
           assert.strictEqual(
-            decodeFailure(JSON.parse(malformed.text)).limitId,
+            decodeFailure(JSON.parse(stalled.body)).limitId,
             "models.dev.calls.perMinute"
           );
+          assert.isDefined(stalled.closedAfterMs);
           assert.strictEqual(sentWith("Minute over").length, 0);
-          assert.strictEqual((yield* calls(scene.member.id)).length, perMinute);
-          assert.strictEqual((yield* days(scene.member.id))[0]?.calls, perMinute);
+          assert.strictEqual((yield* calls(scene.member.id)).length, PER_MINUTE);
+          assert.strictEqual((yield* days(scene.member.id))[0]?.calls, PER_MINUTE);
+        })
+    );
+
+    it.effect("refuse while the host drains before the body is read, closing its connection", () =>
+      Effect.gen(function* () {
+        const scene = yield* setup();
+        const at = yield* port;
+        drain.on = true;
+        const stalled = yield* Effect.promise(() =>
+          stalledUpload(at, head(scene.keys.owner), { chunked: 64 })
+        ).pipe(Effect.ensuring(Effect.sync(() => void (drain.on = false))));
+        assert.strictEqual(stalled.status, 503);
+        const failure = decodeFailure(JSON.parse(stalled.body));
+        assert.deepStrictEqual([failure.code, failure.details], ["busy", { sent: false }]);
+        assert.isDefined(stalled.closedAfterMs);
+        assert.deepStrictEqual(yield* calls(scene.who.userId), []);
+      })
+    );
+
+    it.effect(
+      "end a call whose body doesn't arrive within its time from arrival, closing the connection",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const at = yield* port;
+          // The token check takes all but a second and a half of the call's time, so the body
+          // has what is left from the call's arrival, not a whole action's deadline.
+          hooks.authenticate = Effect.sync(() => {
+            time.skew += CEILING - 1_500;
+          });
+          const stalled = yield* Effect.promise(() =>
+            stalledUpload(at, head(scene.keys.owner), { chunked: 64 }, CEILING)
+          );
+          assert.strictEqual(stalled.status, 504);
+          const failure = decodeFailure(JSON.parse(stalled.body));
+          assert.deepStrictEqual(
+            [failure.code, failure.limitId, failure.details],
+            ["timeout", "tier2.action.deadline", { sent: false }]
+          );
+          assert.isAtLeast(stalled.closedAfterMs ?? 0, 1_000);
+          assert.isBelow(stalled.closedAfterMs ?? CEILING, 4_000);
+          assert.deepStrictEqual(yield* calls(scene.who.userId), []);
         })
     );
 
@@ -1006,26 +1268,83 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
         })
     );
 
+    it.effect(
+      "answer 401 for a key revoked while its call waited, whatever became of the role",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const machines = yield* MachineTokens.MachineTokens;
+          const marker = `Revoked and deleted ${scene.member.id}`;
+          const { holder, waiter } = yield* holdThenQueue(
+            scene,
+            door(scene.keys.member, writer(scene, marker))
+          );
+          // The key is revoked and the role deleted while the call waits: the key answers.
+          yield* machines.revoke(scene.machines.member);
+          yield* scene.connections.changeModels({
+            ...scene.who,
+            id: scene.writer.id,
+            change: { kind: "delete" }
+          });
+          yield* Fiber.interrupt(holder);
+          const answered = yield* Fiber.join(waiter);
+          if (Exit.isFailure(answered)) return assert.fail("expected an answer");
+          const failure = decodeFailure(JSON.parse(answered.value.text));
+          assert.deepStrictEqual(
+            [answered.value.status, failure.code, failure.details],
+            [401, "access_denied", { sent: false }]
+          );
+          assert.strictEqual(sentWith(marker).length, 0);
+        })
+    );
+
     it.effect("read the machine key and the role at one moment, just before sending", () =>
       Effect.gen(function* () {
-        const scene = yield* setup();
         const machines = yield* MachineTokens.MachineTokens;
-        const marker = `One moment ${scene.member.id}`;
-        const { holder, waiter } = yield* holdThenQueue(
-          scene,
-          write(scene, scene.keys.member, marker)
-        );
+        const pause = (scene: Scene, kind: "pause" | "resume") =>
+          scene.connections.changeModels({ ...scene.who, id: scene.writer.id, change: { kind } });
         // The role is paused while the call waits; just before its final read, the key is revoked
         // and the role resumed. Read apart, the key would pass before the revocation and the role
         // after the resumption, and the call would be sent.
-        const pause = (kind: "pause" | "resume") =>
-          scene.connections.changeModels({ ...scene.who, id: scene.writer.id, change: { kind } });
-        yield* pause("pause");
-        hooks.finalRead = Effect.andThen(machines.revoke(scene.machines.member), pause("resume"));
-        yield* Fiber.interrupt(holder);
-        const failure = refusal(yield* Fiber.join(waiter));
-        assert.deepStrictEqual([failure.code, failure.details], ["access_denied", { sent: false }]);
-        assert.strictEqual(sentWith(marker).length, 0);
+        const before = yield* setup();
+        const beforeMarker = `One moment ${before.member.id}`;
+        const first = yield* holdThenQueue(before, write(before, before.keys.member, beforeMarker));
+        yield* pause(before, "pause");
+        hooks.finalRead = Effect.andThen(
+          machines.revoke(before.machines.member),
+          pause(before, "resume")
+        );
+        yield* Fiber.interrupt(first.holder);
+        const refusedBefore = refusal(yield* Fiber.join(first.waiter));
+        assert.deepStrictEqual(
+          [refusedBefore.code, refusedBefore.details],
+          ["access_denied", { sent: false }]
+        );
+        assert.strictEqual(sentWith(beforeMarker).length, 0);
+        // Inside the final read, once the key has passed and before the role is read, the key is
+        // revoked and the role resumed, committed apart from it. One snapshot still sees the role
+        // paused and refuses; reads taken apart would see it resumed and send the call.
+        const inside = yield* setup();
+        const insideMarker = `One snapshot ${inside.member.id}`;
+        const second = yield* holdThenQueue(
+          inside,
+          write(inside, inside.keys.member, insideMarker)
+        );
+        yield* pause(inside, "pause");
+        const reached = yield* Deferred.make<void>();
+        const applied = yield* Deferred.make<void>();
+        hooks.inSnapshot = { reached, applied };
+        yield* Fiber.interrupt(second.holder);
+        yield* Deferred.await(reached);
+        yield* machines.revoke(inside.machines.member);
+        yield* pause(inside, "resume");
+        yield* Deferred.succeed(applied, undefined);
+        const refusedInside = refusal(yield* Fiber.join(second.waiter));
+        assert.deepStrictEqual(
+          [refusedInside.code, refusedInside.details],
+          ["access_denied", { sent: false }]
+        );
+        assert.strictEqual(sentWith(insideMarker).length, 0);
       })
     );
 
@@ -1048,7 +1367,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
             Effect.exit,
             Effect.forkChild
           );
-          yield* queued(scene);
+          yield* waiting(scene);
           // The held call's client goes too: it was sent, so the door closes the provider's
           // connection, and its record says it was sent.
           yield* Fiber.interrupt(holder);
@@ -1073,10 +1392,10 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
         const marker = `Expires waiting ${scene.member.id}`;
         const { holder, waiter } = yield* holdThenQueue(
           scene,
-          write(scene, scene.keys.member, marker, 8_000)
+          write(scene, scene.keys.member, marker, 6_000)
         );
-        // Seven of its eight seconds pass while it waits; granted then, it has under the floor.
-        time.skew += 7_000;
+        // Five of its six seconds pass while it waits; granted then, it has under the floor.
+        time.skew += 5_000;
         yield* Fiber.interrupt(holder);
         const failure = refusal(yield* Fiber.join(waiter));
         assert.deepStrictEqual(
@@ -1092,7 +1411,8 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
       () =>
         Effect.gen(function* () {
           const scene = yield* setup();
-          const before = unsealed.count;
+          const sealedBefore = unsealed.count;
+          const askedBefore = askedFor.length;
           const late = yield* door(scene.keys.owner, writer(scene, "Too late", now() + 1_500));
           assert.strictEqual(late.status, 504);
           const failure = decodeFailure(JSON.parse(late.text));
@@ -1100,9 +1420,28 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
             [failure.code, failure.limitId, failure.details],
             ["timeout", "models.send.floor", { sent: false }]
           );
-          assert.strictEqual(unsealed.count, before);
+          assert.strictEqual(unsealed.count, sealedBefore);
+          assert.strictEqual(askedFor.length, askedBefore);
           assert.deepStrictEqual(yield* days(scene.who.userId), []);
           assert.strictEqual(sentWith("Too late").length, 0);
+          // With the provider held and the queue full, too little time left still answers
+          // `timeout`, never `busy`, and asks nothing of the queue.
+          const { holder, waiter } = yield* holdThenQueue(
+            scene,
+            write(scene, scene.keys.member, `Fills the queue ${scene.member.id}`)
+          );
+          const askedFull = askedFor.length;
+          const full = yield* door(
+            scene.keys.owner,
+            writer(scene, "Late into a full queue", now() + 1_500)
+          );
+          assert.deepStrictEqual(
+            [full.status, decodeFailure(JSON.parse(full.text)).code],
+            [504, "timeout"]
+          );
+          assert.strictEqual(askedFor.length, askedFull);
+          yield* Fiber.interrupt(holder);
+          assert.isTrue(Exit.isSuccess(yield* Fiber.join(waiter)));
         })
     );
 
@@ -1112,9 +1451,9 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
         Effect.gen(function* () {
           const scene = yield* setup();
           // A far-future expiry still gets an action's deadline, counted from arrival: here the
-          // token check takes 58.5 of its 60 seconds, so too little is left to send it.
+          // token check takes 6.5 of its 8 seconds, so too little is left to send it.
           hooks.authenticate = Effect.sync(() => {
-            time.skew += 58_500;
+            time.skew += CEILING - FLOOR + 500;
           });
           const slow = yield* door(scene.keys.owner, writer(scene, "Slow token", now() + 600_000));
           const failure = decodeFailure(JSON.parse(slow.text));
@@ -1124,7 +1463,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
           );
           assert.deepStrictEqual(
             (yield* calls(scene.who.userId)).map((row) => row.deadlineMs),
-            [60_000]
+            [CEILING]
           );
           assert.strictEqual(sentWith("Slow token").length, 0);
         })
@@ -1136,13 +1475,9 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
         Effect.gen(function* () {
           const scene = yield* setup();
           const ingress = yield* ContractLimits.get("models.ingress.bytes");
-          const port = Number(new URL(yield* origin).port);
+          const at = yield* port;
           const answer = yield* Effect.promise(() =>
-            stalledUpload(
-              port,
-              `POST /api/connections/dev-model HTTP/1.1\nhost: 127.0.0.1\nauthorization: Bearer ${scene.keys.owner}\ncontent-type: application/json`,
-              { chunked: ingress + 1_024 }
-            )
+            stalledUpload(at, head(scene.keys.owner), { chunked: ingress + 1_024 })
           );
           assert.strictEqual(answer.status, 413);
           const failure = decodeFailure(JSON.parse(answer.body));
@@ -1185,6 +1520,27 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
     );
 
     it.effect(
+      "say a call was sent when its answer fails after the provider answered, naming its row",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const answer = yield* door(scene.keys.owner, {
+            op: "models.decide",
+            connection: { id: scene.triage.id, handle: "triage" },
+            args: { input: "[nan] which team?", questions },
+            expiresAt: now() + 5_000
+          });
+          assert.strictEqual(answer.status, 503);
+          const failure = decodeFailure(JSON.parse(answer.text));
+          assert.deepStrictEqual(
+            [failure.code, failure.details, failure.operation],
+            ["source_unavailable", { sent: true }, "models.decide"]
+          );
+          assert.isDefined(failure.correlationId);
+        })
+    );
+
+    it.effect(
       "refuse in patchy dev, saying nothing was sent, a call with bad arguments or too little time",
       () =>
         Effect.gen(function* () {
@@ -1213,8 +1569,12 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
         Effect.gen(function* () {
           const scene = yield* setup();
           // A stub instance in front of the door: a refused key, the per-address limit, an
-          // older host without the route, and an answer in no wire.
-          const answers: Record<string, { readonly status: number; readonly body: string }> = {
+          // older host without the route, a 404 from something else in front, an answer in no
+          // wire, and one that never comes.
+          const answers: Record<
+            string,
+            { readonly status: number; readonly body: string } | "hang"
+          > = {
             key: {
               status: 401,
               body: JSON.stringify({ ok: false, error: "Missing or invalid API token." })
@@ -1229,7 +1589,9 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
               })
             },
             older: { status: 404, body: JSON.stringify({ ok: false, error: "Not found." }) },
-            proxy: { status: 502, body: "<html>Bad gateway</html>" }
+            other404: { status: 404, body: JSON.stringify({ ok: false, error: "No such page." }) },
+            proxy: { status: 502, body: "<html>Bad gateway</html>" },
+            silent: "hang"
           };
           let answering = "key";
           const stub = yield* Effect.acquireRelease(
@@ -1238,6 +1600,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
                 request.resume();
                 request.on("end", () => {
                   const answer = answers[answering]!;
+                  if (answer === "hang") return;
                   response.writeHead(answer.status, { "content-type": "application/json" });
                   response.end(answer.body);
                 });
@@ -1245,39 +1608,54 @@ it.layer(layer, { excludeTestServices: true, timeout: "90 seconds" })(
               server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
             }),
             (server) =>
-              Effect.callback<void>((resume) => void server.close(() => resume(Effect.void)))
+              Effect.callback<void>((resume) => {
+                server.closeAllConnections();
+                server.close(() => resume(Effect.void));
+              })
           );
           const address = stub.address();
           if (address === null || typeof address === "string")
             return assert.fail("Expected a port");
-          const through = (apiUrl: string) =>
-            Effect.gen(function* () {
-              const made = yield* Dev.handlers({
-                apiUrl,
-                token: Option.some(Redacted.make(scene.keys.owner))
-              }).pipe(Effect.provide(FetchHttpClient.layer));
-              return refusal(
-                yield* Effect.exit(
-                  made["models.generate"]
-                    .run(text("Through a stub"))
-                    .pipe(Effect.provideService(Binding.Binding, local(scene, now() + 60_000)))
-                )
-              );
-            });
+          const stubUrl = `http://127.0.0.1:${address.port}`;
           const seen: Record<string, unknown> = {};
           for (const name of Object.keys(answers)) {
             answering = name;
-            const failure = yield* through(`http://127.0.0.1:${address.port}`);
+            // The silent one is waited for two and a half seconds of its action, then given up.
+            const failure = refusal(
+              yield* Effect.exit(
+                ask(
+                  scene,
+                  scene.keys.owner,
+                  "models.generate",
+                  text("Through a stub"),
+                  2_500,
+                  stubUrl
+                )
+              )
+            );
             seen[name] = [failure.code, failure.details];
           }
           assert.deepStrictEqual(seen, {
             key: ["access_denied", { sent: false }],
             address: ["rate_limited", { sent: false }],
             older: ["source_unavailable", { sent: false }],
-            proxy: ["source_unavailable", undefined]
+            other404: ["source_unavailable", undefined],
+            proxy: ["source_unavailable", undefined],
+            silent: ["timeout", undefined]
           });
           // Nothing listening: whether a request left is unknown, so it says nothing either way.
-          const closed = yield* through("http://127.0.0.1:9");
+          const closed = refusal(
+            yield* Effect.exit(
+              ask(
+                scene,
+                scene.keys.owner,
+                "models.generate",
+                text("Nothing there"),
+                60_000,
+                "http://127.0.0.1:9"
+              )
+            )
+          );
           assert.deepStrictEqual([closed.code, closed.details], ["source_unavailable", undefined]);
         }).pipe(Effect.scoped)
     );
