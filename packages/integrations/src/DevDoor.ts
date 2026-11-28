@@ -171,12 +171,18 @@ const decodeSuccess = Schema.decodeUnknownOption(RuntimeSuccess);
 const decodeMeta = Schema.decodeUnknownOption(Schema.fromJsonString(DevAttachmentMeta));
 const decodeFailure = Schema.decodeUnknownOption(RuntimeFailure);
 const decodeGuard = Schema.decodeUnknownOption(RateLimited);
+/** The API's own answer to a route it doesn't have, exactly: anything else may stand in front. */
+const decodeAbsent = Schema.decodeUnknownOption(
+  Schema.Struct({ ok: Schema.Literal(false), error: Schema.Literal("Not found.") }),
+  { onExcessProperty: "error" }
+);
 
 /**
  * What a response other than 200 says, in the instance's wire: a refused key whatever its body
  * says, a runtime failure as sent, or the per-address limit that answers before the door. For a
  * model call, `unsent`, the refusals that come before anything could be sent say so: any 401, the
- * per-address limit, and the API's own 404 for a host without the route.
+ * per-address limit, and the API's own 404 for a host without the route, matched exactly, since
+ * a 404 from anything in front of the host could follow a call that was sent.
  */
 const refused = Effect.fnUntraced(function* (
   response: HttpClientResponse.HttpClientResponse,
@@ -213,7 +219,8 @@ const refused = Effect.fnUntraced(function* (
         ...(unsent ? { details: { sent: false } } : {})
       }
     });
-  return yield* failed(undefined, unsent && response.status === 404 ? false : undefined);
+  const absent = unsent && response.status === 404 && Option.isSome(decodeAbsent(body.success));
+  return yield* failed(undefined, absent ? false : undefined);
 });
 
 /** Where the instance is and the key dev reads with; absent when no live integration is declared. */
@@ -239,15 +246,18 @@ export const read = Effect.fn("DevDoor.read")(function* <A>(
 /**
  * One model call through the door, made for real on the company's provider: its answer through
  * `decode`, or the refusal the instance sent, which says whether anything was sent. The caller
- * bounds the request by its action's deadline; the instance by `payload.expiresAt` too. Untraced:
- * a span's exit would keep the model's answer.
+ * bounds the request by its action's deadline; the instance by `payload.expiresAt` too. Untraced,
+ * its HTTP request included, as the provider's request is: a span's exit would keep the bearer,
+ * the input and the model's answer.
  */
 export const model = Effect.fnUntraced(function* <A>(
   instance: Instance,
   payload: DevModelCall,
   decode: (value: unknown) => Option.Option<A>
 ) {
-  return yield* post(DEV_MODEL_PATH, instance, payload, decode);
+  return yield* post(DEV_MODEL_PATH, instance, payload, decode).pipe(
+    Effect.withTracerEnabled(false)
+  );
 });
 
 /** `payload` posted to the door at `path` with this machine's key, answered in its wire. */
