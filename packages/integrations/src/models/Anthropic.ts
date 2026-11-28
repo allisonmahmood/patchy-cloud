@@ -201,10 +201,14 @@ const declaredCase = (descriptor: HandlerSchema, value: unknown): unknown => {
   }
 };
 
-/** The typed answer, checked on the host against the call's output, or nothing if it isn't one. */
+/**
+ * The typed answer, checked on the host against the call's output, or nothing if it isn't one. A
+ * field the output doesn't declare, at any depth, makes it none, as the schema sent says with
+ * `additionalProperties: false`.
+ */
 const typedValue = (schema: Source.Output, output: HandlerSchema, text: string) =>
   Option.flatMap(decodeJson(text), (parsed) =>
-    Schema.decodeUnknownOption(schema)(declaredCase(output, parsed))
+    Schema.decodeUnknownOption(schema, { onExcessProperty: "error" })(declaredCase(output, parsed))
   );
 
 /** What a model without native structured output is asked, as its own instructions. */

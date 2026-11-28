@@ -441,6 +441,35 @@ describe("Anthropic text calls", () => {
       assert.strictEqual(fake.sent.length, 0);
     })
   );
+
+  it.effect("refuses a typed answer with a field its output doesn't declare, at any depth", () =>
+    Effect.gen(function* () {
+      const output = {
+        kind: "object",
+        fields: {
+          team: { kind: "enum", values: ["billing", "technical"] },
+          plan: { kind: "object", fields: { reply: { kind: "text" } } }
+        }
+      } as const;
+      const answering = (value: unknown) =>
+        Effect.gen(function* () {
+          const fake = provider(() => json(message([textBlock(JSON.stringify(value))])));
+          return yield* Effect.exit(
+            (yield* fake.source).generate(target, generateArgs({ output }), yield* dispatch())
+          );
+        });
+      const declared = { team: "billing", plan: { reply: "Refunded." } };
+      const exact = yield* answering(declared);
+      assert.isTrue(Exit.isSuccess(exact));
+      for (const [name, value] of [
+        ["at the top", { ...declared, extra: true }],
+        ["nested", { ...declared, plan: { reply: "Refunded.", extra: 1 } }]
+      ] as const) {
+        const error = failed(yield* answering(value));
+        assert.strictEqual(error.code, "shape_mismatch", name);
+      }
+    })
+  );
 });
 
 describe("Anthropic refusals", () => {
