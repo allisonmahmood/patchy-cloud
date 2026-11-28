@@ -259,7 +259,7 @@ grant select on all tables in schema public to patchy;
     ],
     cannot: [
       "At Read only, nothing is written: every query runs read-only",
-      "What builders' agents write while they build stays in a local copy"
+      "Nothing builders' agents write while they build reaches the database"
     ],
     caveat:
       "A SELECT can still call functions and extensions, so give Patchy a dedicated, least-privileged role."
