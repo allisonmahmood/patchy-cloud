@@ -636,6 +636,19 @@ describe("Anthropic text calls", () => {
           "a finished turn with null content",
           { ...message([]), content: null },
           { inputTokens: 12, outputTokens: 7 }
+        ],
+        // Every element of the list is an object with a string type, read or not.
+        ["a null block", { ...message([]), content: [null] }, { inputTokens: 12, outputTokens: 7 }],
+        ["an empty block", { ...message([]), content: [{}] }, { inputTokens: 12, outputTokens: 7 }],
+        [
+          "a block of a numeric type",
+          { ...message([]), content: [{ type: 7 }] },
+          { inputTokens: 12, outputTokens: 7 }
+        ],
+        [
+          "a malformed block beside a readable text",
+          message([{ type: 7 }, textBlock("Fine.")]),
+          { inputTokens: 12, outputTokens: 7 }
         ]
       ] as const) {
         const fake = provider(() => json(body));
@@ -647,11 +660,19 @@ describe("Anthropic text calls", () => {
         assert.deepStrictEqual(error.details, { sent: true, reason: "answer" }, name);
         assert.deepStrictEqual(call.attempt.usage, usage, `${name} keeps what it counted`);
       }
-      // A block of no type Patchy reads is passed over, and the answer is its text.
-      const odd = provider(() => json(message([{ type: 7 }, textBlock("Fine.")])));
+      // A well-formed block of a type Patchy doesn't read is passed over, and the answer is its
+      // text; an empty list is the documented empty answer.
+      const other = provider(() =>
+        json(message([{ type: "server_tool_use", id: "srvtoolu_1" }, textBlock("Fine.")]))
+      );
       assert.deepStrictEqual(
-        yield* (yield* odd.source).generate(target, generateArgs(), yield* dispatch()),
+        yield* (yield* other.source).generate(target, generateArgs(), yield* dispatch()),
         { text: "Fine.", usage: { inputTokens: 12, outputTokens: 7 } }
+      );
+      const empty = provider(() => json({ ...message([]), content: [] }));
+      assert.deepStrictEqual(
+        yield* (yield* empty.source).generate(target, generateArgs(), yield* dispatch()),
+        { text: "", usage: { inputTokens: 12, outputTokens: 7 } }
       );
     })
   );
