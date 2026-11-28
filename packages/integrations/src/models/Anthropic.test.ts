@@ -537,6 +537,82 @@ describe("Anthropic text calls", () => {
       );
     })
   );
+
+  it.effect("keeps a readable ending and its counts when a content block can't be read", () =>
+    Effect.gen(function* () {
+      const unreadable = { type: "text", text: 5 };
+      const cases: ReadonlyArray<
+        readonly [string, Record<string, unknown>, Record<string, unknown>]
+      > = [
+        [
+          "a refusal",
+          message([unreadable], {
+            stop_reason: "refusal",
+            stop_details: { type: "refusal", category: null, explanation: null }
+          }),
+          { code: "model_refused", details: { sent: true } }
+        ],
+        [
+          "a cut-off",
+          message([unreadable], { stop_reason: "max_tokens" }),
+          { code: "output_truncated" }
+        ],
+        [
+          "an answer whose text can't be read",
+          message([unreadable]),
+          { code: "source_unavailable", details: { sent: true, reason: "answer" } }
+        ]
+      ];
+      for (const [name, body, expected] of cases) {
+        const fake = provider(() => json(body));
+        const call = yield* dispatch();
+        const error = failed(
+          yield* Effect.exit((yield* fake.source).generate(target, generateArgs(), call))
+        );
+        assert.deepInclude({ code: error.code, details: error.details }, expected as object, name);
+        assert.deepStrictEqual(
+          call.attempt.usage,
+          { inputTokens: 12, outputTokens: 7 },
+          `${name} keeps usage`
+        );
+      }
+      // An answer with no ending it can read, or ended with no content list, is no answer.
+      for (const [name, body, usage] of [
+        ["an empty object", {}, { inputTokens: null, outputTokens: null }],
+        ["an ending alone", { stop_reason: "end_turn" }, { inputTokens: null, outputTokens: null }],
+        [
+          "a null ending with its counts",
+          { stop_reason: null, usage: documentedUsage(12, 7) },
+          { inputTokens: 12, outputTokens: 7 }
+        ],
+        [
+          "an empty ending",
+          { ...message([textBlock("Hi")]), stop_reason: "" },
+          { inputTokens: 12, outputTokens: 7 }
+        ],
+        [
+          "a finished turn with null content",
+          { ...message([]), content: null },
+          { inputTokens: 12, outputTokens: 7 }
+        ]
+      ] as const) {
+        const fake = provider(() => json(body));
+        const call = yield* dispatch();
+        const error = failed(
+          yield* Effect.exit((yield* fake.source).generate(target, generateArgs(), call))
+        );
+        assert.strictEqual(error.code, "source_unavailable", name);
+        assert.deepStrictEqual(error.details, { sent: true, reason: "answer" }, name);
+        assert.deepStrictEqual(call.attempt.usage, usage, `${name} keeps what it counted`);
+      }
+      // A block of no type Patchy reads is passed over, and the answer is its text.
+      const odd = provider(() => json(message([{ type: 7 }, textBlock("Fine.")])));
+      assert.deepStrictEqual(
+        yield* (yield* odd.source).generate(target, generateArgs(), yield* dispatch()),
+        { text: "Fine.", usage: { inputTokens: 12, outputTokens: 7 } }
+      );
+    })
+  );
 });
 
 describe("Anthropic refusals", () => {

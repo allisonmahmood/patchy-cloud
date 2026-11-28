@@ -58,19 +58,15 @@ const BETA = "?beta=true";
 /** The models documented for native structured outputs. */
 const structured: ReadonlyArray<string> = Models.capabilities.anthropic.text.typed;
 
-/** What a 2xx answer says of how it ended, its text and its usage, read leniently. */
-const Envelope = Schema.Struct({
-  stop_reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  content: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Array(
-        Schema.Struct({
-          type: Schema.String,
-          text: Schema.optionalKey(Schema.NullOr(Schema.String))
-        })
-      )
-    )
-  ),
+const isNode = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * What a 2xx answer says of how it ended and what it counted, each read leniently and on its own,
+ * so a content block that can't be read leaves a readable ending and its counts.
+ */
+const Ending = Schema.Struct({ stop_reason: Schema.optionalKey(Schema.NullOr(Schema.String)) });
+const Counted = Schema.Struct({
   usage: Schema.optionalKey(
     Schema.NullOr(
       Schema.Struct({
@@ -82,8 +78,10 @@ const Envelope = Schema.Struct({
     )
   )
 });
-type Envelope = typeof Envelope.Type;
-const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(Envelope));
+const decodeEnding = Schema.decodeUnknownOption(Ending);
+const decodeCounted = Schema.decodeUnknownOption(Counted);
+/** A 2xx answer as read: its ending, its counts, and its content as it came, read by `textOf`. */
+type Envelope = typeof Ending.Type & typeof Counted.Type & { readonly content?: unknown };
 /** A refusal's body, `{ type: "error", error: { type, message, details? } }`, read leniently. */
 const ErrorBody = Schema.Struct({
   error: Schema.Struct({
@@ -117,7 +115,15 @@ const usageOf = (envelope: Envelope | undefined) => {
 };
 
 const reading: Wire.Reading<Envelope> = {
-  envelope: (body) => Option.getOrUndefined(decodeEnvelope(body)),
+  envelope: (body) => {
+    const parsed = Option.getOrUndefined(decodeJson(body));
+    if (!isNode(parsed)) return undefined;
+    return {
+      ...Option.getOrElse(decodeEnding(parsed), () => ({})),
+      ...Option.getOrElse(decodeCounted(parsed), () => ({})),
+      content: parsed.content
+    };
+  },
   usage: usageOf,
   // Its code is `error.details.error_code`, where the error has one.
   refusal: (body) => {
@@ -137,7 +143,8 @@ const reading: Wire.Reading<Envelope> = {
 
 /**
  * How a text answer ended, from its own `stop_reason`: `undefined` when the model finished its
- * turn. A refusal is a refusal whatever text came before it.
+ * turn. A refusal is a refusal whatever text came before it. The documentation says a
+ * non-streaming answer always has one, so an answer without one is no answer Patchy reads.
  */
 const ending = (
   envelope: Envelope | undefined,
@@ -146,6 +153,10 @@ const ending = (
   if (envelope === undefined) return new Errors.Unavailable({ reason: "answer", sent: true });
   const usage = usageOf(envelope);
   switch (envelope.stop_reason) {
+    case undefined:
+    case null:
+    case "":
+      return new Errors.Unavailable({ reason: "answer", sent: true, usage });
     case "end_turn":
       return undefined;
     case "refusal":
@@ -160,12 +171,22 @@ const ending = (
   }
 };
 
-/** The answer: its `text` blocks, in order. */
-const textOf = (envelope: Envelope | undefined) =>
-  (envelope?.content ?? [])
-    .filter((block) => block.type === "text")
-    .map((block) => block.text ?? "")
-    .join("");
+/**
+ * The answer: its `text` blocks, in order, or undefined when its content isn't a list or one of
+ * those blocks can't be read. A block of any other type, readable or not, is passed over; an empty
+ * list is the empty answer the documentation describes.
+ */
+const textOf = (envelope: Envelope | undefined): string | undefined => {
+  const content = envelope?.content;
+  if (!Array.isArray(content)) return undefined;
+  let text = "";
+  for (const block of content) {
+    if (!isNode(block) || block.type !== "text") continue;
+    if (typeof block.text !== "string") return undefined;
+    text += block.text;
+  }
+  return text;
+};
 
 /**
  * A parsed answer with each enum's value as the output declares it, where the answer differs from
@@ -227,8 +248,6 @@ const jsonSchemaOf = (schema: Source.Output) =>
  */
 const OPTIONAL_LIMIT = 24;
 const UNION_LIMIT = 16;
-const isNode = (value: unknown): value is Readonly<Record<string, unknown>> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
 /** Whether a JSON Schema is within those limits, every nested schema counting toward them. */
 const withinLimits = (jsonSchema: unknown) => {
   let optional = 0;
@@ -333,6 +352,8 @@ export const make = Effect.fn("ModelsAnthropic.make")(function* (origin: string)
         const ended = ending(wire.envelope, args.maxOutputTokens);
         if (ended !== undefined) return Effect.fail(ended);
         const text = textOf(wire.envelope);
+        if (text === undefined)
+          return Effect.fail(new Errors.Unavailable({ reason: "answer", sent: true, usage }));
         if (schema === undefined || args.output === undefined)
           return Effect.succeed({ text, usage });
         return Option.match(typedValue(schema, args.output, text), {
