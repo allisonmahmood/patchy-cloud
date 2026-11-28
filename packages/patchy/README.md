@@ -1032,8 +1032,14 @@ when such a declaration exists, never argv, the environment, state files or
 and the rest of dev keeps working. Pidgeon's sends, replies and triage never leave
 the daemon: each is checked as the host checks it, answered with ids starting
 `dev_`, and written to `dev.log` with its recipients and subject.
-`patchy dev` refuses a model role declaration with `invalid_manifest`: it has no door to
-one yet, so publish the patch to try its role.
+A model role declaration needs no fixture either: dev sends each `decide` and `generate` to the
+instance's dev model door, which makes the call for real on the role's provider with the
+company's key, as the key's person, for either viewer, after the same checks a published call
+gets (ADR-0013). Each person has `models.dev.calls.daily` such calls a UTC day and
+`models.dev.calls.perMinute` a minute; past either the call is refused `rate_limited` with that
+`limitId`, and every refusal says in `details.sent` whether anything reached the provider. A
+call has until a second before its action's deadline; one the instance hasn't answered by then
+is refused `timeout` with no `sent`, since it may have been sent.
 Shared tables need `fixtures/shared-<alias>.sql`
 and use cumulative source definitions, including retained ref targets whose
 declaration was omitted from the source's current manifest. Missing files fail naming the
