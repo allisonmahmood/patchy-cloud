@@ -1037,9 +1037,11 @@ instance's dev model door, which makes the call for real on the role's provider 
 company's key, as the key's person, for either viewer, after the same checks a published call
 gets (ADR-0013). Each person has `models.dev.calls.daily` such calls a UTC day and
 `models.dev.calls.perMinute` a minute; past either the call is refused `rate_limited` with that
-`limitId`, and every refusal says in `details.sent` whether anything reached the provider. A
-call has until a second before its action's deadline; one the instance hasn't answered by then
-is refused `timeout` with no `sent`, since it may have been sent.
+`limitId`, and their messages say which and when to try again. A refusal says in
+`details.sent` whether anything reached the provider; it has no `sent` when that is unknown: the
+instance couldn't be reached or answered outside its wire, or hadn't answered by the action's
+deadline, so the call may have been sent and charged, and calling again can charge again. A call
+with less than `models.send.floor` of its action left is refused `timeout` before it is sent.
 Shared tables need `fixtures/shared-<alias>.sql`
 and use cumulative source definitions, including retained ref targets whose
 declaration was omitted from the source's current manifest. Missing files fail naming the

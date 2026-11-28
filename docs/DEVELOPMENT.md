@@ -1026,8 +1026,13 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   Production leaves the [switch](OPERATIONS.md#models) off. `patchy dev` in the
   `models` scenario's workspace calls its roles through the dev model door, which
   sends them to the fake; `packages/integrations/src/models/DevCalls.test.ts` runs
-  a repo's dev binding against that door: answers, the daily and per-minute
-  limits, a builder without access, an expired call and a client that goes.
+  a repo's dev binding against that door, ordered by barriers on the host's queue,
+  the provider transport and the event sink, and timed by a clock the suite moves:
+  answers and what the final request carried, the daily and per-minute limits and
+  the day's rollover, a builder without access, changes while a call waits, a call
+  that expires waiting or arrives too late, the ingress cap, a client that goes,
+  and refusals from before the door. With the switch off,
+  `apps/server/src/DevModelDoor.test.ts` shows the door answering as a host without it.
   Nothing in the instance's pages or the CLI makes a provider or role yet;
   `pnpm exec vitest run
 packages/integrations/src/models` is the store's suite. It covers the switch

@@ -1316,7 +1316,7 @@ export const registry = {
     unit: "bytes",
     scope: "viewer",
     measure:
-      "Encoded arguments of one model call, refused before sending by the execution task's loader, before reading by its proxy when the declared length passes it, and as it is read by its proxy and the host; nothing past it is queued or sent",
+      "Encoded arguments of one model call, refused before sending by the execution task's loader, before reading by its proxy when the declared length passes it, and as it is read by its proxy and the host; the patchy dev model door holds the whole request body to it, declared or streamed. Nothing past it is queued or sent",
     refusal: "too_large",
     overridable: false
   },
@@ -1386,7 +1386,7 @@ export const registry = {
     unit: "calls",
     scope: "viewer",
     measure:
-      "patchy dev model calls per company, person and UTC day across every repo, each counted once its first check passes and before it waits for capacity or the provider hears it",
+      "patchy dev model calls per company, person and UTC day by the database's clock, across every repo, each counted once its first check passes and before it waits for capacity or the provider hears it",
     refusal: "rate_limited",
     overridable: false
   },
@@ -1396,7 +1396,7 @@ export const registry = {
     unit: "calls/minute",
     scope: "viewer",
     measure:
-      "patchy dev model calls per person per host replica across every repo, refused before they are checked or counted for the day",
+      "patchy dev model calls per person per host replica across every repo, refused once the token is checked and before the body is read, logged or counted for the day",
     refusal: "rate_limited",
     overridable: false
   },

@@ -155,6 +155,8 @@ Done when `pnpm dev status` exits 0.
   a role for real through the instance's dev model door, here the fake, as the
   machine's person: `models.dev.calls.daily` a UTC day and
   `models.dev.calls.perMinute` a minute each, refused `rate_limited` past them.
+  A refusal with no `details.sent` is an unknown outcome: the call may have
+  been sent, so retrying it can charge the company's key again.
   GitHub here is the person's development GitHub App: its `PATCHY_GITHUB_APP_*`
   settings in their dev.env reach the instance's server, and without them GitHub
   isn't offered. Its sign-in returns only to the callback the App registers, so

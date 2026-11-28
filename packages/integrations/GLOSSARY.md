@@ -261,7 +261,7 @@ How `patchy dev` runs an integration's operations, chosen per integration ([ADR-
 _Avoid_: Mock integration, production proxy
 
 **Dev model call**:
-A model call `patchy dev` makes through the instance's dev door, for real, on the role's provider with the company's key, as the machine token's person, who stands where a published call's patch owner does in both checks. It has an action's deadline from when the instance received it, which the client's expiry can only shorten, and a client that goes ends it. Counted once its first check passes against `models.dev.calls.daily` per company, person and UTC day, and limited per minute, before the provider hears it; recorded as a `dev` model attempt and a machine call.
+A model call `patchy dev` makes through the instance's dev door, for real, on the role's provider with the company's key, as the machine token's person, who stands where a published call's patch owner does in both checks; the final check reads the token with the role and key in one snapshot. It has an action's deadline from when it arrived, which the client's expiry can only shorten, and a client that goes ends it. Limited per person per minute before its body is read, then, once its first check passes with enough time left to be sent, counted against `models.dev.calls.daily` per company, person and UTC day by the database's clock, before the provider hears it; recorded as a `dev` model attempt and a machine call.
 _Avoid_: dev read (a model call isn't one), test call (an admin's)
 
 **Dev read**:
