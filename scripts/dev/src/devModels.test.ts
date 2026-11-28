@@ -11,19 +11,28 @@ import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { devModels } from "./devModels.js";
 
-/** Every fetch the process makes while `effect` runs, none of them sent. */
+/**
+ * Every fetch the process makes while `effect` runs, none of them sent. The spy stands in for the
+ * process's fetch and is provided as Effect's `FetchHttpClient.Fetch`, whose default Effect keeps
+ * from the first time it is read: provided, it is never that default, so no later test reads it.
+ */
 const watchingFetch = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.acquireUseRelease(
     Effect.sync(() => {
       const original = globalThis.fetch;
       const seen: string[] = [];
-      globalThis.fetch = (async (input: string | URL | Request) => {
+      const spy = (async (input: string | URL | Request) => {
         seen.push(String(input instanceof Request ? input.url : input));
         throw new Error("no request may leave");
       }) as typeof fetch;
-      return { original, seen };
+      globalThis.fetch = spy;
+      return { original, seen, spy };
     }),
-    ({ seen }) => Effect.map(effect, (value) => ({ value, seen })),
+    ({ seen, spy }) =>
+      effect.pipe(
+        Effect.provideService(FetchHttpClient.Fetch, spy),
+        Effect.map((value) => ({ value, seen }))
+      ),
     ({ original }) =>
       Effect.sync(() => {
         globalThis.fetch = original;
@@ -96,8 +105,12 @@ it.effect("with an address off loopback, a dev instance doesn't start its model 
 it.effect("with the fake's loopback address, a dev instance calls only that", () =>
   Effect.gen(function* () {
     const { seen } = yield* watchingFetch(call({ PATCHY_DEV_MODELS_URL: "http://127.0.0.1:9" }));
-    assert.isTrue(seen.length > 0);
-    assert.isTrue(seen.every((url) => url.startsWith("http://127.0.0.1:9/v1/")));
+    // One request per call, each at its provider's documented path under the loopback origin.
+    assert.deepStrictEqual(seen, [
+      "http://127.0.0.1:9/v1/responses",
+      "http://127.0.0.1:9/v1/messages",
+      "http://127.0.0.1:9/v1/decisions"
+    ]);
   })
 );
 
@@ -106,11 +119,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const fake = yield* FakeModels.start();
-      // The process's own fetch, named: Effect keeps the first fetch it read, and the tests above
-      // read their stand-in.
-      const value = yield* call({ PATCHY_DEV_MODELS_URL: fake.url }).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, globalThis.fetch)
-      );
+      const value = yield* call({ PATCHY_DEV_MODELS_URL: fake.url });
       assert.isTrue(Exit.isSuccess(value.written), String(value.written));
       if (Exit.isSuccess(value.written))
         assert.deepInclude(value.written.value, { text: 'Read 1 words, starting "hello".' });
