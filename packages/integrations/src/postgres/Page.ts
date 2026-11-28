@@ -220,9 +220,9 @@ const connectionString: Fields.Spec = {
 /** What the connect page asks for, in the shared frame. */
 export const connect: ConnectFrame.ConnectSpec = {
   getIt: {
-    title: "Get a read-only role",
+    title: "Get a role for Patchy",
     steps: [
-      "Ask whoever runs the database for a role that reads only what patches need. Patchy refuses superusers and roles that can create databases or roles.",
+      "Ask whoever runs the database for a role that reads only what patches need, and writes only where you want patches to write. Patchy refuses superusers and roles that can create databases or roles.",
       "On Supabase, copy the Session pooler string from the project's Connect dialog, and put the new role in its username as patchy.<project-ref>."
     ],
     snippets: [

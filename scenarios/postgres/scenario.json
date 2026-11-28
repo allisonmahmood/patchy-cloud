@@ -24,7 +24,7 @@
       "handle": "ops",
       "description": "Fennel's ops desk: warehouse support tickets, their notes and the audit log.",
       "state": "connected",
-      "access": "sql"
+      "access": "write"
     }
   ],
   "patches": [
