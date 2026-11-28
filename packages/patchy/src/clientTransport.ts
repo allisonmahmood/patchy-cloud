@@ -27,7 +27,7 @@ export type Operation =
   | "shared.download"
   | `shared.files.${"get" | "list" | "stat"}`
   | `files.${"get" | "put" | "list" | "stat" | "delete"}`
-  | `postgres.${"get" | "getMany" | "list" | "query"}`
+  | `postgres.${"get" | "getMany" | "list" | "query" | "insert" | "update" | "delete" | "execute"}`
   | "posthog.query"
   | `pidgeon.${"read" | "write"}`
   | `attio.${"listRecords" | "getRecord" | "getManyRecords" | "listEntries" | "getEntry" | "listMembers"}`

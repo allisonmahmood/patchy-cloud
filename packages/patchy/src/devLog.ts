@@ -1,5 +1,5 @@
 import * as WideEvents from "@patchy/analytics/wide-events";
-import type { PidgeonDev } from "@patchy/integrations/dev";
+import type { PidgeonDev, PostgresDev } from "@patchy/integrations/dev";
 import type { Invocation } from "@patchy/runtime/dev";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
@@ -53,6 +53,18 @@ export const simulated = Effect.fn("DevLog.simulated")(function* (
     json
       ? encodeJson({ type: "simulated", ...write })
       : `${write.viewerId} ${write.connection} ${write.summary}: simulated in dev, nothing reached Pidgeon`
+  );
+});
+
+/**
+ * A write dev made to a local Postgres fixture database, which never reaches the connection: who
+ * made it, on which connection, and what it was.
+ */
+export const wrote = Effect.fn("DevLog.wrote")(function* (write: PostgresDev.Wrote, json: boolean) {
+  yield* Console.log(
+    json
+      ? encodeJson({ type: "wrote", ...write })
+      : `${write.viewerId} ${write.connection} ${write.summary}: wrote to the local fixture database, nothing reached ${write.connection}`
   );
 });
 

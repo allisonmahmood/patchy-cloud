@@ -84,6 +84,10 @@ const connections: Readonly<Record<string, true>> = {
   "postgres.get": true,
   "postgres.getMany": true,
   "postgres.query": true,
+  "postgres.insert": true,
+  "postgres.update": true,
+  "postgres.delete": true,
+  "postgres.execute": true,
   "posthog.query": true,
   "pidgeon.read": true,
   "pidgeon.write": true,
@@ -138,7 +142,11 @@ const writes = (op: string) =>
   Object.hasOwn(writeTable, op) ||
   op === "files.put" ||
   op === "files.delete" ||
-  op === "pidgeon.write";
+  op === "pidgeon.write" ||
+  op === "postgres.insert" ||
+  op === "postgres.update" ||
+  op === "postgres.delete" ||
+  op === "postgres.execute";
 const viewerAuthority = (op: string) =>
   Object.hasOwn(shared, op) ||
   op === "shared.files.get" ||

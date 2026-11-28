@@ -247,3 +247,138 @@ it("preserves arbitrary names without prototype mutation and narrows transport r
     generated.fixture.split("\n").every((line) => line === "" || line.startsWith("--"))
   );
 });
+
+const int = (baseName: "int4" | "int8") => ({ ...text, name: baseName, baseName, sql: baseName });
+/** A table each kind of column fills differently, and one the role may only append to. */
+const writable = (access: "read" | "write" | "sql"): typeof Snapshot.Type => ({
+  version: 2,
+  access,
+  bypassRowSecurity: false,
+  enums: [],
+  exclusions: [],
+  relations: [
+    {
+      schema: "public",
+      name: "tickets",
+      kind: "table",
+      columns: [
+        {
+          name: "id",
+          type: int("int8"),
+          nullable: false,
+          insertable: false,
+          updatable: false,
+          identity: "always"
+        },
+        {
+          name: "seq",
+          type: int("int4"),
+          nullable: false,
+          insertable: true,
+          updatable: false,
+          identity: "by_default"
+        },
+        { name: "title", type: text, nullable: false, insertable: true, updatable: true },
+        {
+          name: "status",
+          type: text,
+          nullable: false,
+          insertable: true,
+          updatable: true,
+          hasDefault: true
+        },
+        {
+          name: "shout",
+          type: text,
+          nullable: true,
+          insertable: false,
+          updatable: false,
+          generated: true
+        },
+        { name: "note", type: text, nullable: true, insertable: true, updatable: true }
+      ],
+      primaryKey: { name: "tickets_pkey", columns: ["id"] },
+      foreignKeys: [],
+      privileges: { insert: true, update: true, delete: true }
+    },
+    {
+      schema: "public",
+      name: "logs",
+      kind: "table",
+      columns: [
+        {
+          name: "id",
+          type: int("int8"),
+          nullable: false,
+          insertable: true,
+          updatable: false,
+          hasDefault: true
+        },
+        { name: "line", type: text, nullable: false, insertable: true, updatable: false }
+      ],
+      primaryKey: { name: "logs_pkey", columns: ["id"] },
+      foreignKeys: [],
+      privileges: { insert: true, update: false, delete: false }
+    }
+  ]
+});
+
+it("types writes by what each column is and what the role and access allow", () => {
+  const files: Readonly<Record<string, string>> = {
+    "sql.ts": generate(declaration, writable("sql")).client,
+    "write.ts": generate(declaration, writable("write")).client,
+    "read.ts": generate(declaration, writable("read")).client,
+    "consumer.ts": `import { createClient } from "./sql.js";
+import { createClient as writeClient } from "./write.js";
+import { createClient as readClient } from "./read.js";
+import { isPatchyError } from "patchy/client";
+const call = async () => ({ ok: true, affected: 1, rows: [] });
+const db = createClient("ops", call);
+async function use() {
+  const row = await db.tickets.insert({ title: "Printer jammed" });
+  const id: string = row.id;
+  const shout: string | null = row.shout;
+  await db.tickets.insert({ title: "Printer jammed", status: "closed", note: null, seq: 4 });
+  // @ts-expect-error the database won't fill title
+  db.tickets.insert({ status: "open" });
+  // @ts-expect-error an always-identity column takes no value
+  db.tickets.insert({ title: "x", id: "1" });
+  // @ts-expect-error a generated column takes no value
+  db.tickets.insert({ title: "x", shout: "X" });
+  const changed = await db.tickets.update({ id: "1" }, { status: "closed", note: null });
+  const status: string | undefined = changed?.status;
+  // @ts-expect-error an identity isn't updated
+  db.tickets.update({ id: "1" }, { seq: 2 });
+  const gone: boolean = await db.tickets.delete({ id: "1" });
+  await db.logs.insert({ line: "Started" });
+  // @ts-expect-error the role can't update logs
+  db.logs.update({ id: "1" }, { line: "x" });
+  // @ts-expect-error the role can't delete logs
+  db.logs.delete({ id: "1" });
+  const result = await db.execute("UPDATE tickets SET status = $1 RETURNING id", ["open"], { id: { kind: "text" } });
+  const affected: number = result.affected;
+  const first: string = result.rows[0]!.id;
+  const bare = await db.execute("DELETE FROM tickets WHERE status = $1", ["closed"]);
+  // @ts-expect-error without a shape nothing comes back
+  bare.rows[0]!.id;
+  // @ts-expect-error SQL that changes data needs the sql access
+  writeClient("ops", call).execute("DELETE FROM tickets", []);
+  await writeClient("ops", call).tickets.insert({ title: "x" });
+  // @ts-expect-error a read-only connection writes nothing
+  readClient("ops", call).tickets.insert({ title: "x" });
+  try { await db.tickets.insert({ title: "x" }); } catch (error: unknown) {
+    if (isPatchyError(error, "invalid_query", "postgres.insert")) {
+      const applied: false | "unknown" | undefined = error.details.applied;
+      const sqlstate: string = error.details.sqlstate;
+    }
+  }
+}
+`
+  };
+  assert.deepStrictEqual(typecheck(files), []);
+  const context = generate(declaration, writable("write")).context;
+  assert.include(context, "Exposes get, getMany, list, insert, update and delete.");
+  assert.include(context, "identity (by default)");
+  assert.notInclude(context, "execute(sql");
+  assert.include(generate(declaration, writable("sql")).context, "execute(sql");
+});

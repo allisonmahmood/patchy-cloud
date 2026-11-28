@@ -48,7 +48,11 @@ const input = (text: string): Execution.QueryInput => ({
 });
 
 /** Only socket acquisition is replaced: every query still uses a real native pg backend. */
-const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execution.Limits> = {}) {
+const setup = Effect.fn("test.executionSetup")(function* (
+  limits: Partial<Execution.Limits> = {},
+  /** The socket each backend uses, to watch or cut what crosses it. */
+  socket: () => Socket = () => new Socket()
+) {
   const sql = yield* SqlClient.SqlClient;
   const databases = yield* sql<{ database: string }>`SELECT current_database() AS database`;
   const database = databases[0]!.database;
@@ -91,7 +95,8 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
             authenticated.password = Redacted.value(settings.password);
             const client = new Pg.Client({
               connectionString: authenticated.toString(),
-              application_name: "patchy-execution-test"
+              application_name: "patchy-execution-test",
+              stream: socket
             });
             client.on("error", () => {});
             clients.push(client);
@@ -481,6 +486,84 @@ it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
         assert.include(bytes, { scope: "viewer", limitId: "runtime.result.bytes", value: 8388608 });
         assert.isTrue(clients[1]!.connection.stream.destroyed);
         assert.deepStrictEqual((yield* execution.query(input("SELECT 7"))).rows, [[7]]);
+      })
+  );
+
+  it.effect(
+    "a write answers applied false before COMMIT or on its refusal, unknown once its reply is lost",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql.unsafe("CREATE TABLE execution_commits (id int PRIMARY KEY)");
+        yield* sql.unsafe(
+          "CREATE TABLE execution_deferred (id int UNIQUE DEFERRABLE INITIALLY DEFERRED)"
+        );
+        // Counts each COMMIT the backend is sent; once told to, drops the reply that follows.
+        let commits = 0;
+        let lose = false;
+        let losing = false;
+        const watched = () => {
+          const socket = new Socket();
+          const write = socket.write.bind(socket);
+          const watching = ((chunk: Uint8Array | string, ...rest: Array<never>) => {
+            if (typeof chunk !== "string" && Buffer.from(chunk).includes("COMMIT")) {
+              commits++;
+              losing = lose;
+            }
+            return write(chunk, ...rest);
+          }) as typeof socket.write;
+          // Connecting puts back the prototype's write, so watch from then on.
+          const connect = socket.connect.bind(socket);
+          socket.connect = ((...args: Parameters<typeof socket.connect>) => {
+            const connecting = connect(...args);
+            socket.write = watching;
+            return connecting;
+          }) as typeof socket.connect;
+          const emit = socket.emit.bind(socket);
+          socket.emit = ((event: string | symbol, ...args: Array<unknown>) => {
+            if (event === "data" && losing) {
+              socket.destroy();
+              return true;
+            }
+            return emit(event, ...args);
+          }) as typeof socket.emit;
+          return socket;
+        };
+        const { execution, clients } = yield* setup({}, watched);
+        const write = (text: string, maxAffected = 1) =>
+          execution.write(
+            { ...input(text), maxAffected, viewerId: "usr_test", summary: "test" },
+            (result) => Effect.succeed(result.affected)
+          );
+        assert.strictEqual(yield* write("INSERT INTO execution_commits VALUES (1)"), 1);
+        assert.strictEqual(commits, 1);
+        // The statement itself refused: COMMIT was never sent.
+        const duplicate = yield* write("INSERT INTO execution_commits VALUES (1)").pipe(
+          Effect.flip
+        );
+        assert.strictEqual(duplicate.applied, false);
+        assert.strictEqual(duplicate.code, "invalid_query");
+        assert.deepInclude(duplicate.details, { sqlstate: "23505", applied: false });
+        assert.strictEqual(commits, 1);
+        // COMMIT sent and refused by the server: its own "no" means nothing changed.
+        const deferred = yield* write("INSERT INTO execution_deferred VALUES (1), (1)", 2).pipe(
+          Effect.flip
+        );
+        assert.strictEqual(deferred.applied, false);
+        assert.deepInclude(deferred.details, { sqlstate: "23505" });
+        assert.strictEqual(commits, 2);
+        // COMMIT sent, its reply lost: the change landed, and the call can't say so.
+        lose = true;
+        const lost = yield* write("INSERT INTO execution_commits VALUES (2)").pipe(Effect.flip);
+        assert.strictEqual(lost.applied, "unknown");
+        assert.strictEqual(lost.code, "source_unavailable");
+        assert.strictEqual(commits, 3);
+        assert.isTrue(clients.at(-1)!.connection.stream.destroyed);
+        assert.deepStrictEqual(
+          yield* sql<{ id: number }>`SELECT id FROM execution_commits ORDER BY id`,
+          [{ id: 1 }, { id: 2 }]
+        );
+        assert.deepStrictEqual(yield* sql`SELECT id FROM execution_deferred`, []);
       })
   );
 });
