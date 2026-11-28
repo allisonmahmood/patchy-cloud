@@ -1,7 +1,6 @@
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import { WIRE_VERSION } from "@patchy/api";
 import type { PatchInventory } from "@patchy/api";
-import { accessOf } from "@patchy/api/postgres-snapshot";
 import {
   CompanyDatabases,
   Inventory,
@@ -529,14 +528,8 @@ export const prepare = Effect.fn("DevResources.prepare")(function* (
         mode: "company",
         status: "connected",
         blockGuests: false,
-        // Dev allows what the snapshot did when `patchy dev` started, as generation read it.
-        display: {
-          host: "local",
-          port: 5432,
-          database: declaration.handle,
-          role: "fixture",
-          access: accessOf(snapshot)
-        },
+        // Dev's writes follow the snapshot's access as `patchy dev` started, never this display's.
+        display: { host: "local", port: 5432, database: declaration.handle, role: "fixture" },
         credentialRevision: 1,
         metadataRevision: declaration.revision,
         lastTestedAt: null,

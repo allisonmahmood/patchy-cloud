@@ -148,7 +148,7 @@ export class WriteFailed extends Schema.TaggedError<WriteFailed>()("PostgresWrit
   override get message() {
     return this.failure.error;
   }
-  get details() {
+  get details(): Readonly<Record<string, typeof Schema.Json.Type>> {
     return { ...this.failure.details, applied: this.applied };
   }
   get limitId() {

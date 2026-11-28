@@ -25,7 +25,8 @@ Fill `fixtures/shared-<alias>.sql` and `fixtures/postgres-<handle>.sql` with inv
 rows for `ctx.shared` tables and Postgres `ctx.connections`, and put invented shared
 files in `fixtures/shared-<alias>/`; restart after fixture or config edits. PostHog,
 Pidgeon, Attio and IMAP have no fixture: `patchy-loop` says what dev reads, and
-`../patchy-pidgeon/SKILL.md` that dev simulates Pidgeon's writes.
+`../patchy-pidgeon/SKILL.md` that dev simulates Pidgeon's writes. Postgres writes in
+dev commit to the local fixture database.
 Read `dev.log` for each call's viewer, handler, outcome and milliseconds, `ctx.log`
 output, each thrown error's message and stack, which browsers never receive, and
 each simulated Pidgeon write with its recipients and subject.
@@ -158,7 +159,7 @@ options?)` accepts `Uint8Array`, `ArrayBuffer` or `Blob`; `put(name, upload)`
 Queries and read-only actions are reads; every other mutation or action is a
 change, even one that writes nothing. So Postgres, PostHog, Pidgeon, Attio and IMAP reads
 count as reads only from a read-only action, and a read-only action can't reply,
-send or triage through Pidgeon.
+send or triage through Pidgeon, or insert, update, delete or execute through Postgres.
 
 All three kinds expose `ctx.members`, the company's member directory, once
 `pnpm patchy add members` declares `uses.members`. The command also installs
@@ -208,7 +209,9 @@ belong in actions, not subscribed queries. The host enforces this kind rule, eve
 if code bypasses the TypeScript context. A Pidgeon send takes the draft key the
 page made for that email, passed in the action's arguments; read
 `../patchy-pidgeon/SKILL.md`. Attio's reads are in `../patchy-attio/SKILL.md`, and a
-mailbox's in `../patchy-imap/SKILL.md`.
+mailbox's in `../patchy-imap/SKILL.md`. A Postgres connection whose access allows
+it writes rows, each write in its own transaction, never in the mutation's; read
+`../patchy-postgres/SKILL.md`.
 
 ### Atomic mutations
 

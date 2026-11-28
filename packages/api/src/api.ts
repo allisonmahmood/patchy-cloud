@@ -1162,6 +1162,17 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
           "details retain the source message, SQLSTATE and position. Integration attempts are " +
           "logged before execution, including denials and failures with trusted attribution; " +
           "only query logs SQL text (up to 8 KiB), never parameters. " +
+          "Where the connection's access allows, actions that aren't read-only also write: " +
+          "`postgres.insert { relation, row }`, `postgres.update { relation, key, changes }` and " +
+          "`postgres.delete { relation, key }` change one row of a keyed relation the snapshot " +
+          "records the role may change, at `write` access or more, setting `patchy.actor` to the " +
+          "viewer's email; `postgres.execute { sql, params, shape? }` runs one statement at `sql` " +
+          "access. Each runs in its own read-write transaction with a 2-second lock timeout, " +
+          "checks the connection's current access once it holds its backend, and is rolled back " +
+          "before COMMIT past 1 changed row (typed) or 1,000 (execute). Each returns `value: { ok: " +
+          "true, affected, rows }`. A failed write's `details.applied` is `false` when nothing " +
+          'changed and `"unknown"` once COMMIT was sent without an answer; writes are never ' +
+          "retried. " +
           "`pidgeon.read { connection, operation, input }` and `pidgeon.write { connection, operation, input }` " +
           "run the operations Patchy writes for one declared Pidgeon inbox, which Patchy fills in: " +
           "reads `threads.list`, `threads.get`, `messages.get`, `messages.search` and `labels.list`; " +

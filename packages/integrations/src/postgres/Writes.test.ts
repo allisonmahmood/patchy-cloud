@@ -4,7 +4,7 @@ import { assert, it } from "@effect/vitest";
 import { CURRENT_RELEASE, PostgresWritten, WIRE_VERSION } from "@patchy/api";
 import type { Snapshot } from "@patchy/api/postgres-snapshot";
 import { NodeCryptography } from "@patchy/core";
-import { Binding } from "@patchy/runtime";
+import { Binding, type Runtime } from "@patchy/runtime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
@@ -124,12 +124,10 @@ const decodeWritten = Schema.decodeUnknownEffect(PostgresWritten);
  * Handlers over a fresh PGlite database, with an audit trigger that records `patchy.actor`, at
  * the snapshot's access and the connection's current one.
  */
-const setup = Effect.fn("test.writes.setup")(function* (
-  options: {
-    readonly snapshot?: "read" | "write" | "sql";
-    readonly now?: "read" | "write" | "sql";
-  } = {}
-) {
+const setup = Effect.fn("test.writes.setup")(function* (options: {
+  readonly snapshot?: "read" | "write" | "sql";
+  readonly now?: "read" | "write" | "sql";
+}) {
   const fs = yield* FileSystem.FileSystem;
   const dataDir = yield* fs.makeTempDirectoryScoped({ prefix: "postgres-writes-" });
   const db = yield* Effect.acquireRelease(
@@ -221,12 +219,14 @@ const setup = Effect.fn("test.writes.setup")(function* (
   return { call, rows, statements };
 }, Effect.provide(NodeFileSystem.layer));
 const tickets = { relation: { schema: "public", name: "tickets" } };
-const applied = (error: unknown) => (error as { details: { applied: unknown } }).details.applied;
+/** What a refusal's details say, where it has them. */
+const detailsOf = (error: Runtime.RuntimeError) => ("details" in error ? error.details : undefined);
+const applied = (error: Runtime.RuntimeError) => detailsOf(error)?.applied;
 
 it.layer(NodeCryptography.layer, { timeout: 30_000 })("Postgres writes", (it) => {
   it.effect("inserts, updates and deletes one row each, committed, naming the viewer", () =>
     Effect.gen(function* () {
-      const { call, rows } = yield* setup();
+      const { call, rows } = yield* setup({});
       const inserted = yield* decodeWritten(
         yield* call("postgres.insert", { ...tickets, row: { title: "Printer jammed" } })
       );
@@ -265,7 +265,7 @@ it.layer(NodeCryptography.layer, { timeout: 30_000 })("Postgres writes", (it) =>
 
   it.effect("refuses what the snapshot doesn't allow before anything is sent", () =>
     Effect.gen(function* () {
-      const { call, statements } = yield* setup();
+      const { call, statements } = yield* setup({});
       for (const row of [{}, { id: "5", title: "x" }, { title: "x", unknown: 1 }, { title: 4 }]) {
         const refused = yield* call("postgres.insert", { ...tickets, row }).pipe(Effect.flip);
         assert.strictEqual(refused.code, "invalid_request");
@@ -277,7 +277,7 @@ it.layer(NodeCryptography.layer, { timeout: 30_000 })("Postgres writes", (it) =>
 
   it.effect("rolls back a typed write that changed more than one row", () =>
     Effect.gen(function* () {
-      const { call, rows } = yield* setup();
+      const { call, rows } = yield* setup({});
       const refused = yield* call("postgres.update", {
         relation: { schema: "public", name: "drifted" },
         key: { id: 1 },
@@ -294,7 +294,7 @@ it.layer(NodeCryptography.layer, { timeout: 30_000 })("Postgres writes", (it) =>
 
   it.effect("runs SQL at the sql access, refusing past 1,000 changed rows before COMMIT", () =>
     Effect.gen(function* () {
-      const { call, rows } = yield* setup();
+      const { call, rows } = yield* setup({});
       const returned = yield* decodeWritten(
         yield* call("postgres.execute", {
           sql: "UPDATE bulk SET n = n + 1 WHERE n <= $1 RETURNING n",
@@ -323,14 +323,14 @@ it.layer(NodeCryptography.layer, { timeout: 30_000 })("Postgres writes", (it) =>
         .call("postgres.insert", { ...tickets, row: { title: "x" } })
         .pipe(Effect.flip);
       assert.strictEqual(refused.code, "access_denied");
-      assert.deepInclude(refused.details, { reason: "read_only_connection", applied: false });
+      assert.deepInclude(detailsOf(refused), { reason: "read_only_connection", applied: false });
       assert.deepStrictEqual(lowered.statements, []);
       // Write allows typed writes, not SQL.
       const typed = yield* setup({ snapshot: "sql", now: "write" });
       const sql = yield* typed
         .call("postgres.execute", { sql: "DELETE FROM tickets", params: [] })
         .pipe(Effect.flip);
-      assert.deepInclude(sql.details, { reason: "read_only_connection", applied: false });
+      assert.deepInclude(detailsOf(sql), { reason: "read_only_connection", applied: false });
       assert.strictEqual((yield* typed.rows("SELECT count(*)::int AS n FROM tickets"))[0]!.n, 0);
       // A snapshot at read never offered writes, whatever the connection allows now.
       const readOnly = yield* setup({ snapshot: "read", now: "sql" });

@@ -111,10 +111,10 @@ A repo's **tier** is where its code runs, set by `tier` in `patchy.config.ts`:
   file store of a live same-company patch the viewer can open can be read by
   the company's other tier 2 patches unless its patch opted it out with
   `shared: false`) and the member directory, all read-only,
-  and company connections (Postgres, PostHog, Attio, an IMAP mailbox and GitHub
-  repositories' CI runs, job logs and pull requests, each read-only, and
-  Pidgeon, which reads one inbox's email and, when its connection allows, sends
-  it). Tools in `agent/` are what people's own agents call, as them, through
+  and company connections (PostHog, Attio, an IMAP mailbox and GitHub
+  repositories' CI runs, job logs and pull requests, each read-only; Postgres,
+  which reads and, when its connection allows, writes rows; and Pidgeon, which
+  reads one inbox's email and, when its connection allows, sends it). Tools in `agent/` are what people's own agents call, as them, through
   Patchy MCP; tier 1 has no agent tools. It cannot be shared public.
 
 Neither tier starts work with nobody there: schedules, webhooks and inbound
