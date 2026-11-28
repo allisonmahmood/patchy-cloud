@@ -131,13 +131,14 @@ export const outputSchema = (output: HandlerSchema): Output | Errors.InvalidRequ
       }
       case "object": {
         if (Object.keys(descriptor.fields).length === 0) return refuse(path);
-        const fields: Record<string, OutputSchema> = {};
+        const fields: Array<readonly [string, OutputSchema]> = [];
         for (const [name, field] of Object.entries(descriptor.fields)) {
           const schema = walk(field, path === "" ? name : `${path}.${name}`, depth + 1);
           if (isInvalidRequest(schema)) return schema;
-          fields[name] = schema;
+          fields.push([name, schema]);
         }
-        return described(Schema.Struct(fields));
+        // Each field an own key, a declared `__proto__` included, which assignment would drop.
+        return described(Schema.Struct(Object.fromEntries(fields)));
       }
       default:
         return refuse(path);

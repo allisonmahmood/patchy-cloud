@@ -601,6 +601,55 @@ describe("Anthropic text calls", () => {
       })
   );
 
+  it.effect("keeps a declared __proto__ field required, on either provider", () =>
+    Effect.gen(function* () {
+      // As the SDK sends it: an own key, not the object's prototype.
+      const output = JSON.parse(
+        '{"kind":"object","fields":{"id":{"kind":"text"},"__proto__":{"kind":"text"}}}'
+      ) as NonNullable<(typeof ModelsGenerateArgs.Type)["output"]>;
+      const sentSchema = (sent: Sent, provider: string) =>
+        (provider === "anthropic"
+          ? (sent.body.output_config as { format: { schema: unknown } }).format.schema
+          : (sent.body.text as { format: { schema: unknown } }).format.schema) as {
+          readonly required: ReadonlyArray<string>;
+          readonly properties: object;
+        };
+      const answers = {
+        anthropic: (value: unknown) => json(message([textBlock(JSON.stringify(value))])),
+        openai: (value: unknown) =>
+          json({
+            id: "resp_1",
+            object: "response",
+            created_at: 1,
+            model: "gpt-test",
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                id: "msg_1",
+                role: "assistant",
+                status: "completed",
+                content: [{ type: "output_text", text: JSON.stringify(value), annotations: [] }]
+              }
+            ],
+            usage: { input_tokens: 12, output_tokens: 7, total_tokens: 19 }
+          })
+      } as const;
+      for (const model of [target, { provider: "openai", model: "gpt-test" } as const]) {
+        const fake = provider(() => answers[model.provider]({ id: "x" }));
+        const error = failed(
+          yield* Effect.exit(
+            (yield* fake.source).generate(model, generateArgs({ output }), yield* dispatch())
+          )
+        );
+        assert.strictEqual(error.code, "shape_mismatch", model.provider);
+        const schema = sentSchema(fake.sent[0]!, model.provider);
+        assert.deepStrictEqual([...schema.required].sort(), ["__proto__", "id"], model.provider);
+        assert.isTrue(Object.hasOwn(schema.properties, "__proto__"), model.provider);
+      }
+    })
+  );
+
   it.effect("says to shorten the input when the context window cut the answer off", () =>
     Effect.gen(function* () {
       const ended = (stop: string) =>
