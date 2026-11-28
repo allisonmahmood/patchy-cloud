@@ -148,6 +148,158 @@ const warehouse: SnapshotOf<"postgres"> = {
   exclusions: []
 };
 
+const [int4, timestamptz] = [pgType("int4", "integer"), pgType("timestamptz")];
+const writes = { insert: true, update: true, delete: true };
+/**
+ * An ops desk a role may write, as discovery records it: tickets with an always-identity key,
+ * defaults and a generated column; notes the role may only add; an audit log only its trigger
+ * writes, from `patchy.actor`; and staff notes whose row security hides every row from the role.
+ */
+const opsDesk = (access: "read" | "write" | "sql"): SnapshotOf<"postgres"> => ({
+  version: 2,
+  access,
+  bypassRowSecurity: false,
+  relations: [
+    {
+      schema: "public",
+      name: "tickets",
+      kind: "table",
+      columns: [
+        {
+          name: "id",
+          type: int8,
+          nullable: false,
+          insertable: false,
+          updatable: false,
+          identity: "always"
+        },
+        { name: "title", type: text, nullable: false, insertable: true, updatable: true },
+        {
+          name: "status",
+          type: text,
+          nullable: false,
+          insertable: true,
+          updatable: true,
+          hasDefault: true
+        },
+        {
+          name: "priority",
+          type: int4,
+          nullable: false,
+          insertable: true,
+          updatable: true,
+          hasDefault: true
+        },
+        { name: "assignee", type: text, nullable: true, insertable: true, updatable: true },
+        {
+          name: "opened_at",
+          type: timestamptz,
+          nullable: false,
+          insertable: true,
+          updatable: false,
+          hasDefault: true
+        },
+        {
+          name: "title_key",
+          type: text,
+          nullable: true,
+          insertable: false,
+          updatable: false,
+          generated: true
+        }
+      ],
+      primaryKey: { name: "tickets_pkey", columns: ["id"] },
+      foreignKeys: [],
+      privileges: writes
+    },
+    {
+      schema: "public",
+      name: "ticket_notes",
+      kind: "table",
+      columns: [
+        {
+          name: "id",
+          type: int8,
+          nullable: false,
+          insertable: true,
+          updatable: false,
+          identity: "by_default"
+        },
+        { name: "ticket_id", type: int8, nullable: false, insertable: true, updatable: false },
+        { name: "body", type: text, nullable: false, insertable: true, updatable: false },
+        {
+          name: "created_at",
+          type: timestamptz,
+          nullable: false,
+          insertable: true,
+          updatable: false,
+          hasDefault: true
+        }
+      ],
+      primaryKey: { name: "ticket_notes_pkey", columns: ["id"] },
+      foreignKeys: [
+        {
+          name: "ticket_notes_ticket_id_fkey",
+          columns: ["ticket_id"],
+          target: { schema: "public", relation: "tickets", columns: ["id"] }
+        }
+      ],
+      privileges: { insert: true, update: false, delete: false }
+    },
+    {
+      schema: "public",
+      name: "audit_log",
+      kind: "table",
+      columns: [
+        {
+          name: "id",
+          type: int8,
+          nullable: false,
+          insertable: false,
+          updatable: false,
+          hasDefault: true
+        },
+        { name: "actor", type: text, nullable: true, insertable: false, updatable: false },
+        { name: "action", type: text, nullable: false, insertable: false, updatable: false },
+        { name: "ticket_id", type: int8, nullable: true, insertable: false, updatable: false },
+        {
+          name: "at",
+          type: timestamptz,
+          nullable: false,
+          insertable: false,
+          updatable: false,
+          hasDefault: true
+        }
+      ],
+      primaryKey: { name: "audit_log_pkey", columns: ["id"] },
+      foreignKeys: [],
+      privileges: { insert: false, update: false, delete: false }
+    },
+    {
+      schema: "public",
+      name: "staff_notes",
+      kind: "table",
+      columns: [
+        {
+          name: "id",
+          type: int8,
+          nullable: false,
+          insertable: true,
+          updatable: false,
+          hasDefault: true
+        },
+        { name: "body", type: text, nullable: false, insertable: true, updatable: true }
+      ],
+      primaryKey: { name: "staff_notes_pkey", columns: ["id"] },
+      foreignKeys: [],
+      privileges: writes,
+      rowSecurity: { enabled: true, forced: false, owner: false, policies: [] }
+    }
+  ],
+  enums: [],
+  exclusions: []
+});
+
 type Attribute = SnapshotOf<"attio">["objects"][number]["attributes"][number];
 const attribute = (slug: string, title: string, type: Attribute["type"]): Attribute => ({
   id: `att-${slug}`,
@@ -172,18 +324,24 @@ const saved = (
   const domain = `${scenario.company.handle}.example`;
   switch (connection.integration) {
     case "postgres": {
+      // A connection that may write gets a schema it can write, and a role named for it.
+      const access = connection.access ?? "read";
       const display = {
         host: `db.${domain}`,
         port: 5432,
         database: handle.replaceAll("-", "_"),
-        role: "patchy_reader"
+        role: access === "read" ? "patchy_reader" : "patchy_writer",
+        ...(access === "read" ? {} : { access })
       };
       return {
         target: { integration: "postgres", display },
         credentials: Redacted.make(
           `postgresql://${display.role}:${secret}@${display.host}:5432/${display.database}?sslmode=verify-full`
         ),
-        metadata: { integration: "postgres", snapshot: warehouse }
+        metadata: {
+          integration: "postgres",
+          snapshot: access === "read" ? warehouse : opsDesk(access)
+        }
       };
     }
     case "posthog": {

@@ -191,6 +191,11 @@ export const OfflineConnection = Schema.Struct({
   state: Schema.Literals(["connected", "needs-attention", "paused"]),
   /** Connected with a Pidgeon test key, so its mail stays in Pidgeon. */
   test: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * What patches may do with a Postgres connection: `write` or `sql` seeds the writable ops desk
+   * schema in place of the read-only warehouse. `read` when absent.
+   */
+  access: Schema.optionalKey(Schema.Literals(["read", "write", "sql"])),
   /** An admin kept guests off it, so patches that declare it turn their guests away. */
   blockGuests: Schema.optionalKey(Schema.Literal(true)),
   /** An IMAP mailbox's server, such as Gmail's; `mail.<company handle>.example` when absent. */
@@ -389,11 +394,12 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
           connection.integration === "posthog" ||
           connection.integration === "pidgeon")) ||
       (connection.test === true && connection.integration !== "pidgeon") ||
-      (connection.suspended === true && connection.integration !== "github")
+      (connection.suspended === true && connection.integration !== "github") ||
+      (connection.access !== undefined && connection.integration !== "postgres")
   );
   if (reasonless !== undefined)
     return yield* invalid(
-      `${reasonless.integration}/${reasonless.handle} ${reasonless.test === true ? "can't have a test key: only Pidgeon's do" : reasonless.suspended === true ? "can't be suspended: only GitHub's are" : "has no reason of its integration's to need attention"}.`
+      `${reasonless.integration}/${reasonless.handle} ${reasonless.test === true ? "can't have a test key: only Pidgeon's do" : reasonless.suspended === true ? "can't be suspended: only GitHub's are" : reasonless.access !== undefined ? "can't have an access: only Postgres's do" : "has no reason of its integration's to need attention"}.`
     );
   const misread = offlineConnections(scenario).find(
     (connection) =>

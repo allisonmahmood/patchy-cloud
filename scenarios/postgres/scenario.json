@@ -1,0 +1,38 @@
+{
+  "company": {
+    "name": "Fennel Freight",
+    "handle": "fennel"
+  },
+  "people": [
+    {
+      "key": "allison",
+      "name": "Allison Mahmood",
+      "email": "allison@fennel.example",
+      "role": "admin"
+    },
+    {
+      "key": "priya",
+      "name": "Priya Raman",
+      "email": "priya@fennel.example",
+      "role": "member"
+    }
+  ],
+  "publisher": "allison",
+  "connections": [
+    {
+      "integration": "postgres",
+      "handle": "ops",
+      "description": "Fennel's ops desk: warehouse support tickets, their notes and the audit log.",
+      "state": "connected",
+      "access": "sql"
+    }
+  ],
+  "patches": [
+    {
+      "repo": "ops-desk",
+      "tier": 2,
+      "connections": ["postgres/ops"],
+      "description": "The warehouse's open support tickets, highest priority first."
+    }
+  ]
+}
