@@ -37,11 +37,15 @@ const call = (env: Record<string, string>) =>
       beforeSend: Effect.succeed(Redacted.make("sk-stored-key"))
     };
     const generated = yield* Effect.exit(
-      source.generate({ model: "gpt-5-mini" }, { input: "hello", maxOutputTokens: 16 }, dispatch)
+      source.generate(
+        { provider: "openai", model: "gpt-5-mini" },
+        { input: "hello", maxOutputTokens: 16 },
+        dispatch
+      )
     );
     const decided = yield* Effect.exit(
       source.decide(
-        { model: "gpt-6-luna" },
+        { provider: "openai", model: "gpt-6-luna" },
         { input: "hello", questions: { spam: { type: "yesNo", instructions: "It is spam." } } },
         dispatch
       )
@@ -69,7 +73,7 @@ it.effect("without the fake's address, a dev instance's model calls go nowhere",
 it.effect("with an address off loopback, a dev instance doesn't start its model calls", () =>
   Effect.gen(function* () {
     const { value, seen } = yield* watchingFetch(
-      Effect.exit(call({ PATCHY_DEV_MODELS_URL: "https://api.openai.com/v1" }))
+      Effect.exit(call({ PATCHY_DEV_MODELS_URL: "https://api.openai.com" }))
     );
     assert.deepStrictEqual(seen, []);
     assert.isTrue(Exit.isFailure(value));
@@ -78,7 +82,7 @@ it.effect("with an address off loopback, a dev instance doesn't start its model 
 
 it.effect("with the fake's loopback address, a dev instance calls only that", () =>
   Effect.gen(function* () {
-    const { seen } = yield* watchingFetch(call({ PATCHY_DEV_MODELS_URL: "http://127.0.0.1:9/v1" }));
+    const { seen } = yield* watchingFetch(call({ PATCHY_DEV_MODELS_URL: "http://127.0.0.1:9" }));
     assert.isTrue(seen.length > 0);
     assert.isTrue(seen.every((url) => url.startsWith("http://127.0.0.1:9/v1/")));
   })

@@ -1,0 +1,435 @@
+/**
+ * The wire every provider's adapter sends a call over and reads its answer from. One request per
+ * call, never retried, never following a redirect, sent only after the caller's last check passes
+ * immediately before dispatch, and only with at least `models.send.floor` left; the connection is
+ * closed `models.cutoff` before the action's deadline. At most `models.answer.bytes` of any answer
+ * is read, a refusal's included, and the answer's own status, stop reason and usage are read from
+ * those bytes before anything decodes them as typed output, so a cut-off, a refusal or a partial
+ * answer that looks complete is never returned as a success.
+ *
+ * Each adapter brings its provider's client and a `Reading`: how its 2xx answers are read, what
+ * they say was counted, and which refusals are a spending limit. The rest is the same for all.
+ */
+import type { ModelUsage } from "@patchy/api";
+import { registry } from "@patchy/limits/registry";
+import type * as AiError from "effect/ai/AiError";
+import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Errors from "./Errors.js";
+import type * as Source from "./Source.js";
+
+const REQUEST_BYTES = registry["models.request.bytes"].default;
+const ANSWER_BYTES = registry["models.answer.bytes"].default;
+const FLOOR_MS = registry["models.send.floor"].default;
+const CUTOFF_MS = registry["models.cutoff"].default;
+
+/** A refusal's body, read leniently: its type, and its code, OpenAI's or Anthropic's. */
+const ErrorBody = Schema.Struct({
+  error: Schema.Struct({
+    type: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    /** OpenAI's `error.code`. */
+    code: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    /** Anthropic's `error.details.error_code`. */
+    details: Schema.optionalKey(
+      Schema.NullOr(Schema.Struct({ error_code: Schema.optionalKey(Schema.NullOr(Schema.String)) }))
+    )
+  })
+});
+const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody));
+const utf8 = new TextDecoder();
+
+/** One call's view of the wire, which its outcome is decided from; `A` is a 2xx answer as read. */
+export interface Wire<E, A> {
+  /** The caller's check, the floor or the request bound refused: nothing was sent. */
+  refused?: Errors.CallError | E;
+  /** An answer was past `models.answer.bytes`, with the status it came with. */
+  oversized?: { readonly status: number };
+  /** The answer's HTTP status, and what it said, once read. */
+  status?: number;
+  retryAfter?: number;
+  error?: { readonly type?: string; readonly code?: string };
+  envelope?: A;
+}
+
+/** What a provider's adapter tells the wire about its answers. */
+export interface Reading<A> {
+  /** A 2xx answer's body as the provider documents it, read leniently; undefined if it isn't. */
+  readonly envelope: (body: string) => A | undefined;
+  /** What the provider counted, from that reading; unknown counts are null. */
+  readonly usage: (envelope: A | undefined) => ModelUsage;
+  /** Whether a refusal is the account's credit, spend or usage limit, which waiting doesn't clear. */
+  readonly quota: (status: number, error: Wire<unknown, A>["error"]) => boolean;
+}
+
+/** A token count as the provider said it, or null when it didn't say one Patchy can read. */
+export const tokens = (value: number | null | undefined): number | null =>
+  value === undefined || value === null || !Number.isSafeInteger(value) || value < 0 ? null : value;
+
+/** `Retry-After` in seconds, at least 1, from a number of seconds or an HTTP date; none if neither. */
+const retryAfter = (value: string | undefined, now: number) => {
+  if (value === undefined || value.trim() === "") return undefined;
+  const seconds = /^\d+$/.test(value.trim()) ? Number(value) : (Date.parse(value) - now) / 1_000;
+  return Number.isFinite(seconds) ? Math.max(1, Math.ceil(seconds)) : undefined;
+};
+/**
+ * Final statuses whose response has no body, which a rebuilt response must not be given. Fetch
+ * never surfaces an interim 1xx; any status a `Response` can't carry is refused before rebuilding.
+ */
+const bodyless = new Set([204, 205, 304]);
+
+/**
+ * Codes the runtime's fetch reports, on the error or one of its causes, for a failure before any
+ * byte of the request was written: the name didn't resolve, the connection was refused, or the
+ * server's certificate failed verification during the handshake. Node puts the code on the
+ * error's cause and Bun on the error itself; both use these. The list is deliberately
+ * conservative: anything else, a reset, a timeout or a handshake that failed another way
+ * included, may have come after the request left, so it stays ambiguous and counts as sent.
+ *
+ * It reads the one failure fetch reports. A runtime that resends a request by itself hides the
+ * first attempt: Node's fetch resends after a 421, so an origin that read the request, answered
+ * 421 and then stopped listening would be reported here as unsent. Bun, which production runs,
+ * does not resend a POST. No provider behaves that way; it is the known limit of asking fetch.
+ */
+const beforeWrite = new Set([
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "DEPTH_ZERO_SELF_SIGNED_CERT",
+  "SELF_SIGNED_CERT_IN_CHAIN",
+  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
+  "CERT_HAS_EXPIRED",
+  "CERT_NOT_YET_VALID",
+  "ERR_TLS_CERT_ALTNAME_INVALID"
+]);
+/**
+ * Every code on an error, its causes and an aggregate's errors. `undefined` when it can't all be
+ * read: a member of an aggregate that carries no code, or a chain deeper than a few levels.
+ */
+const codesOf = (error: unknown, depth = 0): ReadonlyArray<string> | undefined => {
+  if (!Predicate.isObject(error)) return [];
+  if (depth > 6) return undefined;
+  const codes = "code" in error && typeof error.code === "string" ? [error.code] : [];
+  for (const member of "errors" in error && Array.isArray(error.errors) ? error.errors : []) {
+    const inner = codesOf(member, depth + 1);
+    if (inner === undefined || inner.length === 0) return undefined;
+    codes.push(...inner);
+  }
+  const cause = "cause" in error ? codesOf(error.cause, depth + 1) : [];
+  return cause === undefined ? undefined : [...codes, ...cause];
+};
+/** Whether a transport failure proves the request was never written. */
+const neverWritten = (error: HttpClientError.HttpClientError) => {
+  if (error.reason._tag !== "TransportError") return false;
+  const codes = codesOf(error.reason.cause);
+  return codes !== undefined && codes.length > 0 && codes.every((code) => beforeWrite.has(code));
+};
+
+/** A transport failure carrying nothing; the refusal it stands for waits in the wire. */
+const withheld = (request: HttpClientRequest.HttpClientRequest) =>
+  new HttpClientError.HttpClientError({
+    reason: new HttpClientError.TransportError({ request, description: "Not sent." })
+  });
+
+/** Reads the body under the bound, records what it says, and hands on a response over it. */
+const collect = <E, A>(
+  response: HttpClientResponse.HttpClientResponse,
+  wire: Wire<E, A>,
+  reading: Reading<A>
+) =>
+  Effect.gen(function* () {
+    const over = () => {
+      wire.oversized = { status: response.status };
+      return new HttpClientError.HttpClientError({
+        reason: new HttpClientError.DecodeError({
+          request: response.request,
+          response,
+          description: "The answer is past models.answer.bytes."
+        })
+      });
+    };
+    wire.status = response.status;
+    // A status no `Response` can carry is never rebuilt: it reads as the provider's failure.
+    if (response.status < 200 || response.status > 599)
+      return yield* Effect.fail(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.DecodeError({
+            request: response.request,
+            response,
+            description: "The answer's status is not a final HTTP status."
+          })
+        })
+      );
+    const declared = Number(response.headers["content-length"]);
+    if (Number.isFinite(declared) && declared > ANSWER_BYTES) return yield* Effect.fail(over());
+    const read = yield* response.stream.pipe(
+      Stream.runFoldEffect(
+        () => ({ bytes: 0, chunks: [] as Uint8Array[] }),
+        (state, chunk) => {
+          if (state.bytes + chunk.byteLength > ANSWER_BYTES) return Effect.fail(over());
+          state.bytes += chunk.byteLength;
+          state.chunks.push(chunk);
+          return Effect.succeed(state);
+        }
+      ),
+      // A redirect or a refusal may come with no body at all.
+      Effect.catchTags({
+        HttpClientError: (error) =>
+          error.reason._tag === "EmptyBodyError"
+            ? Effect.succeed({ bytes: 0, chunks: [] as Uint8Array[] })
+            : Effect.fail(error)
+      })
+    );
+    const body = new Uint8Array(read.bytes);
+    let offset = 0;
+    for (const chunk of read.chunks) {
+      body.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const decoded = utf8.decode(body);
+    if (response.status >= 200 && response.status < 300) wire.envelope = reading.envelope(decoded);
+    else {
+      const retry = retryAfter(response.headers["retry-after"], yield* Clock.currentTimeMillis);
+      if (retry !== undefined) wire.retryAfter = retry;
+      const error = Option.getOrUndefined(decodeErrorBody(decoded))?.error;
+      const code = error?.code ?? error?.details?.error_code;
+      wire.error = {
+        ...(typeof error?.type === "string" ? { type: error.type } : {}),
+        ...(typeof code === "string" ? { code } : {})
+      };
+    }
+    return HttpClientResponse.fromWeb(
+      response.request,
+      new Response(bodyless.has(response.status) ? null : body, {
+        status: response.status,
+        headers: { ...response.headers }
+      })
+    );
+  });
+
+/**
+ * The provider client's `transformClient`. Before dispatch: the bound on the request, the
+ * caller's final check, which answers the key to send, then the floor on what is left of the
+ * action, so a check that takes long can't send late. The key goes as a bearer token, the one
+ * credential. Each request is owned by a scope that spans its answer's reading and aborts it on
+ * the way out, so a stalled or oversized body never outlives the call or its permits. The
+ * answer, a refusal's body included, which arrives as a failure holding an unread body after the
+ * client's status filter, is read under its bound.
+ */
+export const guarded =
+  <E, A>(wire: Wire<E, A>, dispatch: Source.Dispatch<E>, reading: Reading<A>) =>
+  (client: HttpClient.HttpClient): HttpClient.HttpClient =>
+    client.pipe(
+      HttpClient.mapRequestEffect((request) =>
+        Effect.gen(function* () {
+          const bytes = request.body._tag === "Uint8Array" ? request.body.body.byteLength : 0;
+          if (bytes > REQUEST_BYTES) {
+            wire.refused = new Errors.TooLarge({ limitId: "models.request.bytes" });
+            return yield* Effect.fail(withheld(request));
+          }
+          const checked = yield* Effect.exit(dispatch.beforeSend);
+          if (Exit.isFailure(checked)) {
+            const error = Cause.findErrorOption(checked.cause);
+            // Interrupted or a defect: no refusal to keep, and nothing was sent.
+            if (Option.isNone(error)) return yield* Effect.orDie(Effect.failCause(checked.cause));
+            wire.refused = error.value;
+            return yield* Effect.fail(withheld(request));
+          }
+          const left = dispatch.deadline - (yield* Clock.currentTimeMillis);
+          if (left < FLOOR_MS) {
+            wire.refused = new Errors.Timeout({ sent: false, milliseconds: Math.max(0, left) });
+            return yield* Effect.fail(withheld(request));
+          }
+          return HttpClientRequest.bearerToken(request, Redacted.value(checked.value));
+        })
+      ),
+      HttpClient.withScope,
+      HttpClient.transformResponse((effect) =>
+        Effect.scoped(
+          effect.pipe(
+            Effect.flatMap((response) => collect(response, wire, reading)),
+            Effect.catchTags({
+              HttpClientError: (error) =>
+                error.reason._tag === "StatusCodeError"
+                  ? Effect.flatMap(collect(error.reason.response, wire, reading), (response) =>
+                      Effect.fail(
+                        new HttpClientError.HttpClientError({
+                          reason: new HttpClientError.StatusCodeError({
+                            request: error.reason.request,
+                            response
+                          })
+                        })
+                      )
+                    )
+                  : Effect.fail(error)
+            })
+          )
+        )
+      )
+    );
+
+/**
+ * The transport under a provider's client: the process's HTTP client, receiving the request once
+ * every check before it has passed. `sent` turns true as the request reaches it, where its bytes
+ * can leave, and back to false on a failure that proves nothing was written.
+ */
+export const transport = (http: HttpClient.HttpClient, attempt: Source.Attempt) =>
+  Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.makeWith(
+      (
+        prepared: Effect.Effect<
+          HttpClientRequest.HttpClientRequest,
+          HttpClientError.HttpClientError
+        >
+      ) =>
+        Effect.flatMap(prepared, (request) =>
+          Effect.suspend(() => {
+            attempt.sent = true;
+            return http.execute(request).pipe(
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  if (neverWritten(error)) attempt.sent = false;
+                })
+              )
+            );
+          })
+        ),
+      (request: HttpClientRequest.HttpClientRequest) => Effect.succeed(request)
+    )
+  );
+
+/**
+ * Sends under the cut-off, never following a redirect, without trace context, and with no
+ * spans: Effect's own would keep the provider's error text, which can echo the key or the
+ * input, and the answer. The host's `model` event is the call's record.
+ */
+export const sending = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  dispatch: Source.Dispatch<unknown>
+) =>
+  Effect.gen(function* () {
+    const started = yield* Clock.currentTimeMillis;
+    const window = Math.max(0, dispatch.deadline - CUTOFF_MS - started);
+    return yield* effect.pipe(
+      Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+      Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+      Effect.timeoutOrElse({
+        duration: window,
+        orElse: () =>
+          Effect.fail(new Errors.Timeout({ sent: dispatch.attempt.sent, milliseconds: window }))
+      }),
+      Effect.withTracerEnabled(false)
+    );
+  });
+
+/** A refusal by HTTP status, in Patchy's codes; the provider's words stay in the cause. */
+const byStatus = <A>(
+  status: number,
+  wire: Wire<unknown, A>,
+  cause: unknown,
+  reading: Reading<A>
+): Errors.CallError => {
+  const upstream = { upstreamStatus: status };
+  const redacted = Redacted.make(cause);
+  if (reading.quota(status, wire.error)) return new Errors.RateLimited({ limit: "quota" });
+  if (status === 401 || status === 403)
+    return new Errors.Unavailable({ reason: "key", sent: true, ...upstream, cause: redacted });
+  if (status === 429)
+    return new Errors.RateLimited({
+      limit: "requests",
+      ...(wire.retryAfter === undefined ? {} : { retryAfterSeconds: wire.retryAfter })
+    });
+  if (status >= 400 && status < 500)
+    return new Errors.InvalidRequest({
+      reason: "provider",
+      sent: true,
+      ...upstream,
+      cause: redacted
+    });
+  // A redirect, never followed, and every server failure.
+  return new Errors.Unavailable({
+    reason: "provider",
+    sent: true,
+    ...upstream,
+    ...(wire.retryAfter === undefined ? {} : { retryAfterSeconds: wire.retryAfter }),
+    cause: redacted
+  });
+};
+
+/** A failed request in Patchy's codes: what the wire saw decides, the client's error comes last. */
+export const failure = <E, A>(
+  error: AiError.AiError,
+  wire: Wire<E, A>,
+  attempt: Source.Attempt,
+  reading: Reading<A>
+): Errors.CallError | E => {
+  if (wire.refused !== undefined) return wire.refused;
+  if (wire.oversized !== undefined)
+    return new Errors.TooLarge({
+      limitId: "models.answer.bytes",
+      ...(wire.oversized.status >= 300 ? { upstreamStatus: wire.oversized.status } : {})
+    });
+  if (wire.status !== undefined && (wire.status < 200 || wire.status >= 300))
+    return byStatus(wire.status, wire, error, reading);
+  if (wire.status === undefined)
+    return new Errors.Unavailable({
+      reason: "unreachable",
+      sent: attempt.sent,
+      cause: Redacted.make(error)
+    });
+  return new Errors.Unavailable({
+    reason: "answer",
+    sent: true,
+    usage: reading.usage(wire.envelope),
+    cause: Redacted.make(error)
+  });
+};
+
+/**
+ * Why a call's answer can't be read, or undefined when it is a 2xx answer read whole under its
+ * bound: then its own ending decides, and only a completed one is read for its content.
+ */
+export const unanswered = <X, E, A>(
+  exit: Exit.Exit<X, AiError.AiError>,
+  wire: Wire<E, A>,
+  attempt: Source.Attempt,
+  reading: Reading<A>
+): Errors.CallError | E | undefined => {
+  if (
+    wire.refused === undefined &&
+    wire.oversized === undefined &&
+    wire.status !== undefined &&
+    wire.status >= 200 &&
+    wire.status < 300
+  )
+    return undefined;
+  const usage = reading.usage(wire.envelope);
+  return Exit.isSuccess(exit)
+    ? new Errors.Unavailable({ reason: "answer", sent: true, usage })
+    : Option.match(Cause.findErrorOption(exit.cause), {
+        onNone: () => new Errors.Unavailable({ reason: "answer", sent: true, usage }),
+        onSome: (error) => failure(error, wire, attempt, reading)
+      });
+};
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
+/**
+ * The input as the model reads it: a string as it is, anything else as JSON text. Sent as text, an
+ * object under a decision's image key is never sent as an image.
+ */
+export const inputText = (input: typeof Schema.Json.Type) =>
+  typeof input === "string" ? input : encodeJson(input);

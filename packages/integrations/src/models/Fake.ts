@@ -59,7 +59,7 @@ export interface Entry {
 }
 
 export interface Fake {
-  /** The base URL a Source is made at, ending in `/v1`. */
+  /** The origin a Source is made at (`Source.makeAt`); each provider's paths are under it. */
   readonly url: string;
   /** Every request so far, oldest first. */
   readonly entries: ReadonlyArray<Entry>;
@@ -450,7 +450,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
         const port = typeof address === "object" && address !== null ? address.port : 0;
         resume(
           Effect.succeed({
-            url: `http://127.0.0.1:${port}/v1`,
+            url: `http://127.0.0.1:${port}`,
             entries,
             open: () => open,
             close: () =>

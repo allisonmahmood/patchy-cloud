@@ -92,8 +92,8 @@ const provider = (answer: (sent: Sent) => Response | "hang") => {
   return { sent, source: Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client)) };
 };
 
-const target: Source.Target = { model: "gpt-test" };
-const deciding: Source.Target = { model: "gpt-6-luna" };
+const target: Source.Target = { provider: "openai", model: "gpt-test" };
+const deciding: Source.Target = { provider: "openai", model: "gpt-6-luna" };
 const dispatch = (
   deadlineMs = 60_000,
   beforeSend: Effect.Effect<Redacted.Redacted<string>, Errors.CallError> = Effect.succeed(
@@ -913,7 +913,7 @@ describe("OpenAI's transport", () => {
       );
       const address = server.address();
       const port = typeof address === "object" && address !== null ? address.port : 0;
-      const source = yield* Source.makeAt(`http://127.0.0.1:${port}/v1`).pipe(
+      const source = yield* Source.makeAt(`http://127.0.0.1:${port}`).pipe(
         Effect.provide(FetchHttpClient.layer)
       );
       const error = failed(
@@ -943,7 +943,7 @@ describe("OpenAI's transport", () => {
           );
         });
       });
-      const source = yield* Source.makeAt(`http://127.0.0.1:${port}/v1`).pipe(
+      const source = yield* Source.makeAt(`http://127.0.0.1:${port}`).pipe(
         Effect.provide(FetchHttpClient.layer)
       );
       const call = yield* dispatch();

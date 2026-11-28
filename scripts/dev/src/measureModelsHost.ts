@@ -65,7 +65,7 @@ await Effect.runPromise(
         () =>
           Effect.exit(
             sourceOf.generate(
-              { model: "gpt-5-mini" },
+              { provider: "openai", model: "gpt-5-mini" },
               { instructions: "Measure.", input, maxOutputTokens: 4000 },
               {
                 deadline: Date.now() + 60_000,

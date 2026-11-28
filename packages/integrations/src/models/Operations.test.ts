@@ -899,7 +899,7 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
       // The real fetch, at a port nobody listens on.
       const refused = yield* relay(scene, {
         sent: [],
-        source: Source.makeAt(`http://127.0.0.1:${port}/v1`).pipe(
+        source: Source.makeAt(`http://127.0.0.1:${port}`).pipe(
           Effect.provide(FetchHttpClient.layer)
         )
       });
