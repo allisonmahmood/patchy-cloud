@@ -766,7 +766,8 @@ describe("Anthropic text calls", () => {
               type: "server_tool_use",
               id: "srvtoolu_1",
               name: "web_search",
-              input: { query: "toner" }
+              input: { query: "toner" },
+              caller: { type: "direct" }
             },
             textBlock("Fine.")
           ])
