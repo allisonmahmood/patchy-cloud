@@ -74,7 +74,12 @@ export const Display = Schema.Struct({
   host: Schema.String,
   port: Schema.Int,
   database: Schema.String,
-  role: Schema.String
+  role: Schema.String,
+  /**
+   * Patchy's own setting: what patches may do now, whatever more the role could. Every published
+   * write checks it; absent, as on connections from before writes, is `read`.
+   */
+  access: Schema.optionalKey(Metadata.Access)
 });
 
 /** This is an administration source, not an operation handler or a platform database client. */

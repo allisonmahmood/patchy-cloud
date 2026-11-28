@@ -185,7 +185,8 @@ const about = (
         source: PostgresPage.source(connection),
         facts: PostgresPage.facts(connection),
         credential: PostgresPage.credential(connection),
-        target: PostgresPage.target(connection)
+        target: PostgresPage.target(connection),
+        access: PostgresPage.allowed(connection)
       };
     case "posthog":
       return {
