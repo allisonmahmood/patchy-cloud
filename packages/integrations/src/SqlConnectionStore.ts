@@ -2449,6 +2449,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           Effect.gen(function* () {
             yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
             const credential = "credential" in input ? yield* input.credential : undefined;
+            // A key that stopped working answers first, from this same snapshot.
+            if (credential === false) return { credential } as const;
             const found = yield* connectionRow({
               companyId: input.companyId,
               id: input.roleId,
@@ -2479,6 +2481,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             return { role, provider, stored, builder, credential };
           })
         );
+        if (read.credential === false)
+          return { credential: false } satisfies ConnectionStore.ModelCall;
         const key =
           read.stored === undefined ? undefined : yield* keys.decrypt(read.stored, read.stored);
         return {
@@ -2496,7 +2500,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   createdBy: read.provider.createdBy
                 },
           builderCanUse: read.builder,
-          ...(read.credential === undefined ? {} : { credential: read.credential }),
+          ...(read.credential === true ? { credential: true } : {}),
           ...(key === undefined ? {} : { key })
         } satisfies ConnectionStore.ModelCall;
       },

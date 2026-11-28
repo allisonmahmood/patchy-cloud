@@ -152,15 +152,20 @@ export const ModelProvider = Schema.Struct({
 });
 export type ModelProvider = typeof ModelProvider.Type;
 /** A model call's role, provider and builder authority, as `modelCall` read them together. */
-export interface ModelCall {
+export interface ModelRead {
   readonly role: ModelsConnection;
   readonly provider: ModelProvider | undefined;
   /** Whether the call's builder may build with the role: the patch's owner, or dev's person. */
   readonly builderCanUse: boolean;
-  /** A `patchy dev` call's: whether its machine key still authenticates its person. */
-  readonly credential?: boolean;
+  /** A `patchy dev` call's machine key still authenticates its person. */
+  readonly credential?: true;
   readonly key?: Redacted.Redacted<string>;
 }
+/**
+ * What `modelCall` read: the role and the rest, or, for a `patchy dev` call whose machine key no
+ * longer authenticates its person, only that, whatever became of the role or its key.
+ */
+export type ModelCall = ModelRead | { readonly credential: false };
 /**
  * Whose authority a model call rests on: a published call's patch, by its current owner, or a
  * `patchy dev` call's person, the one its machine token identifies, with the read of whether that

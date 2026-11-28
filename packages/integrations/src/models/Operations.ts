@@ -115,21 +115,19 @@ const read = (
   });
 
 /**
- * Why a call can't go to the role as read, or nothing: a dev builder's key that stopped working
- * first; gone or paused refuses as any connection does, a provider this release doesn't know is
- * unavailable, then the builder's authority, the call's kind and the guest policy for `guest`,
- * the viewer as the door last answered. A caller who named the role itself is refused for
- * authority before the provider shows.
+ * Why a call can't go to the role as read, or nothing: gone or paused refuses as any connection
+ * does, a provider this release doesn't know is unavailable, then the builder's authority, the
+ * call's kind and the guest policy for `guest`, the viewer as the door last answered. A caller
+ * who named the role itself is refused for authority before the provider shows.
  */
 const refusalOf = (
-  found: ConnectionStore.ModelCall,
+  found: ConnectionStore.ModelRead,
   declared: { readonly handle: string },
   op: Op,
   guest: boolean,
   authorityFirst: boolean
 ): Runtime.RuntimeError | undefined => {
   const { role, provider } = found;
-  if (found.credential === false) return new Errors.DevKeyRefused();
   if (role.handle !== declared.handle || role.status !== "connected")
     return new Runtime.AccessDenied({});
   if (authorityFirst && !found.builderCanUse) return new Runtime.AccessDenied({});
@@ -204,6 +202,8 @@ const call = <A extends { readonly usage: ModelUsage }>(
     yield* WideEvents.enrich({ roleId: declared.id });
     // The first check, before the call takes any capacity.
     const first = yield* read(caller, declared, false);
+    // A dev builder's key that stopped working answers first, whatever else is the case.
+    if (first.credential === false) return yield* new Errors.DevKeyRefused();
     const refused = refusalOf(first, declared, op, caller.guest, caller.authorityFirst);
     if (refused !== undefined) return yield* Effect.fail(refused);
     const provider = first.provider!;
