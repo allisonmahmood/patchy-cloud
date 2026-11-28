@@ -470,6 +470,46 @@ describe("Anthropic text calls", () => {
       }
     })
   );
+
+  it.effect(
+    "sends an output past the documented union limit as a request for JSON, in one request",
+    () =>
+      Effect.gen(function* () {
+        /** An object of `count` required fields, each a nullable text: one union each. */
+        const nullable = (count: number) => ({
+          kind: "object" as const,
+          fields: Object.fromEntries(
+            Array.from({ length: count }, (_, index) => [
+              `field${index}`,
+              { kind: "nullable" as const, value: { kind: "text" as const } }
+            ])
+          )
+        });
+        const answer = (count: number) =>
+          JSON.stringify(
+            Object.fromEntries(Array.from({ length: count }, (_, index) => [`field${index}`, null]))
+          );
+        for (const [count, native] of [
+          [16, true],
+          [17, false]
+        ] as const) {
+          const fake = provider(() => json(message([textBlock(answer(count))])));
+          const value = yield* (yield* fake.source).generate(
+            target,
+            generateArgs({ output: nullable(count) }),
+            yield* dispatch()
+          );
+          assert.strictEqual(Object.keys((value as { value: object }).value).length, count);
+          assert.strictEqual(fake.sent.length, 1, `${count}: one request`);
+          const { body } = fake.sent[0]!;
+          assert.strictEqual("output_config" in body, native, `${count}: native`);
+          const system = body.system as ReadonlyArray<{ readonly text: string }>;
+          assert.strictEqual(system.length, native ? 1 : 2, `${count}: the ask for JSON`);
+          if (!native) assert.include(system[1]!.text, "It must match this JSON Schema:");
+          assert.notProperty(body, "tools");
+        }
+      })
+  );
 });
 
 describe("Anthropic refusals", () => {

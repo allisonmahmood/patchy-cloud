@@ -11,10 +11,11 @@
  * content: `refusal` is `model_refused`, `max_tokens` and `model_context_window_exceeded` are
  * `output_truncated`, `end_turn` is an answer, and any other stop is `source_unavailable`. The
  * answer is the text of its `text` blocks; the thinking blocks Claude 5 models return by default,
- * and their signatures, are never read. A typed output goes as native structured output
- * (`output_config.format`) to the models documented for it, and to any other as a request for
- * JSON in the instructions, never as a tool; either way the text is checked on the host, matching
- * an enum's value without regard to case, as the documentation says to.
+ * and their signatures, are never returned or recorded. A typed output goes as native structured
+ * output (`output_config.format`) to the models documented for it, within the documented schema
+ * limits, and otherwise as a request for JSON in the instructions, never as a tool; either way the
+ * text is checked on the host, matching an enum's value without regard to case, as the
+ * documentation says to.
  */
 import type {
   HandlerSchema,
@@ -211,13 +212,47 @@ const typedValue = (schema: Source.Output, output: HandlerSchema, text: string) 
     Schema.decodeUnknownOption(schema, { onExcessProperty: "error" })(declaredCase(output, parsed))
   );
 
-/** What a model without native structured output is asked, as its own instructions. */
-const askForJson = (schema: Source.Output) =>
+/** A typed output as the JSON Schema Anthropic is sent, natively or in the ask for JSON. */
+const jsonSchemaOf = (schema: Source.Output) =>
   Effect.try({
-    try: () =>
-      `Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ${encodeJson(toCodecAnthropic(schema).jsonSchema)}`,
+    try: () => toCodecAnthropic(schema).jsonSchema,
     catch: () => new Errors.InvalidRequest({ reason: "output", sent: false })
   });
+
+/**
+ * The explicit limits structured outputs put on a request's schemas, from the documentation's
+ * schema complexity limits: parameters not listed in `required`, and parameters that use `anyOf`
+ * or a list of types. Past either the API answers 400, so such a schema goes as the ask for JSON.
+ */
+const OPTIONAL_LIMIT = 24;
+const UNION_LIMIT = 16;
+const isNode = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+/** Whether a JSON Schema is within those limits, every nested schema counting toward them. */
+const withinLimits = (jsonSchema: unknown) => {
+  let optional = 0;
+  let unions = 0;
+  const walk = (node: unknown): void => {
+    if (!isNode(node)) return;
+    if (Array.isArray(node.anyOf) || Array.isArray(node.type)) unions++;
+    const required = Array.isArray(node.required) ? node.required : [];
+    for (const [name, property] of Object.entries(isNode(node.properties) ? node.properties : {})) {
+      if (!required.includes(name)) optional++;
+      walk(property);
+    }
+    walk(node.items);
+    for (const branches of [node.anyOf, node.allOf])
+      if (Array.isArray(branches)) branches.forEach(walk);
+    for (const definitions of [node.$defs, node.definitions])
+      if (isNode(definitions)) Object.values(definitions).forEach(walk);
+  };
+  walk(jsonSchema);
+  return optional <= OPTIONAL_LIMIT && unions <= UNION_LIMIT;
+};
+
+/** What a model is asked when its output can't go natively, as its own instructions. */
+const askForJson = (jsonSchema: unknown) =>
+  `Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ${encodeJson(jsonSchema)}`;
 
 /**
  * Anthropic's adapter over the process's HTTP client, at `origin`. A published call passes the
@@ -261,8 +296,12 @@ export const make = Effect.fn("ModelsAnthropic.make")(function* (origin: string)
     dispatch: Source.Dispatch<E>
   ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
     Effect.gen(function* () {
-      const native = schema !== undefined && structured.includes(target.model);
-      const ask = schema === undefined || native ? undefined : yield* askForJson(schema);
+      const jsonSchema = schema === undefined ? undefined : yield* jsonSchemaOf(schema);
+      // Natively only to a model documented for it, and only within the documented limits; any
+      // other typed output is asked for as JSON, in the one request.
+      const native =
+        jsonSchema !== undefined && structured.includes(target.model) && withinLimits(jsonSchema);
+      const ask = jsonSchema === undefined || native ? undefined : askForJson(jsonSchema);
       // Instructions and Patchy's own ask go in `system`, the input alone in the user turn.
       const prompt = [
         ...(args.instructions === undefined
