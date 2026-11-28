@@ -502,6 +502,26 @@ it.layer(serve(true), { excludeTestServices: true, timeout: "60 seconds" })(
       })
     );
 
+    it.effect("refuse a call past models.ingress.bytes as it is read, sending nothing", () =>
+      Effect.gen(function* () {
+        const scene = yield* setup();
+        const from = yield* sent;
+        const huge = yield* door(scene.keys.owner, {
+          op: "models.generate",
+          connection: { id: scene.writer.id, handle: "writer" },
+          args: { input: "x".repeat(1024 * 1024), maxOutputTokens: 64 },
+          expiresAt: Date.now() + 30_000
+        });
+        assert.strictEqual(huge.status, 413);
+        const failure = decodeFailure(huge.body);
+        assert.strictEqual(failure.code, "too_large");
+        assert.strictEqual(failure.limitId, "models.ingress.bytes");
+        assert.deepStrictEqual(failure.details, { sent: false });
+        assert.strictEqual((yield* heard(from)).length, 0);
+        assert.strictEqual(yield* counted(scene.who.userId), 0);
+      })
+    );
+
     it.effect(
       "never send a call whose client went while it waited, and close one already sent",
       () =>

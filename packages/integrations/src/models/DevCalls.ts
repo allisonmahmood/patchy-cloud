@@ -204,12 +204,13 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
         })
         .pipe(Effect.mapError((cause) => new Runtime.UnknownOutcome({ cause, correlationId })));
       if (Exit.isFailure(result))
-        // Named, as a published call's refusal is, so the patch reads its model details in dev.
+        // Named, as a published call's refusal is, so the patch reads its model details in dev. A
+        // refusal from before the attempt sent nothing; one from the attempt says itself; a defect
+        // leaves it unknown.
         return yield* RuntimeApi.recordFailure(
-          Operations.withSent(
-            failure ?? new Runtime.SourceUnavailable({ cause: result.cause }),
-            false
-          ),
+          failure === undefined
+            ? new Runtime.SourceUnavailable({ cause: result.cause })
+            : Operations.withSent(failure, false),
           { correlationId, operation: input.op }
         );
       return yield* encodeSuccess({ ok: true, value: result.value }).pipe(
@@ -220,8 +221,13 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
 
     return handlers.handleRaw("devModel", () =>
       call().pipe(
-        // Refused before any check, so nothing was sent.
-        Effect.catch((error) => RuntimeApi.recordFailure(Operations.withSent(error, false)))
+        // Refused before the call was read, logged or checked, so nothing was sent; only a call
+        // whose row couldn't be finished, whatever it did, is unknown.
+        Effect.catch((error) =>
+          RuntimeApi.recordFailure(
+            error.code === "unknown_outcome" ? error : Operations.withSent(error, false)
+          )
+        )
       )
     );
   })
