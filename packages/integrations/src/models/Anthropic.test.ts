@@ -419,6 +419,48 @@ describe("Anthropic text calls", () => {
       })
   );
 
+  it.effect("keeps each count it can read when another in the usage can't be read", () =>
+    Effect.gen(function* () {
+      const refusal = (usage: Record<string, unknown>) => ({
+        ...message([]),
+        content: [],
+        stop_reason: "refusal",
+        stop_details: { type: "refusal", category: null, explanation: null },
+        usage
+      });
+      for (const [name, usage, counted] of [
+        [
+          "an output count as text",
+          { input_tokens: 12, output_tokens: "7" },
+          { inputTokens: 12, outputTokens: null }
+        ],
+        [
+          "a cache count as text",
+          { input_tokens: 12, cache_read_input_tokens: "3", output_tokens: 7 },
+          { inputTokens: null, outputTokens: 7 }
+        ],
+        [
+          "an input sum past a safe integer",
+          { input_tokens: Number.MAX_SAFE_INTEGER, cache_read_input_tokens: 1, output_tokens: 7 },
+          { inputTokens: null, outputTokens: 7 }
+        ],
+        [
+          "the cache counts left out",
+          { input_tokens: 12, output_tokens: 7 },
+          { inputTokens: 12, outputTokens: 7 }
+        ]
+      ] as const) {
+        const fake = provider(() => json(refusal(usage)));
+        const call = yield* dispatch();
+        const error = failed(
+          yield* Effect.exit((yield* fake.source).generate(target, generateArgs(), call))
+        );
+        assert.strictEqual(error.code, "model_refused", name);
+        assert.deepStrictEqual(call.attempt.usage, counted, name);
+      }
+    })
+  );
+
   it.effect("refuses a decision with nothing sent: Anthropic has no decision endpoint", () =>
     Effect.gen(function* () {
       const fake = provider(() => json(message([textBlock("{}")])));

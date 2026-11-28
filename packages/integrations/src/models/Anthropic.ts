@@ -62,26 +62,16 @@ const isNode = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * What a 2xx answer says of how it ended and what it counted, each read leniently and on its own,
- * so a content block that can't be read leaves a readable ending and its counts.
+ * What a 2xx answer says of how it ended, read leniently and on its own, so a content block or a
+ * count that can't be read leaves a readable ending.
  */
 const Ending = Schema.Struct({ stop_reason: Schema.optionalKey(Schema.NullOr(Schema.String)) });
-const Counted = Schema.Struct({
-  usage: Schema.optionalKey(
-    Schema.NullOr(
-      Schema.Struct({
-        input_tokens: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-        cache_creation_input_tokens: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-        cache_read_input_tokens: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-        output_tokens: Schema.optionalKey(Schema.NullOr(Schema.Number))
-      })
-    )
-  )
-});
 const decodeEnding = Schema.decodeUnknownOption(Ending);
-const decodeCounted = Schema.decodeUnknownOption(Counted);
-/** A 2xx answer as read: its ending, its counts, and its content as it came, read by `textOf`. */
-type Envelope = typeof Ending.Type & typeof Counted.Type & { readonly content?: unknown };
+/**
+ * A 2xx answer as read: its ending, and its usage and content as they came, read by `usageOf` and
+ * `textOf`.
+ */
+type Envelope = typeof Ending.Type & { readonly usage?: unknown; readonly content?: unknown };
 /** A refusal's body, `{ type: "error", error: { type, message, details? } }`, read leniently. */
 const ErrorBody = Schema.Struct({
   error: Schema.Struct({
@@ -101,16 +91,28 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
  */
 const spending = new Set(["enforced_spend_limit_reached", "contract_spend_limit_reached"]);
 
-/** What it counted: input is the documented sum of uncached, cache-written and cache-read. */
+/** A count as the answer gave it, or null when it isn't one Patchy can read. */
+const countOf = (value: unknown) => Wire.tokens(typeof value === "number" ? value : undefined);
+/** A cache count, which the documentation lets be null or absent: none then. */
+const cachedOf = (value: unknown) => (value === undefined || value === null ? 0 : countOf(value));
+
+/**
+ * What it counted, each count kept when it can be read whatever the others are: input is the
+ * documented sum of uncached, cache-written and cache-read, unknown when any of them is or the sum
+ * isn't a count Patchy can read.
+ */
 const usageOf = (envelope: Envelope | undefined) => {
-  const usage = envelope?.usage;
-  const input = Wire.tokens(usage?.input_tokens);
-  const written = Wire.tokens(usage?.cache_creation_input_tokens ?? 0);
-  const read = Wire.tokens(usage?.cache_read_input_tokens ?? 0);
+  const usage = isNode(envelope?.usage) ? envelope.usage : {};
+  const parts = [
+    countOf(usage.input_tokens),
+    cachedOf(usage.cache_creation_input_tokens),
+    cachedOf(usage.cache_read_input_tokens)
+  ];
   return {
-    inputTokens:
-      input === null || written === null || read === null ? null : input + written + read,
-    outputTokens: Wire.tokens(usage?.output_tokens)
+    inputTokens: parts.includes(null)
+      ? null
+      : Wire.tokens(parts.reduce<number>((sum, part) => sum + (part ?? 0), 0)),
+    outputTokens: countOf(usage.output_tokens)
   };
 };
 
@@ -120,7 +122,7 @@ const reading: Wire.Reading<Envelope> = {
     if (!isNode(parsed)) return undefined;
     return {
       ...Option.getOrElse(decodeEnding(parsed), () => ({})),
-      ...Option.getOrElse(decodeCounted(parsed), () => ({})),
+      usage: parsed.usage,
       content: parsed.content
     };
   },
