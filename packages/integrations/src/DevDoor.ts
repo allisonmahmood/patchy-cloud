@@ -1,15 +1,18 @@
 /**
  * `patchy dev`'s side of the instance's dev door (ADR-0013). An integration that reads the real
  * connection in dev sends each read there as the machine token's person, whichever local viewer
- * asked. The token stays in this process's memory, out of workerd, generated files and logs. The
- * instance decides everything; its refusals reach the patch as it sent them.
+ * asked, and a model role's calls go there to be made for real. The token stays in this process's
+ * memory, out of workerd, generated files and logs. The instance decides everything; its refusals
+ * reach the patch as it sent them.
  */
 import {
   DEV_ATTACHMENT_HEADER,
   DEV_ATTACHMENT_PATH,
+  DEV_MODEL_PATH,
   DEV_READ_PATH,
   type DevAttachment,
   DevAttachmentMeta,
+  type DevModelCall,
   type DevRead,
   RateLimited,
   RuntimeFailure,
@@ -38,7 +41,9 @@ export class KeyRefused extends Schema.TaggedError<KeyRefused>()("DevDoorKeyRefu
   }
 }
 
-const integrations: Readonly<Record<DevRead["op"] | DevAttachment["op"], string>> = {
+const integrations: Readonly<
+  Record<DevRead["op"] | DevAttachment["op"] | DevModelCall["op"], string>
+> = {
   "posthog.query": "PostHog",
   "pidgeon.read": "Pidgeon",
   "attio.listRecords": "Attio",
@@ -65,7 +70,9 @@ const integrations: Readonly<Record<DevRead["op"] | DevAttachment["op"], string>
   "github.listPulls": "GitHub",
   "github.getPull": "GitHub",
   "github.listPullFiles": "GitHub",
-  "github.listPullReviews": "GitHub"
+  "github.listPullReviews": "GitHub",
+  "models.decide": "a model role",
+  "models.generate": "a model role"
 };
 
 /** The instance couldn't be reached, or answered with something other than its wire. */
@@ -99,7 +106,9 @@ export class InstanceUnavailable extends Schema.TaggedError<InstanceUnavailable>
       "github.listPulls",
       "github.getPull",
       "github.listPullFiles",
-      "github.listPullReviews"
+      "github.listPullReviews",
+      "models.decide",
+      "models.generate"
     ]),
     instance: Schema.String,
     cause: Schema.optionalKey(Schema.Redacted(Schema.Defect()))
@@ -108,7 +117,7 @@ export class InstanceUnavailable extends Schema.TaggedError<InstanceUnavailable>
   readonly code = "source_unavailable" as const;
   readonly status = 503;
   override get message() {
-    return `patchy dev couldn't read ${integrations[this.op]} through ${this.instance}: it can't be reached or answered unexpectedly. Other dev work keeps going.`;
+    return `patchy dev couldn't ${this.op.startsWith("models.") ? "call" : "read"} ${integrations[this.op]} through ${this.instance}: it can't be reached or answered unexpectedly. Other dev work keeps going.`;
   }
 }
 
@@ -205,6 +214,29 @@ export const read = Effect.fn("DevDoor.read")(function* <A>(
   payload: Pick<DevRead, "op" | "connection"> & { readonly args: unknown },
   decode: (value: unknown) => Option.Option<A>
 ) {
+  return yield* post(DEV_READ_PATH, instance, payload, decode);
+});
+
+/**
+ * One model call through the door, made for real on the company's provider: its answer through
+ * `decode`, or the refusal the instance sent, which says whether anything was sent. The caller
+ * bounds the request by its action's deadline; the instance by `payload.expiresAt` too.
+ */
+export const model = Effect.fn("DevDoor.model")(function* <A>(
+  instance: Instance,
+  payload: DevModelCall,
+  decode: (value: unknown) => Option.Option<A>
+) {
+  return yield* post(DEV_MODEL_PATH, instance, payload, decode);
+});
+
+/** `payload` posted to the door at `path` with this machine's key, answered in its wire. */
+const post = Effect.fnUntraced(function* <A>(
+  path: string,
+  instance: Instance,
+  payload: { readonly op: InstanceUnavailable["op"] },
+  decode: (value: unknown) => Option.Option<A>
+) {
   const http = yield* HttpClient.HttpClient;
   const failed = (cause?: unknown) =>
     new InstanceUnavailable({
@@ -215,7 +247,7 @@ export const read = Effect.fn("DevDoor.read")(function* <A>(
   if (Option.isNone(instance.token)) return yield* new KeyRefused({});
   const response = yield* http
     .execute(
-      HttpClientRequest.post(`${instance.apiUrl}/api${DEV_READ_PATH}`).pipe(
+      HttpClientRequest.post(`${instance.apiUrl}/api${path}`).pipe(
         HttpClientRequest.bearerToken(instance.token.value),
         HttpClientRequest.bodyJsonUnsafe(payload)
       )

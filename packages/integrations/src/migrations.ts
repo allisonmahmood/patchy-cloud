@@ -193,5 +193,18 @@ export const migrations: Migrations = {
     )`,
     `CREATE INDEX model_roles_provider ON model_roles(company_id, provider_id)`,
     `SET LOCAL lock_timeout TO DEFAULT`
+  ),
+  // Each person's `patchy dev` model calls for one UTC day, counted before the provider hears one,
+  // so `models.dev.calls.daily` holds across host replicas and restarts. A person's earlier days
+  // are forgotten as they count today's. Rows go with their person. A new table the release
+  // before this one never reads.
+  "0047_model_dev_calls": ddl(
+    `CREATE TABLE model_dev_calls (
+      company_id TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      day DATE NOT NULL,
+      calls INTEGER NOT NULL CHECK (calls > 0),
+      PRIMARY KEY (company_id, user_id, day)
+    )`
   )
 };

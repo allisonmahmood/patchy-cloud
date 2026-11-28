@@ -2,6 +2,8 @@
  * The two calls patch code makes on a model role, `models.decide` and `models.generate`. Only an
  * action reaches them: the callback gateway refuses a query and a mutation, and a page's call is
  * refused `server_required` before any handler runs. A read-only action may call a model.
+ * `patchy dev` makes the same calls for real through the instance's dev door (ADR-0013), which
+ * hands them here as its machine token's person.
  *
  * Each call is checked twice against one read of the role, its provider and its builder's
  * authority: the patch's current owner for a published call, the token's person for a dev one.
@@ -28,6 +30,7 @@ import {
   ModelsDecided,
   ModelsGenerate,
   ModelsGenerated,
+  type DevModelCall,
   type HandlerSchema,
   type ModelRoleKind,
   type ModelsDecideArgs,
@@ -450,3 +453,44 @@ export const makeHandlers = Effect.gen(function* () {
     "models.generate": handler("generate", decodeGenerate, encodeGenerated, plans.generate)
   };
 });
+
+/**
+ * `patchy dev`'s call as the instance's dev door decoded it (ADR-0013): the role its repo routed
+ * to, checked twice as `caller`, the machine token's person, and recorded as the `dev` door's
+ * attempt. Answers the operation's encoded value.
+ */
+export const makeDev = Effect.gen(function* () {
+  const context = yield* services;
+  /** One operation's call as `caller`, recorded and encoded. */
+  const run = <A extends { readonly usage: ModelUsage }>(
+    op: Op,
+    input: DevModelCall,
+    caller: DevCaller,
+    plan: Plan<A>,
+    encode: (value: A) => Effect.Effect<unknown, Schema.SchemaError>
+  ) => {
+    const attempt: Source.Attempt = { sent: false };
+    return recorded(
+      {
+        door: "dev",
+        modelKind: kindOf[op],
+        companyId: caller.companyId,
+        viewerId: caller.builder.userId
+      },
+      caller.deadline,
+      attempt,
+      call(op, input.connection, caller, plan.output, attempt, plan.send).pipe(
+        Effect.flatMap((value) =>
+          encode(value).pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })))
+        )
+      )
+    ).pipe(Effect.provideContext(context));
+  };
+  return (input: DevModelCall, caller: DevCaller) =>
+    input.op === "models.decide"
+      ? run("decide", input, caller, plans.decide(input.args), encodeDecided)
+      : run("generate", input, caller, plans.generate(input.args), encodeGenerated);
+});
+
+/** A dev call's caller: never a guest, on its own person's authority. */
+export type DevCaller = Caller & { readonly builder: { readonly userId: string } };

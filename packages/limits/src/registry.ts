@@ -1380,6 +1380,26 @@ export const registry = {
     refusal: "timeout",
     overridable: false
   },
+  "models.dev.calls.daily": {
+    kind: "contract",
+    default: 200,
+    unit: "calls",
+    scope: "viewer",
+    measure:
+      "patchy dev model calls per company, person and UTC day across every repo, each counted once its first check passes and before it waits for capacity or the provider hears it",
+    refusal: "rate_limited",
+    overridable: false
+  },
+  "models.dev.calls.perMinute": {
+    kind: "contract",
+    default: 60,
+    unit: "calls/minute",
+    scope: "viewer",
+    measure:
+      "patchy dev model calls per person per host replica across every repo, refused before they are checked or counted for the day",
+    refusal: "rate_limited",
+    overridable: false
+  },
   "models.outbound.host": {
     kind: "operating",
     default: 32,

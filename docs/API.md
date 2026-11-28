@@ -426,6 +426,29 @@ Responses:
 - `503` [RuntimeFailure](#runtimefailure)
 - `504` [RuntimeFailure](#runtimefailure)
 
+## devModels
+
+### `POST /api/connections/dev-model`
+
+`patchy dev` calls a model role for real, as the bearer: `models.decide` or `models.generate`, on the provider and model an admin mapped the role to, with the company's key, which never leaves the instance. Served only while the host's Models switch is on; off, every call answers `invalid_request`. The machine token is the only authority, and each call is checked twice as a published call is, as the token's person in place of the patch's owner: before it takes any capacity, then once queued and prepared, just before it is sent, when the token's person, company and machine, the role, its provider, model and key, and the person's access to the role are read again. A token that stopped working meanwhile answers 401. `connection` only routes: it must name a connected role of the token's company, of the operation's kind, which the person may build with. `args` are the runtime operation's without its alias. The body is read only up to `models.ingress.bytes` (`too_large`, 413). Each call has until the earlier of an action's deadline from when the instance received it (`tier2.action.deadline`) and `expiresAt`; it isn't sent with less than `models.send.floor` left and is cut off `models.cutoff` before then (`timeout`, 504). A client that disconnects ends its call: before it is sent, nothing is sent; after, the provider's connection is closed and the provider may still charge for it. Calls are limited to `models.dev.calls.perMinute` per person, then counted once their first check passes against `models.dev.calls.daily` per company, person and UTC day (`rate_limited`, 429, with the `limitId` that refused). They wait in the host's one admission queue with published calls (`busy`). Every refusal says in `details.sent` whether a request reached the provider. Each call with a valid token and envelope is recorded in recent calls as a machine call with no patch or version and as a model attempt for the `dev` door, never with its input or answer. Success is `{ ok: true, value }`, the operation's runtime result. Responses are no-store.
+
+Request body: [DevModelCall](#devmodelcall)
+
+Responses:
+
+- `200` [RuntimeSuccess](#runtimesuccess)
+- `400` [RuntimeFailure](#runtimefailure) | { ok: false, error: string }
+- `401` [RuntimeFailure](#runtimefailure) | { ok: false, error: "Missing or invalid API token." }
+- `403` [RuntimeFailure](#runtimefailure)
+- `404` [RuntimeFailure](#runtimefailure) | { ok: false, error: string }
+- `409` [RuntimeFailure](#runtimefailure)
+- `413` [RuntimeFailure](#runtimefailure)
+- `422` [RuntimeFailure](#runtimefailure)
+- `429` [RuntimeFailure](#runtimefailure) | { ok: false, error: string, code: "rate_limited", retryAfterSeconds: integer }
+- `502` [RuntimeFailure](#runtimefailure)
+- `503` [RuntimeFailure](#runtimefailure)
+- `504` [RuntimeFailure](#runtimefailure)
+
 ## look
 
 ### `GET /api/look`
@@ -1064,6 +1087,12 @@ RuntimeSuccess | HandlerFailure
   admins: { id: string, name: string }[],
   restored?: { by: { id: string, name: string }, at: string, note: string | null } | null
 }
+```
+
+### DevModelCall
+
+```
+{ op: "models.decide", connection: { id: string, handle: string, revision?: integer }, args: { input: unknown, questions: { [key: string]: { type: "choice", instructions: string, options: { [key: string]: string } } | { type: "scale", instructions: string, levels: string[] } | { type: "yesNo", instructions: string } } }, expiresAt: integer } | { op: "models.generate", connection: { id: string, handle: string, revision?: integer }, args: { instructions?: string, input: unknown, maxOutputTokens: integer, output?: HandlerSchema }, expiresAt: integer }
 ```
 
 ### DevAttachment

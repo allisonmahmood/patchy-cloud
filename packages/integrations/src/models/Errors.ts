@@ -99,6 +99,31 @@ export class Busy extends Schema.TaggedError<Busy>()("ModelsBusy", {
   }
 }
 
+/**
+ * The person's `patchy dev` model calls are spent: the day's, until midnight UTC, or the minute's.
+ * Nothing was sent.
+ */
+export class DevLimited extends Schema.TaggedError<DevLimited>()("ModelsDevLimited", {
+  limitId: Schema.Literals(["models.dev.calls.daily", "models.dev.calls.perMinute"]),
+  value: Schema.Int,
+  retryAfterSeconds: Schema.Int
+}) {
+  readonly code = "rate_limited" as const;
+  readonly status = 429;
+  readonly sent = false;
+  get scope() {
+    return registry[this.limitId].scope;
+  }
+  get details() {
+    return { sent: false };
+  }
+  override get message() {
+    return this.limitId === "models.dev.calls.daily"
+      ? `You made the ${this.value} model calls patchy dev allows you today, so nothing was sent. More are allowed from midnight UTC; published patches aren't affected.`
+      : `You made the ${this.value} model calls patchy dev allows you a minute, so nothing was sent. Try again shortly.`;
+  }
+}
+
 /** The provider refused for its rate, or for the account's credit, spend or usage limit. */
 export class RateLimited extends Schema.TaggedError<RateLimited>()("ModelsRateLimited", {
   limit: Schema.Literals(["requests", "quota"]),
