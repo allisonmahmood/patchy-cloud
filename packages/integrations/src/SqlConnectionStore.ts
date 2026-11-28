@@ -2434,14 +2434,15 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         FROM connections p WHERE p.company_id = ${companyId} AND p.id = ${id} AND ${knownProvider}`
     });
     const modelCall = Effect.fn("ConnectionStore.modelCall")(
-      function* (input: {
-        readonly companyId: string;
-        readonly patchId: string;
-        readonly roleId: string;
-        readonly key: boolean;
-      }) {
+      function* (
+        input: {
+          readonly companyId: string;
+          readonly roleId: string;
+          readonly key: boolean;
+        } & ConnectionStore.ModelBuilder
+      ) {
         if (!models) return yield* new ModelsUnavailable({});
-        // One snapshot for every read, so the role, its provider, the owner's authority and the
+        // One snapshot for every read, so the role, its provider, the builder's authority and the
         // key agree with each other however changes land around it.
         const read = yield* sql.withTransaction(
           Effect.gen(function* () {
@@ -2468,10 +2469,12 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   locked: false
                 })
               );
-            const owner = yield* ownerCanUse(input.companyId, input.patchId, input.roleId).pipe(
-              Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(false) })
-            );
-            return { role, provider, stored, owner };
+            const builder = yield* (
+              "userId" in input
+                ? canUse(input.companyId, input.roleId, input.userId)
+                : ownerCanUse(input.companyId, input.patchId, input.roleId)
+            ).pipe(Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(false) }));
+            return { role, provider, stored, builder };
           })
         );
         const key =
@@ -2490,7 +2493,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   credentialRevision: read.provider.credentialRevision,
                   createdBy: read.provider.createdBy
                 },
-          ownerCanUse: read.owner,
+          builderCanUse: read.builder,
           ...(key === undefined ? {} : { key })
         } satisfies ConnectionStore.ModelCall;
       },

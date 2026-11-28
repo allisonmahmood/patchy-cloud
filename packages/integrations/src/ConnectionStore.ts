@@ -150,13 +150,19 @@ export const ModelProvider = Schema.Struct({
   createdBy: Schema.String
 });
 export type ModelProvider = typeof ModelProvider.Type;
-/** A model call's role, provider and owner authority, as `modelCall` read them together. */
+/** A model call's role, provider and builder authority, as `modelCall` read them together. */
 export interface ModelCall {
   readonly role: ModelsConnection;
   readonly provider: ModelProvider | undefined;
-  readonly ownerCanUse: boolean;
+  /** Whether the call's builder may build with the role: the patch's owner, or dev's person. */
+  readonly builderCanUse: boolean;
   readonly key?: Redacted.Redacted<string>;
 }
+/**
+ * Whose authority a model call rests on: a published call's patch, by its current owner, or a
+ * `patchy dev` call's person, the one its machine token identifies.
+ */
+export type ModelBuilder = { readonly patchId: string } | { readonly userId: string };
 /** Where a connection reads, in its integration's terms; credentials of one target share it. */
 export type Target = {
   readonly [C in Connection as C["integration"]]: Pick<C, "integration" | "display">;
@@ -750,15 +756,16 @@ export class ConnectionStore extends Context.Service<
     /**
      * What a model call is checked against, read together from one snapshot: the role, its
      * provider as this release reads it (none when it doesn't know its integration), whether the
-     * patch's current owner may build with the role, and, with `key`, the provider's key from
-     * that same read, decrypted for the one call about to be sent and never kept past it.
+     * call's builder may build with the role, and, with `key`, the provider's key from that same
+     * read, decrypted for the one call about to be sent and never kept past it.
      */
-    readonly modelCall: (input: {
-      readonly companyId: string;
-      readonly patchId: string;
-      readonly roleId: string;
-      readonly key: boolean;
-    }) => Effect.Effect<ModelCall, ConnectionError>;
+    readonly modelCall: (
+      input: {
+        readonly companyId: string;
+        readonly roleId: string;
+        readonly key: boolean;
+      } & ModelBuilder
+    ) => Effect.Effect<ModelCall, ConnectionError>;
     /** Keeps a provider's key, sealed as every connection's credentials are. Nothing is called. */
     readonly connectProvider: (
       input: ProviderInput,

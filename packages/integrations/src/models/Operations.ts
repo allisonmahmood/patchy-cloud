@@ -3,23 +3,25 @@
  * action reaches them: the callback gateway refuses a query and a mutation, and a page's call is
  * refused `server_required` before any handler runs. A read-only action may call a model.
  *
- * Each call is checked twice against one read of the role, its provider and the patch owner's
- * authority. First, before it takes any capacity: the alias declares a role, the role and its
- * provider are connected, the owner may build with it, it is of the call's kind and admits the
- * caller, and the arguments are ones Patchy can send. Then it moves its action into the model
- * pool and waits in the host's admission queue. Once the request is prepared, the final check
- * asks the viewer's door again, then reads everything once more from one snapshot: the same
- * provider, model and credential revision, both still connected, the owner still allowed, the
- * guest policy for the viewer as the door now answers, and the provider's key from that read,
- * which is the key sent. A mismatch sends nothing: a remap or a replaced key answers
- * `source_unavailable` with reason `connection_changed`, a pause or lost access its own refusal.
- * A change that lands after that read may still see the request sent.
+ * Each call is checked twice against one read of the role, its provider and its builder's
+ * authority: the patch's current owner for a published call, the token's person for a dev one.
+ * First, before it takes any capacity: the alias declares a role, the role and its provider are
+ * connected, the builder may build with it, it is of the call's kind and admits the caller, and
+ * the arguments are ones Patchy can send. Then it takes what its door admits it by, the model pool
+ * for a published action or the person's day for a dev call, and waits in the host's admission
+ * queue. Once the request is prepared, the final check asks the caller's door again, then reads
+ * everything once more from one snapshot: the same provider, model and credential revision, both
+ * still connected, the builder still allowed, the guest policy for the viewer as the door now
+ * answers, and the provider's key from that read, which is the key sent. A mismatch sends nothing:
+ * a remap or a replaced key answers `source_unavailable` with reason `connection_changed`, a pause
+ * or lost access its own refusal. A change that lands after that read may still see the request
+ * sent.
  *
  * Every refusal says in `details.sent` whether a request reached the transport. Every attempt the
- * host sees is one `model` event, owned to its settlement apart from the action's: the role,
- * provider record and type, model, kind, outcome, whether a request was sent, timing and tokens.
- * Never the instructions, the input or the answer. The pool move's limits land on the action's
- * own event.
+ * host sees is one `model` event of its door, owned to its settlement apart from the request
+ * that made it: the role, provider record and type, model, kind, outcome, whether a request was
+ * sent, timing and tokens. Never the instructions, the input or the answer. The pool move's
+ * limits land on the action's own event.
  */
 import {
   ModelsDecide,
@@ -28,6 +30,8 @@ import {
   ModelsGenerated,
   type HandlerSchema,
   type ModelRoleKind,
+  type ModelsDecideArgs,
+  type ModelsGenerateArgs,
   type ModelUsage
 } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
@@ -35,6 +39,7 @@ import { registry } from "@patchy/limits/registry";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -66,7 +71,7 @@ const kindOf: { readonly [K in Op]: ModelRoleKind } = { decide: "decision", gene
  * A refusal as the page reads it, saying whether a request reached the transport. One that
  * already says so keeps its own word.
  */
-const withSent = (error: Runtime.RuntimeError, sent: boolean): Runtime.RuntimeError => {
+export const withSent = (error: Runtime.RuntimeError, sent: boolean): Runtime.RuntimeError => {
   const details = "details" in error ? error.details : undefined;
   if (details !== undefined && "sent" in details) return error;
   return {
@@ -90,21 +95,33 @@ const withSent = (error: Runtime.RuntimeError, sent: boolean): Runtime.RuntimeEr
   };
 };
 
-/** The role, its provider and the owner's authority as one read found them; refusals mapped. */
+/**
+ * Who a call is checked as and what it may wait for, as its door gives them: a published action's
+ * binding, or the machine token `patchy dev` called with.
+ */
+export interface Caller {
+  readonly companyId: string;
+  readonly builder: ConnectionStore.ModelBuilder;
+  /** The caller is the patch's guest, by the door's first answer. */
+  readonly guest: boolean;
+  /** The caller's door asked again in the final check: whether they are a guest now, or why not. */
+  readonly reauthorize: Effect.Effect<{ readonly guest: boolean }, Runtime.RuntimeError>;
+  /** What the call takes once its first check passes and before any capacity; its refusal sends nothing. */
+  readonly admit: Effect.Effect<void, Runtime.RuntimeError>;
+  /** When the call's time ends, in epoch milliseconds. */
+  readonly deadline: number;
+}
+
+/** The role, its provider and the builder's authority as one read found them; refusals mapped. */
 const read = (
-  binding: Binding.Binding["Service"],
+  caller: Caller,
   declared: { readonly id: string; readonly handle: string },
   key: boolean
 ) =>
   Effect.gen(function* () {
     const store = yield* ConnectionStore.ConnectionStore;
     return yield* store
-      .modelCall({
-        companyId: binding.companyId,
-        patchId: binding.patchId,
-        roleId: declared.id,
-        key
-      })
+      .modelCall({ companyId: caller.companyId, roleId: declared.id, key, ...caller.builder })
       .pipe(
         Effect.catchTags({
           ConnectionNotFound: (cause) => Effect.fail(new Runtime.AccessDenied({ cause })),
@@ -118,7 +135,7 @@ const read = (
 
 /**
  * Why a call can't go to the role as read, or nothing: gone or paused refuses as any connection
- * does, a provider this release doesn't know is unavailable, then the owner's authority, the
+ * does, a provider this release doesn't know is unavailable, then the builder's authority, the
  * call's kind and the guest policy for `guest`, the viewer as the door last answered.
  */
 const refusalOf = (
@@ -132,7 +149,7 @@ const refusalOf = (
     return new Runtime.AccessDenied({});
   if (role.role.provider === null || provider === undefined)
     return new Errors.Unavailable({ reason: "provider", sent: false });
-  if (provider.status !== "connected" || !found.ownerCanUse) return new Runtime.AccessDenied({});
+  if (provider.status !== "connected" || !found.builderCanUse) return new Runtime.AccessDenied({});
   if (role.role.kind !== kindOf[op])
     return new Errors.InvalidRequest({ reason: "kind", sent: false, kind: role.role.kind });
   if (guest && role.blockGuests) return new Runtime.AccessDenied({});
@@ -165,9 +182,145 @@ type Send<A> = <E>(
   dispatch: Source.Dispatch<E>
 ) => Effect.Effect<A, Errors.CallError | E>;
 
+/** What a call sends: a typed output to check before anything is queued, and its request. */
+interface Plan<A> {
+  readonly output?: HandlerSchema;
+  readonly send: Send<A>;
+}
+
+/** Each operation's plan from its arguments. The source reads only the call's own fields. */
+const plans: {
+  readonly decide: (input: typeof ModelsDecideArgs.Type) => Plan<ModelsDecided>;
+  readonly generate: (input: typeof ModelsGenerateArgs.Type) => Plan<ModelsGenerated>;
+} = {
+  decide: (input) => ({
+    send: (source, target, dispatch) => source.decide(target, input, dispatch)
+  }),
+  generate: (input) => ({
+    ...(input.output === undefined ? {} : { output: input.output }),
+    send: (source, target, dispatch) => source.generate(target, input, dispatch)
+  })
+};
+
 /**
- * One call as a loaded version's action made it: its arguments, both checks, the pool, the host's
- * queue and one provider request, all within the action's cut-off.
+ * One call to a role `declared` names, as `caller`: both checks, the caller's admit, the host's
+ * queue and one provider request until `caller.deadline`.
+ */
+const call = <A extends { readonly usage: ModelUsage }>(
+  op: Op,
+  declared: { readonly id: string; readonly handle: string },
+  caller: Caller,
+  output: HandlerSchema | undefined,
+  attempt: Source.Attempt,
+  send: Send<A>
+) =>
+  Effect.gen(function* () {
+    yield* WideEvents.enrich({ roleId: declared.id });
+    // The first check, before the call takes any capacity.
+    const first = yield* read(caller, declared, false);
+    const refused = refusalOf(first, declared, op, caller.guest);
+    if (refused !== undefined) return yield* Effect.fail(refused);
+    const provider = first.provider!;
+    yield* WideEvents.enrich({
+      providerId: provider.id,
+      provider: provider.integration,
+      model: first.role.role.model
+    });
+    const checked = output === undefined ? undefined : Source.outputSchema(output);
+    if (isInvalidRequest(checked)) return yield* checked;
+    yield* caller.admit;
+    const store = yield* ConnectionStore.ConnectionStore;
+    const source = yield* Source.Source;
+    const admission = yield* Admission.Admission;
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const admitted = yield* admission.acquire(provider.id, caller.deadline - FLOOR_MS);
+        yield* WideEvents.enrich({ admissionWaitMs: admitted.waitedMs });
+        // The final check: the door first, then one read of everything, whose key is sent.
+        const beforeSend = Effect.gen(function* () {
+          const now = yield* caller.reauthorize;
+          const found = yield* read(caller, declared, true);
+          if (
+            found.provider?.id !== provider.id ||
+            found.role.role.providerId !== provider.id ||
+            found.role.role.model !== first.role.role.model ||
+            found.provider.credentialRevision !== provider.credentialRevision
+          ) {
+            const paused = refusalOf(found, declared, op, now.guest);
+            return yield* Effect.fail(
+              paused !== undefined && isAccessDenied(paused)
+                ? paused
+                : new Errors.Unavailable({ reason: "connection_changed", sent: false })
+            );
+          }
+          const refusal = refusalOf(found, declared, op, now.guest);
+          if (refusal !== undefined) return yield* Effect.fail(refusal);
+          return found.key!;
+        }).pipe(Effect.provideService(ConnectionStore.ConnectionStore, store));
+        return yield* send(
+          source,
+          { model: first.role.role.model },
+          { deadline: caller.deadline, attempt, beforeSend }
+        );
+      })
+    );
+  });
+
+/**
+ * One attempt as the host records it: `work` within its cut-off, `models.cutoff` before
+ * `deadline`, so even a slow store or door is answered with whether anything was sent; each
+ * refusal saying so; and one `model` event of its door, `seed`, owned to its settlement.
+ */
+const recorded = <A, R>(
+  seed: {
+    readonly door: "published" | "dev";
+    readonly modelKind: ModelRoleKind;
+    readonly companyId: string;
+    readonly patchId?: string;
+    readonly versionId?: string;
+    readonly viewerId?: string;
+  },
+  deadline: number,
+  attempt: Source.Attempt,
+  work: Effect.Effect<A, Runtime.RuntimeError, R>
+) =>
+  Effect.gen(function* () {
+    const wide = yield* WideEvents.WideEvents;
+    const started = yield* Clock.currentTimeMillis;
+    const cutoff = Math.max(0, deadline - CUTOFF_MS - started);
+    const bounded = work.pipe(
+      Effect.timeoutOrElse({
+        duration: cutoff,
+        orElse: () => Effect.fail(new Errors.Timeout({ sent: attempt.sent, milliseconds: cutoff }))
+      }),
+      Effect.mapError((error) => withSent(error, attempt.sent))
+    );
+    return yield* wide.withEvent(
+      { type: "model", ...seed },
+      bounded.pipe(
+        Effect.onExit((exit) => {
+          const error = Exit.isFailure(exit)
+            ? Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+            : undefined;
+          const usage = attempt.usage ?? usageOf(error);
+          // A failed attempt reads `failure`; `sent` says whether a request was sent.
+          return WideEvents.enrich({
+            sent: attempt.sent,
+            ...(Predicate.isObject(error) && typeof error.code === "string"
+              ? { code: error.code }
+              : {}),
+            ...(usage === undefined
+              ? {}
+              : { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens })
+          });
+        })
+      )
+    );
+  });
+
+/**
+ * One call as a loaded version's action made it: the alias its version declares, as the viewer
+ * its binding names, on the patch owner's authority, moving the action into the model pool.
  */
 const perform = <A extends { readonly usage: ModelUsage }>(
   op: Op,
@@ -191,57 +344,23 @@ const perform = <A extends { readonly usage: ModelUsage }>(
       identity.user.id !== principal.userId
     )
       return yield* new Runtime.AccessDenied({});
-    yield* WideEvents.enrich({ roleId: declaration.id });
-    // The first check, before the call takes any capacity.
-    const first = yield* read(binding, declaration, false);
-    const refused = refusalOf(first, declaration, op, identity.guest === true);
-    if (refused !== undefined) return yield* Effect.fail(refused);
-    const provider = first.provider!;
-    yield* WideEvents.enrich({
-      providerId: provider.id,
-      provider: provider.integration,
-      model: first.role.role.model
-    });
-    const checked = output === undefined ? undefined : Source.outputSchema(output);
-    if (isInvalidRequest(checked)) return yield* checked;
-    // The action leaves its ordinary slot for the model pool, once; the move's limits go on the
-    // action's own event, not this attempt's.
-    if (binding.modelPool !== undefined) yield* binding.modelPool;
-    const deadline = binding.deadline ?? (yield* Clock.currentTimeMillis) + ACTION_MS;
-    const store = yield* ConnectionStore.ConnectionStore;
-    const source = yield* Source.Source;
-    const admission = yield* Admission.Admission;
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const admitted = yield* admission.acquire(provider.id, deadline - FLOOR_MS);
-        yield* WideEvents.enrich({ admissionWaitMs: admitted.waitedMs });
-        // The final check: the door first, then one read of everything, whose key is sent.
-        const beforeSend = Effect.gen(function* () {
-          const viewer = yield* reauthorized(binding);
-          const now = yield* read(binding, declaration, true);
-          if (
-            now.provider?.id !== provider.id ||
-            now.role.role.providerId !== provider.id ||
-            now.role.role.model !== first.role.role.model ||
-            now.provider.credentialRevision !== provider.credentialRevision
-          ) {
-            const paused = refusalOf(now, declaration, op, viewer.guest === true);
-            return yield* Effect.fail(
-              paused !== undefined && isAccessDenied(paused)
-                ? paused
-                : new Errors.Unavailable({ reason: "connection_changed", sent: false })
-            );
-          }
-          const refusal = refusalOf(now, declaration, op, viewer.guest === true);
-          if (refusal !== undefined) return yield* Effect.fail(refusal);
-          return now.key!;
-        }).pipe(Effect.provideService(ConnectionStore.ConnectionStore, store));
-        return yield* send(
-          source,
-          { model: first.role.role.model },
-          { deadline, attempt, beforeSend }
-        );
-      })
+    return yield* call(
+      op,
+      declaration,
+      {
+        companyId: binding.companyId,
+        builder: { patchId: binding.patchId },
+        guest: identity.guest === true,
+        reauthorize: reauthorized(binding).pipe(
+          Effect.map((viewer) => ({ guest: viewer.guest === true }))
+        ),
+        // The action leaves its ordinary slot for the model pool, once.
+        admit: binding.modelPool ?? Effect.void,
+        deadline: binding.deadline ?? (yield* Clock.currentTimeMillis) + ACTION_MS
+      },
+      output,
+      attempt,
+      send
     );
   });
 
@@ -257,18 +376,22 @@ const connectionId = (args: unknown, binding: Binding.Binding["Service"]): strin
   return declaration?.kind === "models" ? declaration.id : null;
 };
 
+/** The process's one Source, admission queue, store and event sink, which every call is made with. */
+const services = Effect.gen(function* () {
+  return Context.make(Source.Source, yield* Source.Source).pipe(
+    Context.add(Admission.Admission, yield* Admission.Admission),
+    Context.add(ConnectionStore.ConnectionStore, yield* ConnectionStore.ConnectionStore),
+    Context.add(WideEvents.WideEvents, yield* WideEvents.WideEvents)
+  );
+});
+
 /**
  * Both handlers. Each takes what is left of its action (`fence: "action"`), not
- * `integration.deadline`, and ends `models.cutoff` before the action's own deadline, so even a
- * slow store or door is answered with whether anything was sent. The process's one Source and
- * admission queue serve them.
+ * `integration.deadline`. The process's one Source and admission queue serve them.
  */
 export const makeHandlers = Effect.gen(function* () {
-  const source = yield* Source.Source;
-  const admission = yield* Admission.Admission;
-  const connections = yield* ConnectionStore.ConnectionStore;
-  const wide = yield* WideEvents.WideEvents;
-  /** One handler: decode, the call within its cut-off, encode, one attempt event. */
+  const context = yield* services;
+  /** One handler: decode, the call, encode, as one recorded attempt. */
   const handler = <
     I extends { readonly connection: string },
     A extends { readonly usage: ModelUsage }
@@ -276,7 +399,7 @@ export const makeHandlers = Effect.gen(function* () {
     op: Op,
     decode: (args: unknown) => Effect.Effect<I, Schema.SchemaError>,
     encode: (value: A) => Effect.Effect<unknown, Schema.SchemaError>,
-    plan: (input: I) => { readonly output?: HandlerSchema; readonly send: Send<A> }
+    plan: (input: I) => Plan<A>
   ): Runtime.JsonHandler => ({
     kind: "integration",
     fence: "action",
@@ -288,75 +411,42 @@ export const makeHandlers = Effect.gen(function* () {
         // The gateway's own record of the call's dispatch, when it gave one, so it knows as it
         // journals the call whether anything was sent.
         const attempt: Source.Attempt = binding.modelDispatch ?? { sent: false };
-        const started = yield* Clock.currentTimeMillis;
-        const cutoff = Math.max(0, (binding.deadline ?? started + ACTION_MS) - CUTOFF_MS - started);
+        const deadline = binding.deadline ?? (yield* Clock.currentTimeMillis) + ACTION_MS;
         // Captured here, inside the action's event, so the pool move records its limits there.
         const onAction = yield* WideEvents.capture;
-        const work = Effect.gen(function* () {
-          yield* WideEvents.enrich({ modelKind: kindOf[op] });
-          const input = yield* decode(args).pipe(
-            Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
-          );
-          const { output, send } = plan(input);
-          const value = yield* perform(op, input.connection, output, attempt, send).pipe(
-            Effect.provideService(Binding.Binding, {
-              ...binding,
-              ...(binding.modelPool === undefined ? {} : { modelPool: onAction(binding.modelPool) })
-            })
-          );
-          return yield* encode(value).pipe(
-            Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
-          );
-        }).pipe(
-          Effect.timeoutOrElse({
-            duration: cutoff,
-            orElse: () =>
-              Effect.fail(new Errors.Timeout({ sent: attempt.sent, milliseconds: cutoff }))
-          }),
-          Effect.mapError((error) => withSent(error, attempt.sent))
-        );
-        return yield* wide.withEvent(
+        return yield* recorded(
           {
-            type: "model",
+            door: "published",
+            modelKind: kindOf[op],
             companyId: binding.companyId,
             patchId: binding.patchId,
             versionId: binding.versionId,
-            door: "published",
             ...(binding.identity === null ? {} : { viewerId: binding.identity.user.id })
           },
-          work.pipe(
-            Effect.onExit((exit) => {
-              const error = Exit.isFailure(exit)
-                ? Option.getOrUndefined(Cause.findErrorOption(exit.cause))
-                : undefined;
-              const usage = attempt.usage ?? usageOf(error);
-              // A failed attempt reads `failure`; `sent` says whether a request was sent.
-              return WideEvents.enrich({
-                sent: attempt.sent,
-                ...(Predicate.isObject(error) && typeof error.code === "string"
-                  ? { code: error.code }
-                  : {}),
-                ...(usage === undefined
+          deadline,
+          attempt,
+          Effect.gen(function* () {
+            const input = yield* decode(args).pipe(
+              Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
+            );
+            const { output, send } = plan(input);
+            const value = yield* perform(op, input.connection, output, attempt, send).pipe(
+              Effect.provideService(Binding.Binding, {
+                ...binding,
+                ...(binding.modelPool === undefined
                   ? {}
-                  : { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens })
-              });
-            })
-          )
+                  : { modelPool: onAction(binding.modelPool) })
+              })
+            );
+            return yield* encode(value).pipe(
+              Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+            );
+          })
         );
-      }).pipe(
-        Effect.provideService(Source.Source, source),
-        Effect.provideService(Admission.Admission, admission),
-        Effect.provideService(ConnectionStore.ConnectionStore, connections)
-      )
+      }).pipe(Effect.provideContext(context))
   });
   return {
-    // The source reads only the call's own fields; the alias was already resolved to its role.
-    "models.decide": handler("decide", decodeDecide, encodeDecided, (input) => ({
-      send: (source, target, dispatch) => source.decide(target, input, dispatch)
-    })),
-    "models.generate": handler("generate", decodeGenerate, encodeGenerated, (input) => ({
-      ...(input.output === undefined ? {} : { output: input.output }),
-      send: (source, target, dispatch) => source.generate(target, input, dispatch)
-    }))
+    "models.decide": handler("decide", decodeDecide, encodeDecided, plans.decide),
+    "models.generate": handler("generate", decodeGenerate, encodeGenerated, plans.generate)
   };
 });
