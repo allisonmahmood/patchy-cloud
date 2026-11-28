@@ -252,11 +252,18 @@ const jsonSchemaOf = (schema: Source.Output) =>
  */
 const OPTIONAL_LIMIT = 24;
 const UNION_LIMIT = 16;
-/** Whether a JSON Schema is within those limits, every nested schema counting toward them. */
-const withinLimits = (jsonSchema: unknown) => {
+/**
+ * Whether a JSON Schema can go natively: an object at its root, every node saying what it is with
+ * `type`, `anyOf` or `$ref` as the documentation's rules cover, and within those limits, every
+ * nested schema counting toward them. An empty object converts to a node with none of them and
+ * without `additionalProperties: false`, so it goes as the ask for JSON.
+ */
+const sendable = (jsonSchema: unknown) => {
   let optional = 0;
   let unions = 0;
+  let untyped = 0;
   const walk = (node: unknown): void => {
+    if (!isNode(node) || !("type" in node || "anyOf" in node || "$ref" in node)) untyped++;
     if (!isNode(node)) return;
     if (Array.isArray(node.anyOf) || Array.isArray(node.type)) unions++;
     const required = Array.isArray(node.required) ? node.required : [];
@@ -264,14 +271,20 @@ const withinLimits = (jsonSchema: unknown) => {
       if (!required.includes(name)) optional++;
       walk(property);
     }
-    walk(node.items);
+    if (node.items !== undefined) walk(node.items);
     for (const branches of [node.anyOf, node.allOf])
       if (Array.isArray(branches)) branches.forEach(walk);
     for (const definitions of [node.$defs, node.definitions])
       if (isNode(definitions)) Object.values(definitions).forEach(walk);
   };
   walk(jsonSchema);
-  return optional <= OPTIONAL_LIMIT && unions <= UNION_LIMIT;
+  return (
+    isNode(jsonSchema) &&
+    jsonSchema.type === "object" &&
+    untyped === 0 &&
+    optional <= OPTIONAL_LIMIT &&
+    unions <= UNION_LIMIT
+  );
 };
 
 /** What a model is asked when its output can't go natively, as its own instructions. */
@@ -321,10 +334,10 @@ export const make = Effect.fn("ModelsAnthropic.make")(function* (origin: string)
   ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
     Effect.gen(function* () {
       const jsonSchema = schema === undefined ? undefined : yield* jsonSchemaOf(schema);
-      // Natively only to a model documented for it, and only within the documented limits; any
-      // other typed output is asked for as JSON, in the one request.
+      // Natively only to a model documented for it, and only a schema the documented rules and
+      // limits cover; any other typed output is asked for as JSON, in the one request.
       const native =
-        jsonSchema !== undefined && structured.includes(target.model) && withinLimits(jsonSchema);
+        jsonSchema !== undefined && structured.includes(target.model) && sendable(jsonSchema);
       const ask = jsonSchema === undefined || native ? undefined : askForJson(jsonSchema);
       // Instructions and Patchy's own ask go in `system`, the input alone in the user turn.
       const prompt = [

@@ -553,6 +553,42 @@ describe("Anthropic text calls", () => {
       })
   );
 
+  it.effect("sends an empty object, at the root or nested, as a request for JSON", () =>
+    Effect.gen(function* () {
+      for (const [name, output, answer, native] of [
+        ["an empty root", { kind: "object", fields: {} }, {}, false],
+        [
+          "a nested empty object",
+          {
+            kind: "object",
+            fields: { meta: { kind: "object", fields: {} }, name: { kind: "text" } }
+          },
+          { meta: {}, name: "Refund" },
+          false
+        ],
+        [
+          "an object with fields",
+          { kind: "object", fields: { name: { kind: "text" } } },
+          { name: "Refund" },
+          true
+        ]
+      ] as const) {
+        const fake = provider(() => json(message([textBlock(JSON.stringify(answer))])));
+        const value = yield* (yield* fake.source).generate(
+          target,
+          generateArgs({ output }),
+          yield* dispatch()
+        );
+        assert.deepStrictEqual((value as { value: unknown }).value, answer, name);
+        assert.strictEqual(fake.sent.length, 1, `${name}: one request`);
+        const { body } = fake.sent[0]!;
+        assert.strictEqual("output_config" in body, native, `${name}: native`);
+        const system = body.system as ReadonlyArray<{ readonly text: string }>;
+        assert.strictEqual(system.length, native ? 1 : 2, `${name}: the ask for JSON`);
+      }
+    })
+  );
+
   it.effect("says to shorten the input when the context window cut the answer off", () =>
     Effect.gen(function* () {
       const ended = (stop: string) =>
