@@ -1,11 +1,16 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off globalJsonInEffect:off -- a plain loopback HTTP server, answering as a provider does.
 /**
- * A fake OpenAI for dev instances, tests and load runs: `POST /v1/responses` and
- * `POST /v1/decisions` on a loopback port, in the shapes OpenAI's documentation gives and
- * `Source.test.ts` holds: usage with its detail objects, a decision's output tokens counted 0, a
- * stop in `incomplete_details.reason`, a refusal as its own content part, documented error bodies
- * and quota codes, and `max_output_tokens` refused below 16. Only the dev runner's entrypoint and
- * tests point a Source at it; production's entrypoint has no way to.
+ * A fake OpenAI and Anthropic for dev instances, tests and load runs, on one loopback origin at
+ * each provider's documented paths, in the shapes its documentation gives and its adapter's tests
+ * hold. OpenAI's `POST /v1/responses` and `POST /v1/decisions`: usage with its detail objects, a
+ * decision's output tokens counted 0, a stop in `incomplete_details.reason`, a refusal as its own
+ * content part, documented error bodies and quota codes, and `max_output_tokens` refused below
+ * 16. Anthropic's `POST /v1/messages`: `anthropic-version` and `max_tokens` required, a thinking
+ * block with no text before the answer as Claude 5 models return by default, the stop in
+ * `stop_reason`, a refusal as an answer with `stop_details`, `{ type: "error", error }` bodies
+ * with the spend cap's code, and an overload as 529. A typed call answers the schema in
+ * `output_config.format`, or the one a system block asks for as JSON. Only the dev runner's
+ * entrypoint and tests point a Source at it; production's entrypoint has no way to.
  *
  * It answers from its input, enough to show a model at work: a text call gets a line naming the
  * input's first words and counting them, a typed call a value of its schema made from those
@@ -20,12 +25,13 @@
  * - `[fake:hang]`: no answer, the connection held open; `[fake:drop]`: the connection closed once
  *   the request is read.
  * - `[fake:rate]` and `[fake:quota]`: 429 for the rate, with `retry-after: 7`, and for the
- *   account's credit; `[fake:key]` 401; `[fake:invalid]` 400; `[fake:overloaded]` 503 with
- *   `retry-after: 2`.
+ *   account's credit or spend cap; `[fake:key]` 401; `[fake:invalid]` 400; `[fake:overloaded]`
+ *   OpenAI's 503 with `retry-after: 2`, Anthropic's 529.
  * - `[fake:refuse]`: a text call's refusal, a decision's last question refused.
- * - `[fake:filter]`, `[fake:truncate]` and `[fake:stop]`: a text call stopped for its content,
- *   at `max_output_tokens` with usage at the cap, and for `max_messages`.
- * - `[fake:short]`: stopped at `max_output_tokens` with usage below the cap; `[fake:atcap]`:
+ * - `[fake:filter]`, `[fake:truncate]` and `[fake:stop]`: a text call stopped for its content
+ *   (on Anthropic a refusal after some text), at its token cap with usage at the cap, and for
+ *   another reason (`max_messages`, `pause_turn`).
+ * - `[fake:short]`: stopped at its token cap with usage below the cap; `[fake:atcap]`:
  *   complete with usage equal to it. A client that reads a cut-off from the token count instead of
  *   the stop reason gets both wrong.
  * - `[fake:mismatch]`: a typed answer outside its schema; `[fake:huge]`: an answer past 1 MiB.
@@ -262,54 +268,191 @@ const respond = (body: ResponsesBody, mode: string) => {
   };
 };
 
+type Block = { readonly type?: string; readonly text?: string };
+interface MessagesBody {
+  readonly model?: string;
+  readonly max_tokens?: number;
+  readonly system?: string | ReadonlyArray<Block>;
+  readonly messages?: ReadonlyArray<{
+    readonly role: string;
+    readonly content: string | ReadonlyArray<Block>;
+  }>;
+  readonly output_config?: {
+    readonly format?: { readonly type?: string; readonly schema?: JsonSchema };
+  };
+}
+const textsOf = (content: string | ReadonlyArray<Block> | undefined) =>
+  typeof content === "string" ? [content] : (content ?? []).map((block) => block.text ?? "");
+
+/** The schema a typed call asks for: native in `output_config.format`, or as JSON in `system`. */
+const askedSchema = (body: MessagesBody): JsonSchema | undefined => {
+  const format = body.output_config?.format;
+  if (format?.type === "json_schema" && format.schema !== undefined) return format.schema;
+  const asked = textsOf(body.system).find((text) => text.includes("JSON Schema: "));
+  if (asked === undefined) return undefined;
+  try {
+    return JSON.parse(asked.slice(asked.indexOf("JSON Schema: ") + 13)) as JsonSchema;
+  } catch {
+    return undefined;
+  }
+};
+
+/** An answer to `POST /v1/messages`, as Anthropic's Messages API documents one. */
+const respondMessages = (body: MessagesBody, mode: string) => {
+  const input = (body.messages ?? [])
+    .filter((message) => message.role === "user")
+    .flatMap((message) => textsOf(message.content))
+    .join("\n");
+  const cap = body.max_tokens ?? 0;
+  const schema = askedSchema(body);
+  const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
+  let text =
+    schema !== undefined
+      ? JSON.stringify(sample(schema, input, mode === "mismatch"))
+      : `Read ${words.length} words, starting "${words
+          .slice(0, 5)
+          .map((word) => word.slice(0, 24))
+          .join(" ")}".`;
+  if (mode === "huge") text = "x".repeat(1024 * 1024 + 1);
+  const stop =
+    mode === "refuse" || mode === "filter"
+      ? "refusal"
+      : mode === "stop"
+        ? "pause_turn"
+        : mode === "truncate" || mode === "short" || (mode !== "huge" && tokens(text) > cap)
+          ? "max_tokens"
+          : "end_turn";
+  if (stop === "max_tokens") text = text.slice(0, Math.max(1, Math.min(text.length - 1, cap * 4)));
+  if (mode === "filter") text = text.slice(0, Math.max(1, Math.floor(text.length / 2)));
+  const used =
+    mode === "refuse"
+      ? 0
+      : mode === "short"
+        ? Math.max(1, Math.floor(cap / 2))
+        : mode === "atcap" || stop === "max_tokens"
+          ? cap
+          : tokens(text);
+  return {
+    id: `msg_fake_${Date.now()}`,
+    type: "message",
+    role: "assistant",
+    model: body.model ?? "",
+    // A refusal before any output has no content; after some, its text stays incomplete.
+    content:
+      mode === "refuse"
+        ? []
+        : [
+            { type: "thinking", thinking: "", signature: "fake-thinking-signature" },
+            { type: "text", text, citations: null }
+          ],
+    stop_reason: stop,
+    stop_sequence: null,
+    stop_details:
+      stop === "refusal"
+        ? {
+            type: "refusal",
+            category: mode === "filter" ? "general_harms" : null,
+            explanation: null
+          }
+        : null,
+    usage: {
+      cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+      inference_geo: "global",
+      input_tokens: tokens(input),
+      output_tokens: used,
+      output_tokens_details: { thinking_tokens: 0 },
+      server_tool_use: null,
+      service_tier: "standard"
+    }
+  };
+};
+
 interface Failure {
   readonly status: number;
   readonly headers?: Readonly<Record<string, string>>;
-  readonly error: Readonly<Record<string, string>>;
+  readonly body: Json;
 }
-/** The documented error bodies a marker asks for, by mode. */
+type Provider = "openai" | "anthropic";
+/** Anthropic's error body, as its documentation gives it. */
+const anthropicError = (type: string, message: string, details?: Json): Json => ({
+  type: "error",
+  error: { type, message, ...(details === undefined ? {} : { details }) },
+  request_id: "req_fake"
+});
+/** The documented error bodies a marker asks for, by provider and mode. */
 const failures = {
-  rate: {
-    status: 429,
-    headers: { "retry-after": "7" },
-    error: {
-      message: "Rate limit reached for requests.",
-      type: "requests",
-      code: "rate_limit_exceeded"
+  openai: {
+    rate: {
+      status: 429,
+      headers: { "retry-after": "7" },
+      body: {
+        error: {
+          message: "Rate limit reached for requests.",
+          type: "requests",
+          code: "rate_limit_exceeded"
+        }
+      }
+    },
+    quota: {
+      status: 429,
+      body: {
+        error: {
+          message: "Your credit balance is too low.",
+          type: "insufficient_quota",
+          code: "credit_balance_exhausted"
+        }
+      }
+    },
+    key: {
+      status: 401,
+      body: {
+        error: {
+          message: "Incorrect API key provided.",
+          type: "invalid_request_error",
+          code: "invalid_api_key"
+        }
+      }
+    },
+    invalid: {
+      status: 400,
+      body: { error: { message: "Invalid request.", type: "invalid_request_error" } }
+    },
+    overloaded: {
+      status: 503,
+      headers: { "retry-after": "2" },
+      body: {
+        error: {
+          message: "The server is overloaded.",
+          type: "service_unavailable_error",
+          code: "server_is_overloaded"
+        }
+      }
     }
   },
-  quota: {
-    status: 429,
-    error: {
-      message: "Your credit balance is too low.",
-      type: "insufficient_quota",
-      code: "credit_balance_exhausted"
-    }
-  },
-  key: {
-    status: 401,
-    error: {
-      message: "Incorrect API key provided.",
-      type: "invalid_request_error",
-      code: "invalid_api_key"
-    }
-  },
-  invalid: {
-    status: 400,
-    error: { message: "Invalid request.", type: "invalid_request_error" }
-  },
-  overloaded: {
-    status: 503,
-    headers: { "retry-after": "2" },
-    error: {
-      message: "The server is overloaded.",
-      type: "service_unavailable_error",
-      code: "server_is_overloaded"
-    }
+  anthropic: {
+    rate: {
+      status: 429,
+      headers: { "retry-after": "7" },
+      body: anthropicError("rate_limit_error", "This request would exceed your rate limit.")
+    },
+    // The tier's monthly spend cap: no retry-after, and its code.
+    quota: {
+      status: 429,
+      body: anthropicError("rate_limit_error", "You have reached your API usage limits.", {
+        error_code: "enforced_spend_limit_reached"
+      })
+    },
+    key: { status: 401, body: anthropicError("authentication_error", "Invalid API key.") },
+    invalid: { status: 400, body: anthropicError("invalid_request_error", "Invalid request.") },
+    overloaded: { status: 529, body: anthropicError("overloaded_error", "Overloaded") }
   }
-} satisfies Readonly<Record<string, Failure>>;
-const failureOf = (mode: string): Failure | undefined =>
-  Object.hasOwn(failures, mode) ? failures[mode as keyof typeof failures] : undefined;
+} satisfies Readonly<Record<Provider, Readonly<Record<string, Failure>>>>;
+const failureOf = (provider: Provider, mode: string): Failure | undefined =>
+  Object.hasOwn(failures[provider], mode)
+    ? failures[provider][mode as keyof (typeof failures)[Provider]]
+    : undefined;
 
 /** The marker a request's text carries, and its argument: `[fake:delay=500]` is delay, 500. */
 const markerOf = (raw: string) => {
@@ -391,17 +534,36 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             };
             next();
           };
+          const provider: Provider = (req.url ?? "").startsWith("/v1/messages")
+            ? "anthropic"
+            : "openai";
           const answer = () => {
-            if (!/^Bearer \S+$/.test(req.headers.authorization ?? ""))
-              return reply(failures.key.status, { error: failures.key.error });
+            if (!/^Bearer \S+$/.test(req.headers.authorization ?? "")) {
+              const refused = failures[provider].key;
+              return reply(refused.status, refused.body);
+            }
             if (mode === "drop") {
               entry.status = "dropped";
               return req.socket.destroy();
             }
             if (mode === "hang") return;
-            const failure = failureOf(mode);
-            if (failure !== undefined)
-              return reply(failure.status, { error: failure.error }, failure.headers);
+            const failure = failureOf(provider, mode);
+            if (failure !== undefined) return reply(failure.status, failure.body, failure.headers);
+            if (req.method === "POST" && req.url === "/v1/messages") {
+              if (req.headers["anthropic-version"] === undefined)
+                return reply(
+                  400,
+                  anthropicError("invalid_request_error", "anthropic-version: header is required")
+                );
+              if (typeof body.max_tokens !== "number")
+                return reply(
+                  400,
+                  anthropicError("invalid_request_error", "max_tokens: Field required")
+                );
+              return reply(200, respondMessages(body as MessagesBody, mode));
+            }
+            if (provider === "anthropic")
+              return reply(404, anthropicError("not_found_error", "Not found"));
             if (req.method === "POST" && req.url === "/v1/decisions") {
               if (body.model !== "gpt-6-luna")
                 return reply(400, {

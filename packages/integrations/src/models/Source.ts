@@ -1,9 +1,9 @@
 // @effect-diagnostics schemaInFunctionBody:off -- A typed output's shape is the call's own, so its schema is built per call.
 /**
  * Model providers behind one Patchy service: decisions on Effect's `DecisionModel.decideSettled`,
- * text on `LanguageModel`, one adapter per provider (`OpenAi.ts`), each at its provider's one
- * fixed address with the company's key and nothing else of Patchy's. A call goes to the adapter
- * of the provider its role is mapped to.
+ * text on `LanguageModel`, one adapter per provider (`OpenAi.ts`, `Anthropic.ts`), each at its
+ * provider's one fixed address with the company's key and nothing else of Patchy's. A call goes
+ * to the adapter of the provider its role is mapped to.
  *
  * Patchy owns how a call finishes, on the one wire every adapter sends over (`Wire.ts`): one
  * request per call, never retried or redirected, sent only after the caller's last check, and
@@ -25,6 +25,7 @@ import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { registry } from "@patchy/limits/registry";
+import * as Anthropic from "./Anthropic.js";
 import * as Errors from "./Errors.js";
 import type * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
@@ -164,14 +165,18 @@ export interface Adapter {
 }
 
 /** Each provider's one origin, where production reaches it; no admin types a host. */
-const origins: { readonly [P in Models.Provider]: string } = { openai: OpenAi.ORIGIN };
+const origins: { readonly [P in Models.Provider]: string } = {
+  openai: OpenAi.ORIGIN,
+  anthropic: Anthropic.ORIGIN
+};
 
 /** Every provider's adapter over the process's HTTP client, each at the origin `at` gives it. */
 const makeWith = Effect.fn("ModelsSource.make")(function* (
   at: (provider: Models.Provider) => string
 ) {
   const adapters: { readonly [P in Models.Provider]: Adapter } = {
-    openai: yield* OpenAi.make(at("openai"))
+    openai: yield* OpenAi.make(at("openai")),
+    anthropic: yield* Anthropic.make(at("anthropic"))
   };
   return Source.of({
     decide: (target, args, dispatch) => adapters[target.provider].decide(target, args, dispatch),

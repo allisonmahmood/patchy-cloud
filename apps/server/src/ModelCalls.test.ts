@@ -2,7 +2,7 @@
  * Model calls end to end: a published tier 2 action on the development executor's own workerd,
  * its callbacks through the execution process's proxy to the host's gateway, the two checks and
  * the host's queue, to the fake provider and back, and every way a call ends reaching the page's
- * call with its code. The action's deadline is six seconds here, so the cut-off and the pre-send
+ * call with its code, on OpenAI and, for text, on Anthropic. The action's deadline is six seconds here, so the cut-off and the pre-send
  * floor are reached in moments.
  */
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -186,9 +186,13 @@ export default createGuest({ demo: { ask, go } }, [], {}, [], [], [], [], { tria
 
 /**
  * An OpenAI key of the company's, a decision role and a text role on it, and a patch calling both
- * as `triage` and `writer`; each case gets its own, by `name`.
+ * as `triage` and `writer`; each case gets its own, by `name`. With `writer` Anthropic, the text
+ * role is on an Anthropic key instead.
  */
-const published = Effect.fn("test.published")(function* (name: string) {
+const published = Effect.fn("test.published")(function* (
+  name: string,
+  writer: "openai" | "anthropic" = "openai"
+) {
   // The server's own store: its layer doesn't name it among what it provides.
   const store = Option.getOrThrow(yield* Effect.serviceOption(ConnectionStore.ConnectionStore));
   const who = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId };
@@ -198,10 +202,22 @@ const published = Effect.fn("test.published")(function* (name: string) {
     handle: `${name}-key`,
     credentials: Redacted.make("sk-fake-provider-key")
   });
-  const role = (handle: string, kind: "decision" | "text", model: string) =>
-    store.createRole({ ...who, handle, kind, description: "", providerId: provider.id, model });
-  const triage = yield* role(`${name}-triage`, "decision", "gpt-6-luna");
-  const writer = yield* role(`${name}-writer`, "text", "gpt-5-mini");
+  const anthropic =
+    writer === "anthropic"
+      ? yield* store.connectProvider({
+          ...who,
+          provider: "anthropic",
+          handle: `${name}-claude`,
+          credentials: Redacted.make("sk-ant-fake-provider-key")
+        })
+      : undefined;
+  const role = (handle: string, kind: "decision" | "text", model: string, providerId: string) =>
+    store.createRole({ ...who, handle, kind, description: "", providerId, model });
+  const triage = yield* role(`${name}-triage`, "decision", "gpt-6-luna", provider.id);
+  const text =
+    anthropic === undefined
+      ? yield* role(`${name}-writer`, "text", "gpt-5-mini", provider.id)
+      : yield* role(`${name}-writer`, "text", "claude-haiku-5-5", anthropic.id);
   const declared = (connection: ConnectionStore.ModelsConnection) => ({
     kind: "models" as const,
     handle: connection.handle,
@@ -220,7 +236,7 @@ const published = Effect.fn("test.published")(function* (name: string) {
       }
     },
     files: {},
-    uses: { triage: declared(triage), writer: declared(writer) },
+    uses: { triage: declared(triage), writer: declared(text) },
     handlers: {
       "demo.ask": {
         kind: "action",
@@ -418,6 +434,52 @@ const ends: ReadonlyArray<readonly [string, Kind, string, number, unknown]> = [
     }
   ]
 ];
+/**
+ * Every way a text call on Anthropic can end that a page sees, asked of the fake in Anthropic's
+ * own shapes: OpenAI's endings for text, with out of credit its spend cap, too large an answer a
+ * text's, and the provider failing its 529, which advises no retry.
+ */
+const anthropicEnds: ReadonlyArray<readonly [string, Kind, string, number, unknown]> = [
+  ...ends.filter(
+    ([name, call]) =>
+      call !== "decide" && name !== "the provider failing" && name !== "out of credit"
+  ),
+  [
+    "out of credit",
+    "generate",
+    "[fake:quota]",
+    0,
+    {
+      code: "source_rate_limited",
+      details: { sent: true, limit: "quota" },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "the provider failing",
+    "generate",
+    "[fake:overloaded]",
+    0,
+    {
+      code: "source_unavailable",
+      details: { sent: true, reason: "provider", upstreamStatus: 529 },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "too large an answer",
+    "generate",
+    "[fake:huge]",
+    0,
+    {
+      code: "too_large",
+      limitId: "models.answer.bytes",
+      details: { sent: true },
+      operation: "models.generate"
+    }
+  ]
+];
+
 /** The action's model calls as its journal holds them, latest invocation of `patchId` first. */
 const journaled = Effect.fn("test.journaled")(function* (patchId: string) {
   const sql = yield* SqlClient.SqlClient;
@@ -649,6 +711,86 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
             assert.notStrictEqual(ended.status, 200, name);
             assert.deepStrictEqual(refusal(ended.body), expected, name);
           }
+        }),
+      90_000
+    );
+
+    it.effect(
+      "answers a short text and a typed value on Anthropic, sending only the selected key",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("claude", "anthropic");
+          const provider = yield* Provider;
+          const from = provider.entries.length;
+          const text = yield* ask(patch, "generate", "The printer on floor two is out of toner");
+          assert.deepInclude((text.body as { value: unknown }).value, {
+            text: 'Read 9 words, starting "the printer on floor two".'
+          });
+          const typed = yield* ask(patch, "typed", "Refund the double charge on my card");
+          assert.deepInclude((typed.body as { value: unknown }).value, {
+            value: { team: "billing", reply: "refund the double charge on my" }
+          });
+          const sent = provider.entries.slice(from);
+          assert.deepStrictEqual(
+            sent.map((entry) => [entry.path, entry.status]),
+            [
+              ["/v1/messages", 200],
+              ["/v1/messages", 200]
+            ]
+          );
+          for (const entry of sent) {
+            assert.deepStrictEqual(
+              entry.headers.filter((name) => name.startsWith("anthropic-") || name === "x-api-key"),
+              ["anthropic-version"]
+            );
+            assert.notInclude(entry.headers, "traceparent");
+            for (const key of [
+              "tools",
+              "tool_choice",
+              "metadata",
+              "fallbacks",
+              "thread",
+              "diagnostics"
+            ])
+              assert.notInclude(entry.bodyKeys, key);
+          }
+          // Each attempt names its provider type, never what was sent or answered.
+          const records = attempts.filter((record) => record.patchId === patch.patchId);
+          assert.deepStrictEqual(
+            records.map((record) => [record.provider, record.model, record.outcome]),
+            [
+              ["anthropic", "claude-haiku-5-5", "success"],
+              ["anthropic", "claude-haiku-5-5", "success"]
+            ]
+          );
+          assert.notInclude(JSON.stringify(records), "toner");
+          assert.notInclude(JSON.stringify(records), "fake-thinking-signature");
+        }),
+      60_000
+    );
+
+    it.effect(
+      "hands the page every way a text call on Anthropic ends, with its code and whether anything was sent",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("claude-ends", "anthropic");
+          for (const [name, call, input, waitMs, expected] of anthropicEnds) {
+            const ended = yield* ask(patch, call, input, waitMs);
+            assert.notStrictEqual(ended.status, 200, name);
+            assert.deepStrictEqual(refusal(ended.body), expected, name);
+          }
+          // Busy: the person's one place in the model pool is held by a slow call of their own.
+          const provider = yield* Provider;
+          const holding = yield* ask(patch, "generate", "[fake:delay=2500]").pipe(Effect.forkChild);
+          while (provider.open() === 0) yield* Effect.sleep(10);
+          const refused = yield* ask(patch, "generate", "second");
+          assert.deepInclude(refusal(refused.body) as object, {
+            code: "busy",
+            limitId: "tier2.models.viewer",
+            details: { sent: false },
+            operation: "models.generate"
+          });
+          assert.strictEqual((yield* Fiber.join(holding)).status, 200);
         }),
       90_000
     );

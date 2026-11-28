@@ -225,7 +225,7 @@ servers turn it on. Any other value, `1` or `yes` included, stops the server at
 launch. Turned off again after roles were made, it hides them but keeps their
 team grants: a team a role names can't be deleted, and its delete says so.
 
-A provider is a connection of its provider's own integration, such as `openai`,
+A provider is a connection of its provider's own integration, `openai` or `anthropic`,
 holding the company's key, sealed under this keyring. A role is a `models`
 connection whose mapping to a provider and a model id is a `model_roles` row;
 its foreign key keeps a provider a role points at from being deleted. The
@@ -236,8 +236,8 @@ reads only the provider integrations it knows: a role mapped to one it doesn't
 know is unavailable there, and nothing is made or remapped to that provider.
 
 With the switch on, a published action's model calls run on the host (ADR-0016).
-Production's entrypoint reaches only `https://api.openai.com/v1`, so a host's
-egress needs that address; the execution service reaches nothing new. The dev
+Production's entrypoint reaches only `https://api.openai.com/v1` and
+`https://api.anthropic.com/v1/messages`, so a host's egress needs those addresses; the execution service reaches nothing new. The dev
 runner's entrypoint sends them to its fake provider on loopback instead, and the
 test server to a loopback port nothing listens on (DEVELOPMENT's fake provider).
 Three process settings bound them on the host, read from `PATCHY_LIMITS_JSON`

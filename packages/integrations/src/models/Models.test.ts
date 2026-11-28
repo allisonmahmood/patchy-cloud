@@ -975,4 +975,280 @@ it.layer(layer)("Models", (it) => {
         );
       })
   );
+
+  it.effect(
+    "an admin connects Anthropic and maps a text role to it, and no decision role goes there",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, reports, report, role } = yield* setup("models-anthropic");
+        const anthropic = yield* store.connectProvider(
+          { ...who, provider: "anthropic", credentials: Redacted.make("sk-ant-api-key") },
+          report
+        );
+        // The first key of its own type is `main`, beside OpenAI's.
+        assert.deepInclude(anthropic, { integration: "anthropic", handle: "main" });
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId)).map(
+            (item) => `${item.integration}/${item.handle}`
+          ),
+          ["anthropic/main", "openai/main"]
+        );
+        const writer = yield* store.createRole(
+          {
+            ...who,
+            handle: "writer",
+            kind: "text",
+            description: "Writes notes",
+            providerId: anthropic.id,
+            model: "claude-haiku-5-5"
+          },
+          report
+        );
+        assert.deepStrictEqual(writer.role, {
+          kind: "text",
+          model: "claude-haiku-5-5",
+          providerId: anthropic.id,
+          provider: { integration: "anthropic", handle: "main", status: "connected" }
+        });
+        assert.isTrue(ConnectionStore.serving(writer));
+
+        // Anthropic serves no decision role: none is made there, and none is moved there.
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            store.createRole({
+              ...who,
+              handle: "sorter",
+              kind: "decision",
+              description: "",
+              providerId: anthropic.id,
+              model: "claude-haiku-5-5"
+            })
+          ),
+          Effect.flip(
+            store.changeModels({
+              ...who,
+              id: role.id,
+              change: { kind: "remap", providerId: anthropic.id, model: "claude-haiku-5-5" }
+            })
+          )
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => [error._tag, error.message]),
+          Array.from({ length: 2 }, () => [
+            "RoleKindUnsupported",
+            "This provider has no decision models, so a decision role can't be mapped to it."
+          ])
+        );
+        assert.deepInclude((yield* store.get(who.companyId, role.id)) as object, {
+          handle: "triage"
+        });
+        assert.deepInclude((yield* store.detail(who.companyId, "models", "triage")) as object, {
+          status: "connected"
+        });
+
+        // A text role moves between the two as any remap does.
+        const back = yield* store.createRole({
+          ...who,
+          handle: "drafter",
+          kind: "text",
+          description: "",
+          providerId: (yield* store.providers(who.companyId)).find(
+            (item) => item.integration === "openai"
+          )!.id,
+          model: "gpt-5-mini"
+        });
+        assert.deepInclude(
+          yield* store.changeModels(
+            {
+              ...who,
+              id: back.id,
+              change: { kind: "remap", providerId: anthropic.id, model: "claude-sonnet-5-5" }
+            },
+            report
+          ),
+          { change: "remapped" }
+        );
+
+        // Discovery shows the roles, never the provider, by any name.
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = yield* client.listConnections({
+              query: {
+                integrations: [...before, "models", "openai", "anthropic"].join(","),
+                all: true
+              }
+            });
+            assert.deepStrictEqual(
+              listed.connections.map((row) => `${row.integration}/${row.handle}`).sort(),
+              ["models/drafter", "models/triage", "models/writer"]
+            );
+            const hidden = yield* client.getIntegrationConnection({
+              params: { integration: "anthropic", handle: "main" },
+              responseMode: "response-only"
+            });
+            assert.strictEqual(hidden.status, 404);
+          })
+        );
+        assert.deepStrictEqual(
+          reports.map((changed) => `${changed.integration} ${changed.change}`),
+          [
+            "openai connected",
+            "models created",
+            "anthropic connected",
+            "models created",
+            "models remapped"
+          ]
+        );
+      })
+  );
+
+  it.effect(
+    "a CLI reads a role on Anthropic exactly as one on OpenAI: no answer names a provider",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-anthropic-cli");
+        const anthropic = yield* store.connectProvider({
+          ...who,
+          provider: "anthropic",
+          credentials: Redacted.make("sk-ant-api-key")
+        });
+        const text = (handle: string, providerId: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "Writes",
+            providerId,
+            model
+          });
+        const onOpenAi = yield* text("openai-writer", provider.id, "gpt-5-mini");
+        const onAnthropic = yield* text("anthropic-writer", anthropic.id, "claude-haiku-5-5");
+        yield* declare(owner, "writer", onAnthropic);
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = (yield* client.listConnections({ query: { integrations: "models" } }))
+              .connections;
+            /** An answer as a CLI reads it, with the role's own id and handle taken out. */
+            const shape = (answer: object, role: ConnectionStore.ModelsConnection) =>
+              JSON.parse(
+                JSON.stringify(answer)
+                  .replaceAll(role.id, "<id>")
+                  .replaceAll(role.handle, "<handle>")
+              ) as unknown;
+            const row = (role: ConnectionStore.ModelsConnection) =>
+              shape(
+                listed.find((item) => item.id === role.id)!,
+                role
+              );
+            assert.deepStrictEqual(row(onAnthropic), row(onOpenAi));
+            const detail = (role: ConnectionStore.ModelsConnection) =>
+              Effect.map(
+                client.getIntegrationConnection({
+                  params: { integration: "models", handle: role.handle }
+                }),
+                (answer) => shape(answer, role)
+              );
+            const details = [yield* detail(onOpenAi), yield* detail(onAnthropic)];
+            assert.deepStrictEqual(details[1], details[0]);
+            for (const said of [JSON.stringify(listed), JSON.stringify(details)]) {
+              assert.notInclude(said, 'anthropic"');
+              assert.notInclude(said, anthropic.id);
+            }
+            // The release before Models decodes the listing it asks for, as before.
+            const answer = yield* client.listConnections({
+              query: { integrations: olderCli, all: true },
+              responseMode: "response-only"
+            });
+            assert.deepStrictEqual((yield* decodeOlderListing(yield* answer.json)).connections, []);
+          })
+        );
+      })
+  );
+
+  it.effect(
+    "a store that knows OpenAI alone, as the release before Anthropic does, leaves Anthropic's rows unreachable",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-before-anthropic");
+        const anthropic = yield* store.connectProvider({
+          ...who,
+          provider: "anthropic",
+          credentials: Redacted.make("sk-ant-api-key")
+        });
+        const writer = yield* store.createRole({
+          ...who,
+          handle: "writer",
+          kind: "text",
+          description: "",
+          providerId: anthropic.id,
+          model: "claude-haiku-5-5"
+        });
+        yield* declare(owner, "writer", writer);
+        // The current store with the release before's allowlist: it shows the filters hide what
+        // they should, not that the release before's own code does.
+        const earlier = yield* SqlConnectionStore.knowing([...before, "models", "openai"]);
+        assert.deepStrictEqual(
+          (yield* earlier.providers(who.companyId)).map((item) => item.id),
+          [provider.id]
+        );
+        const read = (yield* earlier.list(who.companyId)).find((row) => row.id === writer.id);
+        assert.strictEqual(read?.integration, "models");
+        if (read?.integration === "models") assert.isNull(read.role.provider);
+        assert.isFalse(ConnectionStore.serving(read!));
+        assert.strictEqual(
+          (yield* earlier.detail(who.companyId, "models", "writer")).status,
+          "disconnected"
+        );
+        // A call finds no provider it knows, so the call is refused unavailable, nothing sent.
+        const call = yield* earlier.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        assert.isUndefined(call.provider);
+        assert.isUndefined(call.key);
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            earlier.connectProvider({
+              ...who,
+              provider: "anthropic",
+              handle: "second",
+              credentials: Redacted.make("sk-ant-x")
+            })
+          ),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: writer.id,
+              change: { kind: "remap", providerId: anthropic.id, model: "claude-sonnet-5-5" }
+            })
+          ),
+          Effect.flip(
+            earlier.changeModels({ ...who, id: anthropic.id, change: { kind: "pause" } })
+          ),
+          Effect.flip(
+            earlier.changeModels({ ...who, id: anthropic.id, change: { kind: "delete" } })
+          )
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => error._tag),
+          ["ModelsUnavailable", "ConnectionNotFound", "ConnectionNotFound", "ConnectionNotFound"]
+        );
+        yield* api(
+          owner,
+          (client) =>
+            Effect.gen(function* () {
+              const row = (yield* client.listConnections({
+                query: { integrations: "models" }
+              })).connections.find((item) => item.handle === "writer");
+              assert.deepInclude(row, { status: "disconnected", reason: "not_connected" });
+              assert.include(row?.hint, "isn't available");
+            }),
+          earlier
+        );
+        // The release that knows it serves it again, untouched.
+        assert.isTrue(ConnectionStore.serving(yield* store.get(who.companyId, writer.id)));
+      })
+  );
 });

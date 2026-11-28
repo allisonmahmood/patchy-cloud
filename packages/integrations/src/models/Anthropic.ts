@@ -1,0 +1,299 @@
+/**
+ * Anthropic's adapter: text on its Messages API (`POST /v1/messages`) through Effect's
+ * `LanguageModel`, at its one fixed address, naming API version `2026-10-21`, with the company's
+ * key as a bearer token, the one credential, and nothing else of Patchy's: no storage directive
+ * (the API has none; the key's organization decides what is kept), no trace headers, no beta
+ * header, no tool definition, no fallback model, no thread or earlier message to continue.
+ * Anthropic has no decision endpoint, so a decision call is refused with nothing sent.
+ * `Models.capabilities.anthropic` names the pages each behaviour was read from.
+ *
+ * How a call ended is read from the answer's own `stop_reason` before anything decodes its
+ * content: `refusal` is `model_refused`, `max_tokens` and `model_context_window_exceeded` are
+ * `output_truncated`, `end_turn` is an answer, and any other stop is `source_unavailable`. The
+ * answer is the text of its `text` blocks; the thinking blocks Claude 5 models return by default,
+ * and their signatures, are never read. A typed output goes as native structured output
+ * (`output_config.format`) to the models documented for it, and to any other as a request for
+ * JSON in the instructions, never as a tool; either way the text is checked on the host, matching
+ * an enum's value without regard to case, as the documentation says to.
+ */
+import type {
+  HandlerSchema,
+  ModelsDecided,
+  ModelsGenerateArgs,
+  ModelsGenerated
+} from "@patchy/api";
+import * as AnthropicClient from "@effect/ai-anthropic/AnthropicClient";
+import * as AnthropicLanguageModel from "@effect/ai-anthropic/AnthropicLanguageModel";
+import type * as AiError from "effect/ai/AiError";
+import { toCodecAnthropic } from "effect/ai/AnthropicStructuredOutput";
+import * as LanguageModel from "effect/ai/LanguageModel";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Errors from "./Errors.js";
+import * as Models from "./Models.js";
+import type * as Source from "./Source.js";
+import * as Wire from "./Wire.js";
+
+/** Anthropic's one origin; no admin types a host. */
+export const ORIGIN = "https://api.anthropic.com";
+/**
+ * The newest API version. Against `2023-06-01` it only refuses what Patchy never sends: sampling
+ * parameters, a document in an assistant turn, citations in a user turn.
+ */
+const VERSION = "2026-10-21";
+/**
+ * The query Effect's client adds to `/v1/messages`, which the API reference doesn't document; the
+ * request goes to the documented path.
+ */
+const BETA = "?beta=true";
+
+/** The models documented for native structured outputs. */
+const structured: ReadonlyArray<string> = Models.capabilities.anthropic.text.typed;
+
+/** What a 2xx answer says of how it ended, its text and its usage, read leniently. */
+const Envelope = Schema.Struct({
+  stop_reason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  content: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Array(
+        Schema.Struct({
+          type: Schema.String,
+          text: Schema.optionalKey(Schema.NullOr(Schema.String))
+        })
+      )
+    )
+  ),
+  usage: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        input_tokens: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+        cache_creation_input_tokens: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+        cache_read_input_tokens: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+        output_tokens: Schema.optionalKey(Schema.NullOr(Schema.Number))
+      })
+    )
+  )
+});
+type Envelope = typeof Envelope.Type;
+const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(Envelope));
+const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+/**
+ * The codes of the limits that stop calls until an admin acts or the month turns: the tier's
+ * monthly spend cap and a contract's spend limit. A spend limit the organization set itself
+ * answers 400 `invalid_request_error` with no code, which the documentation says not to tell
+ * apart by its message, so it reads as an invalid request.
+ */
+const spending = new Set(["enforced_spend_limit_reached", "contract_spend_limit_reached"]);
+
+/** What it counted: input is the documented sum of uncached, cache-written and cache-read. */
+const usageOf = (envelope: Envelope | undefined) => {
+  const usage = envelope?.usage;
+  const input = Wire.tokens(usage?.input_tokens);
+  const written = Wire.tokens(usage?.cache_creation_input_tokens ?? 0);
+  const read = Wire.tokens(usage?.cache_read_input_tokens ?? 0);
+  return {
+    inputTokens:
+      input === null || written === null || read === null ? null : input + written + read,
+    outputTokens: Wire.tokens(usage?.output_tokens)
+  };
+};
+
+const reading: Wire.Reading<Envelope> = {
+  envelope: (body) => Option.getOrUndefined(decodeEnvelope(body)),
+  usage: usageOf,
+  // A billing problem is 402 `billing_error`; a spend cap is its code on a 429.
+  quota: (status, error) =>
+    status === 402 || error?.type === "billing_error" || spending.has(error?.code ?? "")
+};
+
+/**
+ * How a text answer ended, from its own `stop_reason`: `undefined` when the model finished its
+ * turn. A refusal is a refusal whatever text came before it.
+ */
+const ending = (
+  envelope: Envelope | undefined,
+  maxOutputTokens: number
+): Errors.CallError | undefined => {
+  if (envelope === undefined) return new Errors.Unavailable({ reason: "answer", sent: true });
+  const usage = usageOf(envelope);
+  switch (envelope.stop_reason) {
+    case "end_turn":
+      return undefined;
+    case "refusal":
+      return new Errors.Refused({ usage });
+    case "max_tokens":
+    case "model_context_window_exceeded":
+      return new Errors.OutputTruncated({ maxOutputTokens, usage });
+    default:
+      // A stop sequence, a tool call or a paused turn, none of which Patchy asks for.
+      return new Errors.Unavailable({ reason: "stopped", sent: true, usage });
+  }
+};
+
+/** The answer: its `text` blocks, in order. */
+const textOf = (envelope: Envelope | undefined) =>
+  (envelope?.content ?? [])
+    .filter((block) => block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("");
+
+/**
+ * A parsed answer with each enum's value as the output declares it, where the answer differs from
+ * exactly one declared value only in case: structured outputs don't guarantee an enum's
+ * capitalization. Anything else is left as it came, for the schema to judge.
+ */
+const declaredCase = (descriptor: HandlerSchema, value: unknown): unknown => {
+  switch (descriptor.kind) {
+    case "enum": {
+      if (typeof value !== "string" || descriptor.values.includes(value)) return value;
+      const same = descriptor.values.filter(
+        (declared) => declared.toLowerCase() === value.toLowerCase()
+      );
+      return same.length === 1 ? same[0] : value;
+    }
+    case "nullable":
+      return value === null ? value : declaredCase(descriptor.value, value);
+    case "array":
+      return Array.isArray(value)
+        ? value.map((element) => declaredCase(descriptor.element, element))
+        : value;
+    case "object":
+      return Predicate.isObject(value) && !Array.isArray(value)
+        ? Object.fromEntries(
+            Object.entries(value).map(([name, field]) => [
+              name,
+              Object.hasOwn(descriptor.fields, name)
+                ? declaredCase(descriptor.fields[name]!, field)
+                : field
+            ])
+          )
+        : value;
+    default:
+      return value;
+  }
+};
+
+/** The typed answer, checked on the host against the call's output, or nothing if it isn't one. */
+const typedValue = (schema: Source.Output, output: HandlerSchema, text: string) =>
+  Option.flatMap(decodeJson(text), (parsed) =>
+    Schema.decodeUnknownOption(schema)(declaredCase(output, parsed))
+  );
+
+/** What a model without native structured output is asked, as its own instructions. */
+const askForJson = (schema: Source.Output) =>
+  Effect.try({
+    try: () =>
+      `Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ${encodeJson(toCodecAnthropic(schema).jsonSchema)}`,
+    catch: () => new Errors.InvalidRequest({ reason: "output", sent: false })
+  });
+
+/**
+ * Anthropic's adapter over the process's HTTP client, at `origin`. A published call passes the
+ * host's admission queue before it gets here.
+ */
+export const make = Effect.fn("ModelsAnthropic.make")(function* (origin: string) {
+  const http = yield* HttpClient.HttpClient;
+
+  /**
+   * The provider's client for one call, reading the wire through `wire`. It holds no key, so it
+   * sends no `x-api-key`: the final check answers the key, sent as a bearer token.
+   */
+  const client = <E>(wire: Wire.Wire<E, Envelope>, dispatch: Source.Dispatch<E>) =>
+    AnthropicClient.layer({
+      apiUrl: origin,
+      apiVersion: VERSION,
+      transformClient: (inner) =>
+        Wire.guarded(
+          wire,
+          dispatch,
+          reading
+        )(
+          inner.pipe(
+            HttpClient.mapRequest((request) =>
+              request.url.endsWith(`/v1/messages${BETA}`)
+                ? HttpClientRequest.setUrl(request, request.url.slice(0, -BETA.length))
+                : request
+            )
+          )
+        )
+    }).pipe(Layer.provide(Wire.transport(http, dispatch.attempt)));
+
+  /** Anthropic has no decision endpoint, so nothing is sent. */
+  const decide = <E>(): Effect.Effect<ModelsDecided, Errors.CallError | E> =>
+    Effect.fail(new Errors.Unavailable({ reason: "model", sent: false }));
+
+  const generate = <E>(
+    target: Source.Target,
+    args: typeof ModelsGenerateArgs.Type,
+    schema: Source.Output | undefined,
+    dispatch: Source.Dispatch<E>
+  ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
+    Effect.gen(function* () {
+      const native = schema !== undefined && structured.includes(target.model);
+      const ask = schema === undefined || native ? undefined : yield* askForJson(schema);
+      // Instructions and Patchy's own ask go in `system`, the input alone in the user turn.
+      const prompt = [
+        ...(args.instructions === undefined
+          ? []
+          : [{ role: "system" as const, content: args.instructions }]),
+        ...(ask === undefined ? [] : [{ role: "system" as const, content: ask }]),
+        { role: "user" as const, content: Wire.inputText(args.input) }
+      ];
+      const wire: Wire.Wire<E, Envelope> = {};
+      // `structuredOutputs` is set from the documented list, never guessed from the model id,
+      // so Effect never falls back to a tool for a typed output.
+      const model = AnthropicLanguageModel.layer({
+        model: target.model,
+        config: {
+          max_tokens: args.maxOutputTokens,
+          structuredOutputs: native,
+          midConversationSystemMessages: false
+        }
+      }).pipe(Layer.provide(client(wire, dispatch)));
+      /** The answer's own ending decides, then its text; Effect's reading of it is never used. */
+      const finished = (
+        exit: Exit.Exit<unknown, AiError.AiError>
+      ): Effect.Effect<ModelsGenerated, Errors.CallError | E> => {
+        const usage = usageOf(wire.envelope);
+        if (wire.status !== undefined) dispatch.attempt.usage = usage;
+        const unread = Wire.unanswered(exit, wire, dispatch.attempt, reading);
+        if (unread !== undefined) return Effect.fail(unread);
+        const ended = ending(wire.envelope, args.maxOutputTokens);
+        if (ended !== undefined) return Effect.fail(ended);
+        const text = textOf(wire.envelope);
+        if (schema === undefined || args.output === undefined)
+          return Effect.succeed({ text, usage });
+        return Option.match(typedValue(schema, args.output, text), {
+          onNone: () => Effect.fail(new Errors.ShapeMismatch({ usage })),
+          onSome: (value) => Effect.succeed({ value: value as typeof Schema.Json.Type, usage })
+        });
+      };
+      const request: Effect.Effect<unknown, AiError.AiError, LanguageModel.LanguageModel> =
+        native && schema !== undefined
+          ? LanguageModel.generateObject({ prompt, schema, objectName: "output" })
+          : LanguageModel.generateText({ prompt });
+      return yield* Wire.sending(
+        request.pipe(
+          Effect.provide(model),
+          Effect.exit,
+          Effect.flatMap((exit) =>
+            Exit.isFailure(exit) && !Cause.hasFails(exit.cause)
+              ? Effect.orDie(Effect.failCause(exit.cause))
+              : finished(exit)
+          )
+        ),
+        dispatch
+      );
+    });
+
+  return { decide, generate } satisfies Source.Adapter;
+});
