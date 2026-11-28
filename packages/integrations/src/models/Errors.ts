@@ -6,6 +6,7 @@
  * words; the provider's error rides only as a redacted `cause`.
  */
 import { registry } from "@patchy/limits/registry";
+import type { Runtime } from "@patchy/runtime/core";
 import * as Schema from "effect/Schema";
 import { ModelRoleKind } from "@patchy/api";
 
@@ -99,17 +100,26 @@ export class Busy extends Schema.TaggedError<Busy>()("ModelsBusy", {
   }
 }
 
-/**
- * The person's `patchy dev` model calls are spent: the day's, until midnight UTC, or the minute's.
- * Nothing was sent.
- */
-export class DevLimited extends Schema.TaggedError<DevLimited>()("ModelsDevLimited", {
-  limitId: Schema.Literals(["models.dev.calls.daily", "models.dev.calls.perMinute"]),
+/** A wait in words: seconds, minutes, or hours, rounded up. */
+const wait = (seconds: number) => {
+  const [count, unit] =
+    seconds >= 3_600
+      ? [Math.ceil(seconds / 3_600), "hour"]
+      : seconds >= 60
+        ? [Math.ceil(seconds / 60), "minute"]
+        : [Math.max(1, Math.ceil(seconds)), "second"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+};
+
+/** The person made the `patchy dev` model calls they may in a UTC day; nothing was sent. */
+export class DevDaySpent extends Schema.TaggedError<DevDaySpent>()("ModelsDevDaySpent", {
   value: Schema.Int,
+  /** Until the database's next UTC midnight. */
   retryAfterSeconds: Schema.Int
 }) {
   readonly code = "rate_limited" as const;
   readonly status = 429;
+  readonly limitId = "models.dev.calls.daily" as const;
   readonly sent = false;
   get scope() {
     return registry[this.limitId].scope;
@@ -118,9 +128,44 @@ export class DevLimited extends Schema.TaggedError<DevLimited>()("ModelsDevLimit
     return { sent: false };
   }
   override get message() {
-    return this.limitId === "models.dev.calls.daily"
-      ? `You made the ${this.value} model calls patchy dev allows you today, so nothing was sent. More are allowed from midnight UTC; published patches aren't affected.`
-      : `You made the ${this.value} model calls patchy dev allows you a minute, so nothing was sent. Try again shortly.`;
+    return `You made the ${this.value} model calls patchy dev allows you in a UTC day, so nothing was sent. More are allowed from midnight UTC, in ${wait(this.retryAfterSeconds)}; published patches aren't affected.`;
+  }
+}
+
+/** The person made the `patchy dev` model calls they may in a minute; nothing was sent. */
+export class DevMinuteSpent extends Schema.TaggedError<DevMinuteSpent>()("ModelsDevMinuteSpent", {
+  value: Schema.Int,
+  retryAfterSeconds: Schema.Int
+}) {
+  readonly code = "rate_limited" as const;
+  readonly status = 429;
+  readonly limitId = "models.dev.calls.perMinute" as const;
+  readonly sent = false;
+  get scope() {
+    return registry[this.limitId].scope;
+  }
+  get details() {
+    return { sent: false };
+  }
+  override get message() {
+    return `You made the ${this.value} model calls patchy dev allows you in a minute, so nothing was sent. Try again in ${wait(this.retryAfterSeconds)}.`;
+  }
+}
+
+/**
+ * The machine's key stopped working while a `patchy dev` model call waited: it expired or was
+ * revoked, or its person was deactivated. Read with the role, just before sending; nothing was
+ * sent.
+ */
+export class DevKeyRefused extends Schema.TaggedError<DevKeyRefused>()("ModelsDevKeyRefused", {}) {
+  readonly code = "access_denied" as const;
+  readonly status = 401;
+  readonly sent = false;
+  get details() {
+    return { sent: false };
+  }
+  override get message() {
+    return "This machine's key stopped working while the call waited: it expired or was revoked, or its person was deactivated, so nothing was sent. Run `patchy login`, then `patchy dev stop` and `patchy dev`.";
   }
 }
 
@@ -302,6 +347,34 @@ export class Refused extends Schema.TaggedError<Refused>()("ModelsRefused", { us
     return "The model declined to answer this request.";
   }
 }
+
+/**
+ * A refusal as the page reads it, saying whether a request reached the transport. One that
+ * already says so keeps its own word.
+ */
+export const withSent = (error: Runtime.RuntimeError, sent: boolean): Runtime.RuntimeError => {
+  const details = "details" in error ? error.details : undefined;
+  if (details !== undefined && "sent" in details) return error;
+  return {
+    code: error.code,
+    status: error.status,
+    message: error.message,
+    ...("correlationId" in error && error.correlationId !== undefined
+      ? { correlationId: error.correlationId }
+      : {}),
+    ...("retryAfterSeconds" in error && error.retryAfterSeconds !== undefined
+      ? { retryAfterSeconds: error.retryAfterSeconds }
+      : {}),
+    ...("limitId" in error && typeof error.limitId === "string"
+      ? {
+          limitId: error.limitId,
+          ...("scope" in error && error.scope !== undefined ? { scope: error.scope } : {}),
+          ...("value" in error && typeof error.value === "number" ? { value: error.value } : {})
+        }
+      : {}),
+    details: { ...details, sent }
+  };
+};
 
 /** Everything a provider call can refuse with once Patchy has prepared it. */
 export type CallError =

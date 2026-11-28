@@ -17,6 +17,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import type { SqlError } from "effect/sql/SqlError";
 import type * as CredentialKeys from "./CredentialKeys.js";
 import * as PostgresSource from "./postgres/Source.js";
 import * as PostHogSource from "./posthog/Source.js";
@@ -156,13 +157,18 @@ export interface ModelCall {
   readonly provider: ModelProvider | undefined;
   /** Whether the call's builder may build with the role: the patch's owner, or dev's person. */
   readonly builderCanUse: boolean;
+  /** A `patchy dev` call's: whether its machine key still authenticates its person. */
+  readonly credential?: boolean;
   readonly key?: Redacted.Redacted<string>;
 }
 /**
  * Whose authority a model call rests on: a published call's patch, by its current owner, or a
- * `patchy dev` call's person, the one its machine token identifies.
+ * `patchy dev` call's person, the one its machine token identifies, with the read of whether that
+ * token still authenticates them, run inside the same snapshot as everything else.
  */
-export type ModelBuilder = { readonly patchId: string } | { readonly userId: string };
+export type ModelBuilder =
+  | { readonly patchId: string }
+  | { readonly userId: string; readonly credential: Effect.Effect<boolean, SqlError> };
 /** Where a connection reads, in its integration's terms; credentials of one target share it. */
 export type Target = {
   readonly [C in Connection as C["integration"]]: Pick<C, "integration" | "display">;

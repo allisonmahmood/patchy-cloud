@@ -2442,11 +2442,13 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         } & ConnectionStore.ModelBuilder
       ) {
         if (!models) return yield* new ModelsUnavailable({});
-        // One snapshot for every read, so the role, its provider, the builder's authority and the
-        // key agree with each other however changes land around it.
+        // One snapshot for every read, so the role, its provider, the builder's authority, a dev
+        // builder's machine key and the provider's key agree with each other however changes land
+        // around it.
         const read = yield* sql.withTransaction(
           Effect.gen(function* () {
             yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+            const credential = "credential" in input ? yield* input.credential : undefined;
             const found = yield* connectionRow({
               companyId: input.companyId,
               id: input.roleId,
@@ -2474,7 +2476,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                 ? canUse(input.companyId, input.roleId, input.userId)
                 : ownerCanUse(input.companyId, input.patchId, input.roleId)
             ).pipe(Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(false) }));
-            return { role, provider, stored, builder };
+            return { role, provider, stored, builder, credential };
           })
         );
         const key =
@@ -2494,6 +2496,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   createdBy: read.provider.createdBy
                 },
           builderCanUse: read.builder,
+          ...(read.credential === undefined ? {} : { credential: read.credential }),
           ...(key === undefined ? {} : { key })
         } satisfies ConnectionStore.ModelCall;
       },

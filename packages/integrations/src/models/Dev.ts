@@ -23,20 +23,20 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as DevDoor from "../DevDoor.js";
 import * as Errors from "./Errors.js";
 
-const CUTOFF_MS = registry["models.cutoff"].default;
+const FLOOR_MS = registry["models.send.floor"].default;
 const ACTION_MS = registry["tier2.action.deadline"].default;
 
 /**
- * The instance's answer didn't arrive by the local cut-off. The call may have been sent and
+ * The instance's answer didn't arrive by the action's deadline. The call may have been sent and
  * charged, so the refusal carries no `sent`.
  */
 export class ReplyLost extends Schema.TaggedError<ReplyLost>()("ModelsDevReplyLost", {
-  /** How long the call had, from its start to the local cut-off. */
+  /** How long the call had, from its start to the action's deadline. */
   milliseconds: Schema.Int
 }) {
   readonly code = "timeout" as const;
   readonly status = 504;
-  readonly limitId = "models.cutoff" as const;
+  readonly limitId = "tier2.action.deadline" as const;
   get scope() {
     return registry[this.limitId].scope;
   }
@@ -44,7 +44,7 @@ export class ReplyLost extends Schema.TaggedError<ReplyLost>()("ModelsDevReplyLo
     return registry[this.limitId].default;
   }
   override get message() {
-    return "The instance didn't answer this model call before the action's time ran out, so whether it was sent, and charged, is unknown.";
+    return "The instance didn't answer this model call by the action's deadline, so whether it was sent, and charged, is unknown.";
   }
 }
 
@@ -59,8 +59,10 @@ export const handlers = Effect.fn("ModelsDev.handlers")(function* (instance: Dev
   const http = yield* HttpClient.HttpClient;
   /**
    * One operation: its arguments as the host decodes them, the alias the local version declares,
-   * then the instance's answer, held to the operation's wire, until `models.cutoff` before the
-   * action's deadline. The same moment rides as `expiresAt`, so the instance stops first.
+   * then the instance's answer, held to the operation's wire, until the action's deadline. That
+   * deadline rides as `expiresAt`, and the instance cuts the call off a second before it, so its
+   * answer, refusals included, arrives first. Refused here, before the instance hears it, a call
+   * says it sent nothing.
    */
   const handler = <I extends { readonly connection: string }>(
     decode: (args: unknown) => Effect.Effect<I, Schema.SchemaError>,
@@ -78,15 +80,18 @@ export const handlers = Effect.fn("ModelsDev.handlers")(function* (instance: Dev
       Effect.gen(function* () {
         const binding = yield* Binding.Binding;
         const { connection: alias, ...args } = yield* decode(raw).pipe(
-          Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
+          Effect.mapError((cause) => Errors.withSent(new Runtime.InvalidRequest({ cause }), false))
         );
         const declaration = Object.hasOwn(binding.manifest.uses, alias)
           ? binding.manifest.uses[alias]
           : undefined;
         if (declaration?.kind !== "models") return yield* new Errors.ConnectionNotDeclared();
         const now = yield* Clock.currentTimeMillis;
-        const expiresAt = (binding.deadline ?? now + ACTION_MS) - CUTOFF_MS;
-        const window = Math.max(0, expiresAt - now);
+        const expiresAt = binding.deadline ?? now + ACTION_MS;
+        const window = expiresAt - now;
+        // Too little time left for the instance to send it: said here, nothing sent.
+        if (window < FLOOR_MS)
+          return yield* new Errors.Timeout({ sent: false, milliseconds: Math.max(0, window) });
         // From here the instance may send it, so an action that ends meanwhile leaves the
         // call's outcome unknown rather than unsent.
         if (binding.modelDispatch !== undefined) binding.modelDispatch.sent = true;

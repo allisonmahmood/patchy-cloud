@@ -71,34 +71,6 @@ type Op = "decide" | "generate";
 const kindOf: { readonly [K in Op]: ModelRoleKind } = { decide: "decision", generate: "text" };
 
 /**
- * A refusal as the page reads it, saying whether a request reached the transport. One that
- * already says so keeps its own word.
- */
-export const withSent = (error: Runtime.RuntimeError, sent: boolean): Runtime.RuntimeError => {
-  const details = "details" in error ? error.details : undefined;
-  if (details !== undefined && "sent" in details) return error;
-  return {
-    code: error.code,
-    status: error.status,
-    message: error.message,
-    ...("correlationId" in error && error.correlationId !== undefined
-      ? { correlationId: error.correlationId }
-      : {}),
-    ...("retryAfterSeconds" in error && error.retryAfterSeconds !== undefined
-      ? { retryAfterSeconds: error.retryAfterSeconds }
-      : {}),
-    ...("limitId" in error && typeof error.limitId === "string"
-      ? {
-          limitId: error.limitId,
-          ...("scope" in error && error.scope !== undefined ? { scope: error.scope } : {}),
-          ...("value" in error && typeof error.value === "number" ? { value: error.value } : {})
-        }
-      : {}),
-    details: { ...details, sent }
-  };
-};
-
-/**
  * Who a call is checked as and what it may wait for, as its door gives them: a published action's
  * binding, or the machine token `patchy dev` called with.
  */
@@ -107,6 +79,12 @@ export interface Caller {
   readonly builder: ConnectionStore.ModelBuilder;
   /** The caller is the patch's guest, by the door's first answer. */
   readonly guest: boolean;
+  /**
+   * The caller named the role itself, as `patchy dev`'s builder does, rather than a loaded
+   * version: a role they may not build with refuses before anything else about it shows, so it
+   * reads as a missing one.
+   */
+  readonly authorityFirst: boolean;
   /** The caller's door asked again in the final check: whether they are a guest now, or why not. */
   readonly reauthorize: Effect.Effect<{ readonly guest: boolean }, Runtime.RuntimeError>;
   /** What the call takes once its first check passes and before any capacity; its refusal sends nothing. */
@@ -137,19 +115,24 @@ const read = (
   });
 
 /**
- * Why a call can't go to the role as read, or nothing: gone or paused refuses as any connection
- * does, a provider this release doesn't know is unavailable, then the builder's authority, the
- * call's kind and the guest policy for `guest`, the viewer as the door last answered.
+ * Why a call can't go to the role as read, or nothing: a dev builder's key that stopped working
+ * first; gone or paused refuses as any connection does, a provider this release doesn't know is
+ * unavailable, then the builder's authority, the call's kind and the guest policy for `guest`,
+ * the viewer as the door last answered. A caller who named the role itself is refused for
+ * authority before the provider shows.
  */
 const refusalOf = (
   found: ConnectionStore.ModelCall,
   declared: { readonly handle: string },
   op: Op,
-  guest: boolean
+  guest: boolean,
+  authorityFirst: boolean
 ): Runtime.RuntimeError | undefined => {
   const { role, provider } = found;
+  if (found.credential === false) return new Errors.DevKeyRefused();
   if (role.handle !== declared.handle || role.status !== "connected")
     return new Runtime.AccessDenied({});
+  if (authorityFirst && !found.builderCanUse) return new Runtime.AccessDenied({});
   if (role.role.provider === null || provider === undefined)
     return new Errors.Unavailable({ reason: "provider", sent: false });
   if (provider.status !== "connected" || !found.builderCanUse) return new Runtime.AccessDenied({});
@@ -221,7 +204,7 @@ const call = <A extends { readonly usage: ModelUsage }>(
     yield* WideEvents.enrich({ roleId: declared.id });
     // The first check, before the call takes any capacity.
     const first = yield* read(caller, declared, false);
-    const refused = refusalOf(first, declared, op, caller.guest);
+    const refused = refusalOf(first, declared, op, caller.guest, caller.authorityFirst);
     if (refused !== undefined) return yield* Effect.fail(refused);
     const provider = first.provider!;
     yield* WideEvents.enrich({
@@ -231,6 +214,11 @@ const call = <A extends { readonly usage: ModelUsage }>(
     });
     const checked = output === undefined ? undefined : Source.outputSchema(output);
     if (isInvalidRequest(checked)) return yield* checked;
+    // Too little time left to be sent takes nothing: no pool place, no day's call, no queue, and
+    // the key stays sealed.
+    const left = caller.deadline - (yield* Clock.currentTimeMillis);
+    if (left < FLOOR_MS)
+      return yield* new Errors.Timeout({ sent: false, milliseconds: Math.max(0, left) });
     yield* caller.admit;
     const store = yield* ConnectionStore.ConnectionStore;
     const source = yield* Source.Source;
@@ -243,20 +231,22 @@ const call = <A extends { readonly usage: ModelUsage }>(
         const beforeSend = Effect.gen(function* () {
           const now = yield* caller.reauthorize;
           const found = yield* read(caller, declared, true);
+          // A dev builder's key that stopped working answers first, whatever else changed.
+          if (found.credential === false) return yield* new Errors.DevKeyRefused();
           if (
             found.provider?.id !== provider.id ||
             found.role.role.providerId !== provider.id ||
             found.role.role.model !== first.role.role.model ||
             found.provider.credentialRevision !== provider.credentialRevision
           ) {
-            const paused = refusalOf(found, declared, op, now.guest);
+            const paused = refusalOf(found, declared, op, now.guest, caller.authorityFirst);
             return yield* Effect.fail(
               paused !== undefined && isAccessDenied(paused)
                 ? paused
                 : new Errors.Unavailable({ reason: "connection_changed", sent: false })
             );
           }
-          const refusal = refusalOf(found, declared, op, now.guest);
+          const refusal = refusalOf(found, declared, op, now.guest, caller.authorityFirst);
           if (refusal !== undefined) return yield* Effect.fail(refusal);
           return found.key!;
         }).pipe(Effect.provideService(ConnectionStore.ConnectionStore, store));
@@ -296,7 +286,7 @@ const recorded = <A, R>(
         duration: cutoff,
         orElse: () => Effect.fail(new Errors.Timeout({ sent: attempt.sent, milliseconds: cutoff }))
       }),
-      Effect.mapError((error) => withSent(error, attempt.sent))
+      Effect.mapError((error) => Errors.withSent(error, attempt.sent))
     );
     return yield* wide.withEvent(
       { type: "model", ...seed },
@@ -354,6 +344,7 @@ const perform = <A extends { readonly usage: ModelUsage }>(
         companyId: binding.companyId,
         builder: { patchId: binding.patchId },
         guest: identity.guest === true,
+        authorityFirst: false,
         reauthorize: reauthorized(binding).pipe(
           Effect.map((viewer) => ({ guest: viewer.guest === true }))
         ),
@@ -492,5 +483,7 @@ export const makeDev = Effect.gen(function* () {
       : run("generate", input, caller, plans.generate(input.args), encodeGenerated);
 });
 
-/** A dev call's caller: never a guest, on its own person's authority. */
-export type DevCaller = Caller & { readonly builder: { readonly userId: string } };
+/** A dev call's caller: never a guest, on its own person's authority and machine key. */
+export type DevCaller = Caller & {
+  readonly builder: Extract<ConnectionStore.ModelBuilder, { readonly userId: string }>;
+};

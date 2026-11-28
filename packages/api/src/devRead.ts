@@ -117,9 +117,9 @@ export type DevAttachment = typeof DevAttachment.Type;
 /**
  * A `patchy dev` model call: a real call on the provider an admin mapped the role to, made as the
  * machine token's person. `connection` only routes it to the role; `args` are the runtime
- * operation's without its alias. `expiresAt`, epoch milliseconds, is when the local action stops
- * waiting: it can only shorten the instance's own ceiling, an action's deadline from when it
- * received the call.
+ * operation's without its alias. `expiresAt`, epoch milliseconds, is the local action's deadline:
+ * it can only shorten the instance's own ceiling, an action's deadline from when the call
+ * arrived. The instance applies the model cut-off before it, once.
  */
 const devModel = <const Name extends "decide" | "generate", Args extends Schema.Top>(
   name: Name,

@@ -2,46 +2,44 @@
  * The instance's door for `patchy dev`'s model calls (ADR-0013): real calls on the provider an
  * admin mapped the role to, with the company's key, which never leaves the instance. The machine
  * token is the only authority. Its person stands where a published call's patch owner does: each
- * call is checked twice as a published call is, and the token's person, company and machine are
- * read again in the final check, just before the request is sent. The repo's manifest only routed
- * the call to the role, which must be one the person may build with in the token's company.
+ * call is checked twice as a published call is, and the final check, just before the request is
+ * sent, reads the token, the role, its provider, model and key, and the person's access to it in
+ * one snapshot. The repo's manifest only routed the call to the role, which must be one the person
+ * may build with in the token's company; one they may not reads as a missing one.
  *
- * Its bounds, in the order they apply: the body is read only up to `models.ingress.bytes`; a call
- * has until the earlier of an action's deadline from when it arrived and the client's
- * `expiresAt`, which can only shorten it; a draining host refuses it; `models.dev.calls.perMinute`
- * per person; then, once its first check passes and before it waits for capacity or the provider
- * hears it, `models.dev.calls.daily` per company, person and UTC day, counted in the platform
- * database so it holds across replicas and restarts. It then waits in the host's one admission
- * queue with published calls. A client that disconnects ends its call: before dispatch nothing is
- * sent, and after it the provider's connection is closed and the provider may still charge.
+ * In order: when the call arrived, before anything else, which its ceiling counts from; the
+ * token; a draining host refuses it; `models.dev.calls.perMinute` per person; the body, read only
+ * up to `models.ingress.bytes`; then the call's row in recent calls and its model attempt. Within
+ * the attempt, after the first check, a call with less than `models.send.floor` left takes
+ * nothing, and the rest are counted against `models.dev.calls.daily` per company, person and UTC
+ * day by the database's clock, kept in the platform database so it holds across replicas and
+ * restarts, before they wait in the host's one admission queue with published calls. A call has
+ * until the earlier of an action's deadline from its arrival and the client's `expiresAt`, the
+ * local action's own deadline. A client that disconnects ends its call: before dispatch nothing
+ * is sent, and after it the provider's connection is closed and the provider may still charge.
  *
- * Every call with a valid token and envelope is a machine call in recent calls with no patch or
- * version, and each one that reaches a role is also a `dev` model attempt, as a published call's
- * is. With the Models switch off the door answers `invalid_request` and records nothing.
+ * With the Models switch off the door answers exactly as the API's fallback answers a host that
+ * has no such route, and records nothing.
  */
-import { CurrentIdentity, DevModelCall, PatchyApi, RuntimeSuccess } from "@patchy/api";
+import { DevModelCall, type Identity, PatchyApi, RuntimeSuccess, routeNotFound } from "@patchy/api";
 import { Authorization, MachineTokens } from "@patchy/auth";
 import { Cryptography } from "@patchy/core";
 import { ContractLimits, Limits } from "@patchy/limits";
 import { Runtime, RuntimeApi, RuntimeLog } from "@patchy/runtime";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
-import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ConnectionStore from "../ConnectionStore.js";
-import { KeyRefused } from "../DevReads.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import * as Operations from "./Operations.js";
 
-const DAY_MS = 86_400_000;
 const decodeCall = Schema.decodeUnknownEffect(Schema.fromJsonString(DevModelCall), {
   onExcessProperty: "error"
 });
@@ -49,28 +47,45 @@ const encodeSuccess = Schema.encodeUnknownEffect(RuntimeSuccess);
 const noStore = { "cache-control": "no-store" };
 
 /**
- * Counts one call against the person's UTC `day`, answering whether `budget` left room for it.
- * The person's earlier days are forgotten in the same statement.
+ * Counts one call against the person's UTC day, answering whether `budget` left room for it and
+ * how long until the next UTC midnight. The day is the database's, read in the statement, so
+ * every replica counts the same one. Days before yesterday are forgotten in the same statement;
+ * yesterday's row stays, so a statement whose clock still read yesterday counts against
+ * yesterday's spent row instead of a fresh one.
  */
 export const countDay = Effect.fn("ModelsDevCalls.countDay")(function* (input: {
   readonly companyId: string;
   readonly userId: string;
-  /** `YYYY-MM-DD`, in UTC. */
-  readonly day: string;
   readonly budget: number;
+  /**
+   * `YYYY-MM-DD`, standing in for the database's own UTC date: what a statement whose clock read
+   * that day would count. Production never gives one.
+   */
+  readonly day?: string;
 }) {
   const sql = yield* SqlClient.SqlClient;
-  const counted = yield* sql`WITH forgotten AS (
+  const rows = yield* sql<{
+    readonly counted: boolean;
+    readonly retryAfterSeconds: number;
+  }>`WITH clock AS (
+      SELECT COALESCE(${input.day ?? null}::date, (now() AT TIME ZONE 'UTC')::date) AS day,
+        ceil(extract(epoch FROM date_trunc('day', now() AT TIME ZONE 'UTC') + interval '1 day'
+          - (now() AT TIME ZONE 'UTC')))::int AS "retryAfterSeconds"
+    ),
+    forgotten AS (
       DELETE FROM model_dev_calls
       WHERE company_id = ${input.companyId} AND user_id = ${input.userId}
-        AND day < ${input.day}::date
+        AND day < (SELECT day FROM clock) - 1
+    ),
+    counted AS (
+      INSERT INTO model_dev_calls (company_id, user_id, day, calls)
+      SELECT ${input.companyId}, ${input.userId}, day, 1 FROM clock WHERE ${input.budget} > 0
+      ON CONFLICT (company_id, user_id, day) DO UPDATE SET calls = model_dev_calls.calls + 1
+        WHERE model_dev_calls.calls < ${input.budget}
+      RETURNING calls
     )
-    INSERT INTO model_dev_calls (company_id, user_id, day, calls)
-    SELECT ${input.companyId}, ${input.userId}, ${input.day}::date, 1 WHERE ${input.budget} > 0
-    ON CONFLICT (company_id, user_id, day) DO UPDATE SET calls = model_dev_calls.calls + 1
-      WHERE model_dev_calls.calls < ${input.budget}
-    RETURNING calls`;
-  return counted.length === 1;
+    SELECT EXISTS (SELECT 1 FROM counted) AS counted, "retryAfterSeconds" FROM clock`;
+  return rows[0]!;
 });
 
 export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
@@ -94,38 +109,52 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
     /** The day's count for the token's person, or its refusal; nothing has been sent. */
     const today = (companyId: string, userId: string) =>
       Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const counted = yield* countDay({
-          companyId,
-          userId,
-          day: DateTime.formatIsoDateUtc(DateTime.makeUnsafe(now)),
-          budget: settings.daily
-        }).pipe(
+        const day = yield* countDay({ companyId, userId, budget: settings.daily }).pipe(
           Effect.provideService(SqlClient.SqlClient, sql),
           Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
         );
-        if (!counted)
-          return yield* new Errors.DevLimited({
-            limitId: "models.dev.calls.daily",
+        if (!day.counted)
+          return yield* new Errors.DevDaySpent({
             value: settings.daily,
-            retryAfterSeconds: Math.ceil((DAY_MS - (now % DAY_MS)) / 1_000)
+            retryAfterSeconds: Math.max(1, day.retryAfterSeconds)
           });
       });
 
-    const call = Effect.fn("ModelsDevCalls.call")(function* () {
-      if (!on) return yield* new Runtime.InvalidRequest({});
-      const identity = yield* CurrentIdentity;
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const receivedAt = yield* Clock.currentTimeMillis;
-      const { text } = yield* RuntimeApi.readText(settings.ingressBytes, "models.ingress.bytes");
+    /**
+     * One call from a person the token named, which arrived at `receivedAt`. Untraced, as the
+     * body's read is: a span's exit would keep the input it read or the answer it returned.
+     */
+    const call = Effect.fnUntraced(function* (identity: Identity, receivedAt: number) {
+      // Neither depends on the body, so neither waits for it to be read.
+      if (yield* runtime.draining) return yield* new Runtime.Draining();
+      const minute = yield* limits.consume({
+        key: `dev-model:${identity.user.id}`,
+        limit: settings.perMinute,
+        window: "1 minute"
+      });
+      if (!minute.allowed)
+        return yield* minute.reason === "capacity"
+          ? new Runtime.RateLimited({
+              retryAfterSeconds: minute.retryAfterSeconds,
+              limitId: "rate.trackedKeys",
+              value: Limits.MAX_TRACKED_KEYS
+            })
+          : new Errors.DevMinuteSpent({
+              value: settings.perMinute,
+              retryAfterSeconds: minute.retryAfterSeconds
+            });
+      const { text } = yield* RuntimeApi.readText(
+        settings.ingressBytes,
+        "models.ingress.bytes"
+      ).pipe(Effect.withTracerEnabled(false));
       const input = yield* decodeCall(text).pipe(
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
       );
       const deadline = Math.min(receivedAt + settings.actionMs, input.expiresAt);
-      // Attribute the call only to a connection of the token's company: another company's id is
-      // neither recorded nor confirmed.
+      // Attribute the call only to a model role of the token's company: another company's id,
+      // or another integration's connection, is neither recorded nor confirmed.
       const connectionId = yield* connections.get(identity.company.id, input.connection.id).pipe(
-        Effect.map((found): string | null => found.id),
+        Effect.map((found): string | null => (found.integration === "models" ? found.id : null)),
         Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(null) }),
         Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
       );
@@ -146,48 +175,26 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
           deadlineMs: Math.max(1, deadline - receivedAt)
         })
         .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
-      // The same token, person, company and machine, asked again just before the request is sent.
-      const reauthorize = Authorization.identify("build").pipe(
-        Effect.provideService(HttpServerRequest.HttpServerRequest, request),
-        Effect.provideService(MachineTokens.MachineTokens, tokens),
-        Effect.flatMap((current) =>
-          Option.isSome(current) &&
-          current.value.user.id === identity.user.id &&
-          current.value.company.id === identity.company.id &&
-          current.value.machine.id === identity.machine.id
-            ? Effect.succeed({ guest: false })
-            : Effect.fail(new KeyRefused({}))
-        )
-      );
-      const run = Effect.gen(function* () {
-        if (yield* runtime.draining) return yield* new Runtime.Draining();
-        const minute = yield* limits.consume({
-          key: `dev-model:${identity.user.id}`,
-          limit: settings.perMinute,
-          window: "1 minute"
-        });
-        if (!minute.allowed)
-          return yield* minute.reason === "capacity"
-            ? new Runtime.RateLimited({
-                retryAfterSeconds: minute.retryAfterSeconds,
-                limitId: "rate.trackedKeys",
-                value: Limits.MAX_TRACKED_KEYS
-              })
-            : new Errors.DevLimited({
-                limitId: "models.dev.calls.perMinute",
-                value: settings.perMinute,
-                retryAfterSeconds: minute.retryAfterSeconds
-              });
-        return yield* dev(input, {
+      const result = yield* Effect.exit(
+        dev(input, {
           companyId: identity.company.id,
-          builder: { userId: identity.user.id },
+          builder: {
+            userId: identity.user.id,
+            // Read in the same snapshot as the role and the provider's key, never stamped.
+            credential: tokens.valid({
+              id: identity.machine.id,
+              userId: identity.user.id,
+              companyId: identity.company.id
+            })
+          },
           guest: false,
-          reauthorize,
+          authorityFirst: true,
+          // The token is read again with the role, not apart from it.
+          reauthorize: Effect.succeed({ guest: false }),
           admit: today(identity.company.id, identity.user.id),
           deadline
-        });
-      });
-      const result = yield* Effect.exit(run);
+        })
+      );
       // A client that went, or a shutdown, leaves the row pending, and so unknown, as dev reads do.
       if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
         return yield* Effect.failCause(result.cause);
@@ -204,13 +211,10 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
         })
         .pipe(Effect.mapError((cause) => new Runtime.UnknownOutcome({ cause, correlationId })));
       if (Exit.isFailure(result))
-        // Named, as a published call's refusal is, so the patch reads its model details in dev. A
-        // refusal from before the attempt sent nothing; one from the attempt says itself; a defect
-        // leaves it unknown.
+        // Named, as a published call's refusal is, so the patch reads its model details in dev.
+        // The attempt's refusals say whether anything was sent; a defect leaves it unknown.
         return yield* RuntimeApi.recordFailure(
-          failure === undefined
-            ? new Runtime.SourceUnavailable({ cause: result.cause })
-            : Operations.withSent(failure, false),
+          failure ?? new Runtime.SourceUnavailable({ cause: result.cause }),
           { correlationId, operation: input.op }
         );
       return yield* encodeSuccess({ ok: true, value: result.value }).pipe(
@@ -220,15 +224,25 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
     });
 
     return handlers.handleRaw("devModel", () =>
-      call().pipe(
-        // Refused before the call was read, logged or checked, so nothing was sent; only a call
-        // whose row couldn't be finished, whatever it did, is unknown.
-        Effect.catch((error) =>
-          RuntimeApi.recordFailure(
-            error.code === "unknown_outcome" ? error : Operations.withSent(error, false)
+      Effect.gen(function* () {
+        // Before anything else, so a slow token check comes out of the call's own time.
+        const receivedAt = yield* Clock.currentTimeMillis;
+        const identity = yield* Authorization.identify("build").pipe(
+          Effect.provideService(MachineTokens.MachineTokens, tokens)
+        );
+        // Without a token, or with the switch off, exactly what the API's fallback answers.
+        if (Option.isNone(identity)) return Authorization.unauthorized;
+        if (!on) return routeNotFound;
+        return yield* call(identity.value, receivedAt).pipe(
+          // Refused before the attempt, so nothing was sent; only a call whose row couldn't be
+          // finished, whatever it did, is unknown.
+          Effect.catch((error) =>
+            RuntimeApi.recordFailure(
+              error.code === "unknown_outcome" ? error : Errors.withSent(error, false)
+            )
           )
-        )
-      )
+        );
+      })
     );
   })
 );
