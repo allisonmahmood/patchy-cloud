@@ -1,6 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off -- IP classification and certificate hostname checks require Node's network APIs.
 import { isIP } from "node:net";
-import { checkServerIdentity, connect as connectTls, type TLSSocket } from "node:tls";
+import {
+  checkServerIdentity,
+  connect as connectTls,
+  getCACertificates,
+  type TLSSocket
+} from "node:tls";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
@@ -9,6 +14,12 @@ import * as Pg from "pg";
 import { MAX_SNAPSHOT_BYTES } from "@patchy/api/postgres-snapshot";
 import { isPublicAddress } from "@patchy/core";
 import * as SourceNetwork from "./SourceNetwork.js";
+import {
+  isSupabaseDirectHost,
+  isSupabaseHost,
+  isSupabasePooler,
+  SUPABASE_ROOTS
+} from "./Supabase.js";
 
 const SecretCause = Schema.Redacted(Schema.Unknown, { disallowJsonEncode: true });
 
@@ -29,6 +40,34 @@ export class PublicAddressRequired extends Schema.TaggedError<PublicAddressRequi
   readonly status = 422;
   override get message() {
     return "The database must be reachable from the internet over TLS.";
+  }
+}
+
+/** Only IPv6 addresses, none of which answered: Patchy's hosts reach the internet over IPv4. */
+export class Ipv4Required extends Schema.TaggedError<Ipv4Required>()("Ipv4Required", {
+  host: Schema.String,
+  cause: SecretCause
+}) {
+  readonly code = "ipv4_required";
+  readonly status = 422;
+  override get message() {
+    return `Patchy reaches databases over IPv4, and this host only has an IPv6 address.${
+      isSupabaseDirectHost(this.host)
+        ? " In Supabase, copy the Session pooler connection string instead."
+        : ""
+    }`;
+  }
+}
+
+/** Supabase's shared pooler knows no project and role by the username it was given. */
+export class SupabaseLoginUnknown extends Schema.TaggedError<SupabaseLoginUnknown>()(
+  "SupabaseLoginUnknown",
+  { cause: SecretCause }
+) {
+  readonly code = "supabase_login_unknown";
+  readonly status = 422;
+  override get message() {
+    return "Supabase's pooler has no project and role by this username. Use the role, a dot and the project ref, such as patchy.abcdefghijklmnopqrst.";
   }
 }
 
@@ -57,7 +96,12 @@ export class DiscoveryTooLarge extends Schema.TaggedError<DiscoveryTooLarge>()(
   }
 }
 export type SourceError =
-  TlsRequired | PublicAddressRequired | SourceUnavailable | DiscoveryTooLarge;
+  | TlsRequired
+  | PublicAddressRequired
+  | Ipv4Required
+  | SupabaseLoginUnknown
+  | SourceUnavailable
+  | DiscoveryTooLarge;
 
 export const Settings = Schema.Struct({
   host: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253)),
@@ -97,17 +141,34 @@ const resolve = Effect.fn("Postgres.resolve")(function* (host: string) {
   if (addresses.length === 0 || addresses.some(({ address }) => !isPublicAddress(address))) {
     return yield* new PublicAddressRequired({});
   }
-  return addresses[0]!.address;
+  // Patchy's hosts reach the internet over IPv4: dial an IPv4 address when DNS gives one.
+  return (addresses.find(({ address }) => isIP(address) === 4) ?? addresses[0]!).address;
 });
 
-const tlsFailure = Schema.is(Schema.Struct({ code: Schema.String }));
-const tlsOptions = (host: string) => ({
-  rejectUnauthorized: true,
-  minVersion: "TLSv1.2" as const,
-  ...(isIP(host) === 0 ? { servername: host } : {}),
-  checkServerIdentity: (_: string, certificate: Parameters<typeof checkServerIdentity>[1]) =>
-    checkServerIdentity(host, certificate)
-});
+const withCode = Schema.is(Schema.Struct({ code: Schema.String }));
+/**
+ * Supabase's pooler, Supavisor, refusing a startup whose username names no project and role it
+ * has, as `FATAL XX000`: `(ENOTFOUND) tenant/user <username> not found` in November 2026, and
+ * `Tenant or user not found` in earlier releases.
+ */
+const unknownPoolerLogin =
+  /^(?:\(ENOTFOUND\) tenant\/user .+ not found|Tenant or user not found)$/u;
+/**
+ * Verified TLS for `host`, on connect and cancel alike: Node's default roots, plus Supabase's for
+ * Supabase's hosts and whatever the network adds for a test host.
+ */
+export const tlsOptions = (host: string, network: SourceNetwork.SourceNetwork["Service"]) => {
+  const extra = [...(isSupabaseHost(host) ? SUPABASE_ROOTS : []), ...(network.ca?.(host) ?? [])];
+  return {
+    rejectUnauthorized: true,
+    minVersion: "TLSv1.2" as const,
+    ...(isIP(host) === 0 ? { servername: host } : {}),
+    // A `ca` replaces Node's roots rather than adding to them, so it carries the defaults too.
+    ...(extra.length === 0 ? {} : { ca: [...getCACertificates("default"), ...extra] }),
+    checkServerIdentity: (_: string, certificate: Parameters<typeof checkServerIdentity>[1]) =>
+      checkServerIdentity(host, certificate)
+  };
+};
 
 const backendKey = Schema.is(Schema.Struct({ processID: Schema.Int, secretKey: Schema.Int }));
 /** CancelRequest has no login or pooled SQL session, but still requires fresh DNS admission and verified TLS. */
@@ -148,7 +209,7 @@ export const cancel = Effect.fn("Postgres.cancel")(
           fail(new TlsRequired({}));
           return;
         }
-        secure = connectTls({ socket, ...tlsOptions(settings.host) });
+        secure = connectTls({ socket, ...tlsOptions(settings.host, network) });
         secure.on("error", fail);
         secure.once("secureConnect", () => {
           secure!.write(request);
@@ -184,6 +245,11 @@ export const open = Effect.fn("Postgres.open")(function* (
       socket.destroy();
     })
   );
+  // Whether TCP reached the address: an IPv6 address that never answered is IPv4's to explain.
+  let reached = false;
+  socket.once("connect", () => {
+    reached = true;
+  });
   const client = yield* Effect.acquireRelease(
     Effect.sync(() => {
       const client = new Pg.Client({
@@ -193,7 +259,7 @@ export const open = Effect.fn("Postgres.open")(function* (
         database: settings.database,
         user: settings.role,
         password: Redacted.value(settings.password),
-        ssl: tlsOptions(settings.host),
+        ssl: tlsOptions(settings.host, network),
         connectionTimeoutMillis: 5_000,
         ...(applicationName === "patchy-discovery"
           ? { statement_timeout: 10_000, query_timeout: 10_000 }
@@ -215,11 +281,28 @@ export const open = Effect.fn("Postgres.open")(function* (
     try: () => client.connect(),
     catch: (cause) => {
       if (
-        (tlsFailure(cause) &&
+        !reached &&
+        isIP(address) === 6 &&
+        // A refusal is an answer: IPv6 reached the host, and the port is closed.
+        !(withCode(cause) && cause.code === "ECONNREFUSED")
+      ) {
+        return new Ipv4Required({ host: settings.host, cause: Redacted.make(cause) });
+      }
+      if (
+        (withCode(cause) &&
           /^(?:ERR_TLS_|CERT_|DEPTH_|SELF_SIGNED_|UNABLE_TO_|ERR_SSL_)/u.test(cause.code)) ||
         (cause instanceof Error && cause.message === "The server does not support SSL connections")
       ) {
         return new TlsRequired({ cause: Redacted.make(cause) });
+      }
+      if (
+        isSupabasePooler(settings.host) &&
+        withCode(cause) &&
+        cause.code === "XX000" &&
+        cause instanceof Error &&
+        unknownPoolerLogin.test(cause.message)
+      ) {
+        return new SupabaseLoginUnknown({ cause: Redacted.make(cause) });
       }
       return new SourceUnavailable({ stage: "connect", cause: Redacted.make(cause) });
     }
