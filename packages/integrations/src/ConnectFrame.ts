@@ -1,6 +1,7 @@
 import {
   button,
   canList,
+  disclosure,
   escapeHtml,
   expandingTable,
   field,
@@ -38,6 +39,8 @@ export interface ConnectSpec {
     readonly title: string;
     /** A sentence or two each, as plain text. */
     readonly steps: ReadonlyArray<string>;
+    /** Code to run in the other system, such as SQL, each closed behind its label until opened. */
+    readonly snippets?: ReadonlyArray<{ readonly label: string; readonly code: string }>;
     /** What to set, such as a key's scopes, as a two-column table. */
     readonly table?: {
       readonly head: readonly [string, string];
@@ -104,7 +107,13 @@ export const shows = (spec: ConnectSpec): ReadonlyArray<View.Field> => [
 
 /** 1 Get it: the steps in the other system, then what to set or have. */
 const getIt = (spec: NonNullable<ConnectSpec["getIt"]>) =>
-  `${spec.steps.map((text) => `<p class="prose">${escapeHtml(text)}</p>`).join("")}${
+  `${spec.steps.map((text) => `<p class="prose">${escapeHtml(text)}</p>`).join("")}${(
+    spec.snippets ?? []
+  )
+    .map(({ label, code }) =>
+      disclosure(label, `<pre class="code-panel"><code>${escapeHtml(code)}</code></pre>`)
+    )
+    .join("")}${
     spec.table === undefined
       ? ""
       : expandingTable({

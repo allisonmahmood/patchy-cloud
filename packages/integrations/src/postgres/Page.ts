@@ -90,6 +90,8 @@ export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map(
     "invalid_credentials",
     "tls_required",
     "public_address_required",
+    "ipv4_required",
+    "supabase_login_unknown",
     "superuser_refused",
     "createdb_refused",
     "createrole_refused",
@@ -124,7 +126,31 @@ export const connect: ConnectFrame.ConnectSpec = {
   getIt: {
     title: "Get a read-only role",
     steps: [
-      "Ask whoever runs the database for a role that reads only what patches need. Patchy refuses superusers and roles that can create databases or roles."
+      "Ask whoever runs the database for a role that reads only what patches need. Patchy refuses superusers and roles that can create databases or roles.",
+      "On Supabase, copy the Session pooler string from the project's Connect dialog, and put the new role in its username as patchy.<project-ref>."
+    ],
+    snippets: [
+      {
+        label: "Supabase, safer: you choose the tables",
+        code: `create role patchy login password 'a-long-random-password';
+grant usage on schema public to patchy;
+grant select on public.orders, public.customers to patchy;
+-- Row level security hides every row until a policy shows it to patchy.
+create policy patchy on public.orders to patchy using (true) with check (true);
+create policy patchy on public.customers to patchy using (true) with check (true);
+-- To let patches write, also:
+-- grant insert, update, delete on public.orders, public.customers to patchy;
+-- grant usage on all sequences in schema public to patchy; -- for serial columns`
+      },
+      {
+        label: "Supabase, open: every row of every table, more risk",
+        code: `create role patchy login password 'a-long-random-password' bypassrls;
+grant usage on schema public to patchy;
+grant select on all tables in schema public to patchy;
+-- To let patches write, also:
+-- grant insert, update, delete on all tables in schema public to patchy;
+-- grant usage on all sequences in schema public to patchy; -- for serial columns`
+      }
     ]
   },
   paste: { title: "Paste its connection string", fields: [connectionString] },
