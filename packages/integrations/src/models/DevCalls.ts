@@ -7,9 +7,12 @@
  * one snapshot. The repo's manifest only routed the call to the role, which must be one the person
  * may build with in the token's company; one they may not reads as a missing one.
  *
- * In order: when the call arrived, before anything else, which its ceiling counts from; the
- * token; a draining host refuses it; `models.dev.calls.perMinute` per person; the body, read only
- * up to `models.ingress.bytes`; then the call's row in recent calls and its model attempt. Within
+ * In order: when the call arrived, which `Authorization` notes before it looks up the token and
+ * the call's ceiling counts from; the token; a draining host refuses it;
+ * `models.dev.calls.perMinute` per person, both closing the connection rather than wait for an
+ * unread body; the body, read only up to `models.ingress.bytes` and only within the call's time
+ * from arrival; then the call's row in recent calls and its model attempt, which says for itself
+ * whether anything was sent. Within
  * the attempt, after the first check, a call with less than `models.send.floor` left takes
  * nothing, and the rest are counted against `models.dev.calls.daily` per company, person and UTC
  * day by the database's clock, kept in the platform database so it holds across replicas and
@@ -21,8 +24,17 @@
  * With the Models switch off the door answers exactly as the API's fallback answers a host that
  * has no such route, and records nothing.
  */
-import { DevModelCall, type Identity, PatchyApi, RuntimeSuccess, routeNotFound } from "@patchy/api";
-import { Authorization, MachineTokens } from "@patchy/auth";
+import {
+  ArrivedAt,
+  closeAfterAnswer,
+  CurrentIdentity,
+  DevModelCall,
+  type Identity,
+  PatchyApi,
+  RuntimeSuccess,
+  routeNotFound
+} from "@patchy/api";
+import { MachineTokens } from "@patchy/auth";
 import { Cryptography } from "@patchy/core";
 import { ContractLimits, Limits } from "@patchy/limits";
 import { Runtime, RuntimeApi, RuntimeLog } from "@patchy/runtime";
@@ -121,36 +133,63 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
       });
 
     /**
-     * One call from a person the token named, which arrived at `receivedAt`. Untraced, as the
-     * body's read is: a span's exit would keep the input it read or the answer it returned.
+     * One call from a person the token named, which arrived at `receivedAt`, as far as its model
+     * attempt: refusals from here sent nothing. Untraced, as the body's read is: a span's exit
+     * would keep the input it read.
      */
     const call = Effect.fnUntraced(function* (identity: Identity, receivedAt: number) {
-      // Neither depends on the body, so neither waits for it to be read.
-      if (yield* runtime.draining) return yield* new Runtime.Draining();
+      // Neither depends on the body, so neither waits for it to be read, and its connection
+      // closes after the answer rather than wait for the rest of an upload.
+      if (yield* runtime.draining)
+        return yield* closeAfterAnswer.pipe(Effect.andThen(Effect.fail(new Runtime.Draining())));
       const minute = yield* limits.consume({
         key: `dev-model:${identity.user.id}`,
         limit: settings.perMinute,
         window: "1 minute"
       });
       if (!minute.allowed)
-        return yield* minute.reason === "capacity"
-          ? new Runtime.RateLimited({
-              retryAfterSeconds: minute.retryAfterSeconds,
-              limitId: "rate.trackedKeys",
-              value: Limits.MAX_TRACKED_KEYS
-            })
-          : new Errors.DevMinuteSpent({
-              value: settings.perMinute,
-              retryAfterSeconds: minute.retryAfterSeconds
-            });
+        return yield* closeAfterAnswer.pipe(
+          Effect.andThen(
+            Effect.fail(
+              minute.reason === "capacity"
+                ? new Runtime.RateLimited({
+                    retryAfterSeconds: minute.retryAfterSeconds,
+                    limitId: "rate.trackedKeys",
+                    value: Limits.MAX_TRACKED_KEYS
+                  })
+                : new Errors.DevMinuteSpent({
+                    value: settings.perMinute,
+                    retryAfterSeconds: minute.retryAfterSeconds
+                  })
+            )
+          )
+        );
+      // The body arrives within the call's own time, or the call ends and its connection closes.
+      const ceiling = receivedAt + settings.actionMs;
       const { text } = yield* RuntimeApi.readText(
         settings.ingressBytes,
         "models.ingress.bytes"
-      ).pipe(Effect.withTracerEnabled(false));
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: Math.max(0, ceiling - (yield* Clock.currentTimeMillis)),
+          orElse: () =>
+            closeAfterAnswer.pipe(
+              Effect.andThen(
+                Effect.fail(
+                  new Runtime.Timeout({
+                    deadlineMs: settings.actionMs,
+                    limitId: "tier2.action.deadline"
+                  })
+                )
+              )
+            )
+        }),
+        Effect.withTracerEnabled(false)
+      );
       const input = yield* decodeCall(text).pipe(
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
       );
-      const deadline = Math.min(receivedAt + settings.actionMs, input.expiresAt);
+      const deadline = Math.min(ceiling, input.expiresAt);
       // Attribute the call only to a model role of the token's company: another company's id,
       // or another integration's connection, is neither recorded nor confirmed.
       const connectionId = yield* connections.get(identity.company.id, input.connection.id).pipe(
@@ -175,6 +214,23 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
           deadlineMs: Math.max(1, deadline - receivedAt)
         })
         .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
+      return yield* attempt(identity, input, deadline, receivedAt, correlationId);
+    });
+
+    /**
+     * The call's model attempt and its answer, which never fails: from its first check on, every
+     * refusal says for itself whether anything was sent, and is named with the call's row and
+     * operation. Only an interruption, a client gone or a shutdown, escapes, leaving the row
+     * pending and so unknown, as dev reads do.
+     */
+    const attempt = Effect.fnUntraced(function* (
+      identity: Identity,
+      input: DevModelCall,
+      deadline: number,
+      receivedAt: number,
+      correlationId: string
+    ) {
+      const named = { correlationId, operation: input.op } as const;
       const result = yield* Effect.exit(
         dev(input, {
           companyId: identity.company.id,
@@ -195,52 +251,53 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
           deadline
         })
       );
-      // A client that went, or a shutdown, leaves the row pending, and so unknown, as dev reads do.
       if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
         return yield* Effect.failCause(result.cause);
       const failure = Exit.isFailure(result)
         ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
         : undefined;
-      yield* log
-        .finish({
+      const finished = yield* Effect.exit(
+        log.finish({
           correlationId,
           outcome: Exit.isSuccess(result) ? "success" : "failure",
           outcomeCode: Exit.isSuccess(result) ? null : (failure?.code ?? "source_unavailable"),
           durationMs: (yield* Clock.currentTimeMillis) - receivedAt,
           rowCount: null
         })
-        .pipe(Effect.mapError((cause) => new Runtime.UnknownOutcome({ cause, correlationId })));
+      );
+      // Whatever the call did, its record couldn't be finished: its outcome is unknown.
+      if (Exit.isFailure(finished))
+        return yield* RuntimeApi.recordFailure(
+          new Runtime.UnknownOutcome({ cause: finished.cause, correlationId }),
+          named
+        );
       if (Exit.isFailure(result))
-        // Named, as a published call's refusal is, so the patch reads its model details in dev.
-        // The attempt's refusals say whether anything was sent; a defect leaves it unknown.
+        // A defect, with no refusal of its own, leaves it unknown whether anything was sent.
         return yield* RuntimeApi.recordFailure(
           failure ?? new Runtime.SourceUnavailable({ cause: result.cause }),
-          { correlationId, operation: input.op }
+          named
         );
       return yield* encodeSuccess({ ok: true, value: result.value }).pipe(
-        Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
-        Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { headers: noStore }))
+        Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { headers: noStore })),
+        // The provider answered, so this went wrong after the call was sent.
+        Effect.catch((cause) =>
+          RuntimeApi.recordFailure(
+            Errors.withSent(new Runtime.SourceUnavailable({ cause }), true),
+            named
+          )
+        )
       );
     });
 
     return handlers.handleRaw("devModel", () =>
       Effect.gen(function* () {
-        // Before anything else, so a slow token check comes out of the call's own time.
-        const receivedAt = yield* Clock.currentTimeMillis;
-        const identity = yield* Authorization.identify("build").pipe(
-          Effect.provideService(MachineTokens.MachineTokens, tokens)
-        );
-        // Without a token, or with the switch off, exactly what the API's fallback answers.
-        if (Option.isNone(identity)) return Authorization.unauthorized;
+        const receivedAt = yield* ArrivedAt;
+        const identity = yield* CurrentIdentity;
+        // With the switch off, exactly what the API's fallback answers a token-holder.
         if (!on) return routeNotFound;
-        return yield* call(identity.value, receivedAt).pipe(
-          // Refused before the attempt, so nothing was sent; only a call whose row couldn't be
-          // finished, whatever it did, is unknown.
-          Effect.catch((error) =>
-            RuntimeApi.recordFailure(
-              error.code === "unknown_outcome" ? error : Errors.withSent(error, false)
-            )
-          )
+        return yield* call(identity, receivedAt).pipe(
+          // Only refusals from before the attempt reach here, so nothing was sent.
+          Effect.catch((error) => RuntimeApi.recordFailure(Errors.withSent(error, false)))
         );
       })
     );

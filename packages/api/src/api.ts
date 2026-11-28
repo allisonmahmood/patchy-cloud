@@ -138,12 +138,19 @@ export class CurrentIdentity extends Context.Service<CurrentIdentity, Identity>(
 ) {}
 
 /**
+ * When a protected request reached its route, before its bearer was looked up, in epoch
+ * milliseconds: what a route whose time counts from arrival counts from.
+ */
+export class ArrivedAt extends Context.Service<ArrivedAt, number>()("@patchy/api/api/ArrivedAt") {}
+
+/**
  * Bearer auth for every protected route. A missing credential and a bad one
- * answer the same 401, so the wire never says which.
+ * answer the same 401, so the wire never says which. It also notes `ArrivedAt`
+ * before it looks the bearer up.
  */
 export class Authorization extends HttpApiMiddleware.Service<
   Authorization,
-  { provides: CurrentIdentity; requires: never }
+  { provides: CurrentIdentity | ArrivedAt; requires: never }
 >()("@patchy/api/api/Authorization", {
   requiredForClient: true,
   security: { bearer: HttpApiSecurity.bearer },
@@ -1083,15 +1090,15 @@ export class DevReadsGroup extends HttpApiGroup.make("devReads", { topLevel: tru
 const modelErrors = [422, 502].map((status) => RuntimeFailure.pipe(HttpApiSchema.status(status)));
 
 /**
- * The handler checks the bearer itself, after noting when the call arrived, so the door's ceiling
- * counts from arrival and a switched-off door answers exactly as the API's fallback does.
+ * Bearer auth as every protected route has it, with the call's arrival noted before it, so the
+ * door's ceiling counts from arrival.
  */
 export class DevModelsGroup extends HttpApiGroup.make("devModels", { topLevel: true })
   .add(
     HttpApiEndpoint.post("devModel", DEV_MODEL_PATH, {
       payload: DevModelCall,
       success: RuntimeSuccess,
-      error: [...runtimeErrors, ...modelErrors, Unauthorized, ...protectedErrors]
+      error: [...runtimeErrors, ...modelErrors, ...protectedErrors]
     }).annotateMerge(
       describe(
         "`patchy dev` calls a model role for real, as the bearer: `models.decide` or " +
@@ -1108,8 +1115,9 @@ export class DevModelsGroup extends HttpApiGroup.make("devModels", { topLevel: t
           "build with answers as a missing one. `args` are the runtime operation's without its " +
           "alias. In order: the token; a draining host answers `busy`; " +
           "`models.dev.calls.perMinute` per person (`rate_limited`, 429), before the body is " +
-          "read; the body, read only up to `models.ingress.bytes` whether or not its length is " +
-          "declared (`too_large`, 413); the first check; less than `models.send.floor` left " +
+          "read, closing the connection; the body, read only up to `models.ingress.bytes` " +
+          "whether or not its length is declared (`too_large`, 413), and only within the call's " +
+          "time from arrival (`timeout`, 504, closing the connection); the first check; less than `models.send.floor` left " +
           "answers `timeout` (504) with nothing counted; `models.dev.calls.daily` per company, " +
           "person and UTC day by the database's clock (`rate_limited`, 429); then the host's one " +
           "admission queue with published calls (`busy`). Each call has until the earlier of an " +
@@ -1126,6 +1134,7 @@ export class DevModelsGroup extends HttpApiGroup.make("devModels", { topLevel: t
       )
     )
   )
+  .middleware(Authorization)
   .prefix("/api") {}
 
 export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true })

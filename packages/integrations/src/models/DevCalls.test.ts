@@ -11,7 +11,7 @@ import {
   WIRE_VERSION
 } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { AgentConnections, MachineTokens } from "@patchy/auth";
+import { AgentConnections, Authorization, MachineTokens } from "@patchy/auth";
 import { Teams } from "@patchy/companies";
 import { ContractLimits, Limits } from "@patchy/limits";
 import { Binding, LoadedVersions, Runtime } from "@patchy/runtime";
@@ -295,7 +295,8 @@ const layer = HttpRouter.serve(
   HttpApiBuilder.layer(HttpApi.make("patchy").add(DevModelsGroup)).pipe(
     Layer.provide(
       DevCalls.layer.pipe(Layer.provide(config), Layer.provide([store, tokens, admission]))
-    )
+    ),
+    Layer.provide(Authorization.layer.pipe(Layer.provide(tokens)))
   ),
   { disableLogger: true, disableListenLog: true }
 ).pipe(
