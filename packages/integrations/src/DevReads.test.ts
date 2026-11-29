@@ -466,11 +466,12 @@ const door = Effect.fn("test.devReads.door")(function* (
   authorization = `Bearer ${DEV_SEED.token}`
 ) {
   const url = `${yield* origin}/api/connections/dev-read`;
-  return yield* Effect.promise(async () => {
+  return yield* Effect.promise(async (signal) => {
     const response = await fetch(url, {
       method: "POST",
       headers: { authorization, "content-type": "application/json" },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal
     });
     return { status: response.status, body: (await response.json()) as unknown };
   });
@@ -1337,6 +1338,80 @@ it.layer(serve(unloggable), { excludeTestServices: true, timeout: "60 seconds" }
     );
   }
 );
+
+const finishingTimeout = Promise.withResolvers<void>();
+const releaseTimeout = Promise.withResolvers<void>();
+const slowFinish = Layer.effect(
+  RuntimeLog.RuntimeLog,
+  Effect.map(RuntimeLog.make, (log) =>
+    RuntimeLog.RuntimeLog.of({
+      ...log,
+      finish: (input) =>
+        input.outcomeCode === "timeout"
+          ? Effect.sync(() => finishingTimeout.resolve()).pipe(
+              Effect.andThen(Effect.promise(() => releaseTimeout.promise)),
+              Effect.andThen(log.finish(input))
+            )
+          : log.finish(input)
+    })
+  )
+);
+
+it.layer(
+  serve(slowFinish).pipe(
+    Layer.provide(Layer.succeed(ContractLimits.overrides, { "integration.deadline": 150 }))
+  ),
+  { excludeTestServices: true }
+)("dev read settlement", (it) => {
+  it.effect("records a known timeout when the client disconnects during journal completion", () =>
+    Effect.gen(function* () {
+      const found = yield* connection;
+      const body = {
+        op: "posthog.query",
+        connection: { id: found.id, handle: found.handle },
+        args: { ...read, name: "holdJournalTimeout" }
+      };
+      const provider = Promise.withResolvers<void>();
+      held = provider;
+      yield* Effect.gen(function* () {
+        const request = yield* door(body).pipe(Effect.forkChild);
+        yield* Effect.promise(() => finishingTimeout.promise).pipe(Effect.timeout("3 seconds"));
+        assert.deepInclude(
+          (yield* devCalls).find((call) => call.resource === "holdJournalTimeout"),
+          { outcome: "pending" }
+        );
+        yield* Fiber.interrupt(request);
+        // Let the server see the disconnected socket while the journal is still blocked.
+        yield* Effect.sleep("150 millis");
+        releaseTimeout.resolve();
+        const row = yield* Effect.gen(function* () {
+          while (true) {
+            const row = (yield* devCalls).find((call) => call.resource === "holdJournalTimeout");
+            if (row !== undefined && row.outcome !== "pending") return row;
+            yield* Effect.sleep("10 millis");
+          }
+        }).pipe(Effect.timeoutOption("1 second"));
+        if (Option.isNone(row)) return assert.fail("The timed-out call stayed pending.");
+        assert.deepInclude(row.value, { outcome: "failure", outcomeCode: "timeout" });
+        const response = yield* door(body);
+        assert.strictEqual(response.status, 504);
+        assert.deepInclude(refusal(response.body), {
+          code: "timeout",
+          limitId: "integration.deadline",
+          value: 150
+        });
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            releaseTimeout.resolve();
+            provider.resolve();
+            held = undefined;
+          })
+        )
+      );
+    })
+  );
+});
 
 it.live(
   "maps what answers before the door: the per-address limit and a bare 401",

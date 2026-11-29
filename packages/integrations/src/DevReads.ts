@@ -300,41 +300,36 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             )
         })
       );
-      const result = yield* Effect.uninterruptibleMask((restore) =>
+      const { result, failure } = yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const result = yield* Effect.exit(restore(run));
-          if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause)) {
-            const journal = yield* log
-              .finish({
-                correlationId,
-                outcome: "failure",
-                outcomeCode: "source_unavailable",
-                durationMs: (yield* Clock.currentTimeMillis) - startedAt,
-                rowCount: null
-              })
-              .pipe(Effect.interruptible, Effect.forkDetach);
-            const recorded = yield* Fiber.await(journal).pipe(
-              Effect.timeoutOption(settings.cleanupMs)
-            );
-            if (Option.isNone(recorded)) journal.interruptUnsafe();
+          const failure = Exit.isFailure(result)
+            ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
+            : undefined;
+          const journal = yield* log
+            .finish({
+              correlationId,
+              outcome: Exit.isSuccess(result) ? "success" : "failure",
+              outcomeCode: Exit.isSuccess(result) ? null : (failure?.code ?? "source_unavailable"),
+              durationMs: (yield* Clock.currentTimeMillis) - startedAt,
+              rowCount: Exit.isSuccess(result) ? call.rowCount(result.value) : null,
+              bytes: Exit.isSuccess(result) ? (call.bytes?.(result.value) ?? null) : null
+            })
+            .pipe(Effect.interruptible, Effect.forkDetach);
+          const recorded = yield* Effect.exit(
+            Fiber.join(journal).pipe(Effect.timeout(settings.cleanupMs))
+          );
+          if (Exit.isFailure(recorded)) journal.interruptUnsafe();
+          if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
             return yield* Effect.failCause(result.cause);
-          }
-          return result;
+          if (Exit.isFailure(recorded) && failure?.code !== "timeout")
+            return yield* new Runtime.UnknownOutcome({
+              cause: Option.getOrElse(Cause.findErrorOption(recorded.cause), () => recorded.cause),
+              correlationId
+            });
+          return { result, failure };
         })
       );
-      const failure = Exit.isFailure(result)
-        ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
-        : undefined;
-      yield* log
-        .finish({
-          correlationId,
-          outcome: Exit.isSuccess(result) ? "success" : "failure",
-          outcomeCode: Exit.isSuccess(result) ? null : (failure?.code ?? "source_unavailable"),
-          durationMs: (yield* Clock.currentTimeMillis) - startedAt,
-          rowCount: Exit.isSuccess(result) ? call.rowCount(result.value) : null,
-          bytes: Exit.isSuccess(result) ? (call.bytes?.(result.value) ?? null) : null
-        })
-        .pipe(Effect.mapError((cause) => new Runtime.UnknownOutcome({ cause, correlationId })));
       if (Exit.isFailure(result))
         // A refusal of a live operation names it, as a published patch's refusal reaches its
         // caller, so the patch reads that integration's details in dev too.

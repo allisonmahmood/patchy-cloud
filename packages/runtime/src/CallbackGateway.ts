@@ -341,7 +341,10 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
       );
     if (capability.readOnly && writes(request.op, operation))
       return remember(refused("access_denied", "A read-only action cannot write."), 403);
-    if (request.op !== "log" && request.op !== "server.call" && operation === undefined)
+    if (
+      (modelCall && integrationHandler === undefined) ||
+      (request.op !== "log" && request.op !== "server.call" && operation === undefined)
+    )
       return remember(refused("invalid_request", "Unknown callback operation."), 400);
     if (operation?.kind === "integration") integration = request.op;
     if (capability.kind === "query" && operation?.transport !== undefined)
@@ -350,14 +353,13 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     // action's attempts across every role alias, refused ones included. The four it may have
     // running are a place its work takes as it is handed off, below. The patch's client holds the
     // rest, so a refusal here means a client past its contract.
-    const model = isModelCall(request.op);
     // A model call from an execution task must carry the task's mark for it. One that arrives
     // without came through a task of an older release, whose proxy holds no model permit and whose
     // loader can't read every reply a model call gets, so it is refused in words that loader reads,
     // nothing sent; the task is replaced as Patchy updates. A mark naming another operation is a
     // fault in the task.
-    if (wire !== undefined && wire.modelCall !== (model ? request.op : undefined))
-      return model && wire.modelCall === undefined
+    if (wire !== undefined && wire.modelCall !== (modelCall ? request.op : undefined))
+      return modelCall && wire.modelCall === undefined
         ? remember(
             {
               ok: false,
@@ -370,31 +372,26 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             503
           )
         : remember(refused("invalid_request", "Malformed callback."), 400);
-    const argsLimitId = integrationHandler?.argsLimitId;
-    if (model) {
-      const ingressLimitId = argsLimitId ?? "models.ingress.bytes";
-      const maxBytes = yield* ContractLimits.get(ingressLimitId);
-      if (Buffer.byteLength(encodeJson({ op: request.op, args: request.args })) > maxBytes)
-        return remember(
-          {
-            ok: false,
-            source: "patchy",
-            error: "The model call exceeds models.ingress.bytes, so nothing was sent.",
-            ...limitRefusal(ingressLimitId, maxBytes),
-            details: { sent: false }
-          },
-          413
-        );
-      // A call from an execution task was counted as the listener admitted it; one from in
-      // process is counted here.
-      if (wire === undefined && countAttempt(capability)) return remember(attemptsRefusal(), 429);
-    }
-    // Integration arguments keep the caps they have on tier 1; nothing past them is sent.
-    if (!model && argsLimitId !== undefined) {
+    if (integrationHandler !== undefined) {
+      const { argsLimitId } = integrationHandler;
       const maxBytes = yield* ContractLimits.get(argsLimitId);
       if (Buffer.byteLength(encodeJson({ op: request.op, args: request.args })) > maxBytes)
-        return remember(bounded(argsLimitId, maxBytes), 413);
+        return remember(
+          modelCall
+            ? {
+                ok: false,
+                source: "patchy",
+                error: "The model call exceeds models.ingress.bytes, so nothing was sent.",
+                ...limitRefusal(argsLimitId, maxBytes),
+                details: { sent: false }
+              }
+            : bounded(argsLimitId, maxBytes),
+          413
+        );
     }
+    // The listener counts wire calls at admission. Count in-process calls here.
+    if (modelCall && wire === undefined && countAttempt(capability))
+      return remember(attemptsRefusal(), 429);
     const run = Effect.gen(function* (): Effect.fn.Return<
       GuestProtocol.CallbackReply,
       Runtime.RuntimeError | InvocationCapabilities.CapabilityRefused
@@ -719,7 +716,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
       capabilities.execute(
         capability,
         operationRun,
-        !model
+        !modelCall
           ? undefined
           : place !== undefined
             ? { take: place.handOff, give: place.give }

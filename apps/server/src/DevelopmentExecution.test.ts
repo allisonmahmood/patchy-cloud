@@ -3,7 +3,13 @@ import { createServer } from "node:net";
 import { assert, it } from "@effect/vitest";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { build } from "esbuild";
-import { CURRENT_RELEASE, WIRE_VERSION, type Manifest } from "@patchy/api";
+import {
+  CURRENT_RELEASE,
+  WIRE_VERSION,
+  limitRefusal,
+  runtimeOperations,
+  type Manifest
+} from "@patchy/api";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { signedInCookies, signSession } from "@patchy/auth/testing";
 import { Runtime } from "@patchy/runtime";
@@ -56,6 +62,12 @@ const manifest: typeof Manifest.Type = {
     },
     "demo.commit": {
       kind: "mutation",
+      args: { value: { kind: "number" } },
+      result: { kind: "json" }
+    },
+    "demo.callbackMatrix": {
+      kind: "action",
+      readOnly: true,
       args: { value: { kind: "number" } },
       result: { kind: "json" }
     },
@@ -139,6 +151,11 @@ const retain = Effect.fn("DevelopmentExecutionTest.retain")(function* (
       '{}'::jsonb, 201)`;
 });
 
+const githubLimit = limitRefusal("runtime.github.bytes");
+const integrationOps = Object.entries(runtimeOperations)
+  .filter(([, row]) => row.kind === "integration")
+  .map(([op]) => op);
+
 const serverSource = Effect.gen(function* () {
   const built = yield* Effect.promise(() =>
     build({
@@ -166,7 +183,32 @@ const nestedMutation = action({
   args: { value: t.number() }, result: t.json(),
   handler: async (ctx, args) => ctx.run.demo.commit(args)
 });
-export default createGuest({ demo: { read, nested, commit, nestedMutation } });`,
+const callbackMatrix = action({
+  readOnly: true, args: { value: t.number() }, result: t.json(), handler: () => null
+});
+const guest = createGuest({ demo: { read, nested, commit, nestedMutation, callbackMatrix } });
+export default {
+  async fetch(request, env, ctx) {
+    const input = await request.clone().json();
+    if (input.type !== "invoke" || input.handler !== "demo.callbackMatrix")
+      return guest.fetch(request, env, ctx);
+    // Bypass client-side helpers to exercise the real host gate. Empty arguments fail at the
+    // registered handler's decoder, so no integration credentials or provider requests are needed.
+    const replies = {};
+    for (const op of ${JSON.stringify(integrationOps)}) {
+      const reply = await ctx.props.callbacks.call({ op, args: {} });
+      replies[op] = { code: reply.code, error: reply.error };
+    }
+    const oversized = await ctx.props.callbacks.call({
+      op: "github.listRepos",
+      args: { connection: "github", text: "x".repeat(${githubLimit.value}) }
+    });
+    return Response.json({
+      ok: true,
+      value: { replies, githubLimit: { code: oversized.code, limitId: oversized.limitId, value: oversized.value } }
+    });
+  }
+};`,
         resolveDir: new URL("../../../packages/patchy", import.meta.url).pathname,
         sourcefile: "development-execution-fixture.ts"
       },
@@ -253,6 +295,34 @@ it.layer(testServer({ NODE_ENV: "development" }), { excludeTestServices: true })
               }
             });
           }
+          const matrix = yield* answer(yield* call(fixtures[0], "demo.callbackMatrix"));
+          assert.strictEqual(matrix.status, 200);
+          const body = matrix.body as {
+            readonly ok: boolean;
+            readonly value: {
+              readonly replies: Readonly<
+                Record<string, { readonly code: string; readonly error: string }>
+              >;
+              readonly githubLimit: unknown;
+            };
+          };
+          assert.isTrue(body.ok);
+          for (const op of integrationOps) {
+            if (op === "pidgeon.write") {
+              assert.deepStrictEqual(body.value.replies[op], {
+                code: "access_denied",
+                error: "A read-only action cannot write."
+              });
+            } else {
+              assert.strictEqual(body.value.replies[op]?.code, "invalid_request", op);
+              assert.notInclude(body.value.replies[op]!.error, "Unknown callback operation", op);
+            }
+          }
+          assert.deepStrictEqual(body.value.githubLimit, {
+            code: "too_large",
+            limitId: githubLimit.limitId,
+            value: githubLimit.value
+          });
           const denied = yield* call(fixtures[0], "demo.read", fixtures[1]);
           assert.strictEqual(denied.status, 403);
           const tree = yield* sql<{ company_id: string; handler: string; outcome: string }>`
