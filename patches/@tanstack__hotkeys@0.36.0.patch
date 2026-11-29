@@ -56,7 +56,7 @@ index 255f42975e8aaa2807c4a44da86ce6f57eed1e58..36a5ebec25531ca28781f0e7fe0cfb32
     * Optional metadata (name, description, custom fields via declaration
     * merging). It can be written inline. A new `meta` with a changed string,
 diff --git a/dist/hotkey-manager.js b/dist/hotkey-manager.js
-index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c90cdd398 100644
+index a2f12731f104ba79decf3735123ffeca3caaf766..f0c2047786711aff024bfcb0f6da6ac86c3cac19 100644
 --- a/dist/hotkey-manager.js
 +++ b/dist/hotkey-manager.js
 @@ -1,6 +1,6 @@
@@ -67,6 +67,15 @@ index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c
  import { isSequenceStep, keepsSequenceProgress } from "./_keyboard-event.js";
  import { keysEqual } from "./_keys.js";
  import { managerRef } from "./_manager-ref.js";
+@@ -200,7 +200,7 @@ var HotkeyManager = class HotkeyManager {
+ 	/** Scopes that can fire while a scope is exclusive, or `null` when none is. */
+ 	#liveScopes = null;
+ 	#listeners = new TargetListeners((...args) => this.#processTargetEvent(...args), (event) => {
+-		this.#keydown = event;
++		this.#keydown = new WeakRef(event);
+ 		if (!event.repeat) {
+ 			this.#liveDuring.clear();
+ 			this.#scopeLiveDuring.clear();
 @@ -217,7 +217,7 @@ var HotkeyManager = class HotkeyManager {
  	#scopeLiveDuring = /* @__PURE__ */ new Map();
  	/** Where each registration listens, kept so cleanup finds a target that moved documents. */
@@ -76,16 +85,21 @@ index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c
  	#sequenceOwned = /* @__PURE__ */ new WeakMap();
  	/**
  	* Keyup chords whose keydown matched. Releasing one of the chord's
-@@ -235,6 +235,8 @@ var HotkeyManager = class HotkeyManager {
+@@ -231,10 +231,12 @@ var HotkeyManager = class HotkeyManager {
+ 	#endedPresses = /* @__PURE__ */ new WeakMap();
+ 	/** Events this manager prevented, so its own prevention never skips a hotkey. */
+ 	#prevented = /* @__PURE__ */ new WeakSet();
+-	/** Physical keys whose keydown a sequence owned, so their repeats and keyup are owned too. */
++	/** Physical keys whose keydown a sequence took as a step past its first, so their repeats and keyup are owned too. */
  	#sequenceOwnedKeys = /* @__PURE__ */ new Set();
  	/** Timers that clear a sequence's progress once its timeout passes. */
  	#sequenceResetTimers = /* @__PURE__ */ new Map();
-+	/** Events a sequence took a step on. Rounds after it, further out, take no step on them. */
++	/** Events a sequence took a step on in their current dispatch. Rounds after it, further out, take no step on them. */
 +	#sequenceTaken = /* @__PURE__ */ new WeakSet();
  	constructor() {
  		this.#platform = detectPlatform();
  		onRecordingStart(() => {
-@@ -559,9 +561,12 @@ var HotkeyManager = class HotkeyManager {
+@@ -559,12 +561,16 @@ var HotkeyManager = class HotkeyManager {
  	}
  	/**
  	* Processes keyboard events for a specific target and event type.
@@ -96,27 +110,28 @@ index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c
 +	* the round of the target it listens on: chords and other sequences' first
 +	* steps there and further out skip it, while rounds on targets inside it,
 +	* which run first, may take it. A held key's repeats and keyup belong to
-+	* the sequence that owned its keydown. Otherwise chords and first steps of
++	* the sequence that took its keydown as a step past its first. Otherwise chords and first steps of
 +	* sequences may both fire.
  	*/
  	#processTargetEvent(event, target, eventType, capture, ids, first) {
  		if (first) {
-@@ -592,8 +597,13 @@ var HotkeyManager = class HotkeyManager {
++			this.#sequenceTaken.delete(event);
+ 			this.#sequenceOwned.set(event, this.#isOwnedBySequence(event, eventType));
+ 			this.#endPresses(event, eventType);
+ 		}
+@@ -592,8 +598,10 @@ var HotkeyManager = class HotkeyManager {
  		}
  	}
  	#processRound(event, target, eventType, capture, ids) {
 +		const sequences = this.#registrationsIn(ids, capture, "sequence");
-+		if (!this.#sequenceOwned.get(event) && this.#continuesSequence(event, target, eventType, sequences)) {
-+			this.#sequenceOwned.set(event, true);
-+			if (eventType === "keydown") this.#sequenceOwnedKeys.add(event.code || normalizeKeyName(event.key));
-+		}
++		if (!this.#sequenceOwned.get(event) && this.#continuesSequence(event, target, eventType, sequences)) this.#sequenceOwned.set(event, true);
  		this.#processChords(event, target, eventType, capture, this.#registrationsIn(ids, capture, "chord"));
 -		this.#processSequences(event, target, eventType, capture, this.#registrationsIn(ids, capture, "sequence"));
 +		this.#processSequences(event, target, eventType, capture, sequences);
  	}
  	#processChords(event, target, eventType, capture, registrations) {
  		if (eventType === "keyup") {
-@@ -672,30 +682,24 @@ var HotkeyManager = class HotkeyManager {
+@@ -672,30 +680,25 @@ var HotkeyManager = class HotkeyManager {
  		}
  	}
  	/**
@@ -124,7 +139,8 @@ index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c
 -	* target the event reaches. The repeats and keyup of a keydown that a
 -	* sequence owns belong to the sequence too.
 +	* Whether the event is the repeat or keyup of a keydown that a sequence
-+	* owned, which belongs to the sequence wherever it goes. A fresh keydown is
++	* took as a step past its first, which belongs to the sequence wherever it
++	* goes. A fresh keydown is
 +	* decided round by round.
  	*/
  	#isOwnedBySequence(event, eventType) {
@@ -158,7 +174,7 @@ index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c
  		}
  		return false;
  	}
-@@ -716,13 +720,15 @@ var HotkeyManager = class HotkeyManager {
+@@ -716,13 +719,15 @@ var HotkeyManager = class HotkeyManager {
  		let changed = false;
  		const candidates = /* @__PURE__ */ new Map();
  		const bestScores = /* @__PURE__ */ new Map();
@@ -175,7 +191,7 @@ index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c
  			const expected = registration.parsedSequence[registration.currentIndex];
  			if (!expected) continue;
  			let match = matchKeyboardEvent(event, expected, registration.options.platform);
-@@ -731,6 +737,7 @@ var HotkeyManager = class HotkeyManager {
+@@ -731,6 +736,7 @@ var HotkeyManager = class HotkeyManager {
  				match = matchKeyboardEvent(event, registration.parsedSequence[0], registration.options.platform);
  				nextIndex = 1;
  			}
@@ -183,16 +199,41 @@ index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c
  			const score = nextIndex === 1 && this.#sequenceOwned.get(event) ? 0 : match.score;
  			const rank = this.#scopeRank(registration.options.scope);
  			candidates.set(registration.id, {
-@@ -749,6 +756,8 @@ var HotkeyManager = class HotkeyManager {
+@@ -749,6 +755,9 @@ var HotkeyManager = class HotkeyManager {
  				registration.lastKeyTime = now;
  				registration.currentIndex = candidate.nextIndex;
  				changed = true;
 +				this.#sequenceTaken.add(event);
++				if (candidate.nextIndex > 1 && eventType === "keydown") this.#sequenceOwnedKeys.add(event.code || normalizeKeyName(event.key));
 +				registration.options.onStep?.(event);
  				if (registration.currentIndex >= registration.parsedSequence.length) {
  					registration.currentIndex = 0;
  					completed.push(registration);
-@@ -822,13 +831,12 @@ var HotkeyManager = class HotkeyManager {
+@@ -804,13 +813,18 @@ var HotkeyManager = class HotkeyManager {
+ 	/**
+ 	* The key event being dispatched now, if any. The keydown a window listener
+ 	* saw wins while it is still dispatching, so a click or focus handler that
+-	* the keydown triggered still counts as that keydown.
++	* the keydown triggered still counts as that keydown. It keeps the event only
++	* weakly, so it doesn't hold its target, beside what the keyup check reads.
+ 	*/
+ 	#currentEvent() {
+-		const keydown = this.#keydown;
+-		if (keydown?.eventPhase) return keydown;
+-		const event = typeof window === "undefined" ? void 0 : window.event;
+-		return event?.eventPhase && event.type.startsWith("key") ? event : void 0;
++		const keydown = this.#keydown?.deref();
++		const event = keydown?.eventPhase ? keydown : typeof window === "undefined" ? void 0 : window.event;
++		return event?.eventPhase && event.type.startsWith("key") ? {
++			event: new WeakRef(event),
++			type: event.type,
++			code: event.code,
++			key: event.key
++		} : void 0;
+ 	}
+ 	/** Marks a registration that went live during the current key event. */
+ 	#markLive(id) {
+@@ -822,13 +836,12 @@ var HotkeyManager = class HotkeyManager {
  		event.preventDefault();
  	}
  	/**
@@ -208,6 +249,15 @@ index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c
  	}
  	/**
  	* Whether the registration, or its scope, went live during this event's
+@@ -836,7 +849,7 @@ var HotkeyManager = class HotkeyManager {
+ 	* went live during. Keyup chords track their releases themselves.
+ 	*/
+ 	#wentLiveDuring(registration, event) {
+-		return [this.#liveDuring.get(registration.id), this.#scopeLiveDuring.get(registration.options.scope)].some((live) => live === event || !!live && registration.kind === "sequence" && event.type === "keyup" && live.type === "keydown" && (live.code || live.key) === (event.code || event.key));
++		return [this.#liveDuring.get(registration.id), this.#scopeLiveDuring.get(registration.options.scope)].some((live) => !!live && (live.event.deref() === event || registration.kind === "sequence" && event.type === "keyup" && live.type === "keydown" && (live.code || live.key) === (event.code || event.key)));
+ 	}
+ 	/** Applies a matched registration's preventDefault and stopPropagation options. */
+ 	#consume(registration, event) {
 diff --git a/dist/hotkey.types.d.ts b/dist/hotkey.types.d.ts
 index 1005d5b8bf2bc7ab6faffdafc9f612951474c263..355a035538b025e516521019a7857233e1a81b80 100644
 --- a/dist/hotkey.types.d.ts

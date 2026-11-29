@@ -1628,6 +1628,75 @@ test("a held key whose press completed a sequence stays the sequence's after foc
   await firedNext(frame, ["page G H", "page H"]);
 });
 
+test("a key event dispatched again steps a sequence again, as it did the first time", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, owned);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  // G starts G H and J resets it; the same G object, dispatched again, starts it over.
+  await frame.evaluate(() => {
+    const press = (key: string) =>
+      new KeyboardEvent("keydown", {
+        key,
+        code: `Key${key.toUpperCase()}`,
+        bubbles: true,
+        cancelable: true
+      });
+    const g = press("g");
+    for (const event of [g, press("j"), g, press("h")]) document.dispatchEvent(event);
+  });
+  await firedNext(frame, ["page G H"]);
+});
+
+// The page's G H beside two panels: one whose H X takes H as its first step, and one with an H of
+// its own.
+const lost = `import { render, useRef } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function First() {
+  const panel = useRef<HTMLDivElement>(null);
+  useHotkey("H X", log("first H X"), { within: panel });
+  return <div id="first" ref={panel} tabIndex={0}>first</div>;
+}
+
+function Second() {
+  const panel = useRef<HTMLDivElement>(null);
+  useHotkey("H", log("second H"), { within: panel });
+  return <div id="second" ref={panel} tabIndex={0}>second</div>;
+}
+
+function App() {
+  useHotkey("G H", log("page G H"));
+  return <main><First /><Second /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a held key a sequence further in took from the page's sequence repeats for where focus moves", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, lost);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  const view = page.frameLocator("#patch");
+  await view.locator("#first").focus();
+  // The first panel's H X takes H, so the page's G H under way doesn't advance and doesn't keep
+  // the held key: its repeats in the second panel are that panel's H.
+  await page.keyboard.press("g");
+  await page.keyboard.down("h");
+  await view.locator("#second").focus();
+  for (let press = 0; press < 2; press++) await page.keyboard.down("h");
+  await page.keyboard.up("h");
+  await firedNext(frame, ["second H", "second H"]);
+});
+
 // A button's Z H whose run re-renders the button away, as a new key does, beside the page's H.
 // The button it replaced is kept in a WeakRef.
 const replaced = `import { render, useRef, useState } from "patchy/preact";
@@ -1670,7 +1739,7 @@ test("a held key whose press completed a sequence stays the sequence's after a r
   await firedNext(frame, ["button Z H", "page H"]);
 });
 
-test("a sequence holds no element it took a key for, though that key's release never comes", async ({
+test("hotkeys hold no element a re-render replaced, while its key is held or after, with no press since", async ({
   page,
   context,
   instance,
@@ -1682,20 +1751,22 @@ test("a sequence holds no element it took a key for, though that key's release n
   const frame = contentFrame(page);
   await page.frameLocator("#patch").locator("#rename").focus();
   await page.keyboard.press("z");
-  // H stays down, so the page never hears its release; another press ends the one before it.
-  await page.keyboard.down("h");
-  await page.keyboard.press("q");
   const session = await context.newCDPSession(frame).catch(() => context.newCDPSession(page));
-  await expect
-    .poll(async () => {
-      await session.send("HeapProfiler.collectGarbage");
-      return frame.evaluate(
-        () => (window as unknown as { replaced: WeakRef<Element> }).replaced.deref() === undefined
-      );
-    })
-    .toBe(true);
-  await session.detach();
+  const collected = () =>
+    expect
+      .poll(async () => {
+        await session.send("HeapProfiler.collectGarbage");
+        return frame.evaluate(
+          () => (window as unknown as { replaced: WeakRef<Element> }).replaced.deref() === undefined
+        );
+      })
+      .toBe(true);
+  // H's press is the last one the page hears, its release not yet.
+  await page.keyboard.down("h");
+  await collected();
   await page.keyboard.up("h");
+  await collected();
+  await session.detach();
   await firedNext(frame, ["button Z H"]);
 });
 
