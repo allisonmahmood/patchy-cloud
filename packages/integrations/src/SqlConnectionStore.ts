@@ -52,6 +52,7 @@ import {
   InvalidConnectionDescription,
   InvalidConnectionHandle,
   InvalidModelId,
+  InvalidProviderCredentials,
   Metadata,
   ModelProvider,
   ModelsConnection,
@@ -2513,6 +2514,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     const connectProvider = Effect.fn("ConnectionStore.connectProvider")(
       function* (input: ConnectionStore.ProviderInput, report?: ConnectionStore.ModelsReport) {
         if (!providerKinds.includes(input.provider)) return yield* new ModelsUnavailable({});
+        if (!Models.takes(input.provider, input.credentials))
+          return yield* new InvalidProviderCredentials({ provider: input.provider });
         const handle = input.handle ?? "main";
         if (!Companies.isHandle(handle)) return yield* new InvalidConnectionHandle({});
         const id = yield* cryptography.internalId("conn");
@@ -2607,13 +2610,16 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         const change = input.change;
         if (change.kind === "remap" && !Models.isModelId(change.model))
           return yield* new InvalidModelId({});
-        // A new key is sealed before any lock is held, bound to its provider's integration.
+        // A new key is checked, then sealed bound to its provider's integration, before any lock
+        // is held.
         const encrypted =
           change.kind === "replaceKey"
-            ? yield* keys.encrypt(
-                { ...input, integration: (yield* providerOf(input)).integration },
-                change.credentials
-              )
+            ? yield* Effect.gen(function* () {
+                const integration = (yield* providerOf(input)).integration;
+                if (!Models.takes(integration, change.credentials))
+                  return yield* new InvalidProviderCredentials({ provider: integration });
+                return yield* keys.encrypt({ ...input, integration }, change.credentials);
+              })
             : undefined;
         const where = sql`WHERE id = ${input.id} AND company_id = ${input.companyId}`;
         const outcome = yield* reportedTransaction(

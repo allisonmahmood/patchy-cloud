@@ -27,6 +27,7 @@ import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
 import * as Admission from "./Admission.js";
 import * as Errors from "./Errors.js";
+import * as Models from "./Models.js";
 import * as Operations from "./Operations.js";
 import * as Source from "./Source.js";
 
@@ -102,13 +103,21 @@ const decided = json({
 const scripted = (
   answer: (path: string, body: Record<string, unknown>) => Response | "hang" | "reset"
 ) => {
-  const sent: Array<{ readonly path: string; readonly authorization: string | undefined }> = [];
+  const sent: Array<{
+    readonly path: string;
+    readonly authorization: string | undefined;
+    readonly apiKey: string | undefined;
+  }> = [];
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* () {
       const body = JSON.parse(
         request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}"
       ) as Record<string, unknown>;
-      sent.push({ path: url.pathname, authorization: request.headers["authorization"] });
+      sent.push({
+        path: url.pathname,
+        authorization: request.headers["authorization"],
+        apiKey: request.headers["api-key"]
+      });
       const reply = answer(url.pathname, body);
       if (reply === "hang") return yield* Effect.never;
       if (reply === "reset")
@@ -128,9 +137,11 @@ const ordinary = scripted((path, body) =>
 let companies = 0;
 /**
  * A company with an OpenAI key, a decision role and a text role, and a patch declaring both; with
- * `writer` Anthropic, the text role is on an Anthropic key instead.
+ * `writer` Anthropic or Azure OpenAI, the text role is on that provider's key instead.
  */
-const setup = Effect.fn(function* (options: { readonly writer?: "openai" | "anthropic" } = {}) {
+const setup = Effect.fn(function* (
+  options: { readonly writer?: "openai" | "anthropic" | "azure-openai" } = {}
+) {
   const owner = yield* Pages.createCompany(`models-ops-${++companies}`);
   const store = yield* ConnectionStore.ConnectionStore;
   const sql = yield* SqlClient.SqlClient;
@@ -147,7 +158,13 @@ const setup = Effect.fn(function* (options: { readonly writer?: "openai" | "anth
           provider: "anthropic",
           credentials: Redacted.make(KEY)
         })
-      : undefined;
+      : options.writer === "azure-openai"
+        ? yield* store.connectProvider({
+            ...who,
+            provider: "azure-openai",
+            credentials: Models.azureCredentials({ resource: "ops-resource", key: KEY })
+          })
+        : undefined;
   const role = (handle: string, kind: "decision" | "text") =>
     store.createRole({
       ...who,
@@ -160,7 +177,9 @@ const setup = Effect.fn(function* (options: { readonly writer?: "openai" | "anth
           ? "gpt-6-luna"
           : anthropic === undefined
             ? "gpt-test"
-            : "claude-haiku-5-5"
+            : options.writer === "azure-openai"
+              ? "ops-writer"
+              : "claude-haiku-5-5"
     });
   const triage = yield* role("triage", "decision");
   const writer = yield* role("writer", "text");
@@ -587,9 +606,15 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
         message: `Invalid key ${KEY} for ${JSON.stringify(body)}`
       },
       request_id: "req_1"
+    }),
+    "azure-openai": (body: Record<string, unknown>) => ({
+      error: {
+        code: "401",
+        message: `Access denied for key ${KEY}. You sent: ${JSON.stringify(body)}`
+      }
     })
   } as const;
-  for (const writer of ["openai", "anthropic"] as const)
+  for (const writer of ["openai", "anthropic", "azure-openai"] as const)
     it.effect(
       `keep the key and the input out of events, logs, spans and every refusal, on ${writer}`,
       () =>
@@ -628,7 +653,11 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
             reason: "key",
             upstreamStatus: 401
           });
-          assert.strictEqual(echoing.sent[0]?.authorization, `Bearer ${KEY}`);
+          // The key went as its provider takes it, the one credential.
+          assert.deepStrictEqual(
+            [echoing.sent[0]?.authorization, echoing.sent[0]?.apiKey],
+            writer === "azure-openai" ? [undefined, KEY] : [`Bearer ${KEY}`, undefined]
+          );
           yield* settled;
           // The failed attempt is recorded, on the role's provider, without what was said. Earlier
           // cases' attempts can settle into the sink late, so this company's alone are read.

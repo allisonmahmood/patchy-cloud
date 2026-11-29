@@ -432,6 +432,22 @@ export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("Invali
     return "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
   }
 }
+/**
+ * Credentials a provider doesn't take, refused before anything is kept or sent: an Azure OpenAI
+ * resource named other than Azure names one, a host typed in its place, or no key.
+ */
+export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProviderCredentials>()(
+  "InvalidProviderCredentials",
+  { provider: Models.Provider }
+) {
+  readonly code = "invalid_credentials";
+  readonly status = 400;
+  override get message() {
+    return this.provider === "azure-openai"
+      ? "Give the Azure OpenAI resource's name, as in https://<name>.openai.azure.com: 2 to 64 letters, digits and hyphens, starting and ending with a letter or digit, never a host. Then one of the resource's keys."
+      : "This provider doesn't take these credentials.";
+  }
+}
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
 export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>()(
   "RoleKindUnsupported",
@@ -463,6 +479,7 @@ export type ConnectionError =
   | ProviderInUse
   | InvalidModelId
   | RoleKindUnsupported
+  | InvalidProviderCredentials
   | CredentialKeys.CredentialError
   | PostgresSource.SourceError
   | PostHogSource.SourceError
