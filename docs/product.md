@@ -2026,7 +2026,8 @@ provider's connect page states in that provider's terms.
 **The Models page.** Admins manage both at `/settings/integrations/models`,
 reached from Connect an integration: each provider a section with its state and
 when its key was last checked, Add role or Resume, and Check key, Replace key,
-Pause and Delete, over a table of its roles with Edit, Pause or Resume and Delete.
+Pause and Delete, over a table of its roles with Edit, Test call, Pause or
+Resume and Delete.
 A key is checked, by a free read its provider gives, on connect, on Replace key and
 with Check key, and Resume checks it first, leaving a provider whose key is
 refused paused. Add role and Edit suggest the models the provider lists, as advice:
@@ -2048,6 +2049,17 @@ OpenAI's `gpt-6-luna`, an Azure OpenAI deployment or an OpenRouter model;
 Anthropic and Bedrock hold text roles only. On OpenRouter a role names a model by
 its author and slug, never a router, OpenRouter's own `openrouter/` routers and
 tools, or the `:online` variant that searches the web.
+
+**A test call.** Test call, in a role's menu, shows an admin exactly what it
+sends and to which model on which provider, then sends it when they press Run
+test call: one small fixed request on the company's key, a yes-or-no question
+for a decision role or one instruction capped at 256 tokens for a text role,
+with nothing of a patch, a person or the company in it. Unlike the free key
+check, it may be charged. It goes through the same checks and queue as a patch's
+call, as the admin, and answers as a receipt of the model, how long it took and
+the tokens counted, showing nothing of the answer, or as a refusal saying what
+to do. A company makes at most five a minute on each host replica
+(`models.test.calls.perMinute`).
 
 **What builders see.** While the switch is on, discovery lists a role to the
 people its audience admits, as `models/<handle>` with its kind, and disconnected,
@@ -2101,8 +2113,9 @@ is a change, even if all it returns is model output.
 **What Patchy keeps.** Each attempt that reaches the host is one `model` event: the
 role, its provider record and type, the model, the kind, the outcome, whether a
 request was sent, timing, and tokens where known; a call the client refuses past
-200 never reaches it. Never the instructions, the input or the answer; what a
-handler logs, throws or stores is the patch's own.
+200 never reaches it. An admin's test call is one too, and keeps its row in
+recent calls, as a call's. Never the instructions, the input or the answer; what
+a handler logs, throws or stores is the patch's own.
 
 **In `patchy dev`.** Calls are real: `patchy dev` sends each through the instance's
 dev door, as the machine token's person, on the role's provider with the company's
