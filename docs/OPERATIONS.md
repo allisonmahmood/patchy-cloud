@@ -1146,9 +1146,10 @@ generation capped 192 MiB below the per-process kill (`--max-old-space-size`, 32
 MiB at the default), and a process V8 aborts for heap ends as `memory`. A process
 keeps the limit it started with, which its process event reports under
 `execution.process.rss` with the revision it came from; a company override reaches
-processes started after it. The limit runs from 256 MiB to 2 GiB in whole MiB, and a
-company override stored outside that before the range existed is read clamped into it,
-with a warning in the log. The units are binary: one GiB is
+processes started after it. A new setting runs from 256 MiB to 2 GiB in whole MiB. A company override
+stored outside that range before it existed is read clamped into it, with a warning in
+the log; a stored in-range override that isn't a whole MiB applies unchanged, and the
+heap cap rounds down, so its headroom holds. The units are binary: one GiB is
 2^30 bytes and one MiB is 2^20 bytes. An unfinished initializer expires at
 `execution.process.load`, 60 seconds from spawn, even when health probes succeed.
 Its bind refusal and process-report end cause are `load_failed`. The six-second stall and one-second

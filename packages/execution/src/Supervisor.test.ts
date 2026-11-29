@@ -1160,6 +1160,59 @@ it.live(
   45_000
 );
 
+it.live(
+  "doesn't kill a healthy process for the deadline of a reply that broke off just after it",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const deadline = Date.now() + 2_000;
+      // The reply's head arrives in time; its body breaks off 200 ms past the deadline, so the
+      // heap check's one-second wait outlasts the deadline's one-second kill grace.
+      const workers = (yield* WorkerHttp.WorkerHttp).pipe(
+        HttpClient.transform((response, request) =>
+          new URL(request.url).pathname !== "/invoke"
+            ? response
+            : Effect.map(response, () =>
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    new ReadableStream<Uint8Array>({
+                      async pull() {
+                        await new Promise((resolve) =>
+                          setTimeout(resolve, Math.max(0, deadline + 200 - Date.now()))
+                        );
+                        throw new Error("The connection closed mid-reply.");
+                      }
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } }
+                  )
+                )
+              )
+        )
+      );
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
+      }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
+      const loaded = yield* bind(supervisor, "ver_late_cut_reply");
+      expect(
+        yield* supervisor
+          .invoke(invocation(loaded, host.url, "reply", { deadline }))
+          .pipe(Effect.flip)
+      ).toMatchObject({ reason: "transport" });
+      yield* Effect.sleep(500);
+      const stats = yield* supervisor.stats({ bindingEpoch: 1 });
+      expect(stats.reports).toEqual([]);
+      expect(stats.processes).toEqual([
+        expect.objectContaining({ processGeneration: loaded.processGeneration })
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
 it.live.skipIf(process.platform !== "linux")(
   "reports the revision an adopted standby's limit came from, not a later one",
   () =>

@@ -238,6 +238,11 @@ interface Invocation {
    * late call always arrives first. An attempt not yet sent ends nothing.
    */
   dispatchedAt?: number;
+  /**
+   * Set when its reply's head arrived and the body then broke off. The loader settled the attempt
+   * before it answered, so its deadline ends nothing while the heap check reads why it broke.
+   */
+  answered?: boolean;
 }
 interface Resident {
   readonly binding: GuestProtocol.BundleBinding;
@@ -971,8 +976,9 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       else if (resident.rssBytes >= resident.rssLimit.bytes) yield* terminate(resident, "memory");
       else if (
         [...resident.invocations.values()].some(
-          ({ attempt, dispatchedAt }) =>
+          ({ attempt, dispatchedAt, answered }) =>
             dispatchedAt !== undefined &&
+            answered !== true &&
             now >= Math.max(attempt.deadline, dispatchedAt) + killGrace
         )
       )
@@ -1321,6 +1327,8 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
               ExecutionError: (cause) =>
                 Effect.gen(function* () {
                   uncertain = cause.reason === "transport";
+                  // Answered, the attempt is over: the heap check's wait can't make it a deadline kill.
+                  if (Engine.isReplyBrokeOff(cause.cause)) registered.answered = true;
                   // A lost connection, before or during the reply, may be a heap abort: it reaches
                   // the caller as the process loss it is, as the watchdog's kill would, and the
                   // attempt stays registered for the process report. A reply that arrived whole
