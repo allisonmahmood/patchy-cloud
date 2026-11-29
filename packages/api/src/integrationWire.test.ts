@@ -59,7 +59,8 @@ it("widest-body attribution preserves the released tie order", () => {
   ).toBe("runtime.batch.bytes");
 });
 
-// Typechecked with the test suite: neither dev flag may be attached to a write.
+// Typechecked with the test suite: neither dev flag may be attached to a write, and a row's
+// argument limit is an integration's.
 const read = attioWire.operations.listRecords;
 const write: WriteWire = { ...read, access: "write", liveDev: undefined, revision: undefined };
 integrationWire({
@@ -69,6 +70,8 @@ integrationWire({
     // @ts-expect-error writes cannot run live in dev
     liveWrite: { ...write, liveDev: true },
     // @ts-expect-error writes cannot forward snapshot revisions
-    revisionWrite: { ...write, revision: true }
+    revisionWrite: { ...write, revision: true },
+    // @ts-expect-error the runtime's own limits bound no integration's arguments
+    resultBound: { ...read, argsLimitId: "runtime.result.bytes" }
   }
 });

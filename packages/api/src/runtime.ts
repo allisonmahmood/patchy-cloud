@@ -2,9 +2,9 @@ import {
   integrationLimitGroups,
   integrationRuntimeOperations,
   integrationByteLimits,
-  integrationBodyLimitId,
-  type IntegrationArgsLimitId
+  integrationBodyLimitId
 } from "./integrationWires.js";
+import type { IntegrationArgsLimitId } from "./integrationWire.js";
 /** The browser runtime wire; operation schemas are shared by the shell and server. */
 import * as Schema from "effect/Schema";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";

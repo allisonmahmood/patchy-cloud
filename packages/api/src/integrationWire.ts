@@ -2,12 +2,21 @@ import * as Schema from "effect/Schema";
 import type { LimitId } from "@patchy/limits/registry";
 
 export type WireCodec = Schema.Top & Schema.Codec<unknown, unknown, never, never>;
+/** A limit on one integration's JSON arguments: any `runtime.<name>.bytes` but the runtime's own. */
+export type IntegrationArgsLimitId = Exclude<
+  Extract<LimitId, `runtime.${string}.bytes`>,
+  | "runtime.call.bytes"
+  | "runtime.row.bytes"
+  | "runtime.batch.bytes"
+  | "runtime.result.bytes"
+  | "runtime.file.bytes"
+>;
 interface WireBase {
   readonly op: string;
   readonly input: WireCodec;
   readonly guest: WireCodec;
   readonly output: WireCodec;
-  readonly argsLimitId: Extract<LimitId, `runtime.${string}.bytes`>;
+  readonly argsLimitId: IntegrationArgsLimitId;
 }
 export interface ReadWire extends WireBase {
   readonly access: "read";

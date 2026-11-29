@@ -6,7 +6,11 @@ import { pidgeonWire } from "./pidgeon.js";
 import { attioWire } from "./attio.js";
 import { imapWire } from "./imap.js";
 import { githubWire } from "./github.js";
-import { wireRuntimeOperations, type IntegrationWire } from "./integrationWire.js";
+import {
+  wireRuntimeOperations,
+  type IntegrationArgsLimitId,
+  type IntegrationWire
+} from "./integrationWire.js";
 
 /** Ordered to preserve the released runtime and dev-read unions. */
 export const integrationWires = [
@@ -31,10 +35,12 @@ export const writeOperations = integrationRows
   .filter((row) => row.access === "write")
   .map((row) => row.op);
 export const integrationArgsLimitIds = [...new Set(integrationRows.map((row) => row.argsLimitId))];
-export type IntegrationArgsLimitId = IntegrationWireRow["argsLimitId"];
-type IntegrationByteKey<Id extends IntegrationArgsLimitId> =
-  Id extends `runtime.${infer Name}.bytes` ? `${Name}Bytes` : never;
-const byteKey = <Id extends IntegrationArgsLimitId>(id: Id) =>
+/** The argument limits the tables use, one byte setting each. */
+type UsedArgsLimitId = IntegrationWireRow["argsLimitId"];
+type IntegrationByteKey<Id extends UsedArgsLimitId> = Id extends `runtime.${infer Name}.bytes`
+  ? `${Name}Bytes`
+  : never;
+const byteKey = <Id extends UsedArgsLimitId>(id: Id) =>
   `${id.slice("runtime.".length, -".bytes".length)}Bytes` as IntegrationByteKey<Id>;
 export const integrationLimitGroups = integrationArgsLimitIds.map((limitId) => ({
   key: byteKey(limitId),
@@ -42,7 +48,7 @@ export const integrationLimitGroups = integrationArgsLimitIds.map((limitId) => (
 }));
 export const integrationByteLimitIds = Object.fromEntries(
   integrationLimitGroups.map(({ key, limitId }) => [key, limitId])
-) as { readonly [Id in IntegrationArgsLimitId as IntegrationByteKey<Id>]: Id };
+) as { readonly [Id in UsedArgsLimitId as IntegrationByteKey<Id>]: Id };
 export const integrationByteLimits = Object.fromEntries(
   integrationLimitGroups.map(({ key, limitId }) => [key, registry[limitId].default])
 ) as {

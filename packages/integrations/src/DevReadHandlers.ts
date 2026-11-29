@@ -1,4 +1,4 @@
-import type { IntegrationWire, RuntimeBodyLimitId } from "@patchy/api";
+import type { IntegrationWire } from "@patchy/api";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -47,7 +47,7 @@ export const readHandlers = Effect.fn("Integrations.readHandlers")(function* <
         {
           kind: "integration",
           access: row.access,
-          argsLimitId: row.argsLimitId as RuntimeBodyLimitId,
+          argsLimitId: row.argsLimitId,
           input: row.guest,
           output: Schema.Json
         },
