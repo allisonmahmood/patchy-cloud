@@ -403,7 +403,7 @@ describe.skipIf(Live.ADMIN_KEY === undefined)("Pidgeon operations, live in test 
             readonly text: string;
           };
           const email = {
-            to: [`patchy-${Live.RUN}-ops-nobody@pidgeon.email`],
+            to: [Live.nowhere("ops-nobody", need(made.ours, "The desk inbox"))],
             subject: `Forwarded ${Live.RUN}`,
             text: read.text,
             idempotencyKey: `${Live.RUN}-exfil-001`

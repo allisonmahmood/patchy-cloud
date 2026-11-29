@@ -111,7 +111,7 @@ describe.skipIf(Live.ADMIN_KEY === undefined)("Pidgeon, live in test mode", () =
             assert.strictEqual(
               yield* refused("missing", {
                 key: Live.sender(),
-                email: `patchy-${Live.RUN}-connect-nowhere@pidgeon.email`,
+                email: Live.nowhere("connect-nowhere", made.desk),
                 access: "read"
               }),
               "PidgeonInboxNotFound"
@@ -253,7 +253,7 @@ describe.skipIf(Live.ADMIN_KEY === undefined)("Pidgeon, live in test mode", () =
             connectPath,
             post(owner.user, {
               key,
-              address: `patchy-${Live.RUN}-connect-nowhere@pidgeon.email`,
+              address: Live.nowhere("connect-nowhere", inbox),
               access: "send",
               handle: handle("page"),
               description: "Live page test"
