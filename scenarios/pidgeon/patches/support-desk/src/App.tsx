@@ -290,14 +290,10 @@ function Conversation({
                 title={`Remove ${label.name}`}
                 disabled={busy}
                 onClick={() =>
-                  act(
-                    async () =>
-                      void (await desk.relabel({
-                        id: thread.id,
-                        labelId: label.id,
-                        applied: false
-                      }))
-                  )
+                  act(async () => {
+                    await desk.relabel({ id: thread.id, labelId: label.id, applied: false });
+                    return undefined;
+                  })
                 }
               >
                 ×
@@ -311,9 +307,10 @@ function Conversation({
             onChange={(event) => {
               const labelId = event.currentTarget.value;
               if (labelId !== "")
-                void act(
-                  async () => void (await desk.relabel({ id: thread.id, labelId, applied: true }))
-                );
+                void act(async () => {
+                  await desk.relabel({ id: thread.id, labelId, applied: true });
+                  return undefined;
+                });
             }}
           >
             <option value="">+ Label</option>
@@ -333,7 +330,10 @@ function Conversation({
               className={item.key === thread.status ? "pill current" : "pill"}
               disabled={busy || item.key === thread.status}
               onClick={() =>
-                act(async () => void (await desk.setStatus({ id: thread.id, status: item.key })))
+                act(async () => {
+                  await desk.setStatus({ id: thread.id, status: item.key });
+                  return undefined;
+                })
               }
             >
               {item.label}
