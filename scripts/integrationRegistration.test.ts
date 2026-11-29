@@ -24,10 +24,12 @@ it("removing Notion's entry and its own files leaves the packages that list inte
     "utf8"
   );
   const registryWithoutNotion = registry.replace(
-    /^ {2}"(?:notion\.[\w.]+|runtime\.notion\.bytes)": \{\n[\s\S]*?^ {2}\},\n/gm,
+    /^ {2}"(?:notion\.[\w.]+|runtime\.notion\.bytes)": \{\n[\s\S]*?^ {2}\},?\n/gm,
     ""
   );
   expect(registryWithoutNotion).not.toMatch(/"(?:runtime\.)?notion\./);
+  // Each package's `src` is checked as it ships. Tests and `packages/integrations/src/test/**`
+  // aren't, so `test/pages.ts`, which imports `NotionSource`, needs its own edit unseen here.
   const diagnostics = await typecheckTree({
     files: [...withoutNotion, ["packages/limits/src/registry.ts", registryWithoutNotion] as const],
     remove: [
