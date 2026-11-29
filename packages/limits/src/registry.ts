@@ -1460,6 +1460,36 @@ export const registry = {
     refusal: "busy",
     overridable: false
   },
+  "models.counts.inFlight": {
+    kind: "operating",
+    default: 2,
+    unit: "writes",
+    scope: "host",
+    measure:
+      "A model role's day counts one server process writes at once, each holding one platform database connection; the rest wait for a writer",
+    refusal: null,
+    overridable: false
+  },
+  "models.counts.waiting": {
+    kind: "operating",
+    default: 256,
+    unit: "counts",
+    scope: "host",
+    measure:
+      "Day counts waiting for a writer in one server process; past it a count is dropped and recorded as a `model_count` event, its call unaffected",
+    refusal: null,
+    overridable: false
+  },
+  "models.counts.deadline": {
+    kind: "operating",
+    default: 2_000,
+    unit: "milliseconds",
+    scope: "host",
+    measure:
+      "How long one day count may take, from waiting for a database connection to its statement's end; past it the count is dropped and recorded as a `model_count` event, its call unaffected",
+    refusal: null,
+    overridable: false
+  },
   "company.admission.rate": {
     kind: "operating",
     default: 100,

@@ -3036,26 +3036,29 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         input: Parameters<ConnectionStore.ConnectionStore["Service"]["countModelCall"]>[0]
       ) {
         if (!models) return yield* new ModelsUnavailable({});
-        // One statement: today's row for the role gains the call, and the row a day's first call
-        // opens drops the role's days the page no longer reads, so a role's rows stay a week's.
-        // The day is the database's, sampled as the row is written, so a call counted after
-        // midnight lands on the new day and never reopens a closed one.
+        // One statement: today's row for the role gains the call, if the id is one of the
+        // company's roles, and the row a day's first call opens drops the company's days the page
+        // no longer reads, so a company keeps at most a week of rows a role. The day is the
+        // database's, sampled as the row is written, so a call counted after midnight lands on
+        // the new day, and no day the drop removed can be written again. A call a provider gave
+        // no count for adds to `unreported`, so a total of reported tokens never reads as complete.
         yield* sql`WITH counted AS (
-            INSERT INTO model_role_days AS d
-              (company_id, role_id, day, calls, failures, input_tokens, output_tokens)
-            VALUES (${input.companyId}, ${input.roleId}, (now() AT TIME ZONE 'UTC')::date, 1,
-              ${input.failed ? 1 : 0}, ${input.inputTokens}, ${input.outputTokens})
+            INSERT INTO model_role_days AS d (company_id, role_id, day, calls, failures,
+              input_tokens, output_tokens, unreported)
+            SELECT company_id, connection_id, (now() AT TIME ZONE 'UTC')::date, 1,
+              ${input.failed ? 1 : 0}, ${input.inputTokens ?? 0}, ${input.outputTokens ?? 0},
+              ${input.inputTokens === null || input.outputTokens === null ? 1 : 0}
+            FROM model_roles WHERE company_id = ${input.companyId} AND connection_id = ${input.roleId}
             ON CONFLICT (company_id, role_id, day) DO UPDATE SET
               calls = d.calls + 1,
               failures = d.failures + EXCLUDED.failures,
-              input_tokens = CASE WHEN EXCLUDED.input_tokens IS NULL THEN d.input_tokens
-                ELSE coalesce(d.input_tokens, 0) + EXCLUDED.input_tokens END,
-              output_tokens = CASE WHEN EXCLUDED.output_tokens IS NULL THEN d.output_tokens
-                ELSE coalesce(d.output_tokens, 0) + EXCLUDED.output_tokens END
+              input_tokens = d.input_tokens + EXCLUDED.input_tokens,
+              output_tokens = d.output_tokens + EXCLUDED.output_tokens,
+              unreported = d.unreported + EXCLUDED.unreported
             RETURNING (xmax = 0) AS opened, day
           )
           DELETE FROM model_role_days
-          WHERE company_id = ${input.companyId} AND role_id = ${input.roleId}
+          WHERE company_id = ${input.companyId}
             AND day <= (SELECT day FROM counted WHERE opened) - ${ROLE_WEEK_DAYS}`;
       },
       Effect.catchTags({ SqlError: safe("models").SqlError })
@@ -3066,12 +3069,13 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         roleId: Schema.String,
         calls: Schema.Number,
         failures: Schema.Number,
-        inputTokens: Schema.NullOr(Schema.Number),
-        outputTokens: Schema.NullOr(Schema.Number)
+        inputTokens: Schema.Number,
+        outputTokens: Schema.Number,
+        unreported: Schema.Number
       }),
       execute: (companyId) => sql`SELECT role_id AS "roleId", sum(calls)::float8 AS calls,
           sum(failures)::float8 AS failures, sum(input_tokens)::float8 AS "inputTokens",
-          sum(output_tokens)::float8 AS "outputTokens"
+          sum(output_tokens)::float8 AS "outputTokens", sum(unreported)::float8 AS unreported
         FROM model_role_days
         WHERE company_id = ${companyId}
           AND day > (now() AT TIME ZONE 'UTC')::date - ${ROLE_WEEK_DAYS}

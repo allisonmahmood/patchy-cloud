@@ -89,6 +89,7 @@ import {
   type ImapNetwork,
   Models,
   ModelsAdmission,
+  ModelsCounts,
   ModelsDevCalls,
   ModelsOperations,
   ModelsSource,
@@ -449,6 +450,8 @@ const services = Layer.mergeAll(
     Layer.provide([LoadedVersions.layer, PostgresExecution.layer, grantedGuests])
   )
 ).pipe(
+  // One lane per process for model roles' day counts, which published and dev calls offer to.
+  Layer.provideMerge(ModelsCounts.layer),
   Layer.provideMerge(
     Layer.mergeAll(
       WideEventsPostHog.layer,

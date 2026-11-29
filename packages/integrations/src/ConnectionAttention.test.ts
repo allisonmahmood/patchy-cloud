@@ -219,7 +219,8 @@ describe("what needs an admin among a company's connections", () => {
       },
       {
         id: "conn_openai",
-        name: "openai/main",
+        // By its type, as the Models page names it, never its integration and hidden handle.
+        name: "OpenAI",
         mark: { logo: "openai" },
         problem: "Paused: its roles have stopped",
         detail: "2 patches can't call its roles",

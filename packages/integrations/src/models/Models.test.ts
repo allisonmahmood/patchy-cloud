@@ -767,7 +767,7 @@ it.layer(layer)("Models", (it) => {
           ]),
           [
             [
-              "openai/main",
+              "OpenAI",
               "Paused: its roles have stopped",
               `/settings/integrations/models#${idFor("provider", provider.id)}`
             ]

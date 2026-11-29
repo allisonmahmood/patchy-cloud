@@ -51,6 +51,7 @@ import * as Schema from "effect/Schema";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import * as Admission from "./Admission.js";
+import * as Counts from "./Counts.js";
 import * as Errors from "./Errors.js";
 import * as Source from "./Source.js";
 
@@ -201,11 +202,16 @@ const call = <A extends { readonly usage: ModelUsage }>(
 ) =>
   Effect.gen(function* () {
     yield* WideEvents.enrich({ roleId: declared.id });
-    attempt.roleId = declared.id;
     // The first check, before the call takes any capacity.
     const first = yield* read(caller, declared, false);
     // A dev builder's key that stopped working answers first, whatever else is the case.
     if (first.credential === false) return yield* new Errors.DevKeyRefused();
+    // The role as read, under the handle the call named, which its caller may build with: what
+    // a dev call is counted against, a paused one's refusal included. A published call already
+    // is, by its declaration. A dev call naming another connection, a deleted role, another
+    // handle or a role outside its caller's audience counts nothing.
+    if (first.role.handle === declared.handle && first.builderCanUse)
+      attempt.roleId = first.role.id;
     const refused = refusalOf(first, declared, op, caller.guest, caller.authorityFirst);
     if (refused !== undefined) return yield* Effect.fail(refused);
     const provider = first.provider!;
@@ -263,9 +269,9 @@ const call = <A extends { readonly usage: ModelUsage }>(
   });
 
 /**
- * Counts an attempt against its role's day, after it settled and apart from it: the call's
- * outcome stands whatever the count does, and nothing waits for it. A failure is an attempt that
- * returned no answer, refused before sending or after.
+ * Offers an attempt's count to the host's lane once it settled: the call's outcome stands
+ * whatever the count does, and nothing waits for it. A failure is an attempt that returned no
+ * answer, refused before sending or after.
  */
 const count = (
   companyId: string,
@@ -273,15 +279,15 @@ const count = (
   exit: Exit.Exit<unknown, unknown>,
   usage: ModelUsage | undefined
 ) =>
-  Effect.flatMap(ConnectionStore.ConnectionStore, (store) =>
-    store.countModelCall({
+  Effect.flatMap(Counts.Counts, (counts) =>
+    counts.count({
       companyId,
       roleId,
       failed: Exit.isFailure(exit),
       inputTokens: usage?.inputTokens ?? null,
       outputTokens: usage?.outputTokens ?? null
     })
-  ).pipe(Effect.ignore, Effect.forkDetach, Effect.asVoid);
+  );
 
 /**
  * One attempt as the host records it: `work` within its cut-off, `models.cutoff` before
@@ -406,10 +412,14 @@ const connectionId = (args: unknown, binding: Binding.Binding["Service"]): strin
   return declaration?.kind === "models" ? declaration.id : null;
 };
 
-/** The process's one Source, admission queue, store and event sink, which every call is made with. */
+/**
+ * The process's one Source, admission queue, count lane, store and event sink, which every call
+ * is made with.
+ */
 const services = Effect.gen(function* () {
   return Context.make(Source.Source, yield* Source.Source).pipe(
     Context.add(Admission.Admission, yield* Admission.Admission),
+    Context.add(Counts.Counts, yield* Counts.Counts),
     Context.add(ConnectionStore.ConnectionStore, yield* ConnectionStore.ConnectionStore),
     Context.add(WideEvents.WideEvents, yield* WideEvents.WideEvents)
   );
@@ -441,6 +451,10 @@ export const makeHandlers = Effect.gen(function* () {
         // The gateway's own record of the call's dispatch, when it gave one, so it knows as it
         // journals the call whether anything was sent.
         const attempt: Source.Attempt = binding.modelDispatch ?? { sent: false };
+        // Counted against the role its alias declares, as the gateway journals it, before its
+        // arguments are read: a call refused for them is still an attempt on the role.
+        const declared = connectionId(args, binding);
+        if (declared !== null) attempt.roleId = declared;
         const deadline = binding.deadline ?? (yield* Clock.currentTimeMillis) + ACTION_MS;
         // Captured here, inside the action's event, so the pool move records its limits there.
         const onAction = yield* WideEvents.capture;

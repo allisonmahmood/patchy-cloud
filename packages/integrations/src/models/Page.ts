@@ -309,7 +309,8 @@ const load = Effect.fn("ModelsPage.load")(function* (viewer: RequireSession.View
 
 /**
  * What a role's calls dialog reads beyond the page's own records: the call log and the names of
- * the people its calls ran as. Nameable here wherever the page's type is spelled out.
+ * the people its calls ran as. No code names it, but `read`'s inferred type does: without it the
+ * declaration build can't name those two services and fails (TS2883).
  */
 export type CallsReaders = RuntimeLog.RuntimeLog | Users.Users;
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RuntimeLog } from "@patchy/runtime";
 import * as View from "./ConnectionsView.js";
 
 // Fifteen integrations, most of which Patchy does not ship: the index has to read the same for them.
@@ -429,6 +430,57 @@ describe("a connection's page", () => {
     });
     expect(unread).toContain("Calls could not be loaded");
     expect(unread.match(/class="notice /g)).toHaveLength(1);
+  });
+
+  it("marks a model role's test call Test and a dev call Dev, with each call's tokens and model", () => {
+    const call = (
+      fields: Partial<RuntimeLog.Call> & Pick<RuntimeLog.Call, "id" | "credentialKind">
+    ) =>
+      new RuntimeLog.Call({
+        at: new Date("2026-11-29T10:00:00.000Z"),
+        companyId: "cmp_view",
+        patchId: null,
+        versionId: null,
+        userId: "usr_ada",
+        effectivePrincipal: "usr_ada",
+        invocationId: null,
+        machine: null,
+        agent: null,
+        op: "models.generate",
+        resource: null,
+        connectionId: "conn_role",
+        outcome: "success",
+        outcomeCode: null,
+        durationMs: 12,
+        rowCount: null,
+        sql: null,
+        correlationId: `corr_${fields.id}`,
+        deadlineMs: 30_000,
+        model: "gpt-5-mini",
+        inputTokens: 7,
+        outputTokens: null,
+        ...fields
+      });
+    const html = View.callsTable(
+      [
+        call({ id: "call_test", credentialKind: "admin" }),
+        call({
+          id: "call_dev",
+          credentialKind: "machine",
+          machine: { id: "tok_1", name: "Laptop" }
+        }),
+        call({ id: "call_admin", credentialKind: "admin", op: "postgres.query", model: null })
+      ],
+      { people: new Map([["usr_ada", "Ada"]]), versions: new Map() },
+      "",
+      { tokens: true }
+    );
+    expect(html).toMatch(/>Test<\/span> Test call/);
+    expect(html).toMatch(/>Dev<\/span> patchy dev on Laptop/);
+    // An admin's call from no patch to anything but a model is still connection administration.
+    expect(html).toContain("Connection administration");
+    expect(html).toContain("7 in · unknown out");
+    expect(html).toContain("<dt>Model</dt><dd><code>gpt-5-mini</code></dd>");
   });
 
   it("holds the description, credentials, guests and the danger zone on Settings", () => {

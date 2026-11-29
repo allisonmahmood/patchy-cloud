@@ -6,6 +6,7 @@ import { integrationOf } from "./ConnectionPage.js";
 import * as ConnectionStore from "./ConnectionStore.js";
 import { connectionPath, modelsPath } from "./ConnectionsView.js";
 import * as ProviderPage from "./models/ProviderPage.js";
+import { providerName } from "./models/View.js";
 
 /** A connection an admin has to act on: what's wrong, what it stops, and the one place that fixes it. */
 export interface Attention {
@@ -139,7 +140,8 @@ const modelAttention = (
       : [
           {
             id,
-            name: `${provider.integration}/${provider.handle}`,
+            // By its type, as the Models page names it; a role keeps the name patches use.
+            name: providerName(provider),
             mark: ProviderPage.pages[provider.integration].integration.mark,
             problem: "Paused: its roles have stopped",
             detail: plural(
