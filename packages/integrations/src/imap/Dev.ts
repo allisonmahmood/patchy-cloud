@@ -74,8 +74,8 @@ export const handlers = Effect.fn("ImapDev.handlers")(function* (
     Runtime.handler(
       {
         kind: "integration",
-        access: "read",
-        argsLimitId: "runtime.imap.bytes",
+        access: imapWire.operations.stageAttachment.access,
+        argsLimitId: imapWire.operations.stageAttachment.argsLimitId,
         input,
         output: Schema.Json,
         ...(tracksEffect ? { tracksEffect } : {})

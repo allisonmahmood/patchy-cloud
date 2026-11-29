@@ -9,7 +9,6 @@
 import {
   type DeclarationMetadata,
   pidgeonWire,
-  PidgeonWrite,
   pidgeonReads,
   type PidgeonReadOperation,
   type PidgeonSent,
@@ -91,9 +90,9 @@ export const handlers = Effect.fn("PidgeonDev.handlers")(function* (
     "pidgeon.write": Runtime.handler(
       {
         kind: "integration",
-        access: "write",
-        argsLimitId: "runtime.pidgeon.bytes",
-        input: PidgeonWrite,
+        access: pidgeonWire.operations.write.access,
+        argsLimitId: pidgeonWire.operations.write.argsLimitId,
+        input: pidgeonWire.operations.write.guest,
         output: Schema.Json
       },
       Effect.fn("PidgeonDev.write")(function* (write) {
