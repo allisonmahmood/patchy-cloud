@@ -181,10 +181,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             >
           ) => Effect.Effect<
             A,
-            | Runtime.RuntimeError
-            | KeyRefused
-            | ConnectionStore.ConnectionNotFound
-            | ConnectionStore.ConnectionNotConnected,
+            Runtime.RuntimeError | KeyRefused,
             | PostHogSource.Source
             | PidgeonSource.Source
             | AttioSource.Source
@@ -317,11 +314,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             Effect.provideService(ImapSessions.Sessions, imapSessions),
             Effect.provideService(GithubAccess.Access, githubAccess),
             Effect.provideService(Cryptography.Cryptography, cryptography),
-            Effect.provideService(ConnectionStore.ConnectionStore, connections),
-            Effect.catchTags({
-              ConnectionNotFound: () => Effect.fail(new Access.ConnectionRemoved(fields)),
-              ConnectionNotConnected: () => Effect.fail(new Access.ConnectionPaused(fields))
-            })
+            Effect.provideService(ConnectionStore.ConnectionStore, connections)
           );
       }).pipe(
         Effect.timeoutOrElse({
