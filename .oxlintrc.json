@@ -259,6 +259,7 @@
         "packages/integrations/live/attioHarness.ts",
         "packages/integrations/live/imapHarness.ts",
         "packages/integrations/live/githubHarness.ts",
+        "packages/integrations/src/models/Network.test.ts",
         "vitest.clerk.config.ts",
         "test/clerk.ts",
         "scripts/test-clerk.ts",

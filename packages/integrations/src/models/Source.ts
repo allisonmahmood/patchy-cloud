@@ -2,10 +2,11 @@
 /**
  * Model providers behind one Patchy service: decisions on Effect's `DecisionModel.decideSettled`,
  * text on `LanguageModel`, one adapter per provider (`OpenAi.ts`, `Anthropic.ts`,
- * `AzureOpenAi.ts`, `Bedrock.ts`, `OpenRouter.ts`), each at its provider's own address: one fixed
- * address, the company's resource there, or the region an admin chose, with the company's
- * credentials and nothing else of Patchy's. A call goes to the adapter of the provider its role is
- * mapped to.
+ * `AzureOpenAi.ts`, `Bedrock.ts`, `OpenRouter.ts`, `OpenAiCompatible.ts`), each at its provider's
+ * own address: one fixed address, the company's resource there, the region an admin chose, or, for
+ * an OpenAI-compatible provider, the address its admin typed, reached only through the pinned dial
+ * (`Network.ts`), with the company's credentials and nothing else of Patchy's. A call goes to the
+ * adapter of the provider its role is mapped to.
  *
  * Patchy owns how a call finishes, on the one wire every adapter sends over (`Wire.ts`): one
  * request per call, never retried or redirected, sent only after the caller's last check, and
@@ -36,7 +37,9 @@ import * as Bedrock from "./Bedrock.js";
 import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import type * as Models from "./Models.js";
+import * as Network from "./Network.js";
 import * as OpenAi from "./OpenAi.js";
+import * as OpenAiCompatible from "./OpenAiCompatible.js";
 import * as OpenRouter from "./OpenRouter.js";
 import * as Wire from "./Wire.js";
 
@@ -209,11 +212,14 @@ export interface Adapter {
   ) => Effect.Effect<ModelsGenerated, Errors.CallError | E>;
 }
 
+/** The providers at an address Patchy knows: every one but an OpenAI-compatible provider. */
+type Fixed = Exclude<Models.Provider, "openai-compatible">;
 /**
- * Each provider's origin, where production reaches it: one address, or a pattern its credentials
- * fill, the company's resource for Azure OpenAI and the region for Bedrock. No admin types a host.
+ * Each fixed provider's origin, where production reaches it: one address, or a pattern its
+ * credentials fill, the company's resource for Azure OpenAI and the region for Bedrock. An
+ * OpenAI-compatible provider has none: its address is its credentials', reached by the pinned dial.
  */
-const origins: { readonly [P in Models.Provider]: string } = {
+const origins: { readonly [P in Fixed]: string } = {
   openai: OpenAi.ORIGIN,
   anthropic: Anthropic.ORIGIN,
   "azure-openai": AzureOpenAi.ORIGIN,
@@ -227,16 +233,18 @@ const origins: { readonly [P in Models.Provider]: string } = {
  */
 export type Signing = Digest.Digest | Mac.Mac;
 
-/** Every provider's adapter over the process's HTTP client, each at the origin `at` gives it. */
-const makeWith = Effect.fn("ModelsSource.make")(function* (
-  at: (provider: Models.Provider) => string
-) {
+/**
+ * Every provider's adapter: the fixed ones over the process's HTTP client, each at the origin `at`
+ * gives it, and an OpenAI-compatible one over the `Network` its pinned dial uses, never that client.
+ */
+const makeWith = Effect.fn("ModelsSource.make")(function* (at: (provider: Fixed) => string) {
   const adapters: { readonly [P in Models.Provider]: Adapter } = {
     openai: yield* OpenAi.make(at("openai")),
     anthropic: yield* Anthropic.make(at("anthropic")),
     "azure-openai": yield* AzureOpenAi.make(at("azure-openai")),
     bedrock: yield* Bedrock.make(at("bedrock")),
-    openrouter: yield* OpenRouter.make(at("openrouter"))
+    openrouter: yield* OpenRouter.make(at("openrouter")),
+    "openai-compatible": yield* OpenAiCompatible.make()
   };
   return Source.of({
     check: (provider, key) => adapters[provider].check(key),
@@ -254,14 +262,21 @@ const makeWith = Effect.fn("ModelsSource.make")(function* (
   });
 });
 
-/** Every provider at its own address: what production's entrypoint brings. */
-export const make = makeWith((provider) => origins[provider]);
+/**
+ * Every provider at its own address, an OpenAI-compatible one's dialled on production's network,
+ * public addresses only: what production's entrypoint brings.
+ */
+export const make = makeWith((provider) => origins[provider]).pipe(Effect.provide(Network.layer));
 
 /**
- * Every provider at one local origin instead, each at its own documented path there, Bedrock's in
- * every region: the dev runner's fake, or a test's server.
+ * Every fixed provider at one local origin instead, each at its own documented path there,
+ * Bedrock's in every region, and an OpenAI-compatible one at `gateways` on loopback, every other
+ * name refused unresolved: the dev runner's fake, or a test's server.
  */
-export const makeAt = (origin: string) => makeWith(() => origin);
+export const makeAt = (
+  origin: string,
+  gateways: () => ReadonlyArray<Network.LoopbackGateway> = () => []
+) => makeWith(() => origin).pipe(Effect.provide(Network.loopback(gateways)));
 
 /** Every provider over the process's fetch, at its own address, with `Signing` from its host. */
 export const layer = Layer.effect(Source, make).pipe(Layer.provide(FetchHttpClient.layer));
@@ -283,16 +298,20 @@ export const refusing = Layer.succeed(
 );
 
 /**
- * Every provider at one loopback origin instead, over the process's fetch: the dev runner's
- * fake, or a test's. Anything but plain HTTP to a loopback host is refused, so this can't send a
- * key away.
+ * Every fixed provider at one loopback origin instead, over the process's fetch, and an
+ * OpenAI-compatible one at `gateways`, its loopback TLS listeners: the dev runner's fake, or a
+ * test's. Anything but plain HTTP to a loopback host is refused, and every name but a gateway's is
+ * refused unresolved, so this can't send a key away.
  */
-export const layerAt = (origin: string) =>
+export const layerAt = (
+  origin: string,
+  gateways: () => ReadonlyArray<Network.LoopbackGateway> = () => []
+) =>
   Layer.effect(
     Source,
     Effect.suspend(() =>
       Wire.loopback(origin)
-        ? makeAt(origin)
+        ? makeAt(origin, gateways)
         : Effect.die(new Error("A model provider not at its own address must be on loopback."))
     )
   ).pipe(Layer.provide(FetchHttpClient.layer));

@@ -339,7 +339,10 @@ const transport = Layer.effect(
 const source = Layer.effect(
   Source.Source,
   Effect.gen(function* () {
-    const real = yield* Source.makeAt((yield* Provider).url);
+    const fake = yield* Provider;
+    const real = yield* Source.makeAt(fake.url, () =>
+      fake.gateway === undefined ? [] : [fake.gateway]
+    );
     return Source.Source.of({
       check: real.check,
       models: real.models,
@@ -362,7 +365,10 @@ const provider = Layer.effect(
   Provider,
   Effect.gen(function* () {
     const { settled } = yield* Probes;
-    return yield* Fake.start({ onEntry: (entry) => void Queue.offerUnsafe(settled, entry) });
+    return yield* Fake.start({
+      gateway: true,
+      onEntry: (entry) => void Queue.offerUnsafe(settled, entry)
+    });
   })
 );
 const recording = WideEvents.layerWithSink.pipe(
@@ -960,6 +966,56 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
               outcomeDetail: stop
             });
           }
+        })
+    );
+
+    it.effect(
+      "reach an OpenAI-compatible gateway by the pinned dial alone, never the process's HTTP client",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const fake = yield* Provider;
+          const gateway = yield* scene.connections.connectProvider({
+            ...scene.who,
+            provider: "openai-compatible",
+            credentials: Models.openAiCompatibleCredentials({
+              address: `https://${Fake.GATEWAY_HOST}/v1`,
+              key: "sk-dev-gateway"
+            })
+          });
+          const writing = yield* scene.connections.createRole({
+            ...scene.who,
+            handle: "gateway-writer",
+            kind: "text",
+            description: "gateway-writer",
+            providerId: gateway.id,
+            model: "juniper-notes"
+          });
+          const uses: Scene["uses"] = {
+            ...scene.uses,
+            writer: {
+              kind: "models",
+              handle: "gateway-writer",
+              id: writing.id,
+              revision: writing.metadataRevision
+            }
+          };
+          const from = fake.entries.length;
+          const written = yield* write(
+            { ...scene, uses },
+            scene.keys.owner,
+            "Refund it through the gateway"
+          );
+          assert.include(
+            (written as { readonly text: string }).text,
+            'starting "refund it through the gateway"'
+          );
+          assert.deepStrictEqual(
+            fake.entries.slice(from).map((entry) => [entry.path, entry.model]),
+            [["/v1/chat/completions", "juniper-notes"]]
+          );
+          // The process's transport, which every other provider's request crosses, saw nothing.
+          assert.lengthOf(sentWith("Refund it through the gateway"), 0);
         })
     );
 

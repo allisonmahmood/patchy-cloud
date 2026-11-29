@@ -2713,6 +2713,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       resume: "resumed",
       delete: "deleted",
       replaceKey: "key_replaced",
+      readdress: "readdressed",
       remap: "remapped"
     } as const satisfies Record<ConnectionStore.ModelsChange["kind"], string>;
     const changeModels = Effect.fn("ConnectionStore.changeModels")(
@@ -2724,10 +2725,10 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         const change = input.change;
         if (change.kind === "remap" && !Models.isModelId(change.model))
           return yield* new InvalidModelId({});
-        // A new key is checked, then sealed bound to its provider's integration, before any lock
-        // is held.
+        // A new key, or a new address with its key, is checked, then sealed bound to its
+        // provider's integration, before any lock is held.
         const encrypted =
-          change.kind === "replaceKey"
+          change.kind === "replaceKey" || change.kind === "readdress"
             ? yield* Effect.gen(function* () {
                 const { integration } = yield* providerOf(input);
                 const problem = Models.credentialsProblem(integration, change.credentials);
@@ -2834,22 +2835,26 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   reported: true
                 };
               }
-              case "replaceKey": {
-                // Only a provider holds a key; a paused one stays paused.
+              case "replaceKey":
+              case "readdress": {
+                // Only a provider holds a key; a paused one stays paused. Only an OpenAI-compatible
+                // provider's address is its admin's to move.
                 if (
                   role !== undefined ||
                   encrypted === undefined ||
-                  record.integration === "models"
+                  record.integration === "models" ||
+                  (change.kind === "readdress" && record.integration !== "openai-compatible")
                 )
                   return yield* notFound(input);
                 // Of two replacements begun from the same key, the second to land is stale.
                 if (change.revision !== undefined && record.credentialRevision !== change.revision)
                   return yield* new ConnectionChanged({});
                 // Its roles' input keeps going where it went, compared under its lock: a key
-                // for another resource or region is another provider.
+                // for another resource or region is another provider, and a key for another
+                // address is Change address, never Replace key.
                 const stored = Option.getOrUndefined(yield* providerSecret(input));
                 const was =
-                  stored === undefined
+                  stored === undefined || change.kind === "readdress"
                     ? undefined
                     : Models.destinationOf(record.integration, yield* keys.decrypt(stored, stored));
                 if (was !== undefined) {

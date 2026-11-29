@@ -499,12 +499,23 @@ export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProvid
   {
     provider: Models.Provider,
     reason: Schema.Literals(["form", "temporary"]),
-    value: Schema.Literals(["key", "resource", "region", "accessKeyId", "secretAccessKey"])
+    value: Schema.Literals([
+      "key",
+      "resource",
+      "region",
+      "address",
+      "accessKeyId",
+      "secretAccessKey"
+    ])
   }
 ) {
   readonly code = "invalid_credentials";
   readonly status = 400;
   override get message() {
+    if (this.provider === "openai-compatible")
+      return this.value === "address"
+        ? "Give the endpoint's address as https://<name>/<path>, such as https://llm.example.com/v1: https on port 443, by its name and never an IP address, with no user, query or fragment."
+        : "Paste the key as the endpoint shows it: up to 512 characters, with no spaces.";
     if (this.provider === "azure-openai")
       return "Give the Azure OpenAI resource's name, as in https://<name>.openai.azure.com: 2 to 64 letters, digits and hyphens, starting and ending with a letter or digit, never a host. Then one of the resource's keys, with no spaces.";
     if (this.provider !== "bedrock")
@@ -534,21 +545,24 @@ export class ModelNotServed extends Schema.TaggedError<ModelNotServed>()("ModelN
  */
 export class ProviderDestinationFixed extends Schema.TaggedError<ProviderDestinationFixed>()(
   "ProviderDestinationFixed",
-  { value: Schema.Literals(["resource", "region"]), name: Schema.String }
+  { value: Schema.Literals(["resource", "region", "address"]), name: Schema.String }
 ) {
   readonly code = "provider_destination_fixed";
   readonly status = 409;
   override get message() {
-    return `Replace key keeps this provider on its ${this.value}, ${this.name}. To use another ${this.value}, connect it as a new provider and move its roles there.`;
+    return this.value === "address"
+      ? `Replace key keeps this provider at its address, ${this.name}. To move it, use Change address.`
+      : `Replace key keeps this provider on its ${this.value}, ${this.name}. To use another ${this.value}, connect it as a new provider and move its roles there.`;
   }
 }
 /**
- * A provider whose stored credentials don't say which Azure OpenAI resource or Bedrock region it
- * calls, as an older form's might not: Replace key can't keep what it can't read, so it refuses.
+ * A provider whose stored credentials don't say which Azure OpenAI resource, Bedrock region or
+ * address it calls, as an older form's might not: Replace key can't keep what it can't read, so it
+ * refuses.
  */
 export class ProviderDestinationUnreadable extends Schema.TaggedError<ProviderDestinationUnreadable>()(
   "ProviderDestinationUnreadable",
-  { value: Schema.Literals(["resource", "region"]) }
+  { value: Schema.Literals(["resource", "region", "address"]) }
 ) {
   readonly code = "provider_destination_unreadable";
   readonly status = 409;
@@ -562,7 +576,7 @@ export class ProviderDestinationUnreadable extends Schema.TaggedError<ProviderDe
  */
 export class ProviderDestinationUnsupported extends Schema.TaggedError<ProviderDestinationUnsupported>()(
   "ProviderDestinationUnsupported",
-  { value: Schema.Literals(["resource", "region"]), name: Schema.String }
+  { value: Schema.Literals(["resource", "region", "address"]), name: Schema.String }
 ) {
   readonly code = "provider_destination_unsupported";
   readonly status = 409;
@@ -781,6 +795,17 @@ export type ModelsChange =
       readonly revision?: number;
     }
   /**
+   * An OpenAI-compatible provider's new address with a key for it, sealed together, since a key is
+   * bound to the address it was checked at and never sent to another; in all else as Replace
+   * key. Refused on any other provider.
+   */
+  | {
+      readonly kind: "readdress";
+      readonly credentials: Redacted.Redacted<string>;
+      readonly checked?: true;
+      readonly revision?: number;
+    }
+  /**
    * A role's provider and model; patches that declare it follow from their next call. Refused
    * onto a provider that serves no role of its kind.
    */
@@ -818,6 +843,7 @@ export interface ModelsChanged {
     | "resumed"
     | "deleted"
     | "key_replaced"
+    | "readdressed"
     | "remapped"
     | "edited";
   /**

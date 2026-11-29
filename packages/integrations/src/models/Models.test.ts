@@ -2780,4 +2780,163 @@ it.layer(layer)("Models", (it) => {
         assert.isTrue(ConnectionStore.serving(yield* store.get(who.companyId, writer.id)));
       })
   );
+  it.effect(
+    "an OpenAI-compatible provider's address is kept as Patchy dials it, sealed with its key, and Replace key keeps it",
+    () =>
+      Effect.gen(function* () {
+        // Kept without a trailing slash; https on 443 alone, by a name, with no user, query or fragment.
+        for (const [typed, kept] of [
+          ["https://llm.example.com/v1", "https://llm.example.com/v1"],
+          [" https://LLM.example.com:443/v1/ ", "https://llm.example.com/v1"],
+          ["https://llm.example.com", "https://llm.example.com"],
+          ["http://llm.example.com/v1", undefined],
+          ["https://llm.example.com:8443/v1", undefined],
+          ["https://10.0.0.5/v1", undefined],
+          ["https://2130706433/v1", undefined],
+          ["https://[2001:db8::1]/v1", undefined],
+          ["https://localhost/v1", undefined],
+          ["https://user:pass@llm.example.com/v1", undefined],
+          ["https://llm.example.com/v1?key=sk", undefined],
+          ["https://llm.example.com/v1#top", undefined],
+          ["llm.example.com/v1", undefined]
+        ] as const)
+          assert.strictEqual(Models.canonicalAddress(typed), kept, typed);
+        const sealed = Models.openAiCompatibleCredentials({
+          address: "https://llm.example.com/v1/",
+          key: "sk-gateway"
+        });
+        assert.isUndefined(Models.credentialsProblem("openai-compatible", sealed));
+        assert.deepStrictEqual(Models.destinationOf("openai-compatible", sealed), {
+          value: "address",
+          name: "https://llm.example.com/v1",
+          supported: true
+        });
+        for (const [address, key, value] of [
+          ["https://10.0.0.5/v1", "sk-gateway", "address"],
+          ["https://llm.example.com/v1", "sk with spaces", "key"]
+        ] as const)
+          assert.deepStrictEqual(
+            Models.credentialsProblem(
+              "openai-compatible",
+              Models.openAiCompatibleCredentials({ address, key })
+            ),
+            { reason: "form", value },
+            address
+          );
+        const { store, who, provider } = yield* setup("models-compat-address");
+        // The store refuses an address Patchy won't dial, naming the address.
+        const refused = yield* Effect.flip(
+          store.connectProvider({
+            ...who,
+            provider: "openai-compatible",
+            credentials: Models.openAiCompatibleCredentials({
+              address: "https://10.0.0.5/v1",
+              key: "sk"
+            })
+          })
+        );
+        assert.deepInclude(refused, { _tag: "InvalidProviderCredentials", value: "address" });
+        // No other provider's address is moved, whatever it is handed.
+        const moved = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: provider.id,
+            change: {
+              kind: "readdress",
+              credentials: Redacted.make("sk-another")
+            }
+          })
+        );
+        assert.strictEqual(moved._tag, "ConnectionNotFound");
+      })
+  );
+
+  it.effect(
+    "a store that knows the providers before OpenAI-compatible, as the release before it does, leaves its rows unreachable",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-before-compat");
+        const sealed = Models.openAiCompatibleCredentials({
+          address: "https://llm.example.com/v1",
+          key: "sk-gateway"
+        });
+        const gateway = yield* store.connectProvider({
+          ...who,
+          provider: "openai-compatible",
+          credentials: sealed
+        });
+        const writer = yield* store.createRole({
+          ...who,
+          handle: "writer",
+          kind: "text",
+          description: "",
+          providerId: gateway.id,
+          model: "juniper-notes"
+        });
+        yield* declare(owner, "writer", writer);
+        const earlier = yield* SqlConnectionStore.knowing([
+          ...before,
+          "models",
+          "openai",
+          "anthropic",
+          "azure-openai",
+          "bedrock",
+          "openrouter"
+        ]);
+        assert.deepStrictEqual(
+          (yield* earlier.providers(who.companyId)).map((item) => item.id),
+          [provider.id]
+        );
+        const read = (yield* earlier.list(who.companyId)).find((row) => row.id === writer.id);
+        if (read?.integration === "models") assert.isNull(read.role.provider);
+        assert.isFalse(ConnectionStore.serving(read!));
+        const call = yield* earlier.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.isUndefined(call.provider);
+        assert.isUndefined(call.key);
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            earlier.connectProvider({
+              ...who,
+              provider: "openai-compatible",
+              handle: "second",
+              credentials: sealed
+            })
+          ),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: writer.id,
+              change: { kind: "remap", providerId: gateway.id, model: "juniper-notes-mini" }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: gateway.id, change: { kind: "pause" } })),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: gateway.id,
+              change: { kind: "readdress", credentials: sealed }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: gateway.id, change: { kind: "delete" } }))
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => error._tag),
+          [
+            "ModelsUnavailable",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound"
+          ]
+        );
+        // The release that knows it serves it again, untouched.
+        assert.isTrue(ConnectionStore.serving(yield* store.get(who.companyId, writer.id)));
+      })
+  );
 });

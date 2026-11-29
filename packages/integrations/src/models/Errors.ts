@@ -234,6 +234,12 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("ModelsUnavai
    * out of `details`.
    */
   permission: Schema.optionalKey(Schema.Literal(true)),
+  /**
+   * With reason `unreachable`: the provider's address resolved, wholly or in part, to an address
+   * that isn't public, which Patchy never dials, so nothing was sent. Patchy's own pages read it; it
+   * stays out of `details`.
+   */
+  privateAddress: Schema.optionalKey(Schema.Literal(true)),
   usage: Usage,
   cause: Cause
 }) {

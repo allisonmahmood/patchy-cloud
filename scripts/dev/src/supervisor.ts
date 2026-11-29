@@ -40,6 +40,11 @@ import { bun, realNode } from "./runtimes.js";
 import { loadScenario, seedScenario } from "./scenario.js";
 import { FAILED, FAKE_PROVIDER, layout, logLine, writeEnv, writePlan } from "./state.js";
 
+/** The fake's gateway as the server reads it from `PATCHY_DEV_MODELS_GATEWAY`. */
+const encodeGateway = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Struct({ host: Schema.String, port: Schema.Int, ca: Schema.String }))
+);
+
 /**
  * embedded-postgres, and the SIGINT and SIGTERM handlers it installs as it loads, to take back
  * once the cluster is up. Those handlers stop its clusters and force the process out within five
@@ -149,7 +154,9 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
 
   // The fake model provider, on loopback in this process, so the server's model calls never
   // reach a real one. Each request it answers is a line, without its content.
+  // Its OpenAI-compatible gateway listens beside it, over TLS under `FakeModels.GATEWAY_HOST`.
   const models = yield* FakeModels.start({
+    gateway: true,
     onEntry: (entry) =>
       enqueue("models")(
         `${entry.path} ${entry.mode || "answer"} status=${entry.status} ms=${entry.durationMs ?? "-"} closedEarly=${entry.closedEarly}`
@@ -323,6 +330,10 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
           // Models stay off in production until they're done; here they're on, against the fake.
           PATCHY_MODELS: "true",
           PATCHY_DEV_MODELS_URL: models.url,
+          // The gateway an OpenAI-compatible provider's address reaches here, and nothing else.
+          ...(models.gateway === undefined
+            ? {}
+            : { PATCHY_DEV_MODELS_GATEWAY: encodeGateway(models.gateway) }),
           // Bun's outbound request limit raised past its 256, which production leaves alone: the
           // local executor's invokes and callbacks share this one process with the server's own.
           BUN_CONFIG_MAX_HTTP_REQUESTS: "512",
