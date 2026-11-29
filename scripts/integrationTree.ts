@@ -1,9 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Copies the workspace to typecheck another integration list.
+// @effect-diagnostics nodeBuiltinImport:off -- Copies the workspace to check another integration list.
 import { execFile } from "node:child_process";
 import { cp, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import * as Effect from "effect/Effect";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 
@@ -21,21 +22,26 @@ const failed = (name: string, failure: unknown) => {
 };
 
 /**
- * Typechecks `packages` in a copy of every package beside the repo, with `files` written over the
- * copy by repo path (only those under `packages/`) and `remove` deleted first. Workspace links are
- * copied as they are, so each package resolves its siblings' copies, and the real root
- * node_modules serves the rest. Answers the diagnostics, empty only when every package's check
- * exited cleanly.
+ * A copy of every package beside the repo, with `remove` deleted and then `files` written over the
+ * copy by repo path, deleted when its scope closes. Workspace links are copied as they are, so
+ * each package resolves its siblings' copies; the real root node_modules and test helpers serve
+ * the rest.
  */
-export const typecheckTree = async (options: {
+export const tree = Effect.fn("IntegrationTree.tree")(function* (options: {
   readonly files: Iterable<readonly [string, string]>;
   readonly remove?: ReadonlyArray<string>;
-  readonly packages: ReadonlyArray<string>;
-}): Promise<string> => {
-  await mkdir(path.join(root, ".local"), { recursive: true });
-  const tree = await mkdtemp(path.join(root, ".local", "tree-"));
-  try {
+}) {
+  const tree = yield* Effect.acquireRelease(
+    Effect.promise(async () => {
+      await mkdir(path.join(root, ".local"), { recursive: true });
+      return mkdtemp(path.join(root, ".local", "tree-"));
+    }),
+    (tree) => Effect.promise(() => rm(tree, { recursive: true, force: true }))
+  );
+  yield* Effect.promise(async () => {
     await symlink(path.join(root, "node_modules"), path.join(tree, "node_modules"));
+    // Package test fixtures import the root test helpers.
+    await symlink(path.join(root, "test"), path.join(tree, "test"));
     await cp(path.join(root, "tsconfig.base.json"), path.join(tree, "tsconfig.base.json"));
     for (const name of await readdir(path.join(root, "packages")))
       await cp(path.join(root, "packages", name), path.join(tree, "packages", name), {
@@ -45,13 +51,19 @@ export const typecheckTree = async (options: {
           !/[\\/](dist|artifacts|\.local)$/.test(source) && !source.endsWith(".test.ts")
       });
     for (const file of options.remove ?? []) await rm(path.join(tree, file), { recursive: true });
-    for (const [file, source] of options.files)
-      if (file.startsWith("packages/")) {
-        await mkdir(path.dirname(path.join(tree, file)), { recursive: true });
-        await writeFile(path.join(tree, file), source);
-      }
+    for (const [file, source] of options.files) {
+      await mkdir(path.dirname(path.join(tree, file)), { recursive: true });
+      await writeFile(path.join(tree, file), source);
+    }
+  });
+  return tree;
+});
+
+/** Typechecks `packages` in `tree` as they ship: the diagnostics, empty only when all exit cleanly. */
+export const typecheck = (tree: string, packages: ReadonlyArray<string>) =>
+  Effect.promise(async () => {
     const failures: string[] = [];
-    for (const name of options.packages) {
+    for (const name of packages) {
       const config = path.join(tree, "packages", name, "tsconfig.tree.json");
       await writeFile(
         config,
@@ -73,7 +85,4 @@ export const typecheckTree = async (options: {
       ).catch((failure: unknown) => failures.push(failed(name, failure)));
     }
     return failures.join("\n");
-  } finally {
-    await rm(tree, { recursive: true, force: true });
-  }
-};
+  });

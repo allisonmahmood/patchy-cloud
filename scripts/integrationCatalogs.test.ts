@@ -1,33 +1,19 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Build an isolated program against generated registration catalogs.
+// @effect-diagnostics nodeBuiltinImport:off -- Runs a provider defined only here in a copy of the workspace.
 import { build } from "esbuild";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
-import { mkdtemp, readFile, rm, writeFile, mkdir } from "node:fs/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { createRequire } from "node:module";
+import { pathToFileURL } from "node:url";
 import { integrations } from "./integration-manifest.mjs";
 import { loadWires, renderCatalogs } from "./generate-integration-catalogs.mjs";
-import { typecheckTree } from "./integrationTree.js";
+import { tree, typecheck } from "./integrationTree.js";
 import { serverEntry, type GuestAliases } from "../packages/patchy/src/serverBuild.js";
 
-class MissingDevelopmentExport extends Schema.TaggedError<MissingDevelopmentExport>()(
-  "MissingDevelopmentExport",
-  { module: Schema.String }
-) {
-  override get message() {
-    return `No development export for ${this.module}`;
-  }
-}
+// The provider exists only in this test: one manifest entry and its own files, written with the
+// catalogs generated for it into a copy of the workspace, typechecked there, then run there.
+const fake = { name: "fake", symbol: "Fake", simple: true } as const;
 
-const root = fileURLToPath(new URL("../", import.meta.url));
-
-// The provider and all of its facets exist only in this test. Catalog generation receives the
-// same one entry a production provider adds; the test substitutes generated files, not consumers.
-const fake = { name: "fake", symbol: "Fake", simple: true };
-// Its modules are typed against the facet interfaces, each checking itself as a real provider's
-// does, and are typechecked with the catalogs that list them before anything runs.
 const sources: Record<string, string> = {
   "scripts/fake-patch/server/demo.ts": `
     import { bindServer } from "../../../packages/patchy/src/server.js";
@@ -59,6 +45,7 @@ const sources: Record<string, string> = {
       }
     });
   `,
+  "packages/integrations/src/fake/index.ts": `export { callDefinition as fake } from "./Operations.js";`,
   "packages/integrations/src/fake/Source.ts": `
     import * as Context from "effect/Context";
     import * as Effect from "effect/Effect";
@@ -237,16 +224,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
-import { Analytics } from "@patchy/analytics";
-import { Looks, Users } from "@patchy/companies";
-import { Patches } from "@patchy/patches";
-import { NodeCryptography } from "@patchy/core";
-import { Binding, FileStaging } from "@patchy/runtime/core";
-import { Files } from "@patchy/primitives";
-import { PostgresExecution } from "@patchy/integrations/dev";
+import { Analytics } from "../packages/analytics/src/index.js";
+import { Looks, Users } from "../packages/companies/src/index.js";
+import { Patches } from "../packages/patches/src/index.js";
+import { NodeCryptography } from "../packages/core/src/index.js";
+import { Binding, FileStaging } from "../packages/runtime/src/core.js";
+import { Files } from "../packages/primitives/src/index.js";
+import { PostgresExecution } from "../packages/integrations/src/dev.js";
 import * as ConnectionPage from "../packages/integrations/src/ConnectionPage.js";
 import * as ImapSessions from "../packages/integrations/src/imap/Sessions.js";
-import { CURRENT_RELEASE, MANIFEST_VERSION, WIRE_VERSION, GenerationManifest, Manifest, RuntimeCall, DeclarationMetadata } from "@patchy/api";
+import { CURRENT_RELEASE, MANIFEST_VERSION, WIRE_VERSION, GenerationManifest, Manifest, RuntimeCall, DeclarationMetadata } from "../packages/api/src/index.js";
 import * as Fixtures from "../packages/patches/src/test/fixtures.js";
 import * as Generation from "../packages/sdk/src/Generation.js";
 import * as Content from "../packages/patches/src/Content.js";
@@ -306,7 +293,7 @@ export const run = (bundleServer) => Effect.gen(function*(){
   assert.deepEqual(published,{ok:true,value:{value:"published"}});
   assert.equal(Fake.state.sends,1);
   const logs=[];
-  const dev=yield* integrationDevHandlers({url:"https://unused.example",token:"unused"},generated.metadata,write=>Effect.sync(()=>logs.push(write)));
+  const dev=yield* integrationDevHandlers({url:"https://unused.example",token:"unused"},generated.metadata,write=>Effect.sync(()=>logs.push(write))).pipe(Effect.provideService(FileStaging.FileStaging,staging));
   const simulated=yield* dev["fake.write"].run({connection:"probe",value:"dev"}).pipe(Effect.provideService(Binding.Binding,binding));
   assert.deepEqual(simulated,{value:"simulated:dev"});
   assert.equal(Fake.state.sends,1);
@@ -330,13 +317,7 @@ it.effect(
   "a provider defined only here crosses real declaration, generation, publication, calls, dev and pages",
   () =>
     Effect.gen(function* () {
-      yield* Effect.promise(() => mkdir(path.join(root, ".local"), { recursive: true }));
-      const temporary = yield* Effect.acquireRelease(
-        Effect.promise(() => mkdtemp(path.join(root, ".local", "fake-registration-"))),
-        (directory) =>
-          Effect.promise(() => rm(directory, { recursive: true, force: true })).pipe(Effect.orDie)
-      );
-      // The fake's wire table exists only in memory, so its rows join the real tables' by hand.
+      // The fake's wire table isn't in the repo, so its rows join the real tables' by hand.
       const wires = loadWires(integrations);
       const catalogs = renderCatalogs([...integrations, fake], {
         ...wires,
@@ -344,90 +325,25 @@ it.effect(
           ...wires.rows,
           { op: "fake.read", access: "read" },
           { op: "fake.write", access: "write" }
-        ]
+        ],
+        labels: { ...wires.labels, fake: "Fake" }
       });
-      expect(
-        yield* Effect.promise(() =>
-          typecheckTree({
-            files: [...catalogs, ...Object.entries(sources)],
-            packages: ["api", "integrations", "patchy"]
-          })
-        )
-      ).toBe("");
-      const virtual = new Map<string, string>([
-        ...[...catalogs].map(([file, source]) => [path.join(root, file), source] as const),
-        ...Object.entries(sources).map(([file, source]) => [path.join(root, file), source] as const)
-      ]);
-      const plugin = (external: boolean): import("esbuild").Plugin => ({
-        name: "test-integration-manifest",
-        setup(builder) {
-          builder.onResolve({ filter: /^@patchy\// }, async (args) => {
-            const [scope, name, ...subpath] = args.path.split("/");
-            const directory = path.join(root, "packages", name!);
-            const manifest = JSON.parse(
-              await readFile(path.join(directory, "package.json"), "utf8")
-            );
-            const entry = manifest.exports[subpath.length ? `./${subpath.join("/")}` : "."];
-            const target = typeof entry === "string" ? entry : entry.development;
-            if (!target)
-              throw new MissingDevelopmentExport({
-                module: `${scope}/${name}/${subpath.join("/")}`
-              });
-            return { path: path.resolve(directory, target) };
-          });
-          // Match the release bundler: config's optional Node executor is a separate entry.
-          if (!external)
-            builder.onResolve({ filter: /^\.\/executeConfig\.js$/ }, (args) => ({
-              path: args.path,
-              external: true
-            }));
-          // The server entry names the patch's modules by absolute path, as a publish's does.
-          builder.onResolve({ filter: /^\// }, (args) =>
-            virtual.has(args.path) ? { path: args.path } : undefined
-          );
-          builder.onResolve({ filter: /^\./ }, async (args) => {
-            const candidate = path.resolve(args.resolveDir, args.path).replace(/\.js$/, ".ts");
-            if (
-              virtual.has(candidate) ||
-              (await readFile(candidate).then(
-                () => true,
-                () => false
-              ))
-            )
-              return { path: candidate };
-          });
-          if (external)
-            builder.onResolve({ filter: /^[^./]/ }, (args) => ({
-              path:
-                args.path === "vitest" || args.path.startsWith("node:")
-                  ? args.path
-                  : createRequire(path.join(args.resolveDir, "registration.cjs")).resolve(
-                      args.path
-                    ),
-              external: true
-            }));
-          builder.onLoad({ filter: /\.[cm]?[jt]s$/ }, async (args) => ({
-            contents: (virtual.get(args.path) ?? (await readFile(args.path, "utf8"))).replaceAll(
-              "import.meta.url",
-              JSON.stringify(pathToFileURL(args.path).href)
-            ),
-            loader: args.path.endsWith(".ts") ? "ts" : "js",
-            resolveDir: path.dirname(args.path)
-          }));
-        }
+      const copy = yield* tree({
+        files: [...catalogs, ...Object.entries(sources), ["scripts/fake-registration.ts", runner]]
       });
+      expect(yield* typecheck(copy, ["api", "integrations", "patchy"])).toBe("");
       // The guest bundle a publish would build: the same entry, from the runner's own aliases.
       const bundleServer = async (aliases: GuestAliases) => {
         const built = await build({
           stdin: {
             contents: serverEntry(
-              path.join(root, "packages/patchy/src/server.ts"),
-              path.join(root, "scripts/fake-patch"),
+              path.join(copy, "packages/patchy/src/server.ts"),
+              path.join(copy, "scripts/fake-patch"),
               ["demo"],
               [],
               aliases
             ),
-            resolveDir: root,
+            resolveDir: copy,
             sourcefile: "fake-server-entry.ts",
             loader: "ts"
           },
@@ -436,42 +352,36 @@ it.effect(
           format: "esm",
           write: false,
           conditions: ["development"],
-          plugins: [plugin(false)],
+          // As the release bundler does: config's optional Node executor is a separate entry.
+          plugins: [
+            {
+              name: "execute-config",
+              setup: (builder) =>
+                builder.onResolve({ filter: /^\.\/executeConfig\.js$/ }, (args) => ({
+                  path: args.path,
+                  external: true
+                }))
+            }
+          ],
           logLevel: "silent"
         });
         const server = built.outputFiles[0]!.text;
-        const file = path.join(temporary, "server.mjs");
+        const file = path.join(copy, "server.mjs");
         await writeFile(file, server);
         const loaded: { readonly default: { readonly fetch: unknown } } = await import(
           /* @vite-ignore */ pathToFileURL(file).href
         );
         return { server, guest: loaded.default };
       };
-      const bundle = yield* Effect.promise(() =>
-        build({
-          stdin: {
-            contents: runner,
-            resolveDir: path.join(root, "scripts"),
-            sourcefile: "fake-registration-runner.ts",
-            loader: "ts"
-          },
-          bundle: true,
-          packages: "external",
-          platform: "node",
-          format: "esm",
-          write: false,
-          conditions: ["development"],
-          plugins: [plugin(true)],
-          logLevel: "silent"
-        })
-      );
-      const file = path.join(temporary, "runner.mjs");
-      yield* Effect.promise(() => writeFile(file, bundle.outputFiles[0]!.text));
       const loaded: {
         readonly run: (bundle: typeof bundleServer) => Effect.Effect<unknown, Error>;
-      } = yield* Effect.promise(() => import(/* @vite-ignore */ pathToFileURL(file).href));
-      const result = yield* loaded.run(bundleServer);
-      expect(result).toEqual({
+      } = yield* Effect.promise(
+        () =>
+          import(
+            /* @vite-ignore */ pathToFileURL(path.join(copy, "scripts/fake-registration.ts")).href
+          )
+      );
+      expect(yield* loaded.run(bundleServer)).toEqual({
         declared: true,
         generated: true,
         published: true,
