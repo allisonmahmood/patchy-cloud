@@ -187,9 +187,10 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   const began = yield* Clock.currentTimeMillis;
   let admitted = false;
   const admit = Effect.gen(function* () {
-    admitted = true;
-    if (target.wait !== undefined)
+    // The wait for a place ends at the first admission; a pool that admits again doesn't move it.
+    if (!admitted && target.wait !== undefined)
       target.wait.milliseconds = (yield* Clock.currentTimeMillis) - began;
+    admitted = true;
     yield* target.recheck;
     const current = yield* load;
     if (
