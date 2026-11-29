@@ -10,7 +10,8 @@
  * The dialog's confirmation is of what it showed, the provider record, the model and the key's
  * revision, compared in the call's first check before it takes anything. It counts against
  * `models.test.calls.perMinute` per company per host replica only once that check passes, so a
- * role that can't run, or changed since, spends nothing. Past the minute, a host that began
+ * role that can't run, or changed since, spends nothing, and neither writes a row nor counts on
+ * the role's day. Past the minute, a host that began
  * draining since the page looked refuses it, as the runtime admits a patch's. The page gives it
  * its deadline, an
  * action's time from when the request arrived, never one a client gave, and writes its row in
@@ -101,7 +102,9 @@ export const run = Effect.fn("ModelsTestCall.run")(function* (
         return yield* call.begin;
       }),
       deadline: call.deadline,
-      confirmed: call.confirmed
+      confirmed: call.confirmed,
+      // Its row begins once the minute admits it, so its count does too.
+      countsOnceAdmitted: true
     },
     call.attempt
   );

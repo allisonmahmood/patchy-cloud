@@ -2,7 +2,7 @@ import { Analytics } from "@patchy/analytics";
 import { ArrivedAt, ModelRoleKind } from "@patchy/api";
 import type { RequireSession } from "@patchy/auth";
 import { Companies, Teams, type Users } from "@patchy/companies";
-import { Cryptography, idFor } from "@patchy/core";
+import { Cryptography, idFor, indexPage, refusal as focused } from "@patchy/core";
 import { ContractLimits, Limits } from "@patchy/limits";
 import { Runtime, RuntimeLog } from "@patchy/runtime";
 import * as Clock from "effect/Clock";
@@ -688,15 +688,23 @@ const testLanded = (id: string, correlationId: string): ConnectionPage.Page => (
 /** What a test call a draining host turned away says, whenever the host saw it draining. */
 const drainingWords = "This server is shutting down, so nothing was sent. Try again in a moment.";
 
-/** A test call a draining host turns away, drawn from nothing of the company's. */
+/**
+ * A test call a draining host turns away, drawn from nothing of the company's, in the template
+ * the route's other static answers use, its refusal taking the focus.
+ */
 const drainingTest: ConnectionPage.Page = {
   title: "Models",
-  body: View.feedback({
-    title: "The test call failed",
-    message: drainingWords,
-    code: new Runtime.Draining().code,
-    status: 503,
-    next: { href: ModelsView.path, label: "Back to Models" }
+  ...indexPage({
+    title: "Models",
+    content: focused(
+      View.feedback({
+        title: "The test call failed",
+        message: drainingWords,
+        code: new Runtime.Draining().code,
+        status: 503,
+        next: { href: ModelsView.path, label: "Back to Models" }
+      })
+    )
   }),
   status: 503
 };
@@ -705,7 +713,7 @@ const drainingTest: ConnectionPage.Page = {
 const unrecorded: View.Notice = {
   title: "The test call answered",
   message:
-    "The model answered, so the call may have been charged, but Patchy couldn't save its record, so there is no receipt to show.",
+    "The model answered, so the role works, and the call may have been charged. Patchy couldn't save its record, so there is no receipt to show.",
   status: 500
 };
 
@@ -735,14 +743,14 @@ const confirmationOf = (form: Readonly<Record<string, unknown>> | null) => {
 const editRole = (id: string) => ({ href: View.modelsDialogPath(id, "edit"), label: "Edit role" });
 
 /**
- * A test call's refusal in its own words, for the admin looking at the role: what happened, and
- * what on this page fixes it. A provider's failure names the provider the call read the role on,
- * the one its form confirmed, by the name `attempt` kept, and offers Replace key only while that
- * provider still holds the key that was refused; the rest is read against the role as it now
- * stands, so a role
- * deleted while the call ran says so and is offered nothing. Any refusal whose request may have
- * gone, `details.sent` anything but `false`, says it may have been charged, which no message says
- * itself. `Errors.ts`'s words are a patch viewer's; these are the test call's.
+ * A test call's refusal in its own words, for the admin looking at the role: what happened, then,
+ * for any refusal whose request may have gone (`details.sent` anything but `false`), that it may
+ * have been charged, then what to do on this page, or that there is nothing to. A provider's
+ * failure names the provider the call read the role on, the one its form confirmed, by the name
+ * `attempt` kept, and offers Replace key only while that provider still holds the key that was
+ * refused; the rest is read against the role as it now stands, so a role deleted while the call
+ * ran says so and is offered nothing. `Errors.ts`'s words are a patch viewer's; these are the
+ * test call's.
  */
 const testRefusal = (
   error: Runtime.RuntimeError,
@@ -759,21 +767,38 @@ const testRefusal = (
   const details = "details" in error ? error.details : undefined;
   const sent = details !== undefined && "sent" in details ? details.sent : undefined;
   const reason = "reason" in error && typeof error.reason === "string" ? error.reason : undefined;
-  // Edit, only for a role that is still there.
-  const edit = role === undefined ? {} : { next: editRole(id) };
-  const words = ((): { readonly message: string; readonly next?: View.Notice["next"] } => {
+  // What to do next, for a role that is still there: Edit it, or run its test call again. For one
+  // deleted meanwhile, that it is gone, with nothing to do.
+  const gone = {
+    then: "The role was deleted while the call ran, so there is nothing more to test."
+  };
+  const editing = (then: string) => (role === undefined ? gone : { then, next: editRole(id) });
+  const again = (then: string) =>
+    role === undefined
+      ? gone
+      : { then, next: { href: View.modelsDialogPath(id, "test"), label: "Test call again" } };
+  const words = ((): {
+    readonly message: string;
+    readonly then?: string;
+    readonly next?: View.Notice["next"];
+  } => {
     switch (error.code) {
       case "access_denied":
         return role === undefined
-          ? { message: "The role was deleted while the call waited, so nothing was sent." }
+          ? {
+              message:
+                "The role was deleted while the call waited, so nothing was sent and there is nothing to test."
+            }
           : role.status !== "connected"
             ? {
                 message: "The role was paused while the call waited, so nothing was sent.",
+                then: "Resume it to test it.",
                 next: { href: `${ModelsView.path}#${idFor("role", id)}`, label: "Go to the role" }
               }
             : provider !== undefined && provider.status !== "connected"
               ? {
                   message: `Its provider, ${named}, was paused while the call waited, so nothing was sent.`,
+                  then: "Resume the provider to test it.",
                   next: {
                     href: `${ModelsView.path}#${idFor("provider", provider.id)}`,
                     label: "Go to the provider"
@@ -781,17 +806,18 @@ const testRefusal = (
                 }
               : {
                   message:
-                    "The call was no longer allowed when it was about to be sent, so nothing was sent."
+                    "The call was no longer allowed when it was about to be sent, so nothing was sent.",
+                  ...again("Try again.")
                 };
       case "source_unavailable":
         switch (reason) {
           case "unreachable":
-            return {
-              message:
-                sent === true
-                  ? `The connection to ${named} dropped after the request was sent, so whether it answered is unknown.`
-                  : `${named} couldn't be reached. Try again shortly.`
-            };
+            return sent === true
+              ? {
+                  message: `The connection to ${named} dropped after the request was sent, so whether it answered is unknown.`,
+                  ...again("Run it again.")
+                }
+              : { message: `${named} couldn't be reached.`, ...again("Try again shortly.") };
           case "key":
             // The key the call was sent with, still the provider's and still the role's: Replace
             // key fixes it. Otherwise the refusal is of a key or a mapping that's gone.
@@ -799,103 +825,131 @@ const testRefusal = (
               provider.credentialRevision === confirmed.credentialRevision &&
               role?.role.providerId === provider.id
               ? {
-                  message: `${named} doesn't accept the company's key. Replace key fixes it.`,
+                  message: `${named} doesn't accept the company's key.`,
+                  then: "Replace key fixes it.",
                   next: {
                     href: View.modelsDialogPath(provider.id, "rotate"),
                     label: "Replace key"
                   }
                 }
-              : {
-                  message: `${named} didn't accept the key the call was sent with, and the role, its provider or its key changed while the call ran. Run a test call again to try them as they are now.`
-                };
+              : role === undefined
+                ? { message: `${named} didn't accept the key the call was sent with.`, ...gone }
+                : {
+                    message: `${named} didn't accept the key the call was sent with, and the role, its provider or its key changed while the call ran.`,
+                    ...again("Run it again to test them as they are now.")
+                  };
           case "access":
             return {
-              message: `${named} refused access, which a new key won't change: check the provider's network rules and that its account is active.`
+              message: `${named} refused access, which a new key won't change.`,
+              then: "Check the provider's network rules and that its account is active."
             };
           case "policy":
             return {
-              message: `${named} refused the request under rules set on it for the key or its workspace, such as an allowlist of models or a guardrail. Check the provider's own settings.`
+              message: `${named} refused the request under rules set on it for the key or its workspace, such as an allowlist of models or a guardrail.`,
+              then: "Check the provider's own settings."
             };
           case "provider":
             return sent === false
               ? {
                   message:
                     "The role's provider isn't available on this server, so nothing was sent.",
-                  ...edit
+                  ...editing("Edit the role to move it to a provider this server knows.")
                 }
-              : { message: `${named} failed to answer. Try again shortly.` };
+              : { message: `${named} failed to answer.`, ...again("Try again shortly.") };
           case "stopped":
             return {
-              message: `The model stopped before it finished, for a reason Patchy doesn't report. Try again${role === undefined ? "" : ", or Edit the role to use another model"}.`,
-              ...edit
+              message: "The model stopped before it finished, for a reason Patchy doesn't report.",
+              ...editing("Try again, or Edit the role to use another model.")
             };
           case "answer":
-            return { message: `${named} answered in a shape Patchy doesn't read.` };
+            return {
+              message: `${named} answered in a shape Patchy doesn't read.`,
+              ...editing("Try again, or Edit the role to use another model.")
+            };
           case "model":
             return {
-              message: `${confirmed.model} can't take ${role === undefined ? "this kind of call" : `a ${role.role.kind} call`} on ${named}, so nothing was sent.${role === undefined ? "" : " Edit the role to map it to a model that can."}`,
-              ...edit
+              message: `${confirmed.model} can't take ${role === undefined ? "this kind of call" : `a ${role.role.kind} call`} on ${named}, so nothing was sent.`,
+              ...editing("Edit the role to map it to a model that can.")
             };
           default:
-            return { message: "The company service is unavailable. Try again." };
+            return { message: "The company service is unavailable.", ...again("Try again.") };
         }
       case "rate_limited":
-        // The company's minute says so in its own words; the host's limiter full of others' keys
-        // is no fault of the company's.
+        // The company's minute says so in its own words, with when; the host's limiter full of
+        // others' keys is no fault of the company's.
         return "limitId" in error && error.limitId === "models.test.calls.perMinute"
           ? { message: error.message }
           : {
               message:
-                "This server is handling too many requests to count this one, so nothing was sent. Try again shortly."
+                "This server is handling too many requests to count this one, so nothing was sent.",
+              ...again("Try again shortly.")
             };
       case "source_rate_limited":
-        return {
-          message:
-            "limit" in error && error.limit === "quota"
-              ? `${named} refused for the account's billing, credit or spend limit. Check the provider's billing.`
-              : `${named} is limiting this key's requests for now. Try again shortly.`
-        };
+        return "limit" in error && error.limit === "quota"
+          ? {
+              message: `${named} refused for the account's billing, credit or spend limit.`,
+              then: "Check the provider's billing."
+            }
+          : {
+              message: `${named} is limiting this key's requests for now.`,
+              ...again("Try again shortly.")
+            };
       case "model_refused":
         return {
-          message: `The model declined to answer the test call.${role === undefined ? "" : " Edit the role to use another model."}`,
-          ...edit
+          message: "The model declined to answer the test call.",
+          ...editing("Edit the role to use another model.")
         };
       case "output_truncated":
-        return {
-          message:
-            "stop" in error && error.stop === "context_window"
-              ? "The model filled its context window before it finished answering, which a model that thinks at length can do."
-              : "The model stopped at the test call's cap of 256 tokens, or at its context window, before it finished answering, which a model that thinks at length can do. The role may still serve calls with a larger cap."
-        };
+        return "stop" in error && error.stop === "context_window"
+          ? {
+              message: "The model filled its context window before it finished answering.",
+              ...editing("Run it again, or Edit the role to try another model.")
+            }
+          : {
+              message:
+                "The model stopped at the test call's 256-token cap, or its context window, before it finished answering.",
+              ...editing(
+                "Run it again. A model that keeps stopping here is spending the test's small allowance thinking, which doesn't mean a patch's calls with a larger cap will fail. Edit the role to try another model."
+              )
+            };
       case "timeout":
-        return {
-          message:
-            sent === false
-              ? "Too little of the test call's time was left to send it, so nothing was sent. Try again."
-              : "The model didn't answer within the test call's time, so Patchy closed the connection."
-        };
+        return sent === false
+          ? {
+              message:
+                "Too little of the test call's time was left to send it, so nothing was sent.",
+              ...again("Try again.")
+            }
+          : {
+              message:
+                "The model didn't answer within the test call's time, so Patchy closed the connection.",
+              ...editing("Try again, or Edit the role to use a faster model.")
+            };
       case "busy":
         // The host's queue names the limit it was full at; a host that began draining, none.
         return "limitId" in error && typeof error.limitId === "string"
           ? {
-              message:
-                "Too many model calls are running on this server, so nothing was sent. Try again shortly."
+              message: "Too many model calls are running on this server, so nothing was sent.",
+              ...again("Try again shortly.")
             }
           : { message: drainingWords };
       case "invalid_request":
         return {
-          message: `${named} refused the request as invalid, which can mean its model doesn't take it.${role === undefined ? "" : " Edit the role to check its model."}`,
-          ...edit
+          message: `${named} refused the request as invalid, which can mean its model doesn't take it.`,
+          ...editing("Edit the role to check its model.")
         };
       case "too_large":
-        return { message: `${named}'s answer was larger than Patchy reads.` };
+        return {
+          message: `${named}'s answer was larger than Patchy reads.`,
+          ...editing("Try again, or Edit the role to use another model.")
+        };
       default:
         return { message: error.message };
     }
   })();
+  // What happened, then whether it may have been charged, then what to do.
   return {
     title: "The test call failed",
-    message: sent === false ? words.message : `${words.message} It may have been charged.`,
+    message: `${words.message}${sent === false ? "" : " It may have been charged."}${words.then === undefined ? "" : ` ${words.then}`}`,
     code: error.code,
     status: error.status,
     ...(words.next === undefined ? {} : { next: words.next })

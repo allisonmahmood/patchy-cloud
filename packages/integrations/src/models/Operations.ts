@@ -106,6 +106,12 @@ export interface Caller {
     readonly model: string;
     readonly credentialRevision: number;
   };
+  /**
+   * The call counts on its role only once `admit` lets it in, as a door whose row in recent calls
+   * begins there, as a test call's does: a count follows the row. Otherwise it counts from its
+   * first read, under a row its door began before.
+   */
+  readonly countsOnceAdmitted?: true;
 }
 
 /** The role, its provider and the builder's authority as one read found them; refusals mapped. */
@@ -222,9 +228,11 @@ const call = <A extends { readonly usage: ModelUsage }>(
     // The role as read, under the handle the call named, which its caller may build with: what
     // a dev call is counted against, a paused one's refusal included. A published call already
     // is, by its declaration. A dev call naming another connection, a deleted role, another
-    // handle or a role outside its caller's audience counts nothing.
-    if (first.role.handle === declared.handle && first.builderCanUse)
-      attempt.roleId = first.role.id;
+    // handle or a role outside its caller's audience counts nothing. One whose row begins at its
+    // admission, a test call, counts once admitted.
+    const counted =
+      first.role.handle === declared.handle && first.builderCanUse ? first.role.id : undefined;
+    if (counted !== undefined && caller.countsOnceAdmitted !== true) attempt.roleId = counted;
     const refused = refusalOf(first, declared, op, caller.guest, caller.authorityFirst);
     if (refused !== undefined) return yield* Effect.fail(refused);
     const provider = first.provider!;
@@ -251,6 +259,7 @@ const call = <A extends { readonly usage: ModelUsage }>(
     if (left < FLOOR_MS)
       return yield* new Errors.Timeout({ sent: false, milliseconds: Math.max(0, left) });
     yield* caller.admit;
+    if (counted !== undefined && caller.countsOnceAdmitted === true) attempt.roleId = counted;
     const store = yield* ConnectionStore.ConnectionStore;
     const source = yield* Source.Source;
     const admission = yield* Admission.Admission;

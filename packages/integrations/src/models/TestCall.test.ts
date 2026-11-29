@@ -93,9 +93,19 @@ const runtime = Layer.effect(
 
 /** The counts the test door offered the host's lane, oldest first. */
 const counted: Array<ModelsCounts.Count> = [];
-const counts = Layer.succeed(
+// Each written at once, so the page's week reads what was offered.
+const counts = Layer.effect(
   ModelsCounts.Counts,
-  ModelsCounts.Counts.of({ count: (count) => Effect.sync(() => void counted.push(count)) })
+  Effect.gen(function* () {
+    const store = yield* ConnectionStore.ConnectionStore;
+    return ModelsCounts.Counts.of({
+      count: (count) =>
+        Effect.andThen(
+          Effect.sync(() => void counted.push(count)),
+          Effect.ignore(store.countModelCall(count))
+        )
+    });
+  })
 );
 /** The counts offered for a role. */
 const countsOf = (roleId: string) => counted.filter((count) => count.roleId === roleId);
@@ -396,7 +406,7 @@ it.layer(
           assert.include(refused.html, "The test call failed");
           assert.include(
             refused.html,
-            "The model declined to answer the test call. Edit the role to use another model. It may have been charged."
+            "The model declined to answer the test call. It may have been charged. Edit the role to use another model."
           );
           assert.include(refused.html, "<code>model_refused</code>");
           assert.include(refused.html, `href="${dialog(role.id, "edit")}"`);
@@ -428,9 +438,23 @@ it.layer(
         );
         assert.include(
           gone.html,
-          "The model declined to answer the test call. It may have been charged."
+          "The model declined to answer the test call. It may have been charged. The role was deleted while the call ran, so there is nothing more to test."
         );
         assert.notInclude(gone.html, ">Edit role</a>");
+      })
+  );
+
+  it.effect(
+    "a connection dropped after sending says it may have been charged, and to run it again",
+    () =>
+      Effect.gen(function* () {
+        const { notes, run } = yield* setup("test-dropped", "sk-[fake:drop]");
+        const dropped = yield* run(notes.id);
+        assert.include(
+          dropped.html,
+          "The connection to OpenAI dropped after the request was sent, so whether it answered is unknown. It may have been charged. Run it again."
+        );
+        assert.include(dropped.html, `href="${dialog(notes.id, "test")}">Test call again</a>`);
       })
   );
 
@@ -453,7 +477,7 @@ it.layer(
         const kept = yield* refused(Effect.void);
         assert.include(
           kept.html,
-          "OpenAI doesn't accept the company's key. Replace key fixes it. It may have been charged."
+          "OpenAI doesn't accept the company's key. It may have been charged. Replace key fixes it."
         );
         assert.include(kept.html, "<code>source_unavailable</code>");
         assert.include(kept.html, `href="${dialog(openai.id, "rotate")}">Replace key</a>`);
@@ -467,9 +491,10 @@ it.layer(
         );
         assert.include(
           replaced.html,
-          "OpenAI didn't accept the key the call was sent with, and the role, its provider or its key changed while the call ran."
+          "OpenAI didn't accept the key the call was sent with, and the role, its provider or its key changed while the call ran. It may have been charged. Run it again to test them as they are now."
         );
         assert.notInclude(replaced.html, ">Replace key</a>");
+        assert.include(replaced.html, `href="${dialog(notes.id, "test")}">Test call again</a>`);
         // The role moved to another provider while it ran: named by the one it was sent to.
         const moved = yield* refused(
           sql`UPDATE model_roles SET provider_id = ${anthropic.id}, model = 'claude-haiku-5-5'
@@ -495,7 +520,7 @@ it.layer(
         });
         assert.include(
           (yield* made.run(limited.id)).html,
-          "OpenAI · recharge is limiting this key's requests for now. Try again shortly. It may have been charged."
+          "OpenAI · recharge is limiting this key's requests for now. It may have been charged. Try again shortly."
         );
         // Its provider deleted while it ran, the role moved off it first: named as the call read
         // it, not as a provider the page no longer has.
@@ -533,6 +558,20 @@ it.layer(
           (yield* store.providers(who.companyId)).filter((item) => item.id === brief.id),
           0
         );
+        // The role itself deleted while it ran: it says so, and offers nothing.
+        const gone = yield* whileRunning(
+          made,
+          shown(limited.id),
+          limited.id,
+          store.changeModels({ ...who, id: limited.id, change: { kind: "delete" } }),
+          "key"
+        );
+        assert.include(
+          gone.html,
+          "OpenAI · recharge didn't accept the key the call was sent with. It may have been charged. The role was deleted while the call ran, so there is nothing more to test."
+        );
+        assert.notInclude(gone.html, ">Test call again</a>");
+        assert.notInclude(gone.html, ">Replace key</a>");
       }).pipe(
         // Several test calls in the company's minute.
         Effect.provideService(ContractLimits.overrides, { "models.test.calls.perMinute": 20 })
@@ -571,7 +610,9 @@ it.layer(
         assert.include(full.html, "<code>rate_limited</code>");
         assert.notInclude(full.html, "may have been charged");
         assert.lengthOf(fake.entries, read);
+        // No row, so no count.
         assert.lengthOf(yield* rows(notes.id), 0);
+        assert.lengthOf(countsOf(notes.id), 0);
       })
   );
 
@@ -608,7 +649,7 @@ it.layer(
       assert.isNull(answered.location);
       assert.include(
         answered.html,
-        "The model answered, so the call may have been charged, but Patchy couldn't save its record, so there is no receipt to show."
+        "The model answered, so the role works, and the call may have been charged. Patchy couldn't save its record, so there is no receipt to show."
       );
       assert.notInclude(answered.html, "Test call answered:");
     })
@@ -621,10 +662,9 @@ it.layer(
       const truncated = yield* run(notes.id);
       assert.include(
         truncated.html,
-        "The model stopped at the test call's cap of 256 tokens, or at its context window, before it finished answering"
+        "The model stopped at the test call's 256-token cap, or its context window, before it finished answering. It may have been charged. Run it again. A model that keeps stopping here is spending the test's small allowance thinking, which doesn't mean a patch's calls with a larger cap will fail. Edit the role to try another model."
       );
-      assert.include(truncated.html, "The role may still serve calls with a larger cap.");
-      assert.include(truncated.html, "It may have been charged.");
+      assert.include(truncated.html, `href="${dialog(notes.id, "edit")}">Edit role</a>`);
       assert.include(truncated.html, "<code>output_truncated</code>");
       assert.notInclude(truncated.html, "Raise it");
       // Anthropic's own word for its context window.
@@ -645,7 +685,7 @@ it.layer(
       const windowed = yield* run(long.id);
       assert.include(
         windowed.html,
-        "The model filled its context window before it finished answering, which a model that thinks at length can do. It may have been charged."
+        "The model filled its context window before it finished answering. It may have been charged. Run it again, or Edit the role to try another model."
       );
       assert.notInclude(windowed.html, "256 tokens,");
     })
@@ -731,26 +771,38 @@ it.layer(
   );
 
   it.effect(
-    "the company's minute refuses a test call past it, sending nothing and writing no row",
+    "the company's minute refuses a test call past it, sending nothing, writing no row and counting nothing",
     () =>
       Effect.gen(function* () {
-        const { notes, run, fake } = yield* setup("test-minute");
-        const limited = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-          effect.pipe(
-            Effect.provideService(ContractLimits.overrides, { "models.test.calls.perMinute": 1 })
-          );
-        assert.strictEqual((yield* limited(run(notes.id))).status, 303);
+        const { owner, notes, triage, run, fake } = yield* setup("test-minute");
+        for (let call = 0; call < 5; call++) assert.strictEqual((yield* run(notes.id)).status, 303);
         const read = fake.entries.length;
-        const second = yield* limited(run(notes.id));
-        assert.strictEqual(second.status, 429);
+        const sixth = yield* run(notes.id);
+        assert.strictEqual(sixth.status, 429);
         assert.include(
-          second.html,
+          sixth.html,
+          "This company made the 5 test calls it may in a minute, so nothing was sent."
+        );
+        assert.include(sixth.html, "<code>rate_limited</code>");
+        assert.notInclude(sixth.html, "may have been charged");
+        assert.lengthOf(fake.entries, read);
+        // Five rows, five counts, each with both its tokens: the sixth was never a call.
+        assert.lengthOf(yield* rows(notes.id), 5);
+        assert.deepStrictEqual(
+          countsOf(notes.id).map((count) => count.failed),
+          [false, false, false, false, false]
+        );
+        const page = (yield* Pages.read(models, owner.user)).html;
+        assert.include(page, `<a href="${dialog(notes.id, "calls")}">5 calls</a>`);
+        assert.notInclude(page, "unknown");
+        // A minute of one says so.
+        const one = yield* run(triage.id).pipe(
+          Effect.provideService(ContractLimits.overrides, { "models.test.calls.perMinute": 1 })
+        );
+        assert.include(
+          one.html,
           "This company made the one test call it may in a minute, so nothing was sent."
         );
-        assert.include(second.html, "<code>rate_limited</code>");
-        assert.notInclude(second.html, "may have been charged");
-        assert.lengthOf(fake.entries, read);
-        assert.lengthOf(yield* rows(notes.id), 1);
       })
   );
 
@@ -790,6 +842,8 @@ it.layer(
         // A form without a confirmation confirms nothing.
         assert.include((yield* post(record(notes.id, "test"), owner)).html, "connection_changed");
         assert.lengthOf(fake.entries, read);
+        // None of it wrote a row, so none of it counted.
+        assert.lengthOf(countsOf(notes.id), 0);
         // None of it spent the minute's one test call.
         assert.strictEqual((yield* limited(run(notes.id))).status, 303);
       })
@@ -843,7 +897,7 @@ it.layer(
         );
         assert.include(
           paused.html,
-          "The role was paused while the call waited, so nothing was sent."
+          "The role was paused while the call waited, so nothing was sent. Resume it to test it."
         );
         assert.include(paused.html, "<code>access_denied</code>");
         assert.notInclude(paused.html, "may have been charged");
@@ -855,7 +909,7 @@ it.layer(
         );
         assert.include(
           stopped.html,
-          "Its provider, OpenAI, was paused while the call waited, so nothing was sent."
+          "Its provider, OpenAI, was paused while the call waited, so nothing was sent. Resume the provider to test it."
         );
         const key = yield* store.providerKey(who.companyId, openai.id);
         yield* store.changeModels({
@@ -873,7 +927,7 @@ it.layer(
         );
         assert.include(
           deleted.html,
-          "The role was deleted while the call waited, so nothing was sent."
+          "The role was deleted while the call waited, so nothing was sent and there is nothing to test."
         );
         assert.notInclude(deleted.html, "Edit role");
         // Its admin demoted: the call sends nothing and the page draws nothing.
@@ -933,6 +987,13 @@ it.layer(
         assert.strictEqual(drained.status, 503);
         assert.include(drained.html, "This server is shutting down, so nothing was sent.");
         assert.include(drained.html, "<code>busy</code>");
+        // In the page template the route's other answers use, its refusal taking the focus.
+        assert.match(drained.html, /<h1[^>]*>Models<\/h1>/);
+        assert.match(
+          drained.html,
+          /class="refusal" tabindex="-1" autofocus>[^]*The test call failed/
+        );
+        assert.include(drained.html, `href="${models}">Back to Models</a>`);
         assert.lengthOf(fake.entries, read);
         assert.lengthOf(yield* rows(notes.id), 0);
         assert.lengthOf(countsOf(notes.id), 0);
@@ -990,6 +1051,7 @@ it.layer(
         assert.notInclude(late.html, "Too many model calls");
         assert.lengthOf(fake.entries, read);
         assert.lengthOf(yield* rows(notes.id), 0);
+        assert.lengthOf(countsOf(notes.id), 0);
       })
   );
 });
