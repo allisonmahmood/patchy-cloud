@@ -1,0 +1,17 @@
+{
+  "revision": "3707147023f93ec23e23a82ce1ffb572979168dc",
+  "schemas": {
+    "RuntimeRequest": {
+      "bytes": 95861,
+      "sha256": "535a13d1909e529a6744ed84515f9829a16a1eaca8c37d0e527f889626b0637a"
+    },
+    "RuntimeCall": {
+      "bytes": 125258,
+      "sha256": "09aa63beb03c17b227ef20e944eaf12718a913e5934d735c2b6ea7c67c1f0db4"
+    },
+    "DevRead": {
+      "bytes": 58660,
+      "sha256": "4fd86fb53712d283de12b56f569b71a2ad397d2e22e283c7b466472293d1370b"
+    }
+  }
+}

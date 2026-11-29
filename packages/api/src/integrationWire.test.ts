@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import baseline from "./test/fixtures/integration-wire-main.json" with { type: "json" };
 import * as Schema from "effect/Schema";
 import { expect, it } from "@effect/vitest";
 import { RuntimeRequest, RuntimeCall } from "./runtime.js";
@@ -8,11 +9,10 @@ import { DevRead } from "./devRead.js";
 // Reproduce: node --import tsx --conditions=development packages/api/scripts/capture-integration-wire-baseline.ts <main-checkout>
 for (const [name, schema] of Object.entries({ RuntimeRequest, RuntimeCall, DevRead })) {
   it(`${name} is byte-identical to main`, () => {
-    const before = readFileSync(
-      new URL(`./test/fixtures/integration-wire-main/1565-main-${name}.json`, import.meta.url),
-      "utf8"
-    );
-    expect(JSON.stringify(Schema.toJsonSchemaDocument(schema), null, 2) + "\n").toBe(before);
+    const rendered = JSON.stringify(Schema.toJsonSchemaDocument(schema), null, 2) + "\n";
+    const expected = baseline.schemas[name as keyof typeof baseline.schemas];
+    expect(Buffer.byteLength(rendered)).toBe(expected.bytes);
+    expect(createHash("sha256").update(rendered).digest("hex")).toBe(expected.sha256);
   });
 }
 
