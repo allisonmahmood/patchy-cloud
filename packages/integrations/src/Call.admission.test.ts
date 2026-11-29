@@ -4,12 +4,14 @@ import { Binding, Runtime } from "@patchy/runtime/core";
 import { CURRENT_RELEASE, WIRE_VERSION } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
 import * as Testing from "@patchy/sql/testing";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as HttpClient from "effect/http/HttpClient";
+import * as TestClock from "effect/testing/TestClock";
 import * as Access from "./Access.js";
 import * as Call from "./Call.js";
 import * as ConnectionStore from "./ConnectionStore.js";
@@ -94,6 +96,14 @@ const attio = {
     scopes: []
   }
 } satisfies ConnectionStore.Connection;
+const attioSnapshot = {
+  version: 1,
+  workspace: attio.display.workspace,
+  objects: [],
+  lists: [],
+  scopes: [],
+  excluded: []
+} as const;
 const posthog = {
   ...fields,
   integration: "posthog",
@@ -325,6 +335,47 @@ it.layer(services)("shared read admission", (it) => {
     })
   );
 
+  it.effect("an Attio call whose deadline passed while it was admitted opens no key", () =>
+    Effect.gen(function* () {
+      const base = yield* ConnectionStore.ConnectionStore.pipe(
+        Effect.provide(ConnectionStoreDev.layer())
+      );
+      let decrypts = 0;
+      const sent = sends;
+      const store = ConnectionStore.ConnectionStore.of({
+        ...base,
+        get: () => Effect.succeed(attio),
+        snapshot: () => Effect.succeed({ integration: "attio", snapshot: attioSnapshot }),
+        poolCredentials: () =>
+          Effect.suspend(() => {
+            decrypts++;
+            return Effect.fail(new ConnectionStore.ConnectionNotConnected({}));
+          })
+      });
+      const deadline = (yield* Clock.currentTimeMillis) + 10_000;
+      const failure = yield* Call.run(
+        Attio.callDefinition,
+        "listMembers",
+        {
+          companyId: fields.companyId,
+          connection: { id: fields.id, handle: fields.handle, revision: 1 },
+          deadline,
+          // The caller's check outlasts what was left of the deadline.
+          recheck: TestClock.adjust("11 seconds")
+        },
+        {},
+        { companyId: fields.companyId, patchId: null, deadline, door: "dev", alias: fields.handle }
+      ).pipe(
+        Effect.provideService(ConnectionStore.ConnectionStore, store),
+        Effect.flip,
+        Effect.map(Runtime.toFailure)
+      );
+      assert.strictEqual(failure.code, "timeout");
+      assert.strictEqual(decrypts, 0);
+      assert.strictEqual(sends, sent);
+    })
+  );
+
   it.effect("a snapshot revision the connection never had isn't a removed connection", () =>
     Effect.gen(function* () {
       const base = yield* ConnectionStore.ConnectionStore.pipe(
@@ -404,18 +455,7 @@ it.layer(services)("shared read admission", (it) => {
                         )
                       : Deferred.succeed(loaded, undefined).pipe(Effect.as(current))
                   ),
-                snapshot: () =>
-                  Effect.succeed({
-                    integration: "attio",
-                    snapshot: {
-                      version: 1,
-                      workspace: { id: "workspace", name: "Workspace", slug: "workspace" },
-                      objects: [],
-                      lists: [],
-                      scopes: [],
-                      excluded: []
-                    }
-                  }),
+                snapshot: () => Effect.succeed({ integration: "attio", snapshot: attioSnapshot }),
                 poolCredentials: () =>
                   Effect.suspend(() => {
                     decrypts++;

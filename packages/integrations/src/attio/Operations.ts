@@ -662,16 +662,19 @@ export const callDefinition: Call.Integration<
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
     ),
   // Every request of an admitted call shares one bound: its deadline, capped at the integration's.
+  // A deadline that passed while the call waited sends nothing and opens no key.
   hold: (first, deadline, admit, use) =>
     slot.hold(first, deadline, admit, (held) =>
       Effect.gen(function* () {
-        const milliseconds = Math.max(
-          1,
-          Math.min(
-            deadline - (yield* Clock.currentTimeMillis),
-            registry["integration.deadline"].default
-          )
+        const milliseconds = Math.min(
+          deadline - (yield* Clock.currentTimeMillis),
+          registry["integration.deadline"].default
         );
+        if (milliseconds <= 0)
+          return yield* new Runtime.Timeout({
+            deadlineMs: registry["integration.deadline"].default,
+            limitId: "integration.deadline"
+          });
         return yield* use(held).pipe(
           Effect.timeoutOrElse({
             duration: milliseconds,
