@@ -109,10 +109,9 @@ const envelopeOf = (body: string): Envelope | undefined => {
       content.push({ type });
     }
     const stopped = stringOf(item.status);
-    // A message still being written supplies no final answer. A preamble's own status neither
-    // supplies one nor stops it: it is left out of how the answer ended.
-    if (!preamble && stopped !== "completed" && content.some((part) => part.type === "output_text"))
-      unfinished = true;
+    // A message still being written, with text yet or not, leaves no final answer. A preamble's
+    // own status neither supplies one nor stops it: it is left out of how the answer ended.
+    if (!preamble && stopped !== "completed") unfinished = true;
     output.push({
       type: item.type,
       ...(stopped === undefined || preamble ? {} : { status: stopped }),
@@ -170,7 +169,7 @@ const covers = <K>(
  * Whether one answer, as it came, answers its question as asked, in the guide's shapes: a refusal;
  * a `predicate` with its probability; a `choice` of one option asked, with a probability for each
  * option asked, once; or a `score` within the levels asked, with a probability for each level's
- * index, once, and the level's own label where it names one.
+ * index, once, under that level's own label.
  */
 const answersAsAsked = (answer: Readonly<Record<string, unknown>>, question: ModelQuestion) => {
   if (answer.type === "refusal") return true;
@@ -194,8 +193,7 @@ const answersAsAsked = (answer: Readonly<Record<string, unknown>>, question: Mod
         answer.score >= 0 &&
         answer.score <= question.levels.length - 1 &&
         covers(answer.probabilities, indices, (entry) =>
-          typeof entry.value === "number" &&
-          (entry.label === undefined || entry.label === question.levels[entry.value])
+          typeof entry.value === "number" && entry.label === question.levels[entry.value]
             ? entry.value
             : undefined
         )

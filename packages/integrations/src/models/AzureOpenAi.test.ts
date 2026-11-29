@@ -518,7 +518,32 @@ describe("Azure OpenAI text calls", () => {
           "source_unavailable",
           "answer"
         ],
-        // A completed answer whose message is still being written is no final answer.
+        // A completed answer whose message is still being written is no final answer, whether
+        // or not that message holds text yet.
+        [
+          "a message still in progress beside the finished one",
+          responses([], {
+            output: [
+              message([textPart("Order toner for floor 2.")]),
+              { ...message([]), id: "msg_2", status: "in_progress" }
+            ]
+          }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "a typed message still in progress beside the finished one",
+          responses([], {
+            output: [
+              message([textPart(JSON.stringify({ team: "billing", summary: "Refund", tags: [] }))]),
+              { ...message([]), id: "msg_2", status: "in_progress" }
+            ]
+          }),
+          generateArgs({ output: typed }),
+          "source_unavailable",
+          "answer"
+        ],
         [
           "a final message still in progress",
           responses([], {
@@ -847,7 +872,7 @@ describe("Azure OpenAI decision calls", () => {
               ],
               [
                 "a choice's probability below 0",
-                { ...team, probabilities: [billing(1.1), technical(-0.1)] }
+                { ...team, probabilities: [billing(1), technical(-0.1)] }
               ],
               [
                 "a choice's probability that isn't a number",
