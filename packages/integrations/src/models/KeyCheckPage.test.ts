@@ -430,18 +430,24 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
             assert.match(html, /id="role-model"[^>]*list="role-model-suggestions"/);
           return [
             ...(list ?? "").matchAll(/<option value="([^"]*)"(?: label="([^"]*)")?><\/option>/g)
-          ].map(([, id = "", label]) => (label === undefined ? id : `${id} · ${label}`));
+          ].map(([, id = "", label]) => {
+            // A label starts with its id, which Firefox shows and filters on in its place.
+            if (label !== undefined) assert.isTrue(label.startsWith(`${id} · `), label);
+            return label ?? id;
+          });
         };
         // Add role, its kind not chosen yet: each model says which kind it was listed for, the
-        // capability table's beside those the key's own list gave.
-        assert.deepStrictEqual(
-          offered((yield* Pages.read(dialog(router.id, "add-role"), owner.user)).html),
-          [
-            "typesafe/jev-1.14 · Decision",
-            "openai/gpt-5-mini · Text",
-            "anthropic/claude-haiku-5-5 · Text"
-          ]
+        // capability table's beside those the key's own list gave, its id kept as the value.
+        const adding = (yield* Pages.read(dialog(router.id, "add-role"), owner.user)).html;
+        assert.include(
+          adding,
+          '<option value="openai/gpt-5-mini" label="openai/gpt-5-mini · Text"></option>'
         );
+        assert.deepStrictEqual(offered(adding), [
+          "typesafe/jev-1.14 · Decision",
+          "openai/gpt-5-mini · Text",
+          "anthropic/claude-haiku-5-5 · Text"
+        ]);
         assert.deepStrictEqual(
           offered((yield* Pages.read(dialog(openai.id, "add-role"), owner.user)).html),
           [
@@ -466,6 +472,24 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
           assert.deepStrictEqual(offered(redrawn.html), [], provider.integration);
         }
         assert.lengthOf(fake.entries, read);
+        // A kind listing as many models as the dialog shows leaves the other its share.
+        const crowded = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          handle: "crowded",
+          credentials: Redacted.make("sk-or-v1-[fake:crowded]")
+        });
+        const shared = offered(
+          (yield* Pages.read(dialog(crowded.id, "add-role"), owner.user)).html
+        );
+        assert.lengthOf(
+          shared.filter((model) => model.endsWith(" · Decision")),
+          500
+        );
+        assert.includeMembers(
+          [...shared],
+          ["openai/gpt-5-mini · Text", "anthropic/claude-haiku-5-5 · Text"]
+        );
         // Edit, its kind fixed: only that kind's models, with no label.
         for (const [providerId, kind, model, models] of [
           [router.id, "decision", "typesafe/jev-1.14", ["typesafe/jev-1.14"]],

@@ -532,7 +532,9 @@ const modelField = (spec: {
   const error = Fields.errorAt("model", spec.notice);
   const suggested = spec.models?.models ?? [];
   // Offered for more than one kind, as Add role is before its kind is chosen, each model says
-  // which it was listed for in its native label: the page has no script to follow the choice.
+  // which it was listed for in its native label, "openai/gpt-5-mini · Text": the page has no
+  // script to follow the choice. The label starts with the id, since Firefox shows and filters on
+  // the label in place of the value.
   const labelled = new Set(suggested.flatMap((model) => model.kinds)).size > 1;
   return `${field({
     id: "role-model",
@@ -559,7 +561,7 @@ const modelField = (spec: {
             (model) =>
               `<option value="${escapeAttribute(model.id)}"${
                 labelled
-                  ? ` label="${escapeAttribute(model.kinds.map(ProviderPage.kindLabel).join(", "))}"`
+                  ? ` label="${escapeAttribute(`${model.id} · ${model.kinds.map(ProviderPage.kindLabel).join(", ")}`)}"`
                   : ""
               }></option>`
           )

@@ -65,7 +65,8 @@
  * - `[fake:forbidden]`: a 403: OpenAI's unsupported country, Anthropic's `permission_error`,
  *   Azure's network rules, and OpenRouter's key read refused at the global address.
  * - `[fake:management]` and `[fake:regional]`: an OpenRouter management key, and one whose
- *   guardrails leave out the global region.
+ *   guardrails leave out the global region; `[fake:crowded]`: its decision models a thousand
+ *   long, as many as a role's suggestions show.
  * - `[fake:bare]`: OpenAI's and Azure's lists and OpenRouter's key read without their documented
  *   fields.
  * - On OpenAI, `[fake:scope]` and `[fake:unscoped]`: a 401 for a key without a scope, with the
@@ -1049,6 +1050,11 @@ const openRouterTextModels: ReadonlyArray<readonly [string, ReadonlyArray<string
 const openRouterDecisionModels: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
   ["typesafe/jev-1.14", ["/api/alpha/decisions"]]
 ];
+/** As many decision models as a role's suggestions show at most, for `[fake:crowded]`. */
+const crowdedDecisionModels: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = Array.from(
+  { length: 1000 },
+  (_, n) => [`typesafe/jev-${n}`, ["/api/alpha/decisions"]] as const
+);
 
 /** The marker a request's text carries, and its argument: `[fake:delay=500]` is delay, 500. */
 const markerOf = (raw: string) => {
@@ -1305,9 +1311,11 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
               if (req.method === "GET" && url.startsWith("/api/v1/models/user")) {
                 const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
                 const listed =
-                  query.get("output_modalities") === "decisions"
-                    ? openRouterDecisionModels
-                    : openRouterTextModels;
+                  query.get("output_modalities") !== "decisions"
+                    ? openRouterTextModels
+                    : mode === "crowded"
+                      ? crowdedDecisionModels
+                      : openRouterDecisionModels;
                 return reply(200, {
                   data: listed.map(([id, endpoints]) => ({
                     id,

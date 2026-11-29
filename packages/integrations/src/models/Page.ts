@@ -201,7 +201,8 @@ const checkTyped = Effect.fn("ModelsPage.checkTyped")(function* (
  * read that fails or runs past `Check.SUGGEST_MS`, suggests nothing, and nothing is unsealed or
  * counted where nothing is sent. After each read the viewer's authority is read again, so someone
  * no longer an admin starts no second read and is drawn nothing. Each model keeps the kinds it
- * was listed for, so a dialog offering more than one kind can say which.
+ * was listed for, so a dialog offering more than one kind can say which, and each kind keeps its
+ * share of `Check.LISTED`, so a long list of one can't crowd out another.
  */
 const suggestions = Effect.fn("ModelsPage.suggestions")(function* (
   viewer: RequireSession.Viewer["Service"],
@@ -211,8 +212,9 @@ const suggestions = Effect.fn("ModelsPage.suggestions")(function* (
   const source = yield* ModelsSource.Source;
   const store = yield* ConnectionStore.ConnectionStore;
   const models = new Map<string, Array<ModelRoleKind>>();
+  const share = Math.floor(Check.LISTED / Math.max(kinds.length, 1));
   const add = (kind: ModelRoleKind, ids: ReadonlyArray<string>) => {
-    for (const id of ids) models.set(id, [...(models.get(id) ?? []), kind]);
+    for (const id of ids.slice(0, share)) models.set(id, [...(models.get(id) ?? []), kind]);
   };
   for (const kind of kinds) {
     const fixed = Models.listedModels(provider.integration, kind);
@@ -228,7 +230,7 @@ const suggestions = Effect.fn("ModelsPage.suggestions")(function* (
     }
   }
   return {
-    models: [...models].slice(0, Check.LISTED).map(([id, listedFor]) => ({ id, kinds: listedFor }))
+    models: [...models].map(([id, listedFor]) => ({ id, kinds: listedFor }))
   } satisfies ModelsView.Suggestions;
 });
 
