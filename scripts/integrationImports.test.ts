@@ -11,7 +11,7 @@ it("keeps provider services out of API, shell, config and guest dependency graph
       "packages/api/src/index.ts",
       "packages/api/src/guest.ts",
       "packages/serving/src/broker.ts",
-      "packages/patchy/src/integrationConfig.generated.ts",
+      "packages/patchy/src/integrationConfig.generated.js",
       "packages/patchy/src/guest.ts"
     ],
     outdir: "unused",

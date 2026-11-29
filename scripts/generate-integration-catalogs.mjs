@@ -305,9 +305,15 @@ export type IntegrationDetails<C extends ErrorCode, O extends string, Default> =
         entries.filter(({ client }) => client !== false)
       )
     ],
+    // Plain JS with its own declarations: the CLI runs patchy.config.ts with Node's type stripping,
+    // which loads config.ts's imports exactly as written.
     [
-      target + "integrationConfig.generated.ts",
-      `${each((entry) => `/** The company's ${labelOf(entry, wires)} connection with this handle. */\nexport const ${entry.name} = <const Handle extends string>(handle: Handle) => ({ kind: ${literal(entry.name)} as const, handle });`)}
+      target + "integrationConfig.generated.js",
+      each(({ name }) => `export const ${name} = (handle) => ({ kind: ${literal(name)}, handle });`)
+    ],
+    [
+      target + "integrationConfig.generated.d.ts",
+      `${each((entry) => `/** The company's ${labelOf(entry, wires)} connection with this handle. */\nexport declare const ${entry.name}: <const Handle extends string>(handle: Handle) => { kind: ${literal(entry.name)}; handle: Handle };`)}
 export type IntegrationDeclaration = ${each(({ name }) => `Readonly<ReturnType<typeof ${name}>>`, entries, " | ")};`
     ],
     [
