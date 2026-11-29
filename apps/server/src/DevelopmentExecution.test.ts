@@ -10,6 +10,7 @@ import {
   runtimeOperations,
   type Manifest
 } from "@patchy/api";
+import { writeOperations } from "@patchy/api/guest";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { signedInCookies, signSession } from "@patchy/auth/testing";
 import { Runtime } from "@patchy/runtime";
@@ -155,6 +156,8 @@ const githubLimit = limitRefusal("runtime.github.bytes");
 const integrationOps = Object.entries(runtimeOperations)
   .filter(([, row]) => row.kind === "integration")
   .map(([op]) => op);
+/** A read action's write calls are refused as read-only, whichever integration they reach. */
+const writes = new Set<string>(writeOperations);
 
 const serverSource = Effect.gen(function* () {
   const built = yield* Effect.promise(() =>
@@ -308,7 +311,7 @@ it.layer(testServer({ NODE_ENV: "development" }), { excludeTestServices: true })
           };
           assert.isTrue(body.ok);
           for (const op of integrationOps) {
-            if (op === "pidgeon.write") {
+            if (writes.has(op)) {
               assert.deepStrictEqual(body.value.replies[op], {
                 code: "access_denied",
                 error:
