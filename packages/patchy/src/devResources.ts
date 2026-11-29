@@ -1,3 +1,5 @@
+import { postgresWire } from "@patchy/api";
+import { readHandlers } from "@patchy/integrations/dev";
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import { WIRE_VERSION } from "@patchy/api";
 import type { PatchInventory } from "@patchy/api";
@@ -305,7 +307,7 @@ const make = Effect.fn("DevResources.make")(function* (
     ...(yield* TableOperations.make),
     ...(yield* Members.make),
     ...fileHandlers,
-    ...postgres,
+    ...(yield* readHandlers(postgresWire, { fixture: postgres })),
     // PostHog, Pidgeon, Attio, IMAP and GitHub have no fixture: their reads go to the real connection,
     // through the instance, and Pidgeon's writes are simulated here, reaching neither.
     ...(yield* PostHogDev.handlers(options.instance)),

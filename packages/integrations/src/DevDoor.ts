@@ -8,6 +8,8 @@ import {
   DEV_ATTACHMENT_HEADER,
   DEV_ATTACHMENT_PATH,
   DEV_READ_PATH,
+  integrationLabels,
+  liveDevOperations,
   type DevAttachment,
   DevAttachmentMeta,
   type DevRead,
@@ -38,69 +40,13 @@ export class KeyRefused extends Schema.TaggedError<KeyRefused>()("DevDoorKeyRefu
   }
 }
 
-const integrations: Readonly<Record<DevRead["op"] | DevAttachment["op"], string>> = {
-  "posthog.query": "PostHog",
-  "pidgeon.read": "Pidgeon",
-  "attio.listRecords": "Attio",
-  "attio.getRecord": "Attio",
-  "attio.getManyRecords": "Attio",
-  "attio.listEntries": "Attio",
-  "attio.getEntry": "Attio",
-  "attio.listMembers": "Attio",
-  "imap.listFolders": "IMAP",
-  "imap.folderStatus": "IMAP",
-  "imap.scanMessages": "IMAP",
-  "imap.listMessages": "IMAP",
-  "imap.searchMessages": "IMAP",
-  "imap.getMessages": "IMAP",
-  "imap.stageAttachment": "IMAP",
-  "github.listRepos": "GitHub",
-  "github.getRepo": "GitHub",
-  "github.listWorkflows": "GitHub",
-  "github.listRuns": "GitHub",
-  "github.getRun": "GitHub",
-  "github.listJobs": "GitHub",
-  "github.getJobLog": "GitHub",
-  "github.listChecks": "GitHub",
-  "github.listPulls": "GitHub",
-  "github.getPull": "GitHub",
-  "github.listPullFiles": "GitHub",
-  "github.listPullReviews": "GitHub"
-};
+const integrations = integrationLabels;
 
 /** The instance couldn't be reached, or answered with something other than its wire. */
 export class InstanceUnavailable extends Schema.TaggedError<InstanceUnavailable>()(
   "DevDoorInstanceUnavailable",
   {
-    op: Schema.Literals([
-      "posthog.query",
-      "pidgeon.read",
-      "attio.listRecords",
-      "attio.getRecord",
-      "attio.getManyRecords",
-      "attio.listEntries",
-      "attio.getEntry",
-      "attio.listMembers",
-      "imap.listFolders",
-      "imap.folderStatus",
-      "imap.scanMessages",
-      "imap.listMessages",
-      "imap.searchMessages",
-      "imap.getMessages",
-      "imap.stageAttachment",
-      "github.listRepos",
-      "github.getRepo",
-      "github.listWorkflows",
-      "github.listRuns",
-      "github.getRun",
-      "github.listJobs",
-      "github.getJobLog",
-      "github.listChecks",
-      "github.listPulls",
-      "github.getPull",
-      "github.listPullFiles",
-      "github.listPullReviews"
-    ]),
+    op: Schema.Literals([...liveDevOperations, "imap.stageAttachment"]),
     instance: Schema.String,
     cause: Schema.optionalKey(Schema.Redacted(Schema.Defect()))
   }

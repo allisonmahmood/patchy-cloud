@@ -1,10 +1,7 @@
+import { liveDevRows, type LiveDevRow } from "./integrationWires.js";
 import * as Schema from "effect/Schema";
-import { attioReads } from "./attio.js";
-import { githubReads } from "./github.js";
-import { imapReads, imapStageAttachment } from "./imap.js";
+import { imapStageAttachment } from "./imap.js";
 import { FileContentType } from "./schemas.js";
-import { PidgeonDevRead } from "./pidgeon.js";
-import { PostHogDevQuery } from "./posthog.js";
 
 /** Where `patchy dev` sends a read, under the instance's `/api`. */
 export const DEV_READ_PATH = "/connections/dev-read";
@@ -37,67 +34,25 @@ export const DevReadEnvelope = Schema.Struct({
 }).annotate({ identifier: "DevReadEnvelope" });
 export type DevReadEnvelope = typeof DevReadEnvelope.Type;
 
-/** An Attio read, whose connection carries the revision the repo's client decodes by. */
-const attio = <const Name extends keyof typeof attioReads>(name: Name) =>
-  Schema.Struct({
-    op: Schema.Literal(`attio.${name}`),
-    connection: DevReadConnection,
-    args: attioReads[name].input
-  });
+type DevReadMember<R extends LiveDevRow> = R extends LiveDevRow
+  ? Schema.Struct<{
+      readonly op: Schema.Literal<R["op"]>;
+      readonly connection: typeof DevReadConnection;
+      readonly args: R["input"];
+    }>
+  : never;
 
-/** An IMAP read: the mailbox as it is now, so the connection needs no revision. */
-const imap = <const Name extends keyof typeof imapReads>(name: Name) =>
-  Schema.Struct({
-    op: Schema.Literal(`imap.${name}`),
-    connection: DevReadConnection,
-    args: imapReads[name].input
-  });
-
-/** A GitHub read: the connection's current set, so the connection needs no revision. */
-const github = <const Name extends keyof typeof githubReads>(name: Name) =>
-  Schema.Struct({
-    op: Schema.Literal(`github.${name}`),
-    connection: DevReadConnection,
-    args: githubReads[name].input
-  });
-
-/** Every operation an integration lets dev read live, with its exact arguments. Never a write. */
-export const DevRead = Schema.Union([
-  Schema.Struct({
-    op: Schema.Literal("posthog.query"),
-    connection: DevReadConnection,
-    args: PostHogDevQuery
-  }),
-  Schema.Struct({
-    op: Schema.Literal("pidgeon.read"),
-    connection: DevReadConnection,
-    args: PidgeonDevRead
-  }),
-  attio("listRecords"),
-  attio("getRecord"),
-  attio("getManyRecords"),
-  attio("listEntries"),
-  attio("getEntry"),
-  attio("listMembers"),
-  imap("listFolders"),
-  imap("folderStatus"),
-  imap("scanMessages"),
-  imap("listMessages"),
-  imap("searchMessages"),
-  imap("getMessages"),
-  github("listRepos"),
-  github("getRepo"),
-  github("listWorkflows"),
-  github("listRuns"),
-  github("getRun"),
-  github("listJobs"),
-  github("getJobLog"),
-  github("listChecks"),
-  github("listPulls"),
-  github("getPull"),
-  github("listPullFiles"),
-  github("listPullReviews")
-]).annotate({ identifier: "DevRead" });
+/** Every operation explicitly allowed to read live, in released order. */
+export const DevRead = Schema.Union(
+  liveDevRows.map(
+    (row) =>
+      Schema.Struct({
+        op: Schema.Literal(row.op),
+        connection: DevReadConnection,
+        args: row.input
+      }) as DevReadMember<typeof row>
+  )
+).annotate({ identifier: "DevRead" });
 export type DevRead = typeof DevRead.Type;
 
 /**

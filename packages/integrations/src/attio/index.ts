@@ -22,14 +22,11 @@ export const attio: {
   readonly metadata?: typeof metadata;
   readonly operations: typeof operations;
   readonly generate: typeof generate;
-  readonly live?: ReadonlyArray<keyof typeof operations>;
 } = defineIntegration({
   name: "attio",
   modes: ["company"],
   credentials: Source.Credentials,
   metadata,
   operations,
-  generate,
-  // Hand-written CRM rows wouldn't resemble a company's: dev reads the real workspace.
-  live: ["listRecords", "getRecord", "getManyRecords", "listEntries", "getEntry", "listMembers"]
+  generate
 });

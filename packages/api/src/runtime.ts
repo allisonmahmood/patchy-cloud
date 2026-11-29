@@ -1,3 +1,10 @@
+import {
+  integrationLimitGroups,
+  integrationRuntimeOperations,
+  integrationByteLimits,
+  integrationBodyLimitId,
+  type IntegrationArgsLimitId
+} from "./integrationWires.js";
 /** The browser runtime wire; operation schemas are shared by the shell and server. */
 import * as Schema from "effect/Schema";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
@@ -11,12 +18,6 @@ import {
   PostgresText,
   Upload
 } from "./schemas.js";
-import { postgresOperations } from "./postgres.js";
-import { posthogOperations } from "./posthog.js";
-import { pidgeonOperations } from "./pidgeon.js";
-import { attioOperations } from "./attio.js";
-import { imapOperations } from "./imap.js";
-import { githubOperations } from "./github.js";
 import { modelsOperations } from "./models.js";
 import { limitRefusalFields } from "./limits.js";
 import { HandlerKind, HandlerName } from "./handlers.js";
@@ -26,12 +27,7 @@ export const runtimeByteLimits = {
   callBytes: registry["runtime.call.bytes"].default,
   rowBytes: registry["runtime.row.bytes"].default,
   batchBytes: registry["runtime.batch.bytes"].default,
-  postgresBytes: registry["runtime.postgres.bytes"].default,
-  posthogBytes: registry["runtime.posthog.bytes"].default,
-  pidgeonBytes: registry["runtime.pidgeon.bytes"].default,
-  attioBytes: registry["runtime.attio.bytes"].default,
-  imapBytes: registry["runtime.imap.bytes"].default,
-  githubBytes: registry["runtime.github.bytes"].default,
+  ...integrationByteLimits,
   serverArgsBytes: registry["tier2.args.bytes"].default,
   resultBytes: registry["runtime.result.bytes"].default,
   fileBytes: registry["runtime.file.bytes"].default
@@ -41,34 +37,16 @@ export type RuntimeBodyLimitId =
   | "runtime.call.bytes"
   | "runtime.row.bytes"
   | "runtime.batch.bytes"
-  | "runtime.postgres.bytes"
-  | "runtime.posthog.bytes"
-  | "runtime.pidgeon.bytes"
-  | "runtime.attio.bytes"
-  | "runtime.imap.bytes"
-  | "runtime.github.bytes"
-  | "tier2.args.bytes";
+  | "tier2.args.bytes"
+  | IntegrationArgsLimitId;
 
 export function runtimeBodyLimitId(op: string): RuntimeBodyLimitId {
   return op === "tables.insert" || op === "tables.update"
     ? "runtime.row.bytes"
     : op === "tables.insertMany"
       ? "runtime.batch.bytes"
-      : op.startsWith("postgres.")
-        ? "runtime.postgres.bytes"
-        : op.startsWith("posthog.")
-          ? "runtime.posthog.bytes"
-          : op.startsWith("pidgeon.")
-            ? "runtime.pidgeon.bytes"
-            : op.startsWith("attio.")
-              ? "runtime.attio.bytes"
-              : op.startsWith("imap.")
-                ? "runtime.imap.bytes"
-                : op.startsWith("github.")
-                  ? "runtime.github.bytes"
-                  : op === "server.call"
-                    ? "tier2.args.bytes"
-                    : "runtime.call.bytes";
+      : (integrationBodyLimitId(op) ??
+        (op === "server.call" ? "tier2.args.bytes" : "runtime.call.bytes"));
 }
 
 export function runtimeBodyLimit(
@@ -77,41 +55,41 @@ export function runtimeBodyLimit(
     readonly callBytes: number;
     readonly rowBytes: number;
     readonly batchBytes: number;
-    readonly postgresBytes: number;
-    readonly posthogBytes: number;
-    readonly pidgeonBytes: number;
-    readonly attioBytes: number;
-    readonly imapBytes: number;
-    readonly githubBytes: number;
     readonly serverArgsBytes: number;
-  } = runtimeByteLimits
+  } & typeof integrationByteLimits = runtimeByteLimits
 ): number {
+  const integrationId = integrationBodyLimitId(op);
+  if (integrationId !== undefined) {
+    const group = integrationLimitGroups.find((group) => group.limitId === integrationId)!;
+    return limits[group.key];
+  }
   switch (runtimeBodyLimitId(op)) {
     case "runtime.row.bytes":
       return limits.rowBytes + limits.callBytes;
     case "runtime.batch.bytes":
       return limits.batchBytes + limits.callBytes;
-    case "runtime.postgres.bytes":
-      return limits.postgresBytes;
-    case "runtime.posthog.bytes":
-      return limits.posthogBytes;
-    case "runtime.pidgeon.bytes":
-      return limits.pidgeonBytes;
-    case "runtime.attio.bytes":
-      return limits.attioBytes;
-    case "runtime.imap.bytes":
-      return limits.imapBytes;
-    case "runtime.github.bytes":
-      return limits.githubBytes;
     case "tier2.args.bytes":
       return limits.serverArgsBytes + limits.callBytes;
-    case "runtime.call.bytes":
+    default:
       return limits.callBytes;
   }
 }
 
 const NonEmptyText = Schema.String.check(Schema.isMinLength(1));
 const textEncoder = new TextEncoder();
+
+/** Ordered by the released refusal attribution when two bounds are equal. */
+export const runtimeBodyBounds = (
+  limits: Parameters<typeof runtimeBodyLimit>[1] = runtimeByteLimits
+): ReadonlyArray<{
+  readonly limitId: RuntimeBodyLimitId;
+  readonly maxBytes: number;
+}> => [
+  { limitId: "runtime.batch.bytes", maxBytes: limits.batchBytes + limits.callBytes },
+  { limitId: "runtime.row.bytes", maxBytes: limits.rowBytes + limits.callBytes },
+  { limitId: "tier2.args.bytes", maxBytes: limits.serverArgsBytes + limits.callBytes },
+  ...integrationLimitGroups.map(({ key, limitId }) => ({ limitId, maxBytes: limits[key] }))
+];
 
 /** Shared by operation arguments and the decoded wildcard route parameter. */
 export const FileName = PostgresText.check(
@@ -375,12 +353,7 @@ export type ServerCall = typeof ServerCall.Type;
 
 /** Byte operations carry their bytes outside the JSON arguments. */
 export const runtimeOperations = {
-  ...postgresOperations,
-  ...posthogOperations,
-  ...pidgeonOperations,
-  ...attioOperations,
-  ...imapOperations,
-  ...githubOperations,
+  ...integrationRuntimeOperations,
   ...modelsOperations,
   "server.call": {
     request: Schema.Struct({ op: Schema.Literal("server.call"), args: ServerCall }),

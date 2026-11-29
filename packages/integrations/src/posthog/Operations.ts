@@ -1,3 +1,5 @@
+import { posthogWire } from "@patchy/api";
+import { wireHandlers } from "../WireHandlers.js";
 import { PostgresRows, PostHogDevQuery, PostHogQuery } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
 import { Binding, Runtime } from "@patchy/runtime/core";
@@ -344,37 +346,31 @@ const recorded = {
 export const makeHandlers = Effect.gen(function* () {
   const source = yield* Source.Source;
   const connections = yield* ConnectionStore.ConnectionStore;
-  return {
-    "posthog.query": Runtime.handler(
-      {
-        kind: "integration",
-        access: "read",
-        argsLimitId: "runtime.posthog.bytes",
-        ...query,
-        ...recorded,
-        connectionId
-      },
-      (args) =>
-        query
-          .run(args)
-          .pipe(
-            Effect.provideService(Source.Source, source),
-            Effect.provideService(ConnectionStore.ConnectionStore, connections)
-          )
-    )
-  };
+  return wireHandlers<
+    typeof posthogWire,
+    Binding.Binding | Source.Source | ConnectionStore.ConnectionStore
+  >(
+    posthogWire,
+    operations,
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(Source.Source, source),
+        Effect.provideService(ConnectionStore.ConnectionStore, connections)
+      ),
+    () => ({ ...recorded, connectionId })
+  );
 });
 
 const decodeDevQuery = Schema.decodeUnknownEffect(PostHogDevQuery, { onExcessProperty: "error" });
 const encodeRows = Schema.encodeEffect(PostgresRows);
 
 /**
- * The operations the definition's `live` names, for `patchy dev` through the instance's dev door
+ * The operations the wire table marks `liveDev`, for `patchy dev` through the instance's dev door
  * (#647): the caller is the door's, never a loaded version's, and the alias stays in the repo.
  * Its arguments are decoded here and its rows encoded.
  */
-export const devReads: { readonly "posthog.query": DevRead<Source.Source> } = {
-  "posthog.query": {
+export const devReads: { readonly [posthogWire.operations.query.op]: DevRead<Source.Source> } = {
+  [posthogWire.operations.query.op]: {
     ...recorded,
     run: (target, args) =>
       decodeDevQuery(args).pipe(

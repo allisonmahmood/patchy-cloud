@@ -1,14 +1,7 @@
 import { runtimeByteLimits } from "@patchy/api";
 
-export interface SdkCapability {
-  /** Stable across releases; refresh compares ids rather than display text. */
-  readonly id: string;
-  readonly group: "Core" | "Primitives" | "Integrations" | "Helpers";
-  readonly name: string;
-  readonly entrypoints: readonly string[];
-  readonly runs: string;
-  readonly limits: string;
-}
+export type { SdkCapability } from "@patchy/integrations";
+import { integrationCapabilities, type SdkCapability } from "@patchy/integrations";
 
 /** Only shipped APIs belong here. A reserved import is not an available capability. */
 export const sdkCapabilities: readonly SdkCapability[] = [
@@ -183,54 +176,7 @@ export const sdkCapabilities: readonly SdkCapability[] = [
     limits:
       "Declare with patchy add members. Candidates are active company users; resolution includes deactivated users. Prefix search only, pages of 50, getMany at most 1,000 ids. Queries track directory dependencies. Member columns need the declaration, so they are tier 2's, and check new assignments on arrival, outside the company transaction snapshot. Outsiders and direct page operations are refused."
   },
-  {
-    id: "integrations.postgres",
-    group: "Integrations",
-    name: "Company Postgres reads",
-    entrypoints: ["patchy/_generated/server.ts: ctx.connections"],
-    runs: "Tier 2 actions; synthetic fixtures in patchy dev",
-    limits: `Declare a connected company source. Read-only queries return at most 1,000 rows and ${runtimeByteLimits.resultBytes / 1024 ** 2} MiB, with a 10-second statement timeout and a 15-second service deadline bounded by the action's remaining time. Credentials stay with Patchy and access is checked on each call. Queries and mutations cannot use ctx.connections; Postgres reads are not live-query dependencies.`
-  },
-  {
-    id: "integrations.posthog",
-    group: "Integrations",
-    name: "Company PostHog reads",
-    entrypoints: ["patchy/_generated/server.ts: ctx.connections"],
-    runs: "Tier 2 actions. patchy dev reads the real project through the instance as the machine key's person",
-    limits: `Declare a connected company PostHog Cloud project. query({ name, query, values, shape }) runs one named, read-only HogQL query; values are constants for its placeholders. At most 1,000 rows and ${runtimeByteLimits.resultBytes / 1024 ** 2} MiB, ${runtimeByteLimits.posthogBytes / 1024} KiB of arguments and a 15-second service deadline bounded by the action's remaining time. A result PostHog cut short fails too_large; PostHog's own limits fail source_rate_limited and are never retried. Queries and mutations cannot use ctx.connections; PostHog reads are not live-query dependencies.`
-  },
-  {
-    id: "integrations.pidgeon",
-    group: "Integrations",
-    name: "Company email on Pidgeon",
-    entrypoints: ["patchy/_generated/server.ts: ctx.connections"],
-    runs: "Tier 2 actions. patchy dev reads the real address through the instance as the machine key's person and simulates every write, sending nothing",
-    limits: `Declare a connected company inbox. Reads list conversations, read a thread a page at a time with nextCursor, search by words and list labels; message text is plain, cleaned by Pidgeon's firewall, with its verdict, and attachments are names, types and sizes only. With send access, reply, send and triage: Patchy sends each idempotencyKey's email at most once, a send answers sent or held, and each connection has a daily send budget, which its context names. ${runtimeByteLimits.pidgeonBytes / 1024 ** 2} MiB of arguments, ${runtimeByteLimits.resultBytes / 1024 ** 2} MiB results and a 15-second service deadline bounded by the action's remaining time. Queries and mutations cannot use ctx.connections; Pidgeon reads are not live-query dependencies.`
-  },
-  {
-    id: "integrations.attio",
-    group: "Integrations",
-    name: "Company CRM reads on Attio",
-    entrypoints: ["patchy/_generated/server.ts: ctx.connections"],
-    runs: "Tier 2 actions. patchy dev reads the real workspace through the instance as the machine key's person",
-    limits: `Declare a connected Attio workspace, read-only. objects.<slug>.list, get and getMany, lists.<slug>.list and get, and members.list, typed from the snapshot: eq, contains, range and orderBy by attribute slug, option titles exact, null for no value, limit 1–500 with a cursor. Each call checks the workspace's current attributes and fails shape_mismatch naming one that changed. At most 500 ids to getMany, ${runtimeByteLimits.attioBytes / 1024} KiB of arguments, ${runtimeByteLimits.resultBytes / 1024 ** 2} MiB results and a 15-second service deadline bounded by the action's remaining time. Attio's own limits fail source_rate_limited and are never retried. Queries and mutations cannot use ctx.connections; Attio reads are not live-query dependencies.`
-  },
-  {
-    id: "integrations.imap",
-    group: "Integrations",
-    name: "Company mailbox reads over IMAP",
-    entrypoints: ["patchy/_generated/server.ts: ctx.connections"],
-    runs: "Tier 2 actions. patchy dev reads the real mailbox through the instance as the machine key's person",
-    limits: `Declare a connected IMAP mailbox, read-only: folders are opened with EXAMINE and fetched with BODY.PEEK, so nothing changes the mailbox or marks mail read. listFolders, folderStatus, scanMessages (oldest first from since or past a stored checkpoint, resumable), listMessages (newest first), searchMessages (newest first, a window at a time, so a page can be empty and not done) and getMessages (up to 25 refs, each message's cleaned text up to 256 KiB and its parts); stageAttachment stages one part, up to 20 MiB, as an Upload the action adopts with ctx.files.<store>.put, within the viewer's 16 staged uploads and 100 MiB. Pages hold 100 summaries; a ref from before a folder's UIDVALIDITY changed fails mailbox_reset; a refused password pauses the connection and calls fail auth_failed. ${runtimeByteLimits.imapBytes / 1024} KiB of arguments, ${runtimeByteLimits.resultBytes / 1024 ** 2} MiB results and a 15-second service deadline bounded by the action's remaining time; two reads run at once per mailbox. Queries and mutations cannot use ctx.connections; IMAP reads are not live-query dependencies.`
-  },
-  {
-    id: "integrations.github",
-    group: "Integrations",
-    name: "Company repositories' CI and pull requests on GitHub",
-    entrypoints: ["patchy/_generated/server.ts: ctx.connections"],
-    runs: "Tier 2 actions. patchy dev reads the real repositories through the instance as the machine key's person",
-    limits: `Declare a connected GitHub connection, read-only: a set of repositories on one account, each named by its name in the connection. repos.list and get, workflows.list, runs.list (newest first, filtered by branch, sha, workflow, event, status and created), runs.get, runs.jobs (the latest attempt's), jobs.log (the end of a job's log, at most 1 MiB, with truncated when its start was cut), commits.checks, pulls.list, pulls.get (with Patchy's review count, not GitHub's merge rule), pulls.files and pulls.reviews. A repository outside the connection fails not_found before GitHub is asked. Every list answers complete; runs reach GitHub's first 1,000, a pull request's files its first 3,000, lists without a cursor 100; limit 1–100 with a cursor. ${runtimeByteLimits.githubBytes / 1024} KiB of arguments, ${runtimeByteLimits.resultBytes / 1024 ** 2} MiB results and a 15-second service deadline bounded by the action's remaining time. GitHub's own limits fail source_rate_limited and are never retried. Queries and mutations cannot use ctx.connections; GitHub reads are not live-query dependencies.`
-  },
+  ...integrationCapabilities,
   {
     id: "helpers.csv",
     group: "Helpers",

@@ -21,21 +21,11 @@ export const imap: {
   readonly metadata?: typeof metadata;
   readonly operations: typeof operations;
   readonly generate: typeof generate;
-  readonly live?: ReadonlyArray<keyof typeof operations>;
 } = defineIntegration({
   name: "imap",
   modes: ["company"],
   credentials: Source.Credentials,
   metadata,
   operations,
-  generate,
-  // Mail a builder's agent invents never resembles a company's: dev reads the real mailbox.
-  live: [
-    "listFolders",
-    "folderStatus",
-    "scanMessages",
-    "listMessages",
-    "searchMessages",
-    "getMessages"
-  ]
+  generate
 });

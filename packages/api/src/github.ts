@@ -1,3 +1,4 @@
+import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 /**
  * GitHub: a connection's repositories, read through twelve fixed operations Patchy writes. Patch
  * code names a repository by its name in the connection and plain filters, never a path, a query
@@ -241,182 +242,190 @@ const repo = { repo: GithubRepoName };
 const paging = { limit: Schema.optionalKey(Limit), cursor: Schema.optionalKey(Cursor) };
 
 /** Each operation's arguments, without the alias, and its result. */
-export const githubReads = {
-  // No arguments: an empty Struct would let any key through, so this one refuses every key.
-  listRepos: {
-    input: Schema.Record(Schema.String, Schema.Never),
-    output: Schema.Struct({ ok, repositories: Schema.Array(GithubRepo), complete })
-  },
-  getRepo: {
-    input: Schema.Struct(repo),
-    output: Schema.Struct({ ok, repository: GithubRepo })
-  },
-  listWorkflows: {
-    input: Schema.Struct(repo),
-    output: Schema.Struct({ ok, workflows: Schema.Array(GithubWorkflow), complete })
-  },
-  /** Newest first. Past GitHub's 1,000 results the rest can't be reached: narrow by `created`. */
-  listRuns: {
-    input: Schema.Struct({
-      ...repo,
-      branch: Schema.optionalKey(GithubRefName),
-      sha: Schema.optionalKey(GithubSha),
-      /** A workflow by its id or its file's name, such as `ci.yml`. */
-      workflow: Schema.optionalKey(
-        Schema.Union([
-          GithubId,
-          Schema.String.check(Schema.isMaxLength(255), Schema.isPattern(/^[A-Za-z0-9._-]+\.ya?ml$/))
-        ])
-      ),
-      event: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z_]{1,64}$/))),
-      status: Schema.optionalKey(Schema.Literals(githubRunStatuses)),
-      created: Schema.optionalKey(GithubCreated),
-      ...paging
-    }),
-    output: Schema.Struct({ ok, runs: Schema.Array(GithubRun), cursor: next, complete })
-  },
-  getRun: {
-    input: Schema.Struct({ ...repo, runId: GithubId }),
-    output: Schema.Struct({ ok, run: GithubRun })
-  },
-  /** The jobs of the run's latest attempt. */
-  listJobs: {
-    input: Schema.Struct({ ...repo, runId: GithubId }),
-    output: Schema.Struct({ ok, jobs: Schema.Array(GithubJob), complete })
-  },
-  /**
-   * The end of a job's log, at most `github.log.bytes`: untrusted text from the repository's CI,
-   * to show as text, never to run or follow. `truncated` says its start was cut off; `size` is
-   * the whole log's, in bytes.
-   */
-  getJobLog: {
-    input: Schema.Struct({ ...repo, jobId: GithubId }),
-    output: Schema.Struct({
-      ok,
-      text: Schema.String,
-      truncated: Schema.Boolean,
-      size: Schema.Int
+const listReposInput = Schema.Record(Schema.String, Schema.Never);
+const getRepoInput = Schema.Struct(repo);
+const listWorkflowsInput = Schema.Struct(repo);
+const listRunsInput = Schema.Struct({
+  ...repo,
+  branch: Schema.optionalKey(GithubRefName),
+  sha: Schema.optionalKey(GithubSha),
+  /** A workflow by its id or its file's name, such as `ci.yml`. */
+  workflow: Schema.optionalKey(
+    Schema.Union([
+      GithubId,
+      Schema.String.check(Schema.isMaxLength(255), Schema.isPattern(/^[A-Za-z0-9._-]+\.ya?ml$/))
+    ])
+  ),
+  event: Schema.optionalKey(Schema.String.check(Schema.isPattern(/^[a-z_]{1,64}$/))),
+  status: Schema.optionalKey(Schema.Literals(githubRunStatuses)),
+  created: Schema.optionalKey(GithubCreated),
+  ...paging
+});
+const getRunInput = Schema.Struct({ ...repo, runId: GithubId });
+const listJobsInput = Schema.Struct({ ...repo, runId: GithubId });
+const getJobLogInput = Schema.Struct({ ...repo, jobId: GithubId });
+const listChecksInput = Schema.Struct({ ...repo, ref: GithubRefName });
+const listPullsInput = Schema.Struct({
+  ...repo,
+  /** `open` when left out. */
+  state: Schema.optionalKey(Schema.Literals(["open", "closed", "all"])),
+  /** The branch they merge into. */
+  base: Schema.optionalKey(GithubRefName),
+  /** The branch they merge from: `branch` on the connection's account, or `owner:branch`. */
+  head: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isBetweenLength(1, 356),
+      Schema.isPattern(/^(?:[A-Za-z0-9-]{1,100}:)?[^\0- \x7F~^:?*[\\]+$/)
+    )
+  ),
+  /** Newest created first when left out. */
+  orderBy: Schema.optionalKey(
+    Schema.Struct({
+      field: Schema.Literals(["created", "updated", "popularity", "long-running"]),
+      direction: Schema.optionalKey(Schema.Literals(["asc", "desc"]))
     })
-  },
-  /** A commit's check runs, by its SHA, a branch or a tag. */
-  listChecks: {
-    input: Schema.Struct({ ...repo, ref: GithubRefName }),
-    output: Schema.Struct({ ok, checks: Schema.Array(GithubCheck), complete })
-  },
-  listPulls: {
-    input: Schema.Struct({
-      ...repo,
-      /** `open` when left out. */
-      state: Schema.optionalKey(Schema.Literals(["open", "closed", "all"])),
-      /** The branch they merge into. */
-      base: Schema.optionalKey(GithubRefName),
-      /** The branch they merge from: `branch` on the connection's account, or `owner:branch`. */
-      head: Schema.optionalKey(
-        Schema.String.check(
-          Schema.isBetweenLength(1, 356),
-          Schema.isPattern(/^(?:[A-Za-z0-9-]{1,100}:)?[^\0- \x7F~^:?*[\\]+$/)
-        )
-      ),
-      /** Newest created first when left out. */
-      orderBy: Schema.optionalKey(
-        Schema.Struct({
-          field: Schema.Literals(["created", "updated", "popularity", "long-running"]),
-          direction: Schema.optionalKey(Schema.Literals(["asc", "desc"]))
-        })
-      ),
-      ...paging
-    }),
-    output: Schema.Struct({ ok, pulls: Schema.Array(GithubPull), cursor: next, complete })
-  },
-  getPull: {
-    input: Schema.Struct({ ...repo, number: PullNumber }),
-    output: Schema.Struct({ ok, pull: GithubPullDetail })
-  },
-  /** Past GitHub's 3,000 files the rest can't be reached. */
-  listPullFiles: {
-    input: Schema.Struct({ ...repo, number: PullNumber, ...paging }),
-    output: Schema.Struct({ ok, files: Schema.Array(GithubFile), cursor: next, complete })
-  },
-  listPullReviews: {
-    input: Schema.Struct({ ...repo, number: PullNumber }),
-    output: Schema.Struct({ ok, reviews: Schema.Array(GithubReview), complete })
-  }
-} as const;
-export type GithubRead = keyof typeof githubReads;
-export const githubOperationNames = [
-  "listRepos",
-  "getRepo",
-  "listWorkflows",
-  "listRuns",
-  "getRun",
-  "listJobs",
-  "getJobLog",
-  "listChecks",
-  "listPulls",
-  "getPull",
-  "listPullFiles",
-  "listPullReviews"
-] as const satisfies ReadonlyArray<GithubRead>;
+  ),
+  ...paging
+});
+const getPullInput = Schema.Struct({ ...repo, number: PullNumber });
+const listPullFilesInput = Schema.Struct({ ...repo, number: PullNumber, ...paging });
+const listPullReviewsInput = Schema.Struct({ ...repo, number: PullNumber });
 
 /** An operation's arguments on a declared connection: its alias beside the input. */
 const withAlias = <F extends Schema.Struct.Fields>(input: Schema.Struct<F>) =>
   Schema.Struct({ connection: DefinitionName, ...input.fields });
-export const GithubListRepos = Schema.Struct({ connection: DefinitionName });
-export const GithubGetRepo = withAlias(githubReads.getRepo.input);
-export const GithubListWorkflows = withAlias(githubReads.listWorkflows.input);
-export const GithubListRuns = withAlias(githubReads.listRuns.input);
-export const GithubGetRun = withAlias(githubReads.getRun.input);
-export const GithubListJobs = withAlias(githubReads.listJobs.input);
-export const GithubGetJobLog = withAlias(githubReads.getJobLog.input);
-export const GithubListChecks = withAlias(githubReads.listChecks.input);
-export const GithubListPulls = withAlias(githubReads.listPulls.input);
-export const GithubGetPull = withAlias(githubReads.getPull.input);
-export const GithubListPullFiles = withAlias(githubReads.listPullFiles.input);
-export const GithubListPullReviews = withAlias(githubReads.listPullReviews.input);
-
-const operation = <const Op extends string, Args extends Schema.Top, Output extends Schema.Top>(
-  op: Op,
-  args: Args,
-  response: Output
-) =>
-  ({
-    request: Schema.Struct({ op: Schema.Literal(op), args }),
-    response,
-    kind: "integration"
-  }) as const;
-
-/**
- * The runtime operations, flat as the runtime and dev-read grammar take them. Each result encodes
- * through its operation's own schema, so a field outside it never leaves the host.
- */
-export const githubOperations = {
-  "github.listRepos": operation("github.listRepos", GithubListRepos, githubReads.listRepos.output),
-  "github.getRepo": operation("github.getRepo", GithubGetRepo, githubReads.getRepo.output),
-  "github.listWorkflows": operation(
-    "github.listWorkflows",
-    GithubListWorkflows,
-    githubReads.listWorkflows.output
-  ),
-  "github.listRuns": operation("github.listRuns", GithubListRuns, githubReads.listRuns.output),
-  "github.getRun": operation("github.getRun", GithubGetRun, githubReads.getRun.output),
-  "github.listJobs": operation("github.listJobs", GithubListJobs, githubReads.listJobs.output),
-  "github.getJobLog": operation("github.getJobLog", GithubGetJobLog, githubReads.getJobLog.output),
-  "github.listChecks": operation(
-    "github.listChecks",
-    GithubListChecks,
-    githubReads.listChecks.output
-  ),
-  "github.listPulls": operation("github.listPulls", GithubListPulls, githubReads.listPulls.output),
-  "github.getPull": operation("github.getPull", GithubGetPull, githubReads.getPull.output),
-  "github.listPullFiles": operation(
-    "github.listPullFiles",
-    GithubListPullFiles,
-    githubReads.listPullFiles.output
-  ),
-  "github.listPullReviews": operation(
-    "github.listPullReviews",
-    GithubListPullReviews,
-    githubReads.listPullReviews.output
-  )
-} as const;
+export const githubWire = integrationWire({
+  name: "github",
+  label: "GitHub",
+  operations: {
+    listRepos: {
+      op: "github.listRepos",
+      access: "read",
+      input: listReposInput,
+      guest: Schema.Struct({ connection: DefinitionName }),
+      output: Schema.Struct({ ok, repositories: Schema.Array(GithubRepo), complete }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    getRepo: {
+      op: "github.getRepo",
+      access: "read",
+      input: getRepoInput,
+      guest: withAlias(getRepoInput),
+      output: Schema.Struct({ ok, repository: GithubRepo }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    listWorkflows: {
+      op: "github.listWorkflows",
+      access: "read",
+      input: listWorkflowsInput,
+      guest: withAlias(listWorkflowsInput),
+      output: Schema.Struct({ ok, workflows: Schema.Array(GithubWorkflow), complete }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    listRuns: {
+      op: "github.listRuns",
+      access: "read",
+      input: listRunsInput,
+      guest: withAlias(listRunsInput),
+      output: Schema.Struct({ ok, runs: Schema.Array(GithubRun), cursor: next, complete }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    getRun: {
+      op: "github.getRun",
+      access: "read",
+      input: getRunInput,
+      guest: withAlias(getRunInput),
+      output: Schema.Struct({ ok, run: GithubRun }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    listJobs: {
+      op: "github.listJobs",
+      access: "read",
+      input: listJobsInput,
+      guest: withAlias(listJobsInput),
+      output: Schema.Struct({ ok, jobs: Schema.Array(GithubJob), complete }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    getJobLog: {
+      op: "github.getJobLog",
+      access: "read",
+      input: getJobLogInput,
+      guest: withAlias(getJobLogInput),
+      output: Schema.Struct({
+        ok,
+        text: Schema.String,
+        truncated: Schema.Boolean,
+        size: Schema.Int
+      }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    listChecks: {
+      op: "github.listChecks",
+      access: "read",
+      input: listChecksInput,
+      guest: withAlias(listChecksInput),
+      output: Schema.Struct({ ok, checks: Schema.Array(GithubCheck), complete }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    listPulls: {
+      op: "github.listPulls",
+      access: "read",
+      input: listPullsInput,
+      guest: withAlias(listPullsInput),
+      output: Schema.Struct({ ok, pulls: Schema.Array(GithubPull), cursor: next, complete }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    getPull: {
+      op: "github.getPull",
+      access: "read",
+      input: getPullInput,
+      guest: withAlias(getPullInput),
+      output: Schema.Struct({ ok, pull: GithubPullDetail }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    listPullFiles: {
+      op: "github.listPullFiles",
+      access: "read",
+      input: listPullFilesInput,
+      guest: withAlias(listPullFilesInput),
+      output: Schema.Struct({ ok, files: Schema.Array(GithubFile), cursor: next, complete }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    },
+    listPullReviews: {
+      op: "github.listPullReviews",
+      access: "read",
+      input: listPullReviewsInput,
+      guest: withAlias(listPullReviewsInput),
+      output: Schema.Struct({ ok, reviews: Schema.Array(GithubReview), complete }),
+      argsLimitId: "runtime.github.bytes",
+      liveDev: true
+    }
+  }
+});
+export const githubReads = githubWire.operations;
+export type GithubRead = keyof typeof githubReads;
+export const GithubListRepos = githubReads.listRepos.guest;
+export const GithubGetRepo = githubReads.getRepo.guest;
+export const GithubListWorkflows = githubReads.listWorkflows.guest;
+export const GithubListRuns = githubReads.listRuns.guest;
+export const GithubGetRun = githubReads.getRun.guest;
+export const GithubListJobs = githubReads.listJobs.guest;
+export const GithubGetJobLog = githubReads.getJobLog.guest;
+export const GithubListChecks = githubReads.listChecks.guest;
+export const GithubListPulls = githubReads.listPulls.guest;
+export const GithubGetPull = githubReads.getPull.guest;
+export const GithubListPullFiles = githubReads.listPullFiles.guest;
+export const GithubListPullReviews = githubReads.listPullReviews.guest;
+export const githubOperations = wireRuntimeOperations(githubWire.operations);
 export type GithubOperation = keyof typeof githubOperations;

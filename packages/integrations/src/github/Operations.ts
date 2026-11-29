@@ -1,3 +1,5 @@
+import { githubWire, mapWireRows } from "@patchy/api";
+import { wireHandlers } from "../WireHandlers.js";
 /**
  * The twelve reads patch code calls on a GitHub connection: repositories, CI and pull requests,
  * and a job's log, read and never written. Each call holds one of its installation's slots, has
@@ -771,20 +773,7 @@ const devRead = <K extends GithubRead>(
       )
   };
 };
-export const devReads = {
-  "github.listRepos": devRead("listRepos", githubReads.listRepos.input),
-  "github.getRepo": devRead("getRepo", githubReads.getRepo.input),
-  "github.listWorkflows": devRead("listWorkflows", githubReads.listWorkflows.input),
-  "github.listRuns": devRead("listRuns", githubReads.listRuns.input),
-  "github.getRun": devRead("getRun", githubReads.getRun.input),
-  "github.listJobs": devRead("listJobs", githubReads.listJobs.input),
-  "github.getJobLog": devRead("getJobLog", githubReads.getJobLog.input),
-  "github.listChecks": devRead("listChecks", githubReads.listChecks.input),
-  "github.listPulls": devRead("listPulls", githubReads.listPulls.input),
-  "github.getPull": devRead("getPull", githubReads.getPull.input),
-  "github.listPullFiles": devRead("listPullFiles", githubReads.listPullFiles.input),
-  "github.listPullReviews": devRead("listPullReviews", githubReads.listPullReviews.input)
-};
+export const devReads = mapWireRows(githubReads, (row, name) => devRead(name, row.input));
 
 /**
  * Published patches, the dev door and connection administration share one Access, so an
@@ -800,46 +789,8 @@ export const makeHandlers = Effect.gen(function* () {
       Effect.provideService(ConnectionStore.ConnectionStore, connections),
       Effect.provideService(Cryptography.Cryptography, cryptography)
     );
-  const handler = <I extends Schema.Top & Schema.Codec<unknown, unknown>>(
-    definition: {
-      readonly input: I;
-      readonly output: typeof Schema.Json;
-      readonly run: (
-        args: I["Type"]
-      ) => Effect.Effect<
-        Json,
-        Runtime.RuntimeError,
-        | Binding.Binding
-        | Access.Access
-        | ConnectionStore.ConnectionStore
-        | Cryptography.Cryptography
-      >;
-    },
-    record: ReturnType<typeof recordedBy>
-  ) =>
-    Runtime.handler(
-      {
-        kind: "integration",
-        access: "read",
-        argsLimitId: "runtime.github.bytes",
-        ...definition,
-        ...record,
-        connectionId
-      },
-      (args) => provide(definition.run(args))
-    );
-  return {
-    "github.listRepos": handler(operations.listRepos, recorded.listRepos),
-    "github.getRepo": handler(operations.getRepo, recorded.getRepo),
-    "github.listWorkflows": handler(operations.listWorkflows, recorded.listWorkflows),
-    "github.listRuns": handler(operations.listRuns, recorded.listRuns),
-    "github.getRun": handler(operations.getRun, recorded.getRun),
-    "github.listJobs": handler(operations.listJobs, recorded.listJobs),
-    "github.getJobLog": handler(operations.getJobLog, recorded.getJobLog),
-    "github.listChecks": handler(operations.listChecks, recorded.listChecks),
-    "github.listPulls": handler(operations.listPulls, recorded.listPulls),
-    "github.getPull": handler(operations.getPull, recorded.getPull),
-    "github.listPullFiles": handler(operations.listPullFiles, recorded.listPullFiles),
-    "github.listPullReviews": handler(operations.listPullReviews, recorded.listPullReviews)
-  };
+  return wireHandlers<
+    typeof githubWire,
+    Binding.Binding | Access.Access | ConnectionStore.ConnectionStore | Cryptography.Cryptography
+  >(githubWire, operations, provide, (name) => ({ ...recorded[name], connectionId }));
 });

@@ -1,3 +1,5 @@
+import * as Struct from "effect/Struct";
+import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 /**
  * Email (IMAP): one mailbox, read through operations Patchy writes. Patch code names a folder and
  * plain criteria, never an IMAP command, a search string or a section: Patchy builds every command
@@ -176,69 +178,29 @@ const pageFields = {
 };
 
 /** Each operation's arguments, without the alias, and its result. */
-export const imapReads = {
-  // No arguments: an empty Struct would let any key through, so this one refuses every key.
-  listFolders: {
-    input: Schema.Record(Schema.String, Schema.Never),
-    output: Schema.Struct({
-      ok: Schema.Literal(true),
-      folders: Schema.Array(ImapFolderEntry),
-      /** Whether the mailbox has more folders than one answer holds. */
-      truncated: Schema.Boolean
-    })
-  },
-  folderStatus: {
-    input: Schema.Struct({ folder: ImapFolderPath }),
-    output: Schema.Struct({
-      ok: Schema.Literal(true),
-      messages: Count,
-      unseen: Count,
-      uidValidity: ImapUidValidity,
-      uidNext: NzNumber
-    })
-  },
-  /**
-   * The ascending, resumable import: oldest UID first, from `since` or past `after`, the
-   * checkpoint an earlier scan answered. `checkpoint` is what this page's rows bring the patch to.
-   */
-  scanMessages: {
-    input: Schema.Struct({
-      folder: ImapFolderPath,
-      since: Schema.optionalKey(ImapDay),
-      after: Schema.optionalKey(Cursor),
-      cursor: Schema.optionalKey(Cursor)
-    }),
-    output: Schema.Struct({ ...pageFields, checkpoint: Schema.String })
-  },
-  /** The folder newest first by UID: arrival order, not the sender's `Date`. */
-  listMessages: {
-    input: Schema.Struct({ folder: ImapFolderPath, cursor: Schema.optionalKey(Cursor) }),
-    output: Schema.Struct(pageFields)
-  },
-  /** The folder's matches newest first, searched on the server window by window. */
-  searchMessages: {
-    input: Schema.Struct({
-      folder: ImapFolderPath,
-      ...ImapCriteria.fields,
-      cursor: Schema.optionalKey(Cursor)
-    }),
-    output: Schema.Struct(pageFields)
-  },
-  /** One answer per ref, in the order asked. */
-  getMessages: {
-    input: Schema.Struct({
-      refs: Schema.Array(ImapMessageRef).check(
-        Schema.isMinLength(1),
-        Schema.isMaxLength(bound("imap.getMessages.refs"))
-      )
-    }),
-    output: Schema.Struct({
-      ok: Schema.Literal(true),
-      messages: Schema.Array(Schema.Union([ImapMessage, ImapUnread]))
-    })
-  }
-} as const;
-export type ImapRead = keyof typeof imapReads;
+const listFoldersInput = Schema.Record(Schema.String, Schema.Never);
+const folderStatusInput = Schema.Struct({ folder: ImapFolderPath });
+const scanMessagesInput = Schema.Struct({
+  folder: ImapFolderPath,
+  since: Schema.optionalKey(ImapDay),
+  after: Schema.optionalKey(Cursor),
+  cursor: Schema.optionalKey(Cursor)
+});
+const listMessagesInput = Schema.Struct({
+  folder: ImapFolderPath,
+  cursor: Schema.optionalKey(Cursor)
+});
+const searchMessagesInput = Schema.Struct({
+  folder: ImapFolderPath,
+  ...ImapCriteria.fields,
+  cursor: Schema.optionalKey(Cursor)
+});
+const getMessagesInput = Schema.Struct({
+  refs: Schema.Array(ImapMessageRef).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(bound("imap.getMessages.refs"))
+  )
+});
 
 /**
  * Stages one part of a message, decoded from its transfer encoding, as an Upload bound to the
@@ -257,68 +219,100 @@ export const imapStageAttachment = {
     filename: Schema.NullOr(Schema.String)
   })
 } as const;
-export const imapOperationNames = [
-  "listFolders",
-  "folderStatus",
-  "scanMessages",
-  "listMessages",
-  "searchMessages",
-  "getMessages"
-] as const satisfies ReadonlyArray<ImapRead>;
 
 /** An operation's arguments on a declared connection: its alias beside the input. */
 const withAlias = <F extends Schema.Struct.Fields>(input: Schema.Struct<F>) =>
   Schema.Struct({ connection: DefinitionName, ...input.fields });
-export const ImapListFolders = Schema.Struct({ connection: DefinitionName });
-export const ImapFolderStatus = withAlias(imapReads.folderStatus.input);
-export const ImapScanMessages = withAlias(imapReads.scanMessages.input);
-export const ImapListMessages = withAlias(imapReads.listMessages.input);
-export const ImapSearchMessages = withAlias(imapReads.searchMessages.input);
-export const ImapGetMessages = withAlias(imapReads.getMessages.input);
-export const ImapStageAttachment = withAlias(imapStageAttachment.input);
-
-const operation = <const Op extends string, Args extends Schema.Top, Output extends Schema.Top>(
-  op: Op,
-  args: Args,
-  response: Output
-) =>
-  ({
-    request: Schema.Struct({ op: Schema.Literal(op), args }),
-    response,
-    kind: "integration"
-  }) as const;
-
-/**
- * The runtime operations, flat as the runtime and dev-read grammar take them. Each result encodes
- * through its operation's own schema, so a field outside it never leaves the host.
- */
-export const imapOperations = {
-  "imap.listFolders": operation("imap.listFolders", ImapListFolders, imapReads.listFolders.output),
-  "imap.folderStatus": operation(
-    "imap.folderStatus",
-    ImapFolderStatus,
-    imapReads.folderStatus.output
-  ),
-  "imap.scanMessages": operation(
-    "imap.scanMessages",
-    ImapScanMessages,
-    imapReads.scanMessages.output
-  ),
-  "imap.listMessages": operation(
-    "imap.listMessages",
-    ImapListMessages,
-    imapReads.listMessages.output
-  ),
-  "imap.searchMessages": operation(
-    "imap.searchMessages",
-    ImapSearchMessages,
-    imapReads.searchMessages.output
-  ),
-  "imap.getMessages": operation("imap.getMessages", ImapGetMessages, imapReads.getMessages.output),
-  "imap.stageAttachment": operation(
-    "imap.stageAttachment",
-    ImapStageAttachment,
-    imapStageAttachment.output
-  )
-} as const;
+export const imapWire = integrationWire({
+  name: "imap",
+  label: "IMAP",
+  operations: {
+    listFolders: {
+      op: "imap.listFolders",
+      access: "read",
+      input: listFoldersInput,
+      guest: Schema.Struct({ connection: DefinitionName }),
+      output: Schema.Struct({
+        ok: Schema.Literal(true),
+        folders: Schema.Array(ImapFolderEntry),
+        /** Whether the mailbox has more folders than one answer holds. */
+        truncated: Schema.Boolean
+      }),
+      argsLimitId: "runtime.imap.bytes",
+      liveDev: true
+    },
+    folderStatus: {
+      op: "imap.folderStatus",
+      access: "read",
+      input: folderStatusInput,
+      guest: withAlias(folderStatusInput),
+      output: Schema.Struct({
+        ok: Schema.Literal(true),
+        messages: Count,
+        unseen: Count,
+        uidValidity: ImapUidValidity,
+        uidNext: NzNumber
+      }),
+      argsLimitId: "runtime.imap.bytes",
+      liveDev: true
+    },
+    scanMessages: {
+      op: "imap.scanMessages",
+      access: "read",
+      input: scanMessagesInput,
+      guest: withAlias(scanMessagesInput),
+      output: Schema.Struct({ ...pageFields, checkpoint: Schema.String }),
+      argsLimitId: "runtime.imap.bytes",
+      liveDev: true
+    },
+    listMessages: {
+      op: "imap.listMessages",
+      access: "read",
+      input: listMessagesInput,
+      guest: withAlias(listMessagesInput),
+      output: Schema.Struct(pageFields),
+      argsLimitId: "runtime.imap.bytes",
+      liveDev: true
+    },
+    searchMessages: {
+      op: "imap.searchMessages",
+      access: "read",
+      input: searchMessagesInput,
+      guest: withAlias(searchMessagesInput),
+      output: Schema.Struct(pageFields),
+      argsLimitId: "runtime.imap.bytes",
+      liveDev: true
+    },
+    getMessages: {
+      op: "imap.getMessages",
+      access: "read",
+      input: getMessagesInput,
+      guest: withAlias(getMessagesInput),
+      output: Schema.Struct({
+        ok: Schema.Literal(true),
+        messages: Schema.Array(Schema.Union([ImapMessage, ImapUnread]))
+      }),
+      argsLimitId: "runtime.imap.bytes",
+      liveDev: true
+    },
+    stageAttachment: {
+      op: "imap.stageAttachment",
+      access: "read",
+      input: imapStageAttachment.input,
+      guest: withAlias(imapStageAttachment.input),
+      output: imapStageAttachment.output,
+      argsLimitId: "runtime.imap.bytes"
+    }
+  }
+});
+export const imapReads = Struct.omit(imapWire.operations, ["stageAttachment"]);
+export type ImapRead = keyof typeof imapReads;
+export const ImapListFolders = imapReads.listFolders.guest;
+export const ImapFolderStatus = imapReads.folderStatus.guest;
+export const ImapScanMessages = imapReads.scanMessages.guest;
+export const ImapListMessages = imapReads.listMessages.guest;
+export const ImapSearchMessages = imapReads.searchMessages.guest;
+export const ImapGetMessages = imapReads.getMessages.guest;
+export const ImapStageAttachment = imapWire.operations.stageAttachment.guest;
+export const imapOperations = wireRuntimeOperations(imapWire.operations);
 export type ImapOperation = keyof typeof imapOperations;

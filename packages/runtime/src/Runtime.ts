@@ -10,6 +10,9 @@ import {
   RuntimePrincipal,
   runtimeBodyLimit,
   runtimeBodyLimitId,
+  runtimeBodyBounds,
+  integrationByteLimitIds,
+  integrationArgsLimitIds,
   WIRE_VERSION,
   runtimeOperations,
   type RuntimeCode,
@@ -124,12 +127,7 @@ export class TooLarge extends Schema.TaggedError<TooLarge>()("TooLarge", {
     "runtime.call.bytes",
     "runtime.row.bytes",
     "runtime.batch.bytes",
-    "runtime.postgres.bytes",
-    "runtime.posthog.bytes",
-    "runtime.pidgeon.bytes",
-    "runtime.attio.bytes",
-    "runtime.imap.bytes",
-    "runtime.github.bytes",
+    ...integrationArgsLimitIds,
     "tier2.args.bytes",
     "runtime.result.bytes",
     "runtime.file.bytes",
@@ -440,12 +438,14 @@ export const config = Effect.all({
   callBytes: ContractLimits.get("runtime.call.bytes"),
   rowBytes: byteLimits.rowBytes,
   batchBytes: byteLimits.batchBytes,
-  postgresBytes: ContractLimits.get("runtime.postgres.bytes"),
-  posthogBytes: ContractLimits.get("runtime.posthog.bytes"),
-  pidgeonBytes: ContractLimits.get("runtime.pidgeon.bytes"),
-  attioBytes: ContractLimits.get("runtime.attio.bytes"),
-  imapBytes: ContractLimits.get("runtime.imap.bytes"),
-  githubBytes: ContractLimits.get("runtime.github.bytes"),
+  ...(Object.fromEntries(
+    Object.entries(integrationByteLimitIds).map(([key, limitId]) => [
+      key,
+      ContractLimits.get(limitId)
+    ])
+  ) as {
+    readonly [K in keyof typeof integrationByteLimitIds]: Effect.Effect<number>;
+  }),
   serverArgsBytes: ContractLimits.get("tier2.args.bytes"),
   fileBytes: byteLimits.fileBytes,
   mutationDeadlineMs: ContractLimits.get("runtime.mutation.deadline"),
@@ -548,35 +548,11 @@ export const make = (
     const origin = options.origin;
     let draining = false;
     const bodyLimit = (op: string) => runtimeBodyLimit(op, settings);
-    const maxCallBytes = Math.max(
-      settings.rowBytes + settings.callBytes,
-      settings.batchBytes + settings.callBytes,
-      settings.postgresBytes,
-      settings.posthogBytes,
-      settings.pidgeonBytes,
-      settings.attioBytes,
-      settings.imapBytes,
-      settings.githubBytes,
-      settings.serverArgsBytes + settings.callBytes
+    const widest = runtimeBodyBounds(settings).reduce((largest, next) =>
+      next.maxBytes > largest.maxBytes ? next : largest
     );
-    const maxCallLimitId =
-      maxCallBytes === settings.batchBytes + settings.callBytes
-        ? "runtime.batch.bytes"
-        : maxCallBytes === settings.rowBytes + settings.callBytes
-          ? "runtime.row.bytes"
-          : maxCallBytes === settings.serverArgsBytes + settings.callBytes
-            ? "tier2.args.bytes"
-            : maxCallBytes === settings.postgresBytes
-              ? "runtime.postgres.bytes"
-              : maxCallBytes === settings.posthogBytes
-                ? "runtime.posthog.bytes"
-                : maxCallBytes === settings.pidgeonBytes
-                  ? "runtime.pidgeon.bytes"
-                  : maxCallBytes === settings.attioBytes
-                    ? "runtime.attio.bytes"
-                    : maxCallBytes === settings.imapBytes
-                      ? "runtime.imap.bytes"
-                      : "runtime.github.bytes";
+    const maxCallBytes = widest.maxBytes;
+    const maxCallLimitId = widest.limitId;
 
     const dispatch = <A>(
       input: typeof RuntimeEnvelope.Type,

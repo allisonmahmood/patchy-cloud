@@ -31,15 +31,11 @@ export const pidgeon: {
   readonly metadata?: typeof metadata;
   readonly operations: typeof operations;
   readonly generate: typeof generate;
-  readonly live?: ReadonlyArray<keyof typeof operations>;
 } = defineIntegration({
   name: "pidgeon",
   modes: ["company"],
   credentials: Source.Credentials,
   metadata,
   operations,
-  generate,
-  // Mail a builder's agent invents never resembles a company's: dev reads the real inbox. Its
-  // writes never run live in dev; `patchy dev` simulates them.
-  live: ["read"]
+  generate
 });

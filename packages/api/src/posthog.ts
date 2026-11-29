@@ -1,3 +1,4 @@
+import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 import * as Schema from "effect/Schema";
 import { PostgresRows, PostgresShape } from "./postgres.js";
 import { DefinitionName, PostgresText } from "./schemas.js";
@@ -28,10 +29,19 @@ const queryFields = {
 export const PostHogQuery = Schema.Struct({ connection: DefinitionName, ...queryFields });
 /** A `patchy dev` read's arguments: the repo's alias routed it locally and stays there. */
 export const PostHogDevQuery = Schema.Struct(queryFields);
-export const posthogOperations = {
-  "posthog.query": {
-    request: Schema.Struct({ op: Schema.Literal("posthog.query"), args: PostHogQuery }),
-    response: PostgresRows,
-    kind: "integration"
+export const posthogWire = integrationWire({
+  name: "posthog",
+  label: "PostHog",
+  operations: {
+    query: {
+      op: "posthog.query",
+      access: "read",
+      input: PostHogDevQuery,
+      guest: PostHogQuery,
+      output: PostgresRows,
+      argsLimitId: "runtime.posthog.bytes",
+      liveDev: true
+    }
   }
-} as const;
+});
+export const posthogOperations = wireRuntimeOperations(posthogWire.operations);

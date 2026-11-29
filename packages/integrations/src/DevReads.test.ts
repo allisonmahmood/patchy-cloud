@@ -1,3 +1,5 @@
+import { liveDevRows } from "@patchy/api";
+import { registry } from "@patchy/limits/registry";
 // @effect-diagnostics nodeBuiltinImport:off -- A stub answers on a real socket, as a proxy would.
 import { createHash } from "node:crypto";
 import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
@@ -512,6 +514,20 @@ const devCalls = Effect.gen(function* () {
 it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
   "PostHog reads in patchy dev",
   (it) => {
+    it.effect("every live integration's oversized arguments name its wire row's limit", () =>
+      Effect.gen(function* () {
+        const found = yield* connection;
+        for (const row of new Map(liveDevRows.map((row) => [row.argsLimitId, row])).values()) {
+          const result = yield* door({
+            op: row.op,
+            connection: { id: found.id, handle: found.handle },
+            args: { padding: "x".repeat(registry[row.argsLimitId].default + 1) }
+          });
+          assert.strictEqual(result.status, 413);
+          assert.include(refusal(result.body), { code: "too_large", limitId: row.argsLimitId });
+        }
+      })
+    );
     it.effect(
       "both dev viewers read real rows as the machine's person, logged as a dev call",
       () =>

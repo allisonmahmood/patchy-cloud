@@ -7,3 +7,5 @@ packages/core/src/generated/
 scripts/dev/eval-calibration/
 # A patch page built with an older patchy/hotkeys, kept exactly as built.
 test/browser-tier1/hotkeys-0.38.html
+# Frozen wire schemas rendered from main; compared byte for byte.
+packages/api/src/test/fixtures/integration-wire-main/

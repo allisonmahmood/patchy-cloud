@@ -26,3 +26,6 @@ export * from "./canonicalArgs.js";
 export * as GuestProtocol from "./guest.js";
 export * from "./install.js";
 export * from "./cli.js";
+
+export * from "./integrationWire.js";
+export * from "./integrationWires.js";

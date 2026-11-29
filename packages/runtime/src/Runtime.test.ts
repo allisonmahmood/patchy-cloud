@@ -1,3 +1,5 @@
+import { integrationRows } from "@patchy/api";
+import { registry } from "@patchy/limits/registry";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -783,3 +785,38 @@ it.effect("raw uploads read bytes only after admission and a pending mutation lo
     )
   )
 );
+
+it.effect("every integration's host size refusal names its wire row's limit", () => {
+  const rows = [...new Map(integrationRows.map((row) => [row.argsLimitId, row])).values()];
+  return Effect.gen(function* () {
+    const api = yield* Fixtures.client;
+    for (const row of rows) {
+      const response = yield* api.call({
+        payload: envelope(row.op, { padding: "x".repeat(registry[row.argsLimitId].default + 1) }),
+        headers: authenticatedHeaders(),
+        responseMode: "response-only"
+      });
+      assert.strictEqual(response.status, 413);
+      assert.include(decodeFailure(yield* response.json), {
+        code: "too_large",
+        limitId: row.argsLimitId
+      });
+    }
+  }).pipe(
+    Effect.provide(
+      Fixtures.layer(
+        Object.fromEntries(
+          rows.map((row) => [
+            row.op,
+            {
+              kind: "integration" as const,
+              access: row.access,
+              argsLimitId: row.argsLimitId,
+              run: () => Effect.die("An oversized operation must never run")
+            }
+          ])
+        )
+      )
+    )
+  );
+});

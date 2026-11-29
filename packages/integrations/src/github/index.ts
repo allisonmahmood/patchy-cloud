@@ -35,30 +35,13 @@ export const github: {
   readonly metadata?: typeof metadata;
   readonly operations: typeof operations;
   readonly generate: typeof generate;
-  readonly live?: ReadonlyArray<keyof typeof operations>;
 } = defineIntegration({
   name: "github",
   modes: ["company"],
   credentials: Connection.Credentials,
   metadata,
   operations,
-  generate,
-  // Invented CI runs, logs and pull requests never resemble a company's: dev reads the real
-  // repositories, and nothing on GitHub can be changed through Patchy.
-  live: [
-    "listRepos",
-    "getRepo",
-    "listWorkflows",
-    "listRuns",
-    "getRun",
-    "listJobs",
-    "getJobLog",
-    "listChecks",
-    "listPulls",
-    "getPull",
-    "listPullFiles",
-    "listPullReviews"
-  ]
+  generate
 });
 
 /** GitHub's source, its call seam and its sign-in flows, sharing one source and its slots. */

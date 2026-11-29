@@ -1,0 +1,3568 @@
+{
+  "dialect": "draft-2020-12",
+  "schema": {
+    "$ref": "#/$defs/RuntimeRequest"
+  },
+  "definitions": {
+    "HandlerSchema": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "text",
+                "integer",
+                "number",
+                "boolean",
+                "timestamp",
+                "json"
+              ]
+            },
+            "optional": {
+              "type": "boolean",
+              "enum": [
+                true
+              ]
+            },
+            "description": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "object"
+              ]
+            },
+            "fields": {
+              "type": "object",
+              "additionalProperties": {
+                "$ref": "#/$defs/HandlerSchema"
+              }
+            },
+            "optional": {
+              "type": "boolean",
+              "enum": [
+                true
+              ]
+            },
+            "description": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "fields"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "array"
+              ]
+            },
+            "element": {
+              "$ref": "#/$defs/HandlerSchema"
+            },
+            "optional": {
+              "type": "boolean",
+              "enum": [
+                true
+              ]
+            },
+            "description": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "element"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "enum"
+              ]
+            },
+            "values": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "optional": {
+              "type": "boolean",
+              "enum": [
+                true
+              ]
+            },
+            "description": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "values"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "nullable"
+              ]
+            },
+            "value": {
+              "$ref": "#/$defs/HandlerSchema"
+            },
+            "optional": {
+              "type": "boolean",
+              "enum": [
+                true
+              ]
+            },
+            "description": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "value"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "row"
+              ]
+            },
+            "table": {
+              "type": "string"
+            },
+            "optional": {
+              "type": "boolean",
+              "enum": [
+                true
+              ]
+            },
+            "description": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "table"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "enum": [
+                "fileHandle",
+                "upload"
+              ]
+            },
+            "optional": {
+              "type": "boolean",
+              "enum": [
+                true
+              ]
+            },
+            "description": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "additionalProperties": true
+        }
+      ]
+    },
+    "RuntimeRequest": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "postgres.list"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "relation": {
+                  "type": "object",
+                  "properties": {
+                    "schema": {
+                      "type": "string",
+                      "maxLength": 63
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 63
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "name"
+                  ],
+                  "additionalProperties": true
+                },
+                "eq": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "range": {
+                  "type": "object",
+                  "properties": {
+                    "column": {
+                      "type": "string",
+                      "maxLength": 63
+                    },
+                    "gt": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "gte": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "lt": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "lte": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "column"
+                  ],
+                  "additionalProperties": true
+                },
+                "orderBy": {
+                  "type": "object",
+                  "properties": {
+                    "column": {
+                      "type": "string",
+                      "maxLength": 63
+                    },
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "asc",
+                        "desc"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "column",
+                    "direction"
+                  ],
+                  "additionalProperties": true
+                },
+                "select": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 63
+                  },
+                  "minItems": 1
+                },
+                "limit": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "connection",
+                "relation"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "postgres.get"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "relation": {
+                  "type": "object",
+                  "properties": {
+                    "schema": {
+                      "type": "string",
+                      "maxLength": 63
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 63
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "name"
+                  ],
+                  "additionalProperties": true
+                },
+                "key": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "connection",
+                "relation",
+                "key"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "postgres.getMany"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "relation": {
+                  "type": "object",
+                  "properties": {
+                    "schema": {
+                      "type": "string",
+                      "maxLength": 63
+                    },
+                    "name": {
+                      "type": "string",
+                      "maxLength": 63
+                    }
+                  },
+                  "required": [
+                    "schema",
+                    "name"
+                  ],
+                  "additionalProperties": true
+                },
+                "keys": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": true
+                  }
+                }
+              },
+              "required": [
+                "connection",
+                "relation",
+                "keys"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "postgres.query"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "sql": {
+                  "type": "string"
+                },
+                "params": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "number"
+                            },
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                "shape": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "connection",
+                "sql",
+                "params",
+                "shape"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "posthog.query"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "query": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "values": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "shape": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "connection",
+                "name",
+                "query",
+                "shape"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "pidgeon.read"
+              ]
+            },
+            "args": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "threads.list"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "open",
+                            "waiting",
+                            "resolved",
+                            "human_review"
+                          ]
+                        },
+                        "folder": {
+                          "type": "string",
+                          "enum": [
+                            "inbox",
+                            "archive",
+                            "spam",
+                            "trash"
+                          ]
+                        },
+                        "labelId": {
+                          "type": "string"
+                        },
+                        "limit": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100
+                        },
+                        "cursor": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "threads.get"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "cursor": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "messages.get"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "messages.search"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "properties": {
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "limit": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100
+                        },
+                        "cursor": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 1024
+                        }
+                      },
+                      "required": [
+                        "text"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "labels.list"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "pidgeon.write"
+              ]
+            },
+            "args": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "messages.reply"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100000
+                        },
+                        "cc": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 320
+                          },
+                          "maxItems": 50
+                        },
+                        "idempotencyKey": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "text",
+                        "idempotencyKey"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "messages.send"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "properties": {
+                        "to": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 320
+                          },
+                          "maxItems": 50,
+                          "minItems": 1
+                        },
+                        "cc": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "maxLength": 320
+                          },
+                          "maxItems": 50
+                        },
+                        "subject": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 500
+                        },
+                        "text": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 100000
+                        },
+                        "idempotencyKey": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "to",
+                        "subject",
+                        "text",
+                        "idempotencyKey"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "threads.update"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "open",
+                            "waiting",
+                            "resolved",
+                            "human_review"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "status"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "threads.label"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "labelId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "labelId"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string"
+                    },
+                    "operation": {
+                      "type": "string",
+                      "enum": [
+                        "threads.unlabel"
+                      ]
+                    },
+                    "input": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "labelId": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "labelId"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "operation",
+                    "input"
+                  ],
+                  "additionalProperties": true
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "attio.listRecords"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "object": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "eq": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "contains": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "range": {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "gt": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 10000
+                        }
+                      ]
+                    },
+                    "gte": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 10000
+                        }
+                      ]
+                    },
+                    "lt": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 10000
+                        }
+                      ]
+                    },
+                    "lte": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 10000
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "attribute"
+                  ],
+                  "additionalProperties": true
+                },
+                "orderBy": {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "asc",
+                        "desc"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "attribute"
+                  ],
+                  "additionalProperties": true
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 500
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                }
+              },
+              "required": [
+                "connection",
+                "object"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "attio.getRecord"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "object": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection",
+                "object",
+                "id"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "attio.getManyRecords"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "object": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 500
+                }
+              },
+              "required": [
+                "connection",
+                "object",
+                "ids"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "attio.listEntries"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "list": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "eq": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "contains": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "range": {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "gt": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 10000
+                        }
+                      ]
+                    },
+                    "gte": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 10000
+                        }
+                      ]
+                    },
+                    "lt": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 10000
+                        }
+                      ]
+                    },
+                    "lte": {
+                      "anyOf": [
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 10000
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "attribute"
+                  ],
+                  "additionalProperties": true
+                },
+                "orderBy": {
+                  "type": "object",
+                  "properties": {
+                    "attribute": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 256
+                    },
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "asc",
+                        "desc"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "attribute"
+                  ],
+                  "additionalProperties": true
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 500
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2048
+                },
+                "parent": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "object": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 256
+                        },
+                        "id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "object",
+                        "id"
+                      ],
+                      "additionalProperties": true
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "connection",
+                "list"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "attio.getEntry"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "list": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection",
+                "list",
+                "id"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "attio.listMembers"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "imap.listFolders"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "imap.folderStatus"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "folder": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "connection",
+                "folder"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "imap.scanMessages"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "folder": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "since": {
+                  "type": "string"
+                },
+                "after": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "connection",
+                "folder"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "imap.listMessages"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "folder": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "connection",
+                "folder"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "imap.searchMessages"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "folder": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                },
+                "from": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "to": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "subject": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 256
+                },
+                "since": {
+                  "type": "string"
+                },
+                "before": {
+                  "type": "string"
+                },
+                "unseen": {
+                  "type": "boolean"
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "connection",
+                "folder"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "imap.getMessages"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "refs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "connection": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128
+                      },
+                      "folder": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 1024
+                      },
+                      "uidValidity": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      },
+                      "uid": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 4294967295
+                      }
+                    },
+                    "required": [
+                      "connection",
+                      "folder",
+                      "uidValidity",
+                      "uid"
+                    ],
+                    "additionalProperties": true
+                  },
+                  "minItems": 1,
+                  "maxItems": 25
+                }
+              },
+              "required": [
+                "connection",
+                "refs"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "imap.stageAttachment"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "ref": {
+                  "type": "object",
+                  "properties": {
+                    "connection": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 128
+                    },
+                    "folder": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1024
+                    },
+                    "uidValidity": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 4294967295
+                    },
+                    "uid": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 4294967295
+                    }
+                  },
+                  "required": [
+                    "connection",
+                    "folder",
+                    "uidValidity",
+                    "uid"
+                  ],
+                  "additionalProperties": true
+                },
+                "part": {
+                  "type": "string",
+                  "maxLength": 64
+                }
+              },
+              "required": [
+                "connection",
+                "ref",
+                "part"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.listRepos"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "connection"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.getRepo"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                }
+              },
+              "required": [
+                "connection",
+                "repo"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.listWorkflows"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                }
+              },
+              "required": [
+                "connection",
+                "repo"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.listRuns"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "branch": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                "sha": {
+                  "type": "string"
+                },
+                "workflow": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "string",
+                      "maxLength": 255
+                    }
+                  ]
+                },
+                "event": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "queued",
+                    "in_progress",
+                    "completed",
+                    "requested",
+                    "waiting",
+                    "pending",
+                    "action_required",
+                    "cancelled",
+                    "failure",
+                    "neutral",
+                    "skipped",
+                    "stale",
+                    "success",
+                    "timed_out"
+                  ]
+                },
+                "created": {
+                  "type": "object",
+                  "properties": {
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "connection",
+                "repo"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.getRun"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "runId": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "connection",
+                "repo",
+                "runId"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.listJobs"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "runId": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "connection",
+                "repo",
+                "runId"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.getJobLog"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "jobId": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "connection",
+                "repo",
+                "jobId"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.listChecks"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "ref": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                }
+              },
+              "required": [
+                "connection",
+                "repo",
+                "ref"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.listPulls"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "state": {
+                  "type": "string",
+                  "enum": [
+                    "open",
+                    "closed",
+                    "all"
+                  ]
+                },
+                "base": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 255
+                },
+                "head": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 356
+                },
+                "orderBy": {
+                  "type": "object",
+                  "properties": {
+                    "field": {
+                      "type": "string",
+                      "enum": [
+                        "created",
+                        "updated",
+                        "popularity",
+                        "long-running"
+                      ]
+                    },
+                    "direction": {
+                      "type": "string",
+                      "enum": [
+                        "asc",
+                        "desc"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "field"
+                  ],
+                  "additionalProperties": true
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "connection",
+                "repo"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.getPull"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                }
+              },
+              "required": [
+                "connection",
+                "repo",
+                "number"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.listPullFiles"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 100
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1024
+                }
+              },
+              "required": [
+                "connection",
+                "repo",
+                "number"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "github.listPullReviews"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                }
+              },
+              "required": [
+                "connection",
+                "repo",
+                "number"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "models.decide"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "input": {},
+                "questions": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "connection",
+                "input",
+                "questions"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "models.generate"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "connection": {
+                  "type": "string"
+                },
+                "instructions": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "input": {},
+                "maxOutputTokens": {
+                  "type": "integer",
+                  "minimum": 16,
+                  "maximum": 4000
+                },
+                "output": {
+                  "$ref": "#/$defs/HandlerSchema"
+                }
+              },
+              "required": [
+                "connection",
+                "input",
+                "maxOutputTokens"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "server.call"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "handler": {
+                  "type": "string"
+                },
+                "args": {
+                  "type": "object"
+                },
+                "mutationKey": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "handler",
+                "args"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "me"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "members.list"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "members.search"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "type": "string"
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "text"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "members.get"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "members.getMany"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "ids"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "tables.get"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "table",
+                "id"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "tables.getMany"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "table",
+                "ids"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "tables.list"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "index": {
+                  "type": "string"
+                },
+                "eq": {
+                  "type": "object"
+                },
+                "range": {
+                  "type": "object",
+                  "properties": {
+                    "column": {
+                      "type": "string"
+                    },
+                    "gt": {},
+                    "gte": {},
+                    "lt": {},
+                    "lte": {}
+                  },
+                  "required": [
+                    "column"
+                  ],
+                  "additionalProperties": true
+                },
+                "order": {
+                  "type": "string",
+                  "enum": [
+                    "asc",
+                    "desc"
+                  ]
+                },
+                "limit": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "table"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "shared.get"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "alias": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "alias",
+                "id"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "shared.getMany"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "alias": {
+                  "type": "string"
+                },
+                "ids": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "alias",
+                "ids"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "shared.list"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "alias": {
+                  "type": "string"
+                },
+                "index": {
+                  "type": "string"
+                },
+                "eq": {
+                  "type": "object"
+                },
+                "range": {
+                  "type": "object",
+                  "properties": {
+                    "column": {
+                      "type": "string"
+                    },
+                    "gt": {},
+                    "gte": {},
+                    "lt": {},
+                    "lte": {}
+                  },
+                  "required": [
+                    "column"
+                  ],
+                  "additionalProperties": true
+                },
+                "order": {
+                  "type": "string",
+                  "enum": [
+                    "asc",
+                    "desc"
+                  ]
+                },
+                "limit": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "alias"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "tables.insert"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "row": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "table",
+                "row"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "tables.insertMany"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "rows": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                }
+              },
+              "required": [
+                "table",
+                "rows"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "tables.update"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "patch": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "table",
+                "id",
+                "patch"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "tables.delete"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "table": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "table",
+                "id"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "files.put"
+              ]
+            },
+            "args": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "store": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "contentType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "store",
+                    "name",
+                    "contentType"
+                  ],
+                  "additionalProperties": true
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "store": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "upload": {
+                      "type": "object",
+                      "properties": {
+                        "token": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "size": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "contentType": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "token",
+                        "size",
+                        "contentType"
+                      ],
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "store",
+                    "name",
+                    "upload"
+                  ],
+                  "additionalProperties": true
+                }
+              ]
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "files.stage"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "contentType": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "contentType"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "files.discard"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "upload": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "contentType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "size",
+                    "contentType"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "upload"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "files.inspectUpload"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "upload": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "size": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "contentType": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "size",
+                    "contentType"
+                  ],
+                  "additionalProperties": true
+                }
+              },
+              "required": [
+                "upload"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "files.get"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "store": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "store",
+                "name"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "files.redeem"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "handle": {
+                  "type": "string",
+                  "minLength": 29,
+                  "maxLength": 57
+                }
+              },
+              "required": [
+                "handle"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "files.list"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "store": {
+                  "type": "string"
+                },
+                "prefix": {
+                  "type": "string"
+                },
+                "limit": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "store"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "files.stat"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "store": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "store",
+                "name"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "shared.files.get"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "alias": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "alias",
+                "name"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "shared.files.list"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "alias": {
+                  "type": "string"
+                },
+                "prefix": {
+                  "type": "string"
+                },
+                "limit": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "cursor": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "alias"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "shared.files.stat"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "alias": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "alias",
+                "name"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "enum": [
+                "files.delete"
+              ]
+            },
+            "args": {
+              "type": "object",
+              "properties": {
+                "store": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "store",
+                "name"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "op",
+            "args"
+          ],
+          "additionalProperties": true
+        }
+      ]
+    }
+  }
+}

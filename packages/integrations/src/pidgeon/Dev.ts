@@ -8,7 +8,7 @@
  */
 import {
   type DeclarationMetadata,
-  PidgeonRead,
+  pidgeonWire,
   PidgeonWrite,
   pidgeonReads,
   type PidgeonReadOperation,
@@ -21,7 +21,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import * as HttpClient from "effect/http/HttpClient";
+import { readHandlers } from "../DevReadHandlers.js";
 import * as DevDoor from "../DevDoor.js";
 import { ConnectionNotDeclared, ReadOnly, recorded } from "./Operations.js";
 
@@ -60,7 +60,6 @@ export const handlers = Effect.fn("PidgeonDev.handlers")(function* (
   connections: (typeof DeclarationMetadata.Type)["pidgeon"],
   simulated: (write: Simulated) => Effect.Effect<void>
 ) {
-  const http = yield* HttpClient.HttpClient;
   const cryptography = yield* Cryptography.Cryptography;
   /** A send or reply as Patchy answers one it sent, to no one. */
   const sent = Effect.gen(function* (): Effect.fn.Return<typeof PidgeonSent.Type> {
@@ -83,27 +82,12 @@ export const handlers = Effect.fn("PidgeonDev.handlers")(function* (
     return { binding, declaration };
   });
   return {
-    "pidgeon.read": Runtime.handler(
-      {
-        kind: "integration",
-        access: "read",
-        argsLimitId: "runtime.pidgeon.bytes",
-        input: PidgeonRead,
-        output: Schema.Json
-      },
-      Effect.fn("PidgeonDev.read")(function* ({ connection: alias, ...read }) {
-        const { declaration } = yield* declared(alias);
-        return yield* DevDoor.read(
-          instance,
-          {
-            op: "pidgeon.read",
-            connection: { id: declaration.id, handle: declaration.handle },
-            args: read
-          },
-          answers[read.operation]
-        ).pipe(Effect.provideService(HttpClient.HttpClient, http));
-      })
-    ),
+    ...(yield* readHandlers(pidgeonWire, {
+      instance,
+      notDeclared: () => new ConnectionNotDeclared({}),
+      decode: (args, value) =>
+        answers[(args as { readonly operation: PidgeonReadOperation }).operation](value)
+    })),
     "pidgeon.write": Runtime.handler(
       {
         kind: "integration",
