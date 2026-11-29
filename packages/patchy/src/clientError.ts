@@ -1,4 +1,9 @@
 import type { IntegrationName } from "./integrationNames.generated.js";
+import type {
+  ConnectionChangedReason,
+  IntegrationAccessReason,
+  WriteOperation
+} from "./integrationOperations.generated.js";
 
 /** Lightweight runtime-code contract; the browser acceptance test checks it against packages/api. */
 export const errorCodes = {
@@ -262,16 +267,6 @@ type ProviderErrorDetails<
                         }
                       : Readonly<Record<string, unknown>>;
 
-// Keep the packed SDK independent of the host schema graph. The client error tests
-// check these literal types against the API wire tables.
-type WriteOperation =
-  "pidgeon.write" | "notion.create" | "notion.update" | "notion.trash" | "notion.restore";
-type IntegrationAccessReason =
-  | "read_only_action"
-  | "read_only_connection"
-  | "connection_paused"
-  | "connection_removed"
-  | "owner_cannot_use";
 type ExistingReason<D> = string extends keyof D
   ? string
   : D extends { readonly reason?: infer Reason }
@@ -280,7 +275,7 @@ type ExistingReason<D> = string extends keyof D
 type SharedDetails<C extends ErrorCode, D> = C extends "access_denied"
   ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | IntegrationAccessReason }
   : C extends "source_unavailable"
-    ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | "connection_changed" }
+    ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | ConnectionChangedReason }
     : D;
 
 type NotionDetails<C extends ErrorCode> = C extends "shape_mismatch"

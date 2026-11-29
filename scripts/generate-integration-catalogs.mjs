@@ -4,8 +4,10 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import { integrations } from "./integration-manifest.mjs";
 import { renderApi } from "./integration-catalogs/api.mjs";
+import { loadWires } from "./integration-catalogs/wires.mjs";
 
-export const renderCatalogs = async (entries = integrations) => {
+/** Renders every catalog; `wires` is what the entries' wire tables declare (see `loadWires`). */
+export const renderCatalogs = async (entries = integrations, wires = loadWires(entries)) => {
   if (new Set(entries.map(({ name }) => name)).size !== entries.length)
     throw new Error("Duplicate integration name in manifest.");
   for (const { name, symbol } of entries)
@@ -26,7 +28,7 @@ export const renderCatalogs = async (entries = integrations) => {
     ["testing", "renderTesting"]
   ]) {
     const renderer = await import(`./integration-catalogs/${file}.mjs`);
-    for (const [name, source] of renderer[exported](entries)) {
+    for (const [name, source] of renderer[exported](entries, wires)) {
       if (outputs.has(name)) throw new Error(`Duplicate generated catalog: ${name}`);
       outputs.set(name, source);
     }

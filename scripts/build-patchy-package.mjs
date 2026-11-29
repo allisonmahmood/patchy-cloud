@@ -315,6 +315,15 @@ try {
     });
     if (blocking.length > 0)
       throw new Error(`Published declarations failed to emit:\n${blocking.join("\n")}`);
+    // A workspace type the bundler couldn't inline reaches consumers as an import they can't
+    // resolve (TS2307), so the release refuses it here instead.
+    const leaked = output.filter(
+      (chunk) => chunk.type === "chunk" && /(?:from|import\()\s*["']@patchy\//.test(chunk.code)
+    );
+    if (leaked.length > 0)
+      throw new Error(
+        `Published declarations import a workspace package:\n${leaked.map((chunk) => chunk.fileName).join("\n")}`
+      );
   } finally {
     await declarations.close();
   }

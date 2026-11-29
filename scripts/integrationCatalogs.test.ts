@@ -9,6 +9,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { integrations } from "./integration-manifest.mjs";
 import { renderCatalogs } from "./generate-integration-catalogs.mjs";
+import { loadWires } from "./integration-catalogs/wires.mjs";
 
 class MissingDevelopmentExport extends Schema.TaggedError<MissingDevelopmentExport>()(
   "MissingDevelopmentExport",
@@ -262,7 +263,18 @@ it.effect(
         (directory) =>
           Effect.promise(() => rm(directory, { recursive: true, force: true })).pipe(Effect.orDie)
       );
-      const catalogs = yield* Effect.promise(() => renderCatalogs([...integrations, fake]));
+      // The fake's wire table exists only in memory, so its rows join the real tables' by hand.
+      const wires = loadWires(integrations);
+      const catalogs = yield* Effect.promise(() =>
+        renderCatalogs([...integrations, fake], {
+          ...wires,
+          rows: [
+            ...wires.rows,
+            { op: "fake.read", access: "read" },
+            { op: "fake.write", access: "write" }
+          ]
+        })
+      );
       const virtual = new Map<string, string>([
         ...[...catalogs].map(([file, source]) => [path.join(root, file), source] as const),
         ...Object.entries(sources).map(([file, source]) => [path.join(root, file), source] as const)
