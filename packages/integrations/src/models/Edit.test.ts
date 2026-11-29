@@ -508,10 +508,10 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
     () =>
       Effect.gen(function* () {
         const { owner, store, who, main, role } = yield* setup("edit-both");
-        const anthropic = yield* store.connectProvider({
+        const azure = yield* store.connectProvider({
           ...who,
-          provider: "anthropic",
-          credentials: Redacted.make("sk-ant-both")
+          provider: "azure-openai",
+          credentials: Models.azureCredentials({ resource: "juniper-ai", key: "azure-both" })
         });
         const team = yield* (yield* Teams.Teams).create({
           companyId: who.companyId,
@@ -566,28 +566,28 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
         });
         // The model's question, then the warning, then the save.
         assert.deepStrictEqual(
-          yield* saveThrough(role.id, narrowed(anthropic.id), narrowed(anthropic.id)),
+          yield* saveThrough(role.id, narrowed(azure.id), narrowed(azure.id)),
           [422, 409, 303]
         );
         // The warning first, then the question once the provider changes, then the save.
         assert.deepStrictEqual(
-          yield* saveThrough(replier.id, narrowed(main.id), narrowed(anthropic.id)),
+          yield* saveThrough(replier.id, narrowed(main.id), narrowed(azure.id)),
           [409, 422, 303]
         );
         // Another field's refusal between them keeps the answer already given.
         assert.deepStrictEqual(
           yield* saveThrough(
             summarizer.id,
-            narrowed(anthropic.id),
-            { ...narrowed(anthropic.id), description: "Writes\u0000notes" },
-            narrowed(anthropic.id)
+            narrowed(azure.id),
+            { ...narrowed(azure.id), description: "Writes\u0000notes" },
+            narrowed(azure.id)
           ),
           [422, 400, 409, 303]
         );
         for (const id of [role.id, replier.id, summarizer.id]) {
           const now = yield* store.get(who.companyId, id);
           assert.deepInclude(now.integration === "models" ? now.role : {}, {
-            providerId: anthropic.id,
+            providerId: azure.id,
             model: "gpt-5-mini"
           });
           assert.deepStrictEqual(yield* store.audience(who.companyId, id), {
@@ -601,10 +601,10 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
   it.effect("a confirmation lapses once the form stops asking what it confirmed", () =>
     Effect.gen(function* () {
       const { owner, store, who, main, role } = yield* setup("edit-withdrawn");
-      const anthropic = yield* store.connectProvider({
+      const azure = yield* store.connectProvider({
         ...who,
-        provider: "anthropic",
-        credentials: Redacted.make("sk-ant-withdrawn")
+        provider: "azure-openai",
+        credentials: Models.azureCredentials({ resource: "juniper-ai", key: "azure-withdrawn" })
       });
       const team = yield* (yield* Teams.Teams).create({
         companyId: who.companyId,
@@ -640,28 +640,28 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
       });
       assert.strictEqual(warned.status, 409);
       const asked = yield* save(role.id, warned.html, {
-        providerId: anthropic.id,
+        providerId: azure.id,
         model: "gpt-5-mini",
         ...toCompany
       });
       assert.strictEqual(asked.status, 422);
       assert.notProperty(hidden(asked.html), "acknowledged");
       const again = yield* save(role.id, asked.html, {
-        providerId: anthropic.id,
+        providerId: azure.id,
         model: "gpt-5-mini",
         ...toTeam
       });
       assert.strictEqual(again.status, 409);
       assert.deepStrictEqual(yield* store.audience(who.companyId, role.id), { kind: "company" });
-      // Asked about a provider, then another provider or model: the answer lapses, and the
+      // Asked about a provider, then another provider or deployment: the answer lapses, and the
       // question is asked again when the form asks it again.
       const first = yield* Pages.read(dialog(replier.id, "edit"), owner.user);
-      const onAnthropic = { providerId: anthropic.id, model: "gpt-5-mini", ...toCompany };
-      const question = yield* save(replier.id, first.html, onAnthropic);
+      const onAzure = { providerId: azure.id, model: "gpt-5-mini", ...toCompany };
+      const question = yield* save(replier.id, first.html, onAzure);
       assert.strictEqual(question.status, 422);
       for (const elsewhere of [
         { providerId: main.id, model: "gpt-5-mini" },
-        { providerId: anthropic.id, model: "claude-haiku-5-5" }
+        { providerId: azure.id, model: "notes-deployment" }
       ]) {
         const refused = yield* save(replier.id, question.html, {
           ...elsewhere,
@@ -670,7 +670,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
         });
         assert.strictEqual(refused.status, 400, elsewhere.model);
         assert.notProperty(hidden(refused.html), "modelFor", elsewhere.model);
-        const reasked = yield* save(replier.id, refused.html, onAnthropic);
+        const reasked = yield* save(replier.id, refused.html, onAzure);
         assert.strictEqual(reasked.status, 422, elsewhere.model);
       }
       const now = yield* store.get(who.companyId, replier.id);
@@ -877,6 +877,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           yield* posted(record(role.id, "disconnect")),
           yield* posted(record(role.id, "delete")),
           yield* posted(record(main.id, "rotate"), { key: "sk-former" }),
+          yield* posted(record(main.id, "check")),
           yield* posted(record(role.id, "edit"), {
             ...hidden(drawn.html),
             providerId: backup.id,

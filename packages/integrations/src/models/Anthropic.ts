@@ -34,9 +34,12 @@ import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import type * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import type * as Source from "./Source.js";
@@ -287,6 +290,47 @@ const sendable = (jsonSchema: unknown) => {
   );
 };
 
+// ---------- the key's check and its models ----------
+
+/** `GET /v1/models` as read: the ids of the models the key's workspace can use. */
+const ModelPage = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
+const decodeModelPage = Schema.decodeUnknownOption(Schema.fromJsonString(ModelPage));
+const listed = Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelPage(body)));
+/** The key as a bearer token with the API's version, as a call carries them. */
+const versioned: Wire.Credential = (request, key) =>
+  Result.map(Wire.bearer(request, key), (keyed) =>
+    HttpClientRequest.setHeader(keyed, "anthropic-version", VERSION)
+  );
+
+/**
+ * Anthropic's codes, from its errors page: a 403 is the key's permission, and an organization
+ * Anthropic has put on hold answers 400 with its own code. Its billing (a 402) and its spend cap
+ * on a 429 are the reading's own, read before these.
+ */
+const reads: Check.Reads = (status, error) =>
+  status === 400 && error?.code === "organization_on_hold" ? "access" : undefined;
+
+/**
+ * The check, which spends nothing: List Models (`GET /v1/models`, as many as one page holds),
+ * which generates no tokens and fills a text role's suggestions. Anthropic serves no decision
+ * role.
+ */
+const checking = (http: HttpClient.HttpClient, origin: string) => {
+  const list = (key: Redacted.Redacted<string>, ms: number) =>
+    Check.read(http, `${origin}/v1/models?limit=${Check.LISTED}`, key, versioned, listed, ms);
+  return {
+    check: (key) =>
+      Effect.flatMap(list(key, Check.CHECK_MS), (answer) => {
+        const refused = Check.refusalOf("anthropic", answer, listed, reads);
+        return refused === undefined ? Effect.void : Effect.fail(refused);
+      }),
+    models: (key) =>
+      Effect.map(list(key, Check.SUGGEST_MS), (answer) =>
+        Check.listed((answer.envelope?.data ?? []).map((model) => model.id))
+      )
+  } satisfies Pick<Source.Adapter, "check" | "models">;
+};
+
 /**
  * Anthropic's adapter over the process's HTTP client, at `origin`. A published call passes the
  * host's admission queue before it gets here.
@@ -392,5 +436,5 @@ export const make = Effect.fn("ModelsAnthropic.make")(function* (origin: string)
       );
     });
 
-  return { decide, generate } satisfies Source.Adapter;
+  return { decide, generate, ...checking(http, origin) } satisfies Source.Adapter;
 });

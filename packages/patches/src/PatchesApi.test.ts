@@ -3624,7 +3624,16 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
         "connection_not_connected",
         "A model role it declares is on a paused model provider. Ask a company administrator to resume the provider at /settings/integrations/models."
       );
-      yield* store.changeModels({ ...who, id: provider.id, change: { kind: "resume" } });
+      // A paused provider resumes only on a passing check of its key, as the Models page asks one.
+      const key = yield* store.providerKey(who.companyId, provider.id);
+      yield* store.changeModels({
+        ...who,
+        id: provider.id,
+        change: {
+          kind: "resume",
+          checked: { revision: key.credentialRevision, startedAt: key.startedAt }
+        }
+      });
       // A release that doesn't know the provider's integration can't reach it.
       const earlier = yield* SqlConnectionStore.knowing([
         "postgres",
