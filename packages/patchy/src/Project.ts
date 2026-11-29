@@ -170,6 +170,8 @@ const connectionNouns: { readonly [K in (typeof connectionKinds)[number]]: strin
 
 /** Where an admin resumes a model role or its provider, which a role's refusal names. */
 const modelsPage = "/settings/integrations/models";
+/** How a role's refusal ends when its provider is of an integration this server doesn't know. */
+const providerUnavailable = "model provider isn't available on this server.";
 
 const connectionAlias = (handle: string): string => {
   const alias = handle.replace(/-+([a-z0-9])/g, (_, char: string) => char.toUpperCase());
@@ -587,14 +589,15 @@ const refusal = (error: Api.ClientFailure, fallback: string) =>
       (error.code === "connection_not_connected" || error.code === "patch_not_openable")
     ) {
       const message = Api.refusalMessage(error, fallback);
-      // A model role's refusal names the Models page already; another address would send an
-      // admin to the wrong one.
+      // A model role's refusal names the Models page already, or says its provider isn't on this
+      // server, which no admin page fixes; another address would send an admin to the wrong one.
       return yield* new RejectedError({
         refusal: {
           ok: false,
-          error: message.includes(modelsPage)
-            ? message
-            : `${message}\nAsk an admin at ${instance.apiUrl}${error.code === "connection_not_connected" ? "/settings/integrations" : "/settings/people"}.`,
+          error:
+            message.includes(modelsPage) || message.endsWith(providerUnavailable)
+              ? message
+              : `${message}\nAsk an admin at ${instance.apiUrl}${error.code === "connection_not_connected" ? "/settings/integrations" : "/settings/people"}.`,
           code: error.code
         },
         cause: error

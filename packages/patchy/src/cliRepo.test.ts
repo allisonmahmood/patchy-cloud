@@ -710,11 +710,14 @@ describe("patch-repo commands", () => {
     const refusals = {
       triage:
         "Model role triage's model provider is paused. Ask an administrator to resume the provider at /settings/integrations/models.",
+      // No admin page fixes a provider this server doesn't know, so none is named after it.
+      unknown: "Model role triage's model provider isn't available on this server.",
       "sales-db":
         "Postgres connection sales-db is not connected. Ask an administrator at /settings/integrations."
     };
     for (const [target, refused] of [
       ["models/triage", refusals.triage],
+      ["models/triage", refusals.unknown],
       ["postgres/sales-db", refusals["sales-db"]]
     ] as const) {
       const instance = await stubInstance((request, respond, disconnect) => {
