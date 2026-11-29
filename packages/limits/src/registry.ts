@@ -1356,7 +1356,7 @@ export const registry = {
     unit: "nodes",
     scope: "viewer",
     measure:
-      "Fields, elements and enum values of a text call's typed output together, checked before it is converted. More is refused invalid_request",
+      "Parts of a text call's typed output together, the root, every field, element and nullable, and each enum value, checked before it is converted. More is refused invalid_request",
     refusal: null,
     overridable: false
   },

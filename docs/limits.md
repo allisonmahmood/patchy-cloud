@@ -158,7 +158,7 @@ Host-wide limits cannot have company overrides. Per-company admission counters r
 | `models.request.bytes` | contract | 1048576 | bytes | viewer | One provider request's body: instructions, input, questions and output schema together, measured as it would be sent | `too_large` | No | release |
 | `models.answer.bytes` | contract | 1048576 | bytes | viewer | One provider answer read after decompression, a refusal's body included; past it nothing is decoded | `too_large` | No | release |
 | `models.output.depth` | contract | 5 | levels | viewer | Nesting of a text call's typed output below its root object, checked before it is converted. Deeper is refused invalid_request | None | No | release |
-| `models.output.nodes` | contract | 500 | nodes | viewer | Fields, elements and enum values of a text call's typed output together, checked before it is converted. More is refused invalid_request | None | No | release |
+| `models.output.nodes` | contract | 500 | nodes | viewer | Parts of a text call's typed output together, the root, every field, element and nullable, and each enum value, checked before it is converted. More is refused invalid_request | None | No | release |
 | `models.send.floor` | contract | 2000 | milliseconds | viewer | Least time left in the action for a model call to be sent, checked immediately before dispatch; a call waiting for capacity gives up early enough to keep it | `timeout` | No | release |
 | `models.cutoff` | contract | 1000 | milliseconds | viewer | How long before the action's deadline Patchy closes a model call's connection, so the handler hears why | `timeout` | No | release |
 | `models.dev.calls.daily` | contract | 200 | calls | viewer | patchy dev model calls per company, person and UTC day by the database's clock, across every repo, each counted once its first check passes and before it waits for capacity or the provider hears it; a call with too little time left to be sent isn't counted | `rate_limited` | No | release |
@@ -252,7 +252,7 @@ Host-wide limits cannot have company overrides. Per-company admission counters r
 
 ## Generation for the server skill
 
-`renderServerSkillLimits()` from `@patchy/limits/render` generates the limits section for the `patchy-server` skill. `pnpm --filter @patchy/limits render-docs --skill` prints that section. The normal `render-docs` command updates this document, the checked-in snapshot at `packages/limits/generated/server-skill-limits.md`, and the marked section in `packages/sdk/skills/patchy-server/SKILL.md`; tests fail if any output is stale.
+`renderServerSkillLimits()` from `@patchy/limits/render` generates the limits section for the `patchy-server` skill, and `renderModelsSkillLimits()` the bounds section for the `patchy-models` skill. `pnpm --filter @patchy/limits render-docs --skill` prints the server's section. The normal `render-docs` command updates this document, the checked-in snapshot at `packages/limits/generated/server-skill-limits.md`, and the marked sections in `packages/sdk/skills/patchy-server/SKILL.md` and `packages/sdk/skills/patchy-models/SKILL.md`; tests fail if any output is stale.
 
 ## Units and settlement
 
