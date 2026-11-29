@@ -30,9 +30,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
+import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import type * as Source from "./Source.js";
@@ -78,7 +80,8 @@ const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(Envelope
 const ErrorBody = Schema.Struct({
   error: Schema.Struct({
     type: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    code: Schema.optionalKey(Schema.NullOr(Schema.String))
+    code: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    message: Schema.optionalKey(Schema.NullOr(Schema.String))
   })
 });
 const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody));
@@ -362,11 +365,80 @@ export const deciding =
  * OpenAI's adapter over the process's HTTP client, at `origin`. A published call passes the
  * host's admission queue before it gets here.
  */
+// ---------- the key's check and its models ----------
+
+/**
+ * `GET /v1/models` as read: its list envelope and the ids of the models the key can use; an
+ * answer without the envelope isn't one it documents.
+ */
+const ModelList = Schema.Struct({
+  object: Schema.Literal("list"),
+  data: Schema.Array(Schema.Struct({ id: Schema.String }))
+});
+const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
+/** The scope listing models needs, as OpenAI's roles and permissions guide names it. */
+const MODEL_READ = "api.model.read";
+/**
+ * The model list as read. A key without the scope it needs is answered `missing_scope`, or with
+ * no code and words naming the scope, which are marked `missing_scope` too; a refusal with a code
+ * keeps it, whatever its words. The words are read for that alone, never kept.
+ */
+const listed: Wire.Reading<typeof ModelList.Type> = {
+  ...Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body))),
+  refusal: (body, headers) => {
+    const read = reading.refusal(body, headers);
+    if (read.code !== undefined) return read;
+    const message = Option.getOrUndefined(decodeErrorBody(body))?.error.message;
+    return typeof message === "string" && message.includes(MODEL_READ)
+      ? { ...read, code: "missing_scope" }
+      : read;
+  }
+};
+
+/**
+ * OpenAI's codes, from its error codes guide and its roles and permissions guide: a key without
+ * the permission an endpoint needs, `/v1/models`'s `api.model.read`, is the key's permission; a
+ * 401 is the key only as `invalid_api_key`, since an organization's membership and a project's IP
+ * allowlist answer 401 too; a 403 is where Patchy calls from. Its spending limits, which waiting
+ * doesn't clear, are the reading's own.
+ */
+const reads: Check.Reads = (status, error) =>
+  (status === 401 || status === 403) && error?.code === "missing_scope"
+    ? "permission"
+    : status === 401
+      ? error?.code === "invalid_api_key"
+        ? "key"
+        : "access"
+      : status === 403
+        ? "access"
+        : undefined;
+
+/**
+ * The check, which spends nothing: `GET /v1/models`, the models the key can use, which also fill
+ * a text role's suggestions; a decision role's are the capability table's, read from nowhere.
+ */
+const checking = (http: HttpClient.HttpClient, origin: string) => {
+  const list = (key: Redacted.Redacted<string>, ms: number) =>
+    Check.read(http, `${origin}/v1/models`, key, Wire.bearer, listed, ms);
+  return {
+    check: (key) =>
+      Effect.flatMap(list(key, Check.CHECK_MS), (answer) => {
+        const refused = Check.refusalOf("openai", answer, listed, reads);
+        return refused === undefined ? Effect.void : Effect.fail(refused);
+      }),
+    models: (key) =>
+      Effect.map(list(key, Check.SUGGEST_MS), (answer) =>
+        Check.listed((answer.envelope?.data ?? []).map((model) => model.id))
+      )
+  } satisfies Pick<Source.Adapter, "check" | "models">;
+};
+
 export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
   const openai: Responses<Envelope> = { api: `${origin}/v1`, reading, ending };
   return {
     decide: deciding(http, openai, decisionModels),
-    generate: generating(http, openai)
+    generate: generating(http, openai),
+    ...checking(http, origin)
   } satisfies Source.Adapter;
 });

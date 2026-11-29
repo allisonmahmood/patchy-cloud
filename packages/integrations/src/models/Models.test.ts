@@ -252,7 +252,20 @@ it.layer(layer)("Models", (it) => {
           "disconnected"
         );
         yield* store.changeModels(pause, report);
-        yield* store.changeModels({ ...pause, change: { kind: "resume" } }, report);
+        // A paused provider resumes only on a passing check of its key, as the page asks one.
+        yield* Effect.flatMap(store.providerKey(who.companyId, backup.id), (key) =>
+          store.changeModels(
+            {
+              ...who,
+              id: backup.id,
+              change: {
+                kind: "resume",
+                checked: { revision: key.credentialRevision, startedAt: key.startedAt }
+              }
+            },
+            report
+          )
+        );
         assert.isTrue(ConnectionStore.serving(yield* roleNow));
         const detail = yield* store.detail(who.companyId, "models", "triage");
         assert.strictEqual(detail.status, "connected");
@@ -357,12 +370,31 @@ it.layer(layer)("Models", (it) => {
       const { owner, store, who, provider, role } = yield* setup("models-reach");
       yield* declare(owner, "sorter", role);
       const reports: Array<string> = [];
+      // A provider resumes on a passing check of its key, as the page asks one; a role as it is.
       const change = (id: string, kind: "pause" | "resume") =>
-        store
-          .changeModels({ ...who, id, change: { kind } }, (changed) =>
-            Effect.sync(() => void reports.push(`${changed.integration} ${changed.change}`))
-          )
-          .pipe(Effect.map((changed) => changed.affected));
+        Effect.gen(function* () {
+          const key =
+            kind === "resume"
+              ? yield* Effect.option(store.providerKey(who.companyId, id))
+              : Option.none();
+          return yield* store.changeModels(
+            {
+              ...who,
+              id,
+              change: Option.isSome(key)
+                ? {
+                    kind: "resume",
+                    checked: {
+                      revision: key.value.credentialRevision,
+                      startedAt: key.value.startedAt
+                    }
+                  }
+                : { kind }
+            },
+            (changed) =>
+              Effect.sync(() => void reports.push(`${changed.integration} ${changed.change}`))
+          );
+        }).pipe(Effect.map((changed) => changed.affected));
       // The role paused first: its provider's pause and resume change nothing for its patch.
       assert.deepStrictEqual(yield* change(role.id, "pause"), ["sorter"]);
       assert.deepStrictEqual(yield* change(provider.id, "pause"), []);
@@ -1550,7 +1582,8 @@ it.layer(layer)("Models", (it) => {
         assert.strictEqual(rekeyed?.credentialRevision, bedrock.credentialRevision + 1);
         assert.deepStrictEqual(yield* store.providerDestination(who.companyId, bedrock.id), {
           value: "region",
-          name: "us-gov-west-1"
+          name: "us-gov-west-1",
+          supported: true
         });
         assert.isUndefined(yield* store.providerDestination(who.companyId, provider.id));
         // OpenAI's key is still any key.
