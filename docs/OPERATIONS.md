@@ -1495,7 +1495,9 @@ release gets its What's new entry and `patchy` version, landed on `main`, and
 one line saying where a rollback would go: the live commit, or the `one-way` PR
 that blocks going back (`AGENTS.md` › Deploying). The run's `revision` is the
 commit that line was reviewed against, so nothing merged later ships with it.
-One run goes at a time; a second waits. A run:
+One run goes at a time; a second waits. A run checks the commit is on `main` and
+reads the Node its `scripts/build-server-image.mjs` requires, stopping before it
+records anything if it can't, then:
 
 1. assumes the deploy role through GitHub's OIDC provider;
 2. stops any promote task a cancelled run left behind;
@@ -1504,8 +1506,8 @@ One run goes at a time; a second waits. A run:
 4. decides, from the release record below, the secret slot the release reads and
    the release it rolls out beside, and records it as pending;
 5. builds the reproducible server image from the commit, as `server-image.yml` does,
-   with the display font beside the committed fonts, on the Node that commit's
-   `scripts/build-server-image.mjs` requires, since the image records it;
+   with the display font beside the committed fonts, on that Node, since the
+   image records it;
 6. deploys the base stack;
 7. pushes the image to ECR with `crane`, tagged with the commit;
 8. deploys the app stack, pinned to the image digest, with the promoted release
