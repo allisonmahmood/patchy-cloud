@@ -1147,7 +1147,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         after: attioDefinition.reaches(discovered),
         confirmed,
         patches: liveOwners(input)
-      });
+      }).pipe(Effect.provideService(CredentialKeys.CredentialKeys, keys));
       const encrypted = yield* keys.encrypt(
         current,
         AttioSource.credentials({
@@ -2156,7 +2156,9 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         if ("confirmation" in input) {
           if (current.integration !== "attio" && current.integration !== "notion")
             return yield* new ConnectionStore.InvalidReplacementConfirmation({});
-          const confirmed = yield* Replacement.open(current, input.confirmation);
+          const confirmed = yield* Replacement.open(current, input.confirmation).pipe(
+            Effect.provideService(CredentialKeys.CredentialKeys, keys)
+          );
           const { companyId, userId, id } = input;
           if (current.integration === "notion")
             return yield* notionDiscover(
@@ -2191,8 +2193,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           })
         );
       },
-      Effect.catchTags(safe("rotate")),
-      Effect.provideService(CredentialKeys.CredentialKeys, keys)
+      Effect.catchTags(safe("rotate"))
     );
 
     const test = Effect.fn("ConnectionStore.test")(
