@@ -585,13 +585,13 @@ export const handlerArgsSchema = (
       })
     )
   );
-export { ModelsDeclaration, ModelsConnectionDetail };
 import {
   declaration as ModelsDeclaration,
   generationDeclaration as ModelsGenerationDeclaration,
   detail as ModelsConnectionDetail,
   metadata as ModelsMetadata
 } from "./modelsRegistration.js";
+export { ModelsDeclaration, ModelsConnectionDetail };
 import {
   connectionDeclarations,
   generationDeclarations,
