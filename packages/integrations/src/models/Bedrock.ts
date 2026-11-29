@@ -200,9 +200,21 @@ const ending = (
 };
 
 /**
+ * A union's one member as AWS's JSON protocol reads it: `__type` is ignored, and a member that is
+ * null isn't set. Undefined unless exactly one member is set.
+ */
+const memberOf = (value: unknown): readonly [string, unknown] | undefined => {
+  if (!isNode(value)) return undefined;
+  const set = Object.entries(value).filter(
+    ([name, member]) => name !== "__type" && member !== null && member !== undefined
+  );
+  return set.length === 1 ? set[0] : undefined;
+};
+
+/**
  * The content block union's members other than `text`, as the API model names them: each holds
- * an object, and the unions among them an object of one member. A tool's call or result is never
- * part of a finished answer, since Patchy offers no tool.
+ * an object, and the unions among them an object of one member. A tool's call, result, addition
+ * or removal is never part of a finished answer, since Patchy offers no tool.
  */
 const blockMembers: ReadonlyMap<string, "structure" | "union" | "tool"> = new Map([
   ["image", "structure"],
@@ -216,36 +228,59 @@ const blockMembers: ReadonlyMap<string, "structure" | "union" | "tool"> = new Ma
   ["reasoningContent", "union"],
   ["citationsContent", "structure"],
   ["searchResult", "structure"],
-  ["toolAddition", "structure"],
-  ["toolRemoval", "structure"]
+  ["toolAddition", "tool"],
+  ["toolRemoval", "tool"]
+]);
+/** What each member of the unions among them holds, as the API model gives it. */
+const unionMembers: ReadonlyMap<string, ReadonlyMap<string, "string" | "structure">> = new Map([
+  [
+    "reasoningContent",
+    new Map([
+      ["reasoningText", "structure"],
+      ["redactedContent", "string"]
+    ])
+  ],
+  [
+    "guardContent",
+    new Map([
+      ["text", "structure"],
+      ["image", "structure"]
+    ])
+  ]
 ]);
 
-/** Whether a block, one member of the union, is one a finished answer may hold. */
+/**
+ * Whether a block's one member is one a finished answer may hold: `text` a string, a named
+ * member its object, a nested union one member of the kind the API model gives it. A member the
+ * API model doesn't name yet is passed over whatever it holds, as Smithy has clients allow for a
+ * union's new members.
+ */
 const blockFits = (name: string, value: unknown) => {
   if (name === "text") return typeof value === "string";
-  // restJson1 sets a union's member only when it isn't null.
-  if (value === null || value === undefined) return false;
   const kind = blockMembers.get(name);
-  // A member the API model doesn't name yet, passed over whatever it holds, as Smithy has
-  // clients allow for a union's new members.
   if (kind === undefined) return true;
   if (kind === "tool" || !isNode(value)) return false;
-  return kind === "structure" || Object.keys(value).length === 1;
+  if (kind === "structure") return true;
+  const inner = memberOf(value);
+  if (inner === undefined) return false;
+  const holds = unionMembers.get(name)?.get(inner[0]);
+  return (
+    holds === undefined || (holds === "string" ? typeof inner[1] === "string" : isNode(inner[1]))
+  );
 };
 
 /**
  * A finished answer's text, once the whole answer is what Converse's API model requires of one,
- * or undefined when it isn't: `output` holding its one member, `message`, from the assistant,
+ * or undefined when it isn't: `output` set to its one member, `message`, from the assistant,
  * with a `content` list; `usage` with its three counts and any cache count it gives a count;
- * `metrics` with its latency. Each block holds exactly one member that a finished answer may
- * hold (`blockFits`); `text` is read and every other member passed over. An empty list is an
- * answer with no text: the API model gives the list no minimum.
+ * `metrics` with its latency. Each block is a union set to one member that a finished answer may
+ * hold (`memberOf`, `blockFits`); `text` is read and every other member passed over. An empty
+ * list is an answer with no text: the API model gives the list no minimum.
  */
 const completed = (envelope: Envelope | undefined): string | undefined => {
-  const output = envelope?.output;
-  if (!isNode(output) || Object.keys(output).length !== 1 || !isNode(output.message))
-    return undefined;
-  const { role, content } = output.message;
+  const output = memberOf(envelope?.output);
+  if (output === undefined || output[0] !== "message" || !isNode(output[1])) return undefined;
+  const { role, content } = output[1];
   if (role !== "assistant" || !Array.isArray(content)) return undefined;
   const usage = envelope?.usage;
   if (
@@ -262,10 +297,9 @@ const completed = (envelope: Envelope | undefined): string | undefined => {
   if (!isNode(metrics) || countOf(metrics.latencyMs) === null) return undefined;
   let text = "";
   for (const block of content) {
-    const members = isNode(block) ? Object.entries(block) : [];
-    if (members.length !== 1) return undefined;
-    const [name, value] = members[0]!;
-    if (!blockFits(name, value)) return undefined;
+    const member = memberOf(block);
+    if (member === undefined || !blockFits(...member)) return undefined;
+    const [name, value] = member;
     if (name === "text" && typeof value === "string") text += value;
   }
   return text;

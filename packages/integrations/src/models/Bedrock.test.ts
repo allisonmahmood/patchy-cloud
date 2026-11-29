@@ -796,10 +796,53 @@ describe("Bedrock text calls", () => {
               answer([{ toolResult: { toolUseId: "t1", content: [] } }, block]),
               counted
             ],
-            // restJson1 sets a union's member only when it isn't null.
+            ["a tool's addition beside it", answer([{ toolAddition: {} }, block]), counted],
+            ["a tool's removal beside it", answer([{ toolRemoval: {} }, block]), counted],
+            // restJson1 sets a union's member only when it isn't null, and its readers ignore
+            // `__type`: a union holds exactly one member that isn't null.
             [
               "a member AWS may add later, set to null",
               answer([{ futureBlock: null }, block]),
+              counted
+            ],
+            ["a block of `__type` alone", answer([{ __type: "legacy" }]), counted],
+            ["a block of `__type` beside it", answer([{ __type: "legacy" }, block]), counted],
+            ["a block of two members", answer([{ ...block, image: {} }]), counted],
+            ["an output of `__type` alone", { ...whole, output: { __type: "legacy" } }, counted],
+            [
+              "a reasoning union whose member is null",
+              answer([{ reasoningContent: { reasoningText: null } }, block]),
+              counted
+            ],
+            [
+              "a guard union whose member is null",
+              answer([{ guardContent: { text: null } }, block]),
+              counted
+            ],
+            [
+              "a reasoning union of `__type` alone",
+              answer([{ reasoningContent: { __type: "legacy" } }, block]),
+              counted
+            ],
+            // Each named member of a nested union holds what the API model gives it.
+            [
+              "redacted reasoning that isn't a string",
+              answer([{ reasoningContent: { redactedContent: 5 } }, block]),
+              counted
+            ],
+            [
+              "reasoning text that isn't an object",
+              answer([{ reasoningContent: { reasoningText: "x" } }, block]),
+              counted
+            ],
+            [
+              "a guard's text that isn't an object",
+              answer([{ guardContent: { text: "x" } }, block]),
+              counted
+            ],
+            [
+              "a guard's image that isn't an object",
+              answer([{ guardContent: { image: 5 } }, block]),
               counted
             ]
           ];
@@ -814,20 +857,52 @@ describe("Bedrock text calls", () => {
             assert.deepStrictEqual(error.details, { sent: true, reason: "answer" }, label);
             assert.deepStrictEqual(call.attempt.usage, usage, `${label} keeps what it counted`);
           }
-          // The same answer, whole, succeeds; a block of a member AWS may add later is passed
-          // over, whatever its value.
-          for (const body of [
-            whole,
-            answer([{ futureBlock: { detail: 1 } }, block]),
-            answer([{ futureBlock: "a scalar" }, block]),
-            answer([{ futureBlock: 7 }, block]),
-            answer([{ futureBlock: [1, 2] }, block])
-          ]) {
+          // The same answer, whole, succeeds with the same text; a block of a member AWS may add
+          // later is passed over, whatever its value; `__type` and null members don't count.
+          const expected =
+            kind === "text"
+              ? { text: "Fine." }
+              : { value: { team: "billing", summary: "R", tags: [] } };
+          for (const [name, body] of [
+            ["whole", whole],
+            ["an unknown object member", answer([{ futureBlock: { detail: 1 } }, block])],
+            ["an unknown scalar member", answer([{ futureBlock: "a scalar" }, block])],
+            ["an unknown number member", answer([{ futureBlock: 7 }, block])],
+            ["an unknown list member", answer([{ futureBlock: [1, 2] }, block])],
+            ["`__type` beside the text", answer([{ ...block, __type: "legacy" }])],
+            ["a null member beside the text", answer([{ ...block, futureBlock: null }])],
+            [
+              "`__type` beside the output's message",
+              { ...whole, output: { ...whole.output, __type: "legacy" } }
+            ],
+            [
+              "a null member beside the output's message",
+              { ...whole, output: { ...whole.output, other: null } }
+            ],
+            [
+              "a reasoning union with `__type`",
+              answer([
+                {
+                  reasoningContent: {
+                    reasoningText: { text: "", signature: "s" },
+                    __type: "legacy"
+                  }
+                },
+                block
+              ])
+            ],
+            [
+              "redacted reasoning beside a null member",
+              answer([
+                { reasoningContent: { redactedContent: "eA==", reasoningText: null } },
+                block
+              ])
+            ],
+            ["a guard's text", answer([{ guardContent: { text: { text: "x" } } }, block])]
+          ] as const) {
             const fake = provider(() => json(body));
-            const exit = yield* Effect.exit(
-              (yield* fake.source).generate(target, args, yield* dispatch())
-            );
-            assert.isTrue(Exit.isSuccess(exit), kind);
+            const said = yield* (yield* fake.source).generate(target, args, yield* dispatch());
+            assert.deepInclude(said, expected, `${kind}: ${name}`);
           }
         }
         // A refusal or a cut-off is read whatever its content and usage are.
