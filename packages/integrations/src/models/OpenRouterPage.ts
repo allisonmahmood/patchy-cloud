@@ -15,6 +15,7 @@ export const page: ProviderPage.ProviderPage = {
       title: "Make an API key",
       steps: [
         "In OpenRouter, set the account's privacy settings first, then make an API key for Patchy. A management key can't call models.",
+        "Patchy calls OpenRouter's global address only, so a key whose guardrails allow only a regional one can't be used.",
         "Calls spend on this key, and Patchy sets no spend ceiling. The limits are the ones set in OpenRouter on the key and its workspace, and charges on the account's own provider keys count toward them only when that is switched on."
       ]
     },
@@ -37,8 +38,7 @@ export const page: ProviderPage.ProviderPage = {
       cannot: ["Nothing sent to a model, or answered, is kept by Patchy"],
       caveat:
         "The account's own privacy settings apply: Patchy sends no data-policy field, so they decide which upstream providers see a prompt and whether those may keep or train on it."
-    },
-    checks: false
+    }
   },
   credentials: (form) => Redacted.make((form.key ?? "").trim()),
   model: { label: "Model" }

@@ -63,8 +63,7 @@ export const page: ProviderPage.ProviderPage = {
       cannot: ["Nothing sent to a model, or answered, is kept by Patchy"],
       caveat:
         "The account's own data policy applies: AWS says retention depends on the account or project configuration and the model's own policy, and a cross-Region inference profile may store inputs and outputs in opt-in Regions for abuse detection."
-    },
-    checks: false
+    }
   },
   // Sealed as typed, whatever it holds: the store refuses a region, key id or secret not in AWS's form.
   credentials: (form) =>

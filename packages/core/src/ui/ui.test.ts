@@ -330,6 +330,20 @@ describe("structure", () => {
     expect(html).toContain('id="menu-kudos" popover');
     expect(html).not.toMatch(/role="menu/);
     expect(html).toContain('<form method="post" action="/kudos/retire">');
+    expect(html).not.toContain("data-pending");
+  });
+
+  it("gives a menu's post a pending label only when asked, as a button's", () => {
+    const html = menu({
+      id: "key",
+      label: "OpenAI",
+      items: [
+        { kind: "post", label: "Check key", action: "/key/check", pendingLabel: "Checking key…" }
+      ]
+    });
+    expect(html).toContain(
+      '<form method="post" action="/key/check"><button class="menu-item" type="submit" aria-label="Check key, OpenAI" data-pending="Checking key…">Check key</button></form>'
+    );
   });
 
   it("marks the current tab and names the strip", () => {
