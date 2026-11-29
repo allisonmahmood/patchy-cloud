@@ -675,18 +675,17 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
   );
 
   it.effect(
-    "every Models write by someone demoted while it waits is refused in its own transaction, changing nothing",
+    "every Models write by someone demoted while it waits answers as for a member, drawing nothing and changing nothing",
     () =>
       Effect.gen(function* () {
         const { owner, store, who, main, backup, role, roleNow } = yield* setup("edit-demoted");
         const former = yield* demotedAdmin(owner);
-        const as = { companyId: who.companyId, userId: former.id };
         const sql = yield* SqlClient.SqlClient;
         /**
          * Runs `write` as `former`, an admin when it starts; another transaction holding the
          * company's row demotes them while the write waits for that row, then commits.
          */
-        const raced = <A, E>(write: Effect.Effect<A, E>) =>
+        const raced = <A, E, R>(write: Effect.Effect<A, E, R>) =>
           Effect.gen(function* () {
             yield* sql`UPDATE users SET role = 'admin' WHERE id = ${former.id}`;
             const release = yield* inFlight(
@@ -695,73 +694,78 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
                 yield* sql`UPDATE users SET role = 'member' WHERE id = ${former.id}`;
               })
             );
-            const fiber = yield* Effect.flip(write).pipe(Effect.forkChild);
+            const fiber = yield* Effect.exit(write).pipe(Effect.forkChild);
             yield* waitsOn("%FROM companies WHERE id%FOR NO KEY UPDATE%");
             yield* release;
-            return yield* Fiber.join(fiber);
+            return yield* Effect.flatten(Fiber.join(fiber));
           });
-        const drawn = yield* store.roleForEdit(who.companyId, role.id);
+        /** A page's post as `former`, raced: its status and what it drew. */
+        const posted = (path: string, fields: Record<string, string> = {}) =>
+          raced(
+            Effect.flatMap(Pages.send(path, Pages.post(former, fields)), (response) =>
+              Effect.map(
+                Effect.promise(() => response.text()),
+                (html) => ({ path, status: response.status, html })
+              )
+            )
+          );
+        const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user);
         yield* store.changeModels({ ...who, id: backup.id, change: { kind: "pause" } });
-        const refusals = [
-          yield* raced(
-            store.connectProvider({
-              ...as,
-              provider: "anthropic",
-              credentials: Redacted.make("sk-ant-former")
-            })
-          ),
-          yield* raced(
-            store.createRole({
-              ...as,
-              handle: "former",
-              kind: "text",
-              description: "",
-              providerId: main.id,
-              model: "gpt-5-mini"
-            })
-          ),
-          yield* raced(store.changeModels({ ...as, id: main.id, change: { kind: "pause" } })),
-          yield* raced(store.changeModels({ ...as, id: backup.id, change: { kind: "resume" } })),
-          yield* raced(store.changeModels({ ...as, id: role.id, change: { kind: "pause" } })),
-          yield* raced(store.changeModels({ ...as, id: role.id, change: { kind: "delete" } })),
-          yield* raced(
+        // Each answers as a member's post there is answered: a provider's connect as a missing
+        // connection, a change under the page as no address at all.
+        const connected = yield* posted("/settings/integrations/connect/anthropic", {
+          key: "sk-ant-former"
+        });
+        assert.strictEqual(connected.status, 404);
+        assert.include(connected.html, "This connection could not be found.");
+        const changes = [
+          yield* posted(record(main.id, "add-role"), {
+            handle: "former",
+            kind: "text",
+            description: "",
+            model: "gpt-5-mini",
+            audience: "company"
+          }),
+          yield* posted(record(main.id, "disconnect")),
+          yield* posted(record(backup.id, "reconnect")),
+          yield* posted(record(role.id, "disconnect")),
+          yield* posted(record(role.id, "delete")),
+          yield* posted(record(main.id, "rotate"), { key: "sk-former" }),
+          yield* posted(record(role.id, "edit"), {
+            ...hidden(drawn.html),
+            providerId: backup.id,
+            model: "gpt-5-mini",
+            description: "Changed by someone no longer an admin",
+            audience: "company",
+            blockGuests: "1"
+          })
+        ];
+        for (const answer of changes) {
+          assert.strictEqual(answer.status, 404, answer.path);
+          assert.strictEqual(answer.html, "This page isn't available", answer.path);
+        }
+        for (const answer of [connected, ...changes])
+          for (const trace of ["writer", "backup", "OpenAI", "gpt-5-mini", "Replace"])
+            assert.notInclude(answer.html, trace, `${answer.path} ${trace}`);
+        // The store refuses a remap, which no page sends alone, the same way.
+        const remapped = yield* raced(
+          Effect.flip(
             store.changeModels({
-              ...as,
-              id: main.id,
-              change: { kind: "replaceKey", credentials: Redacted.make("sk-former") }
-            })
-          ),
-          yield* raced(
-            store.changeModels({
-              ...as,
+              companyId: who.companyId,
+              userId: former.id,
               id: role.id,
               change: { kind: "remap", providerId: backup.id, model: "gpt-5" }
             })
-          ),
-          yield* raced(
-            store.editRole({
-              ...as,
-              id: role.id,
-              revision: drawn.revision,
-              providerId: backup.id,
-              model: "gpt-5-mini",
-              description: "Changed by someone no longer an admin",
-              audience: { kind: "company" },
-              blockGuests: true
-            })
           )
-        ];
-        assert.deepStrictEqual(
-          refusals.map((refused) => refused._tag),
-          refusals.map(() => "ConnectionAdministrationDenied")
         );
+        assert.strictEqual(remapped._tag, "ConnectionAdministrationDenied");
         assert.deepStrictEqual(
           (yield* store.providers(who.companyId)).map(
-            (item) => `${item.handle} ${item.status} ${item.credentialRevision}`
+            (item) => `${item.integration} ${item.handle} ${item.status} ${item.credentialRevision}`
           ),
           [
-            `backup disconnected ${backup.credentialRevision + 1}`,
-            `main connected ${main.credentialRevision}`
+            `openai backup disconnected ${backup.credentialRevision + 1}`,
+            `openai main connected ${main.credentialRevision}`
           ]
         );
         assert.deepInclude(yield* roleNow, { description: "Writes notes", status: "connected" });

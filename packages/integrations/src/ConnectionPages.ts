@@ -54,14 +54,16 @@ const unavailable = (
 /**
  * Renders a page in the app shell, with a dialog over it when it has one, or follows a change's
  * redirect. A connection that cannot be shown, and a store that cannot answer, say so inside the
- * app too.
+ * app too. With `denied`, a change refused because its admin stopped being one is answered with
+ * it instead, as the route answers anyone not an admin.
  */
 const serve = <R>(
   page: (
     viewer: RequireSession.Viewer["Service"],
     params: Params,
     query: URLSearchParams
-  ) => Effect.Effect<ConnectionPage.Page, ConnectionStore.ConnectionError | SqlError, R>
+  ) => Effect.Effect<ConnectionPage.Page, ConnectionStore.ConnectionError | SqlError, R>,
+  denied?: HttpServerResponse.HttpServerResponse
 ) =>
   Effect.gen(function* () {
     const viewer = yield* RequireSession.Viewer;
@@ -93,17 +95,19 @@ const serve = <R>(
       ),
       Effect.catch((error) =>
         Effect.succeed(
-          error._tag === "SqlError"
-            ? unavailable(viewer, session, {
-                title: "The company service is unavailable. Try again.",
-                code: "service_unavailable",
-                status: 503
-              })
-            : unavailable(viewer, session, {
-                title: error.message,
-                code: error.code,
-                status: error.status
-              })
+          denied !== undefined && error._tag === "ConnectionAdministrationDenied"
+            ? denied
+            : error._tag === "SqlError"
+              ? unavailable(viewer, session, {
+                  title: "The company service is unavailable. Try again.",
+                  code: "service_unavailable",
+                  status: 503
+                })
+              : unavailable(viewer, session, {
+                  title: error.message,
+                  code: error.code,
+                  status: error.status
+                })
         )
       )
     );
@@ -305,8 +309,10 @@ export const modelsRoutes = (
       if (!(yield* Models.enabled.pipe(Effect.orDie))) return;
       const page = (target: ModelsPage.Target) =>
         serve((viewer, _params, query) => ModelsPage.read(viewer, target, query));
-      const change = (submitted: (params: Params) => ModelsPage.Change) =>
-        serve((viewer, params) => ModelsPage.submit(viewer, submitted(params)));
+      const change = (
+        submitted: (params: Params) => ModelsPage.Change,
+        denied?: HttpServerResponse.HttpServerResponse
+      ) => serve((viewer, params) => ModelsPage.submit(viewer, submitted(params)), denied);
       /**
        * A post under the page: an active admin of the company's, from this site, is the change;
        * any other is `notFound`, as on a host without Models, before a sign-in could start.
@@ -353,7 +359,7 @@ export const modelsRoutes = (
         yield* router.add(
           "POST",
           `${ModelsView.path}/:id/${action}`,
-          errors(forAdmins(change((params) => ({ kind: action, id: params.id ?? "" }))))
+          errors(forAdmins(change((params) => ({ kind: action, id: params.id ?? "" }), notFound)))
         );
     })
   );

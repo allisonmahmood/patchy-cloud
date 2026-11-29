@@ -79,6 +79,12 @@ const incompleteRole: View.Notice = {
 /** What a member, or anyone at an address that names nothing, gets: no such page. */
 const absent = (viewer: RequireSession.Viewer["Service"], id = "models") =>
   new ConnectionStore.ConnectionNotFound({ companyId: viewer.company.id, lookup: { id } });
+/** A provider's connect page to anyone not an admin: as on a host without Models, one it lacks. */
+const unshipped = (viewer: RequireSession.Viewer["Service"], provider: Models.Provider) =>
+  new ConnectionStore.ConnectionNotFound({
+    companyId: viewer.company.id,
+    lookup: { integration: provider, handle: "" }
+  });
 
 const notOffered: View.Notice = {
   message: "This isn't offered for it.",
@@ -353,13 +359,7 @@ export const read = Effect.fn("ModelsPage.read")(function* (
   query: URLSearchParams
 ) {
   if (viewer.role !== "admin")
-    return yield* target.kind === "connect"
-      ? // As on a host without Models, an integration this one doesn't ship.
-        new ConnectionStore.ConnectionNotFound({
-          companyId: viewer.company.id,
-          lookup: { integration: target.provider, handle: "" }
-        })
-      : absent(viewer);
+    return yield* target.kind === "connect" ? unshipped(viewer, target.provider) : absent(viewer);
   if (target.kind === "connect") return yield* connectForm(viewer, target.provider, {});
   if (query.has("connect"))
     return { title: "Connect a provider", ...ModelsView.renderProviders(yield* load(viewer)) };
@@ -403,8 +403,11 @@ const connect = Effect.fn("ModelsPage.connect")(function* (
     );
     return landed("connect", idFor("provider", connected.id));
   }).pipe(
-    // A value the store refused reads under its field, a name under Name.
-    Effect.catch((error) => refused(refusal(error)))
+    // A value the store refused reads under its field, a name under Name. One refused because
+    // its admin stopped being one while it waited draws nothing more: `submit` answers it.
+    Effect.catch((error) =>
+      error._tag === "ConnectionAdministrationDenied" ? Effect.fail(error) : refused(refusal(error))
+    )
   );
 });
 
@@ -522,16 +525,24 @@ const act = Effect.fn("ModelsPage.act")(function* (
       }
     }
   }).pipe(
+    // Refused because its admin stopped being one while it waited, it draws nothing more of the
+    // company's: the route answers it as it answers anyone not an admin.
     Effect.catch((error) =>
-      refused(
-        error._tag === "SchemaError"
-          ? kind === "add-role" || kind === "edit"
-            ? incompleteRole
-            : ConnectionPage.incomplete
-          : error._tag === "SqlError"
-            ? { message: "Company service unavailable.", code: "source_unavailable", status: 503 }
-            : refusal(error)
-      )
+      error._tag === "ConnectionAdministrationDenied"
+        ? Effect.fail(error)
+        : refused(
+            error._tag === "SchemaError"
+              ? kind === "add-role" || kind === "edit"
+                ? incompleteRole
+                : ConnectionPage.incomplete
+              : error._tag === "SqlError"
+                ? {
+                    message: "Company service unavailable.",
+                    code: "source_unavailable",
+                    status: 503
+                  }
+                : refusal(error)
+          )
     )
   );
 });
@@ -652,15 +663,16 @@ export const submit = Effect.fn("ModelsPage.submit")(function* (
   viewer: RequireSession.Viewer["Service"],
   change: Change
 ) {
-  // Refused before the body is read: a member's form never reaches the store.
+  // Refused before the body is read: a member's form never reaches the store. An admin demoted
+  // while their connect waited gets what a member gets; a change under the page fails with the
+  // denial, which its route answers as it answers anyone not an admin.
   if (viewer.role !== "admin")
-    return yield* change.kind === "connect"
-      ? new ConnectionStore.ConnectionNotFound({
-          companyId: viewer.company.id,
-          lookup: { integration: change.provider, handle: "" }
-        })
-      : absent(viewer);
+    return yield* change.kind === "connect" ? unshipped(viewer, change.provider) : absent(viewer);
   return yield* change.kind === "connect"
-    ? connect(viewer, change.provider)
+    ? connect(viewer, change.provider).pipe(
+        Effect.catchTag("ConnectionAdministrationDenied", () =>
+          Effect.fail(unshipped(viewer, change.provider))
+        )
+      )
     : act(viewer, change.id, change.kind);
 });
