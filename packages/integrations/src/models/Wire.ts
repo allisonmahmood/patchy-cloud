@@ -8,8 +8,9 @@
  * answer that looks complete is never returned as a success.
  *
  * Each adapter brings its provider's client, a `Reading`: how its 2xx answers are read, what they
- * say was counted, and which refusals are a spending limit; and, where its provider takes the key
- * otherwise than as a bearer token, its `Credential`. The rest is the same for all.
+ * say was counted, which refusals are a spending limit, and, where the provider's own fields say
+ * otherwise than a refusal's status, what it is; and, where its provider takes the key otherwise
+ * than as a bearer token, its `Credential`. The rest is the same for all.
  */
 import type { ModelUsage } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
@@ -86,6 +87,15 @@ export interface Reading<A> {
    * `Retry-After` otherwise.
    */
   readonly retryAfter?: (headers: Headers.Headers, now: number) => number | undefined;
+  /**
+   * What a refusal is where the provider's own fields say otherwise than its status would, after
+   * `filtered` and `quota`: its rate, its own failure, or its rules for the key refusing the
+   * request. Undefined, or left out, goes by the status.
+   */
+  readonly reads?: (
+    status: number,
+    error: Wire<unknown, A>["error"]
+  ) => "requests" | "provider" | "policy" | undefined;
 }
 
 /**
@@ -382,26 +392,30 @@ const byStatus = <A>(
   const redacted = Redacted.make(cause);
   if (reading.filtered?.(status, wire.error) === true) return new Errors.Refused({});
   if (reading.quota(status, wire.error)) return new Errors.RateLimited({ limit: "quota" });
-  if (status === 401 || status === 403)
+  const read = reading.reads?.(status, wire.error);
+  if (read === "policy")
+    return new Errors.Unavailable({ reason: "policy", sent: true, ...upstream, cause: redacted });
+  if (read === undefined && (status === 401 || status === 403))
     return new Errors.Unavailable({
       reason: reading.access?.(status, wire.error) === true ? "access" : "key",
       sent: true,
       ...upstream,
       cause: redacted
     });
-  if (status === 429)
+  if (read === "requests" || (read === undefined && status === 429))
     return new Errors.RateLimited({
       limit: "requests",
       ...(wire.retryAfter === undefined ? {} : { retryAfterSeconds: wire.retryAfter })
     });
-  if (status >= 400 && status < 500)
+  if (read === undefined && status >= 400 && status < 500)
     return new Errors.InvalidRequest({
       reason: "provider",
       sent: true,
       ...upstream,
       cause: redacted
     });
-  // A redirect, never followed, and every server failure.
+  // A redirect, never followed, every server failure, and a refusal the provider's own fields
+  // say is its failure.
   return new Errors.Unavailable({
     reason: "provider",
     sent: true,

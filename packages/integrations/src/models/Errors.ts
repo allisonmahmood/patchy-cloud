@@ -188,8 +188,8 @@ export class RateLimited extends Schema.TaggedError<RateLimited>()("ModelsRateLi
 }
 
 /**
- * The call couldn't be answered: the provider couldn't be reached, refused the key or access from
- * where Patchy calls, failed,
+ * The call couldn't be answered: the provider couldn't be reached, refused the key, access from
+ * where Patchy calls or, by rules set on the provider for the key, the request; failed,
  * stopped without finishing, or answered in a shape Patchy doesn't read; or, before anything was
  * sent, the role's provider, model or key changed while the call waited.
  */
@@ -198,6 +198,7 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("ModelsUnavai
     "unreachable",
     "key",
     "access",
+    "policy",
     "provider",
     "stopped",
     "answer",
@@ -227,6 +228,8 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("ModelsUnavai
       key: "The model provider doesn't accept the company's key. Ask an admin to replace it.",
       access:
         "The model provider refused access, which a new key won't change. Ask an admin to check the provider's network rules and that its account is active.",
+      policy:
+        "The model provider's own rules for the company's key refused this request, such as a guardrail on its models, providers or content, or an allowlist of addresses. Ask an admin to check them on the provider.",
       provider: "The model provider failed to answer.",
       stopped: "The model stopped before it finished, for a reason Patchy doesn't report.",
       answer: "The model provider answered in a shape Patchy doesn't read.",
