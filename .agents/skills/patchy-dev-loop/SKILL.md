@@ -169,10 +169,11 @@ Done when `pnpm dev status` exits 0.
   offline `github/*` connections; check the flow itself over the suites'
   scripted GitHub (`packages/integrations/src/test/github.ts`).
   Models is on here, `PATCHY_MODELS=true` on the instance's server, and off in
-  production: the store keeps model providers and roles. Nothing in the
-  instance's pages or the CLI makes one yet, and discovery lists a role with no
-  add hint; check them through the store's suite in
-  `packages/integrations/src/models`.
+  production. Its admin page is `/settings/integrations/models`, as `allison`
+  in `models`. From the environment's CLI, `patchy add models/<handle>` in a
+  tier 2 repo writes the role's client, its context and
+  `.agents/skills/patchy-models/`, whose Bounds section
+  `pnpm --filter @patchy/limits render-docs` generates from the registry.
 - **Clerk sign-in, its handshake or real invitation mail.** These need
   `pnpm dev --clerk`, the person's Clerk keys and their browser; follow
   DEVELOPMENT's **Signing in with Clerk** and ask the person for each sign-in.

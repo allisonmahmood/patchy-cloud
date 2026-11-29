@@ -34,11 +34,34 @@ export function renderServerSkillLimits(): string {
           !id.startsWith("oauth.") &&
           !id.startsWith("mcp.") &&
           !id.startsWith("feedback.") &&
-          // A builder learns Models' limits with its skill, once a patch can declare a role.
+          // A builder learns Models' limits from `patchy-models`, whose section is below.
           !id.startsWith("tier2.models.") &&
           !id.startsWith("models.")
       )
     ),
+    ""
+  ].join("\n");
+}
+
+const limit = (id: LimitId) => registry[id].default;
+const seconds = (id: LimitId) => limit(id) / 1000;
+const size = (id: LimitId) =>
+  limit(id) % 1048576 === 0 ? `${limit(id) / 1048576} MiB` : `${limit(id)} bytes`;
+
+/** The bounds section of the `patchy-models` skill: what a builder's model calls meet. */
+export function renderModelsSkillLimits(): string {
+  return [
+    "## Bounds",
+    "",
+    "These are contract limits, fixed for this release, except the model pool's, which are current defaults a company may have overrides of. A refusal past one names it in `limitId`.",
+    "",
+    `- An action runs ${limit("models.calls.inFlight")} model calls at a time (\`models.calls.inFlight\`) and makes ${limit("models.calls.perAction")} in all (\`models.calls.perAction\`), across every role it declares, refused attempts included. Calls past ${limit("models.calls.inFlight")} wait in the action, unsent, in the order made. Past ${limit("models.calls.perAction")}, each call is refused \`limit_exceeded\`, nothing sent.`,
+    `- Every call shares its action's ${seconds("tier2.action.deadline")}-second deadline (\`tier2.action.deadline\`), waiting included. A call left less than ${seconds("models.send.floor")} seconds to be sent is refused \`timeout\` with \`sent: false\` (\`models.send.floor\`). Patchy closes a sent call's request ${seconds("models.cutoff")} second before the deadline (\`models.cutoff\`), so none runs past ${seconds("tier2.action.deadline") - seconds("models.cutoff")} seconds of its action, and refuses it \`timeout\` with \`sent: true\`.`,
+    `- \`maxOutputTokens\` is 16 to ${limit("models.generate.maxOutputTokens")} (\`models.generate.maxOutputTokens\`); outside that it is refused \`invalid_request\`, nothing sent.`,
+    `- A typed output is at most ${limit("models.output.depth")} levels below its root object (\`models.output.depth\`) and ${limit("models.output.nodes")} fields, elements and enum values in all (\`models.output.nodes\`); past either it is refused \`invalid_request\`, nothing sent.`,
+    `- A call's arguments are at most ${size("models.ingress.bytes")} encoded (\`models.ingress.bytes\`), and the request Patchy would send, instructions, input, questions and schema together, at most ${size("models.request.bytes")} (\`models.request.bytes\`); past either it is refused \`too_large\`, nothing sent. An answer past ${size("models.answer.bytes")} (\`models.answer.bytes\`) is refused \`too_large\` with \`sent: true\`, none of it returned.`,
+    `- An action joins the model pool on its first model call and stays until it ends: ${limit("tier2.models.viewer")} such actions per person, across their patches, pages and agent, and ${limit("tier2.models.company")} per company, each per host replica (\`tier2.models.viewer\`, \`tier2.models.company\`). Past them, or when Patchy's capacity for provider requests is full, a call is refused \`busy\`, nothing sent, with \`retryAfter\` 1 when it was refused at once.`,
+    `- \`patchy dev\` makes at most ${limit("models.dev.calls.daily")} model calls a UTC day per company and person, across every repo (\`models.dev.calls.daily\`), and ${limit("models.dev.calls.perMinute")} a minute per person (\`models.dev.calls.perMinute\`); past either it is refused \`rate_limited\` with \`retryAfter\`, nothing sent. Published patches don't count against them.`,
     ""
   ].join("\n");
 }
@@ -67,7 +90,7 @@ export function renderLimitsMarkdown(): string {
     "",
     "## Generation for the server skill",
     "",
-    "`renderServerSkillLimits()` from `@patchy/limits/render` generates the limits section for the `patchy-server` skill. `pnpm --filter @patchy/limits render-docs --skill` prints that section. The normal `render-docs` command updates this document, the checked-in snapshot at `packages/limits/generated/server-skill-limits.md`, and the marked section in `packages/sdk/skills/patchy-server/SKILL.md`; tests fail if any output is stale.",
+    "`renderServerSkillLimits()` from `@patchy/limits/render` generates the limits section for the `patchy-server` skill, and `renderModelsSkillLimits()` the bounds section for the `patchy-models` skill. `pnpm --filter @patchy/limits render-docs --skill` prints the server's section. The normal `render-docs` command updates this document, the checked-in snapshot at `packages/limits/generated/server-skill-limits.md`, and the marked sections in `packages/sdk/skills/patchy-server/SKILL.md` and `packages/sdk/skills/patchy-models/SKILL.md`; tests fail if any output is stale.",
     "",
     "## Units and settlement",
     "",

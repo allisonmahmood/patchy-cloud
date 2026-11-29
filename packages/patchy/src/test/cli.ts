@@ -672,6 +672,7 @@ export const generateProjectResponse = (
         declaration: stamp,
         modelKind: kind
       });
+      skills.add("patchy-models");
       continue;
     }
     if (declaration.kind !== "postgres") throw new Error("Unexpected fixture declaration.");

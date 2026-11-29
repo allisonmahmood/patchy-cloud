@@ -1125,6 +1125,18 @@ it.layer(layer)("SDK company generation", (it) => {
           ["writer", "text"]
         ]
       );
+      // A role brings its skill, and a project without one doesn't get it.
+      assert.include(file(".agents/skills/patchy-models/SKILL.md"), "name: patchy-models");
+      assert.deepInclude(index.skills, {
+        name: "patchy-models",
+        path: ".agents/skills/patchy-models/SKILL.md"
+      });
+      const bare = yield* api.generate({
+        payload: generateRequest({ ...Fixtures.manifest, tier: 2 })
+      });
+      assert.isFalse(
+        bare.files.some(({ path }) => path.startsWith(".agents/skills/patchy-models/"))
+      );
       assert.deepStrictEqual(output.metadata.models.triage, {
         declaration: { kind: "models", handle: "triage", id: roles[0]!.id, revision: 1 },
         snapshot: { version: 1, kind: "decision" }
