@@ -460,6 +460,19 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 export const inputText = (input: typeof Schema.Json.Type) =>
   typeof input === "string" ? input : encodeJson(input);
 
+/**
+ * Whether an origin is plain HTTP to a loopback host, where the dev runner's fake and a test's
+ * server listen: the only origin a source or a check other than production's may be given.
+ */
+export const loopback = (origin: string): boolean => {
+  const url = URL.parse(origin);
+  return (
+    url !== null &&
+    url.protocol === "http:" &&
+    ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
+  );
+};
+
 const encodeSchema = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 /**
  * What a model is asked, as instructions of its own, when a typed output doesn't go as the

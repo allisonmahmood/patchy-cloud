@@ -1,5 +1,6 @@
 // @effect-diagnostics globalFetch:off -- the test watches the process's own fetch, which a source would use.
 import { assert, it } from "@effect/vitest";
+import { NodeCryptography } from "@patchy/core";
 import { Models, ModelsSource } from "@patchy/integrations";
 import * as FakeModels from "@patchy/integrations/models-fake";
 import * as Clock from "effect/Clock";
@@ -95,7 +96,12 @@ const call = (env: Record<string, string>) =>
     };
   }).pipe(
     Effect.provide(
-      devModels.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))))
+      devModels.pipe(
+        Layer.provide([
+          ConfigProvider.layer(ConfigProvider.fromUnknown(env)),
+          NodeCryptography.layer
+        ])
+      )
     )
   );
 

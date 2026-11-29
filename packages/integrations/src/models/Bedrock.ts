@@ -29,7 +29,6 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
-import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -53,15 +52,6 @@ export const CONTROL_ORIGIN = "https://bedrock.{region}.amazonaws.com";
 const at = (origin: string, region: string) => origin.replace("{region}", region);
 
 const CHECK_MS = registry["integration.deadline"].default;
-
-/**
- * SHA-256 and HMAC for Effect's signer, on the runtime's Web Crypto as `NodeCryptography.layer`
- * gives Effect's `Digest`, provided here so the source needs only its HTTP client.
- */
-const signing = Layer.mergeAll(
-  Digest.layerWebCrypto,
-  Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto))
-);
 
 const isNode = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -255,6 +245,9 @@ const unused: AmazonBedrockClient.Service["client"] = HttpClient.makeWith<
  */
 export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
+  // SHA-256 and HMAC for Effect's signer, from the environment, as every crypto dependency is.
+  const digest = yield* Digest.Digest;
+  const mac = yield* Mac.Mac;
 
   /**
    * Effect's Bedrock client for one call, made only once the request is prepared: Converse asks
@@ -289,7 +282,11 @@ export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
             return yield* bedrock.converse(
               system === undefined || system.length === 0 ? request : { system, ...request }
             );
-          }).pipe(Effect.provide([Wire.transport(http, dispatch.attempt), signing]))
+          }).pipe(
+            Effect.provide(Wire.transport(http, dispatch.attempt)),
+            Effect.provideService(Digest.Digest, digest),
+            Effect.provideService(Mac.Mac, mac)
+          )
       })
     );
 
@@ -361,12 +358,15 @@ export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
 
 /** Why the check on connect refused Bedrock's credentials; nothing was spent. */
 export class CheckRefused extends Schema.TaggedError<CheckRefused>()("ModelsBedrockCheckRefused", {
-  reason: Schema.Literals(["permission", "key", "rate", "unavailable"]),
+  reason: Schema.Literals(["form", "temporary", "permission", "key", "rate", "unavailable"]),
   upstreamStatus: Schema.optionalKey(Schema.Int)
 }) {
   readonly code = "check_refused" as const;
   override get message() {
     return {
+      form: "Amazon Bedrock takes an AWS region code such as us-east-1, never a host, and an IAM user's access key id and secret access key.",
+      temporary:
+        "Amazon Bedrock needs an IAM user's long-term access key, whose id starts with AKIA. This one starts with ASIA, a temporary key from AWS STS, which needs a session token Patchy doesn't take.",
       permission:
         "This access key may not list Bedrock's foundation models: give its IAM user bedrock:ListFoundationModels, and bedrock:InvokeModel for calls.",
       key: "AWS doesn't accept this access key id and secret access key.",
@@ -395,15 +395,28 @@ const listing: Wire.Reading<Listed> = {
 
 /**
  * The check on connect, which spends nothing: ListFoundationModels (`GET /foundation-models`) at
- * the control plane of the credentials' region, `origin` filling the pattern as a call's does,
- * signed with them as a call is, once, never redirected, within `integration.deadline`. Answers
- * the ids of the foundation models with text output there, for suggestions; refuses `permission`
- * when the key may not list them, which also names the permission calls need.
+ * the control plane of the credentials' region, signed with them as a call is, once, never
+ * redirected, within `integration.deadline`. It takes the credentials as an admin typed them,
+ * sealed by `Models.bedrockCredentials`, and reads them as the store does, so nothing leaves
+ * unless the region is in AWS's form: `form` or `temporary` otherwise. `origin` is the control
+ * plane's pattern, or a loopback origin for the fake; any other stops the check, sending nothing.
+ * Answers the ids of the foundation models with text output there, which are suggestions, not
+ * targets a call can always use; refuses `permission` when the key may not list them, naming the
+ * permission calls need too.
  */
 export const check = Effect.fn("ModelsBedrock.check")(function* (
-  credentials: Models.BedrockCredentials,
+  sealed: Redacted.Redacted<string>,
   origin: string = CONTROL_ORIGIN
 ) {
+  if (origin !== CONTROL_ORIGIN && !Wire.loopback(origin))
+    return yield* Effect.die(
+      new Error("Bedrock's check reaches only its region's control plane, or a loopback origin.")
+    );
+  const problem = Models.credentialsProblem("bedrock", sealed);
+  const decoded = Models.readBedrockCredentials(sealed);
+  if (problem !== undefined || Option.isNone(decoded))
+    return yield* new CheckRefused({ reason: problem ?? "form" });
+  const credentials = decoded.value;
   const http = yield* HttpClient.HttpClient;
   const dispatch: Source.Dispatch<never> = {
     deadline: (yield* Clock.currentTimeMillis) + CHECK_MS,
@@ -423,7 +436,7 @@ export const check = Effect.fn("ModelsBedrock.check")(function* (
           transformClient: Wire.guarded(wire, dispatch, listing, "signed")
         }),
         (bedrock) => bedrock.client.get("/foundation-models")
-      ).pipe(Effect.provide([Wire.transport(http, dispatch.attempt), signing])),
+      ).pipe(Effect.provide(Wire.transport(http, dispatch.attempt))),
       dispatch
     )
   );

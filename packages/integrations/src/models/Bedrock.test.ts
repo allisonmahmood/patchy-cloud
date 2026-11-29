@@ -6,6 +6,7 @@
  */
 import { assert, describe, it } from "@effect/vitest";
 import type { ModelsGenerateArgs } from "@patchy/api";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
@@ -19,6 +20,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { NodeCryptography } from "@patchy/core";
 import * as Bedrock from "./Bedrock.js";
 import * as Errors from "./Errors.js";
 import * as Fake from "./Fake.js";
@@ -98,7 +100,10 @@ const provider = (reply: (sent: Sent) => Response | "hang") => {
   return {
     sent,
     client,
-    source: Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client))
+    source: Source.make.pipe(
+      Effect.provideService(HttpClient.HttpClient, client),
+      Effect.provide(NodeCryptography.layer)
+    )
   };
 };
 
@@ -1074,7 +1079,10 @@ describe("Bedrock's check on connect", () => {
     return {
       sent: fake.sent,
       run: Effect.exit(
-        Bedrock.check(credentials).pipe(Effect.provideService(HttpClient.HttpClient, fake.client))
+        Bedrock.check(sealed).pipe(
+          Effect.provideService(HttpClient.HttpClient, fake.client),
+          Effect.provide(NodeCryptography.layer)
+        )
       )
     };
   };
@@ -1127,7 +1135,8 @@ describe("Bedrock's check on connect", () => {
       }
       const unreachable = failed(
         yield* Effect.exit(
-          Bedrock.check(credentials).pipe(
+          Bedrock.check(sealed).pipe(
+            Effect.provide(NodeCryptography.layer),
             Effect.provideService(
               HttpClient.HttpClient,
               HttpClient.make((request) =>
@@ -1149,11 +1158,80 @@ describe("Bedrock's check on connect", () => {
   );
 });
 
+describe("Bedrock's check on connect, given what an admin typed", () => {
+  /** Every address the check reached for; none answers. */
+  const reached: string[] = [];
+  const nothingSent = HttpClient.make((_, url) =>
+    Effect.suspend(() => {
+      reached.push(url.href);
+      return Effect.die(new Error("nothing may be sent"));
+    })
+  );
+  const run = (given: Redacted.Redacted<string>, origin?: string) =>
+    Effect.exit(
+      (origin === undefined ? Bedrock.check(given) : Bedrock.check(given, origin)).pipe(
+        Effect.provideService(HttpClient.HttpClient, nothingSent),
+        Effect.provide(NodeCryptography.layer)
+      )
+    );
+
+  it.effect(
+    "decodes the credentials itself, and refuses a host for a region with nothing sent",
+    () =>
+      Effect.gen(function* () {
+        for (const [name, given, reason] of [
+          [
+            "a host for the region",
+            Models.bedrockCredentials({ ...credentials, region: "evil.example.com/x?" }),
+            "form"
+          ],
+          ["a key alone", Redacted.make(ACCESS_KEY_ID), "form"],
+          [
+            "a blank secret",
+            Models.bedrockCredentials({ ...credentials, secretAccessKey: "   " }),
+            "form"
+          ],
+          [
+            "a temporary key",
+            Models.bedrockCredentials({ ...credentials, accessKeyId: "ASIAIOSFODNN7EXAMPLE" }),
+            "temporary"
+          ]
+        ] as const) {
+          reached.length = 0;
+          const error = failed(yield* run(given));
+          assert.strictEqual(error.reason, reason, name);
+          assert.deepStrictEqual(reached, [], `${name}: nothing sent`);
+          assert.notInclude(JSON.stringify(error), SECRET, name);
+        }
+        const temporary = failed(
+          yield* run(
+            Models.bedrockCredentials({ ...credentials, accessKeyId: "ASIAIOSFODNN7EXAMPLE" })
+          )
+        );
+        assert.include(temporary.message, "long-term");
+      })
+  );
+
+  it.effect("reaches only the region's control plane or a loopback origin", () =>
+    Effect.gen(function* () {
+      reached.length = 0;
+      for (const origin of ["https://bedrock.example.com", "http://bedrock.example.com:80"]) {
+        const exit = yield* run(sealed, origin);
+        assert.isTrue(Exit.isFailure(exit), origin);
+        if (Exit.isFailure(exit)) assert.isFalse(Cause.hasFails(exit.cause), origin);
+      }
+      assert.deepStrictEqual(reached, []);
+    })
+  );
+});
+
 describe("Bedrock's fake, through the real fetch", () => {
   it.live("answers text and a typed value at Converse's path, signed, with nothing else sent", () =>
     Effect.gen(function* () {
       const fake = yield* Fake.start();
-      const source = yield* Source.makeAt(fake.url).pipe(Effect.provide(FetchHttpClient.layer));
+      const source = yield* Source.makeAt(fake.url).pipe(
+        Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
+      );
       const said = yield* source.generate(
         target,
         generateArgs({ input: "The printer on floor two is out of toner" }),
@@ -1205,8 +1283,8 @@ describe("Bedrock's fake, through the real fetch", () => {
       const fake = yield* Fake.start();
       const check = (accessKeyId: string) =>
         Effect.exit(
-          Bedrock.check({ ...credentials, accessKeyId }, fake.url).pipe(
-            Effect.provide(FetchHttpClient.layer)
+          Bedrock.check(Models.bedrockCredentials({ ...credentials, accessKeyId }), fake.url).pipe(
+            Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
           )
         );
       const listed = yield* check(ACCESS_KEY_ID);

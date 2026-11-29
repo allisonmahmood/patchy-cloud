@@ -20,6 +20,8 @@ import {
   type ModelUsage
 } from "@patchy/api";
 import * as Context from "effect/Context";
+import type * as Digest from "effect/crypto/Digest";
+import type * as Mac from "effect/crypto/Mac";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Redacted from "effect/Redacted";
@@ -31,6 +33,7 @@ import * as Bedrock from "./Bedrock.js";
 import * as Errors from "./Errors.js";
 import type * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
+import * as Wire from "./Wire.js";
 
 const OUTPUT_DEPTH = registry["models.output.depth"].default;
 const OUTPUT_NODES = registry["models.output.nodes"].default;
@@ -180,6 +183,12 @@ const origins: { readonly [P in Models.Provider]: string } = {
   bedrock: Bedrock.ORIGIN
 };
 
+/**
+ * What signing a provider's request takes from the environment: SHA-256 and HMAC for Bedrock's
+ * Signature Version 4, which `NodeCryptography.layer` provides at every entrypoint.
+ */
+export type Signing = Digest.Digest | Mac.Mac;
+
 /** Every provider's adapter over the process's HTTP client, each at the origin `at` gives it. */
 const makeWith = Effect.fn("ModelsSource.make")(function* (
   at: (provider: Models.Provider) => string
@@ -209,7 +218,7 @@ export const make = makeWith((provider) => origins[provider]);
  */
 export const makeAt = (origin: string) => makeWith(() => origin);
 
-/** Every provider over the process's fetch, at its own address. */
+/** Every provider over the process's fetch, at its own address, with `Signing` from its host. */
 export const layer = Layer.effect(Source, make).pipe(Layer.provide(FetchHttpClient.layer));
 
 /**
@@ -233,12 +242,9 @@ export const refusing = Layer.succeed(
 export const layerAt = (origin: string) =>
   Layer.effect(
     Source,
-    Effect.suspend(() => {
-      const url = URL.parse(origin);
-      return url !== null &&
-        url.protocol === "http:" &&
-        ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
+    Effect.suspend(() =>
+      Wire.loopback(origin)
         ? makeAt(origin)
-        : Effect.die(new Error("A model provider not at its own address must be on loopback."));
-    })
+        : Effect.die(new Error("A model provider not at its own address must be on loopback."))
+    )
   ).pipe(Layer.provide(FetchHttpClient.layer));
