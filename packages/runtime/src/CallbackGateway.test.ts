@@ -12,6 +12,7 @@ import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as Binding from "./Binding.js";
 import * as CallbackGateway from "./CallbackGateway.js";
+import * as FileStaging from "./FileStaging.js";
 import * as InvocationCapabilities from "./InvocationCapabilities.js";
 import * as Runtime from "./Runtime.js";
 import * as RuntimeLog from "./RuntimeLog.js";
@@ -746,6 +747,19 @@ it.layer(
       Effect.gen(function* () {
         const capabilities = yield* InvocationCapabilities.make;
         const log = yield* RuntimeLog.RuntimeLog;
+        const uploads: Array<string> = [];
+        // Host staging as Files does it, reduced to the uploads it created.
+        const staging = FileStaging.FileStaging.of({
+          admits: () => Effect.void,
+          stage: (binding, bytes, contentType) =>
+            Effect.sync(() => {
+              uploads.push(binding.correlationId);
+              return {
+                upload: { token: `upload-${uploads.length}`, size: bytes.byteLength, contentType },
+                sha256: "0".repeat(64)
+              };
+            })
+        });
         for (const [op, argsLimitId, tracksEffect] of [
           ["postgres.query", "runtime.postgres.bytes", false],
           ["imap.stageAttachment", "runtime.imap.bytes", true]
@@ -761,6 +775,8 @@ it.layer(
               run: () =>
                 Effect.gen(function* () {
                   const binding = yield* Binding.Binding;
+                  // Staging's effect has really started: its upload exists before the fence.
+                  if (tracksEffect) yield* staging.stage(binding, new Uint8Array(3), "text/plain");
                   yield* Deferred.succeed(started, binding.correlationId);
                   return yield* Effect.never;
                 })
@@ -781,6 +797,7 @@ it.layer(
             })
             .pipe(Effect.forkChild);
           const correlationId = yield* Deferred.await(started);
+          assert.deepStrictEqual(uploads, tracksEffect ? [correlationId] : []);
           assert.strictEqual(
             yield* capabilities.settle(capability.token, "deadline"),
             !tracksEffect
