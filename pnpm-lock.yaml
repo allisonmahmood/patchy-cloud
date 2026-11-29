@@ -21,7 +21,7 @@ overrides:
   '@effect/tsgo': 0.68.1
 
 patchedDependencies:
-  '@tanstack/hotkeys@0.36.0': 892cc8a09afdc394d2b26f23e4fc54be00d8f797d68e5af0cf5cb16534841165
+  '@tanstack/hotkeys@0.36.0': 97c8b45c9b2eb74b7669696d5b726e9a2d13970d67987417c5b038361c82eede
   exit-hook@5.1.0: 8dd3dcebff21c8a0a22d00292ddb88036daf68fa2d6e522e8d802fde6fdd5cb8
 
 importers:
@@ -380,7 +380,7 @@ importers:
     devDependencies:
       '@tanstack/hotkeys':
         specifier: 0.36.0
-        version: 0.36.0(patch_hash=892cc8a09afdc394d2b26f23e4fc54be00d8f797d68e5af0cf5cb16534841165)
+        version: 0.36.0(patch_hash=97c8b45c9b2eb74b7669696d5b726e9a2d13970d67987417c5b038361c82eede)
       '@types/css-tree':
         specifier: ^3.2.0
         version: 3.2.0
@@ -717,7 +717,7 @@ importers:
         version: link:../serving
       '@tanstack/hotkeys':
         specifier: 0.36.0
-        version: 0.36.0(patch_hash=892cc8a09afdc394d2b26f23e4fc54be00d8f797d68e5af0cf5cb16534841165)
+        version: 0.36.0(patch_hash=97c8b45c9b2eb74b7669696d5b726e9a2d13970d67987417c5b038361c82eede)
       '@tanstack/preact-hotkeys':
         specifier: 0.24.6
         version: 0.24.6(preact@11.2.0)
@@ -4046,11 +4046,11 @@ snapshots:
 
   '@stablelib/base64@1.0.1': {}
 
-  '@tanstack/hotkeys@0.36.0(patch_hash=892cc8a09afdc394d2b26f23e4fc54be00d8f797d68e5af0cf5cb16534841165)': {}
+  '@tanstack/hotkeys@0.36.0(patch_hash=97c8b45c9b2eb74b7669696d5b726e9a2d13970d67987417c5b038361c82eede)': {}
 
   '@tanstack/preact-hotkeys@0.24.6(preact@11.2.0)':
     dependencies:
-      '@tanstack/hotkeys': 0.36.0(patch_hash=892cc8a09afdc394d2b26f23e4fc54be00d8f797d68e5af0cf5cb16534841165)
+      '@tanstack/hotkeys': 0.36.0(patch_hash=97c8b45c9b2eb74b7669696d5b726e9a2d13970d67987417c5b038361c82eede)
       preact: 11.2.0
 
   '@tanstack/query-core@5.104.0': {}

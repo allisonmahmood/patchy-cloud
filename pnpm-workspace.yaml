@@ -42,10 +42,10 @@ patchedDependencies:
   # TanStack Hotkeys as patchy/hotkeys bundles it. A sequence asks `allowStep` before it takes a
   # key, so a focused field can keep it, and calls `onStep` as it takes one; a sequence on an
   # element takes its keys ahead of chords and sequences further out, even one under way out
-  # there. A target may be any Element, such as an SVG chart. Escape stays a live hotkey's while
-  # a modal dialog, popover, ARIA dialog, menu or open combobox is around, as patchy/hotkeys
-  # documents, where upstream leaves it to that layer. Drop each part when upstream has it;
-  # upstream already ignores keys while an input method composes.
+  # there, by the order listeners hear the key. A target may be any Element, such as an SVG
+  # chart. Escape stays a live hotkey's while a modal dialog, popover, ARIA dialog, menu or open
+  # combobox is around, as patchy/hotkeys documents, where upstream leaves it to that layer. Drop
+  # each part when upstream has it; upstream already ignores keys while an input method composes.
   "@tanstack/hotkeys@0.36.0": patches/@tanstack__hotkeys@0.36.0.patch
   # embedded-postgres stops its clusters from exit-hook. As async-exit-hook did before it, the
   # patched hook starts that stop on process.exit() too, without the notice exit-hook prints

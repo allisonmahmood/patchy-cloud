@@ -1628,6 +1628,189 @@ test("a held key whose press completed a sequence stays the sequence's after foc
   await firedNext(frame, ["page G H", "page H"]);
 });
 
+// A button's Z H whose run re-renders the button away, as a new key does, beside the page's H.
+// The button it replaced is kept in a WeakRef.
+const replaced = `import { render, useRef, useState } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function Renamer() {
+  const [round, setRound] = useState(0);
+  const button = useRef<HTMLButtonElement>(null);
+  useHotkey("Z H", () => {
+    fired.push("button Z H");
+    Object.assign(window, { replaced: new WeakRef(button.current!) });
+    setRound(round + 1);
+  }, { within: button });
+  return <button id="rename" key={round} ref={button}>rename</button>;
+}
+
+function App() {
+  useHotkey("H", log("page H"));
+  return <main><Renamer /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a held key whose press completed a sequence stays the sequence's after a re-render replaces its element", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, replaced);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#rename").focus();
+  await page.keyboard.press("z");
+  for (let press = 0; press < 3; press++) await page.keyboard.down("h");
+  await page.keyboard.up("h");
+  await page.keyboard.press("h");
+  await firedNext(frame, ["button Z H", "page H"]);
+});
+
+test("a sequence holds no element it took a key for, though that key's release never comes", async ({
+  page,
+  context,
+  instance,
+  browserName
+}) => {
+  test.skip(...needsCdp(browserName));
+  const patch = await publish(instance, replaced);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#rename").focus();
+  await page.keyboard.press("z");
+  // H stays down, so the page never hears its release; another press ends the one before it.
+  await page.keyboard.down("h");
+  await page.keyboard.press("q");
+  const session = await context.newCDPSession(frame).catch(() => context.newCDPSession(page));
+  await expect
+    .poll(async () => {
+      await session.send("HeapProfiler.collectGarbage");
+      return frame.evaluate(
+        () => (window as unknown as { replaced: WeakRef<Element> }).replaced.deref() === undefined
+      );
+    })
+    .toBe(true);
+  await session.detach();
+  await page.keyboard.up("h");
+  await firedNext(frame, ["button Z H"]);
+});
+
+// A list in a closed shadow root, focused three levels in, whose V H B is under way when a
+// listener on its host takes the list away on H, beside the page's H J.
+const removed = `import { render, useLayoutEffect, useRef } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function Removed() {
+  const host = useRef<HTMLDivElement>(null);
+  const list = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const root = host.current!.attachShadow({ mode: "closed" });
+    root.innerHTML = "<div><span><span><button>deep</button></span></span></div>";
+    list.current = root.firstElementChild;
+    Object.assign(window, { deep: root.querySelector("button") });
+    // Hears H after the list's own listener and before the page's.
+    host.current!.addEventListener("keydown", (event) => {
+      if (event.key === "h") list.current?.remove();
+    });
+  }, []);
+  useHotkey("V H B", log("list V H B"), { within: list });
+  return <div ref={host} />;
+}
+
+function App() {
+  useHotkey("H J", log("page H J"));
+  return <main><Removed /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a step a sequence took is no step for the page's sequence, though a listener takes the sequence's element away", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, removed);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await frame.evaluate(() => (window as unknown as { deep: HTMLElement }).deep.focus());
+  // The list's V H B takes H, so the page's H J doesn't start on it; once the list is gone, H J
+  // starts on the next H.
+  for (const key of ["v", "h", "j", "h", "j"]) await page.keyboard.press(key);
+  await firedNext(frame, ["page H J"]);
+});
+
+// A button slotted into a host whose closed shadow root wraps the slot beside a button of its own.
+// The slotted button's Q K moves focus to that sibling; the wrapper has X H Y and a K of its own;
+// the page has H.
+const slotted = `import { render, useLayoutEffect, useRef } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function Slotted() {
+  const host = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const wrap = useRef<Element | null>(null);
+  const sibling = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const root = host.current!.attachShadow({ mode: "closed" });
+    root.innerHTML = "<div><slot></slot><button>sibling</button></div>";
+    wrap.current = root.firstElementChild;
+    sibling.current = root.querySelector("button");
+  }, []);
+  useHotkey("Q K", () => {
+    fired.push("button Q K");
+    sibling.current!.focus();
+  }, { within: button });
+  useHotkey("X H Y", log("wrap X H Y"), { within: wrap });
+  useHotkey("K", log("wrap K"), { within: wrap });
+  return <div ref={host}><button id="slotted" ref={button}>slotted</button></div>;
+}
+
+function App() {
+  useHotkey("H", log("page H"));
+  return <main><Slotted /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a held key a slotted element's sequence took stays the sequence's after focus moves into the closed root around it", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, slotted);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#slotted").focus();
+  await page.keyboard.press("q");
+  for (let press = 0; press < 3; press++) await page.keyboard.down("k");
+  await page.keyboard.up("k");
+  // A fresh K, in the wrapper now, is the wrapper's.
+  await page.keyboard.press("k");
+  await firedNext(frame, ["button Q K", "wrap K"]);
+});
+
+test("a step of a sequence in a closed root around a slotted element is the sequence's, though the slotted element listens first", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, slotted);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#slotted").focus();
+  for (const key of ["x", "h", "y"]) await page.keyboard.press(key);
+  await firedNext(frame, ["wrap X H Y"]);
+});
+
 // Page-wide character shortcuts, Mod and named keys, a key within an element, a narrower Mod+/
 // that takes the key, sequences that Mod+/ and Escape would continue, and the sheet.
 const setting = `import { render, useRef } from "patchy/preact";

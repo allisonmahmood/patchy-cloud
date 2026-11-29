@@ -56,150 +56,113 @@ index 255f42975e8aaa2807c4a44da86ce6f57eed1e58..36a5ebec25531ca28781f0e7fe0cfb32
     * Optional metadata (name, description, custom fields via declaration
     * merging). It can be written inline. A new `meta` with a changed string,
 diff --git a/dist/hotkey-manager.js b/dist/hotkey-manager.js
-index a2f12731f104ba79decf3735123ffeca3caaf766..f40ca0ceca6698d82e710662a5ac807be870a209 100644
+index a2f12731f104ba79decf3735123ffeca3caaf766..b18ffb658507ad67f79aa4a9a95f651c90cdd398 100644
 --- a/dist/hotkey-manager.js
 +++ b/dist/hotkey-manager.js
 @@ -1,6 +1,6 @@
  import { chordHasKey, isKeyNameShape, parsedStepsEqual } from "./_chord.js";
  import { canWarn } from "./_dev.js";
 -import { getTargetDocument, isDocumentLevel, shouldIgnoreInputEvent, targetHasFocus, yieldsEscape } from "./_event-target.js";
-+import { getTargetDocument, isDocumentLevel, shouldIgnoreInputEvent, targetHasFocus } from "./_event-target.js";
++import { isDocumentLevel, shouldIgnoreInputEvent, targetHasFocus } from "./_event-target.js";
  import { isSequenceStep, keepsSequenceProgress } from "./_keyboard-event.js";
  import { keysEqual } from "./_keys.js";
  import { managerRef } from "./_manager-ref.js";
-@@ -124,6 +124,25 @@ function ignoresInputs(registration) {
- function ignoredInInput(registration, event, target) {
- 	return ignoresInputs(registration) && shouldIgnoreInputEvent(event, target);
- }
-+/** The node a listener on `target` stands for: the element, or the document of a document or window. */
-+function listenedNode(target) {
-+	return isDocumentLevel(target) ? getTargetDocument(target) : target;
-+}
-+/**
-+* Whether `node`, which the event passed through, is the node `target` listens
-+* on or inside it, as the event at `target`'s listener sees it. Positions
-+* compare only within that listener's path: a closed shadow root hides its
-+* nodes from listeners outside it, so for a hidden node the walk out through
-+* slots and shadow hosts decides.
-+*/
-+function atOrInside(event, node, target) {
-+	const listened = listenedNode(target);
-+	const path = event.composedPath();
-+	const at = path.indexOf(node);
-+	if (at >= 0) return at <= path.indexOf(listened);
-+	for (let parent = node; parent; parent = parent.assignedSlot ?? parent.parentNode ?? parent.host ?? null) if (parent === listened) return true;
-+	return false;
-+}
- /** The longest pause a sequence allows between two steps, in milliseconds. */
- function sequenceTimeout(registration) {
- 	return registration.options.timeout ?? 1e3;
-@@ -217,7 +236,7 @@ var HotkeyManager = class HotkeyManager {
+@@ -217,7 +217,7 @@ var HotkeyManager = class HotkeyManager {
  	#scopeLiveDuring = /* @__PURE__ */ new Map();
  	/** Where each registration listens, kept so cleanup finds a target that moved documents. */
  	#listenerTargets = /* @__PURE__ */ new Map();
 -	/** Events that continue a sequence in progress, decided before any listener runs. */
-+	/** Events that continue a sequence in progress, decided before any listener runs: the node the innermost such sequence listens on. */
++	/** Events that continue a sequence in progress, set by the first listener round whose sequence continues and read by it and the rounds after it, further out. */
  	#sequenceOwned = /* @__PURE__ */ new WeakMap();
  	/**
  	* Keyup chords whose keydown matched. Releasing one of the chord's
-@@ -231,10 +250,12 @@ var HotkeyManager = class HotkeyManager {
- 	#endedPresses = /* @__PURE__ */ new WeakMap();
- 	/** Events this manager prevented, so its own prevention never skips a hotkey. */
- 	#prevented = /* @__PURE__ */ new WeakSet();
--	/** Physical keys whose keydown a sequence owned, so their repeats and keyup are owned too. */
--	#sequenceOwnedKeys = /* @__PURE__ */ new Set();
-+	/** Physical keys whose keydown a sequence owned, so their repeats and keyup are owned too, by the node that sequence listens on. */
-+	#sequenceOwnedKeys = /* @__PURE__ */ new Map();
+@@ -235,6 +235,8 @@ var HotkeyManager = class HotkeyManager {
+ 	#sequenceOwnedKeys = /* @__PURE__ */ new Set();
  	/** Timers that clear a sequence's progress once its timeout passes. */
  	#sequenceResetTimers = /* @__PURE__ */ new Map();
-+	/** Events a sequence took a step on: the node the innermost such sequence listens on. Sequences further out don't take them. */
-+	#sequenceTaken = /* @__PURE__ */ new WeakMap();
++	/** Events a sequence took a step on. Rounds after it, further out, take no step on them. */
++	#sequenceTaken = /* @__PURE__ */ new WeakSet();
  	constructor() {
  		this.#platform = detectPlatform();
  		onRecordingStart(() => {
-@@ -560,8 +581,9 @@ var HotkeyManager = class HotkeyManager {
+@@ -559,9 +561,12 @@ var HotkeyManager = class HotkeyManager {
+ 	}
  	/**
  	* Processes keyboard events for a specific target and event type.
- 	* A key that continues a sequence in progress belongs to that sequence, so
+-	* A key that continues a sequence in progress belongs to that sequence, so
 -	* chords and other sequences' first steps skip it. Otherwise chords and
 -	* first steps of sequences may both fire.
-+	* chords and other sequences' first steps on its target or further out skip
-+	* it; those on a target inside it take it first. Otherwise chords and first
-+	* steps of sequences may both fire.
++	* A key that continues a sequence in progress belongs to that sequence from
++	* the round of the target it listens on: chords and other sequences' first
++	* steps there and further out skip it, while rounds on targets inside it,
++	* which run first, may take it. A held key's repeats and keyup belong to
++	* the sequence that owned its keydown. Otherwise chords and first steps of
++	* sequences may both fire.
  	*/
  	#processTargetEvent(event, target, eventType, capture, ids, first) {
  		if (first) {
-@@ -605,7 +627,8 @@ var HotkeyManager = class HotkeyManager {
- 			}
- 			if (cleared) this.#notify();
+@@ -592,8 +597,13 @@ var HotkeyManager = class HotkeyManager {
  		}
--		if (isRecordingEvent(event) || this.#sequenceOwned.get(event)) return;
-+		const owner = this.#sequenceOwned.get(event);
-+		if (isRecordingEvent(event) || owner !== void 0 && atOrInside(event, owner, target)) return;
- 		const matches = /* @__PURE__ */ new Map();
- 		let reserved = false;
- 		for (const registration of registrations) {
-@@ -672,32 +695,40 @@ var HotkeyManager = class HotkeyManager {
+ 	}
+ 	#processRound(event, target, eventType, capture, ids) {
++		const sequences = this.#registrationsIn(ids, capture, "sequence");
++		if (!this.#sequenceOwned.get(event) && this.#continuesSequence(event, target, eventType, sequences)) {
++			this.#sequenceOwned.set(event, true);
++			if (eventType === "keydown") this.#sequenceOwnedKeys.add(event.code || normalizeKeyName(event.key));
++		}
+ 		this.#processChords(event, target, eventType, capture, this.#registrationsIn(ids, capture, "chord"));
+-		this.#processSequences(event, target, eventType, capture, this.#registrationsIn(ids, capture, "sequence"));
++		this.#processSequences(event, target, eventType, capture, sequences);
+ 	}
+ 	#processChords(event, target, eventType, capture, registrations) {
+ 		if (eventType === "keyup") {
+@@ -672,30 +682,24 @@ var HotkeyManager = class HotkeyManager {
  		}
  	}
  	/**
 -	* Whether the event continues or completes a sequence in progress whose
 -	* target the event reaches. The repeats and keyup of a keydown that a
-+	* The node the innermost sequence in progress that the event continues or
-+	* completes listens on, if any. The repeats and keyup of a keydown that a
- 	* sequence owns belong to the sequence too.
+-	* sequence owns belong to the sequence too.
++	* Whether the event is the repeat or keyup of a keydown that a sequence
++	* owned, which belongs to the sequence wherever it goes. A fresh keydown is
++	* decided round by round.
  	*/
  	#isOwnedBySequence(event, eventType) {
  		const key = event.code || normalizeKeyName(event.key);
- 		if (eventType === "keyup") {
+-		if (eventType === "keyup") {
 -			const ownedKeydown = this.#sequenceOwnedKeys.delete(key);
 -			return this.#continuesSequence(event, eventType) || ownedKeydown;
-+			const ownedKeydown = this.#sequenceOwnedKeys.get(key);
-+			this.#sequenceOwnedKeys.delete(key);
-+			return this.#continuesSequence(event, eventType) ?? ownedKeydown;
- 		}
--		if (event.repeat) return this.#sequenceOwnedKeys.has(key);
+-		}
++		if (eventType === "keyup") return this.#sequenceOwnedKeys.delete(key);
+ 		if (event.repeat) return this.#sequenceOwnedKeys.has(key);
 -		const owned = this.#continuesSequence(event, eventType);
 -		if (owned) this.#sequenceOwnedKeys.add(key);
-+		if (event.repeat) return this.#sequenceOwnedKeys.get(key);
-+		const owner = this.#continuesSequence(event, eventType);
-+		if (owner !== void 0) this.#sequenceOwnedKeys.set(key, owner);
- 		else this.#sequenceOwnedKeys.delete(key);
+-		else this.#sequenceOwnedKeys.delete(key);
 -		return owned;
-+		return owner;
++		this.#sequenceOwnedKeys.delete(key);
++		return false;
  	}
- 	#continuesSequence(event, eventType) {
--		if (isRecordingEvent(event) || !isSequenceStep(event)) return false;
-+		if (isRecordingEvent(event) || !isSequenceStep(event)) return void 0;
- 		const path = event.composedPath();
+-	#continuesSequence(event, eventType) {
++	/** Whether the event continues or completes one of a round's sequences in progress. */
++	#continuesSequence(event, target, eventType, registrations) {
+ 		if (isRecordingEvent(event) || !isSequenceStep(event)) return false;
+-		const path = event.composedPath();
  		const now = Date.now();
-+		let owner;
-+		let ownerAt = -1;
- 		for (const registration of this.registrations.state.values()) {
- 			if (registration.kind !== "sequence" || registration.currentIndex === 0 || !this.#isLive(registration) || registration.options.eventType !== eventType || this.#skips(registration, event) || now - registration.lastKeyTime > sequenceTimeout(registration)) continue;
- 			const target = registration.target;
+-		for (const registration of this.registrations.state.values()) {
+-			if (registration.kind !== "sequence" || registration.currentIndex === 0 || !this.#isLive(registration) || registration.options.eventType !== eventType || this.#skips(registration, event) || now - registration.lastKeyTime > sequenceTimeout(registration)) continue;
+-			const target = registration.target;
 -			if (path.includes(isDocumentLevel(target) ? getTargetDocument(target) : target) && !ignoredInInput(registration, event, target) && matchKeyboardEvent(event, registration.parsedSequence[registration.currentIndex], registration.options.platform).matched) return true;
-+			const node = listenedNode(target);
-+			const at = path.indexOf(node);
-+			if (at >= 0 && (owner === void 0 || at < ownerAt) && !ignoredInInput(registration, event, target) && matchKeyboardEvent(event, registration.parsedSequence[registration.currentIndex], registration.options.platform).matched && registration.options.allowStep?.(event, target) !== false) {
-+				owner = node;
-+				ownerAt = at;
-+			}
++		for (const registration of registrations) {
++			if (registration.currentIndex === 0 || !this.#isLive(registration) || registration.options.eventType !== eventType || this.#skips(registration, event) || now - registration.lastKeyTime > sequenceTimeout(registration)) continue;
++			if (!ignoredInInput(registration, event, target) && matchKeyboardEvent(event, registration.parsedSequence[registration.currentIndex], registration.options.platform).matched && registration.options.allowStep?.(event, registration.target) !== false) return true;
  		}
--		return false;
-+		return owner;
+ 		return false;
  	}
- 	#processSequences(event, target, eventType, capture, registrations) {
- 		if (registrations.length === 0) return;
-@@ -716,13 +747,19 @@ var HotkeyManager = class HotkeyManager {
+@@ -716,13 +720,15 @@ var HotkeyManager = class HotkeyManager {
  		let changed = false;
  		const candidates = /* @__PURE__ */ new Map();
  		const bestScores = /* @__PURE__ */ new Map();
-+		const node = listenedNode(target);
-+		const taken = this.#sequenceTaken.get(event);
-+		const outer = taken !== void 0 && taken !== node && atOrInside(event, taken, target);
-+		const owner = this.#sequenceOwned.get(event);
-+		const ownedHere = owner !== void 0 && atOrInside(event, owner, target);
++		const outer = this.#sequenceTaken.has(event);
  		let bestScore = 0;
  		for (const registration of registrations) {
  			if (!this.#isLive(registration) || ignoredInInput(registration, event, target) || registration.options.eventType !== eventType || this.#skips(registration, event)) continue;
@@ -212,26 +175,24 @@ index a2f12731f104ba79decf3735123ffeca3caaf766..f40ca0ceca6698d82e710662a5ac807b
  			const expected = registration.parsedSequence[registration.currentIndex];
  			if (!expected) continue;
  			let match = matchKeyboardEvent(event, expected, registration.options.platform);
-@@ -731,7 +768,8 @@ var HotkeyManager = class HotkeyManager {
+@@ -731,6 +737,7 @@ var HotkeyManager = class HotkeyManager {
  				match = matchKeyboardEvent(event, registration.parsedSequence[0], registration.options.platform);
  				nextIndex = 1;
  			}
--			const score = nextIndex === 1 && this.#sequenceOwned.get(event) ? 0 : match.score;
 +			if (match.matched && registration.options.allowStep?.(event, registration.target) === false) continue;
-+			const score = nextIndex === 1 && ownedHere ? 0 : match.score;
+ 			const score = nextIndex === 1 && this.#sequenceOwned.get(event) ? 0 : match.score;
  			const rank = this.#scopeRank(registration.options.scope);
  			candidates.set(registration.id, {
- 				score,
-@@ -749,6 +787,8 @@ var HotkeyManager = class HotkeyManager {
+@@ -749,6 +756,8 @@ var HotkeyManager = class HotkeyManager {
  				registration.lastKeyTime = now;
  				registration.currentIndex = candidate.nextIndex;
  				changed = true;
-+				this.#sequenceTaken.set(event, node);
++				this.#sequenceTaken.add(event);
 +				registration.options.onStep?.(event);
  				if (registration.currentIndex >= registration.parsedSequence.length) {
  					registration.currentIndex = 0;
  					completed.push(registration);
-@@ -822,13 +862,12 @@ var HotkeyManager = class HotkeyManager {
+@@ -822,13 +831,12 @@ var HotkeyManager = class HotkeyManager {
  		event.preventDefault();
  	}
  	/**
