@@ -18,8 +18,18 @@ it("one manifest entry controls every environment's registration", async () => {
 
 it("removing Notion's entry and its own files leaves the packages that list integrations compiling", async () => {
   const withoutNotion = await renderCatalogs(integrations.filter(({ name }) => name !== "notion"));
+  // Its limits go too: the registry is shared, and its integration limits bound the rows' own.
+  const registry = await readFile(
+    new URL("../packages/limits/src/registry.ts", import.meta.url),
+    "utf8"
+  );
+  const registryWithoutNotion = registry.replace(
+    /^ {2}"(?:notion\.[\w.]+|runtime\.notion\.bytes)": \{\n[\s\S]*?^ {2}\},\n/gm,
+    ""
+  );
+  expect(registryWithoutNotion).not.toMatch(/"(?:runtime\.)?notion\./);
   const diagnostics = await typecheckTree({
-    files: withoutNotion,
+    files: [...withoutNotion, ["packages/limits/src/registry.ts", registryWithoutNotion] as const],
     remove: [
       "packages/api/src/notion.ts",
       "packages/api/src/notionSnapshot.ts",
