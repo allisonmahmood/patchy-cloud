@@ -17,7 +17,7 @@ The implementation paired with a wire row: planning, provider execution, result 
 _Avoid_: hook, callback registry
 
 **Call envelope**:
-`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon uses it first; the other integrations retain their existing execution until their own migrations.
+`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Attio, PostHog and GitHub use it; IMAP and Postgres retain their existing execution until their own migration.
 _Avoid_: provider runner, transport
 
 **Place**:

@@ -36,7 +36,10 @@ export interface Admitted<C, K> {
 export interface Held<C, K, S> extends Admitted<C, K> {
   readonly session: S;
 }
-/** What a row's check and plan know of the call before the connection loads: its declaration. */
+/**
+ * The call's declaration metadata: passed to a row's `check` before the connection loads, and to
+ * its `plan` after, with the declaration's snapshot.
+ */
 export interface PlanContext {
   readonly companyId: string;
   readonly patchId: string | null;
