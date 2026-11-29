@@ -2565,6 +2565,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             );
             if (!Models.serves(provider.integration, input.kind))
               return yield* new RoleKindUnsupported({ kind: input.kind });
+            if (!Models.names(provider.integration, input.model))
+              return yield* new InvalidModelId({ provider: provider.integration });
             // A role holds no credential; its provider does.
             const inserted = yield* sql`INSERT INTO connections
               (id, company_id, integration, handle, description, mode, status, display, credentials,
@@ -2679,6 +2681,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                     const joined = yield* providerOf({ companyId: input.companyId, id }, true);
                     if (!Models.serves(joined.integration, role.role.kind))
                       return yield* new RoleKindUnsupported({ kind: role.role.kind });
+                    if (!Models.names(joined.integration, change.model))
+                      return yield* new InvalidModelId({ provider: joined.integration });
                   } else
                     yield* sql`SELECT 1 FROM connections
                       WHERE company_id = ${input.companyId} AND id = ${id} FOR UPDATE`;

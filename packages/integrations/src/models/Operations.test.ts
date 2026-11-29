@@ -137,10 +137,10 @@ const ordinary = scripted((path, body) =>
 let companies = 0;
 /**
  * A company with an OpenAI key, a decision role and a text role, and a patch declaring both; with
- * `writer` Anthropic or Azure OpenAI, the text role is on that provider's key instead.
+ * `writer` Anthropic, Azure OpenAI or OpenRouter, the text role is on that provider's key instead.
  */
 const setup = Effect.fn(function* (
-  options: { readonly writer?: "openai" | "anthropic" | "azure-openai" } = {}
+  options: { readonly writer?: "openai" | "anthropic" | "azure-openai" | "openrouter" } = {}
 ) {
   const owner = yield* Pages.createCompany(`models-ops-${++companies}`);
   const store = yield* ConnectionStore.ConnectionStore;
@@ -164,7 +164,13 @@ const setup = Effect.fn(function* (
             provider: "azure-openai",
             credentials: Models.azureCredentials({ resource: "ops-resource", key: KEY })
           })
-        : undefined;
+        : options.writer === "openrouter"
+          ? yield* store.connectProvider({
+              ...who,
+              provider: "openrouter",
+              credentials: Redacted.make(KEY)
+            })
+          : undefined;
   const role = (handle: string, kind: "decision" | "text") =>
     store.createRole({
       ...who,
@@ -179,7 +185,9 @@ const setup = Effect.fn(function* (
             ? "gpt-test"
             : options.writer === "azure-openai"
               ? "ops-writer"
-              : "claude-haiku-5-5"
+              : options.writer === "openrouter"
+                ? "openai/ops-writer"
+                : "claude-haiku-5-5"
     });
   const triage = yield* role("triage", "decision");
   const writer = yield* role("writer", "text");
@@ -612,9 +620,16 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
         code: "401",
         message: `Access denied for key ${KEY}. You sent: ${JSON.stringify(body)}`
       }
+    }),
+    openrouter: (body: Record<string, unknown>) => ({
+      error: {
+        code: 401,
+        message: `Invalid API key ${KEY}`,
+        metadata: { raw: `You sent: ${JSON.stringify(body)}`, provider_name: "OpenRouter" }
+      }
     })
   } as const;
-  for (const writer of ["openai", "anthropic", "azure-openai"] as const)
+  for (const writer of ["openai", "anthropic", "azure-openai", "openrouter"] as const)
     it.effect(
       `keep the key and the input out of events, logs, spans and every refusal, on ${writer}`,
       () =>

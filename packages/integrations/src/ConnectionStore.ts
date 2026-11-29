@@ -425,11 +425,16 @@ export class ProviderInUse extends Schema.TaggedError<ProviderInUse>()("Provider
     return `${this.roles.map((role) => `models/${role}`).join(", ")} use this provider, so it can't be deleted. Map them to another provider or delete them first, or pause it instead.`;
   }
 }
-export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("InvalidModelId", {}) {
+/** A model id no provider names a model by, or not as the role's provider does. */
+export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("InvalidModelId", {
+  provider: Schema.optionalKey(Models.Provider)
+}) {
   readonly code = "invalid_model_id";
   readonly status = 400;
   override get message() {
-    return "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
+    return this.provider === "openrouter"
+      ? "Use the model's id as OpenRouter names it, its author and slug, as in openai/gpt-5-mini."
+      : "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
   }
 }
 /**
