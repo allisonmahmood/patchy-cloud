@@ -118,7 +118,8 @@ export class RateLimited extends Schema.TaggedError<RateLimited>()("ModelsRateLi
 }
 
 /**
- * The call couldn't be answered: the provider couldn't be reached, refused the key, failed,
+ * The call couldn't be answered: the provider couldn't be reached, refused the key or access from
+ * where Patchy calls, failed,
  * stopped without finishing, or answered in a shape Patchy doesn't read; or, before anything was
  * sent, the role's provider, model or key changed while the call waited.
  */
@@ -126,6 +127,7 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("ModelsUnavai
   reason: Schema.Literals([
     "unreachable",
     "key",
+    "access",
     "provider",
     "stopped",
     "answer",
@@ -153,6 +155,8 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("ModelsUnavai
         ? "The connection to the model provider dropped after the request was sent, so whether it was answered, and charged, is unknown."
         : "The model provider couldn't be reached.",
       key: "The model provider doesn't accept the company's key. Ask an admin to replace it.",
+      access:
+        "The model provider refused access, which a new key won't change. Ask an admin to check the provider's network rules and that its account is active.",
       provider: "The model provider failed to answer.",
       stopped: "The model stopped before it finished, for a reason Patchy doesn't report.",
       answer: "The model provider answered in a shape Patchy doesn't read.",
@@ -170,6 +174,8 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("Models
   sent: Schema.Boolean,
   /** Where in `output` the descriptor Patchy can't send is, such as `items[]`. */
   path: Schema.optionalKey(Schema.String),
+  /** The most fields in all the role's provider takes in a typed output, when `output` has more. */
+  fields: Schema.optionalKey(Schema.Int),
   /** The role's kind, when the call was for the other kind. */
   kind: Schema.optionalKey(ModelRoleKind),
   upstreamStatus: Schema.optionalKey(Schema.Int),
@@ -192,7 +198,10 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("Models
         this.kind === "decision"
           ? "This is a decision role: call decide, not generate."
           : "This is a text role: call generate, not decide.",
-      output: `A typed output is an object whose fields are all required, of text, integer, number, boolean, enum, nullable, object and array, every object with at least one field, at most ${registry["models.output.depth"].default} levels deep and ${registry["models.output.nodes"].default} parts in all. ${this.path === undefined || this.path === "" ? "The output" : `\`${this.path}\``} isn't one.`,
+      output:
+        this.fields === undefined
+          ? `A typed output is an object whose fields are all required, of text, integer, number, boolean, enum, nullable, object and array, every object with at least one field, at most ${registry["models.output.depth"].default} levels deep and ${registry["models.output.nodes"].default} parts in all. ${this.path === undefined || this.path === "" ? "The output" : `\`${this.path}\``} isn't one.`
+          : `This role's provider takes a typed output of at most ${this.fields} fields in all, counting every object's, so nothing was sent.`,
       provider: "The model provider refused the request as invalid."
     }[this.reason];
   }
