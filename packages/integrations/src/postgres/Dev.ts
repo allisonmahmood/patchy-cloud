@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Local WASM queries need a killable worker for hard deadlines.
 import { Worker } from "node:worker_threads";
 import { Cryptography } from "@patchy/core";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -439,32 +440,34 @@ export const dev = (
             Effect.mapError((cause) => new FixtureInitialization({ path: fixturePath, cause }))
           );
       const semaphore = yield* Semaphore.make(1);
+      // The call's deadline, capped at the integration's, covers the wait for the fixture too.
       const hold: Execution.Execution["Service"]["hold"] = (first, deadline, admit, use) =>
         Effect.gen(function* () {
-          if (first.id !== fixture.connectionId || first.handle !== fixture.handle)
-            return yield* new Execution.AccessDenied({});
-          const held = yield* admit;
-          if (!current.alive) current = yield* open(false);
-          return yield* use({
-            ...held,
-            session: {
-              query: (text, parameters) =>
-                Execution.runStatement(current.transport, text, parameters, limits)
-            }
-          });
-        }).pipe(
-          semaphore.withPermits(1),
-          Effect.timeoutOrElse({
-            duration: limits.deadlineMs,
-            orElse: () =>
-              Effect.fail(
-                new Execution.Timeout({
-                  milliseconds: limits.deadlineMs,
-                  limitId: "integration.deadline"
-                })
-              )
-          })
-        );
+          const bound = Math.min(limits.deadlineMs, deadline - (yield* Clock.currentTimeMillis));
+          if (bound <= 0) return yield* new Execution.Timeout({ limitId: "integration.deadline" });
+          return yield* Effect.gen(function* () {
+            if (first.id !== fixture.connectionId || first.handle !== fixture.handle)
+              return yield* new Execution.AccessDenied({});
+            const held = yield* admit;
+            if (!current.alive) current = yield* open(false);
+            return yield* use({
+              ...held,
+              session: {
+                query: (text, parameters) =>
+                  Execution.runStatement(current.transport, text, parameters, limits)
+              }
+            });
+          }).pipe(
+            semaphore.withPermits(1),
+            Effect.timeoutOrElse({
+              duration: bound,
+              orElse: () =>
+                Effect.fail(
+                  new Execution.Timeout({ milliseconds: bound, limitId: "integration.deadline" })
+                )
+            })
+          );
+        });
       return Execution.Execution.of({ hold });
     })
   );

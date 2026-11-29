@@ -124,6 +124,8 @@ const setup = (handle: string, options: Setup = {}) =>
     let decryptions = 0;
     const counted = {
       ...store,
+      // A mailbox's calls check nothing against a snapshot.
+      snapshot: () => Effect.die("An IMAP call read a snapshot"),
       poolCredentials: (...args: Parameters<typeof store.poolCredentials>) =>
         Effect.suspend(() => {
           decryptions++;

@@ -531,7 +531,6 @@ it.effect("attempts PostHog despite broken stdout and stdout despite hanging Pos
     );
     const message = yield* Queue.take(messages);
     assert.strictEqual(message.distinctId, "viewer");
-    assert.strictEqual(message.properties.$process_person_profile, false);
 
     const lines = yield* Queue.unbounded<string>();
     const stopped = yield* Deferred.make<void>();
@@ -584,11 +583,7 @@ it.effect("attributes wide events to viewers or the instance, never the company"
         );
         const message = yield* Queue.take(messages);
         assert.strictEqual(message.distinctId, viewerId ?? Analytics.INSTANCE_DISTINCT_ID);
-        assert.include(message.properties, {
-          companyId: "company",
-          outcome: "refused",
-          $process_person_profile: false
-        });
+        assert.include(message.properties, { companyId: "company", outcome: "refused" });
         if (viewerId === undefined) assert.notProperty(message.properties, "viewerId");
         else assert.strictEqual(message.properties.viewerId, viewerId);
       }

@@ -1,45 +1,44 @@
 import { createHash } from "node:crypto";
 import baseline from "./test/fixtures/integration-wire-main.json" with { type: "json" };
+import notionBaseline from "./test/fixtures/notion-wire-76123fa8.json" with { type: "json" };
 import * as Schema from "effect/Schema";
 import { expect, it } from "@effect/vitest";
-import { RuntimeRequest, RuntimeCall } from "./runtime.js";
-import { DevRead } from "./devRead.js";
-
-// Captured from main f38df584 before schema edits; verified unchanged on main 37071470.
-// Reproduce: node --import tsx --conditions=development packages/api/scripts/capture-integration-wire-baseline.ts <main-checkout>
-for (const [name, schema] of Object.entries({ RuntimeRequest, RuntimeCall, DevRead })) {
-  it(`${name} is byte-identical to main`, () => {
-    // Notion is additive; the previously shipped operations must remain byte-identical.
-    const previous = Schema.Union(
-      schema.members.filter(
-        (member) =>
-          !String(
-            member.fields.op.ast._tag === "Literal" ? member.fields.op.ast.literal : ""
-          ).startsWith("notion.")
-      )
-    ).annotate({ identifier: name });
-    const rendered = JSON.stringify(Schema.toJsonSchemaDocument(previous), null, 2) + "\n";
-    const expected = baseline.schemas[name as keyof typeof baseline.schemas];
-    expect(Buffer.byteLength(rendered)).toBe(expected.bytes);
-    expect(createHash("sha256").update(rendered).digest("hex")).toBe(expected.sha256);
-  });
-}
-
-import { integrationWire, type WriteWire } from "./integrationWire.js";
-import { attioWire } from "./attio.js";
+import { registry } from "@patchy/limits/registry";
 import {
-  integrationRows,
-  integrationWires,
-  liveDevRows,
-  writeOperations
-} from "./integrationWires.js";
-import {
+  RuntimeRequest,
+  RuntimeCall,
   runtimeBodyBounds,
   runtimeBodyLimit,
   runtimeBodyLimitId,
   runtimeByteLimits
 } from "./runtime.js";
-import { registry } from "@patchy/limits/registry";
+import { DevRead } from "./devRead.js";
+import { integrationWire, type WriteWire } from "./integrationWire.js";
+import { attioWire } from "./attio.js";
+import { notionWire } from "./notion.js";
+import { integrationRows, integrationWires, liveDevRows } from "./integrationWires.js";
+import { writeOperations } from "./guest.js";
+
+// Captured from main cae5db57, a clean checkout. Operations added since are left out, so every
+// operation main has keeps its exact schema, in main's order.
+// Reproduce: node --import tsx --conditions=development packages/api/scripts/capture-integration-wire-baseline.ts <main-checkout>
+type Member = Schema.Top & { readonly fields: { readonly op: { readonly literal: string } } };
+for (const [name, union] of Object.entries({ RuntimeRequest, RuntimeCall, DevRead })) {
+  it(`${name} keeps main's operations byte-identical`, () => {
+    const expected = baseline.schemas[name as keyof typeof baseline.schemas];
+    const members: ReadonlyArray<Member> = union.members;
+    const kept = members.filter((member) => expected.ops.includes(member.fields.op.literal));
+    expect(kept.map((member) => member.fields.op.literal)).toEqual(expected.ops);
+    const rendered =
+      JSON.stringify(
+        Schema.toJsonSchemaDocument(Schema.Union(kept).annotate({ identifier: name })),
+        null,
+        2
+      ) + "\n";
+    expect(Buffer.byteLength(rendered)).toBe(expected.bytes);
+    expect(createHash("sha256").update(rendered).digest("hex")).toBe(expected.sha256);
+  });
+}
 
 it("every integration's shell bound comes from its row, including unknown prefixed names", () => {
   for (const row of integrationRows) {
@@ -52,13 +51,9 @@ it("every integration's shell bound comes from its row, including unknown prefix
     expect(runtimeBodyLimit(`${table.name}.unknown`)).toBe(registry[row.argsLimitId].default);
   }
   expect(liveDevRows.every((row) => row.access === "read")).toBe(true);
-  expect(writeOperations).toEqual([
-    "pidgeon.write",
-    "notion.create",
-    "notion.update",
-    "notion.trash",
-    "notion.restore"
-  ]);
+  expect(writeOperations).toEqual(
+    integrationRows.filter((row) => row.access === "write").map((row) => row.op)
+  );
 });
 
 it("widest-body attribution preserves the released tie order", () => {
@@ -74,7 +69,8 @@ it("widest-body attribution preserves the released tie order", () => {
   ).toBe("runtime.batch.bytes");
 });
 
-// Typechecked with the test suite: neither dev flag may be attached to a write.
+// Typechecked with the test suite: neither dev flag may be attached to a write, and a row's
+// argument limit is an integration's.
 const read = attioWire.operations.listRecords;
 const write: WriteWire = { ...read, access: "write", liveDev: undefined, revision: undefined };
 integrationWire({
@@ -84,12 +80,12 @@ integrationWire({
     // @ts-expect-error writes cannot run live in dev
     liveWrite: { ...write, liveDev: true },
     // @ts-expect-error writes cannot forward snapshot revisions
-    revisionWrite: { ...write, revision: true }
+    revisionWrite: { ...write, revision: true },
+    // @ts-expect-error the runtime's own limits bound no integration's arguments
+    resultBound: { ...read, argsLimitId: "runtime.result.bytes" }
   }
 });
 
-import notionBaseline from "./test/fixtures/notion-wire-76123fa8.json" with { type: "json" };
-import { notionWire } from "./notion.js";
 it("preserves every Notion input, guest input and result from #1517", () => {
   for (const [name, row] of Object.entries(notionWire.operations))
     for (const field of ["input", "guest", "output"] as const)

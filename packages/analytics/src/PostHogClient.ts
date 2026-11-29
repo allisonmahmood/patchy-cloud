@@ -5,6 +5,7 @@
  */
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -55,12 +56,20 @@ const CAPTURE_REQUEST_TIMEOUT_MS = 3_000;
 const CAPTURE_FLUSH_AT = 20;
 const CAPTURE_FLUSH_INTERVAL_MS = 10_000;
 
-export const SHUTDOWN_FLUSH_TIMEOUT = "3 seconds";
+/** How long the shutdown flush may hold the instance open. */
+export const SHUTDOWN_FLUSH_TIMEOUT = Duration.seconds(3);
+
+/**
+ * The SDK's own shutdown deadline, a little inside the finalizer's: it stops sending
+ * and reports the events it couldn't deliver before the finalizer gives up and the
+ * process exits. Without one it drains for its default thirty seconds.
+ */
+const SDK_SHUTDOWN_DEADLINE = Duration.subtract(SHUTDOWN_FLUSH_TIMEOUT, Duration.millis(500));
 
 export class PostHogClient extends Context.Service<
   PostHogClient,
   {
-    /** Queues one message; the SDK batches and sends in the background. */
+    /** Queues one message, with no person profile; the SDK batches and sends in the background. */
     readonly capture: (message: CaptureMessage) => Effect.Effect<void, PostHogError>;
     /** Sends whatever is queued and closes the client. */
     readonly shutdown: Effect.Effect<void, PostHogError>;
@@ -87,11 +96,12 @@ export const make = Effect.gen(function* () {
   return PostHogClient.of({
     capture: (message) =>
       Effect.try({
-        try: () => client.capture(message),
+        // A distinct id attributes the event; reporting never creates or updates a person profile.
+        try: () => client.capture({ ...message, options: { process_person_profile: false } }),
         catch: (cause) => new PostHogError({ operation: "capture", cause })
       }),
     shutdown: Effect.tryPromise({
-      try: () => client.shutdown(),
+      try: () => client.shutdown(Duration.toMillis(SDK_SHUTDOWN_DEADLINE)),
       catch: (cause) => new PostHogError({ operation: "shutdown", cause })
     })
   });

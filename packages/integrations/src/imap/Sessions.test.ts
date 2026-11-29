@@ -106,3 +106,41 @@ for (const stalled of ["credentials", "login pause", "retry admission"] as const
     )
   );
 }
+
+it.effect("refuses a call whose deadline passed while it was admitted, opening nothing", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const sessions = yield* Sessions.make.pipe(
+        Effect.provideService(Source.Source, {
+          inspect: () => Effect.die("No discovery in a call"),
+          open: () => Effect.die("No session may open past the deadline")
+        }),
+        Effect.provideService(ContractLimits.overrides, {})
+      );
+      const now = yield* Clock.currentTimeMillis;
+      const refused = yield* sessions
+        .lease(
+          {
+            companyId: "company",
+            connectionId: "mailbox",
+            host: "mail.example.test",
+            username: "reader",
+            deadline: now + 1_000,
+            // Admission outlasts what was left of the deadline.
+            admit: TestClock.adjust("1 second").pipe(
+              Effect.as({
+                credentialRevision: 1,
+                settings: Effect.die("No key may open past the deadline")
+              })
+            ),
+            opened: Effect.die("No session opened"),
+            reusable: () => false,
+            openError: Effect.fail
+          },
+          () => Effect.die("Nothing may be sent past the deadline")
+        )
+        .pipe(Effect.flip);
+      assert.strictEqual(refused.code, "timeout");
+    })
+  )
+);

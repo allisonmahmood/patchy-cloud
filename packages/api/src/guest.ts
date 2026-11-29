@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { canonicalArgs } from "./canonicalArgs.js";
 import { HandlerDescriptors, HandlerName } from "./handlers.js";
 import { FileBody, RuntimeFailure, RuntimeReply } from "./runtime.js";
 import { Identity } from "./schemas.js";
@@ -159,7 +160,7 @@ export const executionRefusalLimit = 32;
  * the same refusal are both kept and a host can see it can't tell which one a guest relayed.
  */
 export const refusalKey = (refusal: ExecutionRefusal): string =>
-  JSON.stringify([refusal.operation, refusal.failure]);
+  canonicalArgs([refusal.operation, refusal.failure]);
 
 /** Engine observations are separate from guest claims; only the host classifies settlement. */
 export const InvokeReply = Schema.Union([

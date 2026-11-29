@@ -18,6 +18,7 @@
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { ContractLimits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
+import { Runtime } from "@patchy/runtime/core";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -149,7 +150,7 @@ export class Sessions extends Context.Service<
     readonly lease: <A, E, E2, R>(
       lease: Lease<E>,
       use: (session: Session) => Effect.Effect<A, E2, R>
-    ) => Effect.Effect<A, E | E2 | Busy | SessionLost | ImapSource.Timeout, R>;
+    ) => Effect.Effect<A, E | E2 | Busy | SessionLost | ImapSource.Timeout | Runtime.Timeout, R>;
     /**
      * Runs `effect` holding one of this process's `imap.attachments.concurrent` places, waited
      * for within `deadline` as the other gates are: what a call buffering an attachment holds
@@ -405,7 +406,16 @@ export const make = Effect.gen(function* () {
               const start = yield* Clock.currentTimeMillis;
               yield* WideEvents.add({ connectionWaitMs: start - queued });
               const admitted = yield* lease.admit;
-              const milliseconds = Math.max(1, Math.min(lease.deadline - start, limits.deadlineMs));
+              const milliseconds = Math.min(
+                lease.deadline - (yield* Clock.currentTimeMillis),
+                limits.deadlineMs
+              );
+              // A deadline that passed while the call waited or was admitted opens and sends nothing.
+              if (milliseconds <= 0)
+                return yield* new Runtime.Timeout({
+                  deadlineMs: limits.deadlineMs,
+                  limitId: "integration.deadline"
+                });
               /**
                * One try on a session: an idle one unless `fresh`, else a new one. The try owns the
                * session from the moment it has one, masked so no interruption falls between, and

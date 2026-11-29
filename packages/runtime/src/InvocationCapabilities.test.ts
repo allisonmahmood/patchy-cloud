@@ -261,7 +261,9 @@ it.effect("work cancelled before its first step still gives its place back, once
       };
       // On the ordinary budget the waiter forks and registers in one run, and the action's end,
       // queued ahead of the new work, reaches it before its first step.
-      const waiter = yield* Effect.forkChild(capabilities.execute(capability, Effect.never, hold));
+      const waiter = yield* Effect.forkChild(
+        capabilities.execute(capability, Effect.never, { hold })
+      );
       for (let wait = 0; wait < step; wait++) yield* Effect.yieldNow;
       // The action ends: the work it owns is cancelled wherever its hand-off had got to.
       yield* capabilities.end(capability.token, "returned");

@@ -527,91 +527,109 @@ it.layer(services)("GitHub reads", (it) => {
       it.effect(
         `${door}: preserves connection refusal when cached-token retry finds it ${change}`,
         () =>
-          within((made) =>
-            Effect.gen(function* () {
-              const store = yield* SqlConnectionStore.make;
-              const sql = yield* SqlClient.SqlClient;
-              const handlers = yield* Operations.makeHandlers.pipe(
-                Effect.provideService(ConnectionStore.ConnectionStore, store)
-              );
-              const patchId = `retrypatch${made.installationId}`;
-              yield* sql`INSERT INTO patches (id, company_id, owner_user_id, title, name) VALUES (${patchId}, ${admin.companyId}, ${admin.userId}, 'Retry regression', ${patchId})`;
-              const viewer = {
-                user: { id: admin.userId, email: "member@example.test", name: "Member" },
-                company: { id: admin.companyId, handle: "dev", name: "Dev" },
-                admin: true
-              };
-              const binding = Binding.Binding.of({
-                companyId: admin.companyId,
-                patchId,
-                versionId: "ver_retry",
-                wireVersion: WIRE_VERSION,
-                scope: "company",
-                correlationId: "cached-token-retry",
-                identity: viewer,
-                principal: { userId: admin.userId },
-                reauthorize: Effect.succeed(viewer),
-                manifest: {
-                  manifestVersion: 1,
-                  release: CURRENT_RELEASE,
-                  tier: 2,
-                  tables: {},
-                  files: {},
-                  uses: { repos: { kind: "github", id: made.id, handle: made.handle, revision: 1 } }
-                }
-              });
-              const call =
-                door === "dev"
-                  ? read(made, "github.getRepo", { repo: "api" })
-                  : handlers["github.getRepo"]
-                      .run({ connection: "repos", repo: "api" })
-                      .pipe(Effect.provideService(Binding.Binding, binding));
-              yield* call;
-              assert.strictEqual(made.github.state.minted, 1);
-              const sent = Promise.withResolvers<void>();
-              const answer = Promise.withResolvers<Response>();
-              made.github.state.override = (request) => {
-                if (!request.url.pathname.startsWith("/repositories/")) return undefined;
-                sent.resolve();
-                return answer.promise;
-              };
-              const waiting = yield* call.pipe(Effect.result, Effect.forkChild);
-              yield* Effect.promise(() => sent.promise);
-              if (change === "paused")
-                yield* sql`UPDATE connections SET status = 'disconnected' WHERE company_id = ${admin.companyId} AND id = ${made.id}`;
-              else
-                yield* sql`DELETE FROM connections WHERE company_id = ${admin.companyId} AND id = ${made.id}`;
-              answer.resolve(
-                new Response(JSON.stringify({ message: "Bad credentials" }), {
-                  status: 401,
-                  headers: { "content-type": "application/json" }
+          Effect.gen(function* () {
+            const real = yield* CredentialKeys.CredentialKeys;
+            let decrypts = 0;
+            const keys = CredentialKeys.CredentialKeys.of({
+              encrypt: real.encrypt,
+              decrypt: (identity, encrypted) =>
+                Effect.suspend(() => {
+                  decrypts++;
+                  return real.decrypt(identity, encrypted);
                 })
-              );
-              const result = yield* Fiber.join(waiting);
-              assert.strictEqual(result._tag, "Failure");
-              if (result._tag !== "Failure") return;
-              if (
-                result.failure.code === "connection_not_found" ||
-                result.failure.code === "connection_not_connected"
-              )
-                return assert.fail("A raw connection refusal escaped the runnable row.");
-              const failure = Runtime.toFailure(result.failure);
-              assert.strictEqual(failure.code, "access_denied");
-              assert.deepInclude(failure.details, {
-                reason: change === "paused" ? "connection_paused" : "connection_removed"
-              });
-              assert.include(
-                failure.error,
-                door === "published" ? "connection repos" : `connection ${made.handle}`
-              );
-              assert.include(
-                failure.error.toLowerCase(),
-                change === "paused" ? "company admin" : "declare another connection"
-              );
-              assert.strictEqual(made.github.state.minted, 1);
-              assert.lengthOf(apiRequests(made), 2);
-            })
-          )
+            });
+            return yield* within((made) =>
+              Effect.gen(function* () {
+                const store = yield* SqlConnectionStore.make;
+                const sql = yield* SqlClient.SqlClient;
+                const handlers = yield* Operations.makeHandlers.pipe(
+                  Effect.provideService(ConnectionStore.ConnectionStore, store)
+                );
+                const patchId = `retrypatch${made.installationId}`;
+                yield* sql`INSERT INTO patches (id, company_id, owner_user_id, title, name) VALUES (${patchId}, ${admin.companyId}, ${admin.userId}, 'Retry regression', ${patchId})`;
+                const viewer = {
+                  user: { id: admin.userId, email: "member@example.test", name: "Member" },
+                  company: { id: admin.companyId, handle: "dev", name: "Dev" },
+                  admin: true
+                };
+                const binding = Binding.Binding.of({
+                  companyId: admin.companyId,
+                  patchId,
+                  versionId: "ver_retry",
+                  wireVersion: WIRE_VERSION,
+                  scope: "company",
+                  correlationId: "cached-token-retry",
+                  identity: viewer,
+                  principal: { userId: admin.userId },
+                  reauthorize: Effect.succeed(viewer),
+                  manifest: {
+                    manifestVersion: 1,
+                    release: CURRENT_RELEASE,
+                    tier: 2,
+                    tables: {},
+                    files: {},
+                    uses: {
+                      repos: { kind: "github", id: made.id, handle: made.handle, revision: 1 }
+                    }
+                  }
+                });
+                const call =
+                  door === "dev"
+                    ? read(made, "github.getRepo", { repo: "api" })
+                    : handlers["github.getRepo"]
+                        .run({ connection: "repos", repo: "api" })
+                        .pipe(Effect.provideService(Binding.Binding, binding));
+                yield* call;
+                assert.strictEqual(made.github.state.minted, 1);
+                const sent = Promise.withResolvers<void>();
+                const answer = Promise.withResolvers<Response>();
+                made.github.state.override = (request) => {
+                  if (!request.url.pathname.startsWith("/repositories/")) return undefined;
+                  sent.resolve();
+                  return answer.promise;
+                };
+                const opened = decrypts;
+                const waiting = yield* call.pipe(Effect.result, Effect.forkChild);
+                yield* Effect.promise(() => sent.promise);
+                if (change === "paused")
+                  yield* sql`UPDATE connections SET status = 'disconnected' WHERE company_id = ${admin.companyId} AND id = ${made.id}`;
+                else
+                  yield* sql`DELETE FROM connections WHERE company_id = ${admin.companyId} AND id = ${made.id}`;
+                answer.resolve(
+                  new Response(JSON.stringify({ message: "Bad credentials" }), {
+                    status: 401,
+                    headers: { "content-type": "application/json" }
+                  })
+                );
+                const result = yield* Fiber.join(waiting);
+                assert.strictEqual(result._tag, "Failure");
+                if (result._tag !== "Failure") return;
+                if (
+                  result.failure.code === "connection_not_found" ||
+                  result.failure.code === "connection_not_connected"
+                )
+                  return assert.fail("A raw connection refusal escaped the runnable row.");
+                const failure = Runtime.toFailure(result.failure);
+                assert.strictEqual(failure.code, "access_denied");
+                assert.deepInclude(failure.details, {
+                  reason: change === "paused" ? "connection_paused" : "connection_removed"
+                });
+                assert.include(
+                  failure.error,
+                  door === "published" ? "connection repos" : `connection ${made.handle}`
+                );
+                assert.include(
+                  failure.error.toLowerCase(),
+                  change === "paused" ? "company admin" : "declare another connection"
+                );
+                assert.strictEqual(made.github.state.minted, 1);
+                assert.lengthOf(apiRequests(made), 2);
+                // The call's admission opened the key once; recovery found the connection
+                // unusable before opening it again.
+                assert.strictEqual(decrypts - opened, 1);
+              })
+            ).pipe(Effect.provideService(CredentialKeys.CredentialKeys, keys));
+          })
       );
     }
   }

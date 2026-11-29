@@ -1,4 +1,3 @@
-import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 /**
  * Pidgeon: one company inbox, read and answered through operations Patchy writes. Patch code names
  * an operation and its input, never a path, an inbox id or a key: Patchy fills in the connection's
@@ -7,6 +6,7 @@ import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
  * refuses before Pidgeon sees anything.
  */
 import * as Schema from "effect/Schema";
+import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 import { PidgeonLabel } from "./pidgeonSnapshot.js";
 import { DefinitionName } from "./schemas.js";
 
@@ -206,7 +206,8 @@ export const PidgeonRead = Schema.Union([
 ]);
 export type PidgeonRead = typeof PidgeonRead.Type;
 
-const devCall = <const Operation extends PidgeonReadOperation, Input extends Schema.Top>(
+/** The same call without the alias, as Patchy runs it once the alias has routed it. */
+const bare = <const Operation extends string, Input extends Schema.Top>(
   operation: Operation,
   input: Input
 ) => Schema.Struct({ operation: Schema.Literal(operation), input });
@@ -215,11 +216,11 @@ const devCall = <const Operation extends PidgeonReadOperation, Input extends Sch
  * input. The repo's alias routed it locally and stays there. Writes never go to the door.
  */
 export const PidgeonDevRead = Schema.Union([
-  devCall("threads.list", pidgeonReads["threads.list"].input),
-  devCall("threads.get", pidgeonReads["threads.get"].input),
-  devCall("messages.get", pidgeonReads["messages.get"].input),
-  devCall("messages.search", pidgeonReads["messages.search"].input),
-  devCall("labels.list", pidgeonReads["labels.list"].input)
+  bare("threads.list", pidgeonReads["threads.list"].input),
+  bare("threads.get", pidgeonReads["threads.get"].input),
+  bare("messages.get", pidgeonReads["messages.get"].input),
+  bare("messages.search", pidgeonReads["messages.search"].input),
+  bare("labels.list", pidgeonReads["labels.list"].input)
 ]);
 export type PidgeonDevRead = typeof PidgeonDevRead.Type;
 /** One reply, send or triage on a declared connection that may send. */
@@ -231,6 +232,15 @@ export const PidgeonWrite = Schema.Union([
   call("threads.unlabel", pidgeonWrites["threads.unlabel"].input)
 ]);
 export type PidgeonWrite = typeof PidgeonWrite.Type;
+/** A write as Patchy runs it: the operation and its input, the alias already resolved. */
+export const PidgeonWriteInput = Schema.Union([
+  bare("messages.reply", pidgeonWrites["messages.reply"].input),
+  bare("messages.send", pidgeonWrites["messages.send"].input),
+  bare("threads.update", pidgeonWrites["threads.update"].input),
+  bare("threads.label", pidgeonWrites["threads.label"].input),
+  bare("threads.unlabel", pidgeonWrites["threads.unlabel"].input)
+]);
+export type PidgeonWriteInput = typeof PidgeonWriteInput.Type;
 
 /**
  * The runtime operations. A response lists every result its operations can give; the host encodes
@@ -258,7 +268,7 @@ export const pidgeonWire = integrationWire({
     write: {
       op: "pidgeon.write",
       access: "write",
-      input: PidgeonWrite,
+      input: PidgeonWriteInput,
       guest: PidgeonWrite,
       output: Schema.Union([PidgeonSent, PidgeonThread, Labels]),
       argsLimitId: "runtime.pidgeon.bytes"
