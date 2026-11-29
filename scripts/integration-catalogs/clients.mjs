@@ -117,37 +117,31 @@ export const renderClients = (entries, wires) => {
             `import * as ${symbol} from ${JSON.stringify(dev ?? "./integrations/" + name + "/Dev.js")};`
         )
         .join("\n") +
-      '\nimport * as Effect from "effect/Effect";\nimport type { DeclarationMetadata } from "@patchy/api";\nimport type { DevDoor, Simulated } from "@patchy/integrations/dev";\n' +
-      'export const integrationDevHandlers = Effect.fn("IntegrationDev.handlers")(function* (instance: DevDoor.Instance, metadata: typeof DeclarationMetadata.Type, simulated: (write: Simulated) => Effect.Effect<void>) {\n return {\n' +
+      '\nimport * as Effect from "effect/Effect";\nimport * as Layer from "effect/Layer";\nimport type { DeclarationMetadata } from "@patchy/api";\nimport type { DevDoor, Simulated } from "@patchy/integrations/dev";\nimport type { DevModule, FixtureOptions } from "./integrationDev.js";\nimport type { IntegrationName } from "./integrationNames.generated.js";\n' +
       entries
         .map(
           ({ name, symbol }) =>
-            `...(yield* ${symbol}.handlers(instance, metadata.${name}, simulated)),`
+            `const ${name}: DevModule<${JSON.stringify(name)}, typeof ${symbol}> = ${symbol};`
         )
         .join("\n") +
-      "\n};\n});\n"
-  );
-  const devPath = target + "integrationDev.generated.ts";
-  files.set(
-    devPath,
-    files.get(devPath) +
-      '\nimport * as Layer from "effect/Layer";\nimport type { IntegrationName } from "./integrationNames.generated.js";\nimport type { FixtureOptions } from "./integrationDev.js";\n' +
+      '\nexport const integrationDevHandlers = Effect.fn("IntegrationDev.handlers")(function* (instance: DevDoor.Instance, metadata: typeof DeclarationMetadata.Type, simulated: (write: Simulated) => Effect.Effect<void>) {\n return {\n' +
+      entries
+        .map(({ name }) => `...(yield* ${name}.handlers(instance, metadata.${name}, simulated)),`)
+        .join("\n") +
+      "\n};\n});\n" +
       "export const integrationFixturePaths = (kind: IntegrationName, handle: string): readonly string[] => { switch(kind) {\n" +
       entries
-        .map(
-          ({ name, symbol }) =>
-            `case ${JSON.stringify(name)}: return ${symbol}.fixturePaths(handle);`
-        )
+        .map(({ name }) => `case ${JSON.stringify(name)}: return ${name}.fixturePaths(handle);`)
         .join("\n") +
       "\n} };\n" +
       'export const prepareIntegrationResources = Effect.fn("IntegrationDev.prepare")(function* (metadata: typeof DeclarationMetadata.Type, options: FixtureOptions) {\n' +
       entries
         .map(
-          ({ name, symbol }) =>
-            `const ${name} = yield* ${symbol}.prepare(metadata.${name}, options);`
+          ({ name }) =>
+            `const ${name}Resources = yield* ${name}.prepare(metadata.${name}, options);`
         )
         .join("\n") +
-      `\nreturn { connections: [${entries.map(({ name }) => `...${name}.connections`).join(",")}], layer: ${entries.length ? `Layer.mergeAll(${entries.map(({ name }) => `${name}.layer`).join(",")})` : "Layer.empty"} };\n});\n`
+      `\nreturn { connections: [${entries.map(({ name }) => `...${name}Resources.connections`).join(",")}], layer: ${entries.length ? `Layer.mergeAll(${entries.map(({ name }) => `${name}Resources.layer`).join(",")})` : "Layer.empty"} };\n});\n`
   );
   return files;
 };

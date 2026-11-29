@@ -323,17 +323,6 @@
       "rules": { "typescript/no-meaningless-void-operator": "off" }
     },
     {
-      // Provider modules take every argument the generated integration catalogs pass them, and
-      // mark the ones they don't read with `void`: no-unused-vars has no underscore exemption.
-      "files": [
-        "packages/patchy/src/integrations/**",
-        "packages/patchy/src/integrationDev.ts",
-        "packages/integrations/src/*/Sdk.ts",
-        "scripts/dev/src/providers/**"
-      ],
-      "rules": { "typescript/no-meaningless-void-operator": "off" }
-    },
-    {
       "files": [
         "apps/server/src/start.ts",
         "packages/integrations/live/pidgeonHarness.ts",

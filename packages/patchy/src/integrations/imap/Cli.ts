@@ -1,5 +1,6 @@
 import type { ConnectionDetail } from "@patchy/api";
 import * as Output from "../../Output.js";
+import type { Cli, Satisfies } from "../../integrationFacets.js";
 
 export const label = "Email (IMAP)";
 export const skill = "patchy-imap";
@@ -28,3 +29,5 @@ export const detailLines = (
     ...(snapshot.truncated ? ["  …and more the snapshot doesn't keep"] : [])
   ];
 };
+
+export type Facet = Satisfies<Cli<"imap">, typeof import("./Cli.js")>;

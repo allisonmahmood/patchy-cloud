@@ -1,4 +1,5 @@
 import type { ConnectionDetail } from "@patchy/api";
+import type { Cli, Satisfies } from "../../integrationFacets.js";
 
 export const label = "Pidgeon";
 export const skill = "patchy-pidgeon";
@@ -18,3 +19,5 @@ export const detailLines = (
     `Taken at: ${snapshot.takenAt}`
   ];
 };
+
+export type Facet = Satisfies<Cli<"pidgeon">, typeof import("./Cli.js")>;

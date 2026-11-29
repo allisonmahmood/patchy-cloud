@@ -24,6 +24,7 @@ import * as PidgeonKeys from "../pidgeon/Keys.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
 
 import * as Lifecycle from "../Lifecycle.js";
+import type * as Facets from "../IntegrationFacets.js";
 
 type StoredPidgeon = Extract<Lifecycle.StoredConnection, { readonly integration: "pidgeon" }>;
 
@@ -239,3 +240,5 @@ export const make: Effect.Effect<
       )
   };
 });
+
+export type Facet = Facets.Satisfies<Facets.Lifecycle, typeof import("./Lifecycle.js")>;

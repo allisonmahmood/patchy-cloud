@@ -1,4 +1,5 @@
 import type { ConnectionDetail } from "@patchy/api";
+import type { Cli, Satisfies } from "../../integrationFacets.js";
 
 export const label = "Notion";
 export const skill = "patchy-notion";
@@ -21,3 +22,5 @@ export const detailLines = (
     ])
   ];
 };
+
+export type Facet = Satisfies<Cli<"notion">, typeof import("./Cli.js")>;

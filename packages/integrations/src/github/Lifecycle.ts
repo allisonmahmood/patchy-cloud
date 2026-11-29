@@ -37,6 +37,7 @@ import * as GithubConnection from "../github/Connection.js";
 import * as GithubFlows from "../github/Flows.js";
 
 import * as Lifecycle from "../Lifecycle.js";
+import type * as Facets from "../IntegrationFacets.js";
 
 type StoredGithub = Extract<Lifecycle.StoredConnection, { readonly integration: "github" }>;
 const encodeDisplay = StoreCatalog.encodeDisplay;
@@ -582,3 +583,5 @@ export const make: Effect.Effect<
       Lifecycle.forConnection("github", current, () => githubResume(input))
   };
 });
+
+export type Facet = Facets.Satisfies<Facets.Lifecycle, typeof import("./Lifecycle.js")>;

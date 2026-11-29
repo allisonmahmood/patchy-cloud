@@ -51,6 +51,7 @@ import * as Access from "../Access.js";
 import type * as Ledger from "./Ledger.js";
 import * as Source from "./Source.js";
 import { target } from "./Registration.js";
+import type * as Facets from "../IntegrationFacets.js";
 
 const uncertain = Effect.flatMap(Effect.serviceOption(Binding.Binding), (binding) =>
   Option.isSome(binding)
@@ -1240,3 +1241,5 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
+
+export type Facet = Facets.Satisfies<Facets.Operations, typeof import("./Operations.js")>;

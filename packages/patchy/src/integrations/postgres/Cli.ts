@@ -1,5 +1,6 @@
 import type { ConnectionDetail } from "@patchy/api";
 import * as Output from "../../Output.js";
+import type { Cli, Satisfies } from "../../integrationFacets.js";
 
 export const label = "Postgres";
 export const skill = "patchy-postgres";
@@ -43,3 +44,5 @@ export const detailLines = (
   }
   return lines;
 };
+
+export type Facet = Satisfies<Cli<"postgres">, typeof import("./Cli.js")>;

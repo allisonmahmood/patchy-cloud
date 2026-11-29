@@ -1,7 +1,6 @@
 import { connectionClient } from "../../connectionClient.js";
-import type { Json } from "../../config.js";
-export const createClient = (
-  connection: string,
-  call: (op: string, args: Readonly<Record<string, unknown>>) => Promise<Json>,
-  invalidRequest: (message: string) => never
-) => connectionClient(call, connection, invalidRequest);
+import type { Guest, Satisfies } from "../../integrationFacets.js";
+export const createClient: Guest["createClient"] = (connection, call, invalidRequest) =>
+  connectionClient(call, connection, invalidRequest);
+
+export type Facet = Satisfies<Guest, typeof import("./Guest.js")>;

@@ -1,6 +1,6 @@
 import { PidgeonSource } from "@patchy/integrations";
 import type { OfflineConnection, Scenario } from "../scenario.js";
-import type { Saved } from "./types.js";
+import type { Provider, Saved, Satisfies } from "./types.js";
 export const saved = (
   scenario: Scenario,
   connection: OfflineConnection,
@@ -33,3 +33,5 @@ export const saved = (
     }
   };
 };
+
+export type Facet = Satisfies<Provider<"pidgeon">, typeof import("./pidgeon.js")>;
