@@ -1561,9 +1561,10 @@ or deleted patch. `reason.code` is `tier` (with `tier`), `shared_source` (with
 blocked guests from), and the text says how to let them in. `--add` names the
 integrations the CLI decodes, so an instance names a model role in `reason` only to a
 CLI that decodes one; to a CLI that doesn't name `models` it answers the same words as a 400.
-A sharer who can't read the role, anyone while Models is off and otherwise someone outside its
-audience who isn't an admin, gets a 400 saying only that a connection the patch uses blocks
-guests.
+A sharer who can't read the role gets a 400 saying only that a connection the patch uses blocks
+guests: anyone while Models is off, and otherwise an owner the role's audience doesn't admit. This
+route goes by the audience alone, so an admin who owns the patch but is outside it gets the
+unnamed 400 here, while the browser's Share dialog names the role to an admin.
 
 Only the current version of a public patch is public; older versions stay behind the company door. Read company pages through the user's signed-in browser. The current public version has `Cache-Control: public, max-age=60` at both `/<company>/<name>` and `/<company>/<name>/~v/<current n>`. Older versions, and all versions after changing to company, have origin responses of `private, no-store` and answer 401 to a cookie-free fetch. A previously cached public copy may remain reachable for up to 60 seconds; already downloaded copies cannot be recalled.
 

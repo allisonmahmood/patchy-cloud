@@ -722,9 +722,11 @@ version; a retired or deleted patch is `wrong_state`, never 404. Each is
 `rejected`, exit 2. `--add` names the integrations the CLI decodes, so a
 `connection_blocked` naming a model role reaches only a CLI that decodes one; a
 CLI that doesn't name `models` gets its words as a 400, still `rejected`. A
-sharer who can't read the role, anyone while Models is off and otherwise a
-non-admin outside its audience, gets a 400 that names no connection. The portal's Share dialog makes the same checks for the
-owner or an admin; the CLI's machine tokens are the owner's alone.
+sharer who can't read the role gets a 400 that names no connection: anyone while
+Models is off, and otherwise an owner outside its audience. The portal's Share
+dialog makes the same checks for the owner or an admin, and names the role to an
+admin; the CLI's machine tokens are the owner's alone, so its route goes by the
+audience alone, an admin who owns the patch included.
 
 Inside a published repo, untargeted share, retire, delete, restore, rollback and
 describe use `patchy.json`. An unpublished repo is a local refusal. A file and

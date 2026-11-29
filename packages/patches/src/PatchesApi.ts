@@ -1321,6 +1321,8 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
             Effect.catchTags(bodyFailures)
           );
           if (HttpServerResponse.isHttpServerResponse(payload)) return payload;
+          // The bearer acts as the owner, never as an admin, so a blocking role is named by the
+          // owner's audience alone; the browser's Share dialog names it to an admin.
           const shared = yield* guestGrants
             .share({
               patchId: params.patchId,
