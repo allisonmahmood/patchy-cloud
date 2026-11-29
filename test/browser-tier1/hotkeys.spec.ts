@@ -8,8 +8,9 @@ import type { Instance } from "./instance.js";
 // words. These pages prove what only a browser shows: real key events reaching patchy/hotkeys in
 // the published frame, in fields, controls, a scope, an input method's composition, other layouts
 // and on a Mac, a held key across a remount, a re-render's new run, Escape for a live hotkey beside
-// a combobox, a menu and a native modal dialog, the conflict warning waiting until every hook's
-// update has landed, and the sheet
+// a combobox, a menu and a native modal dialog, a key a sequence took across a closed shadow root
+// and a focus move, the conflict warning waiting until every hook's update has landed, and the
+// sheet
 // behaving as a dialog.
 // Pressing a key as another layout reports it, composing with an input method, dragging a touch
 // and reading the accessibility tree all go through Chromium's DevTools protocol. Playwright has
@@ -1558,6 +1559,73 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
     await expect(view.locator("#native")).toHaveCount(0);
     await firedNext(frame, []);
   });
+});
+
+// Keys a sequence takes where listeners see different paths: a list in a closed shadow root,
+// focused three levels in, inside a panel with a sequence of its own, which sees the list's
+// host where the list sees itself; and the page's G H, whose run moves focus out of a deep
+// button while H is held.
+const owned = `import { render, useLayoutEffect, useRef } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function Panel() {
+  const panel = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const list = useRef<Element | null>(null);
+  // Ahead of the hotkeys, which read the list's ref as they register.
+  useLayoutEffect(() => {
+    const root = host.current!.attachShadow({ mode: "closed" });
+    root.innerHTML = "<div><span><span><button>deep</button></span></span></div>";
+    list.current = root.firstElementChild;
+    Object.assign(window, { deep: root.querySelector("button") });
+  }, []);
+  useHotkey("X H Y", log("list X H Y"), { within: list });
+  useHotkey("H J", log("panel H J"), { within: panel });
+  return <div id="panel" ref={panel}><div ref={host} /></div>;
+}
+
+function App() {
+  useHotkey("G H", () => {
+    fired.push("page G H");
+    (document.activeElement as HTMLElement).blur();
+  });
+  useHotkey("H", log("page H"));
+  return <main><section><div><div><button id="far">far</button></div></div></section><Panel /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a step a sequence in a closed shadow root takes is no step for its panel's sequence", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, owned);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await frame.evaluate(() => (window as unknown as { deep: HTMLElement }).deep.focus());
+  // The list's X H Y takes H, so the panel's H J doesn't start on it, and J completes nothing.
+  for (const key of ["x", "h", "j", "x", "h", "y"]) await page.keyboard.press(key);
+  await firedNext(frame, ["list X H Y"]);
+});
+
+test("a held key whose press completed a sequence stays the sequence's after focus moves out", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, owned);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#far").focus();
+  await page.keyboard.press("g");
+  // G H's run moves focus to the body; each further down is a key repeat, as holding H sends.
+  for (let press = 0; press < 3; press++) await page.keyboard.down("h");
+  await page.keyboard.up("h");
+  await page.keyboard.press("h");
+  await firedNext(frame, ["page G H", "page H"]);
 });
 
 // Page-wide character shortcuts, Mod and named keys, a key within an element, a narrower Mod+/
