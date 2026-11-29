@@ -13,14 +13,15 @@ export const page: ProviderPage.ProviderPage = {
     getIt: {
       title: "Make an IAM user for Patchy",
       steps: [
-        "In AWS, make an IAM user for Patchy, turn on access to the models you want in Bedrock, and give the user these permissions. Then make it a long-term access key: a temporary key from AWS STS needs a session token Patchy doesn't take.",
-        "Calls spend on this account, and Patchy sets no spend ceiling. An AWS budget only alerts, unless a budget action applies an IAM policy or SCP once it passes a threshold; calls are then refused."
+        "In AWS, make an IAM user for Patchy, turn on access to the models you want in Bedrock, and make it a long-term access key: a temporary key from AWS STS needs a session token Patchy doesn't take. Give the user these permissions:"
       ],
       list: [
         "bedrock:InvokeModel on the models or inference profiles, in a cross-Region profile's destination Regions too, and on the account's default project",
         "bedrock:ListFoundationModels",
         "bedrock:ApplyGuardrail, if the account or organization enforces a guardrail"
-      ]
+      ],
+      // The frame draws the note after the list, so it closes the step where the key is made.
+      note: "Calls spend on this account, and Patchy sets no spend ceiling. An AWS budget only alerts, unless a budget action applies an IAM policy or SCP once it passes a threshold; calls are then refused."
     },
     paste: {
       title: "Paste its region and access key",
