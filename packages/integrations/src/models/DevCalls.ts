@@ -54,6 +54,7 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import * as Operations from "./Operations.js";
+import type * as Source from "./Source.js";
 
 const decodeCall = Schema.decodeUnknownEffect(Schema.fromJsonString(DevModelCall), {
   onExcessProperty: "error"
@@ -193,10 +194,15 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
       );
       const deadline = Math.min(ceiling, input.expiresAt);
-      // Attribute the call only to a model role of the token's company: another company's id,
-      // or another integration's connection, is neither recorded nor confirmed.
+      // Attribute the call only to a model role of the token's company under the handle it
+      // named: another company's id, another integration's connection, or a role named by
+      // another's handle is neither recorded nor confirmed, as it isn't counted.
       const connectionId = yield* connections.get(identity.company.id, input.connection.id).pipe(
-        Effect.map((found): string | null => (found.integration === "models" ? found.id : null)),
+        Effect.map((found): string | null =>
+          found.integration === "models" && found.handle === input.connection.handle
+            ? found.id
+            : null
+        ),
         Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(null) }),
         Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
       );
@@ -234,25 +240,31 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
       correlationId: string
     ) {
       const named = { correlationId, operation: input.op } as const;
+      // The call's own record: the model it was for and what the provider counted, for its row.
+      const dispatch: Source.Attempt = { sent: false };
       const result = yield* Effect.exit(
-        dev(input, {
-          companyId: identity.company.id,
-          builder: {
-            userId: identity.user.id,
-            // Read in the same snapshot as the role and the provider's key, never stamped.
-            credential: tokens.valid({
-              id: identity.machine.id,
+        dev(
+          input,
+          {
+            companyId: identity.company.id,
+            builder: {
               userId: identity.user.id,
-              companyId: identity.company.id
-            })
+              // Read in the same snapshot as the role and the provider's key, never stamped.
+              credential: tokens.valid({
+                id: identity.machine.id,
+                userId: identity.user.id,
+                companyId: identity.company.id
+              })
+            },
+            guest: false,
+            authorityFirst: true,
+            // The token is read again with the role, not apart from it.
+            reauthorize: Effect.succeed({ guest: false }),
+            admit: today(identity.company.id, identity.user.id),
+            deadline
           },
-          guest: false,
-          authorityFirst: true,
-          // The token is read again with the role, not apart from it.
-          reauthorize: Effect.succeed({ guest: false }),
-          admit: today(identity.company.id, identity.user.id),
-          deadline
-        })
+          dispatch
+        )
       );
       if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
         return yield* Effect.failCause(result.cause);
@@ -283,7 +295,10 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
           outcome: "body" in settled ? "success" : "failure",
           outcomeCode: "body" in settled ? null : settled.failure.code,
           durationMs: (yield* Clock.currentTimeMillis) - receivedAt,
-          rowCount: null
+          rowCount: null,
+          model: dispatch.model ?? null,
+          inputTokens: dispatch.usage?.inputTokens ?? null,
+          outputTokens: dispatch.usage?.outputTokens ?? null
         })
       );
       // Whatever the call did, its record couldn't be finished: its outcome is unknown.

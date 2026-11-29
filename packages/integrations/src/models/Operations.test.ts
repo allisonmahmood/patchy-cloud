@@ -9,11 +9,14 @@ import { Binding, Runtime } from "@patchy/runtime/core";
 import { ActionSlots, CallbackGateway, InvocationCapabilities, RuntimeLog } from "@patchy/runtime";
 import { OperatingLimits } from "@patchy/limits";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Tracer from "effect/Tracer";
@@ -26,6 +29,7 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
 import * as Admission from "./Admission.js";
+import * as Counts from "./Counts.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import * as Operations from "./Operations.js";
@@ -58,9 +62,58 @@ const admission = Admission.layer.pipe(
     )
   )
 );
-const layer = Layer.mergeAll(recording, admission).pipe(
+/** Each count as the lane's writer lands it. */
+class Counted extends Context.Service<Counted, { readonly landed: Queue.Queue<Counts.Count> }>()(
+  "test/Operations/Counted"
+) {}
+/** A hold a test puts on the lane's writer, before its next count is written; it clears itself. */
+const counting: { hold?: Effect.Effect<void> } = {};
+/** The host's count lane, over the real store, saying as each count lands. */
+const lane = Counts.layer.pipe(
+  Layer.provide(
+    Layer.effect(
+      ConnectionStore.ConnectionStore,
+      Effect.gen(function* () {
+        const real = yield* ConnectionStore.ConnectionStore;
+        const { landed } = yield* Counted;
+        return ConnectionStore.ConnectionStore.of({
+          ...real,
+          countModelCall: (count) =>
+            Effect.suspend(() => counting.hold ?? Effect.void).pipe(
+              Effect.andThen(real.countModelCall(count)),
+              Effect.andThen(Queue.offer(landed, count))
+            )
+        });
+      })
+    )
+  )
+);
+const layer = Layer.mergeAll(admission, lane).pipe(
+  Layer.provideMerge(recording),
+  Layer.provideMerge(
+    Layer.effect(
+      Counted,
+      Effect.map(Queue.unbounded<Counts.Count>(), (landed) => ({ landed }))
+    )
+  ),
   Layer.provideMerge(Pages.services(PidgeonSource.layer))
 );
+/** Until a count has landed for each of `roleIds`, a role once per mention, within a few seconds. */
+const landed = (...roleIds: ReadonlyArray<string>) =>
+  Counted.use(({ landed }) =>
+    Effect.gen(function* () {
+      const awaited = [...roleIds];
+      while (awaited.length > 0) {
+        const at = awaited.indexOf((yield* Queue.take(landed)).roleId);
+        if (at >= 0) awaited.splice(at, 1);
+      }
+    })
+  ).pipe(
+    Effect.timeoutOrElse({
+      duration: "10 seconds",
+      orElse: () => Effect.die(new Error("The count never landed."))
+    })
+  );
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -351,6 +404,78 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
       assert.deepInclude(recorded[1], { roleId: scene.writer.id, modelKind: "text", sent: true });
       for (const event of recorded) assert.notInclude(JSON.stringify(event), INPUT);
     })
+  );
+
+  it.effect(
+    "count each attempt on its declared role's day, one refused for its arguments or a pause as a failure, the call never waiting on its count",
+    () =>
+      Effect.gen(function* () {
+        const scene = yield* setup();
+        const made = yield* handlers(ordinary);
+        yield* call(made, "models.generate", generateArgs(), scene.binding());
+        // Refused for its arguments before its role is read: an attempt on the role it declares,
+        // as the call's row is.
+        const malformed = refusal(
+          yield* Effect.exit(
+            call(made, "models.generate", { connection: "writer", input: 1 }, scene.binding())
+          )
+        );
+        assert.strictEqual(malformed.code, "invalid_request");
+        // Paused, the role refuses at its first check: nothing sent, still an attempt on it.
+        yield* scene.store.changeModels({
+          ...scene.who,
+          id: scene.triage.id,
+          change: { kind: "pause" }
+        });
+        const paused = refusal(
+          yield* Effect.exit(call(made, "models.decide", decideArgs, scene.binding()))
+        );
+        assert.strictEqual(paused.code, "access_denied");
+        // An alias no declaration names counts nothing.
+        refusal(
+          yield* Effect.exit(
+            call(made, "models.decide", { ...decideArgs, connection: "nope" }, scene.binding())
+          )
+        );
+        yield* landed(scene.writer.id, scene.writer.id, scene.triage.id);
+        const week = yield* scene.store.modelRoleWeek(scene.who.companyId);
+        assert.deepStrictEqual(week.get(scene.writer.id), {
+          calls: 2,
+          failures: 1,
+          inputTokens: 5,
+          outputTokens: 3,
+          inputUnreported: 1,
+          outputUnreported: 1
+        });
+        assert.deepStrictEqual(week.get(scene.triage.id), {
+          calls: 1,
+          failures: 1,
+          inputTokens: 0,
+          outputTokens: 0,
+          inputUnreported: 1,
+          outputUnreported: 1
+        });
+        assert.strictEqual(week.size, 2);
+        // While the lane's writer is held, the call answers, and its count lands once released.
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        counting.hold = Deferred.succeed(entered, undefined).pipe(
+          Effect.andThen(Deferred.await(release))
+        );
+        assert.deepStrictEqual(
+          yield* call(made, "models.generate", generateArgs(), scene.binding()),
+          { text: "A short answer.", usage: { inputTokens: 5, outputTokens: 3 } }
+        );
+        yield* Deferred.await(entered);
+        delete counting.hold;
+        yield* Deferred.succeed(release, undefined);
+        yield* landed(scene.writer.id);
+        assert.strictEqual(
+          (yield* scene.store.modelRoleWeek(scene.who.companyId)).get(scene.writer.id)?.calls,
+          3
+        );
+        yield* settled;
+      })
   );
 
   it.effect(
@@ -1443,7 +1568,61 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
   );
 
   it.effect(
-    "keep markers in a successful and a refused answer out of the journal and the record",
+    "answer a call whose provider reports a count past what a row holds, keeping that count unknown everywhere",
+    () =>
+      Effect.gen(function* () {
+        const scene = yield* setup();
+        const sql = yield* SqlClient.SqlClient;
+        const action = yield* relay(
+          scene,
+          scripted(() =>
+            json({
+              id: "resp_3",
+              object: "response",
+              created_at: 1,
+              model: "gpt-test",
+              status: "completed",
+              output: [
+                {
+                  type: "message",
+                  id: "msg_3",
+                  role: "assistant",
+                  status: "completed",
+                  content: [{ type: "output_text", text: "A short answer.", annotations: [] }]
+                }
+              ],
+              usage: { input_tokens: 3_000_000_000, output_tokens: 3, total_tokens: 3_000_000_003 }
+            })
+          )
+        );
+        const reply = yield* action.send("models.generate", generateArgs());
+        assert.deepStrictEqual(reply.ok && "value" in reply ? reply.value : reply, {
+          text: "A short answer.",
+          usage: { inputTokens: null, outputTokens: 3 }
+        });
+        assert.isTrue(yield* action.settle);
+        yield* landed(scene.writer.id);
+        assert.deepStrictEqual(
+          yield* sql`SELECT outcome, input_tokens AS "inputTokens", output_tokens AS "outputTokens"
+            FROM runtime_calls WHERE company_id = ${scene.owner.company.id}`,
+          [{ outcome: "success", inputTokens: null, outputTokens: 3 }]
+        );
+        assert.deepStrictEqual(
+          (yield* scene.store.modelRoleWeek(scene.who.companyId)).get(scene.writer.id),
+          {
+            calls: 1,
+            failures: 0,
+            inputTokens: 0,
+            outputTokens: 3,
+            inputUnreported: 1,
+            outputUnreported: 0
+          }
+        );
+      }).pipe(Effect.scoped)
+  );
+
+  it.effect(
+    "keep markers in a successful and a refused answer out of the journal, the record, logs, spans, the role's day and its calls dialog, which keep the model and tokens",
     () =>
       Effect.gen(function* () {
         events.length = 0;
@@ -1451,11 +1630,32 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
         const sql = yield* SqlClient.SqlClient;
         const answerMarker = "ANSWER-MARKER-5b0e";
         const refusalMarker = "REFUSAL-MARKER-c71a";
+        const logs: string[] = [];
+        const spans: Tracer.NativeSpan[] = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          }
+        });
+        const observed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(
+            Effect.withTracer(tracer),
+            Effect.provide(
+              Logger.layer(
+                [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                {
+                  mergeWithExisting: true
+                }
+              )
+            )
+          );
         const answered = yield* relay(
           scene,
           scripted(() => text(answerMarker))
         );
-        const ok = yield* answered.send("models.generate", generateArgs());
+        const ok = yield* observed(answered.send("models.generate", generateArgs()));
         assert.include(JSON.stringify(ok), answerMarker, "the patch gets its answer");
         const declined = yield* relay(
           scene,
@@ -1479,16 +1679,51 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
             })
           )
         );
-        const refusedReply = yield* declined.send("models.generate", generateArgs());
+        const refusedReply = yield* observed(declined.send("models.generate", generateArgs()));
         assert.deepInclude(refusedReply, { ok: false, code: "model_refused" });
-        yield* settled;
+        // Both actions end as their returns would, their calls' rows finished, and both counts land.
+        assert.isTrue(yield* answered.settle);
+        assert.isTrue(yield* declined.settle);
+        yield* landed(scene.writer.id, scene.writer.id);
+        const days = yield* sql`SELECT * FROM model_role_days
+          WHERE company_id = ${scene.owner.company.id}`;
+        assert.deepInclude(days[0], { role_id: scene.writer.id, calls: 2, failures: 1 });
         const journal =
           yield* sql`SELECT * FROM runtime_calls WHERE company_id = ${scene.owner.company.id}`;
         assert.isAbove(journal.length, 1);
+        // Each row keeps the role's model and what the provider counted, the refusal's too.
+        assert.deepStrictEqual(
+          yield* sql`SELECT outcome, model, input_tokens AS "inputTokens",
+              output_tokens AS "outputTokens"
+            FROM runtime_calls WHERE company_id = ${scene.owner.company.id} ORDER BY at, id`,
+          [
+            { outcome: "success", model: "gpt-test", inputTokens: 5, outputTokens: 3 },
+            { outcome: "failure", model: "gpt-test", inputTokens: 5, outputTokens: 3 }
+          ]
+        );
+        // The role's calls as its admin opens them: both, and nothing either said.
+        const dialog = yield* Pages.read(
+          `/settings/integrations/models?calls=${encodeURIComponent(scene.writer.id)}`,
+          scene.owner.user
+        );
+        assert.strictEqual(dialog.status, 200);
+        assert.include(dialog.html, "model_refused");
+        assert.include(dialog.html, "5 in · 3 out");
+        assert.isAbove(spans.length, 0);
         for (const line of [
           JSON.stringify(refusedReply),
           JSON.stringify(journal),
-          ...modelEvents().map((event) => JSON.stringify(event))
+          JSON.stringify(days),
+          ...modelEvents().map((event) => JSON.stringify(event)),
+          ...logs,
+          ...spans.map((span) =>
+            JSON.stringify({
+              name: span.name,
+              attributes: [...span.attributes],
+              events: span.events
+            })
+          ),
+          dialog.html
         ]) {
           for (const marker of [answerMarker, refusalMarker, INPUT, KEY])
             assert.notInclude(line, marker);
