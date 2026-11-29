@@ -12,6 +12,7 @@ catalogs:
 
 overrides:
   effect: 4.1.4
+  '@effect/ai-anthropic': 4.1.4
   '@effect/ai-openai': 4.1.4
   '@effect/platform-node': 4.1.4
   '@effect/sql-pg': 4.1.4
@@ -463,6 +464,9 @@ importers:
 
   packages/integrations:
     dependencies:
+      '@effect/ai-anthropic':
+        specifier: 4.1.4
+        version: 4.1.4(effect@4.1.4)
       '@effect/ai-openai':
         specifier: 4.1.4
         version: 4.1.4(effect@4.1.4)
@@ -1217,6 +1221,11 @@ packages:
     engines: {node: '>=16'}
     cpu: [x64]
     os: [win32]
+
+  '@effect/ai-anthropic@4.1.4':
+    resolution: {integrity: sha512-VDcsyL3k76HhF7YqH8z0gQ0bUybX4ti5RHv3JadDXZvEgNpvUT3p4YBssvKR2HAGa7NXr9yfmFedRilhQM7tdQ==}
+    peerDependencies:
+      effect: 4.1.4
 
   '@effect/ai-openai@4.1.4':
     resolution: {integrity: sha512-xodZLHmt1N7Ziw94jr0nTfG/fgyMZioYKS85fyy2L1kscNurWGllaDaTQyHUSYd8wghqMoc8vV3XPei0+c9NIQ==}
@@ -3478,6 +3487,10 @@ snapshots:
 
   '@cloudflare/workerd-windows-64@1.20261112.1':
     optional: true
+
+  '@effect/ai-anthropic@4.1.4(effect@4.1.4)':
+    dependencies:
+      effect: 4.1.4
 
   '@effect/ai-openai@4.1.4(effect@4.1.4)':
     dependencies:

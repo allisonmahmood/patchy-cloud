@@ -9,8 +9,8 @@
  * Clerk's test keys.
  *
  * Where mailboxes are reached, and where model calls go, are the launcher's: `start.ts` brings
- * production's network and OpenAI's address, and the dev runner's entrypoint its loopback
- * mailboxes and its fake provider. Nothing a host reads chooses between them.
+ * production's network and each model provider's address, and the dev runner's entrypoint its
+ * loopback mailboxes and its fake provider. Nothing a host reads chooses between them.
  */
 // @effect-diagnostics nodeBuiltinImport:off -- the Node server is Node's to create.
 import { createServer } from "node:http";

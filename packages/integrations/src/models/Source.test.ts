@@ -92,8 +92,8 @@ const provider = (answer: (sent: Sent) => Response | "hang") => {
   return { sent, source: Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client)) };
 };
 
-const target: Source.Target = { model: "gpt-test" };
-const deciding: Source.Target = { model: "gpt-6-luna" };
+const target: Source.Target = { provider: "openai", model: "gpt-test" };
+const deciding: Source.Target = { provider: "openai", model: "gpt-6-luna" };
 const dispatch = (
   deadlineMs = 60_000,
   beforeSend: Effect.Effect<Redacted.Redacted<string>, Errors.CallError> = Effect.succeed(
@@ -888,6 +888,36 @@ describe("OpenAI calls at their edges", () => {
   );
 });
 
+describe("OpenAI's refusal fields", () => {
+  it.effect("reads quota from OpenAI's own error fields, whatever else the body holds", () =>
+    Effect.gen(function* () {
+      for (const [name, body, details] of [
+        // An unrelated field of a shape OpenAI doesn't document leaves its quota code read.
+        [
+          "a details list",
+          { error: { type: "insufficient_quota", code: "insufficient_quota", details: [] } },
+          { sent: true, limit: "quota" }
+        ],
+        // Another provider's code field is no OpenAI code.
+        [
+          "a nested code",
+          { error: { type: "requests", details: { error_code: "insufficient_quota" } } },
+          { sent: true, limit: "requests" }
+        ]
+      ] as const) {
+        const fake = provider(() => json(body, 429));
+        const error = failed(
+          yield* Effect.exit(
+            (yield* fake.source).generate(target, generateArgs(), yield* dispatch())
+          )
+        );
+        assert.strictEqual(error.code, "source_rate_limited", name);
+        assert.deepStrictEqual(error.details, details, name);
+      }
+    })
+  );
+});
+
 describe("OpenAI's transport", () => {
   it.live("never follows a redirect, through the real fetch", () =>
     Effect.gen(function* () {
@@ -913,7 +943,7 @@ describe("OpenAI's transport", () => {
       );
       const address = server.address();
       const port = typeof address === "object" && address !== null ? address.port : 0;
-      const source = yield* Source.makeAt(`http://127.0.0.1:${port}/v1`).pipe(
+      const source = yield* Source.makeAt(`http://127.0.0.1:${port}`).pipe(
         Effect.provide(FetchHttpClient.layer)
       );
       const error = failed(
@@ -943,7 +973,7 @@ describe("OpenAI's transport", () => {
           );
         });
       });
-      const source = yield* Source.makeAt(`http://127.0.0.1:${port}/v1`).pipe(
+      const source = yield* Source.makeAt(`http://127.0.0.1:${port}`).pipe(
         Effect.provide(FetchHttpClient.layer)
       );
       const call = yield* dispatch();

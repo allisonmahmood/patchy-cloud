@@ -415,6 +415,17 @@ export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("Invali
     return "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
   }
 }
+/** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
+export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>()(
+  "RoleKindUnsupported",
+  { kind: ModelRoleKind }
+) {
+  readonly code = "role_kind_unsupported";
+  readonly status = 400;
+  override get message() {
+    return `This provider has no ${this.kind} models, so a ${this.kind} role can't be mapped to it.`;
+  }
+}
 export type ResolveError =
   ConnectionAccessDenied | ConnectionNotConnected | StaleGenerated | ConnectionStorageFailed;
 export type ConnectionError =
@@ -434,6 +445,7 @@ export type ConnectionError =
   | ModelsUnavailable
   | ProviderInUse
   | InvalidModelId
+  | RoleKindUnsupported
   | CredentialKeys.CredentialError
   | PostgresSource.SourceError
   | PostHogSource.SourceError
@@ -523,7 +535,10 @@ export type ModelsChange =
   | { readonly kind: "pause" | "resume" | "delete" }
   /** A provider's new key; a paused provider stays paused. */
   | { readonly kind: "replaceKey"; readonly credentials: Redacted.Redacted<string> }
-  /** A role's provider and model; patches that declare it follow from their next call. */
+  /**
+   * A role's provider and model; patches that declare it follow from their next call. Refused
+   * onto a provider that serves no role of its kind.
+   */
   | { readonly kind: "remap"; readonly providerId: string; readonly model: string };
 /** A provider's or role's change, as its commit reports it. */
 export interface ModelsChanged {
@@ -764,7 +779,10 @@ export class ConnectionStore extends Context.Service<
       input: ProviderInput,
       report?: ModelsReport
     ) => Effect.Effect<ModelProvider, ConnectionError>;
-    /** A role on one of the company's providers, connected, for the company's builders. */
+    /**
+     * A role on one of the company's providers, connected, for the company's builders; refused
+     * on a provider that serves no role of its kind.
+     */
     readonly createRole: (
       input: RoleInput,
       report?: ModelsReport

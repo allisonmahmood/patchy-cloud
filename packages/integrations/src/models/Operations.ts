@@ -238,7 +238,7 @@ const perform = <A extends { readonly usage: ModelUsage }>(
         }).pipe(Effect.provideService(ConnectionStore.ConnectionStore, store));
         return yield* send(
           source,
-          { model: first.role.role.model },
+          { provider: provider.integration, model: first.role.role.model },
           { deadline, attempt, beforeSend }
         );
       })

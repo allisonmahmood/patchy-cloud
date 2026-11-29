@@ -440,8 +440,9 @@ Platform with `github/platform` seeded from the developer's development GitHub A
 `imap` is Fernhill
 Supplies with `imap/invoices` connected to a dev mailbox in Docker on this machine,
 holding the scenario's supplier mail; `models` is Juniper Works with an OpenAI
-provider, a decision role and a text role seeded offline, and a tier 2 Request
-triage whose one action calls both, against the dev runner's fake provider;
+and an Anthropic provider, a decision role on the first and a text role on the
+second, seeded offline, and a tier 2 Request triage whose one action calls both,
+against the dev runner's fake provider;
 `guests` is Harbor Works
 with a tier 1 and a tier 2 patch, both shared with Jo at a second company, Pine
 Studio, and brightline shares Kudos with Taylor at Cedar Works. `up` shares a
@@ -977,10 +978,11 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   `scripts/dev/src/server.ts` as `PATCHY_DEV_MODELS_URL`, so no dev instance
   reaches a real provider, and exempts loopback from any proxy in the server's
   environment, since Bun's fetch would otherwise send even a loopback call
-  through one; production's `start.ts` brings OpenAI's one address and has no way
-  to another. The fake answers OpenAI's Responses and Decisions
-  calls in their documented shapes, from the input, and a marker in the input,
-  such as `[fake:hang]` or `[fake:rate]`, asks for each other way a call ends;
+  through one; production's `start.ts` brings each provider's one address and
+  has no way to another. The fake answers OpenAI's Responses and Decisions
+  calls and Anthropic's Messages calls in their documented shapes, each at its
+  own path under one origin, from the input, and a marker in the input, such as
+  `[fake:hang]` or `[fake:rate]`, asks for each other way a call ends;
   the module's header lists them. Each request is a `[models]` line in
   `dev.log`, without its content. The offline suites use the same fake: the
   test server sends model calls to a loopback port nothing listens on unless a
