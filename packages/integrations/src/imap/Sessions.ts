@@ -126,7 +126,10 @@ export interface Lease<E> {
   readonly deadline: number;
   /** Once the call holds its gates: the caller and the connection again, and the login now. */
   readonly admit: Effect.Effect<
-    { readonly credentialRevision: number; readonly settings: Effect.Effect<ImapSource.Settings, E> },
+    {
+      readonly credentialRevision: number;
+      readonly settings: Effect.Effect<ImapSource.Settings, E>;
+    },
     E
   >;
   /** Once a new session is logged in, before anything else is sent: the caller and connection. */
@@ -146,11 +149,7 @@ export class Sessions extends Context.Service<
     readonly lease: <A, E, E2, R>(
       lease: Lease<E>,
       use: (session: Session) => Effect.Effect<A, E2, R>
-    ) => Effect.Effect<
-      A,
-      E | E2 | Busy | SessionLost | ImapSource.Timeout,
-      R
-    >;
+    ) => Effect.Effect<A, E | E2 | Busy | SessionLost | ImapSource.Timeout, R>;
     /**
      * Runs `effect` holding one of this process's `imap.attachments.concurrent` places, waited
      * for within `deadline` as the other gates are: what a call buffering an attachment holds
@@ -415,12 +414,18 @@ export const make = Effect.gen(function* () {
               const attempt = (fresh: boolean) =>
                 Effect.uninterruptibleMask((restore) =>
                   Effect.gen(function* () {
+                    const current = fresh ? yield* lease.admit : admitted;
                     const found = fresh
                       ? Option.none<Entry>()
-                      : yield* checkout(key, admitted.credentialRevision);
+                      : yield* checkout(key, current.credentialRevision);
                     const entry = Option.isSome(found)
                       ? found.value
-                      : yield* open(key, admitted.credentialRevision, yield* admitted.settings, restore).pipe(Effect.catch(lease.openError));
+                      : yield* open(
+                          key,
+                          current.credentialRevision,
+                          yield* current.settings,
+                          restore
+                        ).pipe(Effect.catch(lease.openError));
                     entry.meter.received = 0;
                     entry.meter.limit = limits.callBytes;
                     entry.meter.limitId = "imap.call.bytes";

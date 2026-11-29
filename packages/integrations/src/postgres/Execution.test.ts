@@ -17,6 +17,8 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import * as ConnectionStoreDev from "../ConnectionStoreDev.js";
 import * as Execution from "./Execution.js";
 import * as SourceClient from "./SourceClient.js";
+import * as Source from "./Source.js";
+import * as Clock from "effect/Clock";
 
 const connection = {
   id: "conn-execution",
@@ -79,6 +81,7 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
   let current: typeof ConnectionStore.PostgresConnection.Type = connection;
   let onCheck: Effect.Effect<void> = Effect.void;
   let beforeCredentials: Effect.Effect<void> = Effect.void;
+  let decryptions = 0;
   const scope = yield* Scope.Scope;
   const execution = yield* Effect.gen(function* () {
     const metadata = yield* ConnectionStore.ConnectionStore;
@@ -179,8 +182,64 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
     )
   );
   return {
-    execution,
+    execution: {
+      query: (input: Execution.QueryInput) =>
+        Effect.gen(function* () {
+          const deadline =
+            (yield* Clock.currentTimeMillis) +
+            (limits.deadlineMs ?? Execution.specLimits.deadlineMs);
+          return yield* execution.hold(
+            current,
+            deadline,
+            Effect.gen(function* () {
+              yield* input.recheck ?? Effect.void;
+              if (current.status !== "connected") return yield* new Execution.AccessDenied({});
+              const revision = current.credentialRevision;
+              return {
+                connection: current,
+                credentials: Effect.sync(() => {
+                  decryptions++;
+                }).pipe(
+                  Effect.andThen(Effect.suspend(() => beforeCredentials)),
+                  Effect.andThen(
+                    Effect.suspend(
+                      (): Effect.Effect<
+                        typeof SourceClient.Settings.Type,
+                        Runtime.RuntimeError
+                      > => {
+                        if (current.status !== "connected")
+                          return Effect.fail(new Execution.AccessDenied({}));
+                        if (revision !== current.credentialRevision)
+                          return Effect.fail(
+                            new Runtime.SourceUnavailable({
+                              cause: new ConnectionStore.ConnectionChanged({})
+                            })
+                          );
+                        return Source.parseCredentials(
+                          Redacted.make(
+                            `postgres://${rolePrefix}_${revision}:secret@warehouse.example/warehouse`
+                          )
+                        ).pipe(
+                          Effect.mapError(
+                            (cause) =>
+                              new Execution.SourceUnavailable({
+                                stage: "credentials",
+                                cause: Redacted.make(cause)
+                              })
+                          )
+                        );
+                      }
+                    )
+                  )
+                )
+              };
+            }),
+            (held) => held.session.query(input.text, input.parameters)
+          );
+        })
+    },
     clients,
+    decryptions: () => decryptions,
     roles,
     cancellations,
     rolePrefix,
@@ -206,6 +265,40 @@ const sleeping = Effect.fn("test.awaitSleeping")(function* (count: number) {
 });
 
 it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
+  it.effect("reuses a backend without decrypting and refuses a caller after waiting", () =>
+    Effect.gen(function* () {
+      const state = yield* setup({ maxPerConnection: 1, statementMs: 100_000 });
+      yield* state.execution.query(input("SELECT 1"));
+      const keys = state.decryptions();
+      yield* state.execution.query(input("SELECT 2"));
+      assert.strictEqual(state.decryptions(), keys);
+      assert.strictEqual(state.clients.length, 1);
+      const running = yield* Effect.forkChild(state.execution.query(input("SELECT pg_sleep(30)")));
+      yield* sleeping(1);
+      const entered = yield* Deferred.make<void>();
+      state.watch(Deferred.succeed(entered, undefined).pipe(Effect.asVoid));
+      let checks = 0;
+      const queued = yield* Effect.forkChild(
+        Effect.flip(
+          state.execution.query({
+            ...input("SELECT 99"),
+            recheck: Effect.suspend(() => {
+              checks++;
+              return Effect.fail(new Runtime.SessionExpired({}));
+            })
+          })
+        )
+      );
+      yield* Deferred.await(entered);
+      assert.strictEqual(checks, 0);
+      yield* Fiber.interrupt(running);
+      assert.propertyVal(yield* Fiber.join(queued), "code", "session_expired");
+      assert.strictEqual(checks, 1);
+      assert.strictEqual(state.clients.length, 1);
+      assert.strictEqual(state.decryptions(), keys);
+    })
+  );
+
   it.effect("preserves session and authority failures from slot admission", () =>
     Effect.gen(function* () {
       const { execution, clients } = yield* setup();
@@ -408,9 +501,10 @@ it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
         );
         yield* Fiber.interruptAll(running);
         state.change({ status: "disconnected", credentialRevision: 3 });
-        assert.instanceOf(
+        assert.propertyVal(
           yield* state.execution.query(input("SELECT 43")).pipe(Effect.flip),
-          Execution.AccessDenied
+          "code",
+          "access_denied"
         );
         state.change({ status: "connected" });
         const rejectedLogin = yield* state.execution.query(input("SELECT 44")).pipe(Effect.flip);

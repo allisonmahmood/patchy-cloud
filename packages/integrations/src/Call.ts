@@ -216,9 +216,9 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   const began = yield* Clock.currentTimeMillis;
   let admitted = false;
   const admit = Effect.gen(function* () {
-    admitted = true;
-    if (target.wait !== undefined)
+    if (!admitted && target.wait !== undefined)
       target.wait.milliseconds = (yield* Clock.currentTimeMillis) - began;
+    admitted = true;
     yield* target.recheck;
     const current = yield* load;
     if (
@@ -230,8 +230,8 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
     if (integration.wire.operations[op]!.access === "write" && !integration.writable?.(current))
       return yield* new Access.ReadOnlyConnection(fields);
     const credentials = yield* Effect.cached(
-      store
-        .poolCredentials(
+      Effect.suspend(() =>
+        store.poolCredentials(
           target.companyId,
           {
             kind: integration.wire.name as Parameters<typeof store.poolCredentials>[1]["kind"],
@@ -241,23 +241,30 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
           } as Parameters<typeof store.poolCredentials>[1],
           current.credentialRevision
         )
-        .pipe(
-          Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
-          Effect.flatMap(integration.parseCredentials)
-        )
+      ).pipe(
+        Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
+        Effect.flatMap(integration.parseCredentials)
+      )
     );
     return { connection: current, credentials };
   });
   return yield* integration
     .hold(first, target.deadline, admit, (held) =>
-      row.run(held, input, { ...context, revision: target.connection.revision ?? first.metadataRevision }, planned as Plan).pipe(
-        Effect.mapError(row.failure),
-        Effect.flatMap((value) =>
-          row
-            .encode(value)
-            .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })))
+      row
+        .run(
+          held,
+          input,
+          { ...context, revision: target.connection.revision ?? first.metadataRevision },
+          planned as Plan
         )
-      )
+        .pipe(
+          Effect.mapError(row.failure),
+          Effect.flatMap((value) =>
+            row
+              .encode(value)
+              .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })))
+          )
+        )
     )
     .pipe(
       Effect.ensuring(
@@ -327,6 +334,7 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
     door: "published",
     deadline
   };
+  const { connection: _alias, ...input } = args as { readonly connection: string };
   return yield* run(
     integration,
     op,
@@ -338,7 +346,7 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
       recheck: viewerRecheck(binding).pipe(Effect.andThen(owner)),
       wait: binding.integrationWait
     },
-    args,
+    input as W["operations"][P]["input"]["Type"],
     context
   );
 });
@@ -432,6 +440,6 @@ export const devReads = <
       Row in W["operations"][keyof W["operations"]] as Row extends { readonly liveDev: true }
         ? Row["op"]
         : never
-    ]: DevRead<R | HR>;
+    ]: DevRead<Exclude<R | HR, ConnectionStore.ConnectionStore>>;
   };
 };

@@ -569,11 +569,11 @@ export const prepare = Effect.fn("DevResources.prepare")(function* (
         executions.set(id, Context.get(context, PostgresExecution.Execution));
       }
       return PostgresExecution.Execution.of({
-        query: (input) => {
-          const execution = executions.get(input.declaration.id);
+        hold: (first, deadline, admit, use) => {
+          const execution = executions.get(first.id);
           return execution === undefined
             ? Effect.fail(new PostgresExecution.AccessDenied({}))
-            : execution.query(input);
+            : execution.hold(first, deadline, admit, use);
         }
       });
     })

@@ -9,8 +9,10 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import type * as Call from "../Call.js";
 import { Runtime } from "@patchy/runtime/core";
+import * as Access from "../Access.js";
 import * as Pg from "pg";
 import * as ConnectionStore from "../ConnectionStore.js";
 import type { ViewerRefusal } from "../definition.js";
@@ -104,7 +106,10 @@ export interface QueryInput {
   readonly recheck?: Effect.Effect<void, ExecutionError>;
 }
 export interface Session {
-  readonly query: (text: string, parameters: ReadonlyArray<typeof PostgresParameter.Type>) => Effect.Effect<QueryResult, ExecutionError>;
+  readonly query: (
+    text: string,
+    parameters: ReadonlyArray<typeof PostgresParameter.Type>
+  ) => Effect.Effect<QueryResult, ExecutionError>;
 }
 export interface QueryResult {
   readonly fields: ReadonlyArray<{ readonly name: string; readonly dataTypeID: number }>;
@@ -117,10 +122,21 @@ export class Execution extends Context.Service<
     readonly hold: <A, E, R, DE>(
       first: typeof ConnectionStore.PostgresConnection.Type,
       deadline: number,
-      admit: Effect.Effect<Call.Admitted<typeof ConnectionStore.PostgresConnection.Type, typeof SourceClient.Settings.Type>, Runtime.RuntimeError | DE>,
-      use: (held: Call.Held<typeof ConnectionStore.PostgresConnection.Type, typeof SourceClient.Settings.Type, Session>) => Effect.Effect<A, E, R>
+      admit: Effect.Effect<
+        Call.Admitted<
+          typeof ConnectionStore.PostgresConnection.Type,
+          typeof SourceClient.Settings.Type
+        >,
+        Runtime.RuntimeError | DE
+      >,
+      use: (
+        held: Call.Held<
+          typeof ConnectionStore.PostgresConnection.Type,
+          typeof SourceClient.Settings.Type,
+          Session
+        >
+      ) => Effect.Effect<A, E, R>
     ) => Effect.Effect<A, E | DE | Runtime.RuntimeError, R>;
-
   }
 >()("@patchy/integrations/postgres/Execution") {}
 
@@ -332,11 +348,16 @@ export const runStatement = Effect.fn("Postgres.runStatement")(
     }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? transport.destroy : Effect.void)))
 );
 
+const isRotation = Schema.is(ConnectionStore.ConnectionChanged);
+
 interface Entry {
   readonly companyId: string;
   readonly id: string;
   readonly revision: number;
   readonly scope: Scope.Closeable;
+  readonly credentials: (
+    load: Effect.Effect<typeof SourceClient.Settings.Type, Runtime.RuntimeError>
+  ) => Effect.Effect<typeof SourceClient.Settings.Type, Runtime.RuntimeError>;
   settings: typeof SourceClient.Settings.Type | undefined;
   client: Pg.Client | undefined;
   idle: boolean;
@@ -400,22 +421,46 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
   yield* Effect.addFinalizer(() =>
     Effect.forEach(entries, (entry) => close(entry), { discard: true })
   );
-  const live = Effect.fn("Postgres.liveConnection")(function* (first: typeof ConnectionStore.PostgresConnection.Type) {
+  const live = Effect.fn("Postgres.liveConnection")(function* (
+    first: typeof ConnectionStore.PostgresConnection.Type
+  ) {
     const connection = yield* store
       .get(first.companyId, first.id)
       .pipe(
         Effect.mapError((cause) =>
           cause._tag === "ConnectionNotFound"
-            ? new AccessDenied({})
+            ? new Access.ConnectionRemoved({
+                label: "Postgres",
+                alias: first.handle,
+                door: "published"
+              })
             : new SourceUnavailable({ stage: "access", cause: Redacted.make(cause) })
         )
       );
-    if (connection.integration !== "postgres" || connection.handle !== first.handle || connection.status !== "connected")
-      return yield* new AccessDenied({});
+    if (connection.integration !== "postgres" || connection.handle !== first.handle)
+      return yield* new Access.ConnectionRemoved({
+        label: "Postgres",
+        alias: first.handle,
+        door: "published"
+      });
+    if (connection.status !== "connected")
+      return yield* new Access.ConnectionPaused({
+        label: "Postgres",
+        alias: first.handle,
+        door: "published"
+      });
     return connection;
   });
-  const acquire = <DE>(first: typeof ConnectionStore.PostgresConnection.Type,
-    admit: Effect.Effect<Call.Admitted<typeof ConnectionStore.PostgresConnection.Type, typeof SourceClient.Settings.Type>, Runtime.RuntimeError | DE>) =>
+  const acquire = <DE>(
+    first: typeof ConnectionStore.PostgresConnection.Type,
+    admit: Effect.Effect<
+      Call.Admitted<
+        typeof ConnectionStore.PostgresConnection.Type,
+        typeof SourceClient.Settings.Type
+      >,
+      Runtime.RuntimeError | DE
+    >
+  ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         while (true) {
@@ -470,7 +515,35 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
               yield* close(unused);
               continue;
             }
+            let credentials: Entry["credentials"] | undefined;
+            for (const item of entries)
+              if (
+                item.companyId === first.companyId &&
+                item.id === current.id &&
+                item.revision === current.credentialRevision
+              )
+                credentials = item.credentials;
+            if (credentials === undefined) {
+              const gate = Semaphore.makeUnsafe(1);
+              let settings: typeof SourceClient.Settings.Type | undefined;
+              // Share only successful settings; each borrower supplies its own admitted lazy key.
+              credentials = (load) =>
+                gate.withPermits(1)(
+                  Effect.suspend(() =>
+                    settings === undefined
+                      ? load.pipe(
+                          Effect.tap((value) =>
+                            Effect.sync(() => {
+                              settings = value;
+                            })
+                          )
+                        )
+                      : Effect.succeed(settings)
+                  )
+                );
+            }
             entry = {
+              credentials,
               companyId: first.companyId,
               id: current.id,
               revision: current.credentialRevision,
@@ -489,7 +562,15 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
               const admitted = yield* admit;
               if (admitted.connection.credentialRevision !== reserved.revision) return undefined;
               if (reserved.client === undefined) {
-                const settings = yield* admitted.credentials;
+                const settings = yield* reserved
+                  .credentials(admitted.credentials)
+                  .pipe(
+                    Effect.catchTags({
+                      SourceUnavailable: (error) =>
+                        isRotation(error.cause) ? Effect.succeed(undefined) : Effect.fail(error)
+                    })
+                  );
+                if (settings === undefined) return undefined;
                 reserved.settings = settings;
                 // Override the captured context's Scope nearest acquisition, including a hung connect.
                 reserved.client = yield* open(settings).pipe(
@@ -502,51 +583,58 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
                 );
               }
               // Connection creation and queueing can race a rotation, retarget or disconnect.
-              const latest = yield* live(first);
-              if (latest.credentialRevision !== reserved.revision)
-                return undefined;
+              const latest = yield* admit;
+              if (latest.connection.credentialRevision !== reserved.revision) return undefined;
               return { reserved, admitted };
             })
           ).pipe(
-            Effect.onExit((exit) => (Exit.isFailure(exit) || exit.value === undefined ? close(reserved) : Effect.void))
+            Effect.onExit((exit) =>
+              Exit.isFailure(exit) || exit.value === undefined ? close(reserved) : Effect.void
+            )
           );
           if (ready !== undefined) return ready;
         }
       })
     );
-  const hold: Execution["Service"]["hold"] = (first, deadline, admit, use) => Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis;
-    return yield* Effect.acquireUseRelease(
-      Effect.interruptible(acquire(first, admit)),
-      ({ reserved, admitted }) => use({ ...admitted, session: {
-        query: (text, parameters) => runStatement(nativeTransport(reserved.client!), text, parameters, limits)
-      } }),
-      ({ reserved: entry }, exit) =>
-        Exit.isFailure(exit)
-          ? close(entry)
-          : Effect.gen(function* () {
-              entry.idle = true;
-              entry.timer = yield* Effect.sleep(limits.idleMs).pipe(
-                Effect.andThen(
-                  Effect.suspend(() => {
-                    entry.timer = undefined;
-                    return close(entry, true);
-                  })
-                ),
-                Effect.forkIn(poolScope)
-              );
-              notify();
-            })
-    ).pipe(
-      Effect.timeoutOrElse({
-        duration: Math.max(1, Math.min(limits.deadlineMs, deadline - now)),
-        orElse: () =>
-          Effect.fail(
-            new Timeout({ milliseconds: limits.deadlineMs, limitId: "integration.deadline" })
-          )
-      })
-    );
-  });
+  const hold: Execution["Service"]["hold"] = (first, deadline, admit, use) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      return yield* Effect.acquireUseRelease(
+        Effect.interruptible(acquire(first, admit)),
+        ({ reserved, admitted }) =>
+          use({
+            ...admitted,
+            session: {
+              query: (text, parameters) =>
+                runStatement(nativeTransport(reserved.client!), text, parameters, limits)
+            }
+          }),
+        ({ reserved: entry }, exit) =>
+          Exit.isFailure(exit)
+            ? close(entry)
+            : Effect.gen(function* () {
+                entry.idle = true;
+                entry.timer = yield* Effect.sleep(limits.idleMs).pipe(
+                  Effect.andThen(
+                    Effect.suspend(() => {
+                      entry.timer = undefined;
+                      return close(entry, true);
+                    })
+                  ),
+                  Effect.forkIn(poolScope)
+                );
+                notify();
+              })
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: Math.max(1, Math.min(limits.deadlineMs, deadline - now)),
+          orElse: () =>
+            Effect.fail(
+              new Timeout({ milliseconds: limits.deadlineMs, limitId: "integration.deadline" })
+            )
+        })
+      );
+    });
   return Execution.of({ hold });
 });
 

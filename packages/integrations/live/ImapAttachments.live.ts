@@ -371,8 +371,9 @@ it.layer(services, { timeout: "300 seconds", excludeTestServices: true })(
             assert.strictEqual(sha256(staged.at(-1)!.bytes), sha256(bytes), part);
           }
           // The forward itself is a container, never a file.
-          assert.strictEqual(
-            (yield* Effect.flip(stage(folder, uidValidity, 1, "5")))._tag,
+          assert.propertyVal(
+            yield* Effect.flip(stage(folder, uidValidity, 1, "5")),
+            "_tag",
             "ImapNotAFile"
           );
           // Nothing Patchy sent marked the message read.

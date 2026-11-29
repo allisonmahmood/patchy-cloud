@@ -445,13 +445,26 @@ export const dev = (
             return yield* new Execution.AccessDenied({});
           const held = yield* admit;
           if (!current.alive) current = yield* open(false);
-          return yield* use({ ...held, session: {
-            query: (text, parameters) => Execution.runStatement(current.transport, text, parameters, limits)
-          } });
-        }).pipe(semaphore.withPermits(1), Effect.timeoutOrElse({
-          duration: limits.deadlineMs,
-          orElse: () => Effect.fail(new Execution.Timeout({ milliseconds: limits.deadlineMs, limitId: "integration.deadline" }))
-        }));
+          return yield* use({
+            ...held,
+            session: {
+              query: (text, parameters) =>
+                Execution.runStatement(current.transport, text, parameters, limits)
+            }
+          });
+        }).pipe(
+          semaphore.withPermits(1),
+          Effect.timeoutOrElse({
+            duration: limits.deadlineMs,
+            orElse: () =>
+              Effect.fail(
+                new Execution.Timeout({
+                  milliseconds: limits.deadlineMs,
+                  limitId: "integration.deadline"
+                })
+              )
+          })
+        );
       return Execution.Execution.of({ hold });
     })
   );

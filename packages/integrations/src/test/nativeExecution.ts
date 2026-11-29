@@ -19,7 +19,7 @@ export const nativeExecution = Effect.fn("test.nativeExecution")(function* (
   const databases = yield* sql<{ database: string }>`SELECT current_database() AS database`;
   const url = new URL(inject("postgres").adminUrl);
   url.pathname = `/${databases[0]!.database}`;
-  return yield* Execution.makeWithClient(
+  const pool = yield* Execution.makeWithClient(
     Effect.fn("test.openNative")(function* () {
       const client = yield* Effect.acquireRelease(
         Effect.sync(() => {
@@ -38,11 +38,25 @@ export const nativeExecution = Effect.fn("test.nativeExecution")(function* (
     }),
     (_settings, client) => Effect.sync(() => Execution.destroy(client)),
     limits
-  ).pipe(
-    Effect.provideService(ConnectionStore.ConnectionStore, {
-      ...store,
-      poolCredentials: () =>
-        Effect.succeed(Redacted.make("postgres://reader:secret@fixture.example/fixture"))
-    })
-  );
+  ).pipe(Effect.provideService(ConnectionStore.ConnectionStore, store));
+  return Execution.Execution.of({
+    hold: (first, deadline, admit, use) =>
+      pool.hold(
+        first,
+        deadline,
+        admit.pipe(
+          Effect.map((held) => ({
+            ...held,
+            credentials: Effect.succeed({
+              host: "fixture.example",
+              port: 5432,
+              database: "fixture",
+              role: "reader",
+              password: Redacted.make("secret")
+            })
+          }))
+        ),
+        use
+      )
+  });
 });
