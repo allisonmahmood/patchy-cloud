@@ -224,7 +224,7 @@ Responses:
 
 ### `POST /api/patches/:patchId/guests`
 
-Share an owned live patch with the person who signs in to Patchy with `email`, at another company. They can open it at once as themselves, at the returned `address`; Patchy sends nothing. Sharing with a current guest changes nothing, and sharing with a removed one adds them back. An email with no active Patchy account answers 422 `not_on_patchy`; someone in the patch's own company answers 409 `already_member`. A version guests can't open answers 422 `guests_unavailable` with `reason`: `{ code: "tier", tier }`, `{ code: "shared_source", kind, alias }` or `{ code: "connection_blocked", integration, handle }`. A retired or deleted patch answers `wrong_state`; a same-company non-owner answers 403 `not_owner`. The JSON body is bounded at 1.5 MiB; an oversized declared body answers 413.
+Share an owned live patch with the person who signs in to Patchy with `email`, at another company. They can open it at once as themselves, at the returned `address`; Patchy sends nothing. Sharing with a current guest changes nothing, and sharing with a removed one adds them back. An email with no active Patchy account answers 422 `not_on_patchy`; someone in the patch's own company answers 409 `already_member`. A version guests can't open answers 422 `guests_unavailable` with `reason`: `{ code: "tier", tier }`, `{ code: "shared_source", kind, alias }` or `{ code: "connection_blocked", integration, handle }`. A model role's `connection_blocked` goes only to a caller whose integrations, named as on the connections listing, include `models`; any other, such as a CLI that doesn't name `models`, gets the same words as a 400 every CLI reads. A sharer who can't read the role gets a 400 whose words name no connection: anyone while the host's Models switch is off, and otherwise an owner outside its audience, an admin included, since this route goes by the audience alone. Any other integrations value, a repeated key or one past 200 characters included, names none and refuses nothing. A retired or deleted patch answers `wrong_state`; a same-company non-owner answers 403 `not_owner`. The JSON body is bounded at 1.5 MiB; an oversized declared body answers 413.
 
 Request body: [GuestRequest](#guestrequest)
 
@@ -349,11 +349,11 @@ Responses:
 
 ### `GET /api/connections`
 
-List the caller's company connections, including disconnected ones, for any active member. Connected entries carry a copy-ready add hint; disconnected entries carry reason `not_connected` and a /settings/integrations hint. A model role is listed only while the host's Models switch is on. It is connected only while it and its provider are, and then its hint names models(handle) in patchy.config.ts and a refresh; otherwise it is disconnected, with reason `not_connected` and a hint saying why. No role's hint names an add or a page. A bare all or all=true also includes every offered integration's connected state. integrations names, comma-separated, the integrations the caller decodes, such as postgres,posthog; only those connections and offers are listed, and unknown names are ignored. Omitted, or the integrations=all that CLIs from release 10 send, lists Postgres only, the shape those CLIs decode. No snapshots, credentials or business rows. Responses are private, no-store.
+List the caller's company connections, including disconnected ones, for any active member. Connected entries carry a copy-ready add hint; disconnected entries carry reason `not_connected` and a /settings/integrations hint. A model role is listed only while the host's Models switch is on, to the people its audience admits, with its `kind`, `decision` or `text`. It is connected only while it and its provider are, and then its hint is `patchy add models/<handle>`; a paused role, or one whose provider is paused or unknown to the host, is disconnected, with reason `not_connected` and a hint saying which. No answer names a role's provider. A bare all or all=true also includes every offered integration's connected state. integrations names, comma-separated, the integrations the caller decodes, such as postgres,posthog; only those connections and offers are listed, and unknown names are ignored. Omitted, or the integrations=all that CLIs from release 10 send, lists Postgres only, the shape those CLIs decode. No snapshots, credentials or business rows. Responses are private, no-store.
 
 Responses:
 
-- `200` { connections: { id: string, handle: string, integration: "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models", description: string, status: "connected" | "disconnected", hint: string, reason?: "not_connected", test?: true, paused?: true, suspended?: true }[], offered?: { integration: "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models", connected: boolean }[] }
+- `200` { connections: { id: string, handle: string, integration: "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models", description: string, status: "connected" | "disconnected", hint: string, reason?: "not_connected", kind?: "decision" | "text", test?: true, paused?: true, suspended?: true }[], offered?: { integration: "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models", connected: boolean }[] }
 - `400` { ok: false, error: string }
 - `401` { ok: false, error: "Missing or invalid API token." }
 - `404` { ok: false, error: string }
@@ -375,7 +375,7 @@ Responses:
 
 ### `GET /api/connections/:integration/:handle`
 
-Read one company connection by its integration and exact handle, for any active member. The current immutable snapshot includes its revision and ISO takenAt timestamp, including when the connection is disconnected. A missing snapshot is null, never an empty database. Unknown integrations, unknown handles and another company's connections answer the same 404, and so does a model role while the host's Models switch is off. A model role reads disconnected while it or its provider is paused. Never returns credentials or business rows. Responses are private, no-store.
+Read one company connection by its integration and exact handle, for any active member. The current immutable snapshot includes its revision and ISO takenAt timestamp, including when the connection is disconnected. A missing snapshot is null, never an empty database. Unknown integrations, unknown handles and another company's connections answer the same 404, and so does a model role while the host's Models switch is off, outside the caller's audience, or to a caller whose integrations, named as on the listing, leave out `models`, such as a CLI that doesn't name `models`. Any other integrations value, a repeated key or one past 200 characters included, names none and refuses nothing. A model role reads disconnected while it or its provider is paused. Never returns credentials or business rows. Responses are private, no-store.
 
 Responses:
 
@@ -423,6 +423,29 @@ Responses:
 - `409` [RuntimeFailure](#runtimefailure)
 - `413` [RuntimeFailure](#runtimefailure)
 - `429` [RuntimeFailure](#runtimefailure) | { ok: false, error: string, code: "rate_limited", retryAfterSeconds: integer }
+- `503` [RuntimeFailure](#runtimefailure)
+- `504` [RuntimeFailure](#runtimefailure)
+
+## devModels
+
+### `POST /api/connections/dev-model`
+
+`patchy dev` calls a model role for real, as the bearer: `models.decide` or `models.generate`, on the provider and model an admin mapped the role to, with the company's key, which never leaves the instance. Served only while the host's Models switch is on; off, it answers exactly as a host without it would: 401 without a valid token, else 404 `Not found.`. The machine token is the only authority. Each call is checked twice as a published call is, as the token's person in place of the patch's owner: before it takes any capacity, then once queued and prepared, just before it is sent, reading the token, the role, its provider, model and key, and the person's access to the role in one snapshot. A token that stopped working meanwhile answers 401 with nothing sent. `connection` only routes: it must name a connected role of the token's company, of the operation's kind, which the person may build with; a role they may not build with answers as a missing one. `args` are the runtime operation's without its alias. In order: the token; a draining host answers `busy`; `models.dev.calls.perMinute` per person (`rate_limited`, 429), before the body is read, closing the connection; the body, read only up to `models.ingress.bytes` whether or not its length is declared (`too_large`, 413), and only within the call's time from arrival (`timeout`, 504, closing the connection); the first check; less than `models.send.floor` left answers `timeout` (504) with nothing counted; `models.dev.calls.daily` per company, person and UTC day by the database's clock (`rate_limited`, 429); then the host's one admission queue with published calls (`busy`). Each call has until the earlier of an action's deadline from when it arrived (`tier2.action.deadline`) and `expiresAt`, the local action's own deadline; it isn't sent with less than `models.send.floor` left and is cut off `models.cutoff` before then (`timeout`, 504). A client that disconnects ends its call: before it is sent, nothing is sent; after, the provider's connection is closed and the provider may still charge for it. Every refusal says in `details.sent` whether a request reached the provider, except an `unknown_outcome`. A call with a valid envelope that passed the draining and per-minute checks is one machine call in recent calls, with no patch or version, and one model attempt for the `dev` door from its first check on, never with its input or answer. Success is `{ ok: true, value }`, the operation's runtime result. Responses are no-store.
+
+Request body: [DevModelCall](#devmodelcall)
+
+Responses:
+
+- `200` [RuntimeSuccess](#runtimesuccess)
+- `400` [RuntimeFailure](#runtimefailure) | { ok: false, error: string }
+- `401` [RuntimeFailure](#runtimefailure) | { ok: false, error: "Missing or invalid API token." }
+- `403` [RuntimeFailure](#runtimefailure)
+- `404` [RuntimeFailure](#runtimefailure) | { ok: false, error: string }
+- `409` [RuntimeFailure](#runtimefailure)
+- `413` [RuntimeFailure](#runtimefailure)
+- `422` [RuntimeFailure](#runtimefailure)
+- `429` [RuntimeFailure](#runtimefailure) | { ok: false, error: string, code: "rate_limited", retryAfterSeconds: integer }
+- `502` [RuntimeFailure](#runtimefailure)
 - `503` [RuntimeFailure](#runtimefailure)
 - `504` [RuntimeFailure](#runtimefailure)
 
@@ -1064,6 +1087,12 @@ RuntimeSuccess | HandlerFailure
   admins: { id: string, name: string }[],
   restored?: { by: { id: string, name: string }, at: string, note: string | null } | null
 }
+```
+
+### DevModelCall
+
+```
+{ op: "models.decide", connection: { id: string, handle: string, revision?: integer }, args: { input: unknown, questions: { [key: string]: { type: "choice", instructions: string, options: { [key: string]: string } } | { type: "scale", instructions: string, levels: string[] } | { type: "yesNo", instructions: string } } }, expiresAt: integer } | { op: "models.generate", connection: { id: string, handle: string, revision?: integer }, args: { instructions?: string, input: unknown, maxOutputTokens: integer, output?: HandlerSchema }, expiresAt: integer }
 ```
 
 ### DevAttachment

@@ -3,6 +3,8 @@ import {
   badge,
   button,
   card,
+  checkbox,
+  choiceGroup,
   copyLine,
   copyScriptPath,
   detailPage,
@@ -23,6 +25,7 @@ import {
   notice as noticeBox,
   productMark,
   type ProductMark,
+  radio,
   receipt,
   row,
   rows,
@@ -68,6 +71,8 @@ export interface Offer {
   readonly integration: Integration;
   /** What connecting one gives patches, in at most eight words. */
   readonly line: string;
+  /** Where Connect goes, where it isn't the integration's connect page, as Models' own page. */
+  readonly href?: string;
 }
 
 /** An action that settles why a connection needs an admin; `post` submits rather than links. */
@@ -113,6 +118,11 @@ export interface Row extends Usage {
   /** A word beside its name wherever it's shown, such as a test connection's. */
   readonly tag?: string;
   readonly attention?: Attention;
+  /**
+   * Where its name goes when it has no page here, as a model role, changed on the Models page:
+   * its row there for an admin, or null, linking nowhere, for anyone else. It has no menu here.
+   */
+  readonly elsewhere?: string | null;
 }
 
 /** When each connection's newest call began, or "unavailable" when the call log could not be read. */
@@ -145,7 +155,14 @@ export type Field =
   | "port"
   | "security"
   | "username"
-  | "password";
+  | "password"
+  | "resource"
+  | "accessKeyId"
+  | "secretAccessKey"
+  | "model"
+  | "kind"
+  | "provider"
+  | "audience";
 
 export type View = "all" | "attention" | "paused" | "unused";
 export interface Filters {
@@ -166,6 +183,19 @@ export const connectPath = (integration: string) =>
   `${cataloguePath}/${encodeURIComponent(integration)}`;
 export const connectionPath = (id: string, action = "") =>
   `${indexPath}/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
+/** The Models page, where admins connect providers and add roles; it exists only while Models is on. */
+export const modelsPath = `${indexPath}/models`;
+/**
+ * A provider's or role's dialog over the Models page, at the page's own address, so a host
+ * without Models answers it as it answers the page.
+ */
+export const modelsDialogPath = (id: string, action: string) =>
+  `${modelsPath}?${action}=${encodeURIComponent(id)}`;
+/** Where a provider's or role's dialog posts its change. */
+export const modelsRecordPath = (id: string, action: string) =>
+  `${modelsPath}/${encodeURIComponent(id)}/${action}`;
+/** A role's row on the Models page. */
+export const modelsRolePath = (id: string) => `${modelsPath}#${idFor("role", id)}`;
 const filterPath = (filters: Filters) => {
   const params = new URLSearchParams();
   if (filters.q) params.set("q", filters.q);
@@ -197,7 +227,7 @@ const size = (bytes: number) =>
       ? `${Math.round(bytes / 1024)} KB`
       : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 /** "Ada", "Ada and Ben", "Ada, Ben and Cleo". */
-const listed = (items: ReadonlyArray<string>) =>
+export const listed = (items: ReadonlyArray<string>) =>
   items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 const muted = (text: string) => `<span class="meta">${escapeHtml(text)}</span>`;
 const code = (text: string) => `<code>${escapeHtml(text)}</code>`;
@@ -256,7 +286,7 @@ const unusedNow = (usage: Usage) => {
   return usage.declared ? `None live ${muted(`· ${kept.join(" · ")}`)}` : muted("None");
 };
 
-const usedByCell = (usage: Usage) =>
+export const usedByCell = (usage: Usage) =>
   usage.usedBy.length === 0
     ? unusedNow(usage)
     : escapeHtml(
@@ -311,13 +341,20 @@ const connectionsTable = (
       ...(input.lastCalls === undefined ? [] : [{ label: "Last call", hideOnPhone: true }]),
       ...(input.admin ? [{ label: "Actions", hidden: true, align: "end" as const }] : [])
     ],
-    rows: shown.map((item) => [
-      `<div class="cell-name">${productMark(item.integration.mark)}<div class="row-main"><a class="row-link" href="${escapeAttribute(connectionPath(item.id))}">${escapeHtml(name(item))}</a><span class="row-desc">${escapeHtml(line(item))}</span></div></div>`,
-      status(item),
-      usedByCell(item),
-      ...(input.lastCalls === undefined ? [] : [lastCallCell(input.lastCalls, item.id, input.now)]),
-      ...(input.admin ? [rowMenu(item, input.rotate(item.integration.key))] : [])
-    ])
+    rows: shown.map((item) => {
+      const href = item.elsewhere === undefined ? connectionPath(item.id) : item.elsewhere;
+      return [
+        `<div class="cell-name">${productMark(item.integration.mark)}<div class="row-main">${href === null ? `<span class="strong">${escapeHtml(name(item))}</span>` : `<a class="row-link" href="${escapeAttribute(href)}">${escapeHtml(name(item))}</a>`}<span class="row-desc">${escapeHtml(line(item))}</span></div></div>`,
+        status(item),
+        usedByCell(item),
+        ...(input.lastCalls === undefined
+          ? []
+          : [lastCallCell(input.lastCalls, item.id, input.now)]),
+        ...(input.admin
+          ? [item.elsewhere === undefined ? rowMenu(item, input.rotate(item.integration.key)) : ""]
+          : [])
+      ];
+    })
   });
 
 /**
@@ -325,12 +362,16 @@ const connectionsTable = (
  * row to ask for another. The same at the same width on the catalogue page and on an empty
  * Integrations page. Members read it without Connect.
  */
-const catalogue = (offers: ReadonlyArray<Offer>, rows_: ReadonlyArray<Row>, admin: boolean) =>
+export const catalogue = (
+  offers: ReadonlyArray<Offer>,
+  rows_: ReadonlyArray<Pick<Row, "integration">>,
+  admin: boolean
+) =>
   rows(
     [
       ...offers.map((offer) => {
         const count = rows_.filter((item) => item.integration.key === offer.integration.key).length;
-        const href = connectPath(offer.integration.key);
+        const href = offer.href ?? connectPath(offer.integration.key);
         return row({
           lead: productMark(offer.integration.mark),
           name: offer.integration.label,
@@ -744,7 +785,7 @@ export const declaredBy = (usage: Usage) => {
     : `Stored versions of ${listed(stored)} still declare it, so it can be disconnected only once none does. Pause it instead.`;
 };
 
-const postForm = (path: string, label: string, look: Parameters<typeof button>[1] = {}) =>
+export const postForm = (path: string, label: string, look: Parameters<typeof button>[1] = {}) =>
   `<form method="post" action="${escapeAttribute(path)}">${button(label, look)}</form>`;
 
 /** The fixes a reason offers, under its words, for admins: under them, so a phone keeps the words wide. */
@@ -1089,6 +1130,44 @@ export const renderConnection = (input: {
 };
 
 // ---------- dialogs over Settings ----------
+
+/**
+ * Who can build with a connection, as its forms ask it: everyone at the company, or the teams
+ * ticked, kept as the form sent them so a refusal or warning draws them again.
+ */
+export const audienceFields = (input: {
+  readonly company: string;
+  readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly chosen: { readonly kind: string | undefined; readonly teamIds: ReadonlyArray<string> };
+  /** Where the dialog's title already asks it, as Who can build with it does. */
+  readonly hideLegend?: boolean;
+  readonly error?: string;
+}) =>
+  `${choiceGroup({
+    id: "connection-audience",
+    legend: "Who can build with it",
+    ...(input.hideLegend === true ? { hideLegend: true } : {}),
+    ...(input.error === undefined ? {} : { error: input.error }),
+    choices: (aria) =>
+      `${radio({ name: "audience", value: "company", label: `People at ${input.company}`, checked: input.chosen.kind === "company", aria })}${radio({ name: "audience", value: "teams", label: "Selected teams", checked: input.chosen.kind === "teams", aria })}`
+  })}${
+    input.teams.length === 0
+      ? ""
+      : choiceGroup({
+          id: "connection-teams",
+          legend: "Teams",
+          choices: input.teams
+            .map((team) =>
+              checkbox({
+                name: "teamIds",
+                value: team.id,
+                label: team.name,
+                checked: input.chosen.teamIds.includes(team.id)
+              })
+            )
+            .join("")
+        })
+  }`;
 
 /** The live patches a narrower audience cuts off, as the warning its save asks past. */
 export const cutOffWarning = (patches: ReadonlyArray<string>) =>

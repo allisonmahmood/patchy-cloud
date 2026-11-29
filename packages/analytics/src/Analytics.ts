@@ -243,6 +243,28 @@ export type AnalyticsCatalogue = Catalogue<{
   /** An admin deleted a connection. Principal: that admin. */
   readonly "connection.deleted": ConnectionSubject;
 
+  /**
+   * An admin changed a Models record, a model provider or a role, on the Models page, reported
+   * with its commit. Principal: that admin.
+   */
+  readonly "models.changed": {
+    readonly recordId: string;
+    /** The provider's integration, such as `openai`, or `models` for a role. */
+    readonly integration: string;
+    /** `edited` is a role's Edit that kept its mapping: its description, audience or guests. */
+    readonly change:
+      | "connected"
+      | "created"
+      | "paused"
+      | "resumed"
+      | "deleted"
+      | "key_replaced"
+      | "remapped"
+      | "edited";
+    /** The live patches whose next call the change reaches, by name. */
+    readonly affected: ReadonlyArray<string>;
+  };
+
   /** A person, or their agent, filed a request. Principal: that person. */
   readonly "request.sent": Submission & {
     /** The similar requests filing it returned, at most 3. */

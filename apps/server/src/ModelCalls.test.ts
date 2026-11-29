@@ -2,8 +2,9 @@
  * Model calls end to end: a published tier 2 action on the development executor's own workerd,
  * its callbacks through the execution process's proxy to the host's gateway, the two checks and
  * the host's queue, to the fake provider and back, and every way a call ends reaching the page's
- * call with its code, on OpenAI and, for text, on Anthropic. The action's deadline is six seconds here, so the cut-off and the pre-send
- * floor are reached in moments.
+ * call with its code, on OpenAI, Azure OpenAI and OpenRouter and, for text, on Anthropic and
+ * Amazon Bedrock. The action's deadline is six seconds here, so the cut-off and the pre-send floor
+ * are reached in moments.
  */
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { assert, it } from "@effect/vitest";
@@ -12,7 +13,7 @@ import { CURRENT_RELEASE, WIRE_VERSION, type Manifest } from "@patchy/api";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { signedInCookies, signSession } from "@patchy/auth/testing";
 import { NodeCryptography } from "@patchy/core";
-import { ConnectionStore, ModelsSource } from "@patchy/integrations";
+import { ConnectionStore, Models, ModelsSource } from "@patchy/integrations";
 import * as FakeModels from "@patchy/integrations/models-fake";
 import { ContractLimits } from "@patchy/limits";
 import { MutationTransaction } from "@patchy/runtime";
@@ -51,7 +52,12 @@ const suiteWith = (limits: Readonly<Record<string, number>>) =>
     Effect.gen(function* () {
       const provider = yield* Provider;
       return server(
-        { NODE_ENV: "development", PATCHY_LIMITS_JSON: JSON.stringify(limits) },
+        {
+          NODE_ENV: "development",
+          PATCHY_LIMITS_JSON: JSON.stringify(limits),
+          // Each case publishes its own patch, more than the ten a minute one person may make.
+          PATCHY_PATCH_CREATE_RATE_LIMIT_PER_MINUTE: "100"
+        },
         undefined,
         undefined,
         ModelsSource.layerAt(provider.url)
@@ -186,12 +192,13 @@ export default createGuest({ demo: { ask, go } }, [], {}, [], [], [], [], { tria
 
 /**
  * An OpenAI key of the company's, a decision role and a text role on it, and a patch calling both
- * as `triage` and `writer`; each case gets its own, by `name`. With `writer` Anthropic, the text
- * role is on an Anthropic key instead.
+ * as `triage` and `writer`; each case gets its own, by `name`. With `writer` Anthropic or Bedrock,
+ * the text role is on that provider's key instead, and with Azure OpenAI both roles are on a
+ * resource's deployments, and with OpenRouter both are on an OpenRouter key.
  */
 const published = Effect.fn("test.published")(function* (
   name: string,
-  writer: "openai" | "anthropic" = "openai"
+  writer: "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter" = "openai"
 ) {
   // The server's own store: its layer doesn't name it among what it provides.
   const store = Option.getOrThrow(yield* Effect.serviceOption(ConnectionStore.ConnectionStore));
@@ -211,13 +218,64 @@ const published = Effect.fn("test.published")(function* (
           credentials: Redacted.make("sk-ant-fake-provider-key")
         })
       : undefined;
+  const azure =
+    writer === "azure-openai"
+      ? yield* store.connectProvider({
+          ...who,
+          provider: "azure-openai",
+          handle: `${name}-azure`,
+          credentials: Models.azureCredentials({
+            resource: "juniper-ai",
+            key: "fake-azure-resource-key"
+          })
+        })
+      : undefined;
+  // AWS's documented example access key, in a region of its own.
+  const bedrock =
+    writer === "bedrock"
+      ? yield* store.connectProvider({
+          ...who,
+          provider: "bedrock",
+          handle: `${name}-aws`,
+          credentials: Models.bedrockCredentials({
+            region: "eu-west-1",
+            accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+          })
+        })
+      : undefined;
+  const router =
+    writer === "openrouter"
+      ? yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          handle: `${name}-router`,
+          credentials: Redacted.make("sk-or-v1-fake-provider-key")
+        })
+      : undefined;
   const role = (handle: string, kind: "decision" | "text", model: string, providerId: string) =>
     store.createRole({ ...who, handle, kind, description: "", providerId, model });
-  const triage = yield* role(`${name}-triage`, "decision", "gpt-6-luna", provider.id);
+  const triage =
+    azure !== undefined
+      ? yield* role(`${name}-triage`, "decision", "juniper-decider", azure.id)
+      : router !== undefined
+        ? yield* role(`${name}-triage`, "decision", "typesafe/jev-1.14", router.id)
+        : yield* role(`${name}-triage`, "decision", "gpt-6-luna", provider.id);
   const text =
-    anthropic === undefined
-      ? yield* role(`${name}-writer`, "text", "gpt-5-mini", provider.id)
-      : yield* role(`${name}-writer`, "text", "claude-haiku-5-5", anthropic.id);
+    anthropic !== undefined
+      ? yield* role(`${name}-writer`, "text", "claude-haiku-5-5", anthropic.id)
+      : azure !== undefined
+        ? yield* role(`${name}-writer`, "text", "juniper-writer", azure.id)
+        : bedrock !== undefined
+          ? yield* role(
+              `${name}-writer`,
+              "text",
+              "anthropic.claude-3-sonnet-20240229-v1:0",
+              bedrock.id
+            )
+          : router !== undefined
+            ? yield* role(`${name}-writer`, "text", "openai/gpt-5-mini", router.id)
+            : yield* role(`${name}-writer`, "text", "gpt-5-mini", provider.id);
   const declared = (connection: ConnectionStore.ModelsConnection) => ({
     kind: "models" as const,
     handle: connection.handle,
@@ -480,6 +538,244 @@ const anthropicEnds: ReadonlyArray<readonly [string, Kind, string, number, unkno
   ]
 ];
 
+/**
+ * Every way a call on Azure OpenAI can end that a page sees, asked of the fake in Azure's own
+ * shapes: OpenAI's endings for text but out of credit, which Azure's pages give no refusal for, its
+ * rate limit waited out by `retry-after-ms`, an input its guardrails blocked, the provider failing
+ * its 503, which advises no retry, too large an answer, and a decision's own.
+ */
+const azureEnds: ReadonlyArray<readonly [string, Kind, string, number, unknown]> = [
+  ...ends.filter(
+    ([name, call]) =>
+      call !== "decide" && name !== "the provider failing" && name !== "out of credit"
+  ),
+  [
+    "blocked by its guardrails",
+    "generate",
+    "[fake:blocked]",
+    0,
+    { code: "model_refused", details: { sent: true }, operation: "models.generate" }
+  ],
+  [
+    "stopped by its guardrails",
+    "generate",
+    "[fake:filter]",
+    0,
+    { code: "model_refused", details: { sent: true }, operation: "models.generate" }
+  ],
+  [
+    "the provider failing",
+    "generate",
+    "[fake:overloaded]",
+    0,
+    {
+      code: "source_unavailable",
+      details: { sent: true, reason: "provider", upstreamStatus: 503 },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "too large an answer",
+    "generate",
+    "[fake:huge]",
+    0,
+    {
+      code: "too_large",
+      limitId: "models.answer.bytes",
+      details: { sent: true },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "a decision blocked by its guardrails",
+    "decide",
+    "[fake:blocked]",
+    0,
+    { code: "model_refused", details: { sent: true }, operation: "models.decide" }
+  ],
+  [
+    "a decision rate limited",
+    "decide",
+    "[fake:rate]",
+    0,
+    {
+      code: "source_rate_limited",
+      retryAfter: 7,
+      details: { sent: true, limit: "requests" },
+      operation: "models.decide"
+    }
+  ],
+  [
+    "too large a decision",
+    "decide",
+    "[fake:huge]",
+    0,
+    {
+      code: "too_large",
+      limitId: "models.answer.bytes",
+      details: { sent: true },
+      operation: "models.decide"
+    }
+  ]
+];
+
+/**
+ * Every way a text call on Bedrock can end that a page sees, asked of the fake in Bedrock's own
+ * shapes: OpenAI's endings for text, with a throttle that says nothing of when to retry, as
+ * Bedrock's documentation gives none, a guardrail's refusal and the content filter's, the key
+ * refused, the service unavailable, and too large an answer a text's. Bedrock documents no
+ * credit or spend refusal.
+ */
+const bedrockEnds: ReadonlyArray<readonly [string, Kind, string, number, unknown]> = [
+  ...ends.filter(
+    ([name, call]) =>
+      call !== "decide" &&
+      name !== "the provider failing" &&
+      name !== "out of credit" &&
+      name !== "rate limited"
+  ),
+  [
+    "rate limited",
+    "generate",
+    "[fake:rate]",
+    0,
+    {
+      code: "source_rate_limited",
+      details: { sent: true, limit: "requests" },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "filtered",
+    "generate",
+    "[fake:filter]",
+    0,
+    { code: "model_refused", details: { sent: true }, operation: "models.generate" }
+  ],
+  [
+    "the key refused",
+    "generate",
+    "[fake:key]",
+    0,
+    {
+      code: "source_unavailable",
+      details: { sent: true, reason: "key", upstreamStatus: 403 },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "the provider failing",
+    "generate",
+    "[fake:overloaded]",
+    0,
+    {
+      code: "source_unavailable",
+      details: { sent: true, reason: "provider", upstreamStatus: 503 },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "too large an answer",
+    "generate",
+    "[fake:huge]",
+    0,
+    {
+      code: "too_large",
+      limitId: "models.answer.bytes",
+      details: { sent: true },
+      operation: "models.generate"
+    }
+  ]
+];
+
+/**
+ * Every way a call on OpenRouter can end that a page sees, asked of the fake in OpenRouter's own
+ * shapes: OpenAI's endings, out of credit its 402, and OpenRouter's own: a filter beside the model
+ * declining the input, a guardrail's spent budget, the in-flight spending budget waited out by
+ * `Retry-After`, a guardrail's check on the key, and a decision's own.
+ */
+const routerEnds: ReadonlyArray<readonly [string, Kind, string, number, unknown]> = [
+  ...ends,
+  [
+    "stopped by a filter",
+    "generate",
+    "[fake:filter]",
+    0,
+    { code: "model_refused", details: { sent: true }, operation: "models.generate" }
+  ],
+  [
+    "blocked by a content policy",
+    "generate",
+    "[fake:blocked]",
+    0,
+    { code: "model_refused", details: { sent: true }, operation: "models.generate" }
+  ],
+  [
+    "a spent budget",
+    "generate",
+    "[fake:budget]",
+    0,
+    {
+      code: "source_rate_limited",
+      details: { sent: true, limit: "quota" },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "the in-flight budget",
+    "generate",
+    "[fake:inflight]",
+    0,
+    {
+      code: "source_rate_limited",
+      retryAfter: 3,
+      details: { sent: true, limit: "requests" },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "a guardrail on the key",
+    "generate",
+    "[fake:guardrail]",
+    0,
+    {
+      code: "source_unavailable",
+      details: { sent: true, reason: "policy", upstreamStatus: 403 },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "a decision rate limited",
+    "decide",
+    "[fake:rate]",
+    0,
+    {
+      code: "source_rate_limited",
+      retryAfter: 7,
+      details: { sent: true, limit: "requests" },
+      operation: "models.decide"
+    }
+  ],
+  [
+    "a decision blocked by a content policy",
+    "decide",
+    "[fake:blocked]",
+    0,
+    { code: "model_refused", details: { sent: true }, operation: "models.decide" }
+  ],
+  [
+    "a decision against a guardrail on the key",
+    "decide",
+    "[fake:guardrail]",
+    0,
+    {
+      code: "source_unavailable",
+      details: { sent: true, reason: "policy", upstreamStatus: 403 },
+      operation: "models.decide"
+    }
+  ]
+];
+
 /** The action's model calls as its journal holds them, latest invocation of `patchId` first. */
 const journaled = Effect.fn("test.journaled")(function* (patchId: string) {
   const sql = yield* SqlClient.SqlClient;
@@ -702,6 +998,76 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
     );
 
     it.effect(
+      "follows a remap from the next call with no new version, and refuses while paused",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("remap");
+          const store = Option.getOrThrow(
+            yield* Effect.serviceOption(ConnectionStore.ConnectionStore)
+          );
+          const who = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId };
+          const writer = (yield* store.list(who.companyId)).find(
+            (row) => row.handle === "remap-writer"
+          )!;
+          const provider = yield* Provider;
+          /**
+           * One text call's answer, the provider and model its attempt names, and the requests
+           * that reached the fake for it: each endpoint with the model on the wire.
+           */
+          const called = Effect.fn(function* () {
+            const from = attempts.length;
+            const sent = provider.entries.length;
+            const answered = yield* ask(patch, "generate", "The printer on floor two is out");
+            const [record] = recordsSince(patch.patchId, from);
+            return {
+              answered,
+              reached: provider.entries.slice(sent).map((entry) => [entry.path, entry.model]),
+              mapped: [record?.provider, record?.model]
+            };
+          });
+          const before = yield* called();
+          assert.strictEqual(before.answered.status, 200);
+          assert.deepStrictEqual(before.mapped, ["openai", "gpt-5-mini"]);
+          assert.deepStrictEqual(before.reached, [["/v1/responses", "gpt-5-mini"]]);
+
+          // An admin moves the role to another provider: the published version, generated and
+          // stamped before, calls it there from its next call.
+          const claude = yield* store.connectProvider({
+            ...who,
+            provider: "anthropic",
+            handle: "remap-claude",
+            credentials: Redacted.make("sk-ant-fake-provider-key")
+          });
+          yield* store.changeModels({
+            ...who,
+            id: writer.id,
+            change: { kind: "remap", providerId: claude.id, model: "claude-haiku-5-5" }
+          });
+          const moved = yield* called();
+          assert.strictEqual(moved.answered.status, 200);
+          assert.deepStrictEqual(moved.mapped, ["anthropic", "claude-haiku-5-5"]);
+          assert.deepStrictEqual(moved.reached, [["/v1/messages", "claude-haiku-5-5"]]);
+
+          // Paused, its provider or itself, it is refused before anything is sent, as any paused
+          // connection's call is, and answers again once resumed.
+          for (const id of [claude.id, writer.id]) {
+            yield* store.changeModels({ ...who, id, change: { kind: "pause" } });
+            const paused = yield* called();
+            assert.deepInclude(refusal(paused.answered.body) as object, {
+              code: "access_denied",
+              details: { sent: false }
+            });
+            assert.deepStrictEqual(paused.reached, []);
+            yield* store.changeModels({ ...who, id, change: { kind: "resume" } });
+            const resumed = yield* called();
+            assert.strictEqual(resumed.answered.status, 200);
+            assert.deepStrictEqual(resumed.reached, [["/v1/messages", "claude-haiku-5-5"]]);
+          }
+        }),
+      60_000
+    );
+
+    it.effect(
       "hands the page every way a call ends, with its code and whether anything was sent",
       () =>
         Effect.gen(function* () {
@@ -793,6 +1159,286 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
           assert.strictEqual((yield* Fiber.join(holding)).status, 200);
         }),
       90_000
+    );
+
+    it.effect(
+      "answers a decision, a short text and a typed value on Azure OpenAI, sending only the selected key",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("azure", "azure-openai");
+          const provider = yield* Provider;
+          const from = provider.entries.length;
+          const decided = yield* ask(
+            patch,
+            "decide",
+            "I was charged twice, please refund me today"
+          );
+          const { value } = decided.body as {
+            readonly value: {
+              readonly answers: Readonly<Record<string, { readonly choice?: string } | null>>;
+              readonly usage: { readonly outputTokens: number };
+            };
+          };
+          assert.strictEqual(value.answers.team?.choice, "billing");
+          assert.strictEqual(value.usage.outputTokens, 0);
+          const text = yield* ask(patch, "generate", "The printer on floor two is out of toner");
+          assert.deepInclude((text.body as { value: unknown }).value, {
+            text: 'Read 9 words, starting "the printer on floor two".'
+          });
+          const typed = yield* ask(patch, "typed", "Refund the double charge on my card");
+          assert.deepInclude((typed.body as { value: unknown }).value, {
+            value: { team: "billing", reply: "refund the double charge on my" }
+          });
+          const sent = provider.entries.slice(from);
+          assert.deepStrictEqual(
+            sent.map((entry) => [entry.path, entry.status]),
+            [
+              ["/openai/v1/decisions", 200],
+              ["/openai/v1/responses", 200],
+              ["/openai/v1/responses", 200]
+            ]
+          );
+          for (const entry of sent) {
+            // The key in `api-key` alone, and no trace context.
+            assert.include(entry.headers, "api-key");
+            assert.notInclude(entry.headers, "authorization");
+            assert.notInclude(entry.headers, "traceparent");
+            for (const key of [
+              "store",
+              "previous_response_id",
+              "tools",
+              "tool_choice",
+              "metadata",
+              "conversation",
+              "include"
+            ])
+              assert.notInclude(entry.bodyKeys, key);
+          }
+          // Each attempt names its provider type and the deployment, never what was said.
+          const records = attempts.filter((record) => record.patchId === patch.patchId);
+          assert.deepStrictEqual(
+            records.map((record) => [record.provider, record.model, record.outcome]),
+            [
+              ["azure-openai", "juniper-decider", "success"],
+              ["azure-openai", "juniper-writer", "success"],
+              ["azure-openai", "juniper-writer", "success"]
+            ]
+          );
+          assert.notInclude(JSON.stringify(records), "toner");
+          assert.notInclude(JSON.stringify(records), "fake-azure-resource-key");
+        }),
+      60_000
+    );
+
+    it.effect(
+      "hands the page every way a call on Azure OpenAI ends, with its code and whether anything was sent",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("azure-ends", "azure-openai");
+          for (const [name, call, input, waitMs, expected] of azureEnds) {
+            const ended = yield* ask(patch, call, input, waitMs);
+            assert.notStrictEqual(ended.status, 200, name);
+            assert.deepStrictEqual(refusal(ended.body), expected, name);
+          }
+          // Busy: the person's one place in the model pool is held by a slow call of their own.
+          const provider = yield* Provider;
+          const holding = yield* ask(patch, "generate", "[fake:delay=2500]").pipe(Effect.forkChild);
+          while (provider.open() === 0) yield* Effect.sleep(10);
+          const refused = yield* ask(patch, "generate", "second");
+          assert.deepInclude(refusal(refused.body) as object, {
+            code: "busy",
+            limitId: "tier2.models.viewer",
+            details: { sent: false },
+            operation: "models.generate"
+          });
+          assert.strictEqual((yield* Fiber.join(holding)).status, 200);
+        }),
+      90_000
+    );
+
+    it.effect(
+      "answers a short text and a typed value on Bedrock, signed for its region, with only the selected credentials",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("bedrock", "bedrock");
+          const provider = yield* Provider;
+          const from = provider.entries.length;
+          const text = yield* ask(patch, "generate", "The printer on floor two is out of toner");
+          assert.deepInclude((text.body as { value: unknown }).value, {
+            text: 'Read 9 words, starting "the printer on floor two".'
+          });
+          const typed = yield* ask(patch, "typed", "Refund the double charge on my card");
+          assert.deepInclude((typed.body as { value: unknown }).value, {
+            value: { team: "billing", reply: "refund the double charge on my" }
+          });
+          const sent = provider.entries.slice(from);
+          assert.deepStrictEqual(
+            sent.map((entry) => [entry.path, entry.status]),
+            Array.from({ length: 2 }, () => [
+              "/model/anthropic.claude-3-sonnet-20240229-v1%3A0/converse",
+              200
+            ])
+          );
+          for (const entry of sent) {
+            assert.includeMembers([...entry.headers], ["authorization", "x-amz-date"]);
+            for (const header of ["traceparent", "x-amzn-trace-id", "x-amz-security-token"])
+              assert.notInclude(entry.headers, header);
+            // Instructions, input and the cap alone: no tools, guardrail, metadata or output config.
+            assert.includeMembers(["inferenceConfig", "messages", "system"], [...entry.bodyKeys]);
+          }
+          // Each attempt names its provider type, never what was sent or answered.
+          const records = attempts.filter((record) => record.patchId === patch.patchId);
+          assert.deepStrictEqual(
+            records.map((record) => [record.provider, record.model, record.outcome]),
+            Array.from({ length: 2 }, () => [
+              "bedrock",
+              "anthropic.claude-3-sonnet-20240229-v1:0",
+              "success"
+            ])
+          );
+          assert.notInclude(JSON.stringify(records), "toner");
+          assert.notInclude(JSON.stringify(records), "fake-reasoning-signature");
+          assert.notInclude(JSON.stringify(records), "eu-west-1");
+        }),
+      60_000
+    );
+
+    it.effect(
+      "hands the page every way a text call on Bedrock ends, with its code and whether anything was sent",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("bedrock-ends", "bedrock");
+          const from = attempts.length;
+          for (const [name, call, input, waitMs, expected] of bedrockEnds) {
+            const ended = yield* ask(patch, call, input, waitMs);
+            assert.notStrictEqual(ended.status, 200, name);
+            assert.deepStrictEqual(refusal(ended.body), expected, name);
+          }
+          // The guardrail's and the filter's stops are on their attempts' records alone.
+          assert.deepStrictEqual(
+            recordsSince(patch.patchId, from)
+              .filter((record) => record.code === "model_refused")
+              .map((record) => record.outcomeDetail),
+            ["guardrail_intervened", "content_filtered"]
+          );
+          // Busy: the person's one place in the model pool is held by a slow call of their own.
+          const provider = yield* Provider;
+          const holding = yield* ask(patch, "generate", "[fake:delay=2500]").pipe(Effect.forkChild);
+          while (provider.open() === 0) yield* Effect.sleep(10);
+          const refused = yield* ask(patch, "generate", "second");
+          assert.deepInclude(refusal(refused.body) as object, {
+            code: "busy",
+            limitId: "tier2.models.viewer",
+            details: { sent: false },
+            operation: "models.generate"
+          });
+          assert.strictEqual((yield* Fiber.join(holding)).status, 200);
+        }),
+      90_000
+    );
+
+    it.effect(
+      "answers a decision, a short text and a typed value on OpenRouter, sending only the selected key",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("router", "openrouter");
+          const provider = yield* Provider;
+          const from = provider.entries.length;
+          const decided = yield* ask(
+            patch,
+            "decide",
+            "I was charged twice, please refund me today"
+          );
+          const { value } = decided.body as {
+            readonly value: {
+              readonly answers: Readonly<Record<string, { readonly choice?: string } | null>>;
+              readonly usage: { readonly outputTokens: number };
+            };
+          };
+          assert.strictEqual(value.answers.team?.choice, "billing");
+          assert.strictEqual(value.usage.outputTokens, 0);
+          const text = yield* ask(patch, "generate", "The printer on floor two is out of toner");
+          assert.deepInclude((text.body as { value: unknown }).value, {
+            text: 'Read 9 words, starting "the printer on floor two".'
+          });
+          const typed = yield* ask(patch, "typed", "Refund the double charge on my card");
+          assert.deepInclude((typed.body as { value: unknown }).value, {
+            value: { team: "billing", reply: "refund the double charge on my" }
+          });
+          const sent = provider.entries.slice(from);
+          assert.deepStrictEqual(
+            sent.map((entry) => [entry.path, entry.status]),
+            [
+              ["/api/alpha/decisions", 200],
+              ["/api/v1/chat/completions", 200],
+              ["/api/v1/chat/completions", 200]
+            ]
+          );
+          for (const entry of sent) {
+            // The key as a bearer token alone: no attribution, no trace context.
+            assert.include(entry.headers, "authorization");
+            for (const header of ["http-referer", "x-title", "x-openrouter-title", "traceparent"])
+              assert.notInclude(entry.headers, header);
+            // A text call routes only to an endpoint taking every parameter sent, its web plugin
+            // off; a decision names neither.
+            const chat = entry.path === "/api/v1/chat/completions";
+            assert.strictEqual(entry.bodyKeys.includes("provider"), chat, entry.path);
+            assert.strictEqual(entry.bodyKeys.includes("plugins"), chat, entry.path);
+            for (const key of [
+              "models",
+              "route",
+              "user",
+              "session_id",
+              "trace",
+              "tools",
+              "tool_choice",
+              "stream",
+              "reasoning",
+              "usage"
+            ])
+              assert.notInclude(entry.bodyKeys, key);
+          }
+          // Each attempt names its provider type and the model, never what was said.
+          const records = attempts.filter((record) => record.patchId === patch.patchId);
+          assert.deepStrictEqual(
+            records.map((record) => [record.provider, record.model, record.outcome]),
+            [
+              ["openrouter", "typesafe/jev-1.14", "success"],
+              ["openrouter", "openai/gpt-5-mini", "success"],
+              ["openrouter", "openai/gpt-5-mini", "success"]
+            ]
+          );
+          assert.notInclude(JSON.stringify(records), "toner");
+          assert.notInclude(JSON.stringify(records), "Reading the request.");
+          assert.notInclude(JSON.stringify(records), "sk-or-v1-fake-provider-key");
+        }),
+      60_000
+    );
+
+    it.effect(
+      "hands the page every way a call on OpenRouter ends, with its code and whether anything was sent",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("router-ends", "openrouter");
+          for (const [name, call, input, waitMs, expected] of routerEnds) {
+            const ended = yield* ask(patch, call, input, waitMs);
+            assert.notStrictEqual(ended.status, 200, name);
+            assert.deepStrictEqual(refusal(ended.body), expected, name);
+          }
+          // Busy: the person's one place in the model pool is held by a slow call of their own.
+          const provider = yield* Provider;
+          const holding = yield* ask(patch, "generate", "[fake:delay=2500]").pipe(Effect.forkChild);
+          while (provider.open() === 0) yield* Effect.sleep(10);
+          const refused = yield* ask(patch, "generate", "second");
+          assert.deepInclude(refusal(refused.body) as object, {
+            code: "busy",
+            limitId: "tier2.models.viewer",
+            details: { sent: false },
+            operation: "models.generate"
+          });
+          assert.strictEqual((yield* Fiber.join(holding)).status, 200);
+        }),
+      120_000
     );
 
     ends.forEach(([name, call, input, waitMs, expected]) =>

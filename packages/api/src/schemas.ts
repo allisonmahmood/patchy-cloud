@@ -16,7 +16,7 @@ import { PidgeonSnapshot } from "./pidgeonSnapshot.js";
 import { AttioSnapshot } from "./attioSnapshot.js";
 import { ImapSnapshot } from "./imapSnapshot.js";
 import { GithubSnapshot } from "./githubSnapshot.js";
-import { ModelsSnapshot } from "./modelsSnapshot.js";
+import { ModelRoleKind, ModelsSnapshot } from "./modelsSnapshot.js";
 import { RepoKind, RepoSnapshot, RepoSummary } from "./repo.js";
 import {
   HandlerDescriptors,
@@ -837,6 +837,26 @@ export const integrations = [
 export const Integration = Schema.Literals(integrations);
 export type Integration = typeof Integration.Type;
 
+/**
+ * The integrations a caller decodes, as a route's `integrations` query names them: comma-separated
+ * lowercase names, such as `postgres,posthog`, in at most 200 characters.
+ */
+export const IntegrationList = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9]+(?:,[a-z0-9]+)*$/),
+  Schema.isMaxLength(200)
+);
+const isIntegrationList = Schema.is(IntegrationList);
+/**
+ * Whether a caller's `integrations` query names `integration`, on a route that answered before
+ * callers named any: only one valid list counts, and anything else, a repeated key or a value past
+ * 200 characters included, names none, so it changes no answer an existing caller gets.
+ */
+export const decodesIntegration = (
+  named: string | ReadonlyArray<string> | undefined,
+  integration: Integration
+): boolean =>
+  typeof named === "string" && isIntegrationList(named) && named.split(",").includes(integration);
+
 export const ConnectionSummary = Schema.Struct({
   id: Schema.String,
   handle: Schema.String,
@@ -845,6 +865,11 @@ export const ConnectionSummary = Schema.Struct({
   status: Schema.Literals(["connected", "disconnected"]),
   hint: Schema.String,
   reason: Schema.optionalKey(Schema.Literal("not_connected")),
+  /**
+   * A model role's kind, which never changes: a decision role's client has `decide`, a text
+   * role's `generate`. Absent for every other connection.
+   */
+  kind: Schema.optionalKey(ModelRoleKind),
   /** A Pidgeon connection made with a test key: its mail stays in Pidgeon. Absent otherwise. */
   test: Schema.optionalKey(Schema.Literal(true)),
   /**

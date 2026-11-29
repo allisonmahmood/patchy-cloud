@@ -18,6 +18,7 @@ import {
   AttioDev,
   GithubDev,
   ImapDev,
+  ModelsDev,
   PidgeonDev,
   PostgresDev,
   PostgresExecution,
@@ -309,8 +310,10 @@ const make = Effect.fn("DevResources.make")(function* (
     ...fileHandlers,
     ...(yield* readHandlers(postgresWire, { fixture: postgres })),
     // PostHog, Pidgeon, Attio, IMAP and GitHub have no fixture: their reads go to the real connection,
-    // through the instance, and Pidgeon's writes are simulated here, reaching neither.
+    // through the instance, and Pidgeon's writes are simulated here, reaching neither. A model
+    // role's calls go there too, and are made for real.
     ...(yield* PostHogDev.handlers(options.instance)),
+    ...(yield* ModelsDev.handlers(options.instance)),
     ...(yield* AttioDev.handlers(options.instance)),
     ...(yield* ImapDev.handlers(options.instance, yield* Files.makeStagingLocal)),
     ...(yield* GithubDev.handlers(options.instance)),

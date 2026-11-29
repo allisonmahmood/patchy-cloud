@@ -75,6 +75,7 @@ const changeSchema = Schema.Union([
       Schema.Struct({ kind: Schema.Literal("attio"), handle: Schema.String }),
       Schema.Struct({ kind: Schema.Literal("imap"), handle: Schema.String }),
       Schema.Struct({ kind: Schema.Literal("github"), handle: Schema.String }),
+      Schema.Struct({ kind: Schema.Literal("models"), handle: Schema.String }),
       Schema.Struct({
         kind: Schema.Literal("sharedTable"),
         patchId: Schema.String,
@@ -143,16 +144,34 @@ const encodeManifest = Schema.encodeSync(Manifest);
 export const manifestFile = (manifest: typeof Manifest.Type) => json(encodeManifest(manifest));
 type Change = typeof changeSchema.Type;
 
-/** The integrations `patchy add <integration>/<handle>` declares, as their pages name them. */
-const connectionKinds = ["postgres", "posthog", "pidgeon", "attio", "imap", "github"] as const;
-const connectionLabels: { readonly [K in (typeof connectionKinds)[number]]: string } = {
-  postgres: "Postgres",
-  posthog: "PostHog",
-  pidgeon: "Pidgeon",
-  attio: "Attio",
-  imap: "Email (IMAP)",
-  github: "GitHub"
+/**
+ * The integrations `patchy add <integration>/<handle>` declares, and what one of their
+ * connections is called, as their pages name it. A model role is listed only by an instance whose
+ * Models switch is on.
+ */
+const connectionKinds = [
+  "postgres",
+  "posthog",
+  "pidgeon",
+  "attio",
+  "imap",
+  "github",
+  "models"
+] as const;
+const connectionNouns: { readonly [K in (typeof connectionKinds)[number]]: string } = {
+  postgres: "Postgres connection",
+  posthog: "PostHog connection",
+  pidgeon: "Pidgeon connection",
+  attio: "Attio connection",
+  imap: "Email (IMAP) connection",
+  github: "GitHub connection",
+  models: "model role"
 };
+
+/** Where an admin resumes a model role or its provider, which a role's refusal names. */
+const modelsPage = "/settings/integrations/models";
+/** How a role's refusal ends when its provider is of an integration this server doesn't know. */
+const providerUnavailable = "model provider isn't available on this server.";
 
 const connectionAlias = (handle: string): string => {
   const alias = handle.replace(/-+([a-z0-9])/g, (_, char: string) => char.toUpperCase());
@@ -569,10 +588,16 @@ const refusal = (error: Api.ClientFailure, fallback: string) =>
       Api.isRefusal(error) &&
       (error.code === "connection_not_connected" || error.code === "patch_not_openable")
     ) {
+      const message = Api.refusalMessage(error, fallback);
+      // A model role's refusal names the Models page already, or says its provider isn't on this
+      // server, which no admin page fixes; another address would send an admin to the wrong one.
       return yield* new RejectedError({
         refusal: {
           ok: false,
-          error: `${Api.refusalMessage(error, fallback)}\nAsk an admin at ${instance.apiUrl}${error.code === "connection_not_connected" ? "/settings/integrations" : "/settings/people"}.`,
+          error:
+            message.includes(modelsPage) || message.endsWith(providerUnavailable)
+              ? message
+              : `${message}\nAsk an admin at ${instance.apiUrl}${error.code === "connection_not_connected" ? "/settings/integrations" : "/settings/people"}.`,
           code: error.code
         },
         cause: error
@@ -986,8 +1011,7 @@ export const add = Effect.fn("Project.add")(function* (
     });
   const client = yield* Api.client(token);
   const instance = yield* Instance.Instance;
-  // `patchy add` doesn't declare a model role yet: that comes with discovering one.
-  let declaration: Exclude<Declaration, { readonly kind: "models" }>;
+  let declaration: Declaration;
   let defaultAlias: string;
   if (integration === "members") {
     if (Option.isSome(target) || (Option.isSome(as) && as.value !== "members"))
@@ -1002,30 +1026,36 @@ export const add = Effect.fn("Project.add")(function* (
     const kind =
       connectionKinds.find((name) => integration === name || integration.startsWith(`${name}/`)) ??
       "postgres";
-    const label = connectionLabels[kind];
+    const noun = connectionNouns[kind];
     if (Option.isSome(target))
       return yield* new LocalError({ message: `Use patchy add ${kind}/<handle> [--as <alias>].` });
     const handle = integration === kind ? undefined : integration.slice(`${kind}/`.length);
     const available = yield* client
       .listConnections({ query: { integrations: Api.decodable } })
       .pipe(Effect.catch((error) => refusal(error, "Could not read the connections.")));
-    const connections = available.connections.filter(
+    const named = available.connections.filter(
       (connection) =>
-        connection.integration === kind &&
-        connection.status === "connected" &&
-        (handle === undefined || connection.handle === handle)
+        connection.integration === kind && (handle === undefined || connection.handle === handle)
     );
+    const connections = named.filter((connection) => connection.status === "connected");
+    // The one role it could mean, listed but stopped, says why as its listing does: paused, or
+    // on a paused provider.
+    const listed =
+      kind === "models" && connections.length === 0 && named.length === 1 ? named[0] : undefined;
     if (connections.length === 0)
       return yield* new RejectedError({
         refusal: {
           ok: false,
           code: "connection_not_connected",
-          error: `No connected ${label} connection${handle ? ` named ${handle}` : ""}. Ask an admin at ${instance.apiUrl}/settings/integrations.`
+          error:
+            listed === undefined
+              ? `No connected ${noun}${handle ? ` named ${handle}` : ""}. Ask an admin at ${instance.apiUrl}/settings/integrations.`
+              : `models/${listed.handle} isn't connected. ${listed.hint}`
         }
       });
     if (connections.length > 1)
       return yield* new LocalError({
-        message: `Choose a ${label} connection from patchy list connections:\n${connections.map((connection) => `  patchy add ${kind}/${connection.handle} · ${connection.description}`).join("\n")}`
+        message: `Choose a ${noun} from patchy list connections:\n${connections.map((connection) => `  patchy add ${kind}/${connection.handle} · ${connection.description}`).join("\n")}`
       });
     const chosen = connections[0]!.handle;
     declaration = { kind, handle: chosen };
