@@ -34,7 +34,7 @@
     "@effect/ai-anthropic": "catalog:",
     "@effect/ai-openai": "catalog:",
     "@effect/ai-openai-compat": "catalog:",
-    "@electric-sql/pglite": "0.5.16",
+    "@electric-sql/pglite": "0.5.17",
     "@patchy/analytics": "workspace:*",
     "@patchy/api": "workspace:*",
     "@patchy/auth": "workspace:*",
@@ -43,7 +43,7 @@
     "@patchy/limits": "workspace:*",
     "@patchy/runtime": "workspace:*",
     "effect": "catalog:",
-    "imapflow": "2.11.0",
+    "imapflow": "2.12.2",
     "pg": "^8.23.1"
   },
   "devDependencies": {
@@ -51,6 +51,6 @@
     "@effect/vitest": "catalog:",
     "@patchy/sql": "workspace:*",
     "@types/pg": "^8.23.1",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }
