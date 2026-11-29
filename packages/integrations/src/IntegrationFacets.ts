@@ -15,6 +15,8 @@ import type * as Lifecycles from "./Lifecycle.js";
 // module checks itself in its own file, so a missing or mistyped export fails there:
 // `export type Facet = Satisfies<Facets.Sdk, typeof import("./Sdk.js")>`. Parameters typed `never`
 // take the integration's own types, which the generated catalogs check where they call them.
+// Type-only exports, such as `Registration.ts`'s `ConnectionError`, are checked by the generated
+// catalogs that name them, such as `StoreCatalog.ts`.
 
 /** Checks `Module` against `Facet` and names the module unchanged. */
 export type Satisfies<Facet, Module extends Facet> = Module;
