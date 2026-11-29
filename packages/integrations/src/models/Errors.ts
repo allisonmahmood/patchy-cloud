@@ -228,6 +228,12 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("ModelsUnavai
   sent: Schema.Boolean,
   upstreamStatus: Schema.optionalKey(Schema.Int),
   retryAfterSeconds: Schema.optionalKey(Schema.Int),
+  /**
+   * With reason `key`: the provider accepted the key, which lacks the permission this call needs,
+   * as a key that may list models but not call them does. Patchy's own pages read it; it stays
+   * out of `details`.
+   */
+  permission: Schema.optionalKey(Schema.Literal(true)),
   usage: Usage,
   cause: Cause
 }) {

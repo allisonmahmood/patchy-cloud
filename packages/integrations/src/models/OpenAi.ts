@@ -120,21 +120,37 @@ const reads: Check.Reads = (status, error) =>
         ? "access"
         : undefined;
 
+/** OpenAI's words for a key without a scope, naming it: "Missing scopes: model.request." */
+const MISSING_SCOPE = /\bMissing scopes?: *[\w.]+/;
+
 const reading: Wire.Reading<Envelope> = {
   envelope: (body) => Option.getOrUndefined(decodeEnvelope(body)),
   usage: usageOf,
+  // A key without a scope is answered `missing_scope`, or with no code and words naming the scope,
+  // which are marked `missing_scope` too, for a key check and a call alike; a refusal with a code
+  // keeps it, whatever its words. The words are read for that alone, never kept.
   refusal: (body) => {
     const error = Option.getOrUndefined(decodeErrorBody(body))?.error;
+    const code =
+      typeof error?.code === "string"
+        ? error.code
+        : typeof error?.message === "string" && MISSING_SCOPE.test(error.message)
+          ? "missing_scope"
+          : undefined;
     return {
       ...(typeof error?.type === "string" ? { type: error.type } : {}),
-      ...(typeof error?.code === "string" ? { code: error.code } : {})
+      ...(code === undefined ? {} : { code })
     };
   },
   quota: (status, error) =>
     status === 429 && (quota.has(error?.code ?? "") || error?.type === "insufficient_quota"),
-  // A call's refusal by the same codes as the key check's: a 401 that isn't the key, or a 403,
-  // is where Patchy calls from or the account, which a new key won't change.
-  reads: (status, error) => (reads(status, error) === "access" ? "access" : undefined)
+  // A call's refusal by the same codes as the key check's: a key without a scope this call needs
+  // is the key's permission; a 401 that isn't the key, or a 403, is where Patchy calls from or
+  // the account, which a new key won't change.
+  reads: (status, error) => {
+    const read = reads(status, error);
+    return read === "access" || read === "permission" ? read : undefined;
+  }
 };
 
 /**
@@ -397,24 +413,11 @@ const ModelList = Schema.Struct({
   data: Schema.Array(Schema.Struct({ id: Schema.String }))
 });
 const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
-/** The scope listing models needs, as OpenAI's roles and permissions guide names it. */
-const MODEL_READ = "api.model.read";
 /**
- * The model list as read. A key without the scope it needs is answered `missing_scope`, or with
- * no code and words naming the scope, which are marked `missing_scope` too; a refusal with a code
- * keeps it, whatever its words. The words are read for that alone, never kept.
+ * The model list as read, its refusals as a call's: a key without `api.model.read`, the scope
+ * listing needs, is `missing_scope` by its code or its words.
  */
-const listed: Wire.Reading<typeof ModelList.Type> = {
-  ...Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body))),
-  refusal: (body, headers) => {
-    const read = reading.refusal(body, headers);
-    if (read.code !== undefined) return read;
-    const message = Option.getOrUndefined(decodeErrorBody(body))?.error.message;
-    return typeof message === "string" && message.includes(MODEL_READ)
-      ? { ...read, code: "missing_scope" }
-      : read;
-  }
-};
+const listed = Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body)));
 
 /**
  * The check, which spends nothing: `GET /v1/models`, the models the key can use, which also fill

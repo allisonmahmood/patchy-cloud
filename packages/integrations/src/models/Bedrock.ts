@@ -118,13 +118,12 @@ const usageOf = (envelope: Envelope | undefined) => {
 };
 
 /**
- * A signature or permission refused with a 400: Bedrock's troubleshooting page names
- * `IncompleteSignature` and `NotAuthorized`, and AWS's JSON services name a signature's failures
- * `IncompleteSignatureException` and `InvalidSignatureException`, each a 400.
+ * A signature refused with a 400: Bedrock's troubleshooting page names `IncompleteSignature`, and
+ * AWS's JSON services name a signature's failures `IncompleteSignatureException` and
+ * `InvalidSignatureException`, each a 400.
  */
 const refusedSignatures = new Set([
   "IncompleteSignature",
-  "NotAuthorized",
   "IncompleteSignatureException",
   "InvalidSignatureException"
 ]);
@@ -147,6 +146,13 @@ const refusals = {
     // a signature whose time AWS no longer accepts, which is the host's clock, not the request.
     if (status === 400 && error?.type === "ThrottlingException") return "requests" as const;
     if (status === 400 && error?.type === "RequestExpired") return "provider" as const;
+    // A permission the key's identity lacks, as the key check reads it, on whatever status:
+    // `NotAuthorized`, and a 403 `AccessDeniedException`. The key signed; it may not do this.
+    if (
+      error?.type === "NotAuthorized" ||
+      (status === 403 && error?.type === "AccessDeniedException")
+    )
+      return "permission" as const;
     if (status === 400 && error?.type !== undefined && refusedSignatures.has(error.type))
       return "key" as const;
     // A service the account hasn't subscribed or opted in to is the account's, as the key check

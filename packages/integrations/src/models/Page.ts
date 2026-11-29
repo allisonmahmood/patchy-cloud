@@ -820,13 +820,28 @@ const testRefusal = (
               : { message: `${named} couldn't be reached.`, ...again("Try again shortly.") };
           case "key":
             // The key the call was sent with, still the provider's and still the role's: Replace
-            // key fixes it. Otherwise the refusal is of a key or a mapping that's gone.
+            // key fixes one the provider refused, and is one way out for one it accepted that may
+            // not make this call, a permission the key lacks. Otherwise the refusal is of a key or
+            // a mapping that's gone.
             return provider !== undefined &&
               provider.credentialRevision === confirmed.credentialRevision &&
               role?.role.providerId === provider.id
               ? {
-                  message: `${named} doesn't accept the company's key.`,
-                  then: "Replace key fixes it.",
+                  ...("permission" in error && error.permission === true
+                    ? {
+                        message: `${named} accepted the key, but it isn't allowed to call this model.`,
+                        then: `${
+                          provider.integration === "openai"
+                            ? "Give the key, or its owner's role in the project, permission to call models"
+                            : provider.integration === "bedrock"
+                              ? "Give the key's IAM identity permission to call this model"
+                              : "Give the key permission to call this model"
+                        }, or use a key that has it.`
+                      }
+                    : {
+                        message: `${named} doesn't accept the company's key.`,
+                        then: "Replace key fixes it."
+                      }),
                   next: {
                     href: View.modelsDialogPath(provider.id, "rotate"),
                     label: "Replace key"

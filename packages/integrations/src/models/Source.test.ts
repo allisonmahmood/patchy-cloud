@@ -516,6 +516,62 @@ describe("OpenAI refusals", () => {
     })
   );
 
+  it.effect(
+    "reads a key without the scope a call needs as its permission, by the code or the words",
+    () =>
+      Effect.gen(function* () {
+        const words =
+          "You have insufficient permissions for this operation. Missing scopes: model.request.";
+        const refusal = (status: number, code: string | null, message: string) =>
+          json({ error: { type: "invalid_request_error", code, message } }, status);
+        const cases: ReadonlyArray<
+          readonly [string, Response, "key" | "access", true | undefined]
+        > = [
+          ["missing_scope", refusal(401, "missing_scope", words), "key", true],
+          ["no code, the words naming the scope, on a 401", refusal(401, null, words), "key", true],
+          ["no code, the words naming the scope, on a 403", refusal(403, null, words), "key", true],
+          // A code keeps precedence over the words, and words naming no scope aren't one.
+          [
+            "another code beside the words",
+            refusal(401, "another_code", words),
+            "access",
+            undefined
+          ],
+          [
+            "words of permissions naming no scope",
+            refusal(401, null, "You have insufficient permissions for this operation."),
+            "access",
+            undefined
+          ],
+          ["a refused key", refusal(401, "invalid_api_key", "Incorrect API key."), "key", undefined]
+        ];
+        for (const [name, response, reason, permission] of cases)
+          for (const kind of ["text", "decision"] as const) {
+            const source = yield* provider(() => response.clone()).source;
+            const error =
+              kind === "text"
+                ? failed(
+                    yield* Effect.exit(source.generate(target, generateArgs(), yield* dispatch()))
+                  )
+                : failed(
+                    yield* Effect.exit(source.decide(deciding, decideArgs, yield* dispatch()))
+                  );
+            const label = `${name}, ${kind}`;
+            assert.strictEqual(error.code, "source_unavailable", label);
+            assert.deepStrictEqual(
+              error.details,
+              { sent: true, reason, upstreamStatus: response.status },
+              label
+            );
+            assert.strictEqual(
+              "permission" in error ? error.permission : undefined,
+              permission,
+              label
+            );
+          }
+      })
+  );
+
   it.effect("reads at most models.answer.bytes of an answer or a refusal", () =>
     Effect.gen(function* () {
       const big = "x".repeat(1024 * 1024 + 1);

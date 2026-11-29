@@ -461,6 +461,27 @@ it.layer(
       })
   );
 
+  it.effect("a key that may list models but not call them says so, Replace key one way out", () =>
+    Effect.gen(function* () {
+      // OpenAI's refusal for a key without a scope, with its code and with none.
+      for (const [handle, key] of [
+        ["test-scoped", "sk-[fake:scope]"],
+        ["test-unscoped", "sk-[fake:unscoped]"]
+      ] as const) {
+        const { openai, notes, run } = yield* setup(handle, key);
+        const refused = yield* run(notes.id);
+        assert.include(
+          refused.html,
+          "OpenAI accepted the key, but it isn't allowed to call this model. It may have been charged. Give the key, or its owner's role in the project, permission to call models, or use a key that has it.",
+          key
+        );
+        assert.include(refused.html, `href="${dialog(openai.id, "rotate")}">Replace key</a>`, key);
+        assert.notInclude(refused.html, "Replace key fixes it", key);
+        assert.notInclude(refused.html, "network rules", key);
+      }
+    })
+  );
+
   it.effect(
     "a connection dropped after sending says it may have been charged, and to run it again",
     () =>
