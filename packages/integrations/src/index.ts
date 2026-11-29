@@ -37,6 +37,7 @@ export * as Models from "./models/Models.js";
 export * as ModelsSource from "./models/Source.js";
 export * as ModelsBedrock from "./models/Bedrock.js";
 export * as ModelsAdmission from "./models/Admission.js";
+export * as ModelsCounts from "./models/Counts.js";
 export * as ModelsOperations from "./models/Operations.js";
 export * as ModelsDevCalls from "./models/DevCalls.js";
 export * as ModelsGenerate from "./models/Generate.js";

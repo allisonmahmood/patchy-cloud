@@ -91,10 +91,31 @@ export class Call extends Schema.Class<Call>("RuntimeLog.Call")({
   rowCount: Schema.NullOr(Schema.Int),
   /** The bytes a call moved, for one whose size says what it did; null for the rest. */
   bytes: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  /** A model call's model, and the tokens its provider counted where it said; null otherwise. */
+  model: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  inputTokens: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  outputTokens: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   sql: Schema.NullOr(Schema.String),
   correlationId: Schema.String,
   deadlineMs: Schema.Int
 }) {}
+
+/** The most tokens a model call's row keeps, as its `INTEGER` columns hold. */
+export const TOKENS_MAX = 2_147_483_647;
+// A model call's model and token counts as its row keeps them: what the columns' checks would
+// refuse is kept as unknown instead, so a call's record never fails over a count and leaves its
+// outcome unknown. The model comes from a role, and the counts from adapters that bound them, so
+// neither arrives out of range.
+const keptTokens = (count: number | null | undefined) =>
+  count !== null &&
+  count !== undefined &&
+  Number.isSafeInteger(count) &&
+  count >= 0 &&
+  count <= TOKENS_MAX
+    ? count
+    : null;
+const keptModel = (model: string | null | undefined) =>
+  model !== null && model !== undefined && model.length >= 1 && model.length <= 200 ? model : null;
 
 export class RuntimeLog extends Context.Service<
   RuntimeLog,
@@ -111,6 +132,10 @@ export class RuntimeLog extends Context.Service<
       readonly durationMs: number;
       readonly rowCount: number | null;
       readonly bytes?: number | null;
+      /** A model call's model and its provider's token counts, where it said. */
+      readonly model?: string | null;
+      readonly inputTokens?: number | null;
+      readonly outputTokens?: number | null;
     }) => Effect.Effect<void, SqlError>;
     readonly find: (input: {
       readonly companyId: string;
@@ -155,7 +180,8 @@ export const make = Effect.gen(function* () {
       AND at + deadline_ms * interval '1 millisecond' < to_timestamp(${now / 1_000})
       THEN 'unknown' ELSE outcome END AS outcome,
     outcome_code AS "outcomeCode", duration_ms AS "durationMs", row_count AS "rowCount", bytes, sql,
-    correlation_id AS "correlationId", deadline_ms AS "deadlineMs"`;
+    correlation_id AS "correlationId", deadline_ms AS "deadlineMs", model,
+    input_tokens AS "inputTokens", output_tokens AS "outputTokens"`;
   const known = sql`credential_kind IN ${sql.in(credentialKinds)}`;
   const findCall = SqlSchema.findOneOption({
     Request: Schema.Struct({
@@ -243,7 +269,9 @@ export const make = Effect.gen(function* () {
     yield* sql`
       UPDATE runtime_calls SET outcome = ${input.outcome}, duration_ms = ${input.durationMs},
         row_count = ${input.rowCount}, bytes = ${input.bytes ?? null},
-        outcome_code = ${input.outcomeCode ?? null}
+        outcome_code = ${input.outcomeCode ?? null}, model = ${keptModel(input.model)},
+        input_tokens = ${keptTokens(input.inputTokens)},
+        output_tokens = ${keptTokens(input.outputTokens)}
       WHERE correlation_id = ${input.correlationId} AND outcome = 'pending'`;
   });
 

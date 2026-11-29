@@ -51,6 +51,7 @@ import * as Schema from "effect/Schema";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import * as Admission from "./Admission.js";
+import * as Counts from "./Counts.js";
 import * as Errors from "./Errors.js";
 import * as Source from "./Source.js";
 
@@ -205,9 +206,16 @@ const call = <A extends { readonly usage: ModelUsage }>(
     const first = yield* read(caller, declared, false);
     // A dev builder's key that stopped working answers first, whatever else is the case.
     if (first.credential === false) return yield* new Errors.DevKeyRefused();
+    // The role as read, under the handle the call named, which its caller may build with: what
+    // a dev call is counted against, a paused one's refusal included. A published call already
+    // is, by its declaration. A dev call naming another connection, a deleted role, another
+    // handle or a role outside its caller's audience counts nothing.
+    if (first.role.handle === declared.handle && first.builderCanUse)
+      attempt.roleId = first.role.id;
     const refused = refusalOf(first, declared, op, caller.guest, caller.authorityFirst);
     if (refused !== undefined) return yield* Effect.fail(refused);
     const provider = first.provider!;
+    attempt.model = first.role.role.model;
     yield* WideEvents.enrich({
       providerId: provider.id,
       provider: provider.integration,
@@ -261,6 +269,27 @@ const call = <A extends { readonly usage: ModelUsage }>(
   });
 
 /**
+ * Offers an attempt's count to the host's lane once it settled: the call's outcome stands
+ * whatever the count does, and nothing waits for it. A failure is an attempt that returned no
+ * answer, refused before sending or after.
+ */
+const count = (
+  companyId: string,
+  roleId: string,
+  exit: Exit.Exit<unknown, unknown>,
+  usage: ModelUsage | undefined
+) =>
+  Effect.flatMap(Counts.Counts, (counts) =>
+    counts.count({
+      companyId,
+      roleId,
+      failed: Exit.isFailure(exit),
+      inputTokens: usage?.inputTokens ?? null,
+      outputTokens: usage?.outputTokens ?? null
+    })
+  );
+
+/**
  * One attempt as the host records it: `work` within its cut-off, `models.cutoff` before
  * `deadline`, so even a slow store or door is answered with whether anything was sent; each
  * refusal saying so; and one `model` event of its door, `seed`, owned to its settlement.
@@ -297,19 +326,28 @@ const recorded = <A, R>(
             ? Option.getOrUndefined(Cause.findErrorOption(exit.cause))
             : undefined;
           const usage = attempt.usage ?? usageOf(error);
+          // A refusal's count stays on the attempt, so its call's row keeps it too.
+          if (usage !== undefined) attempt.usage = usage;
+          const counted =
+            attempt.roleId === undefined
+              ? Effect.void
+              : count(seed.companyId, attempt.roleId, exit, usage);
           // A failed attempt reads `failure`; `sent` says whether a request was sent.
-          return WideEvents.enrich({
-            sent: attempt.sent,
-            ...(Predicate.isObject(error) && typeof error.code === "string"
-              ? { code: error.code }
-              : {}),
-            ...(isRefused(error) && error.stopReason !== undefined
-              ? { outcomeDetail: error.stopReason }
-              : {}),
-            ...(usage === undefined
-              ? {}
-              : { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens })
-          });
+          return Effect.andThen(
+            counted,
+            WideEvents.enrich({
+              sent: attempt.sent,
+              ...(Predicate.isObject(error) && typeof error.code === "string"
+                ? { code: error.code }
+                : {}),
+              ...(isRefused(error) && error.stopReason !== undefined
+                ? { outcomeDetail: error.stopReason }
+                : {}),
+              ...(usage === undefined
+                ? {}
+                : { inputTokens: usage.inputTokens, outputTokens: usage.outputTokens })
+            })
+          );
         })
       )
     );
@@ -374,10 +412,14 @@ const connectionId = (args: unknown, binding: Binding.Binding["Service"]): strin
   return declaration?.kind === "models" ? declaration.id : null;
 };
 
-/** The process's one Source, admission queue, store and event sink, which every call is made with. */
+/**
+ * The process's one Source, admission queue, count lane, store and event sink, which every call
+ * is made with.
+ */
 const services = Effect.gen(function* () {
   return Context.make(Source.Source, yield* Source.Source).pipe(
     Context.add(Admission.Admission, yield* Admission.Admission),
+    Context.add(Counts.Counts, yield* Counts.Counts),
     Context.add(ConnectionStore.ConnectionStore, yield* ConnectionStore.ConnectionStore),
     Context.add(WideEvents.WideEvents, yield* WideEvents.WideEvents)
   );
@@ -409,6 +451,10 @@ export const makeHandlers = Effect.gen(function* () {
         // The gateway's own record of the call's dispatch, when it gave one, so it knows as it
         // journals the call whether anything was sent.
         const attempt: Source.Attempt = binding.modelDispatch ?? { sent: false };
+        // Counted against the role its alias declares, as the gateway journals it, before its
+        // arguments are read: a call refused for them is still an attempt on the role.
+        const declared = connectionId(args, binding);
+        if (declared !== null) attempt.roleId = declared;
         const deadline = binding.deadline ?? (yield* Clock.currentTimeMillis) + ACTION_MS;
         // Captured here, inside the action's event, so the pool move records its limits there.
         const onAction = yield* WideEvents.capture;
@@ -452,7 +498,8 @@ export const makeHandlers = Effect.gen(function* () {
 /**
  * `patchy dev`'s call as the instance's dev door decoded it (ADR-0013): the role its repo routed
  * to, checked twice as `caller`, the machine token's person, and recorded as the `dev` door's
- * attempt. Answers the operation's encoded value.
+ * attempt, in `attempt` where the door keeps its own record of the call. Answers the operation's
+ * encoded value.
  */
 export const makeDev = Effect.gen(function* () {
   const context = yield* services;
@@ -462,10 +509,10 @@ export const makeDev = Effect.gen(function* () {
     input: DevModelCall,
     caller: DevCaller,
     plan: Plan<A>,
-    encode: (value: A) => Effect.Effect<unknown, Schema.SchemaError>
-  ) => {
-    const attempt: Source.Attempt = { sent: false };
-    return recorded(
+    encode: (value: A) => Effect.Effect<unknown, Schema.SchemaError>,
+    attempt: Source.Attempt
+  ) =>
+    recorded(
       {
         door: "dev",
         modelKind: kindOf[op],
@@ -480,11 +527,10 @@ export const makeDev = Effect.gen(function* () {
         )
       )
     ).pipe(Effect.provideContext(context));
-  };
-  return (input: DevModelCall, caller: DevCaller) =>
+  return (input: DevModelCall, caller: DevCaller, attempt: Source.Attempt = { sent: false }) =>
     input.op === "models.decide"
-      ? run("decide", input, caller, plans.decide(input.args), encodeDecided)
-      : run("generate", input, caller, plans.generate(input.args), encodeGenerated);
+      ? run("decide", input, caller, plans.decide(input.args), encodeDecided, attempt)
+      : run("generate", input, caller, plans.generate(input.args), encodeGenerated, attempt);
 });
 
 /** A dev call's caller: never a guest, on its own person's authority and machine key. */
