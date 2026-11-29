@@ -202,7 +202,9 @@ const decodeAbsent = Schema.decodeUnknownOption(
  * model call, `unsent`, the instance's own refusals from before anything could be sent say so,
  * each matched exactly: the API's one 401, the per-address limit's own 429, and the API's 404 for
  * a host without the route. The same status from anything in front of the instance could follow
- * a call that was sent, so it leaves that unknown; a door refusal says for itself.
+ * a call that was sent, so it leaves that unknown and, being no refusal of the instance's, reads
+ * as the instance answering unexpectedly rather than with its advice; a door refusal says for
+ * itself.
  */
 const refused = Effect.fnUntraced(function* (
   response: HttpClientResponse.HttpClientResponse,
@@ -215,7 +217,8 @@ const refused = Effect.fnUntraced(function* (
   // Which of `body`'s exact answers it is, if it was read.
   const is = (decode: (input: unknown) => Option.Option<unknown>) =>
     body._tag === "Success" && Option.isSome(decode(body.success));
-  if (response.status === 401) {
+  // A model call's 401 from in front of the instance isn't its key's refusal.
+  if (response.status === 401 && (!unsent || Option.isSome(failure) || is(decodeUnauthorized))) {
     const details = Option.isSome(failure) ? failure.value.details : undefined;
     return yield* new KeyRefused({
       ...(Option.isSome(failure) && failure.value.correlationId !== undefined
@@ -231,7 +234,11 @@ const refused = Effect.fnUntraced(function* (
   if (body._tag === "Failure") return yield* failed(body.failure);
   if (Option.isSome(failure))
     return yield* new Refused({ status: response.status, failure: failure.value });
-  const guard = response.status === 429 ? decodeGuard(body.success) : Option.none();
+  // Nor is a 429 from in front of it the per-address limit.
+  const guard =
+    response.status === 429 && (!unsent || is(decodeOwnGuard))
+      ? decodeGuard(body.success)
+      : Option.none();
   if (Option.isSome(guard))
     return yield* new Refused({
       status: 429,
@@ -243,7 +250,7 @@ const refused = Effect.fnUntraced(function* (
         limitId: "rate.protectedApi.perMinute",
         scope: registry["rate.protectedApi.perMinute"].scope,
         retryAfter: guard.value.retryAfterSeconds,
-        ...(unsent && is(decodeOwnGuard) ? { details: { sent: false } } : {})
+        ...(unsent ? { details: { sent: false } } : {})
       }
     });
   const absent = unsent && response.status === 404 && is(decodeAbsent);

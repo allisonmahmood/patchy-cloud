@@ -1713,6 +1713,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             response.end(answer.body);
           });
           const seen: Record<string, unknown> = {};
+          const said: Record<string, string> = {};
           for (const name of Object.keys(answers)) {
             answering = name;
             // The silent one is waited for two and a half seconds of its action, then given up.
@@ -1729,12 +1730,13 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
               )
             );
             seen[name] = [failure.code, failure.details];
+            said[name] = failure.error;
           }
           assert.deepStrictEqual(seen, {
             key: ["access_denied", { sent: false }],
-            otherKey: ["access_denied", undefined],
+            otherKey: ["source_unavailable", undefined],
             address: ["rate_limited", { sent: false }],
-            otherAddress: ["rate_limited", undefined],
+            otherAddress: ["source_unavailable", undefined],
             older: ["source_unavailable", { sent: false }],
             other404: ["source_unavailable", undefined],
             proxy: ["source_unavailable", undefined],
@@ -1749,6 +1751,11 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             Object.fromEntries(Object.keys(answers).map((name) => [name, 1]))
           );
           assert.deepStrictEqual(elsewhere, []);
+          // Only the instance's own refusals give its advice; the rest read as a failed instance.
+          assert.include(said.key, "patchy login");
+          assert.include(said.address, "limiting requests from this address");
+          assert.strictEqual(said.otherKey, said.proxy);
+          assert.strictEqual(said.otherAddress, said.proxy);
           // Nothing listening: whether a request left is unknown, so it says nothing either way.
           const closed = refusal(
             yield* Effect.exit(
