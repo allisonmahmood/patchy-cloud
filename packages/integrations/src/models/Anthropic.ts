@@ -321,8 +321,9 @@ const reads: Check.Reads = (status, error) =>
 /**
  * The check, which spends nothing: List Models (`GET /v1/models`, as many as one page holds),
  * which generates no tokens and fills a text role's suggestions. A text role's model is looked up
- * by Get a Model (`GET /v1/models/{model_id}`), which takes an alias as well as an id; a missing
- * one is `not_found_error`, a 404. Anthropic serves no decision role.
+ * by Get a Model (`GET /v1/models/{model_id}`), which takes an alias as well as an id: missing
+ * only when its whole answer is `not_found_error`, a 404, and never on a status alone, which a
+ * gateway's route or a body that never came could give. Anthropic serves no decision role.
  */
 const checking = (http: HttpClient.HttpClient, origin: string) => {
   const list = (key: Redacted.Redacted<string>, ms: number) =>
@@ -347,7 +348,11 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
           retrieved,
           Check.SUGGEST_MS
         ),
-        (answer) => Check.lookupOf(answer, (read) => read.status === 404)
+        (answer) =>
+          Check.lookupOf(
+            answer,
+            (read) => read.status === 404 && read.error?.type === "not_found_error"
+          )
       )
   } satisfies Pick<Source.Adapter, "check" | "models" | "lookup">;
 };

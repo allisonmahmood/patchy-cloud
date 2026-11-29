@@ -316,7 +316,10 @@ const credential: Wire.Credential = (request, sealed) =>
   });
 
 /** `GET /openai/v1/models` as its reference gives it: a list of models, each with its id. */
-const ModelList = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
+const ModelList = Schema.Struct({
+  object: Schema.Literal("list"),
+  data: Schema.Array(Schema.Struct({ id: Schema.String }))
+});
 const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
 const listed = Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body)));
 

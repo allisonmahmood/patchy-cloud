@@ -580,7 +580,8 @@ export const check = Effect.fn("ModelsBedrock.check")(function* (
   const credentials = decoded.value;
   const http = yield* HttpClient.HttpClient;
   const dispatch: Source.Dispatch<never> = {
-    deadline: (yield* Clock.currentTimeMillis) + ms,
+    // The wire keeps its cut-off back from the deadline; the read waits the whole `ms`.
+    deadline: (yield* Clock.currentTimeMillis) + ms + Wire.CUTOFF_MS,
     attempt: { sent: false },
     // The client below signs with the credentials themselves; there is no later check.
     beforeSend: Effect.succeed(Redacted.make(""))

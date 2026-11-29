@@ -553,13 +553,25 @@ const unused = () => ({ inputTokens: null, outputTokens: null });
  */
 const KeyData = Schema.Struct({
   data: Schema.Struct({
-    is_management_key: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
-    allowed_data_regions: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))
+    is_management_key: Schema.Boolean,
+    allowed_data_regions: Schema.Array(Schema.String)
   })
 });
 const decodeKeyData = Schema.decodeUnknownOption(Schema.fromJsonString(KeyData));
+/** The words OpenRouter's refusal of a request at the global address uses for its hosts. */
+const REGIONAL = "permits requests only on these OpenRouter hostnames";
 const keyRead: Wire.Reading<typeof KeyData.Type> = {
   ...refusals,
+  // A refusal naming the regional restriction is marked so; its code says nothing of it.
+  refusal: (body) => {
+    const read = refusals.refusal(body);
+    const whole = parsed(body);
+    const message =
+      isRecord(whole) && isRecord(whole.error) && typeof whole.error.message === "string"
+        ? whole.error.message
+        : "";
+    return message.includes(REGIONAL) ? { ...read, type: "regional" } : read;
+  },
   envelope: (body) => Option.getOrUndefined(decodeKeyData(body)),
   usage: unused
 };
@@ -597,24 +609,24 @@ const nameable = (listing: typeof UserModels.Type, kind: ModelRoleKind) =>
       Models.ineligible("openrouter", model.id) === undefined
   );
 /**
- * A 403 on the key's own read is its guardrails refusing the global address, which answers "the
- * key's workspace permits requests only on these OpenRouter hostnames".
+ * A 403 on the key's own read, once its budget codes are read, is its guardrails refusing the
+ * global address only where it says so, "the key's workspace permits requests only on these
+ * OpenRouter hostnames"; any other is OpenRouter keeping Patchy out, in neutral words.
  */
-const reads: Check.Reads = (status) => (status === 403 ? "region" : undefined);
+const reads: Check.Reads = (status, error) =>
+  status === 403 ? (error?.type === "regional" ? "region" : "access") : undefined;
 
 /**
  * The check, which spends nothing: `GET /api/v1/key`, refusing a management key and one whose
- * guardrails leave out the global region, the one Patchy calls. Suggestions are a page of the
- * models the key may reach (`GET /api/v1/models/user`, by output modality). It has no lookup by
- * id, so a model is looked up in that whole list, unbounded by `offset` and `limit` as the page
- * allows; a list that comes paged, or past the answer's bound, can't tell. A routing variant
- * (`:nitro` and the like) is found by its model.
+ * guardrails leave out the global region, the one Patchy calls; an answer without both fields
+ * isn't one it documents. Suggestions are a page of the models the key may reach
+ * (`GET /api/v1/models/user`, by output modality). No model is looked up when a role is saved.
  */
 const checking = (http: HttpClient.HttpClient, origin: string) => {
-  const listing = (key: Redacted.Redacted<string>, kind: ModelRoleKind, page: boolean) =>
+  const listing = (key: Redacted.Redacted<string>, kind: ModelRoleKind) =>
     Check.read(
       http,
-      `${origin}${API}/models/user?output_modalities=${kind === "decision" ? "decisions" : "text"}${page ? `&limit=${Check.LISTED}` : ""}`,
+      `${origin}${API}/models/user?output_modalities=${kind === "decision" ? "decisions" : "text"}&limit=${Check.LISTED}`,
       key,
       Wire.bearer,
       userRead,
@@ -632,7 +644,7 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
           const reason =
             data?.is_management_key === true
               ? ("management" as const)
-              : regions !== undefined && regions !== null && !regions.includes("global")
+              : regions !== undefined && !regions.includes("global")
                 ? ("region" as const)
                 : undefined;
           return reason === undefined
@@ -647,25 +659,14 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
         }
       ),
     models: (key, kind) =>
-      Effect.map(listing(key, kind, true), (answer) =>
+      Effect.map(listing(key, kind), (answer) =>
         Check.listed(
           answer.envelope === undefined ? [] : nameable(answer.envelope, kind).map((m) => m.id)
         )
       ),
-    lookup: (key, kind, model) =>
-      Effect.map(listing(key, kind, false), (answer): Check.Lookup => {
-        const whole = answer.envelope;
-        if (whole === undefined || (whole.links?.next ?? null) !== null) return "unknown";
-        const asked = model.toLowerCase();
-        const base = asked.split(":")[0];
-        return nameable(whole, kind).some((listed) =>
-          [listed.id, listed.canonical_slug ?? ""]
-            .map((id) => id.toLowerCase())
-            .some((id) => id === asked || id === base)
-        )
-          ? "found"
-          : "missing";
-      })
+    // No answer it documents tells a model it hasn't from a path it hasn't, and its single-model
+    // lookup reads the public catalog, not what the key may reach: a save never asks.
+    lookup: () => Effect.succeed("unknown" as const)
   } satisfies Pick<Source.Adapter, "check" | "models" | "lookup">;
 };
 

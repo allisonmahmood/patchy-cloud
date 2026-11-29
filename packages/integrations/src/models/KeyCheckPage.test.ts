@@ -1,6 +1,7 @@
 import { assert, it } from "@effect/vitest";
 import { idFor } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Redacted from "effect/Redacted";
@@ -9,6 +10,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
+import * as Check from "./Check.js";
 import * as Fake from "./Fake.js";
 import * as Models from "./Models.js";
 
@@ -62,6 +64,39 @@ const held = Effect.fn(function* <A, E, R>(fake: Fake.Fake, request: Effect.Effe
     done: Fiber.join(fiber)
   };
 });
+
+/** Runs `change` in a transaction of its own and holds it, uncommitted, until `release` runs. */
+const inFlight = Effect.fn(function* (
+  change: Effect.Effect<unknown, unknown, SqlClient.SqlClient>
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const held = yield* Deferred.make<void>();
+  const released = yield* Deferred.make<void>();
+  const fiber = yield* sql
+    .withTransaction(
+      change.pipe(
+        Effect.andThen(Deferred.succeed(held, undefined)),
+        Effect.andThen(Deferred.await(released))
+      )
+    )
+    .pipe(Effect.forkChild);
+  yield* Deferred.await(held);
+  return Deferred.succeed(released, undefined).pipe(Effect.andThen(Fiber.join(fiber)));
+});
+
+/** Waits until a statement like `pattern` is waiting on a lock. */
+const waitsOn = (pattern: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (let attempt = 0; attempt < 10_000; attempt++) {
+      const [row] = yield* sql<{ readonly waiting: number }>`SELECT count(*)::int AS waiting
+        FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+          AND query LIKE ${pattern}`;
+      if ((row?.waiting ?? 0) > 0) return;
+      yield* Effect.yieldNow;
+    }
+    return yield* Effect.die(`nothing like ${pattern} waited on a lock`);
+  });
 
 it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models page", (it) => {
   it.effect("Check key says the key was accepted, or why it was refused, and keeps it", () =>
@@ -157,6 +192,18 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         assert.strictEqual((yield* resume.done).status, 409);
         const [paused] = yield* store.providers(who.companyId);
         assert.strictEqual(paused?.status, "disconnected");
+        // A Resume whose refusal is held while a later Check key passes: overtaken, its refusal
+        // isn't the key's last word, and it answers that the provider changed meanwhile.
+        const refusing = yield* held(fake, post(record(openai.id, "reconnect"), owner));
+        const passing = yield* held(fake, post(record(openai.id, "check"), owner));
+        yield* passing.release();
+        assert.strictEqual((yield* passing.done).status, 303);
+        yield* refusing.release("key");
+        const overtaken = yield* refusing.done;
+        assert.strictEqual(overtaken.status, 409);
+        assert.include(overtaken.html, "connection_changed");
+        assert.notInclude(overtaken.html, "It stays paused");
+        assert.deepInclude(yield* lastCheck, { outcome: "ok" });
         // Two Replace keys begun from the same key: the later to land is refused.
         const first = yield* held(
           fake,
@@ -204,10 +251,53 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         assert.include(connected.html, "This connection could not be found.");
         assert.notInclude(connected.html, "Anthropic doesn't accept");
         yield* promote;
-        assert.lengthOf(
-          yield* (yield* ConnectionStore.ConnectionStore).providers(who.companyId),
-          1
+        const store = yield* ConnectionStore.ConnectionStore;
+        assert.lengthOf(yield* store.providers(who.companyId), 1);
+        // OpenRouter's Add role reads its text models, then its decision models: demoted while
+        // the first is held, the second is never sent, and nothing is drawn.
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: Redacted.make("sk-or-v1-demoted")
+        });
+        const before = fake.entries.length;
+        const opening = yield* held(fake, Pages.read(dialog(router.id, "add-role"), owner.user));
+        yield* demote;
+        yield* opening.release();
+        const opened = yield* opening.done;
+        assert.strictEqual(opened.status, 404);
+        assert.notInclude(opened.html, "<datalist");
+        assert.lengthOf(fake.entries, before + 1);
+      })
+  );
+
+  it.effect(
+    "a Resume that found its provider connected, paused before it lands, is refused unchecked",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, openai, fake } = yield* setup("key-resume-paused");
+        // A Pause holds the company's row, its provider paused but uncommitted: the Resume reads
+        // it connected, so checks nothing, and waits on the row.
+        const release = yield* inFlight(
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`SELECT id FROM companies WHERE id = ${who.companyId} FOR UPDATE`;
+            yield* sql`UPDATE connections SET status = 'disconnected',
+                credential_revision = credential_revision + 1
+              WHERE id = ${openai.id}`;
+          })
         );
+        const read = fake.entries.length;
+        const resuming = yield* post(record(openai.id, "reconnect"), owner).pipe(Effect.forkChild);
+        yield* waitsOn("%FROM companies WHERE id%FOR NO KEY UPDATE%");
+        yield* release;
+        // Landing, it finds the provider paused with no check of its key: changed meanwhile.
+        const resumed = yield* Fiber.join(resuming);
+        assert.strictEqual(resumed.status, 409);
+        assert.include(resumed.html, "connection_changed");
+        assert.lengthOf(fake.entries, read);
+        const [paused] = yield* store.providers(who.companyId);
+        assert.strictEqual(paused?.status, "disconnected");
       })
   );
 
@@ -240,13 +330,20 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
       assert.notInclude(second.html, '<option value="gpt-5-mini"></option>');
       assert.notInclude(second.html, "couldn&#39;t");
       assert.notInclude(second.html, "couldn't");
-      // A save with that bucket spent saves, unchecked, and says so.
+      // A save with that bucket spent, on a provider that would be asked, saves unchecked and
+      // says so.
+      const anthropic = yield* (yield* ConnectionStore.ConnectionStore).connectProvider({
+        companyId: owner.company.id,
+        userId: owner.user.id,
+        provider: "anthropic",
+        credentials: Redacted.make("sk-ant-bound")
+      });
       const saved = yield* limited(
-        post(record(openai.id, "add-role"), owner, {
+        post(record(anthropic.id, "add-role"), owner, {
           handle: "unchecked",
           kind: "text",
           description: "",
-          model: "gpt-9-imagined",
+          model: "claude-imagined",
           audience: "company"
         })
       );
@@ -280,6 +377,13 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         });
         assert.strictEqual(badName.status, 400);
         assert.match(badName.html, /id="connection-handle"[^>]*aria-invalid="true"/);
+        // So is a name another key of its type has.
+        const taken = yield* post("/settings/integrations/connect/openai", owner, {
+          key: "sk-second",
+          handle: "main"
+        });
+        assert.strictEqual(taken.status, 409);
+        assert.match(taken.html, /id="connection-handle"[^>]*aria-invalid="true"/);
         assert.lengthOf(fake.entries, read);
       })
   );
@@ -293,58 +397,126 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         assert.match(opened.html, /id="role-model"[^>]*list="role-model-suggestions"/);
         for (const model of ["gpt-5-mini", "gpt-6-luna"])
           assert.include(opened.html, `<option value="${model}"></option>`);
-        const role = (fields: Record<string, string>) =>
-          post(record(openai.id, "add-role"), owner, {
+        const anthropic = yield* store.connectProvider({
+          ...who,
+          provider: "anthropic",
+          credentials: Redacted.make("sk-ant-models")
+        });
+        const role = (providerId: string, fields: Record<string, string>) =>
+          post(record(providerId, "add-role"), owner, {
             kind: "text",
             description: "",
             audience: "company",
             ...fields
           });
-        const missing = yield* role({ handle: "imagined", model: "gpt-9-imagined" });
+        // Anthropic's documented answer for a model it hasn't refuses, under Model.
+        const missing = yield* role(anthropic.id, { handle: "imagined", model: "claude-imagined" });
         assert.strictEqual(missing.status, 400);
         assert.match(missing.html, /id="role-model"[^>]*aria-invalid="true"/);
         assert.include(
           missing.html,
-          "OpenAI has no model gpt-9-imagined for this key. Check its name. (model_not_found)"
+          "Anthropic has no model claude-imagined for this key. Check its name. (model_not_found)"
         );
         // Its redraw asks the provider nothing more, and suggests nothing.
         assert.notInclude(missing.html, "<datalist");
         let read = fake.entries.length;
-        // A model not in an id's form, or one Decisions doesn't take, is refused unsent.
+        // Refused unsent: a name taken, a description it can't keep, a model not in an id's form,
+        // or one Decisions doesn't take.
+        yield* store.createRole({
+          ...who,
+          handle: "notes",
+          kind: "text",
+          description: "",
+          providerId: anthropic.id,
+          model: "claude-haiku-5-5"
+        });
+        for (const [fields, code] of [
+          [{ handle: "notes", model: "claude-imagined" }, "connection_handle_taken"],
+          [
+            { handle: "nul", model: "claude-imagined", description: "Notes\u0000here" },
+            "invalid_connection_description"
+          ],
+          [{ handle: "spaced", model: "claude haiku" }, "invalid_model_id"]
+        ] as const)
+          assert.include((yield* role(anthropic.id, fields)).html, code);
         assert.include(
-          (yield* role({ handle: "spaced", model: "gpt 5" })).html,
-          "invalid_model_id"
-        );
-        assert.include(
-          (yield* role({ handle: "sorter", kind: "decision", model: "gpt-5-mini" })).html,
+          (yield* role(openai.id, { handle: "sorter", kind: "decision", model: "gpt-5-mini" }))
+            .html,
           "model_not_served"
         );
         assert.lengthOf(fake.entries, read);
-        const found = yield* role({ handle: "notes", model: "gpt-5-mini" });
-        assert.strictEqual(found.status, 303);
-        assert.include(found.location, "result=add-role#");
-        // Edit asks only of a model chosen anew.
+        // An alias resolves and saves; OpenAI is never asked, so its unknown model saves too,
+        // with no word of checking.
+        const alias = yield* role(anthropic.id, { handle: "aliased", model: "claude-haiku-4-5" });
+        assert.include(alias.location, "result=add-role#");
+        read = fake.entries.length;
+        const unasked = yield* role(openai.id, { handle: "unasked", model: "gpt-9-imagined" });
+        assert.include(unasked.location, "result=add-role#");
+        assert.lengthOf(fake.entries, read);
+        // Edit asks only of a model chosen anew, and refuses unsent a description it can't keep.
         const legacy = yield* store.createRole({
           ...who,
           handle: "legacy",
           kind: "text",
           description: "",
-          providerId: openai.id,
-          model: "gpt-retired"
+          providerId: anthropic.id,
+          model: "claude-retired"
         });
         const drawn = yield* Pages.read(dialog(legacy.id, "edit"), owner.user);
-        const save = (model: string) =>
+        const save = (model: string, description = "Kept on its old model") =>
           post(record(legacy.id, "edit"), owner, {
             ...Pages.hidden(drawn.html),
-            providerId: openai.id,
+            providerId: anthropic.id,
             model,
-            description: "Kept on its old model",
+            description,
             audience: "company"
           });
-        assert.include((yield* save("gpt-9-imagined")).html, "model_not_found");
         read = fake.entries.length;
-        assert.strictEqual((yield* save("gpt-retired")).status, 303);
+        assert.include(
+          (yield* save("claude-imagined", "Kept\u0000here")).html,
+          "invalid_connection_description"
+        );
         assert.lengthOf(fake.entries, read);
+        assert.include((yield* save("claude-imagined")).html, "model_not_found");
+        read = fake.entries.length;
+        assert.strictEqual((yield* save("claude-retired")).status, 303);
+        assert.lengthOf(fake.entries, read);
+      })
+  );
+
+  it.effect(
+    "a 404 that isn't the provider's answer about the model saves, saying it couldn't be checked",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* Pages.createCompany("key-not-definite");
+        const store = yield* ConnectionStore.ConnectionStore;
+        const who = { companyId: owner.company.id, userId: owner.user.id };
+        // A gateway's 404 for the route, and a 404 whose body never comes: the clock moves on
+        // until its deadline passes.
+        for (const marker of ["route", "stall"]) {
+          const provider = yield* store.connectProvider({
+            ...who,
+            provider: "anthropic",
+            handle: marker,
+            credentials: Redacted.make(`sk-ant-[fake:${marker}]`)
+          });
+          const saving = yield* Effect.forkChild(
+            post(record(provider.id, "add-role"), owner, {
+              handle: `on-${marker}`,
+              kind: "text",
+              description: "",
+              model: "claude-imagined",
+              audience: "company"
+            })
+          );
+          while (saving.pollUnsafe() === undefined) {
+            yield* TestClock.withLive(Effect.sleep("10 millis"));
+            yield* TestClock.adjust(Check.SUGGEST_MS);
+          }
+          const saved = yield* Fiber.join(saving);
+          assert.strictEqual(saved.status, 303, marker);
+          assert.include(saved.location, "result=add-role-unchecked", marker);
+        }
       })
   );
 

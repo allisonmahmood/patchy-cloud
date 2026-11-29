@@ -37,7 +37,11 @@ export const LISTED = 1000;
 /**
  * Which reads a role's dialog and its save ask of a provider, by kind: none where the provider
  * gives no list for it (Azure OpenAI's deployments are the admin's own names) or the capability
- * table holds the list (OpenAI's decisions), so nothing is sent, counted or unsealed for it.
+ * table holds the list (OpenAI's decisions), so nothing is sent, counted or unsealed for it. A
+ * save looks a model up only where the provider documents a definite answer for a model it hasn't,
+ * told apart from a path it hasn't: Anthropic's `not_found_error`. OpenAI's error codes give none
+ * for an unknown model; OpenRouter's single-model lookup leaves its 404's body undocumented and
+ * reads the public catalog rather than the key's list. Neither is looked up.
  */
 export const reads: {
   readonly [P in Models.Provider]: {
@@ -45,13 +49,13 @@ export const reads: {
     readonly lookup: ReadonlyArray<ModelRoleKind>;
   };
 } = {
-  openai: { suggest: ["text"], lookup: ["text"] },
+  openai: { suggest: ["text"], lookup: [] },
   anthropic: { suggest: ["text"], lookup: ["text"] },
   "azure-openai": { suggest: [], lookup: [] },
   // Its foundation models are suggestions alone: a newer model is called by an inference
   // profile's id, which the list doesn't hold, so no model is looked up.
   bedrock: { suggest: ["text"], lookup: [] },
-  openrouter: { suggest: ["text", "decision"], lookup: ["text", "decision"] }
+  openrouter: { suggest: ["text", "decision"], lookup: [] }
 };
 
 /**
@@ -95,11 +99,13 @@ export class KeyCheckRefused extends Schema.TaggedError<KeyCheckRefused>()(
       case "permission":
         return this.provider === "bedrock"
           ? "This access key may not list Bedrock's foundation models: give its IAM user bedrock:ListFoundationModels, and bedrock:InvokeModel for calls."
-          : `This key may not list ${label}'s models, which Patchy reads to check it. Give it permission to read models, or connect a key that has it.`;
+          : this.provider === "openai"
+            ? "This key may not list OpenAI's models, which Patchy reads to check it. Give it Read on Models (api.model.read), or connect a key that has it."
+            : `This key may not list ${label}'s models, which Patchy reads to check it. Give it permission to read models, or connect a key that has it.`;
       case "access":
         return this.provider === "bedrock"
           ? "AWS refused Patchy's request for this account: it may need to subscribe to Bedrock, or opt in to this region."
-          : `${label} refused Patchy's request before reading the key: its network rules, where Patchy calls from, or the account's state keep Patchy out.`;
+          : `${label} refused Patchy's request: its network rules, where Patchy calls from, or the account's state keep Patchy out.`;
       case "management":
         return "This is a management key, which can't call models. Connect an API key instead.";
       case "region":
@@ -137,8 +143,9 @@ export interface Answer<A> {
 
 /**
  * One GET of `url` over `http` within `ms`, the key put on by `credential`, through the wire every
- * call takes. Answers what came back, or no status when nothing did in time; interrupted or a
- * defect, it ends so.
+ * call takes, which keeps `Wire.CUTOFF_MS` of a deadline back: the read waits the whole `ms`.
+ * Answers what came back, or no status when nothing did in time; interrupted or a defect, it ends
+ * so.
  */
 export const read = Effect.fnUntraced(function* <A>(
   http: HttpClient.HttpClient,
@@ -149,7 +156,7 @@ export const read = Effect.fnUntraced(function* <A>(
   ms: number = CHECK_MS
 ) {
   const dispatch: Source.Dispatch<never> = {
-    deadline: (yield* Clock.currentTimeMillis) + ms,
+    deadline: (yield* Clock.currentTimeMillis) + ms + Wire.CUTOFF_MS,
     attempt: { sent: false },
     beforeSend: Effect.succeed(key)
   };
@@ -189,8 +196,8 @@ export type Reads = (
 ) => KeyCheckRefused["reason"] | undefined;
 
 /**
- * An answer's refusal in Patchy's terms: none for a 2xx that reads as documented. What the
- * provider's own codes say comes first (`reads`), then its spending limit, then the status: a 401
+ * An answer's refusal in Patchy's terms: none for a 2xx that reads as documented. Its spending
+ * limit comes first, then what the provider's own codes say (`reads`), then the status: a 401
  * is the key, a 403 its permission, a 429 a rate; anything else, or nothing in time, the provider
  * unavailable, never the key. A name that doesn't resolve is `address`.
  */
@@ -211,9 +218,9 @@ export const refusalOf = <A>(
   if (status === undefined) return refused("unavailable");
   if (status >= 200 && status < 300)
     return answer.envelope === undefined ? refused("unavailable") : undefined;
+  if (reading.quota(status, error)) return refused("quota");
   const own = reads(status, error);
   if (own !== undefined) return refused(own);
-  if (reading.quota(status, error)) return refused("quota");
   if (reading.access?.(status, error) === true) return refused("access");
   const read = reading.reads?.(status, error);
   if (read === "key") return refused("key");
@@ -240,8 +247,9 @@ export const listReading = <A, L>(
 });
 
 /**
- * A lookup by id's answer: `found` for a model it reads, `missing` for the status its provider
- * gives a model it hasn't, `unknown` for anything else.
+ * A lookup by id's answer: `found` for a model it reads, `missing` only for a completed answer
+ * that is the provider's documented refusal of a model it hasn't, `unknown` for anything else: a
+ * status whose body never came whole, or a path's refusal, is no answer about the model.
  */
 export const lookupOf = <A>(answer: Answer<A>, missing: (answer: Answer<A>) => boolean): Lookup =>
   answer.status !== undefined && answer.status >= 200 && answer.status < 300

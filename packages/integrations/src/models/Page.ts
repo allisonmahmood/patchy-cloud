@@ -215,7 +215,8 @@ const checkTyped = Effect.fn("ModelsPage.checkTyped")(function* (
  * table's models where it lists them, read from nowhere, else what the provider lists to the key
  * where it gives a list. Each read spends one from the suggestions bucket; a spent bucket, or a
  * read that fails or runs past `Check.SUGGEST_MS`, suggests nothing, and nothing is unsealed or
- * counted where nothing is sent.
+ * counted where nothing is sent. After each read the viewer's authority is read again, so someone
+ * no longer an admin starts no second read and is drawn nothing.
  */
 const suggestions = Effect.fn("ModelsPage.suggestions")(function* (
   viewer: RequireSession.Viewer["Service"],
@@ -234,6 +235,8 @@ const suggestions = Effect.fn("ModelsPage.suggestions")(function* (
     ) {
       const key = yield* store.providerKey(viewer.company.id, provider.id);
       models.push(...(yield* source.models(provider.integration, key.credentials, kind)));
+      // Authority read again after each wait, before another read starts or anything is drawn.
+      yield* store.stillAdmin(viewer.company.id, viewer.user.id);
     }
   }
   return { models: Check.listed(models) } satisfies ModelsView.Suggestions;
@@ -242,7 +245,7 @@ const suggestions = Effect.fn("ModelsPage.suggestions")(function* (
 /**
  * Whether `provider` has `model` for the company's key, asked once when a role is saved with a
  * model or provider chosen anew: a typo guard, not a promise the role can call. `skipped` where
- * nothing is looked up (Azure's deployments, Bedrock's profiles, a kind whose models the
+ * nothing is looked up (every provider but Anthropic, `Check.reads`, and a kind whose models the
  * capability table lists, which the store refuses itself); `unknown` whenever the provider can't
  * say or the suggestions bucket is spent, which saves with a receipt saying so.
  */
@@ -438,9 +441,10 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
             form,
             ...(form.suggest === true
               ? {
-                  models: yield* waited(
+                  models: yield* suggestions(
                     viewer,
-                    suggestions(viewer, provider, ProviderPage.kindsOf(provider.integration))
+                    provider,
+                    ProviderPage.kindsOf(provider.integration)
                   )
                 }
               : {})
@@ -485,7 +489,7 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
             ...(naming === undefined || form.suggest !== true
               ? {}
               : {
-                  models: yield* waited(viewer, suggestions(viewer, naming, [current.role.kind]))
+                  models: yield* suggestions(viewer, naming, [current.role.kind])
                 }),
             form: {
               ...(form.notice === undefined ? {} : { notice: form.notice }),
@@ -650,12 +654,13 @@ const connect = Effect.fn("ModelsPage.connect")(function* (
   const store = yield* ConnectionStore.ConnectionStore;
   const words = ProviderPage.pages[provider];
   return yield* Effect.gen(function* () {
-    const handle = named(provider, yield* store.providers(viewer.company.id))
-      ? { handle: (submitted.handle ?? "").trim() }
-      : {};
-    // A name it can't take is refused before anything is sent.
+    const providers = yield* store.providers(viewer.company.id);
+    const handle = named(provider, providers) ? { handle: (submitted.handle ?? "").trim() } : {};
+    // A name it can't take, or one of its type already has, is refused before anything is sent.
     if (handle.handle !== undefined && !Companies.isHandle(handle.handle))
       return yield* new ConnectionStore.InvalidConnectionHandle({});
+    if (providers.some((item) => item.integration === provider && item.handle === handle.handle))
+      return yield* new ConnectionStore.ConnectionHandleTaken({});
     // The key is checked first, for free, holding no transaction while the provider answers,
     // and who may connect it is read again once it has.
     const credentials = words.credentials(submitted);
@@ -746,13 +751,18 @@ const act = Effect.fn("ModelsPage.act")(function* (
           );
           if (Result.isFailure(outcome)) {
             const error = outcome.failure;
-            if (error._tag === "ModelsKeyCheckRefused")
-              yield* store.recordKeyCheck({
+            // A refusal a check begun later overtook is no longer the key's word: as Check key
+            // answers it, the provider changed meanwhile.
+            if (
+              error._tag === "ModelsKeyCheckRefused" &&
+              (yield* store.recordKeyCheck({
                 ...input,
                 revision: key.credentialRevision,
                 startedAt: key.startedAt,
                 outcome: error.reason
-              });
+              })) === "overtaken"
+            )
+              return yield* new ConnectionStore.ConnectionChanged({});
             return yield* refused({ ...refusal(error), title: "It stays paused" });
           }
           passed = { revision: key.credentialRevision, startedAt: key.startedAt };
@@ -854,6 +864,12 @@ const act = Effect.fn("ModelsPage.act")(function* (
           return yield* new ConnectionStore.InvalidConnectionHandle({});
         if (!isDescription(fields.description))
           return yield* new ConnectionStore.InvalidConnectionDescription({});
+        if (
+          (yield* store.list(viewer.company.id)).some(
+            (connection) => connection.integration === "models" && connection.handle === handle
+          )
+        )
+          return yield* new ConnectionStore.ConnectionHandleTaken({});
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
         if (provider === undefined) return yield* absent(viewer, id);
         const problem = modelProblem(provider.integration, fields.kind, model);
@@ -963,6 +979,8 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   // OpenRouter's own rule refuses, in that reason's words, never asked about.
   const problem = modelProblem(target.integration, role.role.kind, model);
   if (problem !== undefined) return yield* problem;
+  if (!isDescription(fields.description))
+    return yield* new ConnectionStore.InvalidConnectionDescription({});
   // Moving to another type of provider with the model unchanged asks once whether that is its
   // name there too; sent back for the same provider, the answer stands. A role on a provider
   // this host doesn't know had its model cleared from the form already.

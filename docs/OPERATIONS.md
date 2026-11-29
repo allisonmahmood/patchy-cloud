@@ -257,7 +257,7 @@ Bedrock provider, `https://bedrock-runtime.<region>.amazonaws.com/model/<model>/
 region its admin chose, and `https://openrouter.ai` (`/api/v1/chat/completions` and
 `/api/alpha/decisions`), so a host's egress needs those addresses, Azure's for any resource under
 `openai.azure.com`. The Models page's key checks, a role's suggestions and its model's lookup
-add free reads at the same hosts: OpenAI's `GET /v1/models` and `GET /v1/models/<model>`,
+add free reads at the same hosts: OpenAI's `GET /v1/models`,
 Anthropic's `GET /v1/models` and `GET /v1/models/<model>`, a resource's
 `GET /openai/v1/models`, Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`
 at the region's control plane, and OpenRouter's `GET /api/v1/key` and

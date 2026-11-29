@@ -2740,10 +2740,14 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
               case "resume": {
                 const status = change.kind === "pause" ? "disconnected" : "connected";
                 if (record.status === status) return unchanged();
-                // A provider resumed on its key's check resumes the key that was checked, and
-                // not when a check of it that started later failed meanwhile.
+                // A paused provider is connected again only on a passing check of its key, the
+                // key it holds now, compared under its lock, and not when a check of it begun
+                // later failed meanwhile: a Resume that read it connected, and so checked
+                // nothing, finds it paused since and is refused.
                 const checked =
                   change.kind === "resume" && role === undefined ? change.checked : undefined;
+                if (change.kind === "resume" && role === undefined && checked === undefined)
+                  return yield* new ConnectionChanged({});
                 if (checked !== undefined) {
                   if (record.credentialRevision !== checked.revision)
                     return yield* new ConnectionChanged({});

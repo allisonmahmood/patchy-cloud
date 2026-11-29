@@ -80,7 +80,8 @@ const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(Envelope
 const ErrorBody = Schema.Struct({
   error: Schema.Struct({
     type: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    code: Schema.optionalKey(Schema.NullOr(Schema.String))
+    code: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    message: Schema.optionalKey(Schema.NullOr(Schema.String))
   })
 });
 const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody));
@@ -369,31 +370,45 @@ export const deciding =
 /** `GET /v1/models` as read: the ids of the models the key can use. */
 const ModelList = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
 const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
-const listed = Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body)));
-/** `GET /v1/models/{model}` as read: the model it retrieved. */
-const OneModel = Schema.Struct({ id: Schema.String });
-const decodeOneModel = Schema.decodeUnknownOption(Schema.fromJsonString(OneModel));
-const retrieved = Check.listReading(reading, (body) => Option.getOrUndefined(decodeOneModel(body)));
+/** The words OpenAI's refusal of a key without a scope a read needs uses, whatever its code. */
+const UNSCOPED = /insufficient permissions|missing scopes/i;
+/**
+ * The model list as read. A key without the scope it needs (`api.model.read`) is answered
+ * `missing_scope`, or with no code and words that say so; either is marked `missing_scope`. The
+ * words are read for that alone, never kept.
+ */
+const listed: Wire.Reading<typeof ModelList.Type> = {
+  ...Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body))),
+  refusal: (body, headers) => {
+    const read = reading.refusal(body, headers);
+    const message = Option.getOrUndefined(decodeErrorBody(body))?.error.message;
+    return typeof message === "string" && UNSCOPED.test(message)
+      ? { ...read, code: "missing_scope" }
+      : read;
+  }
+};
 
 /**
- * OpenAI's codes, from its error codes guide: a 401 is the key only as `invalid_api_key`, since an
- * organization's membership and a project's IP allowlist answer 401 too; a 403 is where Patchy
- * calls from. Its spending limits, which waiting doesn't clear, are the reading's own.
+ * OpenAI's codes, from its error codes guide and its roles and permissions guide: a key without
+ * the permission an endpoint needs, `/v1/models`'s `api.model.read`, is the key's permission; a
+ * 401 is the key only as `invalid_api_key`, since an organization's membership and a project's IP
+ * allowlist answer 401 too; a 403 is where Patchy calls from. Its spending limits, which waiting
+ * doesn't clear, are the reading's own.
  */
 const reads: Check.Reads = (status, error) =>
-  status === 401
-    ? error?.code === "invalid_api_key"
-      ? "key"
-      : "access"
-    : status === 403
-      ? "access"
-      : undefined;
+  (status === 401 || status === 403) && error?.code === "missing_scope"
+    ? "permission"
+    : status === 401
+      ? error?.code === "invalid_api_key"
+        ? "key"
+        : "access"
+      : status === 403
+        ? "access"
+        : undefined;
 
 /**
  * The check, which spends nothing: `GET /v1/models`, the models the key can use, which also fill
- * a text role's suggestions. A text role's model is looked up by id (`GET /v1/models/{model}`),
- * which "retrieves a model instance"; a decision role's are the capability table's, read from
- * nowhere.
+ * a text role's suggestions; a decision role's are the capability table's, read from nowhere.
  */
 const checking = (http: HttpClient.HttpClient, origin: string) => {
   const list = (key: Redacted.Redacted<string>, ms: number) =>
@@ -408,18 +423,9 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
       Effect.map(list(key, Check.SUGGEST_MS), (answer) =>
         Check.listed((answer.envelope?.data ?? []).map((model) => model.id))
       ),
-    lookup: (key, _kind, model) =>
-      Effect.map(
-        Check.read(
-          http,
-          `${origin}/v1/models/${encodeURIComponent(model)}`,
-          key,
-          Wire.bearer,
-          retrieved,
-          Check.SUGGEST_MS
-        ),
-        (answer) => Check.lookupOf(answer, (read) => read.status === 404)
-      )
+    // Its error codes give no answer for a model it hasn't, told apart from a path it hasn't,
+    // so a save never asks.
+    lookup: () => Effect.succeed("unknown" as const)
   } satisfies Pick<Source.Adapter, "check" | "models" | "lookup">;
 };
 

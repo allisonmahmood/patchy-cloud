@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { Companies, Users } from "@patchy/companies";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ConnectionStore from "../ConnectionStore.js";
@@ -68,7 +69,16 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider key's checks", (it) =>
       assert.strictEqual(stale._tag, "ConnectionChanged");
       // A pause carries the key's check with it; a resume as well.
       yield* store.changeModels({ ...who, id: openai.id, change: { kind: "pause" } });
-      yield* store.changeModels({ ...who, id: openai.id, change: { kind: "resume" } });
+      yield* Effect.flatMap(store.providerKey(who.companyId, openai.id), (key) =>
+        store.changeModels({
+          ...who,
+          id: openai.id,
+          change: {
+            kind: "resume",
+            checked: { revision: key.credentialRevision, startedAt: key.startedAt }
+          }
+        })
+      );
       assert.deepStrictEqual(yield* outcomes, { [openai.id]: "ok" });
       // A key a release before this one replaced, during a rollback, leaves the check unread.
       const sql = yield* SqlClient.SqlClient;
@@ -133,7 +143,17 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider key's checks", (it) =>
     () =>
       Effect.gen(function* () {
         const { store, who, openai, outcomes } = yield* setup("checks-resume");
+        // Connected, a Resume without a check returns it as it is; paused, it is refused.
+        assert.strictEqual(
+          (yield* store.changeModels({ ...who, id: openai.id, change: { kind: "resume" } }))
+            .affected.length,
+          0
+        );
         yield* store.changeModels({ ...who, id: openai.id, change: { kind: "pause" } });
+        const unchecked = yield* Effect.flip(
+          store.changeModels({ ...who, id: openai.id, change: { kind: "resume" } })
+        );
+        assert.strictEqual(unchecked._tag, "ConnectionChanged");
         const resume = (read: ConnectionStore.ProviderKey) =>
           store.changeModels({
             ...who,
@@ -205,8 +225,27 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider key's checks", (it) =>
         });
       const resting = yield* role("resting");
       const notes = yield* role("notes");
+      // A provider resumes on a passing check of its key; a role as it is.
       const change = (id: string, kind: "pause" | "resume") =>
-        store.changeModels({ ...who, id, change: { kind } });
+        Effect.gen(function* () {
+          const key =
+            kind === "resume"
+              ? yield* Effect.option(store.providerKey(who.companyId, id))
+              : Option.none();
+          return yield* store.changeModels({
+            ...who,
+            id,
+            change: Option.isSome(key)
+              ? {
+                  kind: "resume",
+                  checked: {
+                    revision: key.value.credentialRevision,
+                    startedAt: key.value.startedAt
+                  }
+                }
+              : { kind }
+          });
+        });
       yield* change(resting.id, "pause");
       yield* change(notes.id, "pause");
       yield* change(openai.id, "pause");

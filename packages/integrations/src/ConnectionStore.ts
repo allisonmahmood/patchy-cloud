@@ -707,10 +707,11 @@ export type ModelsChange =
   /** Either; pausing a provider stops every role on it. */
   | { readonly kind: "pause" | "delete" }
   /**
-   * Either; resuming a provider starts again its roles not paused on their own. A provider's with
-   * `checked`, the revision and start of its key's passing check (`providerKey`), is refused
-   * `connection_changed` unless that is still its revision and no check of it that started
-   * later has failed; the check is kept as its last.
+   * Either; resuming a provider starts again its roles not paused on their own. A paused
+   * provider is resumed only with `checked`, the revision and start of its key's passing check
+   * (`providerKey`), and refused `connection_changed` without one, or unless that is still its
+   * revision and no check of it that started later has failed; the check is kept as its last. A
+   * connected one is returned as it is.
    */
   | {
       readonly kind: "resume";

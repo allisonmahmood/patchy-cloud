@@ -18,7 +18,8 @@
  * documented shape, which the fake checks without any secret; the stop in `stopReason`, a
  * reasoning block before the answer, usage in `inputTokens` and `outputTokens`, and refusals named
  * in `x-amzn-errortype` with a `message` body. An access key id holding `NOLIST` reads as an IAM
- * user without `bedrock:ListFoundationModels`. OpenRouter's `POST /api/v1/chat/completions`, one
+ * user without `bedrock:ListFoundationModels`, `NOAUTH` as AWS's 400 `NotAuthorized`, and `OPTIN`
+ * as an account not opted in to the region, 403 `OptInRequired`. OpenRouter's `POST /api/v1/chat/completions`, one
  * choice whose `finish_reason` says how it ended, a refusal on its message, reasoning beside the
  * answer, and `POST /api/alpha/decisions` for any slug, its answers keyed by question;
  * `{ error: { code, message, metadata } }` bodies with their typed codes and limit sources. The
@@ -66,6 +67,14 @@
  *   Azure's network rules, and OpenRouter's key read refused at the global address.
  * - `[fake:management]` and `[fake:regional]`: an OpenRouter management key, and one whose
  *   guardrails leave out the global region; `[fake:paged]`: its list of models in pages.
+ * - `[fake:bare]`: Azure's list and OpenRouter's key read without their documented fields.
+ * - On OpenAI, `[fake:scope]` and `[fake:unscoped]`: a 401 for a key without a scope, with the
+ *   code `missing_scope` and with none, its words naming the scope; `[fake:member]`: a 401 for an
+ *   account in no organization.
+ * - On Anthropic, `[fake:billing]`: a 402 `billing_error`; `[fake:hold]`: a 400 for an
+ *   organization on hold, `organization_on_hold`.
+ * - `[fake:route]` and `[fake:stall]`: Anthropic's Get a Model answered by a gateway's 404 for the
+ *   route, and by a 404 whose body never comes.
  *
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
  * the caller closed it before the answer, and its header names and body keys.
@@ -797,6 +806,44 @@ const failures = {
       status: 400,
       body: { error: { message: "Invalid request.", type: "invalid_request_error" } }
     },
+    // A restricted key without a scope a request needs, as OpenAI answers it with its code and
+    // without one.
+    scope: {
+      status: 401,
+      body: {
+        error: {
+          message:
+            "You have insufficient permissions for this operation. Missing scopes: api.model.read.",
+          type: "invalid_request_error",
+          param: null,
+          code: "missing_scope"
+        }
+      }
+    },
+    unscoped: {
+      status: 401,
+      body: {
+        error: {
+          message:
+            "You have insufficient permissions for this operation. Missing scopes: api.model.read.",
+          type: "invalid_request_error",
+          param: null,
+          code: null
+        }
+      }
+    },
+    // An account in no organization, which the error codes guide gives as a 401 without a code.
+    member: {
+      status: 401,
+      body: {
+        error: {
+          message: "You must be a member of an organization to use the API.",
+          type: "invalid_request_error",
+          param: null,
+          code: null
+        }
+      }
+    },
     overloaded: {
       status: 503,
       headers: { "retry-after": "2" },
@@ -824,6 +871,16 @@ const failures = {
     },
     key: { status: 401, body: anthropicError("authentication_error", "Invalid API key.") },
     invalid: { status: 400, body: anthropicError("invalid_request_error", "Invalid request.") },
+    billing: {
+      status: 402,
+      body: anthropicError("billing_error", "There's an issue with your billing.")
+    },
+    hold: {
+      status: 400,
+      body: anthropicError("invalid_request_error", "This organization is on hold.", {
+        error_code: "organization_on_hold"
+      })
+    },
     overloaded: { status: 529, body: anthropicError("overloaded_error", "Overloaded") },
     forbidden: {
       status: 403,
@@ -1143,6 +1200,17 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
               const asked = decodeURIComponent(url.slice("/v1/models/".length));
               const id = anthropicAliases[asked] ?? asked;
               if (mode === "mismatch") return reply(200, "none");
+              // A gateway's 404 for the route, not Anthropic's; and a 404 whose body never comes.
+              if (mode === "route") {
+                entry.status = 404;
+                res.writeHead(404, { "content-type": "text/html" });
+                return res.end("<html><body>Not Found</body></html>");
+              }
+              if (mode === "stall") {
+                entry.status = 404;
+                res.writeHead(404, { "content-type": "application/json" });
+                return res.write('{"type":"error",');
+              }
               return anthropicModels.includes(id)
                 ? reply(200, {
                     type: "model",
@@ -1172,14 +1240,27 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             if (provider === "anthropic")
               return reply(404, anthropicError("not_found_error", "Not found"));
             if (req.method === "GET" && url === "/foundation-models") {
-              if (signed?.accessKeyId.includes("NOLIST") === true) {
-                const denied = bedrockError(
-                  403,
-                  "AccessDeniedException",
-                  "This user is not authorized to perform bedrock:ListFoundationModels."
-                );
-                return reply(denied.status, denied.body, denied.headers);
-              }
+              const accessKeyId = signed?.accessKeyId ?? "";
+              const denied = accessKeyId.includes("NOLIST")
+                ? bedrockError(
+                    403,
+                    "AccessDeniedException",
+                    "This user is not authorized to perform bedrock:ListFoundationModels."
+                  )
+                : accessKeyId.includes("NOAUTH")
+                  ? bedrockError(
+                      400,
+                      "NotAuthorized",
+                      "You do not have permission to perform this action."
+                    )
+                  : accessKeyId.includes("OPTIN")
+                    ? bedrockError(
+                        403,
+                        "OptInRequired",
+                        "The account is not opted in to this region."
+                      )
+                    : undefined;
+              if (denied !== undefined) return reply(denied.status, denied.body, denied.headers);
               return reply(200, { modelSummaries: foundationModels });
             }
             if (req.method === "POST" && /^\/model\/[^/]+\/converse$/.test(url))
@@ -1215,6 +1296,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                       "This request arrived on the global data region, but the key's workspace permits requests only on these OpenRouter hostnames: eu.openrouter.ai"
                     )
                   );
+                if (mode === "bare") return reply(200, { data: {} });
                 return reply(200, {
                   data: {
                     label: "sk-or-v1-fak...e00",
@@ -1270,9 +1352,11 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             if (provider === "azure-openai" && req.method === "GET" && url === "/openai/v1/models")
               return reply(
                 200,
-                mode === "mismatch"
-                  ? { error: { code: "500", message: "An error answered as a success." } }
-                  : listOf(["gpt-6-luna", "gpt-5-mini"])
+                mode === "bare"
+                  ? { data: [] }
+                  : mode === "mismatch"
+                    ? { error: { code: "500", message: "An error answered as a success." } }
+                    : listOf(["gpt-6-luna", "gpt-5-mini"])
               );
             if (provider === "azure-openai")
               return req.method === "POST" && req.url === "/openai/v1/responses"

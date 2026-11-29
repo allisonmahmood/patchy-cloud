@@ -39,7 +39,11 @@ import type * as Source from "./Source.js";
 const REQUEST_BYTES = registry["models.request.bytes"].default;
 const ANSWER_BYTES = registry["models.answer.bytes"].default;
 const FLOOR_MS = registry["models.send.floor"].default;
-const CUTOFF_MS = registry["models.cutoff"].default;
+/**
+ * What `sending` keeps back of a deadline, so a call's answer reaches its caller in time; a free
+ * read given its own wait adds it back.
+ */
+export const CUTOFF_MS = registry["models.cutoff"].default;
 
 const utf8 = new TextDecoder();
 

@@ -5,10 +5,12 @@ import { NodeCryptography } from "@patchy/core";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Tracer from "effect/Tracer";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
@@ -110,44 +112,31 @@ describe("a provider key's check, suggestions and lookup", () => {
     }).pipe(Effect.scoped)
   );
 
-  it.live(
-    "looks one model up where a provider can say, and answers unknown whenever it can't",
-    () =>
-      Effect.gen(function* () {
-        const fake = yield* Fake.start();
-        const source = yield* sourceAt(fake.url);
-        const look = (provider: Models.Provider, key: string, model: string, kind = "text") =>
-          source.lookup(provider, Redacted.make(key), kind === "text" ? "text" : "decision", model);
-        assert.strictEqual(yield* look("openai", "sk", "gpt-5-mini"), "found");
-        assert.strictEqual(yield* look("openai", "sk", "gpt-9-imagined"), "missing");
-        assert.deepInclude(fake.entries.at(-1), { path: "/v1/models/gpt-9-imagined", status: 404 });
-        // Anthropic's resolves an alias to the id it names.
-        assert.strictEqual(yield* look("anthropic", "sk-ant", "claude-haiku-4-5"), "found");
-        assert.strictEqual(yield* look("anthropic", "sk-ant", "claude-imagined"), "missing");
-        // OpenRouter has no lookup by id: its whole list, a routing variant found by its model.
-        assert.strictEqual(yield* look("openrouter", "sk-or", "openai/gpt-5-mini:nitro"), "found");
-        assert.strictEqual(yield* look("openrouter", "sk-or", "openai/gpt-9"), "missing");
-        assert.strictEqual(
-          yield* look("openrouter", "sk-or", "typesafe/jev-1.14", "decision"),
-          "found"
-        );
-        assert.notInclude(fake.entries.at(-1)!.path, "limit=");
-        // A list that comes paged can't tell; nor can a refused key or an outage.
-        for (const [provider, key, model] of [
-          ["openrouter", "sk-or-[fake:paged]", "openai/gpt-9"],
-          ["openai", "sk-[fake:key]", "gpt-9-imagined"],
-          ["anthropic", "sk-ant-[fake:overloaded]", "claude-imagined"]
-        ] as const)
-          assert.strictEqual(yield* look(provider, key, model), "unknown", `${provider} ${key}`);
-        // Bedrock's profiles and Azure's deployments aren't looked up: nothing is sent.
-        const read = fake.entries.length;
-        assert.strictEqual(
-          yield* look("bedrock", "AKIA", "us.anthropic.claude-sonnet-5-5"),
-          "unknown"
-        );
-        assert.strictEqual(yield* look("azure-openai", "az", "juniper-notes"), "unknown");
-        assert.lengthOf(fake.entries, read);
-      }).pipe(Effect.scoped)
+  it.live("looks a model up only where a missing one has a documented answer of its own", () =>
+    Effect.gen(function* () {
+      const fake = yield* Fake.start();
+      const source = yield* sourceAt(fake.url);
+      const look = (provider: Models.Provider, key: string, model: string) =>
+        source.lookup(provider, Redacted.make(key), "text", model);
+      // Anthropic's Get a Model, which resolves an alias; missing only as `not_found_error`.
+      assert.strictEqual(yield* look("anthropic", "sk-ant", "claude-haiku-4-5"), "found");
+      assert.strictEqual(yield* look("anthropic", "sk-ant", "claude-imagined"), "missing");
+      assert.deepInclude(fake.entries.at(-1), { path: "/v1/models/claude-imagined", status: 404 });
+      // A gateway's 404 for the route, or a 404 whose body never comes, says nothing of the model.
+      for (const key of ["sk-ant-[fake:route]", "sk-ant-[fake:stall]", "sk-ant-[fake:overloaded]"])
+        assert.strictEqual(yield* look("anthropic", key, "claude-imagined"), "unknown", key);
+      // OpenAI's codes give no answer for a model it hasn't; OpenRouter's single-model lookup
+      // reads the public catalog: neither is asked, nor are Bedrock's or Azure's.
+      const read = fake.entries.length;
+      for (const [provider, model] of [
+        ["openai", "gpt-9-imagined"],
+        ["openrouter", "anthropic/claude-sonnet-4-5"],
+        ["bedrock", "us.anthropic.claude-sonnet-5-5"],
+        ["azure-openai", "juniper-notes"]
+      ] as const)
+        assert.strictEqual(yield* look(provider, "sk", model), "unknown", provider);
+      assert.lengthOf(fake.entries, read);
+    }).pipe(Effect.scoped)
   );
 
   it.live("refuses a key by its provider's documented codes, in Patchy's words", () =>
@@ -157,6 +146,9 @@ describe("a provider key's check, suggestions and lookup", () => {
       const cases = [
         ["openai", Redacted.make("sk-[fake:key]"), "key", 401, "OpenAI doesn't accept this key."],
         ["openai", Redacted.make("sk-[fake:forbidden]"), "access", 403, "keep Patchy out"],
+        ["openai", Redacted.make("sk-[fake:member]"), "access", 401, "keep Patchy out"],
+        ["openai", Redacted.make("sk-[fake:scope]"), "permission", 401, "(api.model.read)"],
+        ["openai", Redacted.make("sk-[fake:unscoped]"), "permission", 401, "(api.model.read)"],
         ["openai", Redacted.make("sk-[fake:quota]"), "quota", 429, "billing, credit or spend"],
         ["openai", Redacted.make("sk-[fake:rate]"), "rate", 429, "refusing this key's"],
         [
@@ -170,14 +162,22 @@ describe("a provider key's check, suggestions and lookup", () => {
         ["anthropic", Redacted.make("sk-ant-[fake:key]"), "key", 401, "Anthropic doesn't accept"],
         ["anthropic", Redacted.make("sk-ant-[fake:forbidden]"), "permission", 403, "may not list"],
         ["anthropic", Redacted.make("sk-ant-[fake:overloaded]"), "unavailable", 529, "reached"],
+        ["anthropic", Redacted.make("sk-ant-[fake:billing]"), "quota", 402, "billing, credit"],
+        ["anthropic", Redacted.make("sk-ant-[fake:hold]"), "access", 400, "keep Patchy out"],
         ["azure-openai", azureKey("az-[fake:key]"), "key", 401, "Azure OpenAI doesn't accept"],
         ["azure-openai", azureKey("az-[fake:forbidden]"), "access", 403, "keep Patchy out"],
         ["azure-openai", azureKey("az-[fake:mismatch]"), "unavailable", 200, "didn't answer as"],
+        ["azure-openai", azureKey("az-[fake:bare]"), "unavailable", 200, "didn't answer as"],
         ["bedrock", bedrockKey("AKIANOLISTEXAMPLE1"), "permission", 403, "ListFoundationModels"],
+        ["bedrock", bedrockKey("AKIANOAUTHEXAMPLE1"), "permission", 400, "ListFoundationModels"],
+        ["bedrock", bedrockKey("AKIAOPTINEXAMPLE12"), "access", 403, "opt in to this region"],
         ["openrouter", Redacted.make("sk-or-[fake:key]"), "key", 401, "OpenRouter doesn't accept"],
         ["openrouter", Redacted.make("sk-or-[fake:management]"), "management", 200, "management"],
         ["openrouter", Redacted.make("sk-or-[fake:regional]"), "region", 200, "global region"],
-        ["openrouter", Redacted.make("sk-or-[fake:forbidden]"), "region", 403, "global region"]
+        ["openrouter", Redacted.make("sk-or-[fake:forbidden]"), "region", 403, "global region"],
+        ["openrouter", Redacted.make("sk-or-[fake:bare]"), "unavailable", 200, "didn't answer as"],
+        ["openrouter", Redacted.make("sk-or-[fake:budget]"), "quota", 403, "spend limit"],
+        ["openrouter", Redacted.make("sk-or-[fake:guardrail]"), "access", 403, "keep Patchy out"]
       ] as const;
       for (const [provider, key, reason, status, words] of cases) {
         const error = refused(yield* Effect.exit(source.check(provider, key)));
@@ -185,6 +185,28 @@ describe("a provider key's check, suggestions and lookup", () => {
         assert.deepInclude(error, { provider, reason }, label);
         assert.strictEqual(error.upstreamStatus, status, label);
         assert.include(error.message, words, label);
+      }
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("waits a suggestions read the whole of its time, and no longer", () =>
+    Effect.gen(function* () {
+      const fake = yield* Fake.start();
+      const source = yield* sourceAt(fake.url);
+      // OpenAI's list through the shared read, and Bedrock's through its own, each held open.
+      for (const [provider, key] of [
+        ["openai", Redacted.make("sk-held")],
+        ["bedrock", bedrockKey()]
+      ] as const) {
+        const hold = fake.hold();
+        const reading = yield* Effect.forkChild(source.models(provider, key, "text"));
+        yield* Effect.promise(() => hold.arrived);
+        yield* TestClock.adjust(Check.SUGGEST_MS - 1);
+        yield* TestClock.withLive(Effect.sleep("50 millis"));
+        assert.isUndefined(reading.pollUnsafe(), provider);
+        yield* TestClock.adjust(1);
+        assert.deepStrictEqual(yield* Fiber.join(reading), [], provider);
+        hold.release();
       }
     }).pipe(Effect.scoped)
   );

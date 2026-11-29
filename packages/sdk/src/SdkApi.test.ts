@@ -1135,7 +1135,16 @@ it.layer(layer)("SDK company generation", (it) => {
       assert.include(yield* Effect.flip(api.generate({ payload: request })), {
         code: "connection_not_connected"
       });
-      yield* store.changeModels({ ...who, id: provider.id, change: { kind: "resume" } });
+      // A paused provider resumes only on a passing check of its key, as the Models page asks one.
+      const key = yield* store.providerKey(who.companyId, provider.id);
+      yield* store.changeModels({
+        ...who,
+        id: provider.id,
+        change: {
+          kind: "resume",
+          checked: { revision: key.credentialRevision, startedAt: key.startedAt }
+        }
+      });
       // With the switch off, the role isn't there to resolve.
       const off = yield* sdkOver(
         Layer.succeed(ConnectionStore.ConnectionStore, yield* switched(false))

@@ -3455,7 +3455,16 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
       };
       yield* store.changeModels({ ...who, id: provider.id, change: { kind: "pause" } });
       yield* refused({ triage: resumed }, "connection_not_connected");
-      yield* store.changeModels({ ...who, id: provider.id, change: { kind: "resume" } });
+      // A paused provider resumes only on a passing check of its key, as the Models page asks one.
+      const key = yield* store.providerKey(who.companyId, provider.id);
+      yield* store.changeModels({
+        ...who,
+        id: provider.id,
+        change: {
+          kind: "resume",
+          checked: { revision: key.credentialRevision, startedAt: key.startedAt }
+        }
+      });
       yield* refused({ triage: { ...resumed, revision: resumed.revision + 1 } }, "stale_generated");
       const team = yield* (yield* Teams.Teams).create({
         companyId: admin.company.id,
