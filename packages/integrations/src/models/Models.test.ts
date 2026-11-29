@@ -2206,14 +2206,18 @@ it.layer(layer)("Models", (it) => {
             providerId: router.id,
             model
           });
+        // In any case: OpenRouter's ids are compared lowercased.
         for (const model of [
           "openai/gpt-5-mini:online",
           "liquid/lfm-2.5-2.6b:free:online",
-          "openai/gpt-5-mini:online:nitro"
+          "openai/gpt-5-mini:online:nitro",
+          "openai/gpt-5-mini:ONLINE",
+          "OpenAI/GPT-5-mini:Online"
         ]) {
           const made = yield* Effect.flip(make("searching", model));
           assert.strictEqual(made._tag, "InvalidModelId", model);
           assert.include(made.message, ":online", model);
+          assert.notInclude(made.message, "router", model);
           const moved = yield* Effect.flip(
             store.changeModels({
               ...who,
@@ -2230,6 +2234,68 @@ it.layer(layer)("Models", (it) => {
           ["fast", "openai/gpt-5-mini:nitro"],
           ["cheap", "openai/gpt-5-mini:floor"],
           ["exact", "openai/gpt-5-mini:exacto"]
+        ] as const)
+          assert.deepInclude((yield* make(handle, model)).role, { model });
+      })
+  );
+
+  it.effect(
+    "refuses a router on a role made or moved onto OpenRouter, in any case, in words of its own",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider, role, roleNow } = yield* setup("models-router-routers");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: routerKey
+        });
+        const make = (handle: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "",
+            providerId: router.id,
+            model
+          });
+        // OpenRouter's own namespace, an author's `auto`, which Jev routes among that author's
+        // models, and the two routers others built, with a variant or not.
+        for (const model of [
+          "openrouter/auto",
+          "openrouter/auto-beta",
+          "openrouter/auto-code",
+          "openrouter/free",
+          "openrouter/pareto-code",
+          "openrouter/fusion",
+          "openrouter/fusion-flash",
+          "openrouter/fusion-flash:free",
+          "OpenRouter/Auto",
+          "openai/auto",
+          "Anthropic/AUTO",
+          "nvidia/switchyard",
+          "NVIDIA/Switchyard",
+          "typesafe/jev-router",
+          "typesafe/jev-router:nitro"
+        ]) {
+          const made = yield* Effect.flip(make("routed", model));
+          assert.strictEqual(made._tag, "InvalidModelId", model);
+          assert.include(made.message, "one model, not a router", model);
+          assert.notInclude(made.message, ":online", model);
+          const moved = yield* Effect.flip(
+            store.changeModels({
+              ...who,
+              id: role.id,
+              change: { kind: "remap", providerId: router.id, model }
+            })
+          );
+          assert.strictEqual(moved._tag, "InvalidModelId", model);
+        }
+        assert.deepInclude((yield* roleNow).role, { providerId: provider.id, model: "gpt-5-mini" });
+        // A model whose slug only starts like a router's is a model.
+        for (const [handle, model] of [
+          ["auto-like", "openai/autopilot-1"],
+          ["jev", "typesafe/jev-1.14"],
+          ["nemotron", "nvidia/nemotron-nano-12b"]
         ] as const)
           assert.deepInclude((yield* make(handle, model)).role, { model });
       })

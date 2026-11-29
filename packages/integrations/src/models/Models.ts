@@ -230,8 +230,12 @@ export const capabilities = {
        * upstream's 4xx reaches the handler as `invalid_request`.
        */
       typed: "the endpoints whose supported parameters list structured_outputs",
-      /** Text models that serve Chat Completions, leaving out those that serve batches or media alone. */
-      listing: "GET https://openrouter.ai/api/v1/models?endpoints=/api/v1/chat/completions",
+      /**
+       * Text models that serve Chat Completions: `endpoints` alone considers every output modality,
+       * so the list asks for text too.
+       */
+      listing:
+        "GET https://openrouter.ai/api/v1/models?output_modalities=text&endpoints=/api/v1/chat/completions",
       documentation: "https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion",
       typedDocumentation: "https://openrouter.ai/docs/guides/features/structured-outputs"
     }
@@ -266,18 +270,32 @@ export const isModelId = Schema.is(ModelId);
  * `liquid/lfm-2.5-2.6b:free`.
  */
 const authorAndSlug = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
+/** The routers others built that OpenRouter's Model Routing pages document, by author and slug. */
+const routers = new Set(["nvidia/switchyard", "typesafe/jev-router"]);
 /**
- * Whether an OpenRouter model id carries `:online`, the variant that adds a web search to the
- * request, alone or among others such as `:free:online`.
+ * Why a model can't be a role's: an id its provider doesn't name a model by (`form`), on
+ * OpenRouter not its author and slug; the variant that adds a web search to every call (`search`,
+ * `:online`, alone or among others); or a router, which picks a different model, or adds tools,
+ * for each call, while a role maps to one model (`router`): OpenRouter's whole `openrouter/`
+ * namespace, any author's `auto`, which Jev routes among that author's models, and
+ * `nvidia/switchyard` and `typesafe/jev-router`.
  */
-export const searching = (model: string): boolean => model.split(":").slice(1).includes("online");
+export type Ineligible = "form" | "search" | "router";
 /**
- * Whether `model` names a model of `provider`'s: a `ModelId`, on OpenRouter its author and slug,
- * never with the variant that searches the web.
+ * Why `model` can't be a role's model on `provider`, or undefined when it can; OpenRouter's ids
+ * are compared lowercased. The one rule, checked when the store makes or moves a role, when the
+ * dev runner seeds one, and by the adapter before any call is sent, so no mapping kept from before
+ * a rule reaches the provider.
  */
-export const names = (provider: Provider, model: string): boolean =>
-  isModelId(model) &&
-  (provider !== "openrouter" || (authorAndSlug.test(model) && !searching(model)));
+export const ineligible = (provider: Provider, model: string): Ineligible | undefined => {
+  if (!isModelId(model)) return "form";
+  if (provider !== "openrouter") return undefined;
+  if (!authorAndSlug.test(model)) return "form";
+  const [base = "", ...variants] = model.toLowerCase().split(":");
+  if (variants.includes("online")) return "search";
+  const [author, slug] = base.split("/");
+  return author === "openrouter" || slug === "auto" || routers.has(base) ? "router" : undefined;
+};
 
 /**
  * An Azure OpenAI resource's name, which Azure makes the subdomain of its address,

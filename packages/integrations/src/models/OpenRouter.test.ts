@@ -180,7 +180,7 @@ const plan = { team: "billing", summary: "Refund", tags: ["charge"] };
 
 describe("OpenRouter text calls", () => {
   it.effect(
-    "sends one Chat Completions request with the key as a bearer token alone, its cap binding and web search off",
+    "sends one Chat Completions request with the key as a bearer token alone, its cap binding and every plugin it would apply off",
     () =>
       Effect.gen(function* () {
         const fake = provider(() => json(said("Order toner for floor 2.")));
@@ -199,13 +199,18 @@ describe("OpenRouter text calls", () => {
         // No attribution headers, no trace context, no organisation or project.
         assertHeaders(request!);
         // The whole body: the cap in `max_tokens`, routed only to an endpoint that takes every
-        // parameter sent, the web plugin off, instructions and input in separate messages; no
+        // parameter sent, the web plugin, Response Healing and context compression off,
+        // instructions and input in separate messages; no
         // other routing, data policy, models to fall back to, user, session, tools, stream or
         // reasoning settings.
         assert.deepStrictEqual(request!.body, {
           max_tokens: 200,
           provider: { require_parameters: true },
-          plugins: [{ id: "web", enabled: false }],
+          plugins: [
+            { id: "web", enabled: false },
+            { id: "response-healing", enabled: false },
+            { id: "context-compression", enabled: false }
+          ],
           model: "openai/gpt-5-mini",
           messages
         });
@@ -224,11 +229,15 @@ describe("OpenRouter text calls", () => {
       assert.deepStrictEqual(answer, { value: plan, usage: { inputTokens: 12, outputTokens: 7 } });
       assertHeaders(fake.sent[0]!);
       // The whole body, the schema in `response_format` as the guide shows, routed only to an
-      // endpoint that takes it and the cap: no tool.
+      // endpoint that takes it and the cap, with no repair of a malformed answer: no tool.
       assert.deepStrictEqual(fake.sent[0]!.body, {
         max_tokens: 200,
         provider: { require_parameters: true },
-        plugins: [{ id: "web", enabled: false }],
+        plugins: [
+          { id: "web", enabled: false },
+          { id: "response-healing", enabled: false },
+          { id: "context-compression", enabled: false }
+        ],
         model: "openai/gpt-5-mini",
         messages,
         response_format: {
@@ -309,6 +318,21 @@ describe("OpenRouter text calls", () => {
               { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
               { type: "text", text: "Done" }
             ]
+          ],
+          // Every other part the reference documents, each whole.
+          [
+            "a part of each other documented type",
+            [
+              { type: "image_url", image_url: { url: "https://x.example/a.png", detail: "low" } },
+              { type: "input_audio", input_audio: { data: "AAAA", format: "wav" } },
+              { type: "input_video", video_url: { url: "https://x.example/a.mp4" } },
+              {
+                type: "video_url",
+                video_url: { url: "https://x.example/a.mp4", processing: "static" }
+              },
+              { type: "file", file: { filename: "a.pdf", file_data: "AAAA" } },
+              { type: "text", text: "Done" }
+            ]
           ]
         ] as const)
           assert.deepStrictEqual(
@@ -321,7 +345,39 @@ describe("OpenRouter text calls", () => {
           ["a text part without its text", [{ type: "text" }]],
           ["a part that isn't one", [null, { type: "text", text: "Done" }]],
           ["a part without a type", [{ text: "Done" }]],
-          ["no parts", []]
+          ["no parts", []],
+          // A part of a type the reference doesn't document, or one whose payload isn't its own.
+          [
+            "a part of an unknown type",
+            [
+              { type: "output_text", text: "Do" },
+              { type: "text", text: "Done" }
+            ]
+          ],
+          ...(
+            [
+              ["an image with no address", { type: "image_url", image_url: {} }],
+              ["an image whose address isn't text", { type: "image_url", image_url: { url: 1 } }],
+              [
+                "an image of a detail not documented",
+                { type: "image_url", image_url: { url: "https://x.example/a.png", detail: "max" } }
+              ],
+              ["an image with no image", { type: "image_url" }],
+              ["audio with no format", { type: "input_audio", input_audio: { data: "AAAA" } }],
+              ["audio as text", { type: "input_audio", input_audio: "AAAA" }],
+              ["an old video with no address", { type: "input_video", video_url: {} }],
+              [
+                "a video of a processing not documented",
+                {
+                  type: "video_url",
+                  video_url: { url: "https://x.example/a.mp4", processing: "x" }
+                }
+              ],
+              ["a video with no video", { type: "video_url" }],
+              ["a file that isn't one", { type: "file", file: "a.pdf" }],
+              ["a file whose name isn't text", { type: "file", file: { filename: 7 } }]
+            ] as const
+          ).map(([name, part]) => [name, [part, { type: "text", text: "Done" }]] as const)
         ] as const) {
           const ended = failed(yield* parts(content));
           assert.deepStrictEqual(ended.details, { sent: true, reason: "answer" }, name);
@@ -330,7 +386,7 @@ describe("OpenRouter text calls", () => {
   );
 
   it.effect(
-    "sends nothing for a model whose variant adds a web search, and sends one whose variant doesn't",
+    "sends nothing for a model that searches the web, a router or an id OpenRouter doesn't name, and sends one that is a model",
     () =>
       Effect.gen(function* () {
         const fake = provider((sent) =>
@@ -355,11 +411,19 @@ describe("OpenRouter text calls", () => {
             : json(said("Order toner."))
         );
         const source = yield* fake.source;
-        // A mapping that names `:online` was made before Patchy refused one, or by hand.
+        // A mapping made before Patchy refused one, or by hand: the store's own rule, in any case.
         for (const model of [
           "openai/gpt-5-mini:online",
           "liquid/lfm-2.5-2.6b:free:online",
-          "openai/gpt-5-mini:online:nitro"
+          "openai/gpt-5-mini:online:nitro",
+          "openai/gpt-5-mini:ONLINE",
+          "openai/gpt-5-mini:Online",
+          "openrouter/auto",
+          "OpenRouter/Fusion",
+          "openai/auto",
+          "nvidia/switchyard",
+          "typesafe/jev-router",
+          "gpt-5-mini"
         ]) {
           const call = yield* dispatch();
           const written = failed(
@@ -508,7 +572,7 @@ describe("OpenRouter text calls", () => {
           "an error whose code is text",
           completion(
             { content: "partial" },
-            { finish_reason: "error", error: { code: "502", message: "Provider returned error" } }
+            { finish_reason: "stop", error: { code: "502", message: "Provider returned error" } }
           ),
           generateArgs(),
           "source_unavailable",
@@ -585,6 +649,82 @@ describe("OpenRouter text calls", () => {
           "source_unavailable",
           "answer"
         ],
+        // A marker present is of its documented type: tool calls a list, a refusal text, its
+        // absence null alone.
+        [
+          "tool calls that are null",
+          completion({ content: "Hi", tool_calls: null }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "an empty refusal",
+          completion({ content: "Hi", refusal: "" }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        // A server tool that ran, by its record among the reasoning details or by usage's
+        // count of its calls, is a tool Patchy never offers.
+        [
+          "a server tool's record among the reasoning details",
+          completion({
+            content: "Hi",
+            reasoning_details: [
+              { type: "reasoning.text", text: "Thinking", index: 0 },
+              {
+                type: "reasoning.server_tool_call",
+                tool_name: "openrouter:fusion",
+                arguments: '{"prompt":"x"}',
+                result: '{"status":"ok"}',
+                index: 1
+              }
+            ]
+          }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "reasoning details that aren't a list",
+          completion({ content: "Hi", reasoning_details: { type: "reasoning.text" } }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "usage counting a server tool's calls",
+          completion(
+            { content: "Hi" },
+            {},
+            {
+              usage: {
+                ...documentedUsage(12, 7),
+                server_tool_use_details: { tool_calls_executed: 2, tool_calls_requested: 2 }
+              }
+            }
+          ),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "usage counting a web search",
+          completion(
+            { content: "Hi" },
+            {},
+            {
+              usage: {
+                ...documentedUsage(12, 7),
+                server_tool_use_details: { web_search_requests: 1 }
+              }
+            }
+          ),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
         [
           "a scalar error at the top",
           completion({ content: "Hi" }, {}, { error: "boom" }),
@@ -610,6 +750,39 @@ describe("OpenRouter text calls", () => {
         [
           "a refusal beside a scalar error",
           completion({ content: null, refusal: "I can't help with that." }, {}, { error: "boom" }),
+          generateArgs(),
+          "model_refused"
+        ],
+        // An error object whose code is no status is a broken marker like any other: a readable
+        // cut-off or filter's stop wins over it, at the top or on the choice.
+        [
+          "a cut-off beside an unreadable error at the top",
+          completion({ content: "Order" }, { finish_reason: "length" }, { error: { code: "bad" } }),
+          generateArgs(),
+          "output_truncated"
+        ],
+        [
+          "a cut-off beside an unreadable error on the choice",
+          completion({ content: "Order" }, { finish_reason: "length", error: { code: "bad" } }),
+          generateArgs(),
+          "output_truncated"
+        ],
+        [
+          "a filter's stop beside an unreadable error at the top",
+          completion(
+            { content: "Order" },
+            { finish_reason: "content_filter" },
+            { error: { code: "bad" } }
+          ),
+          generateArgs(),
+          "model_refused"
+        ],
+        [
+          "a filter's stop beside an unreadable error on the choice",
+          completion(
+            { content: "Order" },
+            { finish_reason: "content_filter", error: { code: "bad" } }
+          ),
           generateArgs(),
           "model_refused"
         ],
@@ -780,7 +953,22 @@ describe("OpenRouter text calls", () => {
             }
           ],
           // A whole number of seconds no date reaches: Effect throws building one from it.
-          ["a creation time past any date", { ...answer, created: 9_000_000_000_000_000 }]
+          ["a creation time past any date", { ...answer, created: 9_000_000_000_000_000 }],
+          // Usage that counts no server tool, as the reference lets it.
+          [
+            "usage counting no server tool",
+            {
+              ...answer,
+              usage: {
+                ...answer.usage,
+                server_tool_use_details: {
+                  tool_calls_executed: 0,
+                  tool_calls_requested: null,
+                  web_search_requests: 0
+                }
+              }
+            }
+          ]
         ];
         for (const [name, body] of cases) {
           const fake = provider(() => json(body));
@@ -1053,6 +1241,10 @@ describe("OpenRouter decision calls", () => {
               "a yes-or-no confidence that isn't a number",
               { angry: { ...angry, confidence: "high" } }
             ],
+            // The reference gives a confidence as a number, never null.
+            ["a choice's confidence that is null", { team: { ...team, confidence: null } }],
+            ["a scale's confidence that is null", { urgency: { ...urgency, confidence: null } }],
+            ["a yes-or-no confidence that is null", { angry: { ...angry, confidence: null } }],
             [
               "a scale's level not asked",
               { urgency: { ...urgency, probabilities: { ...urgency.probabilities, "3": 0 } } }
@@ -1086,6 +1278,16 @@ describe("OpenRouter decision calls", () => {
               "a scale's legend as a list",
               { urgency: { ...urgency, legend: ["low", "medium", "high"] } }
             ],
+            ["a scale's legend that is null", { urgency: { ...urgency, legend: null } }],
+            // A refusal carries no value and no probabilities.
+            ["a refusal with a choice", { team: { type: "refusal", choice: "billing" } }],
+            [
+              "a refusal with probabilities",
+              { team: { type: "refusal", probabilities: { billing: 1, technical: 0 } } }
+            ],
+            ["a refusal with a score", { urgency: { type: "refusal", score: 1 } }],
+            ["a refusal with a yes-or-no value", { angry: { type: "refusal", noul: 0.5 } }],
+            ["a refusal with a confidence", { angry: { type: "refusal", confidence: 0.9 } }],
             ["a scale's score past its top level", { urgency: { ...urgency, score: 2.5 } }],
             ["a scale's score below its lowest", { urgency: { ...urgency, score: -0.5 } }],
             ["a scale with no probabilities", { urgency: { type: "score", score: 1 } }],

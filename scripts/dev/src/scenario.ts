@@ -425,15 +425,22 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
     return yield* invalid(
       `models/${unserved.handle} is a ${unserved.kind} role on ${unserved.provider}, which has no ${unserved.kind} models.`
     );
-  // `up` writes roles straight into the database, so the store's check on an OpenRouter model's
-  // id is made here; other providers' ids load as they always have.
-  const misnamed = (scenario.models ?? []).find(
-    (role) => role.provider === "openrouter" && !Models.names(role.provider, role.model)
-  );
-  if (misnamed !== undefined)
-    return yield* invalid(
-      `models/${misnamed.handle} names ${misnamed.model}, which isn't how ${misnamed.provider ?? "openai"} names a model.`
-    );
+  // `up` writes roles straight into the database, so the store's rule for an OpenRouter model is
+  // checked here; other providers' ids load as they always have.
+  for (const role of scenario.models ?? []) {
+    if (role.provider !== "openrouter") continue;
+    const unmapped = Models.ineligible(role.provider, role.model);
+    if (unmapped !== undefined)
+      return yield* invalid(
+        `models/${role.handle} names ${role.model}, ${
+          {
+            form: `which isn't how ${role.provider} names a model.`,
+            search: "with :online, the variant that adds a web search to every call.",
+            router: "a router: a role needs one model, not a router."
+          }[unmapped]
+        }`
+      );
+  }
   const deciding = (scenario.models ?? []).find(
     (role) =>
       role.kind === "decision" &&
