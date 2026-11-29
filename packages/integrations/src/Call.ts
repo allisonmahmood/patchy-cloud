@@ -1,10 +1,4 @@
-import {
-  encodeRecent,
-  mapWireRows,
-  type IntegrationWire,
-  type WireCodec,
-  type RuntimeBodyLimitId
-} from "@patchy/api";
+import { encodeRecent, mapWireRows, type IntegrationWire, type WireCodec } from "@patchy/api";
 import { Cryptography } from "@patchy/core";
 import { registry } from "@patchy/limits/registry";
 import { Binding, Runtime } from "@patchy/runtime/core";
@@ -18,6 +12,10 @@ import * as ConnectionStore from "./ConnectionStore.js";
 import { viewerRecheck, type Target, type DevRead } from "./definition.js";
 
 const isRemoved = Schema.is(Access.ConnectionRemoved);
+const isNotFound = Schema.is(ConnectionStore.ConnectionNotFound);
+/** The connection itself was gone when a row looked it up, not one of its snapshot revisions. */
+const connectionGone = (error: unknown) =>
+  isNotFound(error) && "id" in error.lookup && error.lookup.revision === undefined;
 export interface CallContext {
   readonly companyId: string;
   readonly patchId: string | null;
@@ -225,8 +223,8 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   let planned: Plan | undefined;
   if (row.plan !== undefined) {
     const revision = target.connection.revision ?? first.metadataRevision;
-    // Snapshots outlive their connection, which `load` just found: a miss is a revision this
-    // connection never had, not a removed connection.
+    // Snapshots are immutable and outlive their connection, which `load` just found: a miss is a
+    // revision this connection never had, never a removed connection.
     const snapshot = yield* store
       .snapshot(target.companyId, first.id, revision)
       .pipe(
@@ -241,6 +239,7 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   const began = yield* Clock.currentTimeMillis;
   let admitted = false;
   const admit = Effect.gen(function* () {
+    // The wait for a place ends at the first admission; a pool that admits again doesn't move it.
     if (!admitted && target.wait !== undefined)
       target.wait.milliseconds = (yield* Clock.currentTimeMillis) - began;
     admitted = true;
@@ -283,7 +282,9 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
           planned as Plan
         )
         .pipe(
-          Effect.mapError(row.failure),
+          Effect.mapError((error) =>
+            connectionGone(error) ? new Access.ConnectionRemoved(fields) : row.failure(error)
+          ),
           Effect.flatMap((value) =>
             row
               .encode(value)
@@ -310,13 +311,22 @@ const declarationFor = (binding: Binding.Binding["Service"], alias: string, name
     ? declared
     : undefined;
 };
-export const publishedTarget = Effect.fn("Integrations.Call.publishedTarget")(function* (
+/**
+ * A published call's door: the declaration its alias names, the viewer as its principal, the
+ * owner's access and the deadline, with the operation's own input decoded without the alias.
+ */
+export const publishedTarget = Effect.fn("Integrations.Call.publishedTarget")(function* <I>(
   wire: IntegrationWire,
   args: { readonly connection: string },
+  decodeInput: (args: unknown) => Effect.Effect<I, Schema.SchemaError>,
   notDeclared: () => Runtime.RuntimeError
 ) {
   const binding = yield* Binding.Binding;
-  const alias = (args as { readonly connection: string }).connection;
+  // The alias only routes the call: the row gets the operation's own input.
+  const { connection: alias, ...rest } = args;
+  const input = yield* decodeInput(rest).pipe(
+    Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
+  );
   const declaration = declarationFor(binding, alias, wire.name);
   if (declaration === undefined) return yield* Effect.fail(notDeclared());
   if (
@@ -348,8 +358,6 @@ export const publishedTarget = Effect.fn("Integrations.Call.publishedTarget")(fu
     alias,
     deadline
   };
-  const input: Record<string, unknown> = { ...args };
-  delete input.connection;
   return {
     target: {
       companyId: binding.companyId,
@@ -379,20 +387,13 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
   integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
   op: P,
   args: W["operations"][P]["guest"]["Type"],
+  decodeInput: (
+    args: unknown
+  ) => Effect.Effect<W["operations"][P]["input"]["Type"], Schema.SchemaError>,
   notDeclared: () => Runtime.RuntimeError
 ) {
-  const admitted = yield* publishedTarget(
-    integration.wire,
-    args as { readonly connection: string },
-    notDeclared
-  );
-  return yield* run(
-    integration,
-    op,
-    admitted.target,
-    admitted.input as W["operations"][P]["input"]["Type"],
-    admitted.context
-  );
+  const admitted = yield* publishedTarget(integration.wire, args, decodeInput, notDeclared);
+  return yield* run(integration, op, admitted.target, admitted.input, admitted.context);
 });
 
 export const handlers = <
@@ -418,12 +419,13 @@ export const handlers = <
 ) =>
   mapWireRows<W["operations"], Runtime.JsonHandler>(integration.wire.operations, (wire, name) => {
     const row = integration.operations[name];
+    const decodeInput = Schema.decodeUnknownEffect(wire.input);
     return Runtime.handler(
       {
         kind: "integration",
         access: wire.access,
         ...(row.tracksEffect === undefined ? {} : { tracksEffect: row.tracksEffect }),
-        argsLimitId: wire.argsLimitId as RuntimeBodyLimitId,
+        argsLimitId: wire.argsLimitId,
         input: wire.guest,
         output: Schema.Unknown,
         resource: (args) => encodeRecent(row.recent.parts(args)),
@@ -435,7 +437,7 @@ export const handlers = <
             ? (declarationFor(binding, args.connection, integration.wire.name)?.id ?? null)
             : null
       },
-      (args) => provide(published(integration, name, args, notDeclared))
+      (args) => provide(published(integration, name, args, decodeInput, notDeclared))
     );
   });
 

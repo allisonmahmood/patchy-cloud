@@ -8,6 +8,17 @@ describe("Recent calls text", () => {
     );
   });
 
+  it("cuts by code point and drops only parts that could forge or reorder the line", () => {
+    const emoji = "😀".repeat(501);
+    expect(decodeRecent(encodeRecent([emoji]))).toBe("😀".repeat(500));
+    // A zero-width joiner is part of an emoji subject; bidi overrides and controls are not.
+    expect(
+      decodeRecent(
+        encodeRecent(["“Family 👩\u{200D}👧”", "evil\u{202E}txt", "two\u{2066}way", "ok\u{7F}"])
+      )
+    ).toBe("“Family 👩\u{200D}👧”");
+  });
+
   it("distinguishes stored lines and preserves text for the reader to escape once", () => {
     expect(decodeRecent("messages.send “Order” to sam@example.com")).toBeNull();
     expect(decodeRecent('"public"."customers"')).toBeNull();

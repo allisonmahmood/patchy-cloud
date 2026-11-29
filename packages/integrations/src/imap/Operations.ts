@@ -624,6 +624,7 @@ export const downloadAttachment = <E>(
   );
 
 const encodeStaged = Schema.encodeEffect(imapStageAttachment.output);
+const decodeStage = Schema.decodeUnknownEffect(imapStageAttachment.input);
 const isStagingRefusal = Schema.is(
   Schema.Union([
     Runtime.TooLarge,
@@ -830,9 +831,10 @@ export const makeHandlers = Effect.gen(function* () {
             const { target, context, input } = yield* Call.publishedTarget(
               imapWire,
               args,
+              decodeStage,
               () => new ConnectionNotDeclared({})
             );
-            return yield* stageAttachmentAt(target, input as StageInput, context);
+            return yield* stageAttachmentAt(target, input, context);
           })
         )
     )

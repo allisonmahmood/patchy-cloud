@@ -2,7 +2,6 @@
 import { createServer } from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
-  canonicalArgs,
   closeAfterAnswer,
   limitRefusal,
   limitRefusalFields,
@@ -301,7 +300,7 @@ const withRefusals = (
   if (reply.outcome !== "returned") return reply;
   const all = new Map<string, GuestProtocol.ExecutionRefusal>();
   for (const refusal of [...(reply.refusals ?? []), ...given.values()]) {
-    const key = canonicalArgs([refusal.operation, refusal.failure]);
+    const key = GuestProtocol.refusalKey(refusal);
     if (!all.has(key) && all.size < GuestProtocol.executionRefusalLimit) all.set(key, refusal);
   }
   return {

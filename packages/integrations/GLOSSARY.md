@@ -9,7 +9,7 @@ A capability Patchy ships for reaching an outside system, the same capability fo
 _Avoid_: connector, app (Zapier's word), resource (Retool and Windmill's word), toolkit
 
 **Wire row**:
-One integration operation's service-free contract in `@patchy/api`: its input, guest input, public output, read or write access and argument limit id. Read rows may opt into live dev reads and snapshot revisions.
+One integration operation's service-free contract in `@patchy/api`: its name, alias-free input, guest arguments, public output, read or write access and argument limit id. Read rows may opt into live dev reads and snapshot revisions. Runtime and dev inventories derive from the integration's wire table; execution stays in the integration.
 _Avoid_: handler (the runtime adapter), endpoint (the transport)
 
 **Runnable row**:
@@ -351,7 +351,3 @@ _Avoid_: paused (an admin's), disabled
 **Cooldown**:
 An installation refused GitHub calls on every host until a time a limit answer set: GitHub's own, or a minute. Written in its own statement, only ever later; a limit on a person's own token while they connect refuses them and cools nothing.
 _Avoid_: rate limit (GitHub's), backoff
-
-**Wire row**:
-One integration operation's service-free contract in `@patchy/api`: its name, alias-free input, guest arguments, public output, read or write access, argument limit id, and read-only live-dev and revision flags. Runtime and dev inventories derive from the integration's wire table; execution remains in the integration.
-_Avoid_: call envelope (a separate execution concern)
