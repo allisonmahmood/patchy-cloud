@@ -19,6 +19,7 @@ import { Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Redacted from "effect/Redacted";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { Refusal, shape } from "./Source.js";
 
@@ -378,7 +379,11 @@ export const planList = Effect.fnUntraced(function* (
       yield* send(request).pipe(
         Effect.mapError((error) =>
           error.code === "not_found"
-            ? new Refusal({ code: "not_found", dataSource: source.key })
+            ? new Refusal({
+                code: "not_found",
+                dataSource: source.key,
+                cause: Redacted.make(error)
+              })
             : error
         )
       )

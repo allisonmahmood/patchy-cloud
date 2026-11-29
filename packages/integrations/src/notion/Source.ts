@@ -393,17 +393,35 @@ export const make = Effect.gen(function* () {
     const status = response.status;
     if ((status >= 300 && status < 400) || status === 401)
       return yield* new Refusal({ code: "source_unavailable", upstreamStatus: status });
+    // These refusals are definite from the status, even when their bodies cannot be read.
+    if (status === 400)
+      return yield* new Refusal({ code: "invalid_request", upstreamStatus: status });
+    if (status === 404) return yield* new Refusal({ code: "not_found", upstreamStatus: status });
+    if (status === 409)
+      return yield* new Refusal({ code: "write_conflict", upstreamStatus: status });
+    const oversized =
+      status === 429
+        ? "source_rate_limited"
+        : status >= 400 && status < 500
+          ? "source_unavailable"
+          : "too_large";
     if (Number(response.headers["content-length"]) > limit)
-      return yield* new Refusal({ code: "too_large" });
+      return yield* new Refusal({ code: oversized, upstreamStatus: status });
     const chunks = yield* response.stream.pipe(
       Stream.mapError(
-        (cause) => new Refusal({ code: "source_unavailable", cause: Redacted.make(cause) })
+        (cause) =>
+          new Refusal({
+            code: status === 429 ? "source_rate_limited" : "source_unavailable",
+            upstreamStatus: status,
+            cause: Redacted.make(cause)
+          })
       ),
       Stream.runFoldEffect(
         () => ({ length: 0, values: [] as Uint8Array[] }),
         (state, chunk) => {
           state.length += chunk.byteLength;
-          if (state.length > limit) return Effect.fail(new Refusal({ code: "too_large" }));
+          if (state.length > limit)
+            return Effect.fail(new Refusal({ code: oversized, upstreamStatus: status }));
           state.values.push(chunk);
           return Effect.succeed(state);
         }
@@ -432,9 +450,6 @@ export const make = Effect.gen(function* () {
         return yield* new Refusal({ code: "source_unavailable", upstreamStatus: status });
       return json.value;
     }
-    if (status === 400) return yield* new Refusal({ code: "invalid_request" });
-    if (status === 404) return yield* new Refusal({ code: "not_found" });
-    if (status === 409) return yield* new Refusal({ code: "write_conflict" });
     const error = Option.getOrUndefined(Option.flatMap(json, decodeError));
     if (status === 403) {
       // The workspace's block limit is Notion's, not a capability the connection lacks.

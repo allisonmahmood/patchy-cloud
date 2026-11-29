@@ -352,3 +352,25 @@ it.effect("a response that cannot decode after dispatch is unknown, with one wri
     assert.equal(requests, 1);
   })
 );
+
+for (const reply of [
+  () => new Response("error body", { status: 409, headers: { "content-length": "999999999" } }),
+  () =>
+    new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error("unreadable"));
+        }
+      }),
+      { status: 409 }
+    ),
+  () => new Response("not JSON", { status: 409 })
+])
+  it.effect("a known 409 remains definite when its error body cannot be used", () =>
+    Effect.gen(function* () {
+      const { error, requests } = yield* createThrough(() => Effect.succeed(reply()));
+      assert.equal(error.code, "write_conflict");
+      assert.equal(error.details?.applied, false);
+      assert.equal(requests, 1);
+    })
+  );
