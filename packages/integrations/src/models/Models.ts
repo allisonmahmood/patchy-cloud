@@ -21,7 +21,7 @@ export const enabled = Config.Literals(["true", "false", ""], "PATCHY_MODELS").p
 );
 
 /** Every model provider this release can keep a key for; one integration literal each. */
-export const providers = ["openai", "anthropic", "azure-openai", "bedrock"] as const;
+export const providers = ["openai", "anthropic", "azure-openai", "bedrock", "openrouter"] as const;
 export const Provider = Schema.Literals(providers);
 export type Provider = typeof Provider.Type;
 /** Each provider by the name an admin knows it by, for what Patchy says of it. */
@@ -40,6 +40,12 @@ interface Capability {
   readonly models: "any" | ReadonlyArray<string>;
   /** Which models a typed output is sent to natively, where the provider says. */
   readonly typed?: string | ReadonlyArray<string>;
+  /**
+   * Where the provider lists the models that can serve it, a read of its catalog and no model
+   * call: what the admin page suggests a role's model from and checks it against when the role is
+   * saved.
+   */
+  readonly listing?: string;
   readonly documentation: string;
   readonly typedDocumentation?: string;
 }
@@ -192,6 +198,54 @@ export const capabilities = {
       typedDocumentation:
         "https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html"
     }
+  },
+  /**
+   * OpenRouter serves both kinds at its one address, a model named by its author and slug
+   * (`ModelId` and `names`), each request sent on to one of the providers that host the model.
+   */
+  openrouter: {
+    decision: {
+      endpoint: "POST https://openrouter.ai/api/alpha/decisions",
+      credentials: "API key, as a bearer token",
+      /**
+       * The models its list gives for `output_modalities=decisions`, such as
+       * `typesafe/jev-1.14`. A slug doesn't say whether it decides, so a decision is sent to any:
+       * one whose endpoints can't serve the questions answers 400 before anything goes upstream,
+       * which reaches the handler as `invalid_request`.
+       */
+      models: "any",
+      listing: "GET https://openrouter.ai/api/v1/models?output_modalities=decisions",
+      documentation: "https://openrouter.ai/docs/guides/features/decisions"
+    },
+    text: {
+      endpoint: "POST https://openrouter.ai/api/v1/chat/completions",
+      credentials: "API key, as a bearer token",
+      /**
+       * Any model its list gives, text models by default. `max_tokens` caps it, and
+       * `provider.require_parameters` routes it only to an endpoint that takes every parameter
+       * sent, since under default routing an endpoint ignores one it doesn't take; most endpoints
+       * the pages show advertise `max_tokens`, some `max_completion_tokens` alone. A model none of
+       * whose endpoints takes them answers 503, the errors page's status for no provider meeting a
+       * request's routing, `source_unavailable`; or 404, as routing the account's own provider
+       * rules leave nothing to answers, `invalid_request`.
+       */
+      models: "any",
+      /**
+       * Structured outputs are supported per endpoint, so a typed output always goes as structured
+       * output (`response_format`, strict `json_schema`), sent only to an endpoint that takes it,
+       * and is checked on the host. OpenRouter documents no schema limits of its own; an
+       * upstream's 4xx reaches the handler as `invalid_request`.
+       */
+      typed: "the endpoints whose supported parameters list structured_outputs",
+      /**
+       * Text models that serve Chat Completions: `endpoints` alone considers every output modality,
+       * so the list asks for text too.
+       */
+      listing:
+        "GET https://openrouter.ai/api/v1/models?output_modalities=text&endpoints=/api/v1/chat/completions",
+      documentation: "https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion",
+      typedDocumentation: "https://openrouter.ai/docs/guides/features/structured-outputs"
+    }
   }
 } as const satisfies {
   readonly [P in Provider]: { readonly [K in ModelRoleKind]?: Capability };
@@ -233,6 +287,40 @@ export const ModelId = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/)
 );
 export const isModelId = Schema.is(ModelId);
+/**
+ * An OpenRouter model's id, its author and its slug, as its models API addresses one
+ * (`/api/v1/model/{author}/{slug}`): `openai/gpt-5-mini`, or a variant such as
+ * `liquid/lfm-2.5-2.6b:free`.
+ */
+const authorAndSlug = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
+/** The routers others built that OpenRouter documents or lists, by author and slug. */
+const routers = new Set(["nvidia/switchyard", "typesafe/jev-router", "switchpoint/router"]);
+/**
+ * Why a model can't be a role's: an id its provider doesn't name a model by (`form`), on
+ * OpenRouter not its author and slug; the variant that adds a web search to every call (`search`,
+ * `:online`, alone or among others); a name in OpenRouter's own `openrouter/` namespace, which
+ * holds its routers, tools and previews rather than a provider's model (`openrouter`); or a router,
+ * which picks a different model for each call while a role maps to one (`router`): any author's
+ * `auto`, which Jev routes among that author's models, and `nvidia/switchyard`,
+ * `typesafe/jev-router` and `switchpoint/router`.
+ */
+export type Ineligible = "form" | "search" | "openrouter" | "router";
+/**
+ * Why `model` can't be a role's model on `provider`, or undefined when it can; OpenRouter's ids
+ * are compared lowercased. The one rule, checked when the store makes or moves a role, when the
+ * dev runner seeds one, and by the adapter before any call is sent, so no mapping kept from before
+ * a rule reaches the provider.
+ */
+export const ineligible = (provider: Provider, model: string): Ineligible | undefined => {
+  if (!isModelId(model)) return "form";
+  if (provider !== "openrouter") return undefined;
+  if (!authorAndSlug.test(model)) return "form";
+  const [base = "", ...variants] = model.toLowerCase().split(":");
+  if (variants.includes("online")) return "search";
+  const [author, slug] = base.split("/");
+  if (author === "openrouter") return "openrouter";
+  return slug === "auto" || routers.has(base) ? "router" : undefined;
+};
 
 /**
  * An Azure OpenAI resource's name, which Azure makes the subdomain of its address,
@@ -373,10 +461,10 @@ export interface CredentialsProblem {
 
 /**
  * Why credentials aren't ones their provider takes, or undefined when they are, before they are
- * kept and as the check on connect reads them. OpenAI's and Anthropic's are a key a request
- * header can carry, read only by the provider. Azure OpenAI's name a resource as Azure does, with
- * such a key. Bedrock's are its three values, `temporary` for an access key from AWS STS and
- * `form` for anything else. Each names the first value at fault.
+ * kept and as the check on connect reads them. OpenAI's, Anthropic's and OpenRouter's are a key a
+ * request header can carry, read only by the provider. Azure OpenAI's name a resource as Azure
+ * does, with such a key. Bedrock's are its three values, `temporary` for an access key from AWS
+ * STS and `form` for anything else. Each names the first value at fault.
  */
 export const credentialsProblem = (
   provider: Provider,
@@ -386,6 +474,7 @@ export const credentialsProblem = (
   switch (provider) {
     case "openai":
     case "anthropic":
+    case "openrouter":
       return isKey(Redacted.value(credentials)) ? undefined : form("key");
     case "azure-openai": {
       const typed = Option.getOrUndefined(decodeAzureFields(Redacted.value(credentials)));

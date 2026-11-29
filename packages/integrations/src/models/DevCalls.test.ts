@@ -72,6 +72,7 @@ import * as Source from "./Source.js";
 
 const KEY = "sk-dev-calls-key-marker";
 const AZURE_KEY = "azure-dev-calls-key-marker";
+const ROUTER_KEY = "sk-or-v1-dev-calls-key-marker";
 const INPUT = "INPUT-MARKER-dev-4f1c";
 /**
  * The suite's `models.dev.calls.perMinute` and `tier2.action.deadline`. A layer's references
@@ -912,6 +913,81 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
               outcomeDetail: stop
             });
           }
+        })
+    );
+
+    it.effect(
+      "reach OpenRouter's two paths with its key as a bearer token, and relay its limit as it said",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const router = yield* scene.connections.connectProvider({
+            ...scene.who,
+            provider: "openrouter",
+            credentials: Redacted.make(ROUTER_KEY)
+          });
+          const role = (handle: string, kind: "decision" | "text", model: string) =>
+            scene.connections.createRole({
+              ...scene.who,
+              handle,
+              kind,
+              description: handle,
+              providerId: router.id,
+              model
+            });
+          const deciding = yield* role("router-triage", "decision", "typesafe/jev-1.14");
+          const writing = yield* role("router-writer", "text", "openai/gpt-5-mini");
+          // The repo's two roles, mapped to OpenRouter models by author and slug.
+          const uses: Scene["uses"] = {
+            triage: {
+              kind: "models",
+              handle: "router-triage",
+              id: deciding.id,
+              revision: deciding.metadataRevision
+            },
+            writer: {
+              kind: "models",
+              handle: "router-writer",
+              id: writing.id,
+              revision: writing.metadataRevision
+            }
+          };
+          const routed = { ...scene, uses };
+          const decided = yield* ask(routed, scene.keys.owner, "models.decide", {
+            connection: "triage",
+            input: "Charged twice through OpenRouter",
+            questions
+          });
+          assert.deepInclude((decided as ModelsDecided).answers.team, { choice: "billing" });
+          const written = yield* write(routed, scene.keys.owner, "Refund it through OpenRouter");
+          assert.include(
+            (written as { readonly text: string }).text,
+            'starting "refund it through openrouter"'
+          );
+          // Each went to its own path, with the company's key as a bearer token alone.
+          assert.deepStrictEqual(
+            [
+              ...sentWith("Charged twice through OpenRouter"),
+              ...sentWith("Refund it through OpenRouter")
+            ].map((request) => [
+              request.path,
+              request.model,
+              request.apiKey,
+              request.authorization
+            ]),
+            [
+              ["/api/alpha/decisions", "typesafe/jev-1.14", undefined, `Bearer ${ROUTER_KEY}`],
+              ["/api/v1/chat/completions", "openai/gpt-5-mini", undefined, `Bearer ${ROUTER_KEY}`]
+            ]
+          );
+          // OpenRouter's rate limit, with its `Retry-After`, reaches the caller, the call sent.
+          const limited = refusal(
+            yield* Effect.exit(write(routed, scene.keys.owner, "Too many [fake:rate]"))
+          );
+          assert.deepStrictEqual(
+            [limited.code, limited.retryAfter, limited.details],
+            ["source_rate_limited", 7, { sent: true, limit: "requests" }]
+          );
         })
     );
 

@@ -103,9 +103,30 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
             secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
           })
         });
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: Redacted.make("sk-or-v1-dialogs")
+        });
         const spaced = yield* submit(record(openai.id, "rotate"), owner, { key: "sk two" });
         assert.strictEqual(spaced.status, 400);
         assert.include(errorAt(spaced.html, "connection-key") ?? "", "no spaces");
+        // OpenRouter's key alone decides where its calls go: Replace key shows nothing to keep and
+        // asks for the key, refused under it as OpenAI's is.
+        const routerAsked = dialogOf(
+          (yield* Pages.read(dialog(router.id, "rotate"), owner.user)).html
+        );
+        assert.include(routerAsked, 'name="key"');
+        assert.notMatch(routerAsked, /<dt>(Resource name|Region)<\/dt>/);
+        const routerSpaced = yield* submit(record(router.id, "rotate"), owner, {
+          key: "sk-or-v1 two"
+        });
+        assert.strictEqual(routerSpaced.status, 400);
+        assert.include(errorAt(routerSpaced.html, "connection-key") ?? "", "no spaces");
+        assert.strictEqual(
+          (yield* submit(record(router.id, "rotate"), owner, { key: "sk-or-v1-next" })).status,
+          303
+        );
         // Azure's resource and Bedrock's region are shown, not asked for again.
         for (const [provider, label, name, asked] of [
           [azure, "Resource name", "juniper-ai", ["key"]],
@@ -169,7 +190,8 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
             "anthropic 1",
             `azure-openai ${azure.credentialRevision + 1}`,
             `bedrock ${bedrock.credentialRevision + 1}`,
-            `openai ${openai.credentialRevision}`
+            `openai ${openai.credentialRevision}`,
+            `openrouter ${router.credentialRevision + 1}`
           ]
         );
       })
@@ -418,7 +440,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
             status, display, credentials, key_id, credential_revision, metadata_revision,
             created_by)
-          VALUES ('conn_dialogs_future', ${who.companyId}, 'openrouter', 'main', '', 'company',
+          VALUES ('conn_dialogs_future', ${who.companyId}, 'future-provider', 'main', '', 'company',
             'connected', '{}', '', '', 1, 1, ${who.userId})`;
         yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
             status, display, credentials, key_id, credential_revision, metadata_revision,
@@ -427,7 +449,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
             'connected', '{}', '', '', 1, 1, ${who.userId})`;
         yield* sql`INSERT INTO model_roles (connection_id, company_id, kind, provider_id, model)
           VALUES ('conn_dialogs_stranded', ${who.companyId}, 'text', 'conn_dialogs_future',
-            'openrouter/some-model')`;
+            'future/some-model')`;
         const page = yield* Pages.read(models, owner.user);
         const apart = page.html.slice(page.html.indexOf("On a provider this server doesn"));
         assert.include(apart, "models/stranded");
@@ -478,7 +500,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
       yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
           status, display, credentials, key_id, credential_revision, metadata_revision,
           created_by)
-        VALUES ('conn_resume_future', ${who.companyId}, 'openrouter', 'main', '', 'company',
+        VALUES ('conn_resume_future', ${who.companyId}, 'future-provider', 'main', '', 'company',
           'connected', '{}', '', '', 1, 1, ${who.userId})`;
       yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
           status, display, credentials, key_id, credential_revision, metadata_revision,
@@ -487,7 +509,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
           'disconnected', '{}', '', '', 1, 1, ${who.userId})`;
       yield* sql`INSERT INTO model_roles (connection_id, company_id, kind, provider_id, model)
         VALUES ('conn_resume_stranded', ${who.companyId}, 'text', 'conn_resume_future',
-          'openrouter/some-model')`;
+          'future/some-model')`;
       /** The receipt the page shows after `id`'s Resume. */
       const resume = Effect.fn(function* (id: string) {
         const response = yield* Pages.send(record(id, "reconnect"), Pages.post(owner.user));

@@ -177,7 +177,7 @@ const unauthorized = Effect.fn(function* (prefix: string) {
         )
       )
     ]),
-    ...["openai", "anthropic", "azure-openai", "bedrock"].flatMap((provider) => {
+    ...["openai", "anthropic", "azure-openai", "bedrock", "openrouter"].flatMap((provider) => {
       const path = `/settings/integrations/connect/${provider}`;
       return [
         [asMember, "GET", path, "missing connection"] as const,

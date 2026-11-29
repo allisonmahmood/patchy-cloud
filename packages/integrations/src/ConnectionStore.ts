@@ -432,11 +432,24 @@ export class ProviderInUse extends Schema.TaggedError<ProviderInUse>()("Provider
     return `${this.roles.map((role) => `models/${role}`).join(", ")} ${one ? "uses" : "use"} this provider, so it can't be deleted. Map ${one ? "it" : "them"} to another provider or delete ${one ? "it" : "them"} first, or pause the provider instead.`;
   }
 }
-export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("InvalidModelId", {}) {
+/** A model id no provider names a model by, or not as the role's provider does. */
+export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("InvalidModelId", {
+  provider: Schema.optionalKey(Models.Provider),
+  /** Why, on a provider whose rule says more than an id's form (`Models.ineligible`). */
+  reason: Schema.optionalKey(Schema.Literals(["form", "search", "openrouter", "router"]))
+}) {
   readonly code = "invalid_model_id";
   readonly status = 400;
   override get message() {
-    return "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
+    if (this.provider !== "openrouter")
+      return "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
+    if (this.reason === "openrouter")
+      return "Names under openrouter/ are OpenRouter's own routers and tools, and a role needs a provider's model. Map it by the model's author and slug, as in openai/gpt-5-mini.";
+    if (this.reason === "router")
+      return "A role needs one model, not a router: a router such as openai/auto picks a different model for each call. Map the role to the model itself, by its author and slug, as in openai/gpt-5-mini.";
+    if (this.reason === "search")
+      return "Use the model without :online, the variant that adds a web search to every call.";
+    return "Use the model's id as OpenRouter names it, its author and slug, as in openai/gpt-5-mini.";
   }
 }
 /**
