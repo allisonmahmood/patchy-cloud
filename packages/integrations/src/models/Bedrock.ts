@@ -124,8 +124,10 @@ const refusals = {
     // ModelErrorException), and a model not yet ready to serve isn't a rate.
     if (status === 408 || status === 424) return "provider" as const;
     if (status === 429 && error?.type === "ModelNotReadyException") return "provider" as const;
-    // The common errors Bedrock documents with a 400: a throttle, and a signature or permission.
+    // The common errors Bedrock documents with a 400: a throttle, a signature or permission, and
+    // a signature whose time AWS no longer accepts, which is the host's clock, not the request.
     if (status === 400 && error?.type === "ThrottlingException") return "requests" as const;
+    if (status === 400 && error?.type === "RequestExpired") return "provider" as const;
     if (
       status === 400 &&
       (error?.type === "IncompleteSignature" || error?.type === "NotAuthorized")

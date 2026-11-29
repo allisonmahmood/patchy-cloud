@@ -794,6 +794,14 @@ describe("Bedrock refusals", () => {
           { sent: true, reason: "key", upstreamStatus: 400 },
           undefined
         ],
+        // The host's clock, not the request: AWS no longer accepts its signature's time.
+        [
+          "a signature whose time has passed",
+          refusing(400, "RequestExpired"),
+          "source_unavailable",
+          { sent: true, reason: "provider", upstreamStatus: 400 },
+          undefined
+        ],
         [
           "an invalid request",
           refusing(400, "ValidationException"),
