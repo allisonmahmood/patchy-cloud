@@ -160,7 +160,11 @@ const setup = (handle: string, attachment: ImapTest.ScriptedAttachment, options:
           { ref: over.ref ?? ref, part }
         )
       ).pipe(
-        Effect.provideService(ConnectionStore.ConnectionStore, store),
+        // Staging checks nothing against a snapshot.
+        Effect.provideService(ConnectionStore.ConnectionStore, {
+          ...store,
+          snapshot: () => Effect.die("An IMAP call read a snapshot")
+        }),
         Effect.provideService(Sessions.Sessions, sessions),
         Effect.provideService(FileStaging.FileStaging, staging.service),
         Effect.provideService(Binding.Binding, binding),

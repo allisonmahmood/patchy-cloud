@@ -48,11 +48,14 @@ export interface Row<C, K, S, I, E, R, P = void> {
   readonly output: WireCodec;
   readonly tracksEffect?: true;
   readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>;
+  /** Checks against the declaration's snapshot before the call waits; nothing is sent. */
   readonly plan?: (
     snapshot: ConnectionStore.Metadata,
     input: I,
     context: PlanContext
   ) => Effect.Effect<P, E, R>;
+  /** Checks that need no snapshot, before the call waits; nothing is sent and none is read. */
+  readonly check?: (input: I, context: PlanContext) => Effect.Effect<void, E, R>;
   readonly run: (
     held: Held<C, K, S>,
     input: I,
@@ -213,6 +216,12 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   const first = yield* load;
   if (first.status !== "connected") return yield* new Access.ConnectionPaused(fields);
   const row = integration.operations[op];
+  const planning: PlanContext = {
+    connectionId: first.id,
+    operation: integration.wire.operations[op]!.op,
+    revision: target.connection.revision
+  };
+  if (row.check !== undefined) yield* row.check(input, planning).pipe(Effect.mapError(row.failure));
   let planned: Plan | undefined;
   if (row.plan !== undefined) {
     const revision = target.connection.revision ?? first.metadataRevision;
@@ -227,13 +236,7 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
             : new Runtime.SourceUnavailable({ cause })
         )
       );
-    planned = yield* row
-      .plan(snapshot, input, {
-        connectionId: first.id,
-        operation: integration.wire.operations[op]!.op,
-        revision: target.connection.revision
-      })
-      .pipe(Effect.mapError(row.failure));
+    planned = yield* row.plan(snapshot, input, planning).pipe(Effect.mapError(row.failure));
   }
   const began = yield* Clock.currentTimeMillis;
   let admitted = false;

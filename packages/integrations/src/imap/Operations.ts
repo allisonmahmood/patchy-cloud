@@ -713,13 +713,10 @@ const recent = (name: keyof typeof imapWire.operations): Call.Recent => ({
 const readRow = <K extends ImapRead>(name: K) =>
   Call.read<Connection, Credentials, Sessions.Session, Inputs[K], typeof Errors.Type, Needs>({
     output: imapReads[name].output,
+    // Refs of another connection, or of one folder under two values, are refused before a session.
     ...(name === "getMessages"
       ? {
-          plan: (
-            _snapshot: ConnectionStore.Metadata,
-            input: Inputs[K],
-            context: Call.PlanContext
-          ) =>
+          check: (input: Inputs[K], context: Call.PlanContext) =>
             Effect.fromResult(
               Results.planGetMessages((input as Inputs["getMessages"]).refs, context.connectionId)
             ).pipe(Effect.asVoid)
@@ -747,7 +744,7 @@ export const operations = {
     // The handler stages after hold releases the mailbox; the dev byte door consumes this download.
     output: Downloaded,
     tracksEffect: true,
-    plan: (_snapshot, input, context) =>
+    check: (input, context) =>
       input.ref.connection === context.connectionId ? Effect.void : Effect.fail(new ForeignRef({})),
     run: (held, input) => downloadOn(held.session, held.connection.id, input),
     failure: (error) => error,
