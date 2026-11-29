@@ -97,8 +97,9 @@ export class Refusal extends Schema.TaggedError<Refusal>()("NotionRefusal", {
   upstreamStatus: Schema.optionalKey(Schema.Int),
   retryAfterSeconds: Schema.optionalKey(Schema.Int),
   /**
-   * The data source key a `not_found` is about, as the generated client names it, or a
-   * `source_unavailable` list's whose rows moved while it was read.
+   * The data source key a `not_found` is about, as the generated client names it, a
+   * `source_unavailable` list's whose rows moved while it was read, or a `too_large` list's whose
+   * page couldn't say where it ended in one call.
    */
   dataSource: Schema.optionalKey(Schema.String),
   /**
@@ -132,6 +133,8 @@ export class Refusal extends Schema.TaggedError<Refusal>()("NotionRefusal", {
       return `Rows of “${this.dataSource}” changed in Notion while this page was read. Try again.`;
     if (this.code === "too_large" && this.property !== undefined)
       return `The first row's “${this.property}” holds more than one call reads whole in time. Select fewer columns, or leave this one out.`;
+    if (this.code === "too_large" && this.dataSource !== undefined)
+      return `A page of “${this.dataSource}” holds more than one call reads in time. Ask for a smaller limit, or select fewer columns.`;
     if (this.code === "shape_mismatch" && this.property !== undefined)
       return `Notion's property “${this.property}” isn't what this version was generated with: it may have been deleted or changed type. Refresh the connection, run patchy refresh and publish again.`;
     return refusals[this.code][1];

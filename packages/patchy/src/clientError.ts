@@ -281,15 +281,17 @@ type SharedDetails<C extends ErrorCode, D> = C extends "access_denied"
     ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | "connection_changed" }
     : D;
 
-type NotionDetails<C extends ErrorCode> = C extends "shape_mismatch" | "too_large"
+type NotionDetails<C extends ErrorCode> = C extends "shape_mismatch"
   ? { readonly property?: string }
-  : C extends "not_found" | "source_unavailable"
-    ? { readonly dataSource?: string }
-    : C extends "invalid_request"
-      ? { readonly property?: string; readonly knownOptions?: readonly string[] }
-      : C extends "unknown_outcome"
-        ? { readonly rowId?: string }
-        : Readonly<Record<string, unknown>>;
+  : C extends "too_large"
+    ? { readonly property?: string; readonly dataSource?: string }
+    : C extends "not_found" | "source_unavailable"
+      ? { readonly dataSource?: string }
+      : C extends "invalid_request"
+        ? { readonly property?: string; readonly knownOptions?: readonly string[] }
+        : C extends "unknown_outcome"
+          ? { readonly rowId?: string }
+          : Readonly<Record<string, unknown>>;
 
 /**
  * A failed integration write says whether its effect may have happened. Inside the call envelope

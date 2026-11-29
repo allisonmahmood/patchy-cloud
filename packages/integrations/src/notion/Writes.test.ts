@@ -63,7 +63,7 @@ const snapshot: NotionSnapshot = {
   ],
   exclusions: []
 };
-/** A sender that answers with `reply` and keeps every request it was handed. */
+/** A sender that answers with `reply`, with bytes to spare, and keeps every request it was handed. */
 const notion = (reply: (request: HttpClientRequest.HttpClientRequest) => unknown) => {
   const requests: HttpClientRequest.HttpClientRequest[] = [];
   const send = (request: HttpClientRequest.HttpClientRequest) =>
@@ -72,7 +72,11 @@ const notion = (reply: (request: HttpClientRequest.HttpClientRequest) => unknown
       const answer = reply(request);
       return answer instanceof Source.Refusal ? Effect.fail(answer) : Effect.succeed(answer);
     });
-  return { send, requests, sent: () => requests.map(({ method, url }) => `${method} ${url}`) };
+  return {
+    send: Object.assign(send, { budget: { remaining: Infinity } }),
+    requests,
+    sent: () => requests.map(({ method, url }) => `${method} ${url}`)
+  };
 };
 const body = (request: HttpClientRequest.HttpClientRequest) => {
   if (request.body._tag !== "Uint8Array") throw new Error("Expected a JSON request");

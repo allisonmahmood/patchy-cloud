@@ -1499,11 +1499,14 @@ fails `shape_mismatch` naming it when the rows come back without it, or Notion's
 `invalid_request` when a filter, order or selection names it; a data source no longer shared
 fails `not_found` naming it, and a list past Notion's 10,000th row fails `offset_exhausted`.
 People, relations and mentions Notion cuts at 25 are read whole, within the call's
-`notion.response.bytes` and its deadline: a page whose values take longer ends at the rows read
-whole, and Notion is asked again for just those rows so its cursor continues right after them.
-A page with nothing cut is one request. A first row that can't be read whole fails `too_large`
-naming the property, and rows that moved while a page was read fail `source_unavailable`, so a
-page is never cut short without its cursor saying where it ended. Notion hides a relation's rows once its target database is no longer
+`notion.response.bytes` and its deadline, three rows at a time and in order: a page whose values
+take longer, or more bytes, than the call has left ends at the rows read whole, and Notion is
+asked again for just those rows so its cursor continues right after them; the call keeps the
+time and bytes for that before it reads any value whole. A page with nothing cut is one request.
+A first row that can't be read whole fails `too_large` naming the property, a page Notion can't
+say where it ended in time fails `too_large` naming the data source, and rows that moved while a
+page was read fail `source_unavailable`, so a page is never cut short without its cursor saying
+where it ended. Notion hides a relation's rows once its target database is no longer
 shared with the connection: where it says the relation holds rows and shows none, the row
 fails `not_found` naming the target's data source, never an empty list a patch could write
 back.

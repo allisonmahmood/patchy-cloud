@@ -13,6 +13,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Call from "../Call.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as Reads from "./Reads.js";
@@ -205,28 +206,31 @@ export const callDefinition: Call.Integration<
               until
             )(effect)
             .pipe(Effect.mapError((error) => (isRefusal(error) ? failure(error) : error))),
-        session: (admitted, deadline) => (request, mutation) =>
-          Effect.gen(function* () {
-            const credentials = yield* admitted.credentials;
-            return yield* source.send(Redacted.make(credentials.key), request, {
-              deadline,
-              budget,
-              ...(mutation === true && Option.isSome(binding)
-                ? {
-                    dispatch: (attempt: Effect.Effect<unknown, Source.Refusal>) =>
-                      WriteDispatch.once(attempt, { decided: Source.decided }).pipe(
-                        Effect.provideService(Binding.Binding, binding.value)
-                      )
-                  }
-                : {})
-            });
-          }).pipe(
-            Effect.mapError((error) =>
-              isRefusal(error)
-                ? error
-                : new Source.Refusal({ code: "source_unavailable", cause: Redacted.make(error) })
-            )
-          )
+        session: (admitted, deadline): Send => {
+          const send = (request: HttpClientRequest.HttpClientRequest, mutation?: true) =>
+            Effect.gen(function* () {
+              const credentials = yield* admitted.credentials;
+              return yield* source.send(Redacted.make(credentials.key), request, {
+                deadline,
+                budget,
+                ...(mutation === true && Option.isSome(binding)
+                  ? {
+                      dispatch: (attempt: Effect.Effect<unknown, Source.Refusal>) =>
+                        WriteDispatch.once(attempt, { decided: Source.decided }).pipe(
+                          Effect.provideService(Binding.Binding, binding.value)
+                        )
+                    }
+                  : {})
+              });
+            }).pipe(
+              Effect.mapError((error) =>
+                isRefusal(error)
+                  ? error
+                  : new Source.Refusal({ code: "source_unavailable", cause: Redacted.make(error) })
+              )
+            );
+          return Object.assign(send, { budget });
+        }
       };
     })
   )
