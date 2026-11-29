@@ -6,21 +6,57 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as SqlClient from "effect/sql/SqlClient";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { signedInCookies, signSession } from "@patchy/auth/testing";
-import { Teams } from "@patchy/companies";
+import { Companies, Teams } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
 import { send, server } from "./test/server.js";
 
-/** The Models page on the real server: where it links from, and that a host with it off has none. */
+/**
+ * The Models page on the real server: where it links from, who reaches it, and that anyone who
+ * can't use it, and a host with the switch off, gets exactly what a host without Models gives.
+ */
 
 const origin = "https://patchy.example";
-const cookie = signedInCookies(
-  signSession({ sub: DEV_SEED.clerkUserId, email: DEV_SEED.email, name: "Owner", azp: origin })
-);
-const read = (path: string) =>
-  Effect.flatMap(
-    send(HttpClientRequest.get(path).pipe(HttpClientRequest.setHeaders({ cookie }))),
-    (response) => Effect.map(response.text, (html) => ({ status: response.status, html }))
-  );
+const cookieFor = (person: {
+  readonly sub: string;
+  readonly email: string;
+  readonly name: string;
+}) => signedInCookies(signSession({ ...person, azp: origin }));
+const owner = cookieFor({ sub: DEV_SEED.clerkUserId, email: DEV_SEED.email, name: "Owner" });
+
+/** Who asks: a person's cookie, or no one signed in; and whether the post is this site's. */
+interface Asker {
+  readonly cookie?: string;
+  readonly crossSite?: boolean;
+}
+/** What came back, by what kind of page it is. */
+type Answer = "public 404" | "missing connection" | "sign-in door" | "cross-site refusal" | "page";
+const kindOf = (html: string): Answer =>
+  html.includes("This page isn't available")
+    ? "public 404"
+    : html.includes("This connection could not be found.")
+      ? "missing connection"
+      : html.includes("Sign in to Patchy")
+        ? "sign-in door"
+        : html.includes("Submit this form from this Patchy instance.")
+          ? "cross-site refusal"
+          : "page";
+const ask = Effect.fn(function* (asker: Asker, method: "GET" | "POST", path: string) {
+  const headers: Record<string, string> = {
+    ...(asker.cookie === undefined ? {} : { cookie: asker.cookie }),
+    ...(method === "POST"
+      ? { origin: asker.crossSite === true ? "https://elsewhere.example" : origin }
+      : {})
+  };
+  const request =
+    method === "GET"
+      ? HttpClientRequest.get(path)
+      : HttpClientRequest.post(path).pipe(HttpClientRequest.bodyUrlParams({}));
+  const response = yield* send(request.pipe(HttpClientRequest.setHeaders(headers)));
+  const html = yield* response.text;
+  return { status: response.status, answer: kindOf(html), html };
+});
+const read = (path: string) => ask({ cookie: owner }, "GET", path);
+
 const manual = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
   layer.pipe(
     Layer.provideMerge(NodeCryptography.layer),
@@ -28,80 +64,232 @@ const manual = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
     Layer.provideMerge(Layer.succeed(FetchHttpClient.RequestInit)({ redirect: "manual" }))
   );
 
+/** A provider and a role on it, as the Models page makes them, kept whatever the switch says. */
+const seed = Effect.fn(function* (prefix: string) {
+  const sql = yield* SqlClient.SqlClient;
+  const actor = { companyId: DEV_SEED.companyId, actorId: DEV_SEED.userId };
+  const team = yield* (yield* Teams.Teams).create({ ...actor, name: `${prefix} team` });
+  const connection = (id: string, integration: string, handle: string, audience: string) =>
+    sql`INSERT INTO connections(id, company_id, integration, handle, description, mode, status,
+        display, credentials, key_id, credential_revision, metadata_revision, created_by,
+        audience_kind)
+      VALUES (${id}, ${actor.companyId}, ${integration}, ${handle}, '', 'company', 'connected',
+        '{}', '', '', 1, 1, ${actor.actorId}, ${audience})`;
+  const provider = `conn_${prefix}_key`;
+  const role = `conn_${prefix}_role`;
+  yield* connection(provider, "openai", `${prefix}-main`, "company");
+  yield* connection(role, "models", `${prefix}-triage`, "teams");
+  yield* sql`INSERT INTO model_roles (connection_id, company_id, kind, provider_id, model)
+    VALUES (${role}, ${actor.companyId}, 'text', ${provider}, 'gpt-5-mini')`;
+  yield* sql`INSERT INTO connection_team_grants(connection_id, company_id, team_id)
+    VALUES (${role}, ${actor.companyId}, ${team.id})`;
+  const statuses = Effect.map(
+    sql<{ readonly id: string; readonly status: string }>`SELECT id, status FROM connections
+      WHERE id IN (${provider}, ${role}) ORDER BY id`,
+    (rows) => rows.map((row) => `${row.id} ${row.status}`)
+  );
+  return { team, provider, role, statuses };
+});
+
+/** A member of the seed's company, signed in. */
+const member = Effect.fn(function* (label: string) {
+  const companies = yield* Companies.Companies;
+  const email = `${label}@member.example`;
+  const invite = yield* companies.createInvite({
+    companyId: DEV_SEED.companyId,
+    invitedBy: DEV_SEED.userId,
+    email,
+    role: "member"
+  });
+  yield* companies.consumeInvite({
+    inviteId: invite.id,
+    clerkUserId: `user_${label}`,
+    email,
+    name: label
+  });
+  return cookieFor({ sub: `user_${label}`, email, name: label });
+});
+
+/**
+ * Every address the Models page adds, each method, for a known and an unknown record, and what
+ * someone who can't use it gets there: what a host without Models gives at the same address.
+ */
+const unauthorized = Effect.fn(function* (prefix: string) {
+  const records = yield* seed(prefix);
+  const asMember = { cookie: yield* member(`${prefix}-member`) };
+  const signedOut = {};
+  const crossSite = { cookie: owner, crossSite: true };
+  const nested = ["add-role", "rotate", "disconnect", "delete", "edit"] as const;
+  const rows: Array<readonly [Asker, "GET" | "POST", string, Answer]> = [
+    [asMember, "GET", "/settings/integrations/models", "missing connection"],
+    [signedOut, "GET", "/settings/integrations/models", "sign-in door"],
+    [asMember, "GET", "/settings/integrations/models/connect", "public 404"],
+    [signedOut, "GET", "/settings/integrations/models/connect", "public 404"],
+    ...[records.provider, records.role, "conn_never_made"].flatMap((id) => [
+      ...nested.flatMap((action) =>
+        [asMember, signedOut].flatMap((asker) => [
+          [asker, "GET", `/settings/integrations/models/${id}/${action}`, "public 404"] as const,
+          [asker, "POST", `/settings/integrations/models/${id}/${action}`, "public 404"] as const
+        ])
+      ),
+      [asMember, "POST", `/settings/integrations/models/${id}/reconnect`, "public 404"] as const,
+      [signedOut, "POST", `/settings/integrations/models/${id}/reconnect`, "public 404"] as const,
+      [crossSite, "POST", `/settings/integrations/models/${id}/disconnect`, "public 404"] as const
+    ]),
+    ...["openai", "anthropic", "azure-openai", "bedrock"].flatMap((provider) => [
+      [
+        asMember,
+        "GET",
+        `/settings/integrations/connect/${provider}`,
+        "missing connection"
+      ] as const,
+      [
+        asMember,
+        "POST",
+        `/settings/integrations/connect/${provider}`,
+        "missing connection"
+      ] as const,
+      [signedOut, "GET", `/settings/integrations/connect/${provider}`, "sign-in door"] as const,
+      [
+        crossSite,
+        "POST",
+        `/settings/integrations/connect/${provider}`,
+        "cross-site refusal"
+      ] as const
+    ])
+  ];
+  for (const [asker, method, path, expected] of rows) {
+    const got = yield* ask(asker, method, path);
+    const who = asker === asMember ? "member" : asker === signedOut ? "signed out" : "cross-site";
+    assert.strictEqual(got.answer, expected, `${who} ${method} ${path}`);
+  }
+  // None of it changed anything.
+  assert.deepStrictEqual(yield* records.statuses, [
+    `${records.provider} connected`,
+    `${records.role} connected`
+  ]);
+  return records;
+});
+
 it.layer(manual(server()))("the Models page on the real server", (it) => {
   it.effect("is where a team's model role links from the Teams page, for an admin", () =>
     Effect.gen(function* () {
-      const actor = { companyId: DEV_SEED.companyId, actorId: DEV_SEED.userId };
-      const team = yield* (yield* Teams.Teams).create({ ...actor, name: "Model team" });
-      // A provider and a role on it for the team, as the Models page makes them.
-      const sql = yield* SqlClient.SqlClient;
-      const connection = (id: string, integration: string, handle: string, audience: string) =>
-        sql`INSERT INTO connections(id, company_id, integration, handle, description, mode, status,
-            display, credentials, key_id, credential_revision, metadata_revision, created_by,
-            audience_kind)
-          VALUES (${id}, ${actor.companyId}, ${integration}, ${handle}, '', 'company', 'connected',
-            '{}', '', '', 1, 1, ${actor.actorId}, ${audience})`;
-      yield* connection("conn_link_key", "openai", "main", "company");
-      yield* connection("conn_link_role", "models", "team-triage", "teams");
-      yield* sql`INSERT INTO model_roles (connection_id, company_id, kind, provider_id, model)
-        VALUES ('conn_link_role', ${actor.companyId}, 'text', 'conn_link_key', 'gpt-5-mini')`;
-      yield* sql`INSERT INTO connection_team_grants(connection_id, company_id, team_id)
-        VALUES ('conn_link_role', ${actor.companyId}, ${team.id})`;
-      const role = { id: "conn_link_role" };
+      const { team, role } = yield* seed("link");
       // The team's page links the role to its row there.
       const page = yield* read(`/settings/company/teams?team=${team.id}`);
       assert.strictEqual(page.status, 200);
       assert.match(
         page.html,
-        /href="\/settings\/integrations\/models#role-[^"]+">models\/team-triage</
+        /href="\/settings\/integrations\/models#role-[^"]+">models\/link-triage</
       );
       // Asking to delete the team offers the role's Edit, where its audience changes.
       const asked = yield* read(`/settings/company/teams?team=${team.id}&view=delete`);
-      assert.include(asked.html, `href="/settings/integrations/models/${role.id}/edit"`);
+      assert.include(asked.html, `href="/settings/integrations/models/${role}/edit"`);
       assert.notInclude(asked.html, "can be changed once Models is on");
       assert.strictEqual((yield* read("/settings/integrations/models")).status, 200);
     })
   );
+
+  it.effect(
+    "answers anyone who can't use it, at every address it adds, as a host without Models does",
+    () => Effect.asVoid(unauthorized("on"))
+  );
+
+  it.effect(
+    "shows another company's admin none of this company's records, and lets them change none",
+    () =>
+      Effect.gen(function* () {
+        const records = yield* seed("theirs");
+        const other = yield* (yield* Companies.Companies).create({
+          handle: "models-outsider",
+          name: "Outsider",
+          clerkUserId: "user_models_outsider",
+          email: "admin@outsider.example",
+          userName: "Outsider"
+        });
+        const outsider = {
+          cookie: cookieFor({
+            sub: "user_models_outsider",
+            email: other.user.email,
+            name: "Outsider"
+          })
+        };
+        const own = yield* ask(outsider, "GET", "/settings/integrations/models");
+        assert.strictEqual(own.status, 200);
+        assert.notInclude(own.html, "theirs-triage");
+        for (const action of ["edit", "disconnect", "delete"] as const) {
+          assert.strictEqual(
+            (yield* ask(outsider, "GET", `/settings/integrations/models/${records.role}/${action}`))
+              .status,
+            404
+          );
+          assert.strictEqual(
+            (yield* ask(
+              outsider,
+              "POST",
+              `/settings/integrations/models/${records.provider}/${action}`
+            )).status,
+            404
+          );
+        }
+        assert.deepStrictEqual(yield* records.statuses, [
+          `${records.provider} connected`,
+          `${records.role} connected`
+        ]);
+      })
+  );
 });
 
 it.layer(manual(server({ PATCHY_MODELS: "" })))("the Models page with the switch off", (it) => {
-  it.effect("has no route or offer, answering as a host without Models does", () =>
-    Effect.gen(function* () {
-      // As a provider left from while Models was on.
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`INSERT INTO connections(id, company_id, integration, handle, description, mode,
-          status, display, credentials, key_id, credential_revision, metadata_revision, created_by)
-        VALUES ('conn_models_off', ${DEV_SEED.companyId}, 'openai', 'main', '', 'company',
-          'connected', '{}', '', '', 1, 1, ${DEV_SEED.userId})`;
-      // The page reads as a connection that isn't there, and a provider's connect page as an
-      // integration Patchy doesn't ship.
-      const page = yield* read("/settings/integrations/models");
-      const missing = yield* read("/settings/integrations/conn_never_made");
-      assert.strictEqual(page.status, 404);
-      assert.strictEqual(page.status, missing.status);
-      assert.include(page.html, "This connection could not be found.");
-      const connect = yield* read("/settings/integrations/connect/openai");
-      const unknown = yield* read("/settings/integrations/connect/nonesuch");
-      assert.strictEqual(connect.status, 404);
-      assert.strictEqual(connect.status, unknown.status);
-      for (const path of [
-        "/settings/integrations/models/connect",
-        "/settings/integrations/models/conn_models_off/rotate"
-      ])
-        assert.strictEqual((yield* read(path)).status, 404, path);
-      const posted = yield* send(
-        HttpClientRequest.post("/settings/integrations/models/conn_models_off/disconnect").pipe(
-          HttpClientRequest.setHeaders({ cookie, origin }),
-          HttpClientRequest.bodyUrlParams({})
-        )
-      );
-      assert.strictEqual(posted.status, 404);
-      const [stored] = yield* sql<{ readonly status: string }>`SELECT status FROM connections
-        WHERE id = 'conn_models_off'`;
-      assert.strictEqual(stored?.status, "connected");
-      const catalogue = yield* read("/settings/integrations/connect");
-      assert.notInclude(catalogue.html, "/settings/integrations/models");
-      assert.notInclude(catalogue.html, "AI model calls");
-    })
+  it.effect(
+    "answers at every address the page would add exactly as for anyone who can't use it",
+    () => Effect.asVoid(unauthorized("off"))
+  );
+
+  it.effect(
+    "shows nothing of Models with its records kept, and an admin's post makes nothing",
+    () =>
+      Effect.gen(function* () {
+        const { team, provider, role, statuses } = yield* seed("kept");
+        const asMember = { cookie: yield* member("kept-member") };
+        for (const asker of [{ cookie: owner }, asMember])
+          for (const path of [
+            "/settings/integrations",
+            "/settings/integrations/connect",
+            `/settings/company/teams?team=${team.id}`
+          ]) {
+            const page = yield* ask(asker, "GET", path);
+            assert.strictEqual(page.status, 200, path);
+            for (const trace of [
+              "/settings/integrations/models",
+              "kept-triage",
+              "kept-main",
+              "AI model calls"
+            ])
+              assert.notInclude(page.html, trace, path);
+          }
+        // As an admin, the page and a provider's connect page are what any missing ones are.
+        assert.strictEqual(
+          (yield* read("/settings/integrations/models")).answer,
+          "missing connection"
+        );
+        assert.strictEqual(
+          (yield* read("/settings/integrations/connect/openai")).answer,
+          (yield* read("/settings/integrations/connect/nonesuch")).answer
+        );
+        const posted = yield* send(
+          HttpClientRequest.post("/settings/integrations/connect/openai").pipe(
+            HttpClientRequest.setHeaders({ cookie: owner, origin }),
+            HttpClientRequest.bodyUrlParams({ key: "sk-made-while-off" })
+          )
+        );
+        assert.strictEqual(posted.status, 404);
+        // The post would have made OpenAI's first key, `main`; the seeded ones have other handles.
+        const sql = yield* SqlClient.SqlClient;
+        const made = yield* sql`SELECT id FROM connections WHERE company_id = ${DEV_SEED.companyId}
+        AND integration = 'openai' AND handle = 'main'`;
+        assert.lengthOf(made, 0);
+        assert.deepStrictEqual(yield* statuses, [`${provider} connected`, `${role} connected`]);
+      })
   );
 });

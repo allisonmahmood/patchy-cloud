@@ -40,6 +40,8 @@ import * as PatchVisibilityTest from "./patchVisibility.js";
 const env = clerkEnv();
 const base = env.PATCHY_PUBLIC_BASE_URL!;
 const origin = new URL(base).origin;
+/** What the server answers for an address that doesn't exist, as its fallback route does. */
+export const missing = HttpServerResponse.text("This page isn't available", { status: 404 });
 /** Models are on in tests, as in the dev runner: for the store, and for the routes the pages add. */
 const config = ConfigProvider.fromUnknown({ ...env, PATCHY_MODELS: "true" });
 
@@ -102,9 +104,9 @@ export const post = (user: Users.User, fields: Record<string, string> = {}): Req
   body: new URLSearchParams(fields)
 });
 export const send = Effect.fn(function* (path: string, options: RequestInit = {}) {
-  const app = yield* HttpRouter.toHttpEffect(ConnectionPages.layer).pipe(
-    Effect.provideService(ConfigProvider.ConfigProvider, config)
-  );
+  const app = yield* HttpRouter.toHttpEffect(
+    Layer.mergeAll(ConnectionPages.layer, ConnectionPages.modelsRoutes(missing))
+  ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, config));
   return HttpServerResponse.toWeb(
     yield* app.pipe(
       Effect.provideService(

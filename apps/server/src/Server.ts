@@ -610,7 +610,8 @@ const app = Layer.mergeAll(
         personas ? Layer.mergeAll(DevPersonas.routes, Gallery.layer) : Layer.empty
       )
     ),
-    ConnectionPages.layer
+    ConnectionPages.layer,
+    ConnectionPages.modelsRoutes(Pages.notFound)
   ).pipe(Layer.provide(RequestEvents.layer)),
   middleware
 );

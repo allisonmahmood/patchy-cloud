@@ -490,23 +490,55 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         const owner = yield* Pages.createCompany("models-page-members");
         const member = yield* Pages.addMember(owner);
         const openai = yield* connect(owner, "openai", { key: "sk-members" });
-        for (const path of [models, `${models}/connect`, record(openai.id, "rotate")]) {
-          const page = yield* Pages.read(path, member);
-          assert.strictEqual(page.status, 404, path);
-          assert.include(page.html, "This connection could not be found.");
-          assert.notInclude(page.html, "OpenAI");
+        const role = yield* (yield* ConnectionStore.ConnectionStore).createRole({
+          companyId: owner.company.id,
+          userId: owner.user.id,
+          handle: "member-notes",
+          kind: "text",
+          description: "",
+          providerId: openai.id,
+          model: "gpt-5-mini"
+        });
+        // Every address and method the page adds, for a known and an unknown record: the page and
+        // the connect pages as missing ones, everything under the page as no address at all.
+        const missingConnection = "This connection could not be found.";
+        const noAddress = "This page isn't available";
+        const rows: Array<readonly ["GET" | "POST", string, string]> = [
+          ["GET", models, missingConnection],
+          ["GET", `${models}/connect`, noAddress],
+          ...[openai.id, role.id, "conn_never_made"].flatMap((id) => [
+            ...(["add-role", "rotate", "disconnect", "delete", "edit"] as const).flatMap(
+              (action) => [
+                ["GET", record(id, action), noAddress] as const,
+                ["POST", record(id, action), noAddress] as const
+              ]
+            ),
+            ["POST", record(id, "reconnect"), noAddress] as const
+          ]),
+          ...["openai", "anthropic", "azure-openai", "bedrock"].flatMap((provider) => [
+            ["GET", connectPath(provider), missingConnection] as const,
+            ["POST", connectPath(provider), missingConnection] as const
+          ])
+        ];
+        for (const [method, path, words] of rows) {
+          const response = yield* Pages.send(
+            path,
+            method === "GET"
+              ? { headers: { cookie: Pages.cookie(member) } }
+              : Pages.post(member, {})
+          );
+          assert.strictEqual(response.status, 404, `${method} ${path}`);
+          const html = yield* Effect.promise(() => response.text());
+          assert.include(html, words, `${method} ${path}`);
+          assert.notInclude(html, "member-notes", `${method} ${path}`);
         }
-        assert.strictEqual((yield* Pages.read(connectPath("openai"), member)).status, 404);
-        const posted = yield* Pages.send(
-          connectPath("anthropic"),
-          Pages.post(member, { key: "sk-ant-member" })
-        );
-        assert.strictEqual(posted.status, 404);
-        const paused = yield* Pages.send(record(openai.id, "disconnect"), Pages.post(member));
-        assert.strictEqual(paused.status, 404);
         assert.deepStrictEqual(
           (yield* providersOf(owner)).map((item) => `${item.integration} ${item.status}`),
           ["openai connected"]
+        );
+        assert.deepStrictEqual(
+          (yield* rolesOf(owner)).map((item) => `${item.handle} ${item.status}`),
+          ["member-notes connected"]
         );
 
         const catalogue = "/settings/integrations/connect";

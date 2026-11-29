@@ -53,7 +53,7 @@ The company's key for one model provider, OpenAI, Anthropic, Azure OpenAI or Ama
 _Avoid_: model connection, API key (what it holds), vendor
 
 **Models page**:
-The admins' page under Integrations, `/settings/integrations/models`, reached from Connect an integration: each model provider a section with its state, Add role or Resume, and Replace key, Pause and Delete, over a table of its roles with Edit, Pause or Resume and Delete; every change a dialog over the page at its own address. With nothing connected it lists the providers to connect. A refused Delete names what uses the record and offers Pause. It exists only while the Models switch is on.
+The admins' page under Integrations, `/settings/integrations/models`, reached from Connect an integration: each model provider a section with its state, Add role or Resume, and Replace key, Pause and Delete, over a table of its roles with Edit, Pause or Resume and Delete; every change a dialog over the page at its own address. With nothing connected it lists the providers to connect. A refused Delete names what uses the record and offers Pause. It exists only while the Models switch is on, and anyone who can't use it, a member or someone signed out, gets what a host without it gives: the page and its providers' connect pages read as missing ones, and the addresses under the page as no address at all.
 _Avoid_: model settings, AI page
 
 **Decision call**:

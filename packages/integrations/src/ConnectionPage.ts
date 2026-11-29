@@ -1266,17 +1266,19 @@ export const submit = Effect.fn("ConnectionPage.submit")(function* (
   change: Change
 ) {
   // Refused before the body is read: a member's form never reaches the store.
-  if (viewer.role !== "admin") {
-    if (change.kind === "connect") return yield* index(viewer, new URLSearchParams(), forbidden);
-    return yield* connectionPage(viewer, change.id, "overview", forbidden);
+  if (change.kind === "connect") {
+    // An integration these pages don't connect isn't found, for anyone, as reading it answers.
+    if (!isPageIntegration(change.integration))
+      return yield* new ConnectionStore.ConnectionNotFound({
+        companyId: viewer.company.id,
+        lookup: { integration: change.integration, handle: "" }
+      });
+    if (viewer.role !== "admin") return yield* index(viewer, new URLSearchParams(), forbidden);
+    return yield* connect(viewer, change.integration);
   }
-  if (change.kind !== "connect") return yield* act(viewer, change.id, change.kind);
-  if (!isPageIntegration(change.integration))
-    return yield* new ConnectionStore.ConnectionNotFound({
-      companyId: viewer.company.id,
-      lookup: { integration: change.integration, handle: "" }
-    });
-  return yield* connect(viewer, change.integration);
+  if (viewer.role !== "admin")
+    return yield* connectionPage(viewer, change.id, "overview", forbidden);
+  return yield* act(viewer, change.id, change.kind);
 });
 
 // ---------- GitHub's sign-in ----------
