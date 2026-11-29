@@ -51,9 +51,10 @@ const dayAgo = (companyId: string, roleId: string, ago: number) =>
   Effect.flatMap(
     SqlClient.SqlClient,
     (sql) => sql`INSERT INTO model_role_days
-      (company_id, role_id, day, calls, failures, input_tokens, output_tokens, unreported)
+      (company_id, role_id, day, calls, failures, input_tokens, output_tokens, input_unreported,
+        output_unreported)
       VALUES (${companyId}, ${roleId}, (now() AT TIME ZONE 'UTC')::date - ${ago}::int,
-        1, 0, 100, 10, 0)`
+        1, 0, 100, 10, 0, 0)`
   );
 
 const days = (roleId: string) =>
@@ -90,13 +91,14 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's week of calls", (it) => 
         yield* count(writer.id, false, 3, null);
         yield* count(unknown.id, true, null, null);
         const week = yield* store.modelRoleWeek(who.companyId);
-        // What was reported, and for how many calls something wasn't.
+        // What was reported on each side, and for how many calls that side wasn't.
         assert.deepStrictEqual(week.get(writer.id), {
           calls: 3,
           failures: 1,
           inputTokens: 13,
           outputTokens: 5,
-          unreported: 2
+          inputUnreported: 1,
+          outputUnreported: 2
         });
         // No provider reported a count: every call is unreported, which reads as unknown.
         assert.deepStrictEqual(week.get(unknown.id), {
@@ -104,7 +106,8 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's week of calls", (it) => 
           failures: 1,
           inputTokens: 0,
           outputTokens: 0,
-          unreported: 1
+          inputUnreported: 1,
+          outputUnreported: 1
         });
         // A role no call reached has no week at all.
         assert.isFalse(week.has(quiet.id));
@@ -160,7 +163,8 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's week of calls", (it) => 
           failures: 0,
           inputTokens: 102,
           outputTokens: 12,
-          unreported: 0
+          inputUnreported: 0,
+          outputUnreported: 0
         });
         assert.strictEqual(week.get(quiet.id)?.calls, 1);
         assert.isFalse((yield* store.modelRoleWeek(elsewhere.who.companyId)).has(theirs.id));
@@ -198,7 +202,8 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's week of calls", (it) => 
           failures: 1,
           inputTokens: 10,
           outputTokens: 5,
-          unreported: 1
+          inputUnreported: 1,
+          outputUnreported: 1
         });
         assert.deepStrictEqual(yield* days(writer.id), [0]);
       })

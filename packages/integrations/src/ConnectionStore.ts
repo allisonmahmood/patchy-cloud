@@ -716,15 +716,17 @@ export interface KeyCheck {
 }
 /**
  * A role's calls over its last seven UTC days, today included: every attempt Patchy counted,
- * those that returned no answer, the tokens providers reported, and how many calls a provider
- * reported no count for, so the totals say when they are only part of the calls.
+ * those that returned no answer, the tokens providers reported in and out, and, for each side,
+ * how many calls a provider reported no count for, so each total says when it is only part of
+ * the calls.
  */
 export interface RoleWeek {
   readonly calls: number;
   readonly failures: number;
   readonly inputTokens: number;
   readonly outputTokens: number;
-  readonly unreported: number;
+  readonly inputUnreported: number;
+  readonly outputUnreported: number;
 }
 /**
  * A provider's key as its check reads it, with the credential revision it was read at and the
@@ -1082,8 +1084,9 @@ export class ConnectionStore extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<string>, ConnectionError>;
     /**
      * Counts one model call to one of the company's roles on the database's UTC day, as a
-     * failure unless it answered, adding the tokens its provider reported, or one call it
-     * reported no count for; an id that isn't the company's role counts nothing. A role's first
+     * failure unless it answered, adding the tokens its provider reported on each side, or one
+     * call it reported no count for on that side; an id that isn't the company's role counts
+     * nothing. A role's first
      * call of a day drops the company's days older than the page shows. Never what was sent or
      * what came back.
      */

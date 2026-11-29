@@ -444,14 +444,16 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
           failures: 1,
           inputTokens: 5,
           outputTokens: 3,
-          unreported: 1
+          inputUnreported: 1,
+          outputUnreported: 1
         });
         assert.deepStrictEqual(week.get(scene.triage.id), {
           calls: 1,
           failures: 1,
           inputTokens: 0,
           outputTokens: 0,
-          unreported: 1
+          inputUnreported: 1,
+          outputUnreported: 1
         });
         assert.strictEqual(week.size, 2);
         // While the lane's writer is held, the call answers, and its count lands once released.
@@ -1607,7 +1609,14 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
         );
         assert.deepStrictEqual(
           (yield* scene.store.modelRoleWeek(scene.who.companyId)).get(scene.writer.id),
-          { calls: 1, failures: 0, inputTokens: 0, outputTokens: 3, unreported: 1 }
+          {
+            calls: 1,
+            failures: 0,
+            inputTokens: 0,
+            outputTokens: 3,
+            inputUnreported: 1,
+            outputUnreported: 0
+          }
         );
       }).pipe(Effect.scoped)
   );

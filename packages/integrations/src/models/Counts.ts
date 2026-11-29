@@ -1,15 +1,17 @@
 /**
  * The host's one lane for model roles' day counts, off every call's path: a settled attempt's
  * count is offered here and never waited on. `models.counts.inFlight` writers take counts in the
- * order they came, each holding one platform database connection for at most
- * `models.counts.deadline`, from waiting for the connection to the statement's end; past
- * `models.counts.waiting` counts waiting, a count is dropped. A count dropped, past its deadline
- * or refused by the database is a `model_count` wide event with its company, role and why, and
- * nothing else, so a day that reads low says so to an operator. When the host stops, the counts
- * still waiting are written within one deadline, best effort.
+ * order they came, each holding one platform database connection; `models.counts.deadline` after
+ * a count began waiting for its connection, its write is cancelled, and the driver releases the
+ * connection once the cancellation lands. Past `models.counts.waiting` counts waiting, a count
+ * is dropped. A count dropped, cancelled or refused by the database is a `model_count` wide
+ * event with its company, role and why, and nothing else, so a day that reads low says so to an
+ * operator. When the host stops, the lane takes no more counts and drops those still waiting,
+ * saying so, so it never holds more than its writers' connections: counts are best effort.
  */
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { DeploymentConfig } from "@patchy/limits";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -48,27 +50,42 @@ export const make = Effect.gen(function* () {
       },
       Effect.void
     );
+  // The write is interruptible where it runs, so its deadline cancels it, and stopping the
+  // lane interrupts it, whatever region it was started from. A failure is said missed; an
+  // interruption isn't a count's failure, so it ends the writer as it was meant to.
   const write = (count: Count) =>
     store.countModelCall(count).pipe(
+      Effect.interruptible,
       Effect.timeoutOrElse({
         duration: deadline,
         orElse: () => missed(count, "timeout")
       }),
-      Effect.exit,
-      Effect.flatMap((exit) =>
-        Exit.isFailure(exit) && !Exit.hasInterrupts(exit) ? missed(count, "failed") : Effect.void
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause) ? Effect.failCause(cause) : missed(count, "failed")
       )
     );
 
   for (let writer = 0; writer < writers; writer++)
-    yield* Effect.forkScoped(Effect.forever(Effect.flatMap(Queue.take(waiting), write)));
-  // Runs before the writers are interrupted: what still waits is written within one deadline.
+    yield* Effect.forkScoped(
+      Effect.interruptible(Effect.forever(Effect.flatMap(Queue.take(waiting), write)))
+    );
+  // Runs before the writers are interrupted: what still waits is taken and the queue shut in
+  // one step, so no count lands unsaid, and each is said dropped; a later offer is refused, so
+  // dropped too. Nothing new is written while the host stops.
   yield* Effect.addFinalizer(() =>
-    Queue.clear(waiting).pipe(
+    Effect.sync(() => {
+      const rest: Array<Count> = [];
+      while (true) {
+        const taken = Queue.takeUnsafe(waiting);
+        if (taken === undefined || Exit.isFailure(taken)) break;
+        rest.push(taken.value);
+      }
+      Queue.shutdownUnsafe(waiting);
+      return rest;
+    }).pipe(
       Effect.flatMap((rest) =>
-        Effect.forEach(rest, write, { concurrency: writers, discard: true })
-      ),
-      Effect.timeoutOrElse({ duration: deadline, orElse: () => Effect.void })
+        Effect.forEach(rest, (count) => missed(count, "dropped"), { discard: true })
+      )
     )
   );
 

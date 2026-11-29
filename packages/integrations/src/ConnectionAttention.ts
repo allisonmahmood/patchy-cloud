@@ -11,7 +11,7 @@ import { providerName } from "./models/View.js";
 /** A connection an admin has to act on: what's wrong, what it stops, and the one place that fixes it. */
 export interface Attention {
   readonly id: string;
-  /** `kind/handle`, as patches name it. */
+  /** `kind/handle`, as patches name it; a model provider, which no patch names, by its type. */
   readonly name: string;
   /** Its integration's mark, as Integrations draws it. */
   readonly mark: ProductMark;

@@ -122,18 +122,30 @@ const roleStatus = (role: ConnectionStore.ModelsConnection) =>
 export const callsPath = (id: string) => `${path}?calls=${encodeURIComponent(id)}`;
 
 /**
- * A role's last seven days in words: its calls, those that failed, and the tokens providers
- * reported, saying for how many calls none was, so a part never reads as the whole.
+ * One side of a week's tokens: its total as providers reported it, a zero included; unknown when
+ * none reported it; and, when only some did, for how many calls it is unknown, so a part never
+ * reads as the whole.
  */
+const sideWords = (week: ConnectionStore.RoleWeek, side: "in" | "out") => {
+  const [total, unreported] =
+    side === "in"
+      ? [week.inputTokens, week.inputUnreported]
+      : [week.outputTokens, week.outputUnreported];
+  if (unreported === week.calls) return `unknown ${side}`;
+  const known = `${View.tokenCount(total)} ${side}`;
+  return unreported === 0 ? known : `${known} (unknown for ${plural(unreported, "call")})`;
+};
+
+/** A role's last seven days in words: its calls, those that failed, and each side's tokens. */
 const weekWords = (week: ConnectionStore.RoleWeek) => ({
   calls: [
     plural(week.calls, "call"),
     ...(week.failures === 0 ? [] : [`${week.failures.toLocaleString("en-US")} failed`])
   ].join(" · "),
   tokens:
-    week.unreported === week.calls
+    week.inputUnreported === week.calls && week.outputUnreported === week.calls
       ? "Tokens unknown"
-      : `Tokens ${View.tokenCount(week.inputTokens)} in · ${View.tokenCount(week.outputTokens)} out${week.unreported === 0 ? "" : `, unknown for ${plural(week.unreported, "call")}`}`
+      : `Tokens ${sideWords(week, "in")} · ${sideWords(week, "out")}`
 });
 
 /**
@@ -309,7 +321,9 @@ export const callsDialog = (
       calls.list,
       calls.names,
       calls.logged,
-      week === undefined
+      // An empty list says no more than is known: none visible, when the week counted calls or
+      // couldn't be read.
+      records.week !== "unavailable" && week === undefined
         ? { tokens: true }
         : { tokens: true, empty: "None of its calls are visible to you" }
     )}`,

@@ -745,7 +745,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         const page = (yield* Pages.read(models, owner.user)).html;
         assert.include(page, "2 calls in 7 days");
         assert.include(page, `<a ${calls(writer.id)}>2 calls · 1 failed</a>`);
-        assert.include(page, "Tokens 1,200 in · 340 out, unknown for 1 call");
+        assert.include(page, "Tokens 1,200 in (unknown for 1 call) · 340 out (unknown for 1 call)");
         // Its menu opens the same calls, wherever its row's count isn't.
         assert.match(
           page,
@@ -764,7 +764,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.include(opened.html, "Calls to models/week-writer");
         assert.include(
           opened.html,
-          "Last 7 days: 2 calls · 1 failed. Tokens 1,200 in · 340 out, unknown for 1 call."
+          "Last 7 days: 2 calls · 1 failed. Tokens 1,200 in (unknown for 1 call) · 340 out (unknown for 1 call)."
         );
         assert.include(opened.html, '<h3 class="section-title">Latest calls</h3>');
         assert.include(opened.html, 'aria-label="Calls"');
@@ -859,6 +859,21 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
       assert.include(hidden, "Last 7 days: 5 calls. Tokens 5 in · 5 out.");
       assert.include(hidden, "None of its calls are visible to you");
       assert.notInclude(hidden, "No calls yet");
+      // One call whose provider reported its output alone: the known side shows, the other
+      // reads unknown, as the call's own row does.
+      const halved = yield* role("halved");
+      yield* store.countModelCall({
+        companyId: owner.company.id,
+        roleId: halved.id,
+        failed: false,
+        inputTokens: null,
+        outputTokens: 3
+      });
+      assert.include((yield* Pages.read(models, owner.user)).html, "Tokens unknown in · 3 out");
+      assert.include(
+        (yield* Pages.read(dialog(halved.id, "calls"), owner.user)).html,
+        "Last 7 days: 1 call. Tokens unknown in · 3 out."
+      );
       // A call ten days ago and none since: the week says none, and the list says it is the
       // latest calls, whenever they were.
       yield* called(older.id, "older-call", null);

@@ -1160,16 +1160,19 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             readonly failures: number;
             readonly inputTokens: string;
             readonly outputTokens: string;
-            readonly unreported: number;
+            readonly inputUnreported: number;
+            readonly outputUnreported: number;
           }>`SELECT calls, failures, input_tokens::text AS "inputTokens",
-              output_tokens::text AS "outputTokens", unreported
+              output_tokens::text AS "outputTokens", input_unreported AS "inputUnreported",
+              output_unreported AS "outputUnreported"
             FROM model_role_days WHERE role_id = ${scene.writer.id}`;
           assert.deepStrictEqual(day, {
             calls: 2,
             failures: 1,
             inputTokens: String(written.usage.inputTokens),
             outputTokens: String(written.usage.outputTokens),
-            unreported: 1
+            inputUnreported: 1,
+            outputUnreported: 1
           });
           // The role's calls as its admin opens them, both there.
           const dialog = yield* Pages.read(
@@ -1224,7 +1227,14 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
           );
           assert.deepStrictEqual(
             (yield* scene.connections.modelRoleWeek(scene.who.companyId)).get(scene.writer.id),
-            { calls: 1, failures: 0, inputTokens: 0, outputTokens: 3, unreported: 1 }
+            {
+              calls: 1,
+              failures: 0,
+              inputTokens: 0,
+              outputTokens: 3,
+              inputUnreported: 1,
+              outputUnreported: 0
+            }
           );
           // A request naming the company's provider, or the role under another handle, is
           // refused as a missing role, and no day row names either.
@@ -1247,6 +1257,11 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             yield* sql`SELECT role_id AS "roleId", calls FROM model_role_days
               WHERE company_id = ${scene.who.companyId}`,
             [{ roleId: scene.writer.id, calls: 1 }]
+          );
+          // Their rows name no connection, so neither lists under the role's calls.
+          assert.deepStrictEqual(
+            (yield* calls(scene.owner.user.id)).map((row) => row.connectionId),
+            [scene.writer.id, null, null]
           );
         })
     );
