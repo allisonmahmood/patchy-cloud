@@ -1,6 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Buffer counts UTF-8 bytes without allocating another encoded body.
 import { Buffer } from "node:buffer";
-import { FilePutUpload, limitRefusal, type HandlerKind, type RuntimeFailure } from "@patchy/api";
+import {
+  FilePutUpload,
+  limitRefusal,
+  type HandlerKind,
+  type IntegrationAccessReason,
+  type RuntimeFailure
+} from "@patchy/api";
 import * as GuestProtocol from "@patchy/api/guest";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Cryptography } from "@patchy/core";
@@ -368,7 +374,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             "access_denied",
             "This action only reads, so it can't change anything. The patch's builder can make it a write action."
           ),
-          details: { reason: "read_only_action" }
+          details: { reason: "read_only_action" satisfies IntegrationAccessReason }
         },
         403
       );
