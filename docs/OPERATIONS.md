@@ -1309,9 +1309,9 @@ connections. Raise it together with the compute's connection ceiling.
 Hosts and full company boxes each run at 1 vCPU and 2 GiB, and the hosts'
 `PATCHY_LIMITS_JSON` gives the fleet a budget of 24 vCPU with a floor of three warm
 full spares. [Small boxes](#small-boxes), half a vCPU for a one-member company, are
-on, with their default floor of two small spares beside the three full ones, so
-20 vCPU are left for bound boxes: 20 teams, 40 one-member companies or a mix. The
-account's Fargate On-Demand vCPU quota must cover the whole fleet budget, the four
+on, with their default floor of two small spares beside the three full ones.
+With both pools at their floors, 20 vCPU are left for bound boxes: 20 companies on
+full boxes, 40 on small boxes or a mix. The account's Fargate On-Demand vCPU quota must cover the whole fleet budget, the four
 hosts of a rolling deploy and the promote task: 24 + 4 + 1 = 29 vCPUs, inside the
 account's current 30. Fargate refuses a launch past the quota, so raising the
 budget or a task's size needs the quota raised first; the budget goes to 30 once
@@ -1785,7 +1785,8 @@ thirty. A full launch sends the request it always has; a small one adds only the
 task-level `cpu` and `memory` overrides. One switch, the `small_boxes` flag on the
 platform database's `execution_rollout` row, turns this on for every host at once,
 whatever release it runs, with no deploy. Production has had it on since
-2026-11-29; a new deployment starts with it off. While it is off, every claim is
+2026-11-29, and a release keeps whatever it is set to; a newly initialized fleet
+starts with it off. While it is off, every claim is
 full, the small spare target is zero, a wait recorded small counts as full demand,
 ready small spares are trimmed as surplus, and small tasks still starting are
 drained.
