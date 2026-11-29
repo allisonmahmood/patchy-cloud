@@ -684,6 +684,72 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
       30_000
     );
 
+    it.effect("Notion dev reads recheck access after waiting for a bot slot", () =>
+      Effect.gen(function* () {
+        const store = yield* ConnectionStore.ConnectionStore;
+        const sql = yield* SqlClient.SqlClient;
+        const source = yield* NotionSource.Source;
+        const slots = yield* ContractLimits.get("notion.calls.concurrent");
+        for (const change of ["denied", "removed"] as const) {
+          const connection = yield* store.connect({
+            companyId: DEV_SEED.companyId,
+            userId: DEV_SEED.userId,
+            integration: "notion",
+            handle: `notion-queued-${change}`,
+            description: "Queued Notion read",
+            credentials: NotionSource.connectSecret({
+              key: NotionDouble.internalToken,
+              access: "read"
+            })
+          });
+          if (connection.integration !== "notion") return assert.fail("Expected Notion");
+          const now = yield* Clock.currentTimeMillis;
+          const release = yield* Deferred.make<void>();
+          const holders = [];
+          for (let slot = 0; slot < slots; slot++) {
+            const entered = yield* Deferred.make<void>();
+            holders.push(
+              yield* source
+                .withSlot(
+                  connection.display.botId,
+                  now + 30_000
+                )(
+                  Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                )
+                .pipe(Effect.forkChild)
+            );
+            yield* Deferred.await(entered);
+          }
+          const waiting = yield* door({
+            op: "notion.listPeople",
+            connection: { id: connection.id, handle: connection.handle },
+            args: { limit: 1 }
+          }).pipe(Effect.forkChild);
+          yield* sql`SELECT 1 FROM runtime_calls WHERE connection_id = ${connection.id} AND outcome = 'pending'`.pipe(
+            Effect.repeat({ until: (rows) => rows.length > 0 }),
+            Effect.timeout("5 seconds")
+          );
+          if (change === "denied")
+            yield* sql`UPDATE connections SET audience_kind = 'teams' WHERE id = ${connection.id}`;
+          else yield* sql`DELETE FROM connections WHERE id = ${connection.id}`;
+          yield* Deferred.succeed(release, undefined);
+          for (const holder of holders) yield* Fiber.join(holder);
+          const response = yield* Fiber.join(waiting);
+          const refused = refusal(response.body);
+          assert.strictEqual(response.status, 403);
+          assert.deepInclude(refused, {
+            code: "access_denied",
+            details: { reason: change === "denied" ? "owner_cannot_use" : "connection_removed" }
+          });
+          assert.include(refused.error, `Notion connection ${connection.handle}`);
+          assert.include(
+            refused.error,
+            change === "denied" ? "A company admin can give you access" : "run patchy refresh"
+          );
+        }
+      })
+    );
+
     it.effect("Notion dev access refusals explain how to recover", () =>
       Effect.gen(function* () {
         const store = yield* ConnectionStore.ConnectionStore;

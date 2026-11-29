@@ -3,6 +3,8 @@ import { DEV_SEED } from "@patchy/auth/seed";
 import { RuntimeLog } from "@patchy/runtime";
 import * as Testing from "@patchy/sql/testing";
 import * as Deferred from "effect/Deferred";
+import * as TestClock from "effect/testing/TestClock";
+import * as Replacement from "./Replacement.js";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -101,6 +103,69 @@ const fixture = SqlConnectionStore.layer.pipe(
 );
 
 it.layer(fixture)("ConnectionStore", (it) => {
+  it.effect("rejects a Notion confirmation that expires while waiting for its save lock", () =>
+    Effect.gen(function* () {
+      const store = yield* ConnectionStore.ConnectionStore;
+      const sql = yield* SqlClient.SqlClient;
+      const connection = yield* store.connect({
+        ...who,
+        integration: "notion",
+        handle: "notion-expiring-confirmation",
+        description: "Expiry probe",
+        credentials: NotionSource.connectSecret({ key: NotionDouble.internalToken, access: "read" })
+      });
+      const target = identity(connection);
+      const lost = yield* store
+        .rotate({
+          ...target,
+          credentials: NotionSource.changeSecret({ key: NotionDouble.limitedToken })
+        })
+        .pipe(Effect.flip);
+      if (lost._tag !== "ConnectionLosesReach") return assert.fail("Expected reach confirmation");
+      const before = yield* sql`SELECT * FROM connections WHERE id = ${connection.id}`;
+      const snapshots =
+        yield* sql`SELECT * FROM connection_snapshots WHERE connection_id = ${connection.id}`;
+      const locked = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holder = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`SELECT id FROM connections WHERE id = ${connection.id} FOR UPDATE`;
+            yield* Deferred.succeed(locked, undefined);
+            yield* Deferred.await(release);
+          })
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(locked);
+      const replacing = yield* store
+        .rotate({ ...target, confirmation: Redacted.value(lost.confirmation) })
+        .pipe(Effect.result, Effect.forkChild);
+      // Wait for PostgreSQL to confirm that replacement reached the held row lock.
+      yield* sql`SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'
+          AND query ILIKE '%connections%' AND query ILIKE '%FOR UPDATE%'`.pipe(
+        Effect.repeat({ until: (rows) => rows.length > 0 }),
+        Effect.timeout("10 seconds"),
+        TestClock.withLive
+      );
+      yield* TestClock.adjust(Replacement.lifetime);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(holder);
+      const result = yield* Fiber.join(replacing);
+      assert.strictEqual(result._tag, "Failure");
+      if (result._tag === "Failure")
+        assert.strictEqual(result.failure._tag, "InvalidReplacementConfirmation");
+      assert.deepStrictEqual(
+        yield* sql`SELECT * FROM connections WHERE id = ${connection.id}`,
+        before
+      );
+      assert.deepStrictEqual(
+        yield* sql`SELECT * FROM connection_snapshots WHERE connection_id = ${connection.id}`,
+        snapshots
+      );
+    })
+  );
+
   it.effect("keeps Notion discovery atomic and revisions immutable through its lifecycle", () =>
     Effect.gen(function* () {
       const store = yield* ConnectionStore.ConnectionStore;
