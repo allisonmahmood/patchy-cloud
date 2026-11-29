@@ -1298,10 +1298,12 @@ it.layer(layer)("Models", (it) => {
           provider: { integration: "bedrock", handle: "main", status: "connected" }
         });
         assert.isTrue(ConnectionStore.serving(writer));
-        // A call's final read answers the region and both keys it was connected with.
+        // A call from a patch that declares the role reads the region and both keys it was
+        // connected with.
+        yield* declare(owner, "writer", writer);
         const call = yield* store.modelCall({
           companyId: who.companyId,
-          patchId: `${owner.company.handle}-none`,
+          patchId: `${owner.company.handle}-writer`,
           roleId: writer.id,
           key: true
         });
