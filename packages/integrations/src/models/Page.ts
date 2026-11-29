@@ -629,7 +629,8 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   const drawn = yield* store.roleForEdit(viewer.company.id, id);
   const role = drawn.role;
   // Whatever the store would refuse first is refused first: a stale form, then a provider that
-  // can't serve the role's kind, then a model it doesn't list, before this page asks anything.
+  // can't serve the role's kind, then a model it doesn't list where it lists them, then on
+  // OpenRouter a model its rule refuses, before this page asks anything.
   if (fields.revision !== drawn.revision) return yield* new ConnectionStore.ConnectionChanged({});
   const target = records.providers.find((item) => item.id === fields.providerId);
   if (target === undefined)
@@ -649,6 +650,17 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   const listed = Models.listedModels(target.integration, role.role.kind);
   if (listed !== undefined && !listed.includes(model))
     return yield* new ConnectionStore.ModelNotServed({ kind: role.role.kind, models: listed });
+  // On OpenRouter, an id no provider names a model by reads as the store's own refusal of one,
+  // as on Add role, and one its rule refuses in that reason's words, never asked about.
+  if (target.integration === "openrouter") {
+    if (!Models.isModelId(model)) return yield* new ConnectionStore.InvalidModelId({});
+    const unmapped = Models.ineligible(target.integration, model);
+    if (unmapped !== undefined)
+      return yield* new ConnectionStore.InvalidModelId({
+        provider: target.integration,
+        reason: unmapped
+      });
+  }
   // Moving to another type of provider with the model unchanged asks once whether that is its
   // name there too; sent back for the same provider, the answer stands. A role on a provider
   // this host doesn't know had its model cleared from the form already.

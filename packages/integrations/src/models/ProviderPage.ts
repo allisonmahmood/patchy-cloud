@@ -8,6 +8,7 @@ import * as AzureOpenAiPage from "./AzureOpenAiPage.js";
 import * as BedrockPage from "./BedrockPage.js";
 import * as Models from "./Models.js";
 import * as OpenAiPage from "./OpenAiPage.js";
+import * as OpenRouterPage from "./OpenRouterPage.js";
 
 /**
  * What the Models page says about one model provider; the page around it is the same for every
@@ -39,7 +40,8 @@ export const pages: { readonly [P in Models.Provider]: ProviderPage } = {
   openai: OpenAiPage.page,
   anthropic: AnthropicPage.page,
   "azure-openai": AzureOpenAiPage.page,
-  bedrock: BedrockPage.page
+  bedrock: BedrockPage.page,
+  openrouter: OpenRouterPage.page
 };
 
 /** Models as the Integrations catalogue offers it to admins: Connect opens its own page. */

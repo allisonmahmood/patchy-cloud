@@ -135,14 +135,14 @@ it.layer(Platform)("scenarios", (it) => {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* fs.makeTempDirectoryScoped();
-        const write = (name: string, model: string, provider = "openai") =>
+        const write = (name: string, model: string, provider = "openai", kind = "decision") =>
           Effect.andThen(
             fs.makeDirectory(path.join(root, "scenarios", name), { recursive: true }),
             fs.writeFileString(
               path.join(root, "scenarios", name, "scenario.json"),
               `{"company":{"name":"Roles","handle":"roles"},"publisher":"a",
               "people":[{"key":"a","name":"A","email":"a@roles.example","role":"admin"}],
-              "models":[{"handle":"triage","kind":"decision","description":"Routes","provider":"${provider}","model":"${model}"}],
+              "models":[{"handle":"triage","kind":"${kind}","description":"Routes","provider":"${provider}","model":"${model}"}],
               "patches":[{"repo":"desk","tier":2,"description":"Desk","connections":["models/triage"]}]}`
             )
           );
@@ -160,6 +160,25 @@ it.layer(Platform)("scenarios", (it) => {
         yield* write("aws", "gpt-6-luna", "bedrock");
         const converse = yield* Effect.flip(loadScenario(root, "aws"));
         expect(converse.message).toContain("on bedrock, which has no decision models");
+        // On OpenRouter any decision model by its author and slug, and nothing the store refuses.
+        yield* write("router", "typesafe/jev-1.14", "openrouter");
+        expect((yield* loadScenario(root, "router")).scenario.models).toHaveLength(1);
+        yield* write("unrouted", "jev-1.14", "openrouter");
+        const misnamed = yield* Effect.flip(loadScenario(root, "unrouted"));
+        expect(misnamed.message).toContain("isn't how openrouter names a model");
+        // The store's rule whole: no router and no web search, in any case.
+        yield* write("own", "OpenRouter/Auto", "openrouter", "text");
+        const own = yield* Effect.flip(loadScenario(root, "own"));
+        expect(own.message).toContain("OpenRouter's own routers and tools");
+        yield* write("auto", "openai/auto", "openrouter", "text");
+        const routed = yield* Effect.flip(loadScenario(root, "auto"));
+        expect(routed.message).toContain("a role needs one model, not a router");
+        yield* write("online", "openai/gpt-5-mini:ONLINE", "openrouter", "text");
+        const searching = yield* Effect.flip(loadScenario(root, "online"));
+        expect(searching.message).toContain(":online");
+        // The rule is OpenRouter's alone: another provider's id loads as it did before it.
+        yield* write("spaced", "claude haiku 5 5", "anthropic", "text");
+        expect((yield* loadScenario(root, "spaced")).scenario.models).toHaveLength(1);
       }).pipe(Effect.scoped)
   );
 

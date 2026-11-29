@@ -12,6 +12,7 @@ catalog:
   "@effect/ai-amazon-bedrock": 4.1.4
   "@effect/ai-anthropic": 4.1.4
   "@effect/ai-openai": 4.1.4
+  "@effect/ai-openai-compat": 4.1.4
   "@effect/platform-node": 4.1.4
   "@effect/sql-pg": 4.1.4
   "@effect/sql-pglite": 4.1.4
@@ -35,6 +36,7 @@ overrides:
   "@effect/ai-amazon-bedrock": "catalog:"
   "@effect/ai-anthropic": "catalog:"
   "@effect/ai-openai": "catalog:"
+  "@effect/ai-openai-compat": "catalog:"
   "@effect/platform-node": "catalog:"
   "@effect/sql-pg": "catalog:"
   "@effect/sql-pglite": "catalog:"
