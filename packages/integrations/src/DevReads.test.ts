@@ -993,18 +993,57 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           args: { padding: "x".repeat(registry["runtime.github.bytes"].default + 1) }
         });
         assert.strictEqual(oversized.status, 413);
+        // An operation no wire table has: its name is the caller's, so it is never a dimension.
+        const unknown = yield* door({
+          op: "acmepayroll.EmployeeName",
+          connection: { id: desks.support.id, handle: desks.support.handle },
+          args: {}
+        });
+        assert.strictEqual(unknown.status, 400);
+        // The attachment route serves only staging, so its oversized body is still that call.
+        const url = `${yield* origin}/api/connections/dev-attachment`;
+        const attachment = yield* Effect.promise(async (signal) => {
+          const response = await fetch(url, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${DEV_SEED.token}`,
+              "content-type": "application/json"
+            },
+            body: JSON.stringify({
+              op: "imap.stageAttachment",
+              connection: { id: desks.support.id, handle: desks.support.handle },
+              args: { padding: "x".repeat(registry["runtime.imap.bytes"].default + 1) }
+            }),
+            signal
+          });
+          return response.status;
+        });
+        assert.strictEqual(attachment, 413);
         const recorded = yield* Effect.gen(function* () {
           while (true) {
             const found = integrationEvents
               .slice(before)
               .filter((event) => event.type === "integration" && event.door === "dev");
-            if (found.length >= 3) return found;
+            if (found.length >= 5) return found;
             yield* Effect.sleep("10 millis");
           }
         }).pipe(Effect.timeout("1 second"));
-        assert.lengthOf(recorded, 3);
+        assert.lengthOf(recorded, 5);
         assert.deepInclude(recorded[2], {
           operation: "github.listRepos",
+          outcome: "failure",
+          code: "too_large"
+        });
+        assert.deepInclude(recorded[3], {
+          integration: "unknown",
+          operation: "unknown",
+          outcome: "failure",
+          code: "invalid_request"
+        });
+        assert.notInclude(JSON.stringify(recorded[3]), "acmepayroll");
+        assert.deepInclude(recorded[4], {
+          integration: "imap",
+          operation: "imap.stageAttachment",
           outcome: "failure",
           code: "too_large"
         });
