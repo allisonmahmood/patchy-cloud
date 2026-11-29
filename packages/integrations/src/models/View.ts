@@ -296,9 +296,10 @@ export const callsDialog = (
     id: "models-dialog",
     title: `Calls to ${roleName(role)}`,
     closeHref: path,
-    size: "lg",
+    size: "wide",
     body: `<p class="prose">${escapeHtml(summary)}</p>${View.callsTable(calls.list, calls.names, calls.logged, { tokens: true })}`,
-    foot: linkButton("Close", path, { autofocus: true })
+    // Nothing here to fill in: focus starts at the top, with the latest calls in sight.
+    foot: linkButton("Close", path)
   });
 };
 
