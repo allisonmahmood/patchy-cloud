@@ -317,6 +317,7 @@ it.layer(services, { excludeTestServices: true, timeout: 90_000 })(
           assert.deepStrictEqual(refusal(yield* read(ben, "forceRow")), {
             code: "access_denied",
             from: "patchy",
+            details: { reason: "read_only_action" },
             message:
               "This action only reads, so it can't change anything. The patch's builder can make it a write action."
           });
