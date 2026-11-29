@@ -5,6 +5,7 @@ import { expect, it } from "@effect/vitest";
 import * as GuestProtocol from "@patchy/api/guest";
 import * as Management from "@patchy/api/management";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Fiber from "effect/Fiber";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Supervisor from "./supervisor.js";
@@ -193,7 +194,7 @@ const make = (target: Host) =>
 const bindVersion = (supervisor: Supervisor.Supervisor["Service"], versionId: string) =>
   supervisor.bind({ companyId: "com_writes", bindingEpoch: 1, bundle: bundle(versionId) });
 
-const layers = [FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer];
+const layers = Layer.mergeAll(FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer);
 const returned = (reply: GuestProtocol.InvokeReply) => {
   if (reply.outcome !== "returned") throw new Error("Guest did not return");
   return reply;

@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CURRENT_RELEASE, WIRE_VERSION } from "@patchy/api";
+import { CURRENT_RELEASE, WIRE_VERSION, encodeRecent, decodeRecent } from "@patchy/api";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Directory, Teams } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
@@ -1387,7 +1387,10 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
 
   it.effect("records a send's subject and recipients, never a body or search text", () =>
     Effect.sync(() => {
-      const resource = Operations.recorded.resource;
+      const resource = (args: unknown) => {
+        const parts = Operations.operations.write.recent.parts(args);
+        return parts.length === 0 ? null : decodeRecent(encodeRecent(parts));
+      };
       assert.strictEqual(
         resource({
           connection: "inbox",
@@ -1427,6 +1430,13 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
       assert.strictEqual(
         resource({ operation: "messages.search", input: { text: "SENTINEL" } }),
         "messages.search"
+      );
+      assert.strictEqual(
+        resource({
+          operation: "messages.reply",
+          input: { id: "msg_valid", cc: ["bad\n@customer.example", "valid@customer.example"] }
+        }),
+        "messages.reply msg_valid cc valid@customer.example"
       );
       assert.isNull(resource("not an object"));
     })
@@ -1614,5 +1624,95 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
         assert.strictEqual((yield* refused(effect)).code, code, what);
       assert.deepStrictEqual(pidgeon.requests, []);
     })
+  );
+  it.effect(
+    "a queued write reloads access, pause, owner and viewer before any key decryption",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        for (const changed of ["access", "paused", "owner", "viewer", "target"] as const) {
+          let decrypts = 0;
+          let ownerAllowed = true;
+          let viewerAllowed = true;
+          let waiting = false;
+          const loaded = yield* Deferred.make<void>();
+          const { call, pidgeon, send, store, ours } = yield* setup((original) => ({
+            ...original,
+            get: (...args) =>
+              original
+                .get(...args)
+                .pipe(
+                  Effect.tap(() => (waiting ? Deferred.succeed(loaded, undefined) : Effect.void))
+                ),
+            poolCredentials: (...args) =>
+              Effect.suspend(() => {
+                decrypts++;
+                return original.poolCredentials(...args);
+              }),
+            ownerCanUse: (...args) =>
+              Effect.suspend(() =>
+                ownerAllowed ? original.ownerCanUse(...args) : Effect.succeed(false)
+              )
+          }));
+          const labels = PidgeonTest.route("GET", `/email/inboxes/${ours}/labels`);
+          const release = yield* Deferred.make<void>();
+          pidgeon.hold(labels, release, 4);
+          const holding = yield* Effect.forEach(Array.from({ length: 4 }), () =>
+            call("pidgeon.read", "labels.list", {}).pipe(Effect.forkChild)
+          );
+          yield* eventually(() => pidgeon.requests.length === 4);
+          const before = decrypts;
+          waiting = true;
+          const queued = yield* call(
+            "pidgeon.write",
+            "messages.send",
+            {
+              to: ["ana@customer.example"],
+              subject: "Hello",
+              text: "Received",
+              idempotencyKey: `queued-${changed}-001`
+            },
+            {
+              binding: binding(send, {
+                reauthorize: Effect.suspend(() =>
+                  viewerAllowed ? Effect.succeed(viewer) : Effect.fail(new Runtime.AccessDenied({}))
+                )
+              })
+            }
+          ).pipe(Effect.result, Effect.forkChild);
+          yield* Deferred.await(loaded);
+          assert.strictEqual(decrypts, before, changed);
+          if (changed === "access")
+            yield* sql`UPDATE connections SET display = jsonb_set(display, '{access}', '"read"') WHERE id = ${send.id}`;
+          if (changed === "paused") yield* store.disconnect({ ...who, id: send.id });
+          if (changed === "owner") ownerAllowed = false;
+          if (changed === "viewer") viewerAllowed = false;
+          if (changed === "target")
+            yield* sql`UPDATE connections SET display = jsonb_set(display, '{inboxId}', '"other-inbox"') WHERE id = ${send.id}`;
+          yield* Deferred.succeed(release, undefined);
+          yield* Effect.forEach(holding, Fiber.join);
+          const result = yield* Fiber.join(queued);
+          assert.strictEqual(result._tag, "Failure", changed);
+          if (result._tag !== "Failure") return;
+          const failure = Runtime.toFailure(result.failure);
+          assert.strictEqual(
+            failure.code,
+            changed === "target" ? "source_unavailable" : "access_denied"
+          );
+          if (changed !== "viewer")
+            assert.deepInclude(failure.details, {
+              reason:
+                changed === "access"
+                  ? "read_only_connection"
+                  : changed === "paused"
+                    ? "connection_paused"
+                    : changed === "owner"
+                      ? "owner_cannot_use"
+                      : "connection_changed"
+            });
+          assert.strictEqual(decrypts, before, changed);
+          assert.strictEqual(pidgeon.requests.length, 4, changed);
+        }
+      })
   );
 });

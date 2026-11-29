@@ -7,3 +7,6 @@ packages/core/src/generated/
 scripts/dev/eval-calibration/
 # A patch page built with an older patchy/hotkeys, kept exactly as built.
 test/browser-tier1/hotkeys-0.38.html
+
+# Frozen released guest used to prove strict old-client compatibility.
+packages/integrations/src/pidgeon/test/guest-0.47.0.mjs

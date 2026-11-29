@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -608,6 +609,35 @@ it.layer(tier2, { excludeTestServices: true, timeout: 60_000 })(
             patchIds: ["pidgeonoutcome"]
           });
           assert.deepStrictEqual(again, rows);
+        }).pipe(Effect.scoped),
+      60_000
+    );
+  }
+);
+
+it.layer(tier2, { excludeTestServices: true, timeout: 60_000 })(
+  "released Pidgeon guest compatibility",
+  (it) => {
+    it.effect(
+      "the frozen 0.47 guest accepts additive outcomes and relays the original write refusal",
+      () =>
+        Effect.gen(function* () {
+          const { handlers: built, pidgeon } = yield* handlers;
+          const frozen = readFileSync(new URL("./test/guest-0.47.0.mjs", import.meta.url), "utf8");
+          const invoke = yield* RuntimeTest.invoker(built, sendBinding(), frozen);
+          pidgeon.fault(PidgeonTest.route("POST", /\/send$/), { lost: true });
+          const failure = Runtime.toFailure(
+            yield* invoke("mail.send", { draft: "legacy-outcome-001" }).pipe(Effect.flip)
+          );
+          assert.deepInclude(failure, {
+            code: "idempotency_conflict",
+            operation: "pidgeon.write",
+            details: { reason: "unconfirmed", applied: "unknown" }
+          });
+          assert.strictEqual(
+            pidgeon.requests.filter(PidgeonTest.route("POST", /\/send$/)).length,
+            1
+          );
         }).pipe(Effect.scoped),
       60_000
     );

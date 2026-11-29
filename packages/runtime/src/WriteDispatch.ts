@@ -3,10 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Binding from "./Binding.js";
 
 /** Facts about one callback's consequential write, retained until its reply is prepared. */
-export interface State {
-  state: "undispatched" | "pending" | "refused";
-  uncertain: boolean;
-}
+export type State = NonNullable<Binding.Binding["Service"]["integrationDispatch"]>;
 
 export const applied = (dispatch: State | undefined): false | "unknown" =>
   dispatch?.uncertain === true || dispatch?.state === "pending" ? "unknown" : false;

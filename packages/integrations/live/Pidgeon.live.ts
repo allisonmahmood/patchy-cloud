@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as ConnectionStore from "../src/ConnectionStore.js";
+import * as Source from "../src/pidgeon/Source.js";
 import * as Keys from "../src/pidgeon/Keys.js";
 import * as Page from "../src/pidgeon/Page.js";
 import * as SqlConnectionStore from "../src/SqlConnectionStore.js";
