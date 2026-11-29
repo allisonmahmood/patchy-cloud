@@ -35,10 +35,21 @@ export interface Admitted<C, K> {
 export interface Held<C, K, S> extends Admitted<C, K> {
   readonly session: S;
 }
+/** What a row's check knows of its call before anything else runs: the declared connection. */
+export interface PlanContext {
+  readonly companyId: string;
+  readonly patchId: string | null;
+  readonly connectionId: string;
+}
 export interface Row<C, K, S, I, E, R, P = void> {
   readonly output: WireCodec;
   readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>;
   readonly plan?: (snapshot: ConnectionStore.Metadata, input: I) => Effect.Effect<P, E, R>;
+  /**
+   * Checks that need no snapshot, run first: before the connection loads and before anything can
+   * refuse the call. Nothing is sent.
+   */
+  readonly check?: (input: I, context: PlanContext) => Effect.Effect<void, E, R>;
   readonly run: (
     held: Held<C, K, S>,
     input: I,
@@ -178,9 +189,15 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
       return yield* new Access.ConnectionRemoved(fields);
     return found as C;
   });
+  const row = integration.operations[op];
+  const planning: PlanContext = {
+    companyId: target.companyId,
+    patchId: context.patchId,
+    connectionId: target.connection.id
+  };
+  if (row.check !== undefined) yield* row.check(input, planning).pipe(Effect.mapError(row.failure));
   const first = yield* load;
   if (first.status !== "connected") return yield* new Access.ConnectionPaused(fields);
-  const row = integration.operations[op];
   let planned: Plan | undefined;
   if (row.plan !== undefined) {
     // Snapshots are immutable and outlive their connection, so a missing one is a missing

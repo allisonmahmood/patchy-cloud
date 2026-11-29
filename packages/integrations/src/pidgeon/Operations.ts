@@ -545,6 +545,41 @@ export const draftKey = (connectionId: string, patchId: string, draft: string) =
     cryptography.sha256(JSON.stringify(["pidgeon.send", connectionId, patchId, draft]))
   );
 
+/** The states in which no attempt under a draft key has issued its send. */
+const unsent: ReadonlySet<Ledger.State> = new Set(["writing", "drafted", "refused"]);
+/**
+ * A send or reply that an earlier attempt under its draft key may have sent is marked before
+ * anything can refuse it, so every refusal on the call says the email may have left. A row of
+ * another email says nothing of this one. The row is only read; one that can't be read can't rule
+ * an earlier send out.
+ */
+const earlierSend = (write: PidgeonWriteInput, context: Call.PlanContext) => {
+  const { companyId, patchId, connectionId } = context;
+  if (
+    (write.operation !== "messages.send" && write.operation !== "messages.reply") ||
+    patchId === null
+  )
+    return Effect.void;
+  return Effect.gen(function* () {
+    const store = yield* ConnectionStore.ConnectionStore;
+    const found = yield* store.readDraft({
+      companyId,
+      connectionId,
+      draft: yield* draftKey(connectionId, patchId, write.input.idempotencyKey),
+      now: yield* Clock.currentTimeMillis
+    });
+    if (
+      found !== undefined &&
+      !unsent.has(found.state) &&
+      found.digest === (yield* digestOf(write))
+    )
+      yield* uncertain;
+  }).pipe(
+    Effect.catch(() => uncertain),
+    unresolved
+  );
+};
+
 const DAY_MS = 86_400_000;
 /** Pidgeon's refusals of a send that say nothing left, so the draft key is free again. */
 const nothingLeft = (error: Source.CallError | Runtime.SourceUnavailable) =>
@@ -1198,6 +1233,7 @@ export const operations: Call.Rows<
     PidgeonSnapshot
   >({
     output: Schema.Json,
+    check: earlierSend,
     run: (held, args, context) =>
       writeOne(
         { inbox: held, patchId: context.patchId!, deadline: context.deadline },
