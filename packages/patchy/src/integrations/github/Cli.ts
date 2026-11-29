@@ -1,4 +1,5 @@
 import type { ConnectionDetail } from "@patchy/api";
+import type { Cli, Satisfies } from "../../integrationFacets.js";
 
 export const label = "GitHub";
 export const skill = "patchy-github";
@@ -20,3 +21,5 @@ export const detailLines = (
     )
   ];
 };
+
+export type Facet = Satisfies<Cli<"github">, typeof import("./Cli.js")>;

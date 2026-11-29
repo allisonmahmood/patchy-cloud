@@ -1,10 +1,6 @@
 import { createImapClient } from "../../imap.js";
-import type { Json } from "../../config.js";
-export const createClient = (
-  connection: string,
-  call: (op: string, args: Readonly<Record<string, unknown>>) => Promise<Json>,
-  _invalidRequest: (message: string) => never
-) => {
-  void _invalidRequest;
-  return createImapClient(connection, call);
-};
+import type { Guest, Satisfies } from "../../integrationFacets.js";
+export const createClient: Guest["createClient"] = (connection, call) =>
+  createImapClient(connection, call);
+
+export type Facet = Satisfies<Guest, typeof import("./Guest.js")>;

@@ -2,7 +2,9 @@ import {
   ConnectionStore,
   ConnectionStoreDev,
   PostgresDev,
-  PostgresExecution
+  PostgresExecution,
+  PostgresOperations,
+  readHandlers
 } from "@patchy/integrations/dev";
 import * as Context from "effect/Context";
 import * as FileSystem from "effect/FileSystem";
@@ -12,21 +14,12 @@ import type { FixtureOptions } from "../../integrationDev.js";
 import { checkedPath } from "../../devPaths.js";
 import { FixtureMissing } from "../../devFixture.js";
 import { postgresWire, type DeclarationMetadata } from "@patchy/api";
-import {
-  readHandlers,
-  PostgresOperations,
-  type DevDoor,
-  type Simulated
-} from "@patchy/integrations/dev";
 import * as Effect from "effect/Effect";
-export const handlers = Effect.fn("PostgresDev.handlers")(function* (
-  _instance: DevDoor.Instance,
-  _connections: (typeof DeclarationMetadata.Type)["postgres"],
-  _simulated: (write: Simulated) => Effect.Effect<void>
-) {
-  void _simulated;
-  void _connections;
-  void _instance;
+import type { Dev } from "../../integrationDev.js";
+import type { Satisfies } from "../../integrationFacets.js";
+
+/** Postgres reads run against the local fixture database, never the company's. */
+export const handlers = Effect.fn("PostgresDev.handlers")(function* () {
   return yield* readHandlers(postgresWire, { fixture: yield* PostgresOperations.makeHandlers });
 });
 
@@ -103,3 +96,5 @@ export const prepare = Effect.fn("PostgresDev.prepare")(function* (
 
   return { connections: [...locals.values()], layer: postgres };
 });
+
+export type Facet = Satisfies<Dev<"postgres">, typeof import("./Dev.js")>;

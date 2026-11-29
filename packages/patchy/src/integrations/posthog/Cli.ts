@@ -1,4 +1,5 @@
 import type { ConnectionDetail } from "@patchy/api";
+import type { Cli, Satisfies } from "../../integrationFacets.js";
 
 export const label = "PostHog";
 export const skill = "patchy-posthog";
@@ -27,3 +28,5 @@ export const detailLines = (
     ...properties("Person properties", snapshot.personProperties)
   ];
 };
+
+export type Facet = Satisfies<Cli<"posthog">, typeof import("./Cli.js")>;

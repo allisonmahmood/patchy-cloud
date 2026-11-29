@@ -7,77 +7,83 @@ import * as Imap from "./integrations/imap/Dev.js";
 import * as Github from "./integrations/github/Dev.js";
 import * as Notion from "./integrations/notion/Dev.js";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import type { DeclarationMetadata } from "@patchy/api";
 import type { DevDoor, Simulated } from "@patchy/integrations/dev";
+import type { DevModule, FixtureOptions } from "./integrationDev.js";
+import type { IntegrationName } from "./integrationNames.generated.js";
+const postgres: DevModule<"postgres", typeof Postgres> = Postgres;
+const posthog: DevModule<"posthog", typeof PostHog> = PostHog;
+const pidgeon: DevModule<"pidgeon", typeof Pidgeon> = Pidgeon;
+const attio: DevModule<"attio", typeof Attio> = Attio;
+const imap: DevModule<"imap", typeof Imap> = Imap;
+const github: DevModule<"github", typeof Github> = Github;
+const notion: DevModule<"notion", typeof Notion> = Notion;
 export const integrationDevHandlers = Effect.fn("IntegrationDev.handlers")(function* (
   instance: DevDoor.Instance,
   metadata: typeof DeclarationMetadata.Type,
   simulated: (write: Simulated) => Effect.Effect<void>
 ) {
   return {
-    ...(yield* Postgres.handlers(instance, metadata.postgres, simulated)),
-    ...(yield* PostHog.handlers(instance, metadata.posthog, simulated)),
-    ...(yield* Pidgeon.handlers(instance, metadata.pidgeon, simulated)),
-    ...(yield* Attio.handlers(instance, metadata.attio, simulated)),
-    ...(yield* Imap.handlers(instance, metadata.imap, simulated)),
-    ...(yield* Github.handlers(instance, metadata.github, simulated)),
-    ...(yield* Notion.handlers(instance, metadata.notion, simulated))
+    ...(yield* postgres.handlers(instance, metadata.postgres, simulated)),
+    ...(yield* posthog.handlers(instance, metadata.posthog, simulated)),
+    ...(yield* pidgeon.handlers(instance, metadata.pidgeon, simulated)),
+    ...(yield* attio.handlers(instance, metadata.attio, simulated)),
+    ...(yield* imap.handlers(instance, metadata.imap, simulated)),
+    ...(yield* github.handlers(instance, metadata.github, simulated)),
+    ...(yield* notion.handlers(instance, metadata.notion, simulated))
   };
 });
-
-import * as Layer from "effect/Layer";
-import type { IntegrationName } from "./integrationNames.generated.js";
-import type { FixtureOptions } from "./integrationDev.js";
 export const integrationFixturePaths = (
   kind: IntegrationName,
   handle: string
 ): readonly string[] => {
   switch (kind) {
     case "postgres":
-      return Postgres.fixturePaths(handle);
+      return postgres.fixturePaths(handle);
     case "posthog":
-      return PostHog.fixturePaths(handle);
+      return posthog.fixturePaths(handle);
     case "pidgeon":
-      return Pidgeon.fixturePaths(handle);
+      return pidgeon.fixturePaths(handle);
     case "attio":
-      return Attio.fixturePaths(handle);
+      return attio.fixturePaths(handle);
     case "imap":
-      return Imap.fixturePaths(handle);
+      return imap.fixturePaths(handle);
     case "github":
-      return Github.fixturePaths(handle);
+      return github.fixturePaths(handle);
     case "notion":
-      return Notion.fixturePaths(handle);
+      return notion.fixturePaths(handle);
   }
 };
 export const prepareIntegrationResources = Effect.fn("IntegrationDev.prepare")(function* (
   metadata: typeof DeclarationMetadata.Type,
   options: FixtureOptions
 ) {
-  const postgres = yield* Postgres.prepare(metadata.postgres, options);
-  const posthog = yield* PostHog.prepare(metadata.posthog, options);
-  const pidgeon = yield* Pidgeon.prepare(metadata.pidgeon, options);
-  const attio = yield* Attio.prepare(metadata.attio, options);
-  const imap = yield* Imap.prepare(metadata.imap, options);
-  const github = yield* Github.prepare(metadata.github, options);
-  const notion = yield* Notion.prepare(metadata.notion, options);
+  const postgresResources = yield* postgres.prepare(metadata.postgres, options);
+  const posthogResources = yield* posthog.prepare(metadata.posthog, options);
+  const pidgeonResources = yield* pidgeon.prepare(metadata.pidgeon, options);
+  const attioResources = yield* attio.prepare(metadata.attio, options);
+  const imapResources = yield* imap.prepare(metadata.imap, options);
+  const githubResources = yield* github.prepare(metadata.github, options);
+  const notionResources = yield* notion.prepare(metadata.notion, options);
   return {
     connections: [
-      ...postgres.connections,
-      ...posthog.connections,
-      ...pidgeon.connections,
-      ...attio.connections,
-      ...imap.connections,
-      ...github.connections,
-      ...notion.connections
+      ...postgresResources.connections,
+      ...posthogResources.connections,
+      ...pidgeonResources.connections,
+      ...attioResources.connections,
+      ...imapResources.connections,
+      ...githubResources.connections,
+      ...notionResources.connections
     ],
     layer: Layer.mergeAll(
-      postgres.layer,
-      posthog.layer,
-      pidgeon.layer,
-      attio.layer,
-      imap.layer,
-      github.layer,
-      notion.layer
+      postgresResources.layer,
+      posthogResources.layer,
+      pidgeonResources.layer,
+      attioResources.layer,
+      imapResources.layer,
+      githubResources.layer,
+      notionResources.layer
     )
   };
 });

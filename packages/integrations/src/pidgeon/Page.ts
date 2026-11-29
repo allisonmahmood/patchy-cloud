@@ -6,6 +6,7 @@ import * as View from "../ConnectionsView.js";
 import * as Fields from "../Fields.js";
 import * as Keys from "./Keys.js";
 import * as Source from "./Source.js";
+import type * as Facets from "../IntegrationFacets.js";
 
 /**
  * What the connections pages say about Pidgeon; the layout around it is every integration's. The
@@ -364,3 +365,5 @@ export const connectionAbout: (
   attention: attention(connection),
   tag: tag(connection)
 });
+
+export type Facet = Facets.Satisfies<Facets.Page, typeof import("./Page.js")>;

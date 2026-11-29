@@ -11,3 +11,8 @@ export const detail = Schema.Struct({
   paused: Schema.optionalKey(Schema.Struct({ at: Schema.String }))
 });
 export const metadata = IntegrationSchema.optionalMetadata(declaration, snapshot);
+
+export type Facet = IntegrationSchema.Satisfies<
+  IntegrationSchema.Registration<"imap">,
+  typeof import("./imapRegistration.js")
+>;

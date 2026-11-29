@@ -56,8 +56,6 @@ export const columns = (sql: SqlClient.SqlClient): Statement.Fragment => sql`,
   FROM github_installations i WHERE connections.integration = 'github'
    AND i.installation_id = (connections.display->>'installationId')::bigint) AS "suspendedAt"`;
 
-/** Preserve this provider's released dev-door refusal wording. */
-
 export type Facet = Facets.Satisfies<
   Facets.Registration<"github">,
   typeof import("./Registration.js")

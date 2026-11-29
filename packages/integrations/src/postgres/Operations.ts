@@ -30,6 +30,7 @@ import {
 } from "./Mapping.js";
 import type { Column, Relation, Snapshot } from "@patchy/api/postgres-snapshot";
 import { target } from "./Registration.js";
+import type * as Facets from "../IntegrationFacets.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "PostgresConnectionNotDeclared",
@@ -685,3 +686,5 @@ export const makeHandlers = Effect.gen(function* () {
 
 /** Postgres reads use local fixtures, never the live development door. */
 export const devReads = {};
+
+export type Facet = Facets.Satisfies<Facets.Operations, typeof import("./Operations.js")>;

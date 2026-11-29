@@ -1,5 +1,6 @@
 import type { ConnectionDetail } from "@patchy/api";
 import * as Output from "../../Output.js";
+import type { Cli, Satisfies } from "../../integrationFacets.js";
 
 export const label = "Attio";
 export const skill = "patchy-attio";
@@ -35,3 +36,5 @@ export const detailLines = (
     )
   ];
 };
+
+export type Facet = Satisfies<Cli<"attio">, typeof import("./Cli.js")>;

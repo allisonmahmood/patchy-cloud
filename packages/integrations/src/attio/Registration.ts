@@ -41,8 +41,6 @@ export const describeDetail = (
 
 export const columns: (sql: SqlClient.SqlClient) => Statement.Fragment = (sql) => sql``;
 
-/** Preserve this provider's released dev-door refusal wording. */
-
 export type Facet = Facets.Satisfies<
   Facets.Registration<"attio">,
   typeof import("./Registration.js")

@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Source from "./Source.js";
 import * as Simple from "../SimpleLifecycle.js";
+import type * as Facets from "../IntegrationFacets.js";
 
 export const make = Effect.gen(function* () {
   const source = yield* Source.Source;
@@ -18,3 +19,5 @@ export const make = Effect.gen(function* () {
       )
   });
 });
+
+export type Facet = Facets.Satisfies<Facets.Lifecycle, typeof import("./Lifecycle.js")>;
