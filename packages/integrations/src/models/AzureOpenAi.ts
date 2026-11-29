@@ -25,11 +25,13 @@ import type { HandlerSchema, ModelQuestion } from "@patchy/api";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import type * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Headers from "effect/http/Headers";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
@@ -347,7 +349,23 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
       Effect.updateService(Headers.CurrentRedactedNames, (names) => [...names, KEY_HEADER])
     );
 
+  // The check, which spends nothing: `GET /openai/v1/models` at the resource, which lists the
+  // models it serves and makes no generation; a 401 is the key. It lists models, not the
+  // deployments a role's model names, so it lists nothing for a role.
+  const listed = Check.listReading(reading, (body) =>
+    Predicate.isObject(parsed(body)) ? {} : undefined
+  );
+  const check = (key: Redacted.Redacted<string>) =>
+    redacted(Check.read(http, `${api}/models`, key, credential, listed)).pipe(
+      Effect.flatMap((answer) => {
+        const refused = Check.refusalOf("azure-openai", answer, listed);
+        return refused === undefined ? Effect.void : Effect.fail(refused);
+      })
+    );
+
   return {
+    check,
+    models: () => Effect.succeed(undefined),
     decide: (target, args, dispatch) => redacted(decide(target, args, dispatch)),
     // A schema past the documented object properties isn't one structured outputs take.
     generate: (target, args, schema, dispatch) =>

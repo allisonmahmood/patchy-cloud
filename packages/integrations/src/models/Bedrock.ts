@@ -41,6 +41,7 @@ import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientError from "effect/http/HttpClientError";
 import { registry } from "@patchy/limits/registry";
+import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import type * as Source from "./Source.js";
@@ -458,7 +459,42 @@ export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
       );
     });
 
-  return { decide, generate } satisfies Source.Adapter;
+  // The check and its list are one ListFoundationModels, at the control plane of the region the
+  // credentials name, or at the loopback origin of a test's or the dev runner's fake.
+  const listed = (key: Redacted.Redacted<string>) =>
+    check(key, origin === ORIGIN ? CONTROL_ORIGIN : origin).pipe(
+      Effect.provideService(HttpClient.HttpClient, http),
+      Effect.provideService(Digest.Digest, digest),
+      Effect.provideService(Mac.Mac, mac),
+      Effect.catchTags({
+        ModelsBedrockCheckRefused: (refused) =>
+          Effect.fail(
+            new Check.KeyCheckRefused({
+              provider: "bedrock",
+              // Credentials not in AWS's form reach no check: the store refuses them first.
+              reason:
+                refused.reason === "form" || refused.reason === "temporary"
+                  ? "key"
+                  : refused.reason,
+              ...(refused.upstreamStatus === undefined
+                ? {}
+                : { upstreamStatus: refused.upstreamStatus })
+            })
+          )
+      })
+    );
+
+  return {
+    decide,
+    generate,
+    check: (key) => Effect.asVoid(listed(key)),
+    // Foundation models with text output are suggestions alone: a newer model is called by the
+    // inference profile its card gives, which this list doesn't hold.
+    models: (key, kind) =>
+      kind === "text"
+        ? Effect.map(listed(key), (found) => Check.listing(found.models, false))
+        : Effect.succeed(undefined)
+  } satisfies Source.Adapter;
 });
 
 // ---------- the check on connect ----------

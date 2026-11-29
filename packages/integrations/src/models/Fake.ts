@@ -18,16 +18,18 @@
  * documented shape, which the fake checks without any secret; the stop in `stopReason`, a
  * reasoning block before the answer, usage in `inputTokens` and `outputTokens`, and refusals named
  * in `x-amzn-errortype` with a `message` body. An access key id holding `NOLIST` reads as an IAM
- * user without `bedrock:ListFoundationModels`. Only the dev runner's entrypoint and tests point a
- * Source at it; production's entrypoint has no way to.
+ * user without `bedrock:ListFoundationModels`. The models each lists to a key, the checks on
+ * connect: OpenAI's `GET /v1/models`, Anthropic's (with `anthropic-version`) and Azure's
+ * `GET /openai/v1/models`, in their documented shapes. Only the dev runner's entrypoint and tests
+ * point a Source at it; production's entrypoint has no way to.
  *
  * It answers from its input, enough to show a model at work: a text call gets a line naming the
  * input's first words and counting them, a typed call a value of its schema made from those
  * words, and a decision leans each choice on the option whose words the input shares, each scale
  * on words of urgency and each yes-or-no on its own statement's words.
  *
- * A marker in the input asks for another answer instead, for a test, a scenario's page or a load
- * run to reach each way a call ends:
+ * A marker in the input, or in the key for a request that has none, asks for another answer
+ * instead, for a test, a scenario's page or a load run to reach each way a call ends:
  *
  * - `[fake:delay=<ms>]` or `[fake:at=<epoch ms>]`: the usual answer, after that long or then.
  * - `[fake:trickle=<ms>]`: the usual answer, its body sent a few bytes at a time over that long.
@@ -48,7 +50,9 @@
  * - `[fake:short]`: stopped at its token cap with usage below the cap; `[fake:atcap]`:
  *   complete with usage equal to it. A client that reads a cut-off from the token count instead of
  *   the stop reason gets both wrong.
- * - `[fake:mismatch]`: a typed answer outside its schema; `[fake:huge]`: an answer past 1 MiB.
+ * - `[fake:mismatch]`: a typed answer outside its schema, or a list of models that isn't one;
+ *   `[fake:huge]`: an answer past 1 MiB.
+ * - `[fake:forbidden]`: a 403, Anthropic's `permission_error` and Azure's network rules.
  *
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
  * the caller closed it before the answer, and its header names and body keys.
@@ -598,7 +602,14 @@ const failures = {
     },
     key: { status: 401, body: anthropicError("authentication_error", "Invalid API key.") },
     invalid: { status: 400, body: anthropicError("invalid_request_error", "Invalid request.") },
-    overloaded: { status: 529, body: anthropicError("overloaded_error", "Overloaded") }
+    overloaded: { status: 529, body: anthropicError("overloaded_error", "Overloaded") },
+    forbidden: {
+      status: 403,
+      body: anthropicError(
+        "permission_error",
+        "Your API key does not have permission to use the specified resource."
+      )
+    }
   },
   "azure-openai": {
     rate: {
@@ -620,6 +631,10 @@ const failures = {
     overloaded: {
       status: 503,
       body: { error: { code: "ServiceUnavailable", message: "The service is unavailable." } }
+    },
+    forbidden: {
+      status: 403,
+      body: { error: { code: "403", message: "Access denied due to Virtual Network/Firewall rules." } }
     },
     blocked: {
       status: 400,
@@ -647,6 +662,20 @@ const failureOf = (provider: Provider, mode: string): Failure | undefined =>
   Object.hasOwn(failures[provider], mode)
     ? failures[provider][mode as keyof (typeof failures)[Provider]]
     : undefined;
+
+/** The models OpenAI lists to a key, and Anthropic to a workspace's key. */
+const openaiModels = ["gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-6-luna", "text-embedding-3-small"];
+const anthropicModels = [
+  "claude-opus-5-5",
+  "claude-sonnet-5-5",
+  "claude-haiku-5-5",
+  "claude-haiku-4-5-20251001"
+];
+/** A list of models as OpenAI's and Azure's `GET /models` give it. */
+const listOf = (ids: ReadonlyArray<string>) => ({
+  object: "list",
+  data: ids.map((id) => ({ id, object: "model", created: 1_767_225_600, owned_by: "system" }))
+});
 
 /** The marker a request's text carries, and its argument: `[fake:delay=500]` is delay, 500. */
 const markerOf = (raw: string) => {
@@ -682,7 +711,10 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
               error: { message: "We could not parse the JSON body.", type: "invalid_request_error" }
             });
           }
-          const { mode, argument } = markerOf(raw);
+          // A request with no body, such as a list of models, carries its marker in its key.
+          const { mode, argument } = markerOf(
+            `${raw} ${req.headers.authorization ?? ""} ${String(req.headers["api-key"] ?? "")}`
+          );
           const entry: Entry = {
             at: Date.now(),
             path: req.url ?? "",
@@ -729,8 +761,10 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             next();
           };
           const url = req.url ?? "";
-          const provider: Provider = url.startsWith("/v1/messages")
-            ? "anthropic"
+          const provider: Provider =
+            url.startsWith("/v1/messages") ||
+            (url.startsWith("/v1/models") && req.headers["anthropic-version"] !== undefined)
+              ? "anthropic"
             : url.startsWith("/openai/")
               ? "azure-openai"
               : url.startsWith("/model/") || url.startsWith("/foundation-models")
@@ -773,6 +807,23 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                 );
               return reply(200, respondMessages(body as MessagesBody, mode));
             }
+            if (req.method === "GET" && url.startsWith("/v1/models") && provider === "anthropic")
+              return reply(
+                200,
+                mode === "mismatch"
+                  ? { data: "none" }
+                  : {
+                      data: anthropicModels.map((id) => ({
+                        type: "model",
+                        id,
+                        display_name: id,
+                        created_at: "2026-01-01T00:00:00Z"
+                      })),
+                      has_more: false,
+                      first_id: anthropicModels[0],
+                      last_id: anthropicModels.at(-1)
+                    }
+              );
             if (provider === "anthropic")
               return reply(404, anthropicError("not_found_error", "Not found"));
             if (req.method === "GET" && url === "/foundation-models") {
@@ -807,12 +858,16 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             };
             // The v1 API's text and decisions paths, with no `api-version`. A deployment's name
             // is the admin's own, so any decides here.
+            if (provider === "azure-openai" && req.method === "GET" && url === "/openai/v1/models")
+              return reply(200, mode === "mismatch" ? "none" : listOf(["gpt-6-luna", "gpt-5-mini"]));
             if (provider === "azure-openai")
               return req.method === "POST" && req.url === "/openai/v1/responses"
                 ? reply(200, respondAzure(body as ResponsesBody, mode))
                 : req.method === "POST" && req.url === "/openai/v1/decisions"
                   ? decided()
                   : reply(404, { error: { code: "404", message: "Resource not found" } });
+            if (req.method === "GET" && url === "/v1/models")
+              return reply(200, mode === "mismatch" ? { data: "none" } : listOf(openaiModels));
             if (req.method === "POST" && req.url === "/v1/decisions") {
               if (body.model !== "gpt-6-luna")
                 return reply(400, {

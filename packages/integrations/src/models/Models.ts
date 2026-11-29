@@ -24,6 +24,13 @@ export const enabled = Config.Literals(["true", "false", ""], "PATCHY_MODELS").p
 export const providers = ["openai", "anthropic", "azure-openai", "bedrock"] as const;
 export const Provider = Schema.Literals(providers);
 export type Provider = typeof Provider.Type;
+/** Each provider by the name an admin knows it by, for what Patchy says of it. */
+export const labels: { readonly [P in Provider]: string } = {
+  openai: "OpenAI",
+  anthropic: "Anthropic",
+  "azure-openai": "Azure OpenAI",
+  bedrock: "Amazon Bedrock"
+};
 
 /** One provider's way to serve one role kind, as its documentation gives it. */
 interface Capability {

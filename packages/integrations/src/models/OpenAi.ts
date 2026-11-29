@@ -30,9 +30,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
+import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import type * as Source from "./Source.js";
@@ -362,11 +364,40 @@ export const deciding =
  * OpenAI's adapter over the process's HTTP client, at `origin`. A published call passes the
  * host's admission queue before it gets here.
  */
+// ---------- the key's check, and the models it lists ----------
+
+/** `GET /v1/models` as read: the ids of the models the key can use. */
+const ModelList = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
+const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
+const listed = Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body)));
+
+/**
+ * The check, which spends nothing: `GET /v1/models`, the models the key can use. A text role's
+ * model is one of them, so the list binds; a decision role's is one Decisions supports, from the
+ * capability table, with nothing read.
+ */
+const checking = (http: HttpClient.HttpClient, origin: string) => {
+  const list = Effect.fnUntraced(function* (key: Redacted.Redacted<string>) {
+    const answer = yield* Check.read(http, `${origin}/v1/models`, key, Wire.bearer, listed);
+    const refused = Check.refusalOf("openai", answer, listed);
+    if (refused !== undefined) return yield* refused;
+    return (answer.envelope?.data ?? []).map((model) => model.id);
+  });
+  return {
+    check: (key) => Effect.asVoid(list(key)),
+    models: (key, kind) =>
+      kind === "decision"
+        ? Effect.succeed(Check.listing(decisionModels, true))
+        : Effect.map(list(key), (ids) => Check.listing(ids, true))
+  } satisfies Pick<Source.Adapter, "check" | "models">;
+};
+
 export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
   const openai: Responses<Envelope> = { api: `${origin}/v1`, reading, ending };
   return {
     decide: deciding(http, openai, decisionModels),
-    generate: generating(http, openai)
+    generate: generating(http, openai),
+    ...checking(http, origin)
   } satisfies Source.Adapter;
 });
