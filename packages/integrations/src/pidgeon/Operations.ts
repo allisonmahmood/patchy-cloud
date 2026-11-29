@@ -886,10 +886,10 @@ const writes: { readonly [K in PidgeonWriteOperation]: Step<WriteInputs[K], Draf
           true
         )
         .pipe(
+          Effect.flatMap(read.thread),
           Effect.catchTags({
             PidgeonUnavailable: (cause) => Effect.fail(new ChangeUnconfirmed({ cause }))
-          }),
-          Effect.flatMap(read.thread)
+          })
         );
       yield* ours(context, [changed]);
       return thread(changed);
@@ -910,10 +910,10 @@ const writes: { readonly [K in PidgeonWriteOperation]: Step<WriteInputs[K], Draf
           true
         )
         .pipe(
+          Effect.flatMap(read.thread),
           Effect.catchTags({
             PidgeonUnavailable: (cause) => Effect.fail(new ChangeUnconfirmed({ cause }))
-          }),
-          Effect.flatMap(read.thread)
+          })
         );
       yield* ours(context, [changed]);
       return { labels: changed.labels.map(label) };
@@ -933,10 +933,10 @@ const writes: { readonly [K in PidgeonWriteOperation]: Step<WriteInputs[K], Draf
           true
         )
         .pipe(
+          Effect.flatMap(read.thread),
           Effect.catchTags({
             PidgeonUnavailable: (cause) => Effect.fail(new ChangeUnconfirmed({ cause }))
-          }),
-          Effect.flatMap(read.thread)
+          })
         );
       yield* ours(context, [changed]);
       return { labels: changed.labels.map(label) };
@@ -1120,18 +1120,29 @@ export const operations: Call.Rows<
   Needs,
   PidgeonSnapshot
 > = {
-  read: {
-    input: PidgeonDevRead,
+  read: Call.read<
+    Connection,
+    Source.Credentials,
+    Sender,
+    typeof PidgeonDevRead.Type,
+    Failure,
+    Needs
+  >({
     output: Schema.Json,
-    errors: Errors,
     run: (held, args) => readOne({ inbox: held }, args.operation, args.input),
     failure: project,
     recent
-  },
-  write: {
-    input: PidgeonWrite,
+  }),
+  write: Call.write<
+    Connection,
+    Source.Credentials,
+    Sender,
+    PidgeonWrite,
+    Failure,
+    Needs,
+    PidgeonSnapshot
+  >({
     output: Schema.Json,
-    errors: Errors,
     run: (held, args, context) =>
       writeOne(
         { inbox: held, patchId: context.patchId!, deadline: context.deadline },
@@ -1141,7 +1152,7 @@ export const operations: Call.Rows<
     failure: project,
     recent,
     simulate
-  }
+  })
 };
 export const callDefinition: Call.Integration<
   typeof pidgeonWire,

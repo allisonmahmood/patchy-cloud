@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { CURRENT_RELEASE, WIRE_VERSION, encodeRecent, decodeRecent } from "@patchy/api";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Directory, Teams } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { NodeCryptography, Cryptography } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import { RuntimeLog } from "@patchy/runtime";
@@ -12,6 +12,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as Call from "../Call.js";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as ConnectionStore from "../ConnectionStore.js";
@@ -551,6 +553,40 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
           ["not_found", "not_found"]
         );
       })
+  );
+
+  it.effect("published rows encode a transforming output codec exactly once", () =>
+    Effect.gen(function* () {
+      const { pidgeon, store, send } = yield* setup();
+      const source = yield* Source.Source.pipe(Effect.provide(pidgeon.layer));
+      const cryptography = yield* Cryptography.Cryptography;
+      const definition: typeof Operations.callDefinition = {
+        ...Operations.callDefinition,
+        operations: {
+          ...Operations.operations,
+          read: Call.read({
+            ...Operations.operations.read,
+            output: Schema.NumberFromString,
+            run: () => Effect.succeed(42)
+          })
+        }
+      };
+      const built = Call.handlers(
+        definition,
+        (effect) =>
+          effect.pipe(
+            Effect.provideService(Source.Source, source),
+            Effect.provideService(ConnectionStore.ConnectionStore, store),
+            Effect.provideService(Cryptography.Cryptography, cryptography)
+          ),
+        () => new Operations.ConnectionNotDeclared({})
+      );
+      const answer = yield* built["pidgeon.read"]
+        .run({ connection: "inbox", operation: "labels.list", input: {} })
+        .pipe(Effect.provideService(Binding.Binding, binding(send)));
+      assert.strictEqual(answer, "42");
+      assert.lengthOf(pidgeon.requests, 0);
+    })
   );
 
   it.effect("triages a thread of the inbox, reading it and checking the label first", () =>
