@@ -173,7 +173,7 @@ export const isModelId = Schema.is(ModelId);
  * endpoints page lists, each served at `bedrock-runtime.<region>.amazonaws.com`. An admin picks
  * a region, never a host.
  */
-export const Region = Schema.String.check(Schema.isPattern(/^[a-z]{2}(-gov)?-[a-z]+-\d$/));
+export const Region = Schema.String.check(Schema.isPattern(/^[a-z]{2}(-gov)?-[a-z]+-\d+$/));
 
 /**
  * What an admin connects Amazon Bedrock with, sealed together as one provider's credentials: the

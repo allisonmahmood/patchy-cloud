@@ -1424,6 +1424,9 @@ it.layer(layer)("Models", (it) => {
           (yield* store.providers(who.companyId)).map((item) => item.integration),
           ["openai"]
         );
+        // A region's last part may be more than one digit.
+        for (const region of ["us-gov-west-1", "ap-southeast-10"])
+          assert.isTrue(Option.isSome(Models.readBedrockCredentials(bedrockKey(region))), region);
         // GovCloud's regions are in the same form.
         const bedrock = yield* store.connectProvider({
           ...who,
