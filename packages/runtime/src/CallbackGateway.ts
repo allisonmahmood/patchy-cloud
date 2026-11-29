@@ -90,12 +90,13 @@ const allowed = (kind: HandlerKind, op: string, integration: boolean) =>
       op === "shared.files.get" ||
       Object.hasOwn(actionFile, op) ||
       integration));
+type IntegrationHandler = Extract<Runtime.Handler, { kind: "integration" }>;
 /** What a read-only action may not do; everything else an action may stays open to it. */
-const writes = (op: string, handler: Runtime.Handler | undefined) =>
+const writes = (op: string, integrationHandler: IntegrationHandler | undefined) =>
   Object.hasOwn(writeTable, op) ||
   op === "files.put" ||
   op === "files.delete" ||
-  (handler?.kind === "integration" && handler.access === "write");
+  integrationHandler?.access === "write";
 const viewerAuthority = (op: string, integration: boolean) =>
   Object.hasOwn(shared, op) ||
   op === "shared.files.get" ||
@@ -106,10 +107,7 @@ const refused = (
   error: string
 ): RuntimeFailure => ({ ok: false, source: "patchy", code, error });
 const bounded = (
-  id:
-    | Extract<Runtime.JsonHandler, { kind: "integration" }>["argsLimitId"]
-    | "tier2.callbacks.fileBytes"
-    | "tier2.log.bytes",
+  id: IntegrationHandler["argsLimitId"] | "tier2.callbacks.fileBytes" | "tier2.log.bytes",
   value: number
 ): RuntimeFailure => ({
   ok: false,
@@ -339,14 +337,14 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         refused("access_denied", "The handler kind cannot use this callback operation."),
         403
       );
-    if (capability.readOnly && writes(request.op, operation))
+    if (capability.readOnly && writes(request.op, integrationHandler))
       return remember(refused("access_denied", "A read-only action cannot write."), 403);
     if (
       (modelCall && integrationHandler === undefined) ||
       (request.op !== "log" && request.op !== "server.call" && operation === undefined)
     )
       return remember(refused("invalid_request", "Unknown callback operation."), 400);
-    if (operation?.kind === "integration") integration = request.op;
+    if (integrationHandler !== undefined) integration = request.op;
     if (capability.kind === "query" && operation?.transport !== undefined)
       return remember(refused("access_denied", "Queries cannot transfer file bytes."), 403);
     // A model call's own bounds, before anything is queued for it: its arguments and the
@@ -419,13 +417,13 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         return { ok: true, value: null };
       }
       const handler = operation!;
-      const integrationRead = handler.kind === "integration" && handler.access === "read";
+      const integrationRead = integrationHandler?.access === "read";
       // Staging an attachment reads from IMAP but creates a temporary Patchy upload.
       const perform = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         handler.kind === "read" ||
         capability.kind === "mutation" ||
         modelCall ||
-        (integrationRead && !handler.tracksEffect)
+        (integrationRead && !integrationHandler.tracksEffect)
           ? effect
           : capabilities.performEffect(capability, effect);
       const now = yield* Clock.currentTimeMillis;
