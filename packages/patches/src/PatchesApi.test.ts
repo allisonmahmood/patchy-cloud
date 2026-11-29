@@ -3652,6 +3652,36 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
         audience: { kind: "teams", teamIds: [team.id] }
       });
       yield* refused({ triage: resumed }, "connection_access_denied");
+
+      // To an owner outside its audience a paused role reads exactly as a missing one, in the
+      // words every paused or missing connection gets.
+      const answered = Effect.fnUntraced(function* (uses: Record<string, typeof declaration>) {
+        const response = yield* publish(uses);
+        return { status: response.status, body: yield* response.json };
+      });
+      yield* store.changeModels({ ...who, id: role.id, change: { kind: "pause" } });
+      const pausedOutside = yield* answered({ triage: resumed });
+      assert.deepStrictEqual(
+        pausedOutside,
+        yield* answered({ triage: { ...resumed, id: "conn_gone" } })
+      );
+      assert.strictEqual(pausedOutside.status, 422);
+      assert.include(pausedOutside.body, {
+        code: "connection_not_connected",
+        error: "This connection is paused. Ask a company administrator to resume it."
+      });
+      // An owner its audience admits is told the role is paused.
+      yield* (yield* Teams.Teams).setMemberships({
+        companyId: admin.company.id,
+        actorId: admin.user.id,
+        teamId: team.id,
+        add: [uploader.user.id]
+      });
+      yield* refused(
+        { triage: resumed },
+        "connection_not_connected",
+        "A model role it declares is paused. Ask a company administrator to resume it at /settings/integrations/models."
+      );
     })
   );
 
