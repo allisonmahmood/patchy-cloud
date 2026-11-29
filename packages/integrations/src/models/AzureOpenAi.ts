@@ -2,17 +2,20 @@
  * Azure OpenAI's adapter: text on the company's resource's Responses API, `POST
  * /openai/v1/responses` on the v1 API, which needs no `api-version`, through OpenAI's own text
  * calls (`OpenAi.generating`) at the resource's address, made from its name. The company's key goes
- * in `api-key`, the one credential, and nothing else of Patchy's: no storage directive (the
- * resource's own settings decide what is kept), no trace headers, no tool definition, no previous
- * response. A role's model is the name of a deployment on the resource. Azure's v1 API has no
- * decision endpoint, so a decision call is refused with nothing sent.
+ * in `api-key`, the one credential, and nothing else of Patchy's: no storage directive, so Azure
+ * keeps what its own defaults and the resource's arrangements say, no trace headers, no tool
+ * definition, no previous response. A role's model is the name of a deployment on the resource.
+ * Azure's v1 API has no decision endpoint, so a decision call is refused with nothing sent.
  * `Models.capabilities["azure-openai"]` names the pages each behaviour was read from.
  *
- * How a call ended is read as OpenAI's is, and Azure's guardrails (content filters) are its
- * refusals: a blocked input answers 400 `content_filter`, a blocked output stops `incomplete` for
- * `content_filter`, and any of the answer's `content_filters` saying `blocked` is a refusal too.
- * Its 429 is its rate limit, waited out by `retry-after-ms`; Azure documents no credit or spend
- * refusal.
+ * How a call ended is read from the answer's own fields before anything decodes it, each on its
+ * own, so one Patchy can't read leaves a readable refusal or cut-off and its counts; then as
+ * OpenAI's ends. A success is an answer that says it completed, read whole, with text in it, and a
+ * typed one is checked on the host, an undeclared field making it the wrong shape. Azure's
+ * guardrails (content filters) are its refusals: a blocked input answers 400 `content_filter`, a
+ * blocked output stops `incomplete` for `content_filter`, and any of the answer's
+ * `content_filters` saying `blocked` is a refusal too. Its 429 is its rate limit, waited out by
+ * `retry-after-ms`; Azure documents no credit or spend refusal.
  */
 import type { HandlerSchema, ModelsDecided } from "@patchy/api";
 import * as Effect from "effect/Effect";
@@ -37,8 +40,18 @@ const KEY_HEADER = "api-key";
 /** The documented limit on a structured output's schema: object properties in all. */
 const FIELDS = 100;
 
-/** A 2xx answer as OpenAI's is read, and whether any of its guardrail results says blocked. */
-type Envelope = OpenAi.Envelope & { readonly blocked: boolean };
+/**
+ * A 2xx answer as Patchy reads it, in OpenAI's envelope's terms: its status, why it stopped short,
+ * each count and each output element it could read. With them, whether an element, or a part of
+ * a message, couldn't be read; the text of its text parts, when it has any; and whether any of its
+ * guardrail results says blocked.
+ */
+type Envelope = OpenAi.Envelope & {
+  readonly broken: boolean;
+  readonly text: string | undefined;
+  readonly blocked: boolean;
+};
+type Item = NonNullable<OpenAi.Envelope["output"]>[number];
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 const parsed = (body: string) => Option.getOrUndefined(decodeJson(body));
 
@@ -46,10 +59,72 @@ const parsed = (body: string) => Option.getOrUndefined(decodeJson(body));
  * Whether the answer's `content_filters` hold a result that blocked its content, read entry by
  * entry, so one entry Patchy can't read doesn't hide another that says blocked.
  */
-const blockedIn = (body: unknown) =>
-  Predicate.isObject(body) &&
+const blockedIn = (body: Readonly<Record<string, unknown>>) =>
   Array.isArray(body.content_filters) &&
   body.content_filters.some((result) => Predicate.isObject(result) && result.blocked === true);
+
+/** A field as a string, or none. */
+const stringOf = (value: unknown) => (typeof value === "string" ? value : undefined);
+
+/**
+ * A 2xx answer, each of its parts read on its own: an element is an object with a non-empty
+ * string `type`, and a message's part one too, a text part with its text.
+ */
+const envelopeOf = (body: string): Envelope | undefined => {
+  const whole = parsed(body);
+  if (!Predicate.isObject(whole)) return undefined;
+  let broken = !Array.isArray(whole.output);
+  let text: string | undefined;
+  const output: Item[] = [];
+  for (const item of Array.isArray(whole.output) ? whole.output : []) {
+    if (!Predicate.isObject(item) || typeof item.type !== "string" || item.type === "") {
+      broken = true;
+      continue;
+    }
+    if (item.type !== "message") {
+      output.push({ type: item.type });
+      continue;
+    }
+    if (!Array.isArray(item.content)) broken = true;
+    const content: Array<{ readonly type: string }> = [];
+    for (const part of Array.isArray(item.content) ? item.content : []) {
+      const type = Predicate.isObject(part) ? stringOf(part.type) : undefined;
+      const said = Predicate.isObject(part) ? stringOf(part.text) : undefined;
+      if (type === undefined || type === "" || (type === "output_text" && said === undefined)) {
+        broken = true;
+        continue;
+      }
+      if (type === "output_text") text = (text ?? "") + said;
+      content.push({ type });
+    }
+    const stopped = stringOf(item.status);
+    output.push({
+      type: item.type,
+      ...(stopped === undefined ? {} : { status: stopped }),
+      content
+    });
+  }
+  const status = stringOf(whole.status);
+  const incomplete = Predicate.isObject(whole.incomplete_details)
+    ? stringOf(whole.incomplete_details.reason)
+    : undefined;
+  const usage = Predicate.isObject(whole.usage) ? whole.usage : {};
+  const count = (value: unknown) => (typeof value === "number" ? value : undefined);
+  const inputTokens = count(usage.input_tokens);
+  const outputTokens = count(usage.output_tokens);
+  return {
+    ...(status === undefined ? {} : { status }),
+    ...(incomplete === undefined ? {} : { incomplete_details: { reason: incomplete } }),
+    usage: {
+      ...(inputTokens === undefined ? {} : { input_tokens: inputTokens }),
+      ...(outputTokens === undefined ? {} : { output_tokens: outputTokens })
+    },
+    output,
+    broken,
+    text,
+    blocked: blockedIn(whole)
+  };
+};
 
 /** Milliseconds as whole seconds, at least 1; none unless it is a count of them. */
 const seconds = (millis: string | undefined) =>
@@ -58,10 +133,7 @@ const seconds = (millis: string | undefined) =>
     : Math.max(1, Math.ceil(Number(millis) / 1_000));
 
 const reading: Wire.Reading<Envelope> = {
-  envelope: (body) => {
-    const read = OpenAi.reading.envelope(body);
-    return read === undefined ? undefined : { ...read, blocked: blockedIn(parsed(body)) };
-  },
+  envelope: envelopeOf,
   usage: OpenAi.usageOf,
   // `{ error: { code, message } }` as the guides show it, or the reference's flat `{ code }`.
   refusal: (body) => {
@@ -82,11 +154,40 @@ const reading: Wire.Reading<Envelope> = {
     seconds(headers["retry-after-ms"]) ?? Wire.retryAfter(headers["retry-after"], now)
 };
 
-/** How a text answer ended: a guardrail that blocked it is a refusal, then as OpenAI's ends. */
-const ending = (envelope: Envelope | undefined, maxOutputTokens: number) =>
-  envelope?.blocked === true
-    ? new Errors.Refused({ usage: OpenAi.usageOf(envelope) })
-    : OpenAi.ending(envelope, maxOutputTokens);
+/**
+ * How a text answer ended: a guardrail that blocked it is a refusal, then as OpenAI's ends; and a
+ * success is one that says it completed, read whole, with text to return.
+ */
+const ending = (
+  envelope: Envelope | undefined,
+  maxOutputTokens: number
+): Errors.CallError | undefined => {
+  if (envelope === undefined) return new Errors.Unavailable({ reason: "answer", sent: true });
+  const usage = OpenAi.usageOf(envelope);
+  if (envelope.blocked) return new Errors.Refused({ usage });
+  const ended = OpenAi.ending(envelope, maxOutputTokens);
+  if (ended !== undefined) return ended;
+  return envelope.status !== "completed" || envelope.broken || envelope.text === undefined
+    ? new Errors.Unavailable({ reason: "answer", sent: true, usage })
+    : undefined;
+};
+
+/**
+ * `ending`, and for a typed output its text checked on the host against the call's schema, a
+ * field the output doesn't declare, at any depth, making it the wrong shape, as the schema sent
+ * says with `additionalProperties: false`.
+ */
+const endingOf = (schema: Source.Output | undefined) => {
+  if (schema === undefined) return ending;
+  const strictly = Schema.decodeUnknownOption(schema, { onExcessProperty: "error" });
+  return (envelope: Envelope | undefined, maxOutputTokens: number) => {
+    const ended = ending(envelope, maxOutputTokens);
+    if (ended !== undefined || envelope?.text === undefined) return ended;
+    return Option.isSome(Option.flatMap(decodeJson(envelope.text), strictly))
+      ? undefined
+      : new Errors.ShapeMismatch({ usage: OpenAi.usageOf(envelope) });
+  };
+};
 
 /**
  * The stored credentials on the request: the resource's name in its address and the key in
@@ -126,12 +227,7 @@ const fieldsOf = (descriptor: HandlerSchema): number => {
  */
 export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
-  const generate = OpenAi.generating(http, {
-    api: `${origin}/openai/v1`,
-    credential,
-    reading,
-    ending
-  });
+  const api = `${origin}/openai/v1`;
 
   /** Azure's v1 API has no decision endpoint, so nothing is sent. */
   const decide = <E>(): Effect.Effect<ModelsDecided, Errors.CallError | E> =>
@@ -143,7 +239,12 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
     generate: (target, args, schema, dispatch) =>
       args.output !== undefined && fieldsOf(args.output) > FIELDS
         ? Effect.fail(new Errors.InvalidRequest({ reason: "output", sent: false, fields: FIELDS }))
-        : generate(target, args, schema, dispatch).pipe(
+        : OpenAi.generating(http, { api, credential, reading, ending: endingOf(schema) })(
+            target,
+            args,
+            schema,
+            dispatch
+          ).pipe(
             Effect.updateService(Headers.CurrentRedactedNames, (names) => [...names, KEY_HEADER])
           )
   } satisfies Source.Adapter;

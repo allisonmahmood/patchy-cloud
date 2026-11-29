@@ -82,6 +82,14 @@ const responses = (
   content_filters: [guardrail("prompt"), guardrail("completion")],
   ...extra
 });
+/** An output message holding `parts`. */
+const message = (parts: ReadonlyArray<Record<string, unknown>>) => ({
+  type: "message",
+  id: "msg_1",
+  role: "assistant",
+  status: "completed",
+  content: parts
+});
 const textPart = (text: string) => ({
   type: "output_text",
   text,
@@ -170,6 +178,10 @@ const typed = {
     summary: { kind: "text" },
     tags: { kind: "array", element: { kind: "text" } }
   }
+} as const;
+const nestedTyped = {
+  kind: "object",
+  fields: { plan: { kind: "object", fields: { team: { kind: "enum", values: ["billing"] } } } }
 } as const;
 /** An output of `count` text fields at its root. */
 const fieldsOutput = (count: number): HandlerSchema => ({
@@ -363,6 +375,77 @@ describe("Azure OpenAI text calls", () => {
           generateArgs({ output: typed }),
           "shape_mismatch"
         ],
+        // An undeclared field, at the root or nested, is not the output's shape.
+        [
+          "an undeclared field",
+          responses([
+            textPart(JSON.stringify({ team: "billing", summary: "x", tags: [], extra: 1 }))
+          ]),
+          generateArgs({ output: typed }),
+          "shape_mismatch"
+        ],
+        [
+          "an undeclared nested field",
+          responses([textPart(JSON.stringify({ plan: { team: "billing", why: "x" } }))]),
+          generateArgs({ output: nestedTyped }),
+          "shape_mismatch"
+        ],
+        // What can be read of how it ended decides, beside an element Patchy can't read.
+        [
+          "a cut-off beside a broken element",
+          responses([], {
+            status: "incomplete",
+            incomplete_details: { reason: "max_output_tokens" },
+            output: [message([textPart("Order toner")]), { type: 5 }]
+          }),
+          generateArgs(),
+          "output_truncated"
+        ],
+        [
+          "a refusal beside a broken element",
+          responses([], {
+            output: [null, message([{ type: "refusal", refusal: "I can't help with that." }])]
+          }),
+          generateArgs(),
+          "model_refused"
+        ],
+        [
+          "a refusal beside a broken part",
+          responses([{ type: "" }, { type: "refusal", refusal: "I can't help with that." }]),
+          generateArgs(),
+          "model_refused"
+        ],
+        // A success Patchy can't read whole is no answer.
+        [
+          "a text part beside a broken one",
+          responses([textPart("Order toner"), { type: 7 }]),
+          generateArgs(),
+          "source_unavailable"
+        ],
+        [
+          "a text part without its text",
+          responses([{ type: "output_text", annotations: [] }]),
+          generateArgs(),
+          "source_unavailable"
+        ],
+        [
+          "completed with no message",
+          responses([], { output: [] }),
+          generateArgs(),
+          "source_unavailable"
+        ],
+        [
+          "completed with reasoning alone",
+          responses([], { output: [{ type: "reasoning", id: "rs_1", summary: [] }] }),
+          generateArgs(),
+          "source_unavailable"
+        ],
+        [
+          "no status",
+          responses([textPart("Hi")], { status: undefined }),
+          generateArgs(),
+          "source_unavailable"
+        ],
         [
           "failed",
           responses([], {
@@ -416,6 +499,39 @@ describe("Azure OpenAI text calls", () => {
           usage: { inputTokens: 3, outputTokens: 16 }
         });
       })
+  );
+
+  it.effect("keeps each token count it can read, whatever the other is", () =>
+    Effect.gen(function* () {
+      // A count that isn't one makes the answer malformed, and the other count is kept.
+      const miscounted = provider(() =>
+        json(
+          responses([textPart("Hi")], { usage: { ...documentedUsage(12, 7), input_tokens: "12" } })
+        )
+      );
+      const answered = yield* dispatch();
+      const malformed = failed(
+        yield* Effect.exit((yield* miscounted.source).generate(target, generateArgs(), answered))
+      );
+      assert.deepStrictEqual(malformed.details, { sent: true, reason: "answer" });
+      assert.deepStrictEqual(answered.attempt.usage, { inputTokens: null, outputTokens: 7 });
+      // A cut-off stays one, with the count it could read.
+      const cut = provider(() =>
+        json(
+          responses([textPart("Hi")], {
+            status: "incomplete",
+            incomplete_details: { reason: "max_output_tokens" },
+            usage: { ...documentedUsage(12, 7), output_tokens: -1 }
+          })
+        )
+      );
+      const call = yield* dispatch();
+      const ended = failed(
+        yield* Effect.exit((yield* cut.source).generate(target, generateArgs(), call))
+      );
+      assert.strictEqual(ended.code, "output_truncated");
+      assert.deepStrictEqual(call.attempt.usage, { inputTokens: 12, outputTokens: null });
+    })
   );
 
   it.effect("refuses a decision with nothing sent: Azure's v1 API has no decision endpoint", () =>

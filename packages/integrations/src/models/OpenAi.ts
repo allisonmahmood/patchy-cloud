@@ -44,7 +44,7 @@ export const ORIGIN = "https://api.openai.com";
 const deciding: ReadonlyArray<string> = Models.capabilities.openai.decision.models;
 
 /** What a 2xx answer says of how it ended, read leniently from its bytes. */
-export const Envelope = Schema.Struct({
+const Envelope = Schema.Struct({
   status: Schema.optionalKey(Schema.NullOr(Schema.String)),
   incomplete_details: Schema.optionalKey(
     Schema.NullOr(Schema.Struct({ reason: Schema.optionalKey(Schema.NullOr(Schema.String)) }))
@@ -98,8 +98,7 @@ export const usageOf = (envelope: Envelope | undefined) => ({
   outputTokens: Wire.tokens(envelope?.usage?.output_tokens)
 });
 
-/** How OpenAI's answers, usage and refusals read. */
-export const reading: Wire.Reading<Envelope> = {
+const reading: Wire.Reading<Envelope> = {
   envelope: (body) => Option.getOrUndefined(decodeEnvelope(body)),
   usage: usageOf,
   refusal: (body) => {
