@@ -40,6 +40,8 @@ import * as PatchVisibilityTest from "./patchVisibility.js";
 const env = clerkEnv();
 const base = env.PATCHY_PUBLIC_BASE_URL!;
 const origin = new URL(base).origin;
+/** Models are on in tests, as in the dev runner: for the store, and for the routes the pages add. */
+const config = ConfigProvider.fromUnknown({ ...env, PATCHY_MODELS: "true" });
 
 /** Every business event the pages report, newest last. */
 export const events: Analytics.AnalyticsEvent[] = [];
@@ -88,10 +90,7 @@ export const services = (
     Layer.provideMerge(PatchVisibilityTest.layer),
     Layer.provideMerge(Teams.layer),
     Layer.provideMerge(Testing.layer()),
-    // Models are on in tests, as in the dev runner.
-    Layer.provide(
-      ConfigProvider.layer(ConfigProvider.fromUnknown({ ...env, PATCHY_MODELS: "true" }))
-    ),
+    Layer.provide(ConfigProvider.layer(config)),
     Layer.provideMerge(NodeCryptography.layer)
   );
 
@@ -103,7 +102,9 @@ export const post = (user: Users.User, fields: Record<string, string> = {}): Req
   body: new URLSearchParams(fields)
 });
 export const send = Effect.fn(function* (path: string, options: RequestInit = {}) {
-  const app = yield* HttpRouter.toHttpEffect(ConnectionPages.layer);
+  const app = yield* HttpRouter.toHttpEffect(ConnectionPages.layer).pipe(
+    Effect.provideService(ConfigProvider.ConfigProvider, config)
+  );
   return HttpServerResponse.toWeb(
     yield* app.pipe(
       Effect.provideService(

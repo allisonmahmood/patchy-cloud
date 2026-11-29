@@ -71,6 +71,8 @@ export interface Offer {
   readonly integration: Integration;
   /** What connecting one gives patches, in at most eight words. */
   readonly line: string;
+  /** Where Connect goes, where it isn't the integration's connect page, as Models' own page. */
+  readonly href?: string;
 }
 
 /** An action that settles why a connection needs an admin; `post` submits rather than links. */
@@ -148,7 +150,11 @@ export type Field =
   | "port"
   | "security"
   | "username"
-  | "password";
+  | "password"
+  | "resource"
+  | "model"
+  | "kind"
+  | "audience";
 
 export type View = "all" | "attention" | "paused" | "unused";
 export interface Filters {
@@ -169,6 +175,13 @@ export const connectPath = (integration: string) =>
   `${cataloguePath}/${encodeURIComponent(integration)}`;
 export const connectionPath = (id: string, action = "") =>
   `${indexPath}/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
+/** The Models page, where admins connect providers and add roles; it exists only while Models is on. */
+export const modelsPath = `${indexPath}/models`;
+/** A provider's or role's dialog over the Models page. */
+export const modelsRecordPath = (id: string, action: string) =>
+  `${modelsPath}/${encodeURIComponent(id)}/${action}`;
+/** A role's row on the Models page. */
+export const modelsRolePath = (id: string) => `${modelsPath}#${idFor("role", id)}`;
 const filterPath = (filters: Filters) => {
   const params = new URLSearchParams();
   if (filters.q) params.set("q", filters.q);
@@ -200,7 +213,7 @@ const size = (bytes: number) =>
       ? `${Math.round(bytes / 1024)} KB`
       : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 /** "Ada", "Ada and Ben", "Ada, Ben and Cleo". */
-const listed = (items: ReadonlyArray<string>) =>
+export const listed = (items: ReadonlyArray<string>) =>
   items.length <= 1 ? (items[0] ?? "") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
 const muted = (text: string) => `<span class="meta">${escapeHtml(text)}</span>`;
 const code = (text: string) => `<code>${escapeHtml(text)}</code>`;
@@ -259,7 +272,7 @@ const unusedNow = (usage: Usage) => {
   return usage.declared ? `None live ${muted(`· ${kept.join(" · ")}`)}` : muted("None");
 };
 
-const usedByCell = (usage: Usage) =>
+export const usedByCell = (usage: Usage) =>
   usage.usedBy.length === 0
     ? unusedNow(usage)
     : escapeHtml(
@@ -328,12 +341,16 @@ const connectionsTable = (
  * row to ask for another. The same at the same width on the catalogue page and on an empty
  * Integrations page. Members read it without Connect.
  */
-const catalogue = (offers: ReadonlyArray<Offer>, rows_: ReadonlyArray<Row>, admin: boolean) =>
+export const catalogue = (
+  offers: ReadonlyArray<Offer>,
+  rows_: ReadonlyArray<Pick<Row, "integration">>,
+  admin: boolean
+) =>
   rows(
     [
       ...offers.map((offer) => {
         const count = rows_.filter((item) => item.integration.key === offer.integration.key).length;
-        const href = connectPath(offer.integration.key);
+        const href = offer.href ?? connectPath(offer.integration.key);
         return row({
           lead: productMark(offer.integration.mark),
           name: offer.integration.label,
@@ -747,7 +764,7 @@ export const declaredBy = (usage: Usage) => {
     : `Stored versions of ${listed(stored)} still declare it, so it can be disconnected only once none does. Pause it instead.`;
 };
 
-const postForm = (path: string, label: string, look: Parameters<typeof button>[1] = {}) =>
+export const postForm = (path: string, label: string, look: Parameters<typeof button>[1] = {}) =>
   `<form method="post" action="${escapeAttribute(path)}">${button(label, look)}</form>`;
 
 /** The fixes a reason offers, under its words, for admins: under them, so a phone keeps the words wide. */

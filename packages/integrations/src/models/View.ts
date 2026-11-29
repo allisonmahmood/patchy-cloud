@@ -1,0 +1,620 @@
+import {
+  badge,
+  button,
+  checkbox,
+  choiceGroup,
+  detailPage,
+  dialog,
+  dot,
+  emptyState,
+  escapeHtml,
+  facts,
+  field,
+  idFor,
+  input,
+  linkButton,
+  menu,
+  prefixInput,
+  productMark,
+  radio,
+  row,
+  rows,
+  section,
+  select,
+  settingsPage,
+  table,
+  type Template
+} from "@patchy/core";
+import * as ConnectionStore from "../ConnectionStore.js";
+import * as View from "../ConnectionsView.js";
+import * as Fields from "../Fields.js";
+import * as Models from "./Models.js";
+import * as ProviderPage from "./ProviderPage.js";
+
+/**
+ * The Models page, providers first, rendered from plain values: each connected provider is a
+ * section with its roles under it, and every change is a dialog over the page at its own address.
+ * Members never reach it; providers appear nowhere else.
+ */
+
+/** What an admin does to a provider or a role; `reconnect` is Resume, a post with no dialog. */
+export type Action = "add-role" | "rotate" | "disconnect" | "reconnect" | "delete" | "edit";
+
+export const path = View.modelsPath;
+/** The providers Patchy can keep a key for, to connect another. */
+export const providersPath = `${path}/connect`;
+const recordPath = View.modelsRecordPath;
+
+/** The company's Models records, read once for a page. */
+export interface Records {
+  readonly providers: ReadonlyArray<ConnectionStore.ModelProvider>;
+  readonly roles: ReadonlyArray<ConnectionStore.ModelsConnection>;
+  readonly usage: ReadonlyMap<string, ConnectionStore.Usage>;
+}
+
+/** What a dialog's form holds after a refused or warned submit, drawn again as it was sent. */
+export interface Form {
+  readonly submitted?: Fields.Submitted;
+  readonly audience?: {
+    readonly kind: string | undefined;
+    readonly teamIds: ReadonlyArray<string>;
+  };
+  readonly notice?: View.Notice;
+  /** The live patches a narrower audience would cut off, to save again past. */
+  readonly cutOff?: ReadonlyArray<string>;
+}
+
+const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
+const code = (text: string) => `<code>${escapeHtml(text)}</code>`;
+
+/** A provider by its type, and by its name once it isn't the first of it: "OpenAI · backup". */
+export const providerName = (
+  provider: Pick<ConnectionStore.ModelProvider, "integration" | "handle">
+) =>
+  `${ProviderPage.pages[provider.integration].integration.label}${provider.handle === "main" ? "" : ` · ${provider.handle}`}`;
+const roleName = (role: { readonly handle: string }) => `models/${role.handle}`;
+
+const usageOf = (records: Records, id: string) => records.usage.get(id) ?? ConnectionStore.unused;
+const rolesOn = (records: Records, providerId: string) =>
+  records.roles.filter((role) => role.role.providerId === providerId);
+const providerOf = (records: Records, role: ConnectionStore.ModelsConnection) =>
+  records.providers.find((provider) => provider.id === role.role.providerId);
+
+/** The live patches a paused provider stops: those of its roles that aren't paused themselves. */
+const stoppedBy = (records: Records, provider: ConnectionStore.ModelProvider) =>
+  [
+    ...new Set(
+      rolesOn(records, provider.id)
+        .filter((role) => role.status === "connected")
+        .flatMap((role) => usageOf(records, role.id).usedBy)
+    )
+  ].sort();
+
+/** A role's state: Paused by its own Pause, Stopped while its provider is paused or unknown. */
+const roleStatus = (role: ConnectionStore.ModelsConnection) =>
+  role.status === "disconnected"
+    ? badge("Paused")
+    : role.role.provider?.status !== "connected"
+      ? badge("Stopped")
+      : dot("Connected", "success");
+
+const roleMenu = (role: ConnectionStore.ModelsConnection) =>
+  menu({
+    id: idFor("role-menu", role.id),
+    label: roleName(role),
+    items: [
+      { kind: "link", label: "Edit…", href: recordPath(role.id, "edit") },
+      role.status === "connected"
+        ? { kind: "link", label: "Pause…", href: recordPath(role.id, "disconnect") }
+        : { kind: "post", label: "Resume", action: recordPath(role.id, "reconnect") },
+      { kind: "rule" },
+      { kind: "link", label: "Delete…", href: recordPath(role.id, "delete"), danger: true }
+    ]
+  });
+
+const rolesTable = (
+  records: Records,
+  roles: ReadonlyArray<ConnectionStore.ModelsConnection>,
+  label: string
+) =>
+  roles.length === 0
+    ? `<div class="box">${emptyState({ title: "No roles yet" })}</div>`
+    : table({
+        label,
+        columns: [
+          { label: "Role" },
+          { label: "Kind", nowrap: true },
+          { label: "Model", nowrap: true },
+          { label: "Used by", hideOnPhone: true },
+          { label: "Status", nowrap: true },
+          { label: "Actions", hidden: true, align: "end" }
+        ],
+        rows: roles.map((role) => [
+          // Its id is the row's address, as the Teams page links to it.
+          `<div class="cell-name" id="${idFor("role", role.id)}"><div class="row-main"><span class="strong">${escapeHtml(roleName(role))}</span>${role.description === "" ? "" : `<span class="row-desc">${escapeHtml(role.description)}</span>`}</div></div>`,
+          escapeHtml(ProviderPage.kindLabel(role.role.kind)),
+          code(role.role.model),
+          View.usedByCell(usageOf(records, role.id)),
+          roleStatus(role),
+          roleMenu(role)
+        ])
+      });
+
+/**
+ * One provider: a row with its mark, its type, its state, Add role or Resume and its menu, then
+ * its roles.
+ */
+const providerSection = (records: Records, provider: ConnectionStore.ModelProvider) => {
+  const name = providerName(provider);
+  const connected = provider.status === "connected";
+  const actions = `${
+    connected
+      ? linkButton("Add role", recordPath(provider.id, "add-role"), {
+          size: "sm",
+          ariaLabel: `Add a role on ${name}`
+        })
+      : View.postForm(recordPath(provider.id, "reconnect"), "Resume", { size: "sm" })
+  }${menu({
+    id: idFor("provider-menu", provider.id),
+    label: name,
+    items: [
+      { kind: "link", label: "Replace key…", href: recordPath(provider.id, "rotate") },
+      ...(connected
+        ? [{ kind: "link" as const, label: "Pause…", href: recordPath(provider.id, "disconnect") }]
+        : []),
+      { kind: "rule" },
+      { kind: "link", label: "Delete…", href: recordPath(provider.id, "delete"), danger: true }
+    ]
+  })}`;
+  return section({
+    id: idFor("provider", provider.id),
+    // Flush with the table under it, its end under its name on a phone.
+    body: `<div class="rows-flush">${rows([
+      row({
+        lead: productMark(ProviderPage.pages[provider.integration].integration.mark),
+        name,
+        description: connected ? "Connected" : "Paused, so its roles are stopped",
+        end: actions
+      })
+    ])}</div>${rolesTable(records, rolesOn(records, provider.id), `Roles on ${name}`)}`
+  });
+};
+
+const providerOffers = () => Models.providers.map(ProviderPage.providerOffer);
+
+/**
+ * `/settings/integrations/models`: a section per provider, its roles under it, with the page's
+ * one notice or receipt under its header. With nothing connected, the providers to connect in
+ * their place, as Integrations lists the integrations. A role whose provider this release doesn't
+ * know is listed last, so it can still be moved or deleted.
+ */
+export const renderPage = (input: {
+  readonly records: Records;
+  readonly notice?: View.Notice;
+}): Template => {
+  const { records } = input;
+  const unplaced = records.roles.filter((role) => providerOf(records, role) === undefined);
+  const empty = records.providers.length === 0 && unplaced.length === 0;
+  return detailPage({
+    parent: { label: "Integrations", href: View.indexPath },
+    mark: productMark(ProviderPage.offer.integration.mark, { large: true }),
+    title: "Models",
+    meta: empty
+      ? ["Nothing connected yet"]
+      : [
+          escapeHtml(plural(records.providers.length, "provider")),
+          escapeHtml(plural(records.roles.length, "role"))
+        ],
+    ...(empty
+      ? {}
+      : {
+          actions: linkButton("Connect a provider", providersPath, {
+            kind: "primary",
+            icon: "plus"
+          })
+        }),
+    tabs: View.feedback(input.notice),
+    main: empty
+      ? `<div class="page-flow">${View.catalogue(providerOffers(), [], true)}</div>`
+      : [
+          ...records.providers.map((provider) => providerSection(records, provider)),
+          ...(unplaced.length === 0
+            ? []
+            : [
+                section({
+                  title: "On a provider this server doesn't know",
+                  body: rolesTable(records, unplaced, "Roles on an unknown provider")
+                })
+              ])
+        ].join("")
+  });
+};
+
+/** `/settings/integrations/models/connect`: every provider Patchy keeps a key for, with Connect. */
+export const renderProviders = (records: Records): Template =>
+  settingsPage({
+    parent: { label: "Models", href: path },
+    title: "Connect a provider",
+    cards: [
+      `<div class="page-flow">${View.catalogue(
+        providerOffers(),
+        records.providers.map((provider) => ({
+          integration: ProviderPage.pages[provider.integration].integration
+        })),
+        true
+      )}</div>`
+    ]
+  });
+
+// ---------- dialogs over the page ----------
+
+/** A refusal at its field when the dialog has that field, else above its actions, in focus. */
+const placed = (notice: View.Notice | undefined, shown: ReadonlyArray<View.Field>) =>
+  notice?.field !== undefined && !shown.includes(notice.field)
+    ? { ...notice, field: undefined }
+    : notice;
+const refusalBlock = (notice: View.Notice | undefined) =>
+  notice === undefined || notice.field !== undefined
+    ? ""
+    : `<div tabindex="-1" autofocus>${View.feedback(notice)}</div>`;
+const cancel = (autofocus: boolean) => linkButton("Cancel", path, { kind: "quiet", autofocus });
+const patchRows = (patches: ReadonlyArray<string>) =>
+  rows(
+    patches.map((patch) => row({ name: patch, href: `/patches/${encodeURIComponent(patch)}` })),
+    true
+  );
+/** Who gets an error once it stops: the live patches by name, or that none uses it now. */
+const affected = (patches: ReadonlyArray<string>) =>
+  patches.length === 0
+    ? `<p class="meta">No live patch uses it now.</p>`
+    : `<p>These patches get an error on their next call:</p>${patchRows(patches)}`;
+
+const shell = (spec: {
+  readonly action: Action;
+  readonly id: string;
+  readonly title: string;
+  readonly body: string;
+  readonly foot: string;
+  readonly form?: boolean;
+}) =>
+  dialog({
+    id: "models-dialog",
+    title: spec.title,
+    closeHref: path,
+    size: "lg",
+    ...(spec.form === false ? {} : { form: { action: recordPath(spec.id, spec.action) } }),
+    body: spec.body,
+    foot: spec.foot
+  });
+
+/** Pause a provider: its roles stop at once and keep everything, and who gets an error. */
+export const pauseProvider = (
+  records: Records,
+  provider: ConnectionStore.ModelProvider,
+  form: Form
+) => {
+  const name = providerName(provider);
+  const notice = form.notice;
+  return shell({
+    action: "disconnect",
+    id: provider.id,
+    title: `Pause ${name}?`,
+    body: `<p class="prose">Its roles stop at once. Its key and every setting are kept, and Resume starts them again.</p>${affected(stoppedBy(records, provider))}${refusalBlock(notice)}`,
+    foot: `${cancel(notice === undefined)}${button(`Pause ${name}`, { kind: "danger" })}`
+  });
+};
+
+/** Pause a role: patches that use it get an error until it resumes. */
+export const pauseRole = (role: ConnectionStore.ModelsConnection, records: Records, form: Form) => {
+  const notice = form.notice;
+  return shell({
+    action: "disconnect",
+    id: role.id,
+    title: `Pause ${roleName(role)}?`,
+    body: `<p class="prose">Patches that use it get an error until you resume it. Its settings are kept.</p>${affected(
+      role.role.provider?.status === "connected" ? usageOf(records, role.id).usedBy : []
+    )}${refusalBlock(notice)}`,
+    foot: `${cancel(notice === undefined)}${button(`Pause ${roleName(role)}`, { kind: "danger" })}`
+  });
+};
+
+/**
+ * Delete a provider, or why it can't be: the roles that use it, in the store's own words, with
+ * Pause instead.
+ */
+export const deleteProvider = (
+  records: Records,
+  provider: ConnectionStore.ModelProvider,
+  form: Form
+) => {
+  const name = providerName(provider);
+  const roles = rolesOn(records, provider.id);
+  if (roles.length > 0)
+    return shell({
+      action: "delete",
+      id: provider.id,
+      title: `${name} is in use`,
+      form: false,
+      body: `<p class="prose">${escapeHtml(new ConnectionStore.ProviderInUse({ roles: roles.map((role) => role.handle) }).message)}</p>`,
+      foot: `${linkButton("Close", path, { autofocus: true })}${
+        provider.status === "connected"
+          ? linkButton(`Pause ${name}…`, recordPath(provider.id, "disconnect"))
+          : ""
+      }`
+    });
+  return shell({
+    action: "delete",
+    id: provider.id,
+    title: `Delete ${name}?`,
+    body: `<p class="prose">No role uses it. Patchy forgets its key. This can't be undone.</p>${refusalBlock(form.notice)}`,
+    foot: `${cancel(form.notice === undefined)}${button(`Delete ${name}`, { kind: "danger-solid" })}`
+  });
+};
+
+/** Why a role a stored version declares can't be deleted, naming every patch that keeps it. */
+const declaredBy = (usage: ConnectionStore.Usage) => {
+  const live = usage.usedBy;
+  const stored = usage.declaredBy;
+  if (live.length > 0)
+    return `Used by ${View.listed(live)}, so it can't be deleted. Remove it from ${live.length === 1 ? "that patch" : "those patches"} first, or pause it instead.${stored.length === 0 ? "" : ` Stored versions of ${View.listed(stored)} declare it too.`}`;
+  return `${stored.length === 0 ? "A stored patch version declares it" : `Stored versions of ${View.listed(stored)} still declare it`}, so it can be deleted only once none does. Pause it instead.`;
+};
+
+/** Delete a role, or why it can't be: the patches that declare it, with Pause instead. */
+export const deleteRole = (
+  role: ConnectionStore.ModelsConnection,
+  records: Records,
+  form: Form
+) => {
+  const usage = usageOf(records, role.id);
+  if (usage.declared)
+    return shell({
+      action: "delete",
+      id: role.id,
+      title: `${roleName(role)} is in use`,
+      form: false,
+      body: `<p class="prose">${escapeHtml(declaredBy(usage))}</p>`,
+      foot: `${linkButton("Close", path, { autofocus: true })}${
+        role.status === "connected"
+          ? linkButton(`Pause ${roleName(role)}…`, recordPath(role.id, "disconnect"))
+          : ""
+      }`
+    });
+  return shell({
+    action: "delete",
+    id: role.id,
+    title: `Delete ${roleName(role)}?`,
+    body: `<p class="prose">No stored patch version declares it. Patchy forgets the role and frees its name. This can't be undone.</p>${refusalBlock(form.notice)}`,
+    foot: `${cancel(form.notice === undefined)}${button(`Delete ${roleName(role)}`, { kind: "danger-solid" })}`
+  });
+};
+
+/** Replace key: the provider's own connect fields; a paused one stays paused. */
+export const replaceKey = (provider: ConnectionStore.ModelProvider, form: Form) => {
+  const page = ProviderPage.pages[provider.integration];
+  const fields = page.connect.paste.fields;
+  const notice = placed(
+    form.notice,
+    Fields.flat(fields).map((spec) => spec.field)
+  );
+  return shell({
+    action: "rotate",
+    id: provider.id,
+    title: `Replace the key for ${providerName(provider)}`,
+    body: `<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
+    foot: `${cancel(false)}${button("Replace key", { kind: "primary" })}`
+  });
+};
+
+/** A role's model, by the provider's word for it, with what a kind there takes. */
+const modelField = (
+  provider: Models.Provider,
+  submitted: Fields.Submitted,
+  notice: View.Notice | undefined,
+  /** It is the dialog's first field to type in, as Edit's is. */
+  focus = false
+) => {
+  const words = ProviderPage.pages[provider].model;
+  const error = Fields.errorAt("model", notice);
+  return field({
+    id: "role-model",
+    label: words.label,
+    ...(words.hint === undefined ? {} : { hint: words.hint }),
+    ...(error === undefined ? {} : { error }),
+    control: (aria) =>
+      input(aria, {
+        name: "model",
+        value: submitted.model ?? "",
+        required: true,
+        maxlength: 200,
+        mono: true,
+        exact: true,
+        autocomplete: "off",
+        autofocus: error !== undefined || (focus && notice === undefined)
+      })
+  });
+};
+
+const descriptionField = (submitted: Fields.Submitted, notice: View.Notice | undefined) => {
+  const error = Fields.errorAt("description", notice);
+  return field({
+    id: "role-description",
+    label: "Description",
+    optional: true,
+    ...(error === undefined ? {} : { error }),
+    control: (aria) =>
+      input(aria, {
+        name: "description",
+        value: submitted.description ?? "",
+        maxlength: 500,
+        autofocus: error !== undefined
+      })
+  });
+};
+
+const guestsField = (checked: boolean) =>
+  choiceGroup({
+    id: "role-guests",
+    legend: "Guests",
+    choices: checkbox({
+      name: "blockGuests",
+      value: "1",
+      label: "Block guests of patches that use it",
+      checked
+    })
+  });
+
+/** Who can build with a role, and its guest block, as any connection's forms ask them. */
+const access = (input: {
+  readonly company: string;
+  readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly audience: NonNullable<Form["audience"]>;
+  readonly blockGuests: boolean;
+  readonly notice: View.Notice | undefined;
+}) => {
+  const error = Fields.errorAt("audience", input.notice);
+  return `${View.audienceFields({
+    company: input.company,
+    teams: input.teams,
+    chosen: input.audience,
+    ...(error === undefined ? {} : { error })
+  })}${guestsField(input.blockGuests)}`;
+};
+
+const roleFields: ReadonlyArray<View.Field> = [
+  "handle",
+  "kind",
+  "description",
+  "model",
+  "audience"
+];
+
+/**
+ * Add role, from a provider's section: its name and kind, which never change, a description, its
+ * model there, who can build with it and its guest block. Only the kinds the provider serves.
+ */
+export const addRole = (input: {
+  readonly provider: ConnectionStore.ModelProvider;
+  readonly company: string;
+  readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly form: Form;
+}) => {
+  const { provider, form } = input;
+  const submitted = form.submitted ?? {};
+  const notice = placed(form.notice, roleFields);
+  const kinds = ProviderPage.kindsOf(provider.integration);
+  // A provider of one kind has it chosen; of two, the admin chooses, since it can't change.
+  const chosen = submitted.kind ?? (kinds.length === 1 ? kinds[0] : undefined);
+  const handleError = Fields.errorAt("handle", notice);
+  const kindError = Fields.errorAt("kind", notice);
+  return shell({
+    action: "add-role",
+    id: provider.id,
+    title: `Add a role on ${providerName(provider)}`,
+    body: `${field({
+      id: "role-handle",
+      label: "Name",
+      hint: "It can't change later.",
+      ...(handleError === undefined ? {} : { error: handleError }),
+      control: (aria) =>
+        prefixInput(aria, {
+          name: "handle",
+          prefix: "models/",
+          value: submitted.handle ?? "",
+          required: true,
+          maxlength: 32,
+          pattern: "[a-z0-9][a-z0-9\\-]{1,30}[a-z0-9]",
+          autocomplete: "off",
+          width: "md",
+          autofocus: handleError !== undefined || notice === undefined
+        })
+    })}${choiceGroup({
+      id: "role-kind",
+      legend: "Kind",
+      hint: "It can't change later.",
+      ...(kindError === undefined ? {} : { error: kindError }),
+      choices: (aria) =>
+        kinds
+          .map((kind) =>
+            radio({
+              name: "kind",
+              value: kind,
+              label: ProviderPage.kindLabel(kind),
+              checked: chosen === kind,
+              aria
+            })
+          )
+          .join("")
+    })}${descriptionField(submitted, notice)}${modelField(provider.integration, submitted, notice)}${access(
+      {
+        company: input.company,
+        teams: input.teams,
+        audience: form.audience ?? { kind: "company", teamIds: [] },
+        blockGuests: submitted.blockGuests === "1",
+        notice
+      }
+    )}${refusalBlock(notice)}`,
+    foot: `${cancel(false)}${button("Add role", { kind: "primary" })}`
+  });
+};
+
+/**
+ * Edit a role: its name and kind shown fixed; its provider, model, description, audience and
+ * guests editable; and the live patches that follow from their next call. A narrower audience
+ * that cuts patches off says which, to save again past.
+ */
+export const editRole = (input: {
+  readonly role: ConnectionStore.ModelsConnection;
+  readonly records: Records;
+  readonly company: string;
+  readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  /** What the form holds: the role as it stands, or what a refused save sent. */
+  readonly form: Form & { readonly submitted: Fields.Submitted };
+}) => {
+  const { role, records, form } = input;
+  const submitted = form.submitted;
+  const notice = placed(form.notice, roleFields);
+  // Any provider of the company's that serves the role's kind, its own first among them.
+  const eligible = records.providers.filter((provider) =>
+    Models.serves(provider.integration, role.role.kind)
+  );
+  const chosen =
+    eligible.find((provider) => provider.id === submitted.providerId) ??
+    providerOf(records, role) ??
+    eligible[0];
+  const following = usageOf(records, role.id).usedBy;
+  return shell({
+    action: "edit",
+    id: role.id,
+    title: `Edit ${roleName(role)}`,
+    body: `${facts([
+      ["Name", code(roleName(role))],
+      ["Kind", escapeHtml(ProviderPage.kindLabel(role.role.kind))]
+    ])}${field({
+      id: "role-provider",
+      label: "Provider",
+      control: (aria) =>
+        select(aria, {
+          name: "providerId",
+          choices: eligible.map((provider) => ({
+            value: provider.id,
+            label: `${providerName(provider)}${provider.status === "connected" ? "" : " (paused)"}`
+          })),
+          ...(chosen === undefined ? {} : { value: chosen.id })
+        })
+    })}${chosen === undefined ? "" : modelField(chosen.integration, submitted, notice, true)}${descriptionField(submitted, notice)}${access(
+      {
+        company: input.company,
+        teams: input.teams,
+        audience: form.audience ?? { kind: "company", teamIds: [] },
+        blockGuests: submitted.blockGuests === "1",
+        notice
+      }
+    )}${
+      following.length === 0
+        ? `<p class="meta">No live patch uses it now.</p>`
+        : `<p>These patches follow the change from their next call:</p>${patchRows(following)}`
+    }${form.cutOff === undefined ? refusalBlock(notice) : `${View.cutOffWarning(form.cutOff)}<input type="hidden" name="acknowledged" value="1">`}`,
+    foot: `${cancel(false)}${button(form.cutOff === undefined ? "Save" : "Save anyway", { kind: "primary" })}`
+  });
+};

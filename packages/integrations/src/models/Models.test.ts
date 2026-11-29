@@ -657,18 +657,25 @@ it.layer(layer)("Models", (it) => {
           blockGuests: false,
           status: "connected"
         });
-        for (const integration of ["openai", "models"]) {
-          const path = `/settings/integrations/connect/${integration}`;
-          assert.strictEqual((yield* Pages.read(path, owner.user)).status, 404);
+        // A role has no connect page. A provider's is the Models page's own, for admins, and a
+        // connection's form, which names no key, makes nothing there.
+        assert.strictEqual(
+          (yield* Pages.read("/settings/integrations/connect/models", owner.user)).status,
+          404
+        );
+        for (const [integration, status] of [
+          ["openai", 400],
+          ["models", 404]
+        ] as const) {
           const posted = yield* Pages.send(
-            path,
+            `/settings/integrations/connect/${integration}`,
             Pages.post(owner.user, {
               handle: "posted",
               description: "",
               credentials: "sk-posted-key"
             })
           );
-          assert.strictEqual(posted.status, 404);
+          assert.strictEqual(posted.status, status, integration);
         }
         assert.deepStrictEqual(
           (yield* store.providers(who.companyId)).map((item) => item.handle),

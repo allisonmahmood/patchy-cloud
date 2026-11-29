@@ -1,0 +1,467 @@
+import { assert, it } from "@effect/vitest";
+import { DEV_SEED } from "@patchy/auth/seed";
+import { Teams } from "@patchy/companies";
+import { idFor } from "@patchy/core";
+import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ConnectionStore from "../ConnectionStore.js";
+import * as PidgeonSource from "../pidgeon/Source.js";
+import * as Pages from "../test/pages.js";
+
+/**
+ * The Models page as an admin and a member see it, over the real store with the switch on, as in
+ * every test: providers connected through the shared frame, roles added and changed in dialogs,
+ * and each refusal read on the page.
+ */
+
+const models = "/settings/integrations/models";
+const connectPath = (provider: string) => `/settings/integrations/connect/${provider}`;
+const record = (id: string, action: string) => `${models}/${encodeURIComponent(id)}/${action}`;
+
+type Owner = Effect.Success<ReturnType<typeof Pages.createCompany>>;
+
+const providersOf = (owner: Owner) =>
+  Effect.gen(function* () {
+    return yield* (yield* ConnectionStore.ConnectionStore).providers(owner.company.id);
+  });
+const rolesOf = (owner: Owner) =>
+  Effect.gen(function* () {
+    const store = yield* ConnectionStore.ConnectionStore;
+    return (yield* store.list(owner.company.id)).filter(
+      (connection): connection is ConnectionStore.ModelsConnection =>
+        connection.integration === "models"
+    );
+  });
+/** Each `models.changed` the company reported, as `change integration [affected]`. */
+const changes = (owner: Owner) =>
+  Pages.events.flatMap((event) =>
+    event.name === "models.changed" && event.companyId === owner.company.id
+      ? [
+          `${event.properties.change} ${event.properties.integration} [${event.properties.affected.join(", ")}]`
+        ]
+      : []
+  );
+
+/** Connects `provider` through its connect page as `owner`, answering where it landed. */
+const connect = Effect.fn(function* (
+  owner: Owner,
+  provider: string,
+  fields: Record<string, string>
+) {
+  const response = yield* Pages.send(connectPath(provider), Pages.post(owner.user, fields));
+  assert.strictEqual(response.status, 303);
+  const providers = yield* providersOf(owner);
+  const connected = providers.find(
+    (item) => item.integration === provider && item.handle === (fields.handle ?? "main")
+  )!;
+  assert.strictEqual(
+    response.headers.get("location"),
+    `${models}?result=connect#${idFor("provider", connected.id)}`
+  );
+  return connected;
+});
+
+/** A live patch of the owner's whose current version declares `role`. */
+const declare = Effect.fn(function* (
+  owner: Owner,
+  name: string,
+  role: ConnectionStore.ModelsConnection
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const patchId = `${owner.company.handle}-${name}`;
+  const versionId = `${patchId}-v1`;
+  const manifest = JSON.stringify({
+    uses: { assist: { kind: "models", handle: role.handle, id: role.id, revision: 1 } }
+  });
+  yield* sql`INSERT INTO patches (id, company_id, owner_user_id, title, name)
+    VALUES (${patchId}, ${owner.company.id}, ${owner.user.id}, ${name}, ${name})`;
+  yield* sql`INSERT INTO patch_versions (id, patch_id, version_number, object_key,
+    content_hash, file_size, created_by_machine_token_id, owner_user_id, tier, release,
+    manifest_version, wire_version, schema_revision, manifest, publish_key, payload_digest,
+    publish_response, publish_status)
+    VALUES (${versionId}, ${patchId}, 1, ${`models/${versionId}.html`}, 'test', 1,
+      ${DEV_SEED.tokenId}, ${owner.user.id}, 2, 'test', 1, 1, 0, ${manifest}::jsonb, ${versionId},
+      'test', '{}'::jsonb, 201)`;
+  yield* sql`UPDATE patches SET current_version_id = ${versionId} WHERE id = ${patchId}`;
+});
+
+it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
+  it.effect(
+    "an admin connects each provider through the shared frame, a second of a type by name, and never sees a key again",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* Pages.createCompany("models-page-connect");
+        // With nothing connected, the page lists the providers to connect.
+        const empty = yield* Pages.read(models, owner.user);
+        assert.strictEqual(empty.status, 200);
+        assert.include(empty.html, "Nothing connected yet");
+        for (const provider of ["openai", "anthropic", "azure-openai"])
+          assert.include(empty.html, `href="${connectPath(provider)}"`);
+        assert.include(empty.html, "Decision and text roles");
+        assert.include(empty.html, "Text roles");
+
+        // The shared frame with OpenAI's own words, no Name it, and Connect: nothing is tested.
+        const form = yield* Pages.read(connectPath("openai"), owner.user);
+        assert.strictEqual(form.status, 200);
+        assert.include(form.html, "Connect OpenAI");
+        assert.include(form.html, "Calls spend on this key, and Patchy sets no spend ceiling.");
+        assert.include(form.html, "OpenAI keeps a text call's state for 30 days");
+        assert.include(form.html, `<a class="ph-parent" href="${models}">`);
+        assert.notInclude(form.html, "Name it");
+        assert.notInclude(form.html, "Test and connect");
+        assert.include(form.html, `action="${connectPath("openai")}"`);
+
+        // A key no header can carry is the store's refusal, under its field, and nothing is kept.
+        const spaced = yield* Pages.send(
+          connectPath("openai"),
+          Pages.post(owner.user, { key: "sk-has a-space" })
+        );
+        assert.strictEqual(spaced.status, 400);
+        const spacedHtml = yield* Effect.promise(() => spaced.text());
+        assert.match(spacedHtml, /id="connection-key"[^>]*aria-invalid="true"/);
+        assert.include(spacedHtml, "(invalid_credentials)");
+        assert.notInclude(spacedHtml, "sk-has a-space");
+        assert.lengthOf(yield* providersOf(owner), 0);
+
+        const openai = yield* connect(owner, "openai", { key: "sk-models-page-key" });
+        const page = yield* Pages.read(`${models}?result=connect`, owner.user);
+        assert.include(page.html, '<span class="row-name">OpenAI</span>');
+        assert.include(page.html, "Provider connected.");
+        assert.include(page.html, `href="${record(openai.id, "add-role")}"`);
+        assert.notInclude(page.html, "sk-models-page-key");
+
+        yield* connect(owner, "anthropic", { key: "sk-ant-models-page" });
+        // Azure takes its resource's name, never a host: the refusal reads under the name and
+        // keeps what was typed but the key.
+        const host = yield* Pages.send(
+          connectPath("azure-openai"),
+          Pages.post(owner.user, {
+            resource: "juniper.openai.azure.com",
+            key: "azure-models-page-key"
+          })
+        );
+        assert.strictEqual(host.status, 400);
+        const hostHtml = yield* Effect.promise(() => host.text());
+        assert.match(
+          hostHtml,
+          /id="connection-resource"[^>]*aria-invalid="true"[^>]*value="juniper\.openai\.azure\.com"/
+        );
+        assert.notInclude(hostHtml, "azure-models-page-key");
+        yield* connect(owner, "azure-openai", {
+          resource: "juniper-ai",
+          key: "azure-models-page-key"
+        });
+
+        // A second OpenAI key asks for a name beside its key, and refuses the first one's.
+        const second = yield* Pages.read(connectPath("openai"), owner.user);
+        assert.include(second.html, 'id="connection-handle"');
+        assert.include(second.html, `<a class="ph-parent" href="${models}/connect">`);
+        const taken = yield* Pages.send(
+          connectPath("openai"),
+          Pages.post(owner.user, { key: "sk-second", handle: "main" })
+        );
+        assert.strictEqual(taken.status, 409);
+        assert.match(
+          yield* Effect.promise(() => taken.text()),
+          /id="connection-handle"[^>]*aria-invalid="true"/
+        );
+        yield* connect(owner, "openai", { key: "sk-second", handle: "backup" });
+
+        const all = yield* Pages.read(models, owner.user);
+        for (const title of ["OpenAI", "OpenAI · backup", "Anthropic", "Azure OpenAI"])
+          assert.include(all.html, `<span class="row-name">${title}</span>`);
+        assert.include(all.html, "4 providers");
+        assert.deepStrictEqual(changes(owner), [
+          "connected openai []",
+          "connected anthropic []",
+          "connected azure-openai []",
+          "connected openai []"
+        ]);
+        // Connect a provider lists them again, with how many of each the company has.
+        const providers = yield* Pages.read(`${models}/connect`, owner.user);
+        assert.include(providers.html, "Decision and text roles · 2 connected");
+      })
+  );
+
+  it.effect(
+    "adds roles of the kinds a provider serves with their audience and guests, and edits one past a warning",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* Pages.createCompany("models-page-roles");
+        const team = yield* (yield* Teams.Teams).create({
+          companyId: owner.company.id,
+          actorId: owner.user.id,
+          name: "Support"
+        });
+        const openai = yield* connect(owner, "openai", { key: "sk-roles" });
+        const anthropic = yield* connect(owner, "anthropic", { key: "sk-ant-roles" });
+
+        // Anthropic has no decision models, so its dialog offers text alone, and the store
+        // refuses a decision role there under Kind.
+        const offered = yield* Pages.read(record(anthropic.id, "add-role"), owner.user);
+        assert.include(offered.html, 'value="text"');
+        assert.notInclude(offered.html, 'value="decision"');
+        const both = yield* Pages.read(record(openai.id, "add-role"), owner.user);
+        assert.include(both.html, 'value="decision"');
+        assert.include(both.html, "A decision role takes gpt-6-luna.");
+        const refusedKind = yield* Pages.send(
+          record(anthropic.id, "add-role"),
+          Pages.post(owner.user, {
+            handle: "sorter",
+            kind: "decision",
+            description: "",
+            model: "claude-haiku-5-5",
+            audience: "company"
+          })
+        );
+        assert.strictEqual(refusedKind.status, 400);
+        const refusedHtml = yield* Effect.promise(() => refusedKind.text());
+        assert.include(refusedHtml, 'id="role-kind-error"');
+        assert.include(refusedHtml, 'value="sorter"');
+        // A typo in the model, and a team that isn't the company's, are each refused at their field.
+        const badModel = yield* Pages.send(
+          record(openai.id, "add-role"),
+          Pages.post(owner.user, {
+            handle: "triage",
+            kind: "decision",
+            description: "",
+            model: "gpt 6 luna",
+            audience: "company"
+          })
+        );
+        assert.strictEqual(badModel.status, 400);
+        assert.match(
+          yield* Effect.promise(() => badModel.text()),
+          /id="role-model"[^>]*aria-invalid="true"/
+        );
+        const strangers = yield* Pages.send(
+          record(openai.id, "add-role"),
+          Pages.post(owner.user, {
+            handle: "triage",
+            kind: "decision",
+            description: "",
+            model: "gpt-6-luna",
+            audience: "teams",
+            teamIds: "team_of_nobody"
+          })
+        );
+        assert.strictEqual(strangers.status, 422);
+        assert.include(
+          yield* Effect.promise(() => strangers.text()),
+          'id="connection-audience-error"'
+        );
+        assert.lengthOf(yield* rolesOf(owner), 0);
+
+        const added = yield* Pages.send(
+          record(openai.id, "add-role"),
+          Pages.post(owner.user, {
+            handle: "triage",
+            kind: "decision",
+            description: "Sorts requests",
+            model: "gpt-6-luna",
+            audience: "teams",
+            teamIds: team.id,
+            blockGuests: "1"
+          })
+        );
+        assert.strictEqual(added.status, 303);
+        const [role] = yield* rolesOf(owner);
+        assert.strictEqual(
+          added.headers.get("location"),
+          `${models}?result=add-role#${idFor("role", role!.id)}`
+        );
+        assert.deepInclude(role, { handle: "triage", blockGuests: true, status: "connected" });
+        assert.deepInclude(role!.role, { kind: "decision", model: "gpt-6-luna" });
+        const store = yield* ConnectionStore.ConnectionStore;
+        assert.deepStrictEqual(yield* store.audience(owner.company.id, role!.id), {
+          kind: "teams",
+          teamIds: [team.id]
+        });
+        const listed = yield* Pages.read(models, owner.user);
+        assert.include(listed.html, `id="${idFor("role", role!.id)}"`);
+        assert.include(listed.html, "models/triage");
+        assert.include(listed.html, "<code>gpt-6-luna</code>");
+
+        // Edit shows its name and kind fixed, offers only providers that decide, and names the
+        // patches that follow it.
+        const backup = yield* connect(owner, "openai", {
+          key: "sk-roles-backup",
+          handle: "backup"
+        });
+        yield* store.setAudience({
+          companyId: owner.company.id,
+          userId: owner.user.id,
+          id: role!.id,
+          audience: { kind: "company" }
+        });
+        yield* declare(owner, "request-desk", role!);
+        const editing = yield* Pages.read(record(role!.id, "edit"), owner.user);
+        assert.include(editing.html, "Edit models/triage");
+        assert.include(editing.html, `<option value="${backup.id}">OpenAI · backup</option>`);
+        assert.notInclude(editing.html, `value="${anthropic.id}"`);
+        assert.include(editing.html, "These patches follow the change from their next call:");
+        assert.include(editing.html, "request-desk");
+
+        // Narrowing to a team the patch's owner isn't on warns first and changes nothing.
+        const edit = {
+          providerId: backup.id,
+          model: "gpt-6-luna",
+          description: "Sorts every request",
+          audience: "teams",
+          teamIds: team.id
+        };
+        const warned = yield* Pages.send(record(role!.id, "edit"), Pages.post(owner.user, edit));
+        assert.strictEqual(warned.status, 409);
+        const warnedHtml = yield* Effect.promise(() => warned.text());
+        assert.include(warnedHtml, "These patches stop reaching it on their next call");
+        assert.include(warnedHtml, "Save anyway");
+        assert.deepInclude((yield* rolesOf(owner))[0]!.role, { providerId: openai.id });
+        assert.strictEqual((yield* rolesOf(owner))[0]!.description, "Sorts requests");
+
+        const saved = yield* Pages.send(
+          record(role!.id, "edit"),
+          Pages.post(owner.user, { ...edit, acknowledged: "1" })
+        );
+        assert.strictEqual(saved.status, 303);
+        const [edited] = yield* rolesOf(owner);
+        assert.deepInclude(edited!.role, { providerId: backup.id, model: "gpt-6-luna" });
+        assert.deepInclude(edited, { description: "Sorts every request", blockGuests: false });
+        assert.deepStrictEqual(changes(owner), [
+          "connected openai []",
+          "connected anthropic []",
+          "created models []",
+          "connected openai []",
+          "remapped models [request-desk]"
+        ]);
+      })
+  );
+
+  it.effect(
+    "pauses and resumes, and refuses deleting a provider roles use or a role a patch declares, offering Pause",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* Pages.createCompany("models-page-stops");
+        const store = yield* ConnectionStore.ConnectionStore;
+        const who = { companyId: owner.company.id, userId: owner.user.id };
+        const openai = yield* connect(owner, "openai", { key: "sk-stops" });
+        const used = yield* store.createRole({
+          ...who,
+          handle: "writer",
+          kind: "text",
+          description: "",
+          providerId: openai.id,
+          model: "gpt-5-mini"
+        });
+        const spare = yield* store.createRole({
+          ...who,
+          handle: "spare",
+          kind: "text",
+          description: "",
+          providerId: openai.id,
+          model: "gpt-5-mini"
+        });
+        yield* declare(owner, "reply-desk", used);
+
+        // Pausing the provider names the patches that get an error, then stops every role on it.
+        const asked = yield* Pages.read(record(openai.id, "disconnect"), owner.user);
+        assert.include(asked.html, "Pause OpenAI?");
+        assert.include(asked.html, "These patches get an error on their next call:");
+        assert.include(asked.html, "reply-desk");
+        assert.strictEqual(
+          (yield* Pages.send(record(openai.id, "disconnect"), Pages.post(owner.user))).status,
+          303
+        );
+        const paused = yield* Pages.read(models, owner.user);
+        assert.include(paused.html, "Paused, so its roles are stopped");
+        assert.include(paused.html, '<span class="badge">Stopped</span>');
+        assert.include(paused.html, `action="${record(openai.id, "reconnect")}"`);
+        // A paused provider keeps its key and stays paused through Replace key.
+        const replaced = yield* Pages.send(
+          record(openai.id, "rotate"),
+          Pages.post(owner.user, { key: "sk-stops-replaced" })
+        );
+        assert.strictEqual(replaced.status, 303);
+        assert.strictEqual((yield* providersOf(owner))[0]!.status, "disconnected");
+        yield* Pages.send(record(openai.id, "reconnect"), Pages.post(owner.user));
+        assert.strictEqual((yield* providersOf(owner))[0]!.status, "connected");
+
+        // A provider roles use names them, and Delete is refused with nothing gone.
+        const providerInUse = yield* Pages.read(record(openai.id, "delete"), owner.user);
+        assert.include(providerInUse.html, "OpenAI is in use");
+        assert.include(providerInUse.html, "models/spare, models/writer use this provider");
+        assert.include(providerInUse.html, `href="${record(openai.id, "disconnect")}"`);
+        assert.notInclude(providerInUse.html, "Delete OpenAI</button>");
+        const refusedProvider = yield* Pages.send(
+          record(openai.id, "delete"),
+          Pages.post(owner.user)
+        );
+        assert.strictEqual(refusedProvider.status, 409);
+        assert.lengthOf(yield* providersOf(owner), 1);
+
+        // A role a patch declares names it and offers Pause; one nothing declares goes.
+        const roleInUse = yield* Pages.read(record(used.id, "delete"), owner.user);
+        assert.include(roleInUse.html, "models/writer is in use");
+        assert.include(roleInUse.html, "Used by reply-desk, so it can't be deleted.");
+        assert.include(roleInUse.html, `href="${record(used.id, "disconnect")}"`);
+        const refusedRole = yield* Pages.send(record(used.id, "delete"), Pages.post(owner.user));
+        assert.strictEqual(refusedRole.status, 409);
+        assert.lengthOf(yield* rolesOf(owner), 2);
+
+        yield* Pages.send(record(used.id, "disconnect"), Pages.post(owner.user));
+        assert.include(
+          (yield* Pages.read(models, owner.user)).html,
+          '<span class="badge">Paused</span>'
+        );
+        yield* Pages.send(record(used.id, "reconnect"), Pages.post(owner.user));
+        const spareGone = yield* Pages.send(record(spare.id, "delete"), Pages.post(owner.user));
+        assert.strictEqual(spareGone.headers.get("location"), `${models}?result=delete`);
+        assert.deepStrictEqual(
+          (yield* rolesOf(owner)).map((role) => role.handle),
+          ["writer"]
+        );
+        assert.deepStrictEqual(changes(owner), [
+          "connected openai []",
+          "paused openai [reply-desk]",
+          "key_replaced openai [reply-desk]",
+          "resumed openai [reply-desk]",
+          "paused models [reply-desk]",
+          "resumed models [reply-desk]",
+          "deleted models []"
+        ]);
+      })
+  );
+
+  it.effect(
+    "is no page for a member, as on a host without Models, and the catalogue offers it to admins alone",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* Pages.createCompany("models-page-members");
+        const member = yield* Pages.addMember(owner);
+        const openai = yield* connect(owner, "openai", { key: "sk-members" });
+        for (const path of [models, `${models}/connect`, record(openai.id, "rotate")]) {
+          const page = yield* Pages.read(path, member);
+          assert.strictEqual(page.status, 404, path);
+          assert.include(page.html, "This connection could not be found.");
+          assert.notInclude(page.html, "OpenAI");
+        }
+        assert.strictEqual((yield* Pages.read(connectPath("openai"), member)).status, 404);
+        const posted = yield* Pages.send(
+          connectPath("anthropic"),
+          Pages.post(member, { key: "sk-ant-member" })
+        );
+        assert.strictEqual(posted.status, 404);
+        const paused = yield* Pages.send(record(openai.id, "disconnect"), Pages.post(member));
+        assert.strictEqual(paused.status, 404);
+        assert.deepStrictEqual(
+          (yield* providersOf(owner)).map((item) => `${item.integration} ${item.status}`),
+          ["openai connected"]
+        );
+
+        const catalogue = "/settings/integrations/connect";
+        assert.notInclude((yield* Pages.read(catalogue, member)).html, `href="${models}"`);
+        const offered = (yield* Pages.read(catalogue, owner.user)).html;
+        assert.include(offered, `href="${models}"`);
+        assert.include(offered, "AI model calls on the company's own keys");
+      })
+  );
+});

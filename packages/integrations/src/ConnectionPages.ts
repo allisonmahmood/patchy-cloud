@@ -18,6 +18,9 @@ import * as ConnectionsView from "./ConnectionsView.js";
 import type * as GithubFlows from "./github/Flows.js";
 import * as GithubPage from "./github/Page.js";
 import type * as GithubSource from "./github/Source.js";
+import * as Models from "./models/Models.js";
+import * as ModelsPage from "./models/Page.js";
+import * as ModelsView from "./models/View.js";
 
 type Params = Readonly<Record<string, string | undefined>>;
 
@@ -251,5 +254,59 @@ export const layer: Layer.Layer<
         id: params.id ?? ""
       }));
     }
+
+    // Models' page and its providers' connect pages exist only while the switch is on, so a host
+    // with it off has no route a host without Models lacks. Their static paths come before the
+    // `:id` and `:integration` routes above. The launch checks the switch's value first.
+    if (!(yield* Models.enabled.pipe(Effect.orDie))) return;
+    const modelsGet = (path: HttpRouter.PathInput, target: (params: Params) => ModelsPage.Target) =>
+      router.add(
+        "GET",
+        path,
+        errors(
+          RequireSession.withViewer(
+            serve((viewer, params, query) => ModelsPage.read(viewer, target(params), query))
+          )
+        )
+      );
+    const modelsPost = (
+      path: HttpRouter.PathInput,
+      change: (params: Params) => ModelsPage.Change
+    ) =>
+      router.add(
+        "POST",
+        path,
+        errors(
+          RequireSession.sameOrigin(
+            RequireSession.withViewer(
+              serve((viewer, params) => ModelsPage.submit(viewer, change(params)))
+            )
+          )
+        )
+      );
+    yield* modelsGet(ModelsView.path, () => ({ kind: "index" }));
+    yield* modelsGet(ModelsView.providersPath, () => ({ kind: "providers" }));
+    for (const provider of Models.providers) {
+      yield* modelsGet(`${cataloguePath}/${provider}`, () => ({ kind: "connect", provider }));
+      yield* modelsPost(`${cataloguePath}/${provider}`, () => ({
+        kind: "connect",
+        provider
+      }));
+    }
+    for (const action of ["add-role", "rotate", "disconnect", "delete", "edit"] as const) {
+      yield* modelsGet(`${ModelsView.path}/:id/${action}`, (params) => ({
+        kind: "dialog",
+        id: params.id ?? "",
+        action
+      }));
+      yield* modelsPost(`${ModelsView.path}/:id/${action}`, (params) => ({
+        kind: action,
+        id: params.id ?? ""
+      }));
+    }
+    yield* modelsPost(`${ModelsView.path}/:id/reconnect`, (params) => ({
+      kind: "reconnect",
+      id: params.id ?? ""
+    }));
   })
 );

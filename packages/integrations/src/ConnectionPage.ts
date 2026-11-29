@@ -23,6 +23,7 @@ import * as ImapPage from "./imap/Page.js";
 import * as GithubFlows from "./github/Flows.js";
 import * as GithubPage from "./github/Page.js";
 import * as GithubSource from "./github/Source.js";
+import * as ProviderPage from "./models/ProviderPage.js";
 
 /** A page to read. */
 export type Target =
@@ -346,6 +347,19 @@ const rotateLabel = (integration: string) =>
   isPageIntegration(integration) ? pages[integration].actions.rotate : "Replace key";
 const offersOf = (shown: ReadonlyArray<PageIntegration>) =>
   shown.map((integration) => pages[integration].offer);
+/**
+ * The catalogue's offers for this viewer: Models last, to admins only and only while the store
+ * reads Models, opening its own page, where providers are connected.
+ */
+const catalogueOffers = Effect.fn("ConnectionPage.catalogueOffers")(function* (
+  viewer: RequireSession.Viewer["Service"]
+) {
+  const shown = offersOf(yield* offered);
+  const models =
+    viewer.role === "admin" &&
+    (yield* ConnectionStore.ConnectionStore).integrations.includes("models");
+  return models ? [...shown, ProviderPage.offer] : shown;
+});
 
 /**
  * The company's people by id, and its active admins' names for the line that tells members whom
@@ -403,7 +417,7 @@ const index = Effect.fn("ConnectionPage.index")(function* (
       admins: known?.admins ?? [],
       rows: connections.map((connection) => row(connection, usage, people, now)),
       lastCalls,
-      offers: offersOf(yield* offered),
+      offers: yield* catalogueOffers(viewer),
       rotate: rotateLabel,
       filters: filters(query),
       now,
@@ -430,7 +444,7 @@ const catalogue = Effect.fn("ConnectionPage.catalogue")(function* (
       admin: viewer.role === "admin",
       admins,
       rows: connections.map((connection) => row(connection, new Map(), new Map(), now)),
-      offers: offersOf(yield* offered)
+      offers: yield* catalogueOffers(viewer)
     })
   } satisfies Page;
 });
@@ -952,25 +966,25 @@ const decodeConnect = Schema.decodeUnknownEffect(
 const decodeDescription = Schema.decodeUnknownEffect(Schema.Struct({ description: Schema.String }));
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 /** The form's text fields; a page echoes only the ones that are not secret. */
-const submittedOf = (form: Readonly<Record<string, unknown>> | null): Submitted =>
+export const submittedOf = (form: Readonly<Record<string, unknown>> | null): Submitted =>
   Object.fromEntries(
     Object.entries(form ?? {}).flatMap(([key, value]) =>
       typeof value === "string" ? [[key, value]] : []
     )
   );
 
-const unreadable: View.Notice = {
+export const unreadable: View.Notice = {
   message: "The form could not be read. Submit it again.",
   code: "invalid_request",
   status: 400
 };
-const incomplete: View.Notice = {
+export const incomplete: View.Notice = {
   message: "Complete the form and submit it again. Credentials are never redisplayed.",
   code: "invalid_request",
   status: 422
 };
 /** A store refusal as the page shows it. */
-const refusal = (error: ConnectionStore.ConnectionError): View.Notice => ({
+export const refusal = (error: ConnectionStore.ConnectionError): View.Notice => ({
   message: error.message,
   code: error.code,
   status: error.status
@@ -986,7 +1000,7 @@ const MAX_FORM_BYTES = 262_144;
  * The submitted form, a repeated field as its values in order, or null when it cannot be read or
  * is larger than `MAX_FORM_BYTES`.
  */
-const formBody = Effect.gen(function* () {
+export const formBody = Effect.gen(function* () {
   const request = yield* HttpServerRequest.HttpServerRequest;
   return yield* request.urlParamsBody.pipe(
     capBody(MAX_FORM_BYTES),
@@ -1007,11 +1021,11 @@ const formBody = Effect.gen(function* () {
 });
 
 /** What an audience form asked for, kept as it was so a refusal or warning can draw it again. */
-interface AudienceChoice {
+export interface AudienceChoice {
   readonly kind: string | undefined;
   readonly teamIds: ReadonlyArray<string>;
 }
-const audienceChoice = (
+export const audienceChoice = (
   form: Readonly<Record<string, string | ReadonlyArray<string>>> | null
 ): AudienceChoice => {
   const teamIds = form?.teamIds ?? [];
@@ -1046,7 +1060,9 @@ const reporter = Effect.fn("ConnectionPage.reporter")(function* (
 });
 
 /** A field's values, however many times the form sent it. */
-const valuesOf = (value: string | ReadonlyArray<string> | undefined): ReadonlyArray<string> =>
+export const valuesOf = (
+  value: string | ReadonlyArray<string> | undefined
+): ReadonlyArray<string> =>
   value === undefined ? [] : typeof value === "string" ? [value] : value;
 /** The form as an integration reads it: GitHub's ticked boxes joined, since they repeat. */
 const withTicks = (

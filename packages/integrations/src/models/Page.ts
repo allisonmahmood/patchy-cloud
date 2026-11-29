@@ -1,0 +1,553 @@
+import { Analytics } from "@patchy/analytics";
+import { ModelRoleKind } from "@patchy/api";
+import type { RequireSession } from "@patchy/auth";
+import { Teams } from "@patchy/companies";
+import { idFor } from "@patchy/core";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import * as ConnectFrame from "../ConnectFrame.js";
+import * as ConnectionPage from "../ConnectionPage.js";
+import * as ConnectionStore from "../ConnectionStore.js";
+import * as View from "../ConnectionsView.js";
+import type * as Fields from "../Fields.js";
+import * as Models from "./Models.js";
+import * as ProviderPage from "./ProviderPage.js";
+import * as ModelsView from "./View.js";
+
+/**
+ * The Models page's reads and changes, for admins while the switch is on: the store does every
+ * change and is what refuses, and a refusal draws the dialog it came from again. Anyone else gets
+ * no such page, as on a host without Models.
+ */
+
+/** A page to read. */
+export type Target =
+  | { readonly kind: "index" }
+  | { readonly kind: "providers" }
+  | { readonly kind: "connect"; readonly provider: Models.Provider }
+  | {
+      readonly kind: "dialog";
+      readonly id: string;
+      readonly action: Exclude<ModelsView.Action, "reconnect">;
+    };
+
+/** A change an admin submits. */
+export type Change =
+  | { readonly kind: "connect"; readonly provider: Models.Provider }
+  | { readonly kind: ModelsView.Action; readonly id: string };
+
+const results = {
+  connect: "Provider connected.",
+  "add-role": "Role added.",
+  edit: "Role saved.",
+  rotate: "Key replaced.",
+  disconnect: "Paused.",
+  reconnect: "Resumed.",
+  delete: "Deleted."
+} as const;
+type Result = keyof typeof results;
+const isResult = Schema.is(Schema.Literals(Object.keys(results) as Array<Result>));
+const isKind = Schema.is(ModelRoleKind);
+const isDescription = Schema.is(ConnectionStore.Description);
+const decodeRole = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    handle: Schema.String,
+    kind: Schema.optional(Schema.String),
+    description: Schema.String,
+    model: Schema.String
+  })
+);
+const decodeEdit = Schema.decodeUnknownEffect(
+  Schema.Struct({ providerId: Schema.String, description: Schema.String, model: Schema.String })
+);
+
+/** What a member, or anyone at an address that names nothing, gets: no such page. */
+const absent = (viewer: RequireSession.Viewer["Service"], id = "models") =>
+  new ConnectionStore.ConnectionNotFound({ companyId: viewer.company.id, lookup: { id } });
+
+const notOffered: View.Notice = {
+  message: "This isn't offered for it.",
+  code: "not_found",
+  status: 404
+};
+
+/** The field each refusal is about, where a Models form has one. */
+const fieldOf = (code: string | undefined): View.Field | undefined =>
+  code === "invalid_connection_handle" || code === "connection_handle_taken"
+    ? "handle"
+    : code === "invalid_connection_description"
+      ? "description"
+      : code === "invalid_model_id"
+        ? "model"
+        : code === "role_kind_unsupported"
+          ? "kind"
+          : code === "invalid_connection_audience"
+            ? "audience"
+            : undefined;
+/** A store refusal as the page shows it, at its field where it has one. */
+const refusal = (error: ConnectionStore.ConnectionError): View.Notice => {
+  const notice = ConnectionPage.refusal(error);
+  const field = fieldOf(notice.code);
+  return field === undefined ? notice : { ...notice, field };
+};
+
+/** Each Models change is reported with its commit, as the admin's; a refusal reports nothing. */
+const reporter = Effect.fn("ModelsPage.reporter")(function* (
+  viewer: RequireSession.Viewer["Service"]
+) {
+  const analytics = yield* Analytics.Analytics;
+  return (changed: ConnectionStore.ModelsChanged) =>
+    analytics.track({
+      name: "models.changed",
+      principalId: viewer.user.id,
+      companyId: viewer.company.id,
+      properties: {
+        recordId: changed.id,
+        integration: changed.integration,
+        change: changed.change,
+        affected: changed.affected
+      }
+    });
+});
+
+const load = Effect.fn("ModelsPage.load")(function* (viewer: RequireSession.Viewer["Service"]) {
+  const store = yield* ConnectionStore.ConnectionStore;
+  const providers = yield* store.providers(viewer.company.id);
+  const roles = (yield* store.list(viewer.company.id)).filter(
+    (connection): connection is ConnectionStore.ModelsConnection =>
+      connection.integration === "models"
+  );
+  const usage = yield* store.usage(viewer.company.id);
+  return { providers, roles, usage } satisfies ModelsView.Records;
+});
+
+/** The page, with a completed change's receipt or a refusal, and a dialog over it when it has one. */
+const page = Effect.fn("ModelsPage.page")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  notice?: View.Notice,
+  overlay?: {
+    readonly html: string;
+    readonly records: ModelsView.Records;
+    readonly status?: number;
+  }
+) {
+  const records = overlay?.records ?? (yield* load(viewer));
+  return {
+    title: "Models",
+    ...ModelsView.renderPage({ records, ...(notice === undefined ? {} : { notice }) }),
+    ...(overlay === undefined ? {} : { overlay: overlay.html }),
+    status: overlay?.status ?? notice?.status
+  } satisfies ConnectionPage.Page;
+});
+
+/** What a role's audience form asked for, or none where it named teams and ticked none. */
+const audienceOf = (choice: ConnectionPage.AudienceChoice): ConnectionStore.Audience | undefined =>
+  choice.kind === "company"
+    ? { kind: "company" }
+    : choice.kind === "teams" && choice.teamIds.length > 0
+      ? { kind: "teams", teamIds: choice.teamIds }
+      : undefined;
+
+/**
+ * A provider's or role's dialog over the page: what `action` asks of it, drawn from what was sent
+ * where a submit was refused or warned, else from what it holds.
+ */
+const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  id: string,
+  action: Exclude<ModelsView.Action, "reconnect">,
+  form: ModelsView.Form & { readonly status?: number } = {}
+) {
+  const records = yield* load(viewer);
+  const provider = records.providers.find((item) => item.id === id);
+  const role = records.roles.find((item) => item.id === id);
+  if (provider === undefined && role === undefined) return yield* absent(viewer, id);
+  // The company's teams, for a role's audience; none to someone no longer an admin.
+  const teams = () =>
+    Effect.gen(function* () {
+      return yield* (yield* Teams.Teams)
+        .list({ companyId: viewer.company.id, actorId: viewer.user.id })
+        .pipe(Effect.catchTags({ RoleForbidden: () => Effect.succeed([]) }));
+    });
+  const html: string | undefined = yield* Effect.gen(function* () {
+    if (provider !== undefined)
+      switch (action) {
+        case "add-role":
+          return ModelsView.addRole({
+            provider,
+            company: viewer.company.name,
+            teams: yield* teams(),
+            form
+          });
+        case "rotate":
+          return ModelsView.replaceKey(provider, form);
+        case "disconnect":
+          return ModelsView.pauseProvider(records, provider, form);
+        case "delete":
+          return ModelsView.deleteProvider(records, provider, form);
+        case "edit":
+          return undefined;
+      }
+    if (role !== undefined)
+      switch (action) {
+        case "edit": {
+          const audience =
+            form.audience ??
+            (yield* (yield* ConnectionStore.ConnectionStore)
+              .audience(viewer.company.id, role.id)
+              .pipe(
+                Effect.map((current) =>
+                  current.kind === "company"
+                    ? { kind: "company", teamIds: [] }
+                    : { kind: "teams", teamIds: current.teamIds }
+                )
+              ));
+          return ModelsView.editRole({
+            role,
+            records,
+            company: viewer.company.name,
+            teams: yield* teams(),
+            form: {
+              ...form,
+              audience,
+              submitted: form.submitted ?? {
+                providerId: role.role.providerId,
+                model: role.role.model,
+                description: role.description,
+                blockGuests: role.blockGuests ? "1" : ""
+              }
+            }
+          });
+        }
+        case "disconnect":
+          return ModelsView.pauseRole(role, records, form);
+        case "delete":
+          return ModelsView.deleteRole(role, records, form);
+        case "add-role":
+        case "rotate":
+          return undefined;
+      }
+    return undefined;
+  });
+  if (html === undefined) return yield* page(viewer, notOffered);
+  return yield* page(viewer, undefined, {
+    html,
+    records,
+    ...(form.status === undefined && form.notice?.status === undefined
+      ? {}
+      : { status: form.status ?? form.notice?.status })
+  });
+});
+
+/** A provider's connect page; a second key of its type asks for a name beside its credentials. */
+const connectForm = Effect.fn("ModelsPage.connectForm")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  provider: Models.Provider,
+  submitted: Fields.Submitted,
+  notice?: View.Notice
+) {
+  const providers = yield* (yield* ConnectionStore.ConnectionStore).providers(viewer.company.id);
+  const words = ProviderPage.pages[provider];
+  const spec = specFor(provider, providers);
+  const shown = ConnectFrame.shows(spec);
+  const placed =
+    notice?.field !== undefined && !shown.includes(notice.field)
+      ? { ...notice, field: undefined }
+      : notice;
+  return {
+    title: `Connect ${words.integration.label}`,
+    ...ConnectFrame.render({
+      integration: words.integration,
+      spec,
+      submitted,
+      ...(placed === undefined ? {} : { notice: placed }),
+      // Cancel goes back to where the provider was chosen.
+      back:
+        providers.length === 0
+          ? { label: "Models", href: ModelsView.path }
+          : { label: "Connect a provider", href: ModelsView.providersPath }
+    }),
+    status: notice?.status
+  } satisfies ConnectionPage.Page;
+});
+
+/** Whether the company already keeps a key of this type, so this one needs a name. */
+const named = (
+  provider: Models.Provider,
+  providers: ReadonlyArray<ConnectionStore.ModelProvider>
+) => providers.some((item) => item.integration === provider);
+const specFor = (
+  provider: Models.Provider,
+  providers: ReadonlyArray<ConnectionStore.ModelProvider>
+): ConnectFrame.ConnectSpec => {
+  const spec = ProviderPage.pages[provider].connect;
+  if (!named(provider, providers)) return spec;
+  return {
+    ...spec,
+    paste: {
+      ...spec.paste,
+      fields: [
+        ...spec.paste.fields,
+        {
+          kind: "text",
+          name: "handle",
+          field: "handle",
+          label: "Name",
+          hint: "The first one is main, so this one needs a name of its own.",
+          maxlength: 32,
+          mono: true,
+          exact: true,
+          width: "sm"
+        }
+      ]
+    }
+  };
+};
+
+/** Renders a page; Auth supplies a live viewer, and no query parameter selects authority. */
+export const read = Effect.fn("ModelsPage.read")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  target: Target,
+  query: URLSearchParams
+) {
+  if (viewer.role !== "admin")
+    return yield* target.kind === "connect"
+      ? // As on a host without Models, an integration this one doesn't ship.
+        new ConnectionStore.ConnectionNotFound({
+          companyId: viewer.company.id,
+          lookup: { integration: target.provider, handle: "" }
+        })
+      : absent(viewer);
+  const key = query.get("result");
+  switch (target.kind) {
+    case "index":
+      return yield* page(
+        viewer,
+        key !== null && isResult(key) ? { message: results[key] } : undefined
+      );
+    case "providers":
+      return { title: "Connect a provider", ...ModelsView.renderProviders(yield* load(viewer)) };
+    case "connect":
+      return yield* connectForm(viewer, target.provider, {});
+    case "dialog":
+      return yield* dialogPage(viewer, target.id, target.action);
+  }
+});
+
+/** Where a change lands: the page, at the record it changed, with its receipt. */
+const landed = (result: Result, anchor?: string): ConnectionPage.Page => ({
+  title: "Models",
+  body: "",
+  redirect: `${ModelsView.path}?result=${result}${anchor === undefined ? "" : `#${anchor}`}`
+});
+
+const connect = Effect.fn("ModelsPage.connect")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  provider: Models.Provider
+) {
+  const form = yield* ConnectionPage.formBody;
+  const submitted = ConnectionPage.submittedOf(form);
+  // A refused connect keeps what was typed, except the key.
+  const refused = (notice: View.Notice) => connectForm(viewer, provider, submitted, notice);
+  if (form === null) return yield* refused(ConnectionPage.unreadable);
+  const store = yield* ConnectionStore.ConnectionStore;
+  const words = ProviderPage.pages[provider];
+  return yield* Effect.gen(function* () {
+    const handle = named(provider, yield* store.providers(viewer.company.id))
+      ? { handle: (submitted.handle ?? "").trim() }
+      : {};
+    const connected = yield* store.connectProvider(
+      {
+        companyId: viewer.company.id,
+        userId: viewer.user.id,
+        provider,
+        ...handle,
+        credentials: words.credentials(submitted)
+      },
+      yield* reporter(viewer)
+    );
+    return landed("connect", idFor("provider", connected.id));
+  }).pipe(
+    Effect.catch((error) => {
+      const notice = ConnectionPage.refusal(error);
+      // A key or resource the store refused reads under its field, a name under Name.
+      const field =
+        notice.code === "invalid_credentials"
+          ? words.refusedAt
+          : fieldOf(notice.code) === "handle"
+            ? ("handle" as const)
+            : undefined;
+      return refused(field === undefined ? notice : { ...notice, field });
+    })
+  );
+});
+
+const act = Effect.fn("ModelsPage.act")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  id: string,
+  kind: ModelsView.Action
+) {
+  const form = yield* ConnectionPage.formBody;
+  const submitted = ConnectionPage.submittedOf(form);
+  const audience = ConnectionPage.audienceChoice(form);
+  // A refused change draws its dialog again with what was sent; a refused Resume, the page.
+  const refused = (notice: View.Notice) =>
+    kind === "reconnect"
+      ? page(viewer, notice)
+      : dialogPage(viewer, id, kind, {
+          submitted,
+          audience,
+          // One a record now refuses for what it holds, such as a role a patch just declared,
+          // draws that dialog's own words for it rather than the refusal's again.
+          ...(notice.code === "connection_in_use" || notice.code === "provider_in_use"
+            ? { status: notice.status }
+            : { notice })
+        });
+  if (form === null) return yield* refused(ConnectionPage.unreadable);
+  const store = yield* ConnectionStore.ConnectionStore;
+  const input = { companyId: viewer.company.id, userId: viewer.user.id, id };
+  const report = yield* reporter(viewer);
+  return yield* Effect.gen(function* () {
+    switch (kind) {
+      case "disconnect":
+      case "reconnect": {
+        yield* store.changeModels(
+          { ...input, change: { kind: kind === "disconnect" ? "pause" : "resume" } },
+          report
+        );
+        const anchor = (yield* store.providers(viewer.company.id)).some((item) => item.id === id)
+          ? idFor("provider", id)
+          : idFor("role", id);
+        return landed(kind, anchor);
+      }
+      case "delete":
+        yield* store.changeModels({ ...input, change: { kind: "delete" } }, report);
+        return landed("delete");
+      case "rotate": {
+        const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
+        if (provider === undefined) return yield* absent(viewer, id);
+        yield* store.changeModels(
+          {
+            ...input,
+            change: {
+              kind: "replaceKey",
+              credentials: ProviderPage.pages[provider.integration].credentials(submitted)
+            }
+          },
+          report
+        );
+        return landed("rotate", idFor("provider", id));
+      }
+      case "add-role": {
+        const fields = yield* decodeRole(form);
+        if (fields.kind === undefined || !isKind(fields.kind))
+          return yield* refused({
+            message: "Choose what kind of role it is.",
+            code: "invalid_request",
+            status: 422,
+            field: "kind"
+          });
+        const chosen = audienceOf(audience);
+        if (chosen === undefined) return yield* new ConnectionStore.InvalidConnectionAudience({});
+        const role = yield* store.createRole(
+          {
+            companyId: viewer.company.id,
+            userId: viewer.user.id,
+            handle: fields.handle.trim(),
+            kind: fields.kind,
+            description: fields.description,
+            providerId: id,
+            model: fields.model.trim(),
+            audience: chosen,
+            blockGuests: form.blockGuests === "1"
+          },
+          report
+        );
+        return landed("add-role", idFor("role", role.id));
+      }
+      case "edit":
+        return yield* edit(viewer, id, form, audience, report);
+    }
+  }).pipe(
+    Effect.catch((error) =>
+      refused(
+        error._tag === "SchemaError"
+          ? ConnectionPage.incomplete
+          : error._tag === "SqlError"
+            ? { message: "Company service unavailable.", code: "source_unavailable", status: 503 }
+            : refusal(error)
+      )
+    )
+  );
+});
+
+/**
+ * Edit's save. Everything the store refuses for what was typed is refused before anything
+ * changes, so a save lands whole or not at all; then the audience, which can warn, then the
+ * rest, each of which changes nothing when it already holds.
+ */
+const edit = Effect.fn("ModelsPage.edit")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  id: string,
+  form: Readonly<Record<string, string | ReadonlyArray<string>>>,
+  audience: ConnectionPage.AudienceChoice,
+  report: ConnectionStore.ModelsReport
+) {
+  const store = yield* ConnectionStore.ConnectionStore;
+  const input = { companyId: viewer.company.id, userId: viewer.user.id, id };
+  const records = yield* load(viewer);
+  const role = records.roles.find((item) => item.id === id);
+  if (role === undefined) return yield* absent(viewer, id);
+  const fields = yield* decodeEdit(form);
+  const model = fields.model.trim();
+  const chosen = audienceOf(audience);
+  const target = records.providers.find((provider) => provider.id === fields.providerId);
+  if (chosen === undefined) return yield* new ConnectionStore.InvalidConnectionAudience({});
+  if (!isDescription(fields.description))
+    return yield* new ConnectionStore.InvalidConnectionDescription({});
+  if (!Models.isModelId(model)) return yield* new ConnectionStore.InvalidModelId({});
+  if (target === undefined) return yield* absent(viewer, fields.providerId);
+  if (!Models.serves(target.integration, role.role.kind))
+    return yield* new ConnectionStore.RoleKindUnsupported({ kind: role.role.kind });
+  // Narrowing that cuts off live patches says which, and saves once asked again.
+  const cutOff = yield* store
+    .setAudience({ ...input, audience: chosen, acknowledged: form.acknowledged === "1" })
+    .pipe(
+      Effect.as(undefined),
+      Effect.catchTags({ ConnectionCutsOff: (refused) => Effect.succeed(refused.patches) })
+    );
+  if (cutOff !== undefined)
+    return yield* dialogPage(viewer, id, "edit", {
+      submitted: ConnectionPage.submittedOf(form),
+      audience,
+      cutOff,
+      status: 409
+    });
+  if (fields.description !== role.description)
+    yield* store.describe({ ...input, description: fields.description });
+  const block = form.blockGuests === "1";
+  if (block !== role.blockGuests) yield* store.blockGuests({ ...input, block });
+  yield* store.changeModels(
+    { ...input, change: { kind: "remap", providerId: target.id, model } },
+    report
+  );
+  return landed("edit", idFor("role", id));
+});
+
+/** Runs an admin's change; a refusal re-renders where it came from. */
+export const submit = Effect.fn("ModelsPage.submit")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  change: Change
+) {
+  // Refused before the body is read: a member's form never reaches the store.
+  if (viewer.role !== "admin")
+    return yield* change.kind === "connect"
+      ? new ConnectionStore.ConnectionNotFound({
+          companyId: viewer.company.id,
+          lookup: { integration: change.provider, handle: "" }
+        })
+      : absent(viewer);
+  return yield* change.kind === "connect"
+    ? connect(viewer, change.provider)
+    : act(viewer, change.id, change.kind);
+});

@@ -21,7 +21,7 @@ The integrations Patchy offers a company, each with its mark, a line on what it 
 _Avoid_: marketplace, app directory
 
 **Connect frame**:
-The one page every integration connects through, drawn from what the integration says, its connect spec: what to make in the other system first, the credential's fields, any sections a sign-in unlocks (GitHub's repositories), its example name, and what it reads, never does and one caveat. The frame owns the order, the Name section, the access list's platform facts, the actions and where refusals read, so a new integration adds data, never a layout.
+The one page every integration connects through, drawn from what the integration says, its connect spec: what to make in the other system first, the credential's fields, any sections a sign-in unlocks (GitHub's repositories), its example name, and what it reads, never does and one caveat. The frame owns the order, the Name section, the access list's platform facts, the actions and where refusals read, so a new integration adds data, never a layout. A **model provider** connects through it too, with no Name section, since patches name its roles instead, and with Connect for its submit, since nothing is tested yet.
 _Avoid_: walkthrough, wizard, connector setup
 
 **Pause / Resume**:
@@ -49,8 +49,12 @@ A connection of the `models` integration, what a patch's action will ask a model
 _Avoid_: model (what a provider serves), prompt, agent
 
 **Model provider**:
-The company's key for one model provider, OpenAI, Anthropic or Azure OpenAI: a connection of that provider's own integration (`openai`, `anthropic`, `azure-openai`), its key sealed as every connection's credentials are. An Azure OpenAI one is the company's own resource there: its name, which makes the address and is never a typed host, sealed with one of its keys. The store keeps it but never as a connection a builder sees: no listing, detail, offer, page, form, attention view, generation or declaration names one. Shown by its type; the first of a type is `main`, and a second takes a name. Pausing it stops every role on it at once and resuming starts them again; Replace key keeps a paused one paused; deleting one is refused while a role points at it.
+The company's key for one model provider, OpenAI, Anthropic or Azure OpenAI: a connection of that provider's own integration (`openai`, `anthropic`, `azure-openai`), its key sealed as every connection's credentials are, and refused unless a request header could carry it. An Azure OpenAI one is the company's own resource there: its name, which makes the address and is never a typed host, sealed with one of its keys. Only the **Models page** shows one, to admins: no builder's listing, detail, offer, form, attention view, generation or declaration names one. Shown by its type; the first of a type is `main`, and a second takes a name. Pausing it stops every role on it at once and resuming starts them again; Replace key keeps a paused one paused; deleting one is refused while a role points at it.
 _Avoid_: model connection, API key (what it holds), vendor
+
+**Models page**:
+The admins' page under Integrations, `/settings/integrations/models`, reached from Connect an integration: each model provider a section with its state, Add role or Resume, and Replace key, Pause and Delete, over a table of its roles with Edit, Pause or Resume and Delete; every change a dialog over the page at its own address. With nothing connected it lists the providers to connect. A refused Delete names what uses the record and offers Pause. It exists only while the Models switch is on.
+_Avoid_: model settings, AI page
 
 **Decision call**:
 `models.decide` on a decision role: fixed questions in, each a `choice` among described options, a `scale` of ordered levels or a `yesNo` statement, and probabilities out, never text. A question the model refused answers `null` while the others answer, and every answer is checked on the host against its question's options or levels and probability bounds. On OpenAI and Azure OpenAI it is one Decisions API request; Anthropic has no decision endpoint, so no decision role is made or remapped onto it.
@@ -69,11 +73,11 @@ The host's one queue for provider requests: a call waits for a host permit and i
 _Avoid_: rate limiter, fair queue (not built)
 
 **Capability matrix**:
-What each provider can serve per role kind, from its own documentation: endpoint, credentials and the models that can serve it, each row naming its page (`Models.capabilities`). A provider and kind it doesn't hold serve no role: a role of that kind is neither made nor remapped onto that provider. A decision call is sent only to a model it lists, OpenAI's `gpt-6-luna`, or on Azure OpenAI to any deployment, whose name doesn't say which model it serves; OpenAI documents a typed text call's models as a lower bound, so its own refusal answers for those, and Anthropic lists them, so a model off its list is asked for JSON instead. Azure OpenAI lists models and versions, which a deployment's name doesn't reveal, so a typed call there always goes as its structured output, within its 100 object properties. Checking a role's model when it is saved comes with the admin page.
+What each provider can serve per role kind, from its own documentation: endpoint, credentials and the models that can serve it, each row naming its page (`Models.capabilities`). A provider and kind it doesn't hold serve no role: a role of that kind is neither made nor remapped onto that provider. A decision call is sent only to a model it lists, OpenAI's `gpt-6-luna`, or on Azure OpenAI to any deployment, whose name doesn't say which model it serves; OpenAI documents a typed text call's models as a lower bound, so its own refusal answers for those, and Anthropic lists them, so a model off its list is asked for JSON instead. Azure OpenAI lists models and versions, which a deployment's name doesn't reveal, so a typed call there always goes as its structured output, within its 100 object properties. Nothing checks a role's model against what its provider lists when it is saved yet.
 _Avoid_: support table, compatibility list
 
 **Models switch**:
-The host setting `PATCHY_MODELS`, off unless set and off in production, on in the dev runner and in tests. Off, the server keeps and reads no model provider or role, as a release before Models would: discovery neither lists, offers nor answers a role, and neither is made.
+The host setting `PATCHY_MODELS`, off unless set and off in production, on in the dev runner and in tests. Off, the server keeps and reads no model provider or role, as a release before Models would: discovery neither lists, offers nor answers a role, neither is made, and the Models page and its providers' connect pages have no route.
 _Avoid_: feature flag, Models toggle
 
 **Personal connection**:
