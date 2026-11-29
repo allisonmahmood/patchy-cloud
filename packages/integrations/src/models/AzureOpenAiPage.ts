@@ -45,8 +45,7 @@ export const page: ProviderPage.ProviderPage = {
       cannot: ["Nothing sent to a model, or answered, is kept by Patchy"],
       caveat:
         "The resource's own data policy applies: Azure keeps response data for 30 days by default, doesn't use prompts or completions to train foundation models without permission, and its abuse monitoring may keep flagged prompts and completions for human review."
-    },
-    checks: false
+    }
   },
   // Sealed as typed, whatever it holds: the store refuses a name Azure wouldn't give a resource.
   credentials: (form) =>

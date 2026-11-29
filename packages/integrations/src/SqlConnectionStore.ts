@@ -2644,6 +2644,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                 'connected', '{}', ${encrypted.credentials}, ${encrypted.keyId}, 1, 1, ${input.userId})
               ON CONFLICT DO NOTHING RETURNING id`;
             if (inserted.length === 0) return yield* new ConnectionHandleTaken({});
+            if (input.checked === true)
+              yield* keepCheck({ companyId: input.companyId, id, revision: 1, outcome: "ok" });
             return yield* providerOf({ companyId: input.companyId, id });
           }),
           (provider) =>
@@ -2779,6 +2781,23 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
               case "resume": {
                 const status = change.kind === "pause" ? "disconnected" : "connected";
                 if (record.status === status) return unchanged();
+                // A paused provider is connected again only on a passing check of its key, the
+                // key it holds now, compared under its lock, and not when a check of it begun
+                // later failed meanwhile: a Resume that read it connected, and so checked
+                // nothing, finds it paused since and is refused.
+                const checked =
+                  change.kind === "resume" && role === undefined ? change.checked : undefined;
+                if (change.kind === "resume" && role === undefined && checked === undefined)
+                  return yield* new ConnectionChanged({});
+                if (checked !== undefined) {
+                  if (record.credentialRevision !== checked.revision)
+                    return yield* new ConnectionChanged({});
+                  const overtaken = yield* sql`SELECT 1 FROM model_key_checks
+                    WHERE company_id = ${input.companyId} AND provider_id = ${input.id}
+                      AND credential_revision = ${checked.revision} AND outcome <> 'ok'
+                      AND started_at > ${checked.startedAt}::timestamptz`;
+                  if (overtaken.length > 0) return yield* new ConnectionChanged({});
+                }
                 // It names the patches whose role it makes unavailable or available again. A
                 // provider's own pause or resume reaches no role paused itself, and a role's
                 // reaches its patches only while its provider serves them. The provider's lock,
@@ -2790,8 +2809,43 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                       AND ${knownProvider} FOR SHARE`)[0]?.status === "connected";
                 yield* sql`UPDATE connections SET status = ${status},
                   credential_revision = credential_revision + 1 ${where}`;
+                // A provider's last check stays with its key through a pause or resume, which
+                // moves its revision; the resume's own check is then kept by when it started.
+                if (role === undefined) {
+                  yield* sql`UPDATE model_key_checks SET credential_revision = credential_revision + 1
+                    WHERE company_id = ${input.companyId} AND provider_id = ${input.id}
+                      AND credential_revision = ${record.credentialRevision}`;
+                  if (checked !== undefined)
+                    yield* keepCheck({
+                      companyId: input.companyId,
+                      id: input.id,
+                      revision: record.credentialRevision + 1,
+                      startedAt: checked.startedAt,
+                      outcome: "ok"
+                    });
+                }
+                // What it left stopped, as found under these locks: a role's provider paused or
+                // unknown here, or a provider's roles paused on their own.
+                const stopped =
+                  change.kind !== "resume"
+                    ? undefined
+                    : role !== undefined
+                      ? role.role.provider === null
+                        ? ("unknown" as const)
+                        : serves
+                          ? undefined
+                          : ("provider" as const)
+                      : (yield* sql<{ readonly paused: boolean }>`SELECT EXISTS (
+                            SELECT 1 FROM model_roles r JOIN connections c ON c.id = r.connection_id
+                            WHERE r.company_id = ${input.companyId} AND r.provider_id = ${input.id}
+                              AND c.status = 'disconnected') AS paused`)[0]?.paused === true
+                        ? ("roles" as const)
+                        : undefined;
                 return {
-                  changed: changed(serves ? yield* affected(role === undefined) : []),
+                  changed: {
+                    ...changed(serves ? yield* affected(role === undefined) : []),
+                    ...(stopped === undefined ? {} : { stopped })
+                  },
                   reported: true
                 };
               }
@@ -2803,6 +2857,9 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   record.integration === "models"
                 )
                   return yield* notFound(input);
+                // Of two replacements begun from the same key, the second to land is stale.
+                if (change.revision !== undefined && record.credentialRevision !== change.revision)
+                  return yield* new ConnectionChanged({});
                 // Its roles' input keeps going where it went, compared under its lock: a key
                 // for another resource or region is another provider.
                 const stored = Option.getOrUndefined(yield* providerSecret(input));
@@ -2811,6 +2868,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                     ? undefined
                     : Models.destinationOf(record.integration, yield* keys.decrypt(stored, stored));
                 if (was !== undefined) {
+                  const unkept = ConnectionStore.keptDestination(was);
+                  if (unkept !== undefined) return yield* unkept;
                   if (was.name === undefined)
                     return yield* new ProviderDestinationUnreadable({ value: was.value });
                   if (
@@ -2823,6 +2882,17 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                 }
                 yield* sql`UPDATE connections SET credentials = ${encrypted.credentials},
                   key_id = ${encrypted.keyId}, credential_revision = credential_revision + 1 ${where}`;
+                // The new key's check, or none: the old key's says nothing of it.
+                if (change.checked === true)
+                  yield* keepCheck({
+                    companyId: input.companyId,
+                    id: input.id,
+                    revision: record.credentialRevision + 1,
+                    outcome: "ok"
+                  });
+                else
+                  yield* sql`DELETE FROM model_key_checks
+                    WHERE company_id = ${input.companyId} AND provider_id = ${input.id}`;
                 break;
               }
               case "remap": {
@@ -2892,6 +2962,115 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         return rows.map((row) => row.name);
       },
       Effect.catchTags(safe("models"))
+    );
+    /**
+     * Keeps how a provider key's check ended as its last, for the key at `revision`, unless a check
+     * of that key that started later is kept already: an older outcome landing late never
+     * overwrites a newer one. A check of a key read from the store started as that read did; one
+     * of a key just typed, now. Answers whether it was kept.
+     */
+    const keepCheck = Effect.fn("ConnectionStore.keepCheck")(function* (check: {
+      readonly companyId: string;
+      readonly id: string;
+      readonly revision: number;
+      readonly startedAt?: string;
+      readonly outcome: ConnectionStore.KeyCheckOutcome;
+    }) {
+      const started =
+        check.startedAt === undefined ? sql`now()` : sql`${check.startedAt}::timestamptz`;
+      const kept = yield* sql`INSERT INTO model_key_checks
+          (provider_id, company_id, credential_revision, started_at, checked_at, outcome)
+        VALUES (${check.id}, ${check.companyId}, ${check.revision}, ${started}, now(),
+          ${check.outcome})
+        ON CONFLICT (provider_id) DO UPDATE SET credential_revision = EXCLUDED.credential_revision,
+          started_at = EXCLUDED.started_at, checked_at = EXCLUDED.checked_at,
+          outcome = EXCLUDED.outcome
+        WHERE model_key_checks.credential_revision <> EXCLUDED.credential_revision
+          OR model_key_checks.started_at <= EXCLUDED.started_at
+        RETURNING provider_id`;
+      return kept.length > 0;
+    });
+    // An outcome a later release added reads as no check, so a rollback doesn't fail the page. A
+    // check of a key the provider no longer holds, replaced since, perhaps by an older release
+    // during a rollback, isn't its key's.
+    const isOutcome = Schema.is(ConnectionStore.KeyCheckOutcome);
+    const keyCheckRows = SqlSchema.findAll({
+      Request: Schema.String,
+      Result: Schema.Struct({ id: Schema.String, at: Schema.String, outcome: Schema.String }),
+      execute: (companyId) => sql`SELECT k.provider_id AS id,
+          to_char(k.checked_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS at, k.outcome
+        FROM model_key_checks k JOIN connections c
+          ON c.company_id = k.company_id AND c.id = k.provider_id
+            AND c.credential_revision = k.credential_revision
+        WHERE k.company_id = ${companyId}`
+    });
+    const keyChecks = Effect.fn("ConnectionStore.keyChecks")(
+      function* (companyId: string) {
+        if (!models) return yield* new ModelsUnavailable({});
+        const checks = new Map<string, ConnectionStore.KeyCheck>();
+        for (const row of yield* keyCheckRows(companyId))
+          if (isOutcome(row.outcome)) checks.set(row.id, { at: row.at, outcome: row.outcome });
+        return checks;
+      },
+      Effect.catchTags(safe("models"))
+    );
+    /** A provider's sealed key, with the database's clock as it was read: when its check starts. */
+    const keyRow = SqlSchema.findOneOption({
+      Request: Schema.Struct({ companyId: Schema.String, id: Schema.String }),
+      Result: Schema.Struct({
+        ...ModelProvider.fields,
+        credentials: Schema.String,
+        keyId: Schema.String,
+        startedAt: Schema.String
+      }),
+      execute: ({ companyId, id }) => sql`SELECT ${providerColumns}, p.credentials,
+          p.key_id AS "keyId", now()::text AS "startedAt"
+        FROM connections p WHERE p.company_id = ${companyId} AND p.id = ${id} AND ${knownProvider}`
+    });
+    const providerKey = Effect.fn("ConnectionStore.providerKey")(
+      function* (companyId: string, id: string) {
+        if (!models) return yield* new ModelsUnavailable({});
+        const stored = yield* keyRow({ companyId, id });
+        if (Option.isNone(stored)) return yield* notFound({ companyId, id });
+        return {
+          integration: stored.value.integration,
+          status: stored.value.status,
+          credentialRevision: stored.value.credentialRevision,
+          startedAt: stored.value.startedAt,
+          credentials: yield* keys.decrypt(stored.value, stored.value)
+        } satisfies ConnectionStore.ProviderKey;
+      },
+      Effect.catchTags(safe("models"))
+    );
+    const recordKeyCheck = Effect.fn("ConnectionStore.recordKeyCheck")(
+      function* (
+        input: Parameters<ConnectionStore.ConnectionStore["Service"]["recordKeyCheck"]>[0]
+      ) {
+        if (!models) return yield* new ModelsUnavailable({});
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            yield* administrator(input);
+            // The provider's lock keeps a new key from landing between the comparison and the
+            // write, so the outcome kept is the checked key's.
+            const provider = yield* providerOf(input, true);
+            if (provider.credentialRevision !== input.revision)
+              return yield* new ConnectionChanged({});
+            return (yield* keepCheck(input)) ? ("kept" as const) : ("overtaken" as const);
+          })
+        );
+      },
+      Effect.catchTags(safe("models"))
+    );
+    const stillAdmin = Effect.fn("ConnectionStore.stillAdmin")(
+      function* (companyId: string, userId: string) {
+        const admins = yield* sql`SELECT 1 FROM users WHERE company_id = ${companyId}
+          AND id = ${userId} AND role = 'admin' AND deactivated_at IS NULL`;
+        if (admins.length === 0)
+          return yield* new ConnectionStore.ConnectionAdministrationDenied({
+            cause: "No longer an active admin of the company."
+          });
+      },
+      Effect.catchTags({ SqlError: safe("models").SqlError })
     );
     const providerDestination = Effect.fn("ConnectionStore.providerDestination")(
       function* (companyId: string, id: string) {
@@ -3070,6 +3249,10 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       changeModels,
       pauseReaches,
       providerDestination,
+      keyChecks,
+      providerKey,
+      recordKeyCheck,
+      stillAdmin,
       roleForEdit,
       editRole
     });
