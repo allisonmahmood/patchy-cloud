@@ -157,16 +157,8 @@ export class Access extends Context.Service<
       repository: string | null,
       body: (reading: Reading) => Effect.Effect<A, E | TokenRefused>
     ) => Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | Runtime.RuntimeError>;
-    readonly withSlot: (
-      place: string,
-      deadline: number
-    ) => <A, E, R>(
-      effect: Effect.Effect<A, E, R>
-    ) => Effect.Effect<
-      A,
-      E | Source.RateLimited | Runtime.SourceUnavailable | Source.Busy | Source.Timeout,
-      R
-    >;
+    /** One of the installation `place` names' slots, and one of GitHub's; see `Source.withSlot`. */
+    readonly withSlot: Source.Source["Service"]["withSlot"];
     /**
      * Writes the installation's cooldown after a limit answer, only ever later: every host then
      * refuses its calls until `retryAt` without asking GitHub. In its own statement, so a refused
@@ -738,19 +730,6 @@ export const make = Effect.gen(function* () {
   const refused = (error: TokenRefused) =>
     new Source.Unavailable({ stage: "status", upstreamStatus: error.upstreamStatus });
 
-  const withSlot =
-    (place: string, deadline: number) =>
-    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      Effect.gen(function* () {
-        const installationId = Number(place);
-        const cooled = cooling(installationId).pipe(
-          Effect.mapError((error) =>
-            isRateLimited(error) ? error : new Runtime.SourceUnavailable({ cause: error })
-          )
-        );
-        yield* cooled;
-        return yield* source.withSlot(place, deadline)(cooled.pipe(Effect.andThen(effect)));
-      });
   const readHeld = <A, E>(
     held: Call.Admitted<
       Extract<ConnectionStore.Connection, { integration: "github" }>,
@@ -974,7 +953,7 @@ export const make = Effect.gen(function* () {
 
   return Access.of({
     read: readHeld,
-    withSlot,
+    withSlot: source.withSlot,
     cooldown,
     check,
     discover,

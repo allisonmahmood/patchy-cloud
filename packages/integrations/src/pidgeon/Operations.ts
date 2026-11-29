@@ -1167,21 +1167,20 @@ export const callDefinition: Call.Integration<
   wire: pidgeonWire,
   operations,
   target: (display) => display.inboxId,
-  place: (display) => display.inboxId,
   writable: (connection) => connection.display.access === "send",
   parseCredentials: (secret) =>
     Source.parseCredentials(secret).pipe(
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
     ),
-  hold: (first, deadline, admit, use) =>
+  ...Call.slotted<Connection, Source.Credentials, Sender, Source.Busy, Source.Source>(
+    (display) => display.inboxId,
     Effect.gen(function* () {
       const source = yield* Source.Source;
       // Live dev reads carry no Binding. Only the published write sender needs it.
       const binding = yield* Effect.serviceOption(Binding.Binding);
-      return yield* Call.slotted<Connection, Source.Credentials, Sender, Source.Busy>(
-        source.withSlot,
-        (connection) => connection.display.inboxId,
-        (held, until) => ({
+      return {
+        withSlot: source.withSlot,
+        session: (held, until) => ({
           call: (request, write) =>
             Effect.gen(function* () {
               const credentials = yield* held.credentials.pipe(
@@ -1200,8 +1199,9 @@ export const callDefinition: Call.Integration<
               );
             })
         })
-      )(first, deadline, admit, use);
+      };
     })
+  )
 };
 export const devReads: {
   readonly [pidgeonWire.operations.read.op]: DevRead<Source.Source | Cryptography.Cryptography>;

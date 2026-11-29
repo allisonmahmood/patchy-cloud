@@ -588,6 +588,20 @@ export const operations = {
   listPullFiles: row("listPullFiles"),
   listPullReviews: row("listPullReviews")
 };
+/** One slot per installation, beside GitHub's slots for the whole host. */
+const slot = Call.slotted<
+  Stored,
+  Connection.Credentials,
+  Sender,
+  Source.Busy | Source.Timeout,
+  Access.Access
+>(
+  (display) => String(display.installationId),
+  Effect.map(Access.Access, (access) => ({
+    withSlot: access.withSlot,
+    session: (held) => ({ read: (repository, body) => access.read(held, repository, body) })
+  }))
+);
 export const callDefinition: Call.Integration<
   typeof githubWire,
   Stored,
@@ -601,24 +615,29 @@ export const callDefinition: Call.Integration<
   wire: githubWire,
   operations,
   target: (display) => String(display.installationId),
-  place: (display) => String(display.installationId),
+  place: slot.place,
   parseCredentials: (secret) =>
     Connection.parseCredentials(secret).pipe(
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
     ),
+  // An installation's cooldown refuses a call before it waits, and again once it is admitted:
+  // after the caller and connection checks, so a call whose connection changed meanwhile hears
+  // that instead, and before anything is sent.
   hold: (first, deadline, admit, use) =>
     Effect.gen(function* () {
       const access = yield* Access.Access;
-      return yield* Call.slotted<
-        Stored,
-        Connection.Credentials,
-        Sender,
-        Source.RateLimited | Source.Busy | Source.Timeout | Runtime.SourceUnavailable
-      >(
-        access.withSlot,
-        (connection) => String(connection.display.installationId),
-        (held) => ({ read: (repository, body) => access.read(held, repository, body) })
-      )(first, deadline, admit, use);
+      const cooled = (connection: Stored) =>
+        access
+          .cooling(connection.display.installationId)
+          .pipe(
+            Effect.catchTag("GithubStorageFailed", (cause) =>
+              Effect.fail(new Runtime.SourceUnavailable({ cause }))
+            )
+          );
+      yield* cooled(first);
+      return yield* slot.hold(first, deadline, admit, (held) =>
+        cooled(held.connection).pipe(Effect.andThen(use(held)))
+      );
     })
 };
 export const devReads = Call.devReads(callDefinition);

@@ -121,31 +121,49 @@ export interface Integration<
   ) => Effect.Effect<A, E2 | DE | Runtime.RuntimeError, R2 | HR>;
 }
 
-/** Request APIs supply their sender; capacity and admission order are shared. */
-export const slotted =
-  <C, K, S, HE extends Runtime.RuntimeError>(
-    withSlot: (
-      place: string,
-      deadline: number
-    ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | HE, R>,
-    place: (connection: C) => string,
-    session: (admitted: Admitted<C, K>, deadline: number) => S
-  ) =>
-  <A, E, R, DE>(
+/** What a request API gives `slotted`, built per call: its slots, and the sender a call holds. */
+export interface Slot<C, K, S, HE> {
+  readonly withSlot: (
+    place: string,
+    deadline: number
+  ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | HE, R>;
+  readonly session: (admitted: Admitted<C, K>, deadline: number) => S;
+}
+
+/**
+ * A request API's `place` and `hold`, made from one `place`, so the slot a call waits for and the
+ * check after the wait read the same key. Each call waits for its connection's slot, then is
+ * admitted inside it. Spread both into the integration, or wrap `hold` and keep `place`.
+ */
+export const slotted = <
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  HE extends Runtime.RuntimeError,
+  HR
+>(
+  place: (display: C["display"]) => string,
+  slot: Effect.Effect<Slot<C, K, S, HE>, never, HR>
+) => ({
+  place,
+  hold: <A, E, R, DE>(
     first: C,
     deadline: number,
     admit: Effect.Effect<Admitted<C, K>, Runtime.RuntimeError | DE>,
     use: (held: Held<C, K, S>) => Effect.Effect<A, E, R>
   ) =>
-    withSlot(
-      place(first),
-      deadline
-    )(
-      Effect.gen(function* () {
-        const admitted = yield* admit;
-        return yield* use({ ...admitted, session: session(admitted, deadline) });
-      })
-    );
+    Effect.flatMap(slot, ({ withSlot, session }) =>
+      withSlot(
+        place(first.display),
+        deadline
+      )(
+        Effect.gen(function* () {
+          const admitted = yield* admit;
+          return yield* use({ ...admitted, session: session(admitted, deadline) });
+        })
+      )
+    )
+});
 
 export const run = Effect.fn("Integrations.Call.run")(function* <
   W extends IntegrationWire,

@@ -234,34 +234,32 @@ export const callDefinition: Call.Integration<
   wire: posthogWire,
   operations,
   target: (display) => `${display.region}:${display.projectId}`,
-  place: (display) => `${display.region}:${display.projectId}`,
   parseCredentials: (secret) =>
     Source.parseCredentials(secret).pipe(
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
     ),
-  hold: (first, deadline, admit, use) =>
-    Effect.gen(function* () {
-      const source = yield* Source.Source;
-      return yield* Call.slotted<Connection, Source.Credentials, Sender, Source.Busy>(
-        source.withSlot,
-        (connection) => `${connection.display.region}:${connection.display.projectId}`,
-        (held) => ({
-          query: (request) =>
-            Effect.gen(function* () {
-              const credentials = yield* held.credentials.pipe(
-                Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
-              );
-              return yield* source.query(credentials, request).pipe(
-                Effect.catchTags({
-                  PostHogKeyRejected: (cause) => Effect.fail(new ConnectionRefused({ cause })),
-                  PostHogAccessDenied: (cause) => Effect.fail(new ConnectionRefused({ cause })),
-                  PostHogProjectNotFound: (cause) => Effect.fail(new ConnectionRefused({ cause }))
-                })
-              );
-            })
-        })
-      )(first, deadline, admit, use);
-    })
+  // US and EU project ids overlap: the region keeps them apart.
+  ...Call.slotted<Connection, Source.Credentials, Sender, Source.Busy, Source.Source>(
+    (display) => `${display.region}:${display.projectId}`,
+    Effect.map(Source.Source, (source) => ({
+      withSlot: source.withSlot,
+      session: (held) => ({
+        query: (request) =>
+          Effect.gen(function* () {
+            const credentials = yield* held.credentials.pipe(
+              Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+            );
+            return yield* source.query(credentials, request).pipe(
+              Effect.catchTags({
+                PostHogKeyRejected: (cause) => Effect.fail(new ConnectionRefused({ cause })),
+                PostHogAccessDenied: (cause) => Effect.fail(new ConnectionRefused({ cause })),
+                PostHogProjectNotFound: (cause) => Effect.fail(new ConnectionRefused({ cause }))
+              })
+            );
+          })
+      })
+    }))
+  )
 };
 export const devReads = Call.devReads(callDefinition);
 export const makeHandlers = Effect.gen(function* () {

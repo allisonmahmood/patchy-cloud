@@ -25,7 +25,7 @@ The non-secret identity whose capacity a call holds, derived from the current co
 _Avoid_: credential, snapshot key
 
 **Hold**:
-The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`, keyed from the current non-secret display: Attio workspace, PostHog region and project together, or GitHub installation. GitHub checks its cooldown before and after the slot wait; token recovery stays inside its runnable rows. Session protocols can retain their own pools behind the same interface. `Held` carries the admitted connection, memoized credentials and sender or session.
+The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`, which makes the integration's place and hold from one key, so the slot and the check after the wait never disagree: Attio workspace, PostHog region and project together, or GitHub installation. GitHub checks its cooldown before the slot wait and again once admitted, so a call whose connection changed meanwhile hears that first; token recovery stays inside its runnable rows and opens the key only once the reloaded connection is still connected to the same installation. Session protocols can retain their own pools behind the same interface. `Held` carries the admitted connection, memoized credentials and sender or session.
 _Avoid_: shared pool, lease (a database connection's lifetime)
 
 **Once**:

@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { Cryptography, NodeCryptography } from "@patchy/core";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import { CURRENT_RELEASE, WIRE_VERSION } from "@patchy/api";
+import { registry } from "@patchy/limits/registry";
 import * as Testing from "@patchy/sql/testing";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -195,12 +196,11 @@ const cases: ReadonlyArray<Case> = [
   }
 ];
 it.layer(services)("shared read admission", (it) => {
-  it.effect("GitHub checks cooldown before taking a slot and again after waiting", () =>
+  it.effect("GitHub refuses a cooldown before the wait, and again once the call is admitted", () =>
     Effect.gen(function* () {
       const source = yield* GithubSource.Source;
-      const queued = yield* Deferred.make<void>();
       let slotAttempts = 0;
-      let bodies = 0;
+      let queued = yield* Deferred.make<void>();
       const access = yield* GithubAccess.make.pipe(
         Effect.provideService(
           GithubSource.Source,
@@ -217,44 +217,111 @@ it.layer(services)("shared read admission", (it) => {
           })
         )
       );
-      const body = Effect.sync(() => {
-        bodies++;
-      });
-      yield* access.cooldown(991, 60_000);
-      assert.instanceOf(
-        yield* access.withSlot("991", 60_000)(body).pipe(Effect.flip),
-        GithubSource.RateLimited
+      const base = yield* ConnectionStore.ConnectionStore.pipe(
+        Effect.provide(ConnectionStoreDev.layer())
       );
-      assert.strictEqual(slotAttempts, 0);
-      const release = yield* Deferred.make<void>();
-      const holding = [];
-      for (let index = 0; index < 4; index++) {
-        const entered = yield* Deferred.make<void>();
-        holding.push(
-          yield* source
-            .withSlot(
-              "992",
-              60_000
-            )(Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))))
-            .pipe(Effect.forkChild)
-        );
-        yield* Deferred.await(entered);
-      }
-      const waiting = yield* access
-        .withSlot(
-          "992",
-          60_000
-        )(body)
-        .pipe(Effect.result, Effect.forkChild);
-      yield* Deferred.await(queued);
-      yield* access.cooldown(992, 60_000);
-      yield* Deferred.succeed(release, undefined);
-      yield* Effect.forEach(holding, Fiber.join);
-      const result = yield* Fiber.join(waiting);
-      assert.strictEqual(result._tag, "Failure");
-      if (result._tag === "Failure") assert.instanceOf(result.failure, GithubSource.RateLimited);
-      assert.strictEqual(bodies, 0);
-      assert.strictEqual(slotAttempts, 1);
+      let paused = false;
+      let decrypts = 0;
+      const sent = sends;
+      /** A call to its own installation, with `whileQueued` run once it waits behind a full gate. */
+      const call = (installationId: number, whileQueued?: Effect.Effect<void>) =>
+        Effect.gen(function* () {
+          paused = false;
+          decrypts = 0;
+          const connection = {
+            ...github,
+            display: { ...github.display, installationId }
+          } satisfies ConnectionStore.Connection;
+          const store = ConnectionStore.ConnectionStore.of({
+            ...base,
+            get: () =>
+              Effect.sync(() => ({
+                ...connection,
+                status: paused ? ("disconnected" as const) : ("connected" as const)
+              })),
+            poolCredentials: () =>
+              Effect.suspend(() => {
+                decrypts++;
+                return Effect.fail(new ConnectionStore.ConnectionNotConnected({}));
+              })
+          });
+          const run = Call.run(
+            Github.callDefinition,
+            "listRepos",
+            {
+              companyId: fields.companyId,
+              connection: { id: fields.id, handle: fields.handle },
+              deadline: 60_000,
+              recheck: Effect.void
+            },
+            {},
+            {
+              companyId: fields.companyId,
+              patchId: null,
+              deadline: 60_000,
+              door: "dev",
+              alias: fields.handle
+            }
+          ).pipe(
+            Effect.provideService(ConnectionStore.ConnectionStore, store),
+            Effect.provideService(GithubAccess.Access, access),
+            Effect.flip,
+            Effect.map(Runtime.toFailure)
+          );
+          if (whileQueued === undefined) return yield* run;
+          queued = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const holding = [];
+          for (let index = 0; index < registry["github.calls.concurrent"].default; index++) {
+            const entered = yield* Deferred.make<void>();
+            holding.push(
+              yield* source
+                .withSlot(
+                  String(installationId),
+                  60_000
+                )(
+                  Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                )
+                .pipe(Effect.forkChild)
+            );
+            yield* Deferred.await(entered);
+          }
+          const waiting = yield* Effect.forkChild(run);
+          yield* Deferred.await(queued);
+          yield* whileQueued;
+          yield* Deferred.succeed(release, undefined);
+          yield* Effect.forEach(holding, Fiber.join);
+          return yield* Fiber.join(waiting);
+        });
+
+      // Written before the call: refused before it waits for a slot.
+      yield* access.cooldown(991, 60_000);
+      const attempts = slotAttempts;
+      assert.strictEqual((yield* call(991)).code, "source_rate_limited");
+      assert.strictEqual(slotAttempts, attempts);
+
+      // Written while the call waited: refused once it is admitted, before its key is opened.
+      assert.strictEqual(
+        (yield* call(992, access.cooldown(992, 60_000))).code,
+        "source_rate_limited"
+      );
+      assert.strictEqual(decrypts, 0);
+
+      // Paused while it waited, under a cooldown written meanwhile: the pause is what it hears.
+      const refused = yield* call(
+        993,
+        access.cooldown(993, 60_000).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              paused = true;
+            })
+          )
+        )
+      );
+      assert.strictEqual(refused.code, "access_denied");
+      assert.deepInclude(refused.details, { reason: "connection_paused" });
+      assert.strictEqual(decrypts, 0);
+      assert.strictEqual(sends, sent);
     })
   );
 

@@ -616,6 +616,32 @@ export const operations = {
   getEntry: row("getEntry"),
   listMembers: row("listMembers")
 };
+/** One slot per workspace; each call sends at most a few requests at once, within one byte budget. */
+const slot = Call.slotted<Connection, Source.Credentials, Workspace, Source.Busy, Source.Source>(
+  (display) => display.workspace.id,
+  Effect.gen(function* () {
+    const source = yield* Source.Source;
+    const inFlight = yield* Semaphore.make(registry["attio.call.concurrent"].default);
+    const budget = { remaining: registry["attio.call.bytes"].default };
+    return {
+      withSlot: source.withSlot,
+      session: (held) => ({
+        send: (request) =>
+          Effect.gen(function* () {
+            const credentials = yield* held.credentials.pipe(
+              Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+            );
+            return yield* inFlight.withPermits(1)(
+              source.send(Redacted.make(credentials.key), request, {
+                max: registry["attio.call.bytes"].default,
+                budget
+              })
+            );
+          })
+      })
+    };
+  })
+);
 export const callDefinition: Call.Integration<
   typeof attioWire,
   Connection,
@@ -630,51 +656,30 @@ export const callDefinition: Call.Integration<
   wire: attioWire,
   operations,
   target: (display) => display.workspace.id,
-  place: (display) => display.workspace.id,
+  place: slot.place,
   parseCredentials: (secret) =>
     Source.parseCredentials(secret).pipe(
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
     ),
+  // Every request of an admitted call shares one bound: its deadline, capped at the integration's.
   hold: (first, deadline, admit, use) =>
-    Effect.gen(function* () {
-      const source = yield* Source.Source;
-      const inFlight = yield* Semaphore.make(registry["attio.call.concurrent"].default);
-      const budget = { remaining: registry["attio.call.bytes"].default };
-      return yield* Call.slotted<Connection, Source.Credentials, Workspace, Source.Busy>(
-        source.withSlot,
-        (connection) => connection.display.workspace.id,
-        (held) => ({
-          send: (request) =>
-            Effect.gen(function* () {
-              const credentials = yield* held.credentials.pipe(
-                Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
-              );
-              return yield* inFlight.withPermits(1)(
-                source.send(Redacted.make(credentials.key), request, {
-                  max: registry["attio.call.bytes"].default,
-                  budget
-                })
-              );
-            })
-        })
-      )(first, deadline, admit, (held) =>
-        Effect.gen(function* () {
-          const milliseconds = Math.max(
-            1,
-            Math.min(
-              deadline - (yield* Clock.currentTimeMillis),
-              registry["integration.deadline"].default
-            )
-          );
-          return yield* use(held).pipe(
-            Effect.timeoutOrElse({
-              duration: milliseconds,
-              orElse: () => Effect.fail(new Source.Timeout({ milliseconds }))
-            })
-          );
-        })
-      );
-    })
+    slot.hold(first, deadline, admit, (held) =>
+      Effect.gen(function* () {
+        const milliseconds = Math.max(
+          1,
+          Math.min(
+            deadline - (yield* Clock.currentTimeMillis),
+            registry["integration.deadline"].default
+          )
+        );
+        return yield* use(held).pipe(
+          Effect.timeoutOrElse({
+            duration: milliseconds,
+            orElse: () => Effect.fail(new Source.Timeout({ milliseconds }))
+          })
+        );
+      })
+    )
 };
 export const devReads = Call.devReads(callDefinition);
 export const makeHandlers = Effect.gen(function* () {
