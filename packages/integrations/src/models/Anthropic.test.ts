@@ -873,6 +873,19 @@ describe("Anthropic refusals", () => {
           { sent: true, reason: "key", upstreamStatus: 403 },
           undefined
         ],
+        // As the key check reads it: an organization on hold is access, not an invalid request.
+        [
+          "an organization on hold",
+          json(
+            error("invalid_request_error", "Organization on hold.", {
+              error_code: "organization_on_hold"
+            }),
+            400
+          ),
+          "source_unavailable",
+          { sent: true, reason: "access", upstreamStatus: 400 },
+          undefined
+        ],
         [
           "an invalid request",
           json(error("invalid_request_error", "Invalid."), 400),

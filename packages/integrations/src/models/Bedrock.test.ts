@@ -1009,6 +1009,14 @@ describe("Bedrock refusals", () => {
           { sent: true, reason: "key", upstreamStatus: 403 },
           undefined
         ],
+        // As the key check reads it: a service the account hasn't opted in to is the account's.
+        [
+          "a service not opted in to",
+          refusing(403, "OptInRequired"),
+          "source_unavailable",
+          { sent: true, reason: "access", upstreamStatus: 403 },
+          undefined
+        ],
         [
           "not authorized",
           refusing(401, "NotAuthorized"),
@@ -1625,5 +1633,33 @@ describe("Bedrock's fake, through the real fetch", () => {
         ]
       );
     }).pipe(Effect.scoped)
+  );
+});
+
+describe("Bedrock's missing permissions", () => {
+  it.effect(
+    "reads a permission the key's identity lacks as the key's permission, never its signature",
+    () =>
+      Effect.gen(function* () {
+        for (const [name, response, permission] of [
+          ["access denied", refusing(403, "AccessDeniedException"), true],
+          ["not authorized", refusing(401, "NotAuthorized"), true],
+          ["not authorized on a 400", refusing(400, "NotAuthorized"), true],
+          ["an unknown key", refusing(403, "UnrecognizedClientException"), undefined],
+          ["an incomplete signature", refusing(400, "IncompleteSignature"), undefined]
+        ] as const) {
+          const source = yield* provider(() => response.clone()).source;
+          const error = failed(
+            yield* Effect.exit(source.generate(target, generateArgs(), yield* dispatch()))
+          );
+          assert.strictEqual(error.code, "source_unavailable", name);
+          assert.strictEqual("reason" in error ? error.reason : undefined, "key", name);
+          assert.strictEqual(
+            "permission" in error ? error.permission : undefined,
+            permission,
+            name
+          );
+        }
+      })
   );
 });

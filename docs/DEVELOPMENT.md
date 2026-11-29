@@ -65,9 +65,11 @@ the Deploy runs with `gh`; `--live <sha>` rehearses against another commit.
 CI pins every job to a runner image, `ubuntu-24.04` except `install`'s
 `macos-15` and `windows-2025` and `browser-webkit`'s `macos-15`, and every job
 that runs the repository's code to an exact Node patch. Bump the patches by
-hand in every workflow under `.github/workflows/` that pins one, like the server
-image: Node 24 moves with the `node:24-slim` digest in `apps/server/Dockerfile`,
-which builds the image.
+hand in every workflow under `.github/workflows/` that pins one. The server
+image's Node is the exact version `scripts/build-server-image.mjs` requires, and
+moves with the `node:24-slim` digest in `apps/server/Dockerfile`. Deploy and
+`server-image.yml` pin none: `scripts/image-builder-node.sh` reads that version,
+so Deploy builds each commit on its own Node.
 Bun is pinned once, as the `bun: runtime:<version>` devDependency in
 `package.json`, and `pnpm install` downloads it with the lockfile's hashes. It is a
 devDependency rather than `devEngines.runtime` because npm, which the packed CLI
@@ -618,7 +620,7 @@ builds, two judges review what each run published.
   each of its runs says why in the scorecard's notes. The keys stay in the
   runner's process, and a builder reaches the fake only through its side's
   instance, as any caller does. Model-role tasks name `model-roles`, whose
-  patches declare no connections, and run `--only-head` until a base has
+  patches declare no connections, and run `--only-head` against a base without
   `patchy add models` and the `patchy-models` skill.
 - **The unattended line.** Every task ends with the same sentence telling the
   builder nobody will answer questions. A run that ends on a question without
@@ -1055,13 +1057,22 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   that expires waiting or arrives too late, the ingress cap, a client that goes,
   and refusals from before the door. With the switch off,
   `apps/server/src/DevModelDoor.test.ts` shows the door answering as a host without it.
-  Nothing in the instance's pages or the CLI makes a provider or role yet;
-  `pnpm exec vitest run
-packages/integrations/src/models` is the store's suite. It covers the switch
-  off, a CLI from before Models decoding a host's answers with that release's
-  frozen codecs, and the store limited to that release's integrations, which
-  approximates an older host's reads without running its code. No provider is
-  ever called.
+  A change a person or a builder's agent sees runs on `pnpm dev up models`: the
+  Models page as its admin (`pnpm dev shot allison /settings/integrations/models`;
+  `sam`, a member, gets the 404 of a host without it); from the environment's CLI
+  in a new tier 2 repo, `patchy list connections` and `patchy add models/triage`,
+  which writes the role's client, its context and `.agents/skills/patchy-models/`;
+  `patchy dev` there, calling the role through the dev door to the fake; and
+  Request triage's page, whose fake markers exercise the providers' outcomes, not
+  every way a call ends. Each request that reached the fake is a `[models]` line
+  in `dev.log`. The skill's Bounds section comes from the registry: after a
+  change to any limit it uses, `pnpm --filter @patchy/limits render-docs`
+  rewrites it, and the limits suite fails until it does. `pnpm exec vitest run packages/integrations/src/models`
+  is the store's, the Models page's and the providers' suite. It covers the
+  switch off, a CLI from before Models decoding a host's answers with that
+  release's frozen codecs, and the store limited to that release's integrations,
+  which approximates an older host's reads without running its code. No provider
+  is ever called.
 - **Execution engine and fleet.** `pnpm exec vitest run packages/execution` runs
   real workerd. Fleet hosting offline is in
   [Operations](OPERATIONS.md#exercising-the-fleet-offline); local execution
