@@ -1,6 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import { integrations } from "@patchy/api";
+import { decodeRecent, integrations } from "@patchy/api";
 import {
   badge,
   chipMenu,
@@ -139,6 +139,8 @@ const connectionCall = (item: InvocationLog.TreeItem, names: LogNames) => {
       ? "connection"
       : (names.connections.get(item.connectionId) ?? item.connectionId);
   const method = item.name.slice(item.name.indexOf(".") + 1);
+  const recent = item.resource === null ? null : decodeRecent(item.resource);
+  if (recent !== null) return `${name}.${recent || method}`;
   if (item.name.startsWith("pidgeon.")) return `${name}.${item.resource ?? method}`;
   if (item.name.startsWith("posthog."))
     return `${name}.${method}${item.resource === null ? "" : ` ${item.resource}`}`;

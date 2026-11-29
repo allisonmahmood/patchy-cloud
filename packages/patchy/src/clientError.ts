@@ -1,3 +1,5 @@
+import type { IntegrationAccessReason, IntegrationWireRow } from "@patchy/api";
+
 /** Lightweight runtime-code contract; the browser acceptance test checks it against packages/api. */
 export const errorCodes = {
   connection_not_declared: true,
@@ -205,7 +207,7 @@ type ModelsDetails = {
   readonly kind?: "decision" | "text";
   readonly path?: string;
 };
-export type ErrorDetails<
+type ProviderErrorDetails<
   C extends ErrorCode,
   O extends string = string
 > = O extends `models.${string}`
@@ -259,6 +261,29 @@ export type ErrorDetails<
                           readonly maxBytes?: number;
                         }
                       : Readonly<Record<string, unknown>>;
+
+type WriteOperation = Extract<IntegrationWireRow, { readonly access: "write" }>["op"];
+type ExistingReason<D> = string extends keyof D
+  ? string
+  : D extends { readonly reason?: infer Reason }
+    ? Reason
+    : never;
+type SharedDetails<C extends ErrorCode, D> = C extends "access_denied"
+  ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | IntegrationAccessReason }
+  : C extends "source_unavailable"
+    ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | "connection_changed" }
+    : D;
+
+/** A failed integration write says whether its effect may have happened, including earlier attempts. */
+export type ErrorDetails<
+  C extends ErrorCode,
+  O extends string = string
+> = O extends `models.${string}`
+  ? ModelsDetails
+  : SharedDetails<C, ProviderErrorDetails<C, O>> &
+      (O extends WriteOperation
+        ? { readonly applied: false | "unknown" }
+        : { readonly applied?: false | "unknown" });
 
 export class PatchyError<C extends ErrorCode = ErrorCode, O extends string = string> extends Error {
   override readonly name = "PatchyError";

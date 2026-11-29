@@ -1,3 +1,4 @@
+import { decodeRecent } from "@patchy/api";
 import {
   ago,
   badge,
@@ -617,6 +618,8 @@ const relation = (value: string) =>
 const callName = (call: RuntimeLog.Call) => {
   const method = call.op.slice(call.op.indexOf(".") + 1);
   if (call.resource === null) return method;
+  const recent = decodeRecent(call.resource);
+  if (recent !== null) return recent || method;
   if (call.op.startsWith("pidgeon.")) return call.resource;
   return call.op.startsWith("posthog.")
     ? `${method} ${call.resource}`
