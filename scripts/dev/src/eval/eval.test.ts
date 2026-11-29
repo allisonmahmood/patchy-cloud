@@ -9,7 +9,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import {
   FetchHttpClient,
   HttpRouter,
@@ -21,12 +24,25 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { describe, expect } from "vitest";
 import { Terms, Users } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
+import { CredentialKeys } from "@patchy/integrations";
 import * as Testing from "@patchy/sql/testing";
 import { claudeEnv } from "../claudeSignIn.js";
 import { realNode } from "../runtimes.js";
+import { computePlan } from "../plan.js";
 import { loadScenario } from "../scenario.js";
+import { FAKE_PROVIDER, logLine, writePlan } from "../state.js";
 import { BUILDERS, makeClaudeTally, makeCodexTally, refusalsIn, unwrapShell } from "./builders.js";
-import { namespaceScenario, retireRun, runHandle, seedRun } from "./fixtures.js";
+import {
+  modelNotes,
+  namespaceScenario,
+  retireRun,
+  runHandle,
+  seedRun,
+  seedRunModels,
+  sideFake,
+  sideKeys,
+  sideModels
+} from "./fixtures.js";
 import { pickTarget } from "./grade.js";
 import { codexConfig, readSignIns } from "./home.js";
 import { metricsOf } from "./metrics.js";
@@ -34,10 +50,18 @@ import { among, isPublic, openNetwork, serverNameOf } from "./network.js";
 import { bwrapArgs, HOME, versionOf } from "./sandbox.js";
 import { Expectation, ranks } from "./calibrate.js";
 import { closed, copySource, masksIn, meanScores, splits, taskBrief } from "./judges.js";
-import { classify, judging, shift } from "./scorecard.js";
+import {
+  classify,
+  judging,
+  RunRecord,
+  scorecardMarkdown,
+  scorecardRun,
+  shift
+} from "./scorecard.js";
+import { stage } from "./stage.js";
 import cheers from "./tasks/cheers.js";
 import { incidentRefs, resolvedIn } from "./tasks/warRoom.js";
-import { checkDoor, pinnedTo } from "./suite.js";
+import { checkDoor, modelsOn, pinnedTo } from "./suite.js";
 import { countFollows, countsBeside, wordsFor } from "./task.js";
 
 const repo = new URL("../../../..", import.meta.url).pathname;
@@ -458,6 +482,81 @@ describe("a side's personas door", () => {
   );
 });
 
+describe("a side's Models switch", () => {
+  /** An instance on a free port whose connections listing answers `listing`, or `status`. */
+  const instance = (status: number, listing: unknown) =>
+    HttpRouter.serve(
+      HttpRouter.use((router) =>
+        router.add(
+          "GET",
+          "/api/connections",
+          Effect.map(HttpServerRequest.HttpServerRequest, (request) =>
+            request.headers.authorization === "Bearer patchy-env-juniper-allison" &&
+            request.url.includes("integrations=models") &&
+            request.url.includes("all=true")
+              ? HttpServerResponse.jsonUnsafe(listing, { status })
+              : HttpServerResponse.empty({ status: 400 })
+          )
+        )
+      ),
+      { disableLogger: true, disableListenLog: true }
+    ).pipe(Layer.provideMerge(NodeHttpServer.layerTest));
+
+  /** Asks this test's instance, through a plain fetch client, as the suite does. */
+  const ask = Effect.gen(function* () {
+    const server = yield* HttpServer.HttpServer;
+    if (server.address._tag === "UnixPathAddress") throw new Error("Expected a TCP listener");
+    return yield* modelsOn(
+      `http://127.0.0.1:${server.address.port}`,
+      "patchy-env-juniper-allison"
+    ).pipe(Effect.provide(FetchHttpClient.layer));
+  });
+
+  it.effect("is on when the instance offers models", () =>
+    Effect.gen(function* () {
+      expect(yield* ask).toBe(true);
+    }).pipe(
+      Effect.provide(
+        instance(200, {
+          connections: [],
+          offered: [
+            { integration: "postgres", connected: false },
+            { integration: "models", connected: false }
+          ]
+        })
+      )
+    )
+  );
+
+  it.effect(
+    "is off when it offers models nowhere, as one with the switch off or from before it",
+    () =>
+      Effect.gen(function* () {
+        expect(yield* ask).toBe(false);
+      }).pipe(
+        Effect.provide(
+          instance(200, {
+            connections: [],
+            offered: [{ integration: "postgres", connected: false }]
+          })
+        )
+      )
+  );
+
+  it.effect("is off for an instance whose listing offers nothing at all", () =>
+    Effect.gen(function* () {
+      expect(yield* ask).toBe(false);
+    }).pipe(Effect.provide(instance(200, { connections: [] })))
+  );
+
+  it.effect("is unknown, never off, when the instance refuses the listing", () =>
+    Effect.gen(function* () {
+      const refused = yield* Effect.flip(ask);
+      expect(refused._tag).toBe("ModelsUnknown");
+    }).pipe(Effect.provide(instance(401, { ok: false, error: "Missing or invalid API token." })))
+  );
+});
+
 describe("the harness logs", () => {
   it("reads Codex's commands, refusals piped past their exit code, answer and usage", () => {
     const tally = makeCodexTally("gpt-6.1-terra");
@@ -844,6 +943,54 @@ describe("judge calibration", () => {
 });
 
 describe("what a run is", () => {
+  it("reads a record from before notes, and shows a run's notes in the scorecard", () => {
+    const before = {
+      run: "aaaaa1",
+      task: "triage-one",
+      builder: "sonnet",
+      model: "claude-sonnet-5-5",
+      effort: "high",
+      repeat: 1,
+      side: "base",
+      commit: "abc1234def",
+      dir: "runs/base-triage-one-sonnet-1",
+      outcome: "infra",
+      pass: false,
+      detail: "Setup failed: Staging failed in the sandbox: it didn't start",
+      target: null,
+      checks: [],
+      metrics: null,
+      log: null,
+      source: null,
+      screenshots: [],
+      judges: []
+    };
+    const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(RunRecord))(
+      JSON.stringify(before)
+    );
+    expect(decoded.notes).toBeUndefined();
+    const note = "This run's company has no model roles: the base side has Models off.";
+    const markdown = scorecardMarkdown({
+      suite: "20261129-abc1234",
+      commit: "def5678abc",
+      base: "abc1234def",
+      startedAt: "2026-11-29T10:00:00.000Z",
+      toolchain: [],
+      runs: [scorecardRun({ ...decoded, notes: [note] })]
+    });
+    expect(markdown).toContain(`| ${before.detail}; ${note} |`);
+    // A long detail is cut on its own, and the note stays whole.
+    const long = scorecardMarkdown({
+      suite: "20261129-abc1234",
+      commit: "def5678abc",
+      base: "abc1234def",
+      startedAt: "2026-11-29T10:00:00.000Z",
+      toolchain: [],
+      runs: [scorecardRun({ ...decoded, detail: "x".repeat(400), notes: [note] })]
+    });
+    expect(long).toContain(`| ${"x".repeat(160)}; ${note} |`);
+  });
+
   const log = (overrides: Partial<Parameters<typeof classify>[0]> = {}) => ({
     ending: "finished" as const,
     detail: null,
@@ -1120,14 +1267,127 @@ describe("what a run is", () => {
 });
 
 const database = Testing.layer().pipe(Layer.provideMerge(NodeCryptography.layer));
+/** A side's keyring, as its runner keeps one: a fresh 32-byte key under the name `dev`. */
+const keyring = () =>
+  Redacted.make(
+    `dev:${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}`
+  );
 
 it.layer(
   Layer.mergeAll(
     NodeFileSystem.layer,
     NodePath.layer,
-    Users.layer.pipe(Layer.provideMerge(database))
+    Users.layer.pipe(Layer.provideMerge(database)),
+    CredentialKeys.layerFromKeys(keyring()).pipe(Layer.provide(NodeCryptography.layer))
   )
 )("a run's identities", (it) => {
+  /** A run's company's model roles, each with its provider and the provider's sealed key. */
+  const rolesOf = (run: string) =>
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql<{
+        readonly handle: string;
+        readonly kind: string;
+        readonly model: string;
+        readonly companyId: string;
+        readonly providerId: string;
+        readonly provider: CredentialKeys.Identity["integration"];
+        readonly credentials: string;
+        readonly keyId: string;
+      }>`SELECT role.handle, mapped.kind, mapped.model, provider.company_id AS "companyId",
+          provider.id AS "providerId", provider.integration AS provider, provider.credentials,
+          provider.key_id AS "keyId"
+        FROM connections role
+        JOIN model_roles mapped ON mapped.connection_id = role.id
+        JOIN connections provider ON provider.id = mapped.provider_id
+        WHERE role.company_id = ${`cmp_env_${runHandle("larkspur", run)}`}
+          AND role.integration = 'models'
+        ORDER BY role.handle`
+    );
+  /** A side that gives its runs model roles, sealing with this block's keyring. */
+  const seeding = Effect.map(Effect.context<CredentialKeys.CredentialKeys>(), (keys) => ({ keys }));
+
+  it.effect(
+    "gives each run's company the scenario's model roles, on providers with invented keys sealed by its side's keys",
+    () =>
+      Effect.gen(function* () {
+        const { scenario } = yield* loadScenario(repo, "model-roles");
+        const keys = yield* CredentialKeys.CredentialKeys;
+        const side = yield* seeding;
+        for (const run of ["mdls01", "mdls02"]) {
+          yield* seedRun(scenario, run);
+          yield* seedRunModels(scenario, run, side);
+        }
+        const first = yield* rolesOf("mdls01");
+        const second = yield* rolesOf("mdls02");
+        for (const roles of [first, second])
+          expect(
+            roles.map(({ handle, kind, model, provider }) => [handle, kind, model, provider])
+          ).toEqual([
+            ["triage", "decision", "gpt-6-luna", "openai"],
+            ["writer", "text", "claude-haiku-5-5", "anthropic"]
+          ]);
+        // Each run's providers are its own company's, and none is another run's.
+        expect(
+          first.every((role) => role.companyId === `cmp_env_${runHandle("larkspur", "mdls01")}`)
+        ).toBe(true);
+        const firstProviders = new Set(first.map((role) => role.providerId));
+        expect(second.filter((role) => firstProviders.has(role.providerId))).toEqual([]);
+        // A side's own keys open each provider's key, an invented one no provider would take: the
+        // side's instance sends every model call to its loopback fake (`devModels.test.ts`).
+        for (const role of first) {
+          const key = yield* keys.decrypt(
+            { companyId: role.companyId, id: role.providerId, integration: role.provider },
+            { credentials: role.credentials, keyId: role.keyId }
+          );
+          expect(Redacted.value(key)).toMatch(/^sk-dev-/);
+        }
+        // Seeding a run again changes nothing: no new provider, no new key.
+        yield* seedRunModels(scenario, "mdls01", side);
+        expect(yield* rolesOf("mdls01")).toEqual(first);
+      })
+  );
+
+  it.effect("seeds none where the side gives no keys, and its runs' notes say why", () =>
+    Effect.gen(function* () {
+      const { scenario } = yield* loadScenario(repo, "model-roles");
+      const side = { none: "the base side has Models off" };
+      expect(modelNotes(scenario, side)).toEqual([
+        "This run's company has no model roles: the base side has Models off."
+      ]);
+      expect(modelNotes(scenario, yield* seeding)).toEqual([]);
+      yield* seedRun(scenario, "mdls03");
+      yield* seedRunModels(scenario, "mdls03", side);
+      expect(yield* rolesOf("mdls03")).toEqual([]);
+      // A scenario without roles has nothing to seed and nothing to say on either side.
+      const { scenario: team } = yield* loadScenario(repo, "team");
+      expect(modelNotes(team, side)).toEqual([]);
+      yield* seedRunModels(team, "mdls04", yield* seeding);
+    })
+  );
+
+  it.effect("sets a create task on model-roles up with its roles, and stages it cleanly", () =>
+    Effect.gen(function* () {
+      const { scenario, dir } = yield* loadScenario(repo, "model-roles");
+      const task = { ...cheers, scenario: "model-roles" };
+      const identities = yield* seedRun(scenario, "mdls05");
+      yield* seedRunModels(scenario, "mdls05", yield* seeding);
+      const staged = yield* stage({
+        task,
+        scenario,
+        scenarioDir: dir,
+        spec: {
+          home: "/nonexistent",
+          network: { sockets: "/s", instancePort: 1, bridge: "/b.mjs", node: "/n" }
+        },
+        identities,
+        door: { apiUrl: "http://127.0.0.1:1", key: "unused" }
+      });
+      expect(staged).toEqual([]);
+      expect((yield* rolesOf("mdls05")).map((role) => role.handle)).toEqual(["triage", "writer"]);
+    }).pipe(Effect.provide(NodeServices.layer))
+  );
+
   it.effect(
     "namespaces every company and email, so two runs of one scenario seed side by side",
     () =>
@@ -1182,3 +1442,116 @@ it.layer(
     })
   );
 });
+
+it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, NodeCryptography.layer))(
+  "a side's model roles",
+  (it) => {
+    /** A side's clone as its runner leaves it: a plan, and whichever of `files` its state has. */
+    const sideClone = (
+      files: { readonly "dev.env"?: string; readonly "dev.log"?: string },
+      supervisor?: number
+    ) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const clone = yield* fs.makeTempDirectoryScoped();
+        const plan = yield* computePlan(clone, () => Effect.succeed(true));
+        yield* writePlan(supervisor === undefined ? plan : { ...plan, pids: { supervisor } });
+        for (const [name, text] of Object.entries(files))
+          yield* fs.writeFileString(path.join(plan.stateDir, name), text);
+        return { clone, stateDir: plan.stateDir };
+      });
+    const ring = keyring();
+    const keysFile = `PATCHY_CREDENTIAL_KEYS=${Redacted.value(ring)}\n`;
+    /** A supervisor's start in a side's log, as the supervisor writes it. */
+    const started = (pid: number) =>
+      logLine("2026-11-29T10:00:00.000Z", "dev", `supervisor pid=${pid} worktree=/w`);
+    /** A supervisor's start and its line naming the fake it started. */
+    const fakeLine = (url: string, pid = 1) =>
+      `${started(pid)}${logLine("2026-11-29T10:00:00.100Z", "dev", `${FAKE_PROVIDER}${url}`)}`;
+
+    it.effect("read their keys once from the side's state, and never make them", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { clone, stateDir } = yield* sideClone({});
+        const missing = yield* Effect.flip(sideKeys(clone));
+        expect(missing._tag).toBe("SideKeysMissing");
+        expect(yield* fs.exists(path.join(stateDir, "dev.env"))).toBe(false);
+        yield* fs.writeFileString(path.join(stateDir, "dev.env"), keysFile);
+        const identity = {
+          companyId: "cmp_env_larkspur",
+          id: "conn_env_larkspur_openai_main",
+          integration: "openai"
+        } as const;
+        const sealed = yield* Effect.flatMap(CredentialKeys.CredentialKeys, (keys) =>
+          keys.encrypt(identity, Redacted.make("sk-dev-check"))
+        ).pipe(Effect.provideContext(yield* sideKeys(clone)));
+        // The side's instance, holding the same keyring, opens what the eval sealed.
+        const opened = yield* Effect.flatMap(CredentialKeys.CredentialKeys, (keys) =>
+          keys.decrypt(identity, sealed)
+        ).pipe(Effect.provide(CredentialKeys.layerFromKeys(ring)));
+        expect(Redacted.value(opened)).toBe("sk-dev-check");
+      }).pipe(Effect.scoped)
+    );
+
+    it.effect("go only where the side's own runner said it started a loopback fake", () =>
+      Effect.gen(function* () {
+        for (const [log, found] of [
+          // The line as the runner writes it now, and as it did when the fake came in.
+          [fakeLine("http://127.0.0.1:40123"), Option.some("http://127.0.0.1:40123")],
+          [fakeLine("http://127.0.0.1:40123/v1"), Option.some("http://127.0.0.1:40123")],
+          // A runner from before the fake, whose instance had the live providers, says nothing.
+          [started(1), Option.none()],
+          // An earlier supervisor's line, in a log appended to since, doesn't speak for this one.
+          [`${fakeLine("http://127.0.0.1:40123", 1)}${started(2)}`, Option.none()],
+          [fakeLine("https://api.openai.com"), Option.none()],
+          // Only the runner's own voice counts, never a line its server printed.
+          [
+            "2026-11-29T10:00:00.000Z [server] fake model provider http://127.0.0.1:40123\n",
+            Option.none()
+          ]
+        ] as const) {
+          const { clone } = yield* sideClone({ "dev.log": log });
+          expect(yield* sideFake(clone)).toEqual(found);
+        }
+        const { clone } = yield* sideClone({});
+        expect(yield* sideFake(clone)).toEqual(Option.none());
+        // The plan names the running supervisor, whose part of the log alone counts.
+        const log = `${fakeLine("http://127.0.0.1:40123", 1)}${started(2)}`;
+        expect(yield* sideFake((yield* sideClone({ "dev.log": log }, 2)).clone)).toEqual(
+          Option.none()
+        );
+        const current = `${started(1)}${fakeLine("http://127.0.0.1:40124", 2)}`;
+        expect(yield* sideFake((yield* sideClone({ "dev.log": current }, 2)).clone)).toEqual(
+          Option.some("http://127.0.0.1:40124")
+        );
+      }).pipe(Effect.scoped)
+    );
+
+    it("reads the fake's line in the words and shape the supervisor writes it", () => {
+      expect(
+        logLine("2026-11-29T10:00:00.100Z", "dev", `${FAKE_PROVIDER}http://127.0.0.1:40123`)
+      ).toBe("2026-11-29T10:00:00.100Z [dev] fake model provider http://127.0.0.1:40123\n");
+    });
+
+    it.effect(
+      "give keys only to a side with Models on whose model calls go to its loopback fake",
+      () =>
+        Effect.gen(function* () {
+          const wired = yield* sideClone({
+            "dev.env": keysFile,
+            "dev.log": fakeLine("http://127.0.0.1:40123")
+          });
+          expect("keys" in (yield* sideModels("head", wired.clone, true))).toBe(true);
+          expect(yield* sideModels("base", wired.clone, false)).toEqual({
+            none: "the base side has Models off"
+          });
+          const live = yield* sideClone({ "dev.env": keysFile });
+          expect(yield* sideModels("base", live.clone, true)).toEqual({
+            none: "the base side's model calls don't go to a loopback fake"
+          });
+        }).pipe(Effect.scoped)
+    );
+  }
+);
