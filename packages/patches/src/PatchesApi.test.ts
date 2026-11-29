@@ -3557,11 +3557,12 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
         assert.strictEqual(response.status, code === "connection_access_denied" ? 400 : 422);
         assert.include(yield* response.json, { code, ...(error === undefined ? {} : { error }) });
       });
+      // Each says which it is, as discovery does, never naming the provider.
       yield* store.changeModels({ ...who, id: role.id, change: { kind: "pause" } });
       yield* refused(
         { triage: declaration },
         "connection_not_connected",
-        "This connection is paused. Ask a company administrator to resume it."
+        "A model role it declares is paused. Ask a company administrator to resume it at /settings/integrations/models."
       );
       yield* store.changeModels({ ...who, id: role.id, change: { kind: "resume" } });
       const resumed = {
@@ -3576,6 +3577,21 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
         "A model role it declares is on a paused model provider. Ask a company administrator to resume the provider at /settings/integrations/models."
       );
       yield* store.changeModels({ ...who, id: provider.id, change: { kind: "resume" } });
+      // A release that doesn't know the provider's integration can't reach it.
+      const earlier = yield* SqlConnectionStore.knowing([
+        "postgres",
+        "posthog",
+        "pidgeon",
+        "attio",
+        "imap",
+        "github",
+        "models"
+      ]);
+      const unknown = yield* Effect.flip(earlier.resolveProviders(who.companyId, [role.id]));
+      assert.strictEqual(
+        unknown.message,
+        "A model role it declares has a model provider that isn't available on this server."
+      );
       yield* refused({ triage: { ...resumed, revision: resumed.revision + 1 } }, "stale_generated");
       const team = yield* (yield* Teams.Teams).create({
         companyId: admin.company.id,

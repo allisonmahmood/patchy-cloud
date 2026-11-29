@@ -2313,7 +2313,13 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           found.value.handle !== declaration.handle ||
           found.value.status !== "connected"
         ) {
-          return yield* new ConnectionNotConnected({});
+          // A role that is there but paused says so, as discovery does.
+          const paused =
+            Option.isSome(found) &&
+            found.value.integration === "models" &&
+            declaration.kind === "models" &&
+            found.value.handle === declaration.handle;
+          return yield* new ConnectionNotConnected(paused ? { role: "paused" } : {});
         }
         if (found.value.metadataRevision !== declaration.revision)
           return yield* new StaleGenerated({});
@@ -2342,9 +2348,9 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             FROM connections p WHERE p.company_id = ${companyId} AND p.id = ${providerId}
               AND ${knownProvider} FOR SHARE`;
           if (provider?.status !== "connected")
-            return yield* new ConnectionNotConnected(
-              provider === undefined ? {} : { provider: "paused" }
-            );
+            return yield* new ConnectionNotConnected({
+              role: provider === undefined ? "provider unavailable" : "provider paused"
+            });
         }
       },
       Effect.catchTags({ SqlError: safe("resolve").SqlError })

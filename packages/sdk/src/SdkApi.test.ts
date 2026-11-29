@@ -1146,12 +1146,33 @@ it.layer(layer)("SDK company generation", (it) => {
           "Model role writer is paused. Ask an administrator to resume it at /settings/integrations/models."
       });
       yield* store.changeModels({ ...who, id: roles[1]!.id, change: { kind: "resume" } });
+      // On a release that doesn't know its provider, as discovery says there.
+      const earlier = yield* sdkOver(
+        Layer.succeed(
+          ConnectionStore.ConnectionStore,
+          yield* SqlConnectionStore.knowing([
+            "postgres",
+            "posthog",
+            "pidgeon",
+            "attio",
+            "imap",
+            "github",
+            "models"
+          ])
+        )
+      );
+      assert.include(yield* Effect.flip(earlier.generate({ payload: request })), {
+        code: "connection_not_connected",
+        error: "Model role triage's model provider isn't available on this server."
+      });
       // With the switch off, the role isn't there to resolve.
       const off = yield* sdkOver(
         Layer.succeed(ConnectionStore.ConnectionStore, yield* switched(false))
       );
       assert.include(yield* Effect.flip(off.generate({ payload: request })), {
-        code: "connection_not_connected"
+        code: "connection_not_connected",
+        error:
+          "No model role triage you can build with. Ask an administrator at /settings/integrations."
       });
     })
   );
