@@ -270,6 +270,38 @@ describe("Azure OpenAI text calls", () => {
   );
 
   it.effect(
+    "reads the final answer, never the commentary before it, as typed or plain text",
+    () =>
+      Effect.gen(function* () {
+        // A preamble marked `commentary`, then the completed response marked `final_answer`.
+        const phased = (final: string) =>
+          json(
+            responses([], {
+              output: [
+                { ...message([textPart("Here is the plan.")]), id: "msg_0", phase: "commentary" },
+                { ...message([textPart(final)]), phase: "final_answer" }
+              ]
+            })
+          );
+        const plan = { team: "billing", summary: "Refund", tags: ["charge"] };
+        const typedCall = provider(() => phased(JSON.stringify(plan)));
+        assert.deepStrictEqual(
+          yield* (yield* typedCall.source).generate(
+            target,
+            generateArgs({ output: typed }),
+            yield* dispatch()
+          ),
+          { value: plan, usage: { inputTokens: 12, outputTokens: 7 } }
+        );
+        const plainCall = provider(() => phased("Order toner for floor 2."));
+        assert.deepStrictEqual(
+          yield* (yield* plainCall.source).generate(target, generateArgs(), yield* dispatch()),
+          { text: "Order toner for floor 2.", usage: { inputTokens: 12, outputTokens: 7 } }
+        );
+      })
+  );
+
+  it.effect(
     "refuses a typed output past Azure's 100 object properties with nothing sent, and sends one at 100",
     () =>
       Effect.gen(function* () {
@@ -308,8 +340,16 @@ describe("Azure OpenAI text calls", () => {
 
   it.effect("finishes each way the answer and its guardrail results say, before any decode", () =>
     Effect.gen(function* () {
+      // Each case's code, and for `source_unavailable` its reason, so `answer` and `stopped` can't
+      // trade places.
       const cases: ReadonlyArray<
-        readonly [string, Record<string, unknown>, typeof ModelsGenerateArgs.Type, string]
+        readonly [
+          string,
+          Record<string, unknown>,
+          typeof ModelsGenerateArgs.Type,
+          string,
+          ("answer" | "stopped")?
+        ]
       > = [
         // A valid-looking partial output is still a cut-off.
         [
@@ -337,9 +377,18 @@ describe("Azure OpenAI text calls", () => {
           generateArgs(),
           "model_refused"
         ],
-        // A guardrail that blocks the output stops it for its content.
+        // A guardrail that blocks the output stops it for its content, the stop alone saying so.
         [
           "filtered",
+          responses([textPart("Partial")], {
+            status: "incomplete",
+            incomplete_details: { reason: "content_filter" }
+          }),
+          generateArgs(),
+          "model_refused"
+        ],
+        [
+          "filtered, its results saying blocked",
           responses([textPart("Partial")], {
             status: "incomplete",
             incomplete_details: { reason: "content_filter" },
@@ -420,31 +469,52 @@ describe("Azure OpenAI text calls", () => {
           "a text part beside a broken one",
           responses([textPart("Order toner"), { type: 7 }]),
           generateArgs(),
-          "source_unavailable"
+          "source_unavailable",
+          "answer"
         ],
         [
           "a text part without its text",
           responses([{ type: "output_text", annotations: [] }]),
           generateArgs(),
-          "source_unavailable"
+          "source_unavailable",
+          "answer"
         ],
         [
           "completed with no message",
           responses([], { output: [] }),
           generateArgs(),
-          "source_unavailable"
+          "source_unavailable",
+          "answer"
         ],
         [
           "completed with reasoning alone",
           responses([], { output: [{ type: "reasoning", id: "rs_1", summary: [] }] }),
           generateArgs(),
-          "source_unavailable"
+          "source_unavailable",
+          "answer"
+        ],
+        // The reference's other spelling of a message's type is never read as one.
+        [
+          "an output_message",
+          responses([], { output: [{ ...message([textPart("Hi")]), type: "output_message" }] }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        // A preamble alone is no final answer.
+        [
+          "commentary alone",
+          responses([], { output: [{ ...message([textPart("Let me check.")]), phase: "commentary" }] }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
         ],
         [
           "no status",
           responses([textPart("Hi")], { status: undefined }),
           generateArgs(),
-          "source_unavailable"
+          "source_unavailable",
+          "answer"
         ],
         [
           "failed",
@@ -453,15 +523,24 @@ describe("Azure OpenAI text calls", () => {
             error: { code: "server_error", message: "The server had an error processing it." }
           }),
           generateArgs(),
-          "source_unavailable"
+          "source_unavailable",
+          "stopped"
         ]
       ];
-      for (const [name, body, args, code] of cases) {
+      for (const [name, body, args, code, reason] of cases) {
         const fake = provider(() => json(body));
         const source = yield* fake.source;
         const call = yield* dispatch();
         const ended = failed(yield* Effect.exit(source.generate(target, args, call)));
         assert.strictEqual(ended.code, code, name);
+        if (code === "source_unavailable") {
+          assert.isDefined(reason, `${name} names its reason`);
+          assert.strictEqual(
+            "reason" in ended.details ? ended.details.reason : undefined,
+            reason,
+            name
+          );
+        }
         assert.isTrue(call.attempt.sent, name);
         assert.deepStrictEqual(
           call.attempt.usage,

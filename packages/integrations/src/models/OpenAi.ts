@@ -190,6 +190,8 @@ export interface Responses<A extends Envelope> {
     envelope: A | undefined,
     maxOutputTokens: number
   ) => Errors.CallError | undefined;
+  /** A plain answer's text as its `reading` reads it, where that differs from Effect's. */
+  readonly text?: (envelope: A | undefined) => string | undefined;
 }
 
 /**
@@ -267,7 +269,10 @@ export const generating =
         );
       if (schema === undefined) {
         const response = yield* settle(LanguageModel.generateText({ prompt }));
-        return { text: response.text, usage: usageOf(wire.envelope) } satisfies ModelsGenerated;
+        return {
+          text: serving.text?.(wire.envelope) ?? response.text,
+          usage: usageOf(wire.envelope)
+        } satisfies ModelsGenerated;
       }
       const response = yield* settle(
         LanguageModel.generateObject({ prompt, schema, objectName: "output" })

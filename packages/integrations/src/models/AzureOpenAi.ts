@@ -11,7 +11,9 @@
  * How a call ended is read from the answer's own fields before anything decodes it, each on its
  * own, so one Patchy can't read leaves a readable refusal or cut-off and its counts; then as
  * OpenAI's ends. A success is an answer that says it completed, read whole, with text in it, and a
- * typed one is checked on the host, an undeclared field making it the wrong shape. Azure's
+ * typed one is checked on the host, an undeclared field making it the wrong shape. The text is the
+ * answer's messages but those marked `commentary`, a preamble before the final answer, for plain
+ * text as for typed, as Effect reads typed text. Azure's
  * guardrails (content filters) are its refusals: a blocked input answers 400 `content_filter`, a
  * blocked output stops `incomplete` for `content_filter`, and any of the answer's
  * `content_filters` saying `blocked` is a refusal too. Its 429 is its rate limit, waited out by
@@ -43,8 +45,8 @@ const FIELDS = 100;
 /**
  * A 2xx answer as Patchy reads it, in OpenAI's envelope's terms: its status, why it stopped short,
  * each count and each output element it could read. With them, whether an element, or a part of
- * a message, couldn't be read; the text of its text parts, when it has any; and whether any of its
- * guardrail results says blocked.
+ * a message, couldn't be read; the text of its text parts outside `commentary` messages, when it
+ * has any; and whether any of its guardrail results says blocked.
  */
 type Envelope = OpenAi.Envelope & {
   readonly broken: boolean;
@@ -86,6 +88,8 @@ const envelopeOf = (body: string): Envelope | undefined => {
       continue;
     }
     if (!Array.isArray(item.content)) broken = true;
+    // A preamble before the final answer is never the answer's text.
+    const preamble = item.phase === "commentary";
     const content: Array<{ readonly type: string }> = [];
     for (const part of Array.isArray(item.content) ? item.content : []) {
       const type = Predicate.isObject(part) ? stringOf(part.type) : undefined;
@@ -94,7 +98,7 @@ const envelopeOf = (body: string): Envelope | undefined => {
         broken = true;
         continue;
       }
-      if (type === "output_text") text = (text ?? "") + said;
+      if (type === "output_text" && !preamble) text = (text ?? "") + said;
       content.push({ type });
     }
     const stopped = stringOf(item.status);
@@ -239,12 +243,13 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
     generate: (target, args, schema, dispatch) =>
       args.output !== undefined && fieldsOf(args.output) > FIELDS
         ? Effect.fail(new Errors.InvalidRequest({ reason: "output", sent: false, fields: FIELDS }))
-        : OpenAi.generating(http, { api, credential, reading, ending: endingOf(schema) })(
-            target,
-            args,
-            schema,
-            dispatch
-          ).pipe(
+        : OpenAi.generating(http, {
+            api,
+            credential,
+            reading,
+            ending: endingOf(schema),
+            text: (envelope) => envelope?.text
+          })(target, args, schema, dispatch).pipe(
             Effect.updateService(Headers.CurrentRedactedNames, (names) => [...names, KEY_HEADER])
           )
   } satisfies Source.Adapter;
