@@ -1,4 +1,5 @@
 import {
+  ago,
   badge,
   button,
   checkbox,
@@ -27,6 +28,7 @@ import {
   table,
   type Template
 } from "@patchy/core";
+import type { ModelRoleKind } from "@patchy/api";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as View from "../ConnectionsView.js";
 import * as Fields from "../Fields.js";
@@ -39,8 +41,12 @@ import * as ProviderPage from "./ProviderPage.js";
  * Members never reach it; providers appear nowhere else.
  */
 
-/** What an admin does to a provider or a role; `reconnect` is Resume, a post with no dialog. */
-export type Action = "add-role" | "rotate" | "disconnect" | "reconnect" | "delete" | "edit";
+/**
+ * What an admin does to a provider or a role; `reconnect` is Resume and `check` is Check key,
+ * posts with no dialog.
+ */
+export type Action =
+  "add-role" | "rotate" | "disconnect" | "reconnect" | "delete" | "edit" | "check";
 
 export const path = View.modelsPath;
 /** The providers Patchy can keep a key for, to connect another, at the page's own address. */
@@ -54,6 +60,21 @@ export interface Records {
   readonly providers: ReadonlyArray<ConnectionStore.ModelProvider>;
   readonly roles: ReadonlyArray<ConnectionStore.ModelsConnection>;
   readonly usage: ReadonlyMap<string, ConnectionStore.Usage>;
+  /** Each provider's last key check, by provider id. */
+  readonly checks: ReadonlyMap<string, ConnectionStore.KeyCheck>;
+  /** When the page was read, for how long ago a key was checked. */
+  readonly now: number;
+}
+
+/**
+ * The models a role's dialog suggests, read from its provider as the dialog opened, each with the
+ * kinds of role it was listed for: advice, which never refuses anything.
+ */
+export interface Suggestions {
+  readonly models: ReadonlyArray<{
+    readonly id: string;
+    readonly kinds: ReadonlyArray<ModelRoleKind>;
+  }>;
 }
 
 /** What a dialog's form holds after a refused or warned submit, drawn again as it was sent. */
@@ -134,9 +155,32 @@ const rolesTable = (
         ])
       });
 
+/** Why a key's last check failed, as its provider's row says it, after "Key refused". */
+const failed: { readonly [O in Exclude<ConnectionStore.KeyCheckOutcome, "ok">]: string } = {
+  key: "the provider doesn't accept it",
+  permission: "it may not list the provider's models",
+  access: "the provider kept Patchy out",
+  management: "it's a management key, which can't call models",
+  region: "its guardrails allow only regional addresses",
+  address: "its resource or region has no address",
+  quota: "the account's billing or spend limit",
+  rate: "the provider was refusing requests for now",
+  unavailable: "the provider didn't answer"
+};
 /**
- * One provider: a row with its mark, its type, its state, Add role or Resume and its menu, then
- * its roles.
+ * When a provider's key was last checked, and how that ended; nothing before its first. A free
+ * read accepting a key says nothing of calls, which only a call shows.
+ */
+const checked = (check: ConnectionStore.KeyCheck | undefined, now: number) =>
+  check === undefined
+    ? ""
+    : check.outcome === "ok"
+      ? ` · Key accepted ${ago(check.at, now)}`
+      : ` · Key refused ${ago(check.at, now)}: ${failed[check.outcome]}`;
+
+/**
+ * One provider: a row with its mark, its type, its state and its key's last check, Add role or
+ * Resume and its menu, then its roles.
  */
 const providerSection = (records: Records, provider: ConnectionStore.ModelProvider) => {
   const name = providerName(provider);
@@ -147,11 +191,20 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
           size: "sm",
           ariaLabel: `Add a role on ${name}`
         })
-      : View.postForm(recordPath(provider.id, "reconnect"), "Resume", { size: "sm" })
+      : View.postForm(recordPath(provider.id, "reconnect"), "Resume", {
+          size: "sm",
+          pendingLabel: "Checking key…"
+        })
   }${menu({
     id: idFor("provider-menu", provider.id),
     label: name,
     items: [
+      {
+        kind: "post",
+        label: "Check key",
+        action: recordPath(provider.id, "check"),
+        pendingLabel: "Checking key…"
+      },
       { kind: "link", label: "Replace key…", href: dialogPath(provider.id, "rotate") },
       ...(connected
         ? [{ kind: "link" as const, label: "Pause…", href: dialogPath(provider.id, "disconnect") }]
@@ -167,7 +220,10 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
       row({
         lead: productMark(ProviderPage.pages[provider.integration].integration.mark),
         name,
-        description: connected ? "Connected" : "Paused, so its roles are stopped",
+        description: `${connected ? "Connected" : "Paused, so its roles are stopped"}${checked(
+          records.checks.get(provider.id),
+          records.now
+        )}`,
         end: actions
       })
     ])}</div>${rolesTable(records, rolesOn(records, provider.id), `Roles on ${name}`)}`
@@ -207,7 +263,11 @@ export const renderPage = (input: {
             icon: "plus"
           })
         }),
-    tabs: View.feedback(input.notice),
+    // A refusal takes the focus, so it is read first; a receipt stays where it is.
+    tabs:
+      input.notice?.status !== undefined && input.notice.status >= 400
+        ? refusal(View.feedback(input.notice))
+        : View.feedback(input.notice),
     main: empty
       ? `<div class="page-flow">${View.catalogue(providerOffers(), [], true)}</div>`
       : [
@@ -429,14 +489,14 @@ export const replaceKey = (
   destination: Models.Destination | undefined,
   form: Form
 ) => {
-  if (destination !== undefined && destination.name === undefined) {
-    const unread = new ConnectionStore.ProviderDestinationUnreadable({ value: destination.value });
+  const unkept = ConnectionStore.keptDestination(destination);
+  if (unkept !== undefined) {
     return shell({
       action: "rotate",
       id: provider.id,
       title: `Replace the key for ${providerName(provider)}`,
       form: false,
-      body: refusal(View.feedback({ message: unread.message, code: unread.code, status: 409 })),
+      body: refusal(View.feedback({ message: unkept.message, code: unkept.code, status: 409 })),
       // The refusal takes the focus, as a refused dialog's does.
       foot: linkButton("Close", path, { kind: "quiet" })
     });
@@ -467,6 +527,7 @@ const modelField = (spec: {
   readonly decision: boolean;
   readonly submitted: Fields.Submitted;
   readonly notice: View.Notice | undefined;
+  readonly models?: Suggestions | undefined;
 }) => {
   const words =
     spec.provider === undefined ? { label: "Model" } : ProviderPage.pages[spec.provider].model;
@@ -474,7 +535,13 @@ const modelField = (spec: {
     .filter((part) => part !== undefined)
     .join(" ");
   const error = Fields.errorAt("model", spec.notice);
-  return field({
+  const suggested = spec.models?.models ?? [];
+  // Offered for more than one kind, as Add role is before its kind is chosen, each model says
+  // which it was listed for in its native label, "openai/gpt-5-mini · Text": the page has no
+  // script to follow the choice. The label starts with the id, since Firefox shows and filters on
+  // the label in place of the value.
+  const labelled = new Set(suggested.flatMap((model) => model.kinds)).size > 1;
+  return `${field({
     id: "role-model",
     label: words.label,
     ...(hint === "" ? {} : { hint }),
@@ -488,9 +555,23 @@ const modelField = (spec: {
         mono: true,
         exact: true,
         autocomplete: "off",
-        autofocus: error !== undefined
+        autofocus: error !== undefined,
+        ...(suggested.length === 0 ? {} : { list: "role-model-suggestions" })
       })
-  });
+  })}${
+    suggested.length === 0
+      ? ""
+      : `<datalist id="role-model-suggestions">${suggested
+          .map(
+            (model) =>
+              `<option value="${escapeAttribute(model.id)}"${
+                labelled
+                  ? ` label="${escapeAttribute(`${model.id} · ${model.kinds.map(ProviderPage.kindLabel).join(", ")}`)}"`
+                  : ""
+              }></option>`
+          )
+          .join("")}</datalist>`
+  }`;
 };
 
 const descriptionField = (submitted: Fields.Submitted, notice: View.Notice | undefined) => {
@@ -552,6 +633,8 @@ export const addRole = (input: {
   readonly company: string;
   readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly form: Form;
+  /** What its provider lists for the kinds it serves. */
+  readonly models?: Suggestions;
 }) => {
   const { provider, form } = input;
   const submitted = form.submitted ?? {};
@@ -605,7 +688,8 @@ export const addRole = (input: {
         provider: provider.integration,
         decision: kinds.includes("decision"),
         submitted,
-        notice
+        notice,
+        models: input.models
       }
     )}${access({
       company: input.company,
@@ -630,6 +714,8 @@ export const editRole = (input: {
   readonly records: Records;
   readonly company: string;
   readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  /** What the chosen provider lists for the role's kind. */
+  readonly models?: Suggestions;
   /** What the form holds: the role as it stands, or what a refused save sent. */
   readonly form: Form & {
     readonly submitted: Fields.Submitted;
@@ -687,7 +773,8 @@ export const editRole = (input: {
       provider: chosen?.integration,
       decision: role.role.kind === "decision",
       submitted,
-      notice
+      notice,
+      models: input.models
     })}${descriptionField(submitted, notice)}${access({
       company: input.company,
       teams: input.teams,

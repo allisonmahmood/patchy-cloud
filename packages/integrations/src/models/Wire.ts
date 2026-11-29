@@ -39,7 +39,11 @@ import type * as Source from "./Source.js";
 const REQUEST_BYTES = registry["models.request.bytes"].default;
 const ANSWER_BYTES = registry["models.answer.bytes"].default;
 const FLOOR_MS = registry["models.send.floor"].default;
-const CUTOFF_MS = registry["models.cutoff"].default;
+/**
+ * What `sending` keeps back of a deadline, so a call's answer reaches its caller in time; a free
+ * read given its own wait adds it back.
+ */
+export const CUTOFF_MS = registry["models.cutoff"].default;
 
 const utf8 = new TextDecoder();
 
@@ -170,6 +174,16 @@ const codesOf = (error: unknown, depth = 0): ReadonlyArray<string> | undefined =
   }
   const cause = "cause" in error ? codesOf(error.cause, depth + 1) : [];
   return cause === undefined ? undefined : [...codes, ...cause];
+};
+/**
+ * Whether a failure is the request's host name not resolving: there is no such host, and nothing
+ * was sent. A temporary failure to resolve (`EAI_AGAIN`) isn't one.
+ */
+export const unresolved = (error: unknown): boolean => {
+  if (!(error instanceof HttpClientError.HttpClientError)) return false;
+  if (error.reason._tag !== "TransportError") return false;
+  const codes = codesOf(error.reason.cause);
+  return codes !== undefined && codes.includes("ENOTFOUND");
 };
 /** Whether a transport failure proves the request was never written. */
 const neverWritten = (error: HttpClientError.HttpClientError) => {
