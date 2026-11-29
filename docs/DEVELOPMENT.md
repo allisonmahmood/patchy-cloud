@@ -980,8 +980,8 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   environment, since Bun's fetch would otherwise send even a loopback call
   through one; production's `start.ts` brings each provider's one address and
   has no way to another. The fake answers OpenAI's Responses and Decisions
-  calls and Anthropic's Messages calls in their documented shapes, each at its
-  own path under one origin, from the input, and a marker in the input, such as
+  calls, Anthropic's Messages calls and Azure OpenAI's Responses calls in their
+  documented shapes, each at its own path under one origin, from the input, and a marker in the input, such as
   `[fake:hang]` or `[fake:rate]`, asks for each other way a call ends;
   the module's header lists them. Each request is a `[models]` line in
   `dev.log`, without its content. The offline suites use the same fake: the
