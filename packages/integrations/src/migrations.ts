@@ -215,5 +215,28 @@ export const migrations: Migrations = {
       FOREIGN KEY (company_id, user_id) REFERENCES users(company_id, id) ON DELETE CASCADE
     )`,
     `SET LOCAL lock_timeout TO DEFAULT`
+  ),
+  // Each model provider's last key check: when, and how it ended, which the Models page shows
+  // beside the provider. A provider has at most one row, gone with the provider. It holds the
+  // credential revision of the key it checked, read only while that is the provider's, and when
+  // the check started, so an older check landing late never overwrites a newer one. A new table
+  // the release before this one never reads; a rollback leaves it unread.
+  //
+  // Its foreign key takes a lock on `connections` that blocks its writes, so, as
+  // `0045_model_roles` does, the step gives up after three seconds behind a long transaction.
+  "0049_model_key_checks": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `CREATE TABLE model_key_checks (
+      provider_id TEXT PRIMARY KEY,
+      company_id TEXT NOT NULL,
+      credential_revision INTEGER NOT NULL,
+      started_at TIMESTAMPTZ NOT NULL,
+      checked_at TIMESTAMPTZ NOT NULL,
+      outcome TEXT NOT NULL CHECK (outcome IN ('ok', 'key', 'permission', 'access', 'management',
+        'region', 'address', 'quota', 'rate', 'unavailable')),
+      FOREIGN KEY (company_id, provider_id) REFERENCES connections(company_id, id) ON DELETE CASCADE
+    )`,
+    `CREATE INDEX model_key_checks_company ON model_key_checks(company_id)`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };

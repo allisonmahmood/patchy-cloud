@@ -989,7 +989,9 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   the signature's shape, and OpenRouter's Chat Completions and Decisions calls,
   in their documented shapes, each at its own path under one origin, from the
   input, and a marker in the input, such as `[fake:hang]` or `[fake:rate]`,
-  asks for each other way a call ends;
+  asks for each other way a call ends. It answers the Models page's free reads
+  too, a key's check and a role's suggestions, where a marker
+  in the key, such as `[fake:key]`, asks for a refusal;
   the module's header lists them. Each request is a `[models]` line in
   `dev.log`, without its content. The offline suites use the same fake: the
   test server sends model calls to a loopback port nothing listens on unless a
