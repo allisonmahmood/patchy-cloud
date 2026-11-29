@@ -1,17 +1,17 @@
 /**
  * The instance's door for `patchy dev` reads of integrations that read the real connection in
- * development (ADR-0013): PostHog's queries, Pidgeon's reads, Attio's, IMAP's and GitHub's. A
- * machine token is the only authority: its current person, company and machine decide every call,
- * and are checked again once a read holds its slot. The repo's manifest only routed the call here;
- * the connection it names must be the company's. Writes never come here: `patchy dev` simulates
- * them.
+ * development (ADR-0013): PostHog's queries, Pidgeon's reads, Notion's, Attio's, IMAP's and
+ * GitHub's. A machine token is the only authority: its current person, company and machine decide
+ * every call, and are checked again once a read holds its slot. The repo's manifest only routed the
+ * call here; the connection it names must be the company's. Writes never come here: `patchy dev`
+ * simulates them.
  *
  * The runtime's bounds hold: each operation's argument and result sizes, the integration deadline,
- * the project's, address's, workspace's, mailbox's or installation's slots shared with published
- * patches, and draining. A per-person limit keys on no patch, so naming patches can't widen it.
- * Every call with a valid token and envelope is logged as a machine call with no patch or version,
- * refusals included. Published runtime calls still refuse bearer tokens; this door shares none of
- * their admission.
+ * the project's, address's, bot's, workspace's, mailbox's or installation's slots shared with
+ * published patches, and draining. A per-person limit keys on no patch, so naming patches can't
+ * widen it. Every call with a valid token and envelope is logged as a machine call with no patch or
+ * version, refusals included. Published runtime calls still refuse bearer tokens; this door shares
+ * none of their admission.
  */
 import {
   CurrentIdentity,
