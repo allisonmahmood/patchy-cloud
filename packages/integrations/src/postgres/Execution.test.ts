@@ -254,11 +254,12 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
     }
   };
 });
-const sleeping = Effect.fn("test.awaitSleeping")(function* (count: number) {
+const sleeping = Effect.fn("test.awaitSleeping")(function* (count: number, query: string | null = null) {
   const sql = yield* SqlClient.SqlClient;
   while (true) {
     const rows = yield* sql<{ count: number }>`SELECT count(*)::int AS count FROM pg_stat_activity
-      WHERE datname = current_database() AND application_name = 'patchy-execution-test' AND wait_event = 'PgSleep'`;
+      WHERE datname = current_database() AND application_name = 'patchy-execution-test' AND wait_event = 'PgSleep'
+        AND (${query}::text IS NULL OR query = ${query})`;
     if (rows[0]!.count >= count) return;
     yield* Effect.yieldNow;
   }
@@ -414,10 +415,11 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
           statementMs: 100_000,
           maxPerConnection: 1
         });
+        const statement = "SELECT pg_sleep(30) /* queue deadline */";
         const running = yield* deadline.execution
-          .query(input("SELECT pg_sleep(30)"))
+          .query(input(statement))
           .pipe(Effect.flip, Effect.forkChild);
-        yield* sleeping(1);
+        yield* sleeping(1, statement);
         const checked = yield* Deferred.make<void>();
         deadline.watch(Deferred.succeed(checked, undefined).pipe(Effect.asVoid));
         const queued = yield* deadline.execution
@@ -439,7 +441,7 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
           const rows = yield* sql<{
             count: number;
           }>`SELECT count(*)::int AS count FROM pg_stat_activity
-        WHERE datname = current_database() AND application_name = 'patchy-execution-test' AND wait_event = 'PgSleep'`;
+        WHERE datname = current_database() AND application_name = 'patchy-execution-test' AND wait_event = 'PgSleep' AND query = ${statement}`;
           if (rows[0]!.count === 0 && deadline.cancellations.length >= 1) break;
           yield* Effect.yieldNow;
         }

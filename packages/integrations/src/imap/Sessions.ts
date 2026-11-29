@@ -414,7 +414,7 @@ export const make = Effect.gen(function* () {
               const attempt = (fresh: boolean) =>
                 Effect.uninterruptibleMask((restore) =>
                   Effect.gen(function* () {
-                    const current = fresh ? yield* lease.admit : admitted;
+                    const current = fresh ? yield* restore(lease.admit) : admitted;
                     const found = fresh
                       ? Option.none<Entry>()
                       : yield* checkout(key, current.credentialRevision);
@@ -423,9 +423,9 @@ export const make = Effect.gen(function* () {
                       : yield* open(
                           key,
                           current.credentialRevision,
-                          yield* current.settings,
+                          yield* restore(current.settings),
                           restore
-                        ).pipe(Effect.catch(lease.openError));
+                        ).pipe(Effect.catch((error) => restore(lease.openError(error))));
                     entry.meter.received = 0;
                     entry.meter.limit = limits.callBytes;
                     entry.meter.limitId = "imap.call.bytes";

@@ -168,7 +168,13 @@ const cases: ReadonlyArray<Case> = [
         "listMembers",
         target,
         {},
-        { companyId: fields.companyId, patchId: null, deadline: target.deadline, door: "dev" }
+        {
+          companyId: fields.companyId,
+          patchId: null,
+          deadline: target.deadline,
+          door: "dev",
+          alias: fields.handle
+        }
       ),
     slot: Effect.map(AttioSource.Source, (source) => source.withSlot("workspace", 60_000))
   },
@@ -189,7 +195,13 @@ const cases: ReadonlyArray<Case> = [
         "query",
         target,
         { name: "count", query: "SELECT 1", shape: {} },
-        { companyId: fields.companyId, patchId: null, deadline: target.deadline, door: "dev" }
+        {
+          companyId: fields.companyId,
+          patchId: null,
+          deadline: target.deadline,
+          door: "dev",
+          alias: fields.handle
+        }
       ),
     slot: Effect.map(PostHogSource.Source, (source) => source.withSlot("us:1", 60_000))
   },
@@ -210,7 +222,13 @@ const cases: ReadonlyArray<Case> = [
         "listRepos",
         target,
         {},
-        { companyId: fields.companyId, patchId: null, deadline: target.deadline, door: "dev" }
+        {
+          companyId: fields.companyId,
+          patchId: null,
+          deadline: target.deadline,
+          door: "dev",
+          alias: fields.handle
+        }
       ),
     slot: Effect.map(GithubSource.Source, (source) => source.withSlot("1", 60_000))
   }

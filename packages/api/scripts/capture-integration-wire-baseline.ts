@@ -1,6 +1,4 @@
 /** Run with a clean main checkout as argv[2]; never import the refactored wire for the baseline. */
-// eslint-disable-next-line no-restricted-imports -- Offline baseline capture runs outside the application runtime.
-import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -16,20 +14,23 @@ const dev: typeof import("../src/devRead.js") = await import(
   pathToFileURL(resolve(checkout, "packages/api/src/devRead.ts")).href
 );
 const schemas = Object.fromEntries(
-  Object.entries({
-    RuntimeRequest: runtime.RuntimeRequest,
-    RuntimeCall: runtime.RuntimeCall,
-    DevRead: dev.DevRead
-  }).map(([name, schema]) => {
-    const rendered = JSON.stringify(Schema.toJsonSchemaDocument(schema), null, 2) + "\n";
-    return [
-      name,
-      {
-        bytes: Buffer.byteLength(rendered),
-        sha256: createHash("sha256").update(rendered).digest("hex")
-      }
-    ];
-  })
+  await Promise.all(
+    Object.entries({
+      RuntimeRequest: runtime.RuntimeRequest,
+      RuntimeCall: runtime.RuntimeCall,
+      DevRead: dev.DevRead
+    }).map(async ([name, schema]) => {
+      const rendered = JSON.stringify(Schema.toJsonSchemaDocument(schema), null, 2) + "\n";
+      const digest = await crypto.subtle.digest("SHA-256", Buffer.from(rendered));
+      return [
+        name,
+        {
+          bytes: Buffer.byteLength(rendered),
+          sha256: Buffer.from(digest).toString("hex")
+        }
+      ];
+    })
+  )
 );
 const revision = execFileSync("git", ["-C", checkout, "rev-parse", "HEAD"], {
   encoding: "utf8"
