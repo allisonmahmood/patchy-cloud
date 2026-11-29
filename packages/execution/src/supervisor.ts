@@ -2,6 +2,7 @@
 import { createServer } from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
+  canonicalArgs,
   closeAfterAnswer,
   limitRefusal,
   limitRefusalFields,
@@ -160,6 +161,9 @@ const declaredLength = (value: string | undefined) => {
  * ship in one image, so the header tells the host the call came through both.
  */
 const modelCallHeader = "x-patchy-model-call";
+const writeCallHeader = "x-patchy-write-call";
+const writes = new Set<string>(GuestProtocol.writeOperations);
+const isWriteCall = (op: string | undefined): op is string => op !== undefined && writes.has(op);
 const isModelCall = (op: string | undefined): op is "models.decide" | "models.generate" =>
   op === "models.decide" || op === "models.generate";
 
@@ -287,7 +291,7 @@ export class Supervisor extends Context.Service<
 >()("@patchy/execution/supervisor") {}
 
 /**
- * The reply with every refusal the task gave the attempt's model calls: the loader's, then this
+ * The reply with every task refusal of the attempt's model and write calls: the loader's, then this
  * proxy's, distinct and bounded. A reply the task gave none keeps no field, as older hosts read it.
  */
 const withRefusals = (
@@ -297,7 +301,7 @@ const withRefusals = (
   if (reply.outcome !== "returned") return reply;
   const all = new Map<string, GuestProtocol.ExecutionRefusal>();
   for (const refusal of [...(reply.refusals ?? []), ...given.values()]) {
-    const key = GuestProtocol.refusalKey(refusal);
+    const key = canonicalArgs([refusal.operation, refusal.failure]);
     if (!all.has(key) && all.size < GuestProtocol.executionRefusalLimit) all.set(key, refusal);
   }
   return {
@@ -576,10 +580,19 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
   /**
    * The proxy's own answer. A model call's says nothing was sent when the proxy gives it before
    * forwarding the call; one given after is about a call the host may have made, so it says
-   * nothing, which reads as unknown. Every other call's answer is as it always was.
+   * nothing, which reads as unknown. A write's refusal carries whether it could have applied.
    */
-  const shaped = (failure: RuntimeFailure, unsent: boolean): RuntimeFailure =>
-    unsent ? { ...failure, details: { ...failure.details, sent: false } } : failure;
+  const shaped = (
+    failure: RuntimeFailure,
+    unsent: boolean,
+    write: boolean,
+    forwarded = false
+  ): RuntimeFailure =>
+    write
+      ? { ...failure, details: { ...failure.details, applied: forwarded ? "unknown" : false } }
+      : unsent
+        ? { ...failure, details: { ...failure.details, sent: false } }
+        : failure;
   const respond = (failure: RuntimeFailure, status: number | undefined) =>
     HttpServerResponse.jsonUnsafe(failure, status === undefined ? undefined : { status });
   const ended: RuntimeFailure = {
@@ -596,30 +609,33 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       const marked = request.headers[modelCallHeader];
       const modelCall = isModelCall(marked) ? marked : undefined;
       const model = modelCall !== undefined;
+      const writeMark = request.headers[writeCallHeader];
+      const writeCall = isWriteCall(writeMark) ? writeMark : undefined;
+      const write = writeCall !== undefined;
       const resident = callbacks.get(request.url);
       if (request.method !== "POST" || resident === undefined)
-        return respond(shaped(ended, model), 403);
+        return respond(shaped(ended, model, write), 403);
       const invocation = resident.invocations.get(
         attemptKey({
           invocationId: request.headers["x-patchy-invocation-id"] ?? "",
           attemptId: request.headers["x-patchy-attempt-id"] ?? ""
         })
       );
-      if (invocation === undefined) return respond(shaped(ended, model), 403);
+      if (invocation === undefined) return respond(shaped(ended, model, write), 403);
       /** Set as the call is handed to the host: before it, nothing the call asked for was done. */
       let forwarded = false;
       /**
-       * The proxy's own refusal of this call. A model call's is kept on its attempt, as the guest
-       * gets it, so the host can relay it when the guest does and tell it from one patch code
-       * makes up.
+       * Keep the proxy's model and write refusals on the attempt, exactly as given, so the host
+       * can relay them without trusting a refusal patch code made up.
        */
       const refuse = (failure: RuntimeFailure, status?: number) => {
-        const given = shaped(failure, model && !forwarded);
-        if (modelCall !== undefined) {
+        const given = shaped(failure, model && !forwarded, write, forwarded);
+        const operation = modelCall ?? writeCall;
+        if (operation !== undefined) {
           const record = {
             failure: given,
             status: status ?? GuestProtocol.refusalStatus(given.code),
-            operation: modelCall
+            operation
           };
           const key = GuestProtocol.refusalKey(record);
           if (
@@ -683,6 +699,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
         if (request.headers["x-patchy-callback"] !== undefined)
           headers["x-patchy-callback"] = request.headers["x-patchy-callback"];
         if (modelCall !== undefined) headers[modelCallHeader] = modelCall;
+        if (writeCall !== undefined) headers[writeCallHeader] = writeCall;
         // It takes its slot in order, then is checked again: while it waited its attempt may have
         // ended or reached its deadline, or its task been bound at a newer epoch. Refused here, it
         // gives the slot straight back as its scope closes; forwarded, it keeps it until the host's
@@ -728,14 +745,22 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
             Effect.succeed(
               model
                 ? refuse(GuestProtocol.modelIngressAtProxy, 413)
-                : HttpServerResponse.jsonUnsafe(GuestProtocol.callbackFileTooLarge, { status: 413 })
+                : write
+                  ? refuse(GuestProtocol.callbackFileTooLarge, 413)
+                  : HttpServerResponse.jsonUnsafe(GuestProtocol.callbackFileTooLarge, {
+                      status: 413
+                    })
             ),
-          // A model call's outcome is unknown; any other call's answer is as it always was.
+          // The host saw the call, so an oversized write reply says its outcome is unknown.
           CallbackReplyTooLarge: () =>
             Effect.succeed(
               model
                 ? unavailableCallback()
-                : HttpServerResponse.jsonUnsafe(GuestProtocol.callbackFileTooLarge, { status: 413 })
+                : write
+                  ? refuse(GuestProtocol.callbackFileTooLarge, 413)
+                  : HttpServerResponse.jsonUnsafe(GuestProtocol.callbackFileTooLarge, {
+                      status: 413
+                    })
             ),
           TimeoutError: () => Effect.succeed(deadlineCallback()),
           SupervisorError: () => Effect.succeed(refusedCallback()),

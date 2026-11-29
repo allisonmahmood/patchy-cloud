@@ -46,7 +46,7 @@ interface LiveAttempt {
   readonly reference: AttemptReference;
   readonly callback: GuestProtocol.Invoke["callback"];
   readonly callbackService: Fetcher;
-  /** The refusals this loader gave the attempt's model calls, distinct, returned with its reply. */
+  /** The task's own model and write refusals, returned with the attempt's reply. */
   readonly refusals: Map<string, GuestProtocol.ExecutionRefusal>;
 }
 const strict = { onExcessProperty: "error" } as const;
@@ -77,12 +77,22 @@ const endedCallback = (reference: AttemptReference) =>
  * once the call has gone to the proxy says nothing, which reads as unknown.
  */
 const isModelCall = (op: unknown) => op === "models.decide" || op === "models.generate";
+const writes = new Set<string>(GuestProtocol.writeOperations);
+const isWriteCall = (op: unknown): op is string => typeof op === "string" && writes.has(op);
+const applied = (
+  write: boolean,
+  reply: GuestProtocol.CallbackReply,
+  value: false | "unknown"
+): GuestProtocol.CallbackReply =>
+  write && !reply.ok && reply.source === "patchy"
+    ? { ...reply, details: { ...reply.details, applied: value } }
+    : reply;
 const unsent = (model: boolean, reply: GuestProtocol.CallbackReply): GuestProtocol.CallbackReply =>
   model && !reply.ok && reply.source === "patchy"
     ? { ...reply, details: { ...reply.details, sent: false } }
     : reply;
 /**
- * Keeps a refusal this loader gives a live attempt's model call, as the guest gets it, so the host
+ * Keeps a task refusal of a live attempt's model or write call, as the guest gets it, so the host
  * can tell it from one patch code makes up; then gives it.
  */
 const recorded = (
@@ -329,22 +339,22 @@ async function readFileBody(response: Response): Promise<Uint8Array | undefined>
 /** Props name one immutable dispatch, not a reusable invocation registry key. */
 export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
   async call(input: unknown): Promise<GuestProtocol.CallbackReply> {
-    const modelOp =
-      typeof input === "object" && input !== null && "op" in input && isModelCall(input.op)
-        ? String(input.op)
-        : undefined;
+    const named =
+      typeof input === "object" && input !== null && "op" in input ? input.op : undefined;
+    const modelOp = isModelCall(named) ? String(named) : undefined;
+    const writeOp = isWriteCall(named) ? named : undefined;
+    const trackedOp = modelOp ?? writeOp;
     const model = modelOp !== undefined;
+    const write = writeOp !== undefined;
+    const before = (reply: GuestProtocol.CallbackReply) =>
+      applied(write, unsent(model, reply), false);
     const first = liveAttempt(this.ctx.props);
-    if (first === undefined) return unsent(model, endedCallback(this.ctx.props));
+    if (first === undefined) return before(endedCallback(this.ctx.props));
     let operation: GuestProtocol.Callback;
     try {
       operation = decodeCallback(input);
     } catch {
-      return recorded(
-        first,
-        modelOp,
-        unsent(model, refusal("invalid_request", "Malformed callback."))
-      );
+      return recorded(first, trackedOp, before(refusal("invalid_request", "Malformed callback.")));
     }
     // A model call is JSON alone: framed with a file, its arguments would ride in a header the
     // size check below never measures.
@@ -361,9 +371,10 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
       operation.body !== undefined &&
       operation.body.bytes.byteLength > GuestProtocol.callbackFileLimit.value
     )
-      return recorded(first, modelOp, unsent(model, GuestProtocol.callbackFileTooLarge));
+      return recorded(first, trackedOp, before(GuestProtocol.callbackFileTooLarge));
     const live = liveAttempt(this.ctx.props);
-    if (live === undefined) return unsent(model, endedCallback(this.ctx.props));
+    if (live === undefined)
+      return recorded(first, trackedOp, before(endedCallback(this.ctx.props)));
     const payload =
       operation.body === undefined
         ? ({ kind: "json", text: JSON.stringify(operation) } as const)
@@ -383,6 +394,7 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
         "x-patchy-process-generation": String(live.reference.processGeneration)
       });
       if (isModelCall(operation.op)) headers.set("x-patchy-model-call", operation.op);
+      if (writeOp !== undefined) headers.set("x-patchy-write-call", writeOp);
       let body: BodyInit;
       if (payload.kind === "json") {
         headers.set("content-type", "application/json");
@@ -405,7 +417,12 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
       let reply: GuestProtocol.CallbackReply;
       if (response.ok && response.headers.get("x-patchy-file-body") === "1") {
         const bytes = await readFileBody(response);
-        if (bytes === undefined) return GuestProtocol.callbackFileTooLarge;
+        if (bytes === undefined)
+          return recorded(
+            live,
+            writeOp,
+            applied(write, GuestProtocol.callbackFileTooLarge, "unknown")
+          );
         reply = {
           ok: true,
           body: {
@@ -415,7 +432,13 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
         };
       } else reply = decodeCallbackReply(await response.json());
       // The host may finish or supersede the attempt while its body is arriving.
-      if (liveAttempt(this.ctx.props) !== live) return endedCallback(this.ctx.props);
+      if (liveAttempt(this.ctx.props) !== live)
+        return recorded(live, writeOp, applied(write, endedCallback(this.ctx.props), "unknown"));
+      if (write && !reply.ok && reply.source === "patchy") {
+        if (reply.details?.applied !== false && reply.details?.applied !== "unknown")
+          reply = applied(true, reply, "unknown");
+        return recorded(live, writeOp, reply);
+      }
       return reply;
     } catch {
       // A lost reply says nothing about commit. Settlement and safe retry belong to the host. A
@@ -424,7 +447,10 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
         Date.now() >= live.reference.deadline
           ? refusal("timeout", "The invocation callback deadline has passed.")
           : refusal("source_unavailable", "The invocation callback could not complete.");
-      return liveAttempt(this.ctx.props) === live ? recorded(live, modelOp, lost) : lost;
+      const reply = applied(write, lost, "unknown");
+      return write || liveAttempt(this.ctx.props) === live
+        ? recorded(live, trackedOp, reply)
+        : reply;
     }
   }
 }
