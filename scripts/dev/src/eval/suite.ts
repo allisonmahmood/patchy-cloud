@@ -23,19 +23,20 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import type * as SqlClient from "effect/sql/SqlClient";
-import type { CredentialKeys } from "@patchy/integrations";
 import { evidence, type Commit, type Side } from "../evidence.js";
 import { realNode } from "../runtimes.js";
 import { makeSanitizer } from "../sanitize.js";
 import { loadScenario, type Scenario } from "../scenario.js";
 import { type Builder, BUILDERS, type BuilderId, runBuilder, type Step } from "./builders.js";
 import {
+  modelNotes,
   randomId,
   retireRun,
   seedRun,
   seedRunModels,
   sideDatabase,
-  sideKeys,
+  type SideModels,
+  sideModels,
   sideSql
 } from "./fixtures.js";
 import { checkBrowser, grade } from "./grade.js";
@@ -60,7 +61,7 @@ import { metricsOf } from "./metrics.js";
 import { type Network, openNetwork } from "./network.js";
 import { checkSandbox, readToolchain, type Toolchain } from "./sandbox.js";
 import { classify, RunRecord, Scorecard, scorecardMarkdown, scorecardRun } from "./scorecard.js";
-import { stage } from "./stage.js";
+import { stage, unstageable } from "./stage.js";
 import { type Task, taskPrompt } from "./task.js";
 
 const encodeRecord = Schema.encodeSync(Schema.fromJsonString(RunRecord, { space: 2 }));
@@ -87,8 +88,8 @@ interface SideContext {
   readonly apiUrl: string;
   /** The side's database, where runs are seeded and retired. */
   readonly database: Context.Context<SqlClient.SqlClient>;
-  /** The keys the side's instance seals credentials with, read only while it has Models on. */
-  readonly modelKeys: Option.Option<Context.Context<CredentialKeys.CredentialKeys>>;
+  /** What the side gives its runs' model roles: its instance's keys, or why it gives none. */
+  readonly models: SideModels;
   /** The side's template HOME: its release's CLI and global skill. */
   readonly template: string;
   readonly network: Network;
@@ -129,6 +130,9 @@ const runOne = Effect.fn("Eval.runOne")(function* (
   );
   yield* fs.makeDirectory(runDir, { recursive: true });
   const home = path.join(runDir, "home");
+  const { scenario, dir: scenarioDir } = yield* loadScenario(suite.root, task.scenario);
+  // Said before any step that can fail, so a run that ends in setup still says it.
+  const notes = modelNotes(scenario, side.models);
   const base = {
     run,
     task: task.id,
@@ -139,15 +143,12 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     side: side.name,
     commit: side.commit.sha,
     dir: path.relative(suite.dir, runDir),
-    judges: []
+    judges: [],
+    ...(notes.length === 0 ? {} : { notes })
   };
-  const { scenario, dir: scenarioDir } = yield* loadScenario(suite.root, task.scenario);
   const setUp = yield* Effect.gen(function* () {
     const identities = yield* seedRun(scenario, run).pipe(Effect.provideContext(side.database));
-    const notes = yield* seedRunModels(scenario, run, {
-      name: side.name,
-      keys: side.modelKeys
-    }).pipe(Effect.provideContext(side.database));
+    yield* seedRunModels(scenario, run, side.models).pipe(Effect.provideContext(side.database));
     const spec = yield* prepareHome({
       template: side.template,
       home,
@@ -159,7 +160,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     });
     const door = { apiUrl: side.apiUrl, key: suite.doorKey };
     const staged = yield* stage({ task, scenario, scenarioDir, spec, identities, door });
-    return { identities, spec, staged, notes };
+    return { identities, spec, staged };
   }).pipe(Effect.result);
   if (setUp._tag === "Failure") {
     yield* Console.error(`  ${label.padEnd(24)}  setup failed: ${setUp.failure.message}`);
@@ -176,7 +177,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
       screenshots: []
     } satisfies RunRecord;
   }
-  const { identities, spec, staged, notes } = setUp.success;
+  const { identities, spec, staged } = setUp.success;
   // The run's own credential files, read after every tool call and at the end, as the trial
   // reads CLI state: a token a harness refreshes, logs and replaces is still redacted.
   const collect = Effect.gen(function* () {
@@ -224,8 +225,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     metrics: metricsOf(log),
     log,
     source: graded.source,
-    screenshots: graded.screenshots,
-    ...(notes.length === 0 ? {} : { notes })
+    screenshots: graded.screenshots
   } satisfies RunRecord;
   yield* fs.writeFileString(path.join(runDir, "run.json"), encodeRecord(record));
   yield* Console.error(
@@ -320,6 +320,16 @@ const decodeOffered = Schema.decodeUnknownEffect(
   })
 );
 
+export class Unstageable extends Schema.TaggedError<Unstageable>()("Unstageable", {
+  task: Schema.String,
+  scenario: Schema.String,
+  repo: Schema.String
+}) {
+  override get message() {
+    return `Task ${this.task} names ${this.scenario}, whose ${this.repo} declares connections, which an eval can't make. Name a scenario whose patches declare none, such as model-roles for model roles.`;
+  }
+}
+
 export class WarmUpFailed extends Schema.TaggedError<WarmUpFailed>()("WarmUpFailed", {
   side: Schema.String,
   detail: Schema.NullOr(Schema.String)
@@ -379,12 +389,14 @@ const setUpSide = Effect.fn("Eval.setUpSide")(function* (input: {
   // scenario, so a side whose own scenario differs still accepts it; retired afterwards.
   const bootRun = randomId(6);
   const boot = yield* seedRun(input.scenario, bootRun).pipe(Effect.provideContext(database));
-  // A side with Models on gets its runs' model roles, sealed with its own keys; one without, none.
-  const modelKeys = (yield* modelsOn(input.side.served.apiUrl, boot.token))
-    ? Option.some(yield* Layer.build(sideKeys(input.side.clone)))
-    : Option.none();
+  // Its runs get their scenario's model roles only where its model calls go to its loopback fake.
+  const models = yield* sideModels(
+    input.name,
+    input.side.clone,
+    yield* modelsOn(input.side.served.apiUrl, boot.token)
+  );
   yield* Console.error(
-    `  ${input.name.padEnd(6)}  Models ${Option.isSome(modelKeys) ? "on: runs get their scenario's model roles" : "off: runs get no model roles"}`
+    `  ${input.name.padEnd(6)}  ${"keys" in models ? "runs get their scenario's model roles" : `no model roles: ${models.none}`}`
   );
   const network = yield* openNetwork({
     node: (yield* realNode()).execPath,
@@ -408,7 +420,7 @@ const setUpSide = Effect.fn("Eval.setUpSide")(function* (input: {
     commit: input.side.commit,
     apiUrl: input.side.served.apiUrl,
     database,
-    modelKeys,
+    models,
     template,
     network
   };
@@ -555,7 +567,11 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
   const dir = path.join(input.root, ".local", "evals", suiteId);
   yield* fs.makeDirectory(dir, { recursive: true });
   // Every task's scenario is loaded up front, so a bad one fails before any instance starts.
-  for (const task of input.tasks) yield* loadScenario(input.root, task.scenario);
+  for (const task of input.tasks) {
+    const refused = unstageable((yield* loadScenario(input.root, task.scenario)).scenario);
+    if (refused !== undefined)
+      return yield* new Unstageable({ task: task.id, scenario: task.scenario, repo: refused });
+  }
   const { scenario: sideScenario } = yield* loadScenario(input.root, SIDE_SCENARIO);
   const doorKey = randomId(32);
   const seen = yield* Ref.make<ReadonlyArray<string>>([]);
