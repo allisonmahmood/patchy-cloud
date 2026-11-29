@@ -8,6 +8,7 @@ import {
   type Integration,
   ModelRoleKind,
   ModelsSnapshot,
+  NotionSnapshot,
   PidgeonSnapshot,
   PostHogSnapshot
 } from "@patchy/api";
@@ -29,6 +30,7 @@ import type * as GithubAccess from "./github/Access.js";
 import * as GithubConnection from "./github/Connection.js";
 import type * as GithubSource from "./github/Source.js";
 import * as Models from "./models/Models.js";
+import * as NotionSource from "./notion/Source.js";
 
 export const Description = Schema.String.check(
   Schema.isMaxLength(500),
@@ -115,7 +117,13 @@ export const ModelsConnection = Schema.Struct({
 });
 export type ModelsConnection = typeof ModelsConnection.Type;
 /** A company connection; its integration decides what its display says. */
+export const NotionConnection = Schema.Struct({
+  ...fields,
+  integration: Schema.Literal("notion"),
+  display: NotionSource.Display
+});
 export const Connection = Schema.Union([
+  NotionConnection,
   PostgresConnection,
   PostHogConnection,
   PidgeonConnection,
@@ -164,6 +172,7 @@ export type Target = {
 
 /** A stored snapshot, decoded by the integration its own row names. */
 export const Metadata = Schema.Union([
+  Schema.Struct({ integration: Schema.Literal("notion"), snapshot: NotionSnapshot }),
   Schema.Struct({ integration: Schema.Literal("postgres"), snapshot: Snapshot }),
   Schema.Struct({ integration: Schema.Literal("posthog"), snapshot: PostHogSnapshot }),
   Schema.Struct({ integration: Schema.Literal("pidgeon"), snapshot: PidgeonSnapshot }),

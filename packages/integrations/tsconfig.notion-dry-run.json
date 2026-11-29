@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "outDir": "dist/notion-dry-run" },
+  "include": [
+    "src/notion/Envelope.ts",
+    "src/notion/Reads.ts",
+    "src/notion/Source.ts",
+    "src/notion/Writes.ts"
+  ],
+  "exclude": ["src/**/*.test.ts", "src/notion/EnvelopeTest.ts"]
+}

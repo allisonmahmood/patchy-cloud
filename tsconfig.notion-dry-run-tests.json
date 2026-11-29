@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.test.json",
+  "compilerOptions": { "incremental": false },
+  "include": [
+    "packages/integrations/src/notion/Writes.test.ts",
+    "packages/integrations/src/notion/EnvelopeTest.ts"
+  ]
+}
