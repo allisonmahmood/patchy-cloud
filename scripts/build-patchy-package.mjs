@@ -281,18 +281,8 @@ try {
       Object.keys(packageJson.dependencies).some(
         (name) => id === name || id.startsWith(`${name}/`)
       ),
-    plugins: [
-      {
-        name: "patchy-api-declarations",
-        // The emitter starts from API source. Resolve the private package to that same emit,
-        // since the temporary declaration directory has no workspace node_modules links.
-        resolveId(id) {
-          if (id === "@patchy/api") return path.join(declarationDir, "packages/api/src/index.d.ts");
-        }
-      },
-      // This bundles existing declarations; it loads no compiler API.
-      dts({ dtsOnly: true, tsconfig: false, generator: "oxc" })
-    ]
+    // This bundles existing declarations; it loads no compiler API.
+    plugins: [dts({ dtsOnly: true, tsconfig: false, generator: "oxc" })]
   });
   try {
     const { output } = await declarations.write({
