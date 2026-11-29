@@ -81,6 +81,8 @@ const body = (request: HttpClientRequest.HttpClientRequest) => {
 const list = (input: Omit<NotionListInput, "source">, saved = snapshot()) =>
   planList(saved, { source: "Tasks", ...input });
 const notFound = () => Effect.fail(new Refusal({ code: "not_found" }));
+/** The call's deadline, as a list runs it: the test clock starts at 0. */
+const deadline = registry["integration.deadline"].default;
 
 it.effect("queries by property id, sends nothing else, and reads a renamed property", () =>
   Effect.gen(function* () {
@@ -94,7 +96,7 @@ it.effect("queries by property id, sends nothing else, and reads a renamed prope
       select: ["Name", "Status"],
       limit: 1
     });
-    const first = yield* read(sent.send);
+    const first = yield* read(sent.send, deadline);
     assert.lengthOf(sent.requests, 1);
     const query = sent.requests[0]!;
     assert.equal(query.url, `/data_sources/${sourceId}/query`);
@@ -119,7 +121,7 @@ it.effect("queries by property id, sends nothing else, and reads a renamed prope
 it.effect("hands Notion's cursor back as its start cursor", () =>
   Effect.gen(function* () {
     const sent = notion(() => page([task]));
-    const next = yield* (yield* list({ cursor: "upstream" }))(sent.send);
+    const next = yield* (yield* list({ cursor: "upstream" }))(sent.send, deadline);
     assert.equal(body(sent.requests[0]!).start_cursor, "upstream");
     assert.isNull(next.cursor);
   })
@@ -158,7 +160,9 @@ it.effect("names a selected property Notion deleted or retyped", () =>
       withoutName,
       { ...rowFields, Name: property("title", "rich_text", []) }
     ]) {
-      const failure = yield* read(notion(() => page([row(changed)])).send).pipe(Effect.flip);
+      const failure = yield* read(notion(() => page([row(changed)])).send, deadline).pipe(
+        Effect.flip
+      );
       assert.include(failure, { code: "shape_mismatch", property: "Name" });
     }
   })
@@ -166,7 +170,7 @@ it.effect("names a selected property Notion deleted or retyped", () =>
 
 it.effect("names the data source when Notion no longer finds it", () =>
   Effect.gen(function* () {
-    const failure = yield* (yield* list({}))(notFound).pipe(Effect.flip);
+    const failure = yield* (yield* list({}))(notFound, deadline).pipe(Effect.flip);
     assert.include(failure, { code: "not_found", dataSource: "Tasks" });
   })
 );
@@ -177,7 +181,7 @@ it.effect("refuses a page past Notion's 10,000-row stop", () =>
       ...page([task], "next"),
       request_status: { type: "incomplete" }
     }));
-    const failure = yield* (yield* list({}))(sent.send).pipe(Effect.flip);
+    const failure = yield* (yield* list({}))(sent.send, deadline).pipe(Effect.flip);
     assert.equal(failure.code, "offset_exhausted");
   })
 );
@@ -213,7 +217,7 @@ it.effect("reads people, mentions and relations at Notion's cut whole, page afte
       { select: ["Name", "Assignee", "Project"] },
       snapshot([...fields, relation])
     );
-    const { rows } = yield* read(sent.send);
+    const { rows } = yield* read(sent.send, deadline);
     assert.deepEqual(
       { ...rows[0]!.properties },
       { Name: "Page".repeat(26), Assignee: people, Project: [rowId, otherId] }
@@ -221,7 +225,7 @@ it.effect("reads people, mentions and relations at Notion's cut whole, page afte
   })
 );
 
-it.effect("lists a page with nothing cut in one request, at its full limit", () =>
+it.effect("lists a page with nothing cut in one request, however long Notion took", () =>
   Effect.gen(function* () {
     const sent = notion((request) =>
       page(
@@ -229,7 +233,12 @@ it.effect("lists a page with nothing cut in one request, at its full limit", () 
         "next"
       )
     );
-    const { rows, cursor } = yield* (yield* list({}))(sent.send);
+    // Past the time a completion may start: rows with nothing cut need none.
+    const slow = (request: HttpClientRequest.HttpClientRequest) =>
+      Effect.sleep("14 seconds").pipe(Effect.andThen(sent.send(request)));
+    const listed = yield* Effect.forkChild((yield* list({}))(slow, deadline));
+    yield* TestClock.adjust(deadline);
+    const { rows, cursor } = yield* Fiber.join(listed);
     assert.lengthOf(sent.requests, 1);
     assert.equal(body(sent.requests[0]!).page_size, 100);
     assert.lengthOf(rows, 100);
@@ -237,82 +246,133 @@ it.effect("lists a page with nothing cut in one request, at its full limit", () 
   })
 );
 
-it.effect("ends a page at the last row whose cut values fit, asking Notion again for it", () =>
-  Effect.gen(function* () {
-    const relation = { id: "proj", name: "Project", type: "relation", relationTarget: otherId };
-    let queries = 0;
-    const sent = notion((request) => {
-      if (request.url.endsWith("/properties/proj"))
-        return page([{ type: "relation", relation: { id: otherId } }]);
-      queries++;
-      // The first answer cuts every other row's relation, 50 in all; by the second, rows have
-      // changed and every one is cut.
-      return page(
-        Array.from({ length: body(request).page_size }, (_, i) =>
-          row({
-            ...rowFields,
-            Project:
-              queries === 2 || i % 2 === 1
-                ? { ...property("proj", "relation", []), has_more: true }
-                : property("proj", "relation", [{ id: rowId }])
+const relation = { id: "proj", name: "Project", type: "relation", relationTarget: otherId };
+/**
+ * A Notion that takes 250 ms an answer and cuts every row's relation, which row `i` holds 100
+ * references of per page for `pages(i)` pages. A query's cursor names how many rows it answered;
+ * `shift` moves the rows a query answers, as edits in between would.
+ */
+const slowNotion = (pages: (row: number) => number, shift: (query: number) => number = () => 0) => {
+  const requests: HttpClientRequest.HttpClientRequest[] = [];
+  let queries = 0;
+  let inFlight = 0;
+  let most = 0;
+  const send = (request: HttpClientRequest.HttpClientRequest) =>
+    Effect.gen(function* () {
+      requests.push(request);
+      most = Math.max(most, ++inFlight);
+      yield* Effect.sleep("250 millis").pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            inFlight--;
           })
-        ),
-        `after ${queries}`
+        )
+      );
+      const whole = /^\/pages\/(.+)\/properties\/proj$/.exec(request.url);
+      if (whole !== null) {
+        const at = Number(UrlParams.getAll(request.urlParams, "start_cursor")[0] ?? 0);
+        const last = at + 1 >= pages(Number.parseInt(whole[1]!.slice(-12), 16) - 100);
+        return page(
+          Array.from({ length: 100 }, () => ({ type: "relation", relation: { id: otherId } })),
+          last ? null : String(at + 1)
+        );
+      }
+      const size: number = body(request).page_size;
+      const offset = shift(queries++);
+      return page(
+        Array.from({ length: size }, (_, i) => ({
+          ...row({
+            ...rowFields,
+            Project: { ...property("proj", "relation", []), has_more: true }
+          }),
+          id: id(100 + offset + i)
+        })),
+        `after ${size}`
       );
     });
-    const read = yield* list(
-      { orderBy: { property: "createdTime", direction: "asc" }, cursor: "start" },
-      snapshot([...fields, relation])
-    );
-    const { rows, cursor } = yield* read(sent.send);
-    const [first, second, ...completions] = sent.requests;
-    // 97 rows hold 48 cut relations, the most one page reads whole.
-    assert.deepEqual(body(second!), { ...body(first!), page_size: 97 });
-    assert.equal(body(first!).page_size, 100);
-    assert.equal(cursor, "after 2");
-    assert.lengthOf(rows, 97);
-    assert.lengthOf(completions, 97);
-    for (const { properties } of rows) assert.deepEqual(properties.Project, [otherId]);
+  const queried = () => requests.filter(({ method }) => method === "POST").map(body);
+  return { send, queried, most: () => most };
+};
+/** A list of every row's relation, run to its end or to the call's deadline, whichever is first. */
+const listWithin = Effect.fnUntraced(function* (sent: ReturnType<typeof slowNotion>) {
+  const read = yield* list(
+    { orderBy: { property: "createdTime", direction: "asc" }, cursor: "start" },
+    snapshot([...fields, relation])
+  );
+  const listed = yield* Effect.forkChild(
+    read(sent.send, deadline).pipe(Effect.result, Effect.timeoutOption(deadline))
+  );
+  yield* TestClock.adjust(deadline);
+  const answer = yield* Fiber.join(listed);
+  if (Option.isNone(answer)) return assert.fail("The list didn't finish inside the deadline");
+  return answer.value;
+});
+
+it.effect("completes every row's cut values when they fit, keeping Notion's cursor", () =>
+  Effect.gen(function* () {
+    const sent = slowNotion(() => 1);
+    const listed = yield* listWithin(sent);
+    if (listed._tag === "Failure") return assert.fail(listed.failure.message);
+    assert.lengthOf(listed.success.rows, 100);
+    assert.equal(listed.success.cursor, "after 100");
+    assert.lengthOf(sent.queried(), 1);
+    for (const { properties } of listed.success.rows)
+      assert.deepEqual(
+        properties.Project,
+        Array.from({ length: 100 }, () => otherId)
+      );
+    // Completion runs a few requests at once, inside the call's one slot.
+    assert.isAtMost(sent.most(), 3);
   })
 );
 
-it.effect("sizes a page of cut relations to finish inside the call's deadline, cursor kept", () =>
+it.effect("ends a page at the rows completed in time, its cursor continuing right after them", () =>
   Effect.gen(function* () {
-    const relation = { id: "proj", name: "Project", type: "relation", relationTarget: otherId };
-    let inFlight = 0;
-    let most = 0;
-    // A Notion that takes 250 ms an answer, and cuts every row's relation.
-    const send = (request: HttpClientRequest.HttpClientRequest) =>
-      Effect.gen(function* () {
-        most = Math.max(most, ++inFlight);
-        yield* Effect.sleep("250 millis");
-        inFlight--;
-        if (request.url.endsWith("/properties/proj"))
-          return page([{ type: "relation", relation: { id: otherId } }]);
-        const size: number = body(request).page_size;
-        return page(
-          Array.from({ length: size }, (_, i) => ({
-            ...row({
-              ...rowFields,
-              Project: { ...property("proj", "relation", []), has_more: true }
-            }),
-            id: id(100 + i)
-          })),
-          "next"
-        );
-      });
-    const read = yield* list({}, snapshot([...fields, relation]));
-    const listed = yield* Effect.forkChild(
-      read(send).pipe(Effect.timeoutOption(registry["integration.deadline"].default))
+    // Each row's relation takes 20 requests, 5 seconds: six rows finish with time to ask again.
+    const sent = slowNotion(() => 20);
+    const listed = yield* listWithin(sent);
+    if (listed._tag === "Failure") return assert.fail(listed.failure.message);
+    const [first, again, ...more] = sent.queried();
+    assert.deepEqual(again, { ...first, page_size: 6 });
+    assert.equal(first.start_cursor, "start");
+    assert.lengthOf(more, 0);
+    assert.lengthOf(listed.success.rows, 6);
+    assert.equal(listed.success.cursor, "after 6");
+    listed.success.rows.forEach(({ id: rowId, properties }, i) => {
+      assert.equal(rowId, id(100 + i));
+      assert.deepEqual(
+        properties.Project,
+        Array.from({ length: 2_000 }, () => otherId)
+      );
+    });
+    assert.isAtMost(sent.most(), 3);
+  })
+);
+
+it.effect("refuses a page whose rows changed before Notion was asked where it ended", () =>
+  Effect.gen(function* () {
+    const sent = slowNotion(
+      () => 20,
+      (query) => query
     );
-    yield* TestClock.adjust(registry["integration.deadline"].default);
-    const answer = yield* Fiber.join(listed);
-    if (Option.isNone(answer)) return assert.fail("The list didn't finish inside the deadline");
-    assert.equal(answer.value.cursor, "next");
-    assert.isAbove(answer.value.rows.length, 0);
-    for (const { properties } of answer.value.rows) assert.deepEqual(properties.Project, [otherId]);
-    // Completion runs a few requests at once, inside the call's one slot.
-    assert.isAtMost(most, 3);
+    const listed = yield* listWithin(sent);
+    if (listed._tag === "Success") return assert.fail("Answered rows Notion no longer lists there");
+    assert.include(listed.failure, { code: "source_unavailable", dataSource: "Tasks" });
+    assert.include(listed.failure.message, "changed");
+    assert.lengthOf(sent.queried(), 2);
+  })
+);
+
+it.effect("refuses a first row that can't be read whole in time, naming the property", () =>
+  Effect.gen(function* () {
+    // The first row's relation takes 100 requests, 25 seconds; the rest take one each.
+    const sent = slowNotion((index) => (index === 0 ? 100 : 1));
+    const listed = yield* listWithin(sent);
+    if (listed._tag === "Success") return assert.fail("Answered without the first row whole");
+    assert.include(listed.failure, { code: "too_large", property: "Project" });
+    assert.include(listed.failure.message, "fewer columns");
+    // Nothing is asked again: no row completed to end the page at.
+    assert.lengthOf(sent.queried(), 1);
   })
 );
 
@@ -331,7 +391,7 @@ it.effect("refuses a relation Notion says holds rows but shows none of, naming i
       { select: ["Project"] },
       { ...saved, dataSources: [...saved.dataSources, projects] }
     );
-    const refused = yield* read(sent.send).pipe(Effect.flip);
+    const refused = yield* read(sent.send, deadline).pipe(Effect.flip);
     assert.equal(refused.code, "not_found");
     assert.equal(refused.dataSource, "Projects");
   })

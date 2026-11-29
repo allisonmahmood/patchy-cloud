@@ -281,9 +281,9 @@ type SharedDetails<C extends ErrorCode, D> = C extends "access_denied"
     ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | "connection_changed" }
     : D;
 
-type NotionDetails<C extends ErrorCode> = C extends "shape_mismatch"
+type NotionDetails<C extends ErrorCode> = C extends "shape_mismatch" | "too_large"
   ? { readonly property?: string }
-  : C extends "not_found"
+  : C extends "not_found" | "source_unavailable"
     ? { readonly dataSource?: string }
     : C extends "invalid_request"
       ? { readonly property?: string; readonly knownOptions?: readonly string[] }

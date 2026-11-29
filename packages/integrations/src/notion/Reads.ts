@@ -15,8 +15,8 @@ import {
   type NotionSearchOutput,
   type NotionSnapshot
 } from "@patchy/api";
-import { registry } from "@patchy/limits/registry";
 import { Runtime } from "@patchy/runtime/core";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -211,6 +211,9 @@ const isCut = (value: typeof RawProperty.Type) => {
   return (mentions?.length ?? 0) >= 25;
 };
 
+/** Time a list keeps past one more query as long as its first, to ask Notion where a page ended. */
+const REQUERY_SLACK_MS = 1_000;
+
 /** Every item of one property of one row, page after page; the call's byte budget bounds it. */
 const readWhole = Effect.fnUntraced(function* (send: Send, rowId: string, property: Property) {
   const items: unknown[] = [];
@@ -237,13 +240,14 @@ const readWhole = Effect.fnUntraced(function* (send: Send, rowId: string, proper
  * A row with the selected properties by the snapshot's names, matched by property id. A relation
  * Notion says holds rows yet shows none of is hidden, not empty: its target data source is no
  * longer shared, so the row fails `not_found` naming it rather than answer an empty list a patch
- * could write back.
+ * could write back. `reading` hears each cut value as it starts being read whole.
  */
 const row = Effect.fnUntraced(function* (
   send: Send,
   snapshot: NotionSnapshot,
   raw: typeof RawRow.Type,
-  selected: readonly Property[]
+  selected: readonly Property[],
+  reading?: (property: Property) => void
 ) {
   const byId = new Map(Object.values(raw.properties).map((value) => [value.id, value]));
   // A property may be named __proto__.
@@ -252,7 +256,11 @@ const row = Effect.fnUntraced(function* (
     const value = byId.get(property.id);
     if (value?.type !== property.type || !isKnownType(property.type))
       return yield* mismatch(property);
-    const whole = isCut(value) ? yield* readWhole(send, raw.id, property) : undefined;
+    let whole: unknown[] | undefined;
+    if (isCut(value)) {
+      reading?.(property);
+      whole = yield* readWhole(send, raw.id, property);
+    }
     if (property.type === "relation" && whole?.length === 0)
       return yield* new Refusal({
         code: "not_found",
@@ -377,11 +385,13 @@ export const planList = Effect.fnUntraced(function* (
       })
     );
   const selectedIds = new Set(selected.map(({ id }) => id));
-  const cutsOf = (raw: typeof RawRow.Type) =>
-    Object.values(raw.properties).filter((value) => selectedIds.has(value.id) && isCut(value))
-      .length;
+  const hasCut = (raw: typeof RawRow.Type) =>
+    Object.values(raw.properties).some((value) => selectedIds.has(value.id) && isCut(value));
 
-  return Effect.fnUntraced(function* (send: Send): Effect.fn.Return<NotionListOutput, Refusal> {
+  return Effect.fnUntraced(function* (
+    send: Send,
+    deadline: number
+  ): Effect.fn.Return<NotionListOutput, Refusal> {
     const rowsOf = Effect.fnUntraced(function* (pageSize: number) {
       const answer = yield* readRows(
         yield* send(query(pageSize)).pipe(
@@ -402,24 +412,52 @@ export const planList = Effect.fnUntraced(function* (
       return { raws: yield* Effect.forEach(answer.results, readRow), cursor: nextCursor(answer) };
     });
 
-    let page = yield* rowsOf(input.limit ?? 100);
-    // Each cut value is read whole by requests of its own. A page holding more than the call's
-    // deadline fits ends at the last row that fits, at least one: Notion is asked again for just
-    // those rows, so its cursor continues right after them. Rows may change in between, so that
-    // second answer is the one completed and returned, whatever it cuts: it holds no more rows.
-    let fits = 0;
-    let cuts = 0;
-    for (const raw of page.raws) {
-      cuts += cutsOf(raw);
-      if (cuts > registry["notion.list.completions"].default) break;
-      fits++;
+    const began = yield* Clock.currentTimeMillis;
+    const page = yield* rowsOf(input.limit ?? 100);
+    // Cut values are read whole, a request or more each, three rows at a time inside the call's
+    // slot. A completion starts, and runs, only while there's time left to ask Notion once more,
+    // as long as the first query took: a page that can't finish ends at the rows that did.
+    const stopAt = deadline - ((yield* Clock.currentTimeMillis) - began) - REQUERY_SLACK_MS;
+    let stopped = false;
+    let heavy: Property | undefined;
+    const completed = yield* Effect.forEach(
+      page.raws,
+      (raw, index) =>
+        Effect.gen(function* () {
+          if (stopped) return undefined;
+          if (!hasCut(raw)) return yield* row(send, snapshot, raw, selected);
+          const left = stopAt - (yield* Clock.currentTimeMillis);
+          const done =
+            left > 0
+              ? yield* row(send, snapshot, raw, selected, (property) => {
+                  if (index === 0) heavy = property;
+                }).pipe(Effect.timeoutOption(left))
+              : Option.none();
+          if (Option.isNone(done)) stopped = true;
+          return Option.getOrUndefined(done);
+        }),
+      { concurrency: 3 }
+    );
+    const rows: Row[] = [];
+    for (const done of completed) {
+      if (done === undefined) break;
+      rows.push(done);
     }
-    if (fits < page.raws.length) page = yield* rowsOf(Math.max(1, fits));
-    const rows = yield* Effect.forEach(page.raws, (raw) => row(send, snapshot, raw, selected), {
-      // Rows complete a few at a time, inside the call's one slot.
-      concurrency: 3
-    });
-    return { rows, cursor: page.cursor };
+    if (rows.length === page.raws.length) return { rows, cursor: page.cursor };
+    // Never a row in part: a first row that can't be read whole names what to leave out.
+    if (rows.length === 0)
+      return yield* heavy === undefined
+        ? new Refusal({ code: "timeout" })
+        : new Refusal({ code: "too_large", property: heavy.name });
+    // Notion is asked again for just the rows read whole, so its cursor continues right after
+    // them. Rows that moved meanwhile would leave that cursor elsewhere: try again.
+    const again = yield* rowsOf(rows.length);
+    if (
+      again.raws.length !== rows.length ||
+      again.raws.some((raw, index) => raw.id !== rows[index]!.id)
+    )
+      return yield* new Refusal({ code: "source_unavailable", dataSource: source.key });
+    return { rows, cursor: again.cursor };
   });
 });
 

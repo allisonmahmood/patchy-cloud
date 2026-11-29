@@ -96,11 +96,15 @@ export class Refusal extends Schema.TaggedError<Refusal>()("NotionRefusal", {
   /** Notion's status, when the refusal is about one; a 401 names the token as the fix. */
   upstreamStatus: Schema.optionalKey(Schema.Int),
   retryAfterSeconds: Schema.optionalKey(Schema.Int),
-  /** The data source key a `not_found` is about, as the generated client names it. */
+  /**
+   * The data source key a `not_found` is about, as the generated client names it, or a
+   * `source_unavailable` list's whose rows moved while it was read.
+   */
   dataSource: Schema.optionalKey(Schema.String),
   /**
-   * The property a `shape_mismatch` is about, or an `invalid_request`'s value with an option this
-   * version doesn't know, by the snapshot's name.
+   * The property a `shape_mismatch` is about, an `invalid_request`'s value with an option this
+   * version doesn't know, or a list's first-row value a `too_large` couldn't read whole in time,
+   * by the snapshot's name.
    */
   property: Schema.optionalKey(Schema.String),
   /** With `property` on an `invalid_request`, the options this version knows; nothing was sent. */
@@ -124,6 +128,10 @@ export class Refusal extends Schema.TaggedError<Refusal>()("NotionRefusal", {
       return `Notion is limiting requests. Try again in ${this.retryAfterSeconds} seconds.`;
     if (this.code === "not_found" && this.dataSource !== undefined)
       return `Notion found no data source “${this.dataSource}”: it may be gone or no longer shared with the connection.`;
+    if (this.code === "source_unavailable" && this.dataSource !== undefined)
+      return `Rows of “${this.dataSource}” changed in Notion while this page was read. Try again.`;
+    if (this.code === "too_large" && this.property !== undefined)
+      return `The first row's “${this.property}” holds more than one call reads whole in time. Select fewer columns, or leave this one out.`;
     if (this.code === "shape_mismatch" && this.property !== undefined)
       return `Notion's property “${this.property}” isn't what this version was generated with: it may have been deleted or changed type. Refresh the connection, run patchy refresh and publish again.`;
     return refusals[this.code][1];
