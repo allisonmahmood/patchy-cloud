@@ -139,12 +139,14 @@ export const make = Effect.gen(function* () {
     const modelCall = isModelCall(marked) ? marked : undefined;
     const writeMark = request.headers["x-patchy-write-call"];
     const writeCall = GuestProtocol.writeOperations.find((op) => op === writeMark);
-    const beforeGateway = (failure: RuntimeFailure): RuntimeFailure => {
-      const reply = said(modelCall, failure);
-      return writeCall === undefined
-        ? reply
-        : { ...reply, details: { ...reply.details, applied: false } };
-    };
+    /**
+     * A refusal before the call has a capability. A marked write's is stamped unapplied and
+     * recorded once, with no company: the listener knows its operation, not whose it is.
+     */
+    const beforeGateway = (failure: RuntimeFailure) =>
+      writeCall === undefined
+        ? Effect.succeed(said(modelCall, failure))
+        : gateway.refuseWriteCall(undefined, writeCall, failure, 403);
     /**
      * An answer given before the body is read. A model call's connection closes after it, so its
      * arguments, up to a mebibyte still arriving or never sent, are neither drained nor waited
@@ -155,11 +157,11 @@ export const make = Effect.gen(function* () {
         ? Effect.succeed(json(reply))
         : Effect.as(closeAfterAnswer, json(reply));
     if (request.method !== "POST" || request.url.split("?")[0] !== "/callback")
-      return yield* unread(beforeGateway(invalid));
+      return yield* unread(yield* beforeGateway(invalid));
     const authorization = request.headers.authorization ?? "";
     if (!authorization.startsWith("Bearer "))
       return yield* unread(
-        beforeGateway({
+        yield* beforeGateway({
           ok: false,
           source: "patchy",
           code: "access_denied",
@@ -174,9 +176,10 @@ export const make = Effect.gen(function* () {
         processGeneration: request.headers["x-patchy-process-generation"]
       })
     );
-    if (identity._tag === "Failure") return yield* unread(beforeGateway(invalid));
+    if (identity._tag === "Failure") return yield* unread(yield* beforeGateway(invalid));
     const resolved = yield* Effect.result(capabilities.resolve(token, identity.success));
-    if (resolved._tag === "Failure") return yield* unread(beforeGateway(resolved.failure.failure));
+    if (resolved._tag === "Failure")
+      return yield* unread(yield* beforeGateway(resolved.failure.failure));
     const capability = resolved.success;
     // A marked call's refusals are kept once, said unsent, by the gateway; others as they were.
     const stored = modelCall === undefined && writeCall === undefined;

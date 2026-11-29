@@ -32,6 +32,11 @@ export interface Row {
   readonly owner: string | null;
 }
 
+/** A row as `read` finds it, and whether a worker's claim on it is live: held and unexpired. */
+export interface Read extends Row {
+  readonly live: boolean;
+}
+
 /** What a claim found. Only `Claimed` lets a worker talk to Pidgeon. */
 export type Claim =
   | {
@@ -235,17 +240,20 @@ export const release = Effect.fn("PidgeonLedger.release")(function* (
     WHERE connection_id = ${key.connectionId} AND draft = ${key.draft} AND owner = ${key.owner}`;
 });
 
-/** The row as it stands, for a worker whose change's answer was lost. */
+/**
+ * The row as it stands at `key.now`, for a worker whose change's answer was lost and for a call
+ * looking for an earlier attempt before it claims.
+ */
 export const read = Effect.fn("PidgeonLedger.read")(function* (key: Key) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<Found>`SELECT d.state, d.digest, d.draft_id AS "draftId",
-      d.message_id AS "messageId", d.thread_id AS "threadId", d.owner, false AS live,
-      0 AS "waitSeconds"
+      d.message_id AS "messageId", d.thread_id AS "threadId", d.owner,
+      COALESCE(d.claimed_until > to_timestamp(${at(key.now)}), false) AS live, 0 AS "waitSeconds"
     FROM pidgeon_drafts d JOIN connections c ON c.id = d.connection_id
     WHERE d.connection_id = ${key.connectionId} AND d.draft = ${key.draft}
       AND c.company_id = ${key.companyId}`;
   const found = rows[0];
-  return found === undefined ? undefined : row(found);
+  return found === undefined ? undefined : { ...row(found), live: found.live };
 });
 
 /**

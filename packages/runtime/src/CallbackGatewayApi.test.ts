@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as WideEvents from "@patchy/analytics/wide-events";
 import * as CallbackGateway from "./CallbackGateway.js";
 import * as CallbackGatewayApi from "./CallbackGatewayApi.js";
 import * as InvocationCapabilities from "./InvocationCapabilities.js";
@@ -143,6 +144,7 @@ it.layer(
     () =>
       Effect.gen(function* () {
         const capabilities = yield* InvocationCapabilities.make;
+        const events: WideEvents.EventSeed[] = [];
         const gateway = yield* CallbackGateway.make({
           "pidgeon.write": {
             kind: "integration",
@@ -150,7 +152,16 @@ it.layer(
             argsLimitId: "runtime.pidgeon.bytes",
             run: () => Effect.die("The listener must refuse before entering the write")
           }
-        }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
+        }).pipe(
+          Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+          Effect.provideService(WideEvents.WideEvents, {
+            withEvent: (seed, work) =>
+              Effect.sync(() => {
+                events.push(seed);
+              }).pipe(Effect.andThen(work)),
+            emit: () => Effect.void
+          })
+        );
         const listener = yield* CallbackGatewayApi.listen().pipe(
           Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
           Effect.provideService(CallbackGateway.CallbackGateway, gateway)
@@ -184,6 +195,34 @@ it.layer(
           code: "access_denied",
           details: { applied: false }
         });
+        // A write arriving after its action ended is refused before it has a capability.
+        const late = yield* Fixtures.issue(capabilities, { kind: "action" });
+        yield* capabilities.end(late.token, "returned");
+        const ended = yield* fetchJson(listener.url, {
+          method: "POST",
+          headers: {
+            ...headers(late),
+            "content-type": "application/json",
+            "x-patchy-write-call": "pidgeon.write"
+          },
+          body: JSON.stringify({ op: "pidgeon.write", args: {} })
+        });
+        assert.deepInclude(ended, {
+          ok: false,
+          code: "access_denied",
+          details: { applied: false }
+        });
+        // Each refusal is one event; the two without a capability name no company.
+        const recorded = events.flatMap((event) => (event.type === "integration" ? [event] : []));
+        assert.lengthOf(events, 3);
+        assert.deepStrictEqual(
+          recorded.map((event) => [event.operation, event.code, event.applied, event.companyId]),
+          [
+            ["pidgeon.write", "limit_exceeded", false, capability.binding.companyId],
+            ["pidgeon.write", "access_denied", false, undefined],
+            ["pidgeon.write", "access_denied", false, undefined]
+          ]
+        );
       }).pipe(
         Effect.scoped,
         Effect.provideService(ContractLimits.overrides, { "tier2.callbacks.count": 1 })
