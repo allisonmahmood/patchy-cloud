@@ -152,6 +152,26 @@ export class DevMinuteSpent extends Schema.TaggedError<DevMinuteSpent>()("Models
   }
 }
 
+/** The company made the test calls an admin may in a minute; nothing was sent. */
+export class TestCallsSpent extends Schema.TaggedError<TestCallsSpent>()("ModelsTestCallsSpent", {
+  value: Schema.Int,
+  retryAfterSeconds: Schema.Int
+}) {
+  readonly code = "rate_limited" as const;
+  readonly status = 429;
+  readonly limitId = "models.test.calls.perMinute" as const;
+  readonly sent = false;
+  get scope() {
+    return registry[this.limitId].scope;
+  }
+  get details() {
+    return { sent: false };
+  }
+  override get message() {
+    return `This company made the ${this.value} test calls it may in a minute, so nothing was sent. Try again in ${wait(this.retryAfterSeconds)}.`;
+  }
+}
+
 /**
  * The machine's key stopped working while a `patchy dev` model call waited: it expired or was
  * revoked, or its person was deactivated. Read with the role, just before sending; nothing was

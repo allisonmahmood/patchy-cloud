@@ -8,6 +8,7 @@ import * as Testing from "@patchy/sql/testing";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServer from "effect/http/HttpServer";
@@ -32,6 +33,8 @@ import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import { NodeCryptography } from "@patchy/core";
 import * as PatchVisibilityTest from "./patchVisibility.js";
 import { Limits } from "@patchy/limits";
+import * as WideEvents from "@patchy/analytics/wide-events";
+import * as ModelsAdmission from "../models/Admission.js";
 import * as FakeModels from "../models/Fake.js";
 import * as ModelsSource from "../models/Source.js";
 
@@ -50,6 +53,8 @@ const config = ConfigProvider.fromUnknown({ ...env, PATCHY_MODELS: "true" });
 
 /** Every business event the pages report, newest last. */
 export const events: Analytics.AnalyticsEvent[] = [];
+/** Every wide event the pages' calls recorded, such as a test call's `model` attempt. */
+export const wideEvents: WideEvents.WideEvent[] = [];
 
 export const services = (
   pidgeon: Layer.Layer<PidgeonSource.Source>,
@@ -116,6 +121,30 @@ export const post = (user: Users.User, fields: Record<string, string> = {}): Req
   headers: { cookie: cookie(user), origin },
   body: new URLSearchParams(fields)
 });
+/**
+ * What a test call waits in and records to: the suite's own admission queue and wide events
+ * where it gives them, such as a queue a test holds; else, for this request, a queue of the
+ * host's size and events kept in `wideEvents`.
+ */
+const callServices = Effect.gen(function* () {
+  const admission = yield* Effect.serviceOption(ModelsAdmission.Admission);
+  const wide = yield* Effect.serviceOption(WideEvents.WideEvents);
+  return Layer.mergeAll(
+    Option.isSome(admission)
+      ? Layer.succeed(ModelsAdmission.Admission, admission.value)
+      : ModelsAdmission.layer,
+    Option.isSome(wide)
+      ? Layer.succeed(WideEvents.WideEvents, wide.value)
+      : WideEvents.layerWithSink.pipe(
+          Layer.provide(
+            Layer.succeed(WideEvents.Sink, {
+              write: (event) => Effect.sync(() => void wideEvents.push(event))
+            })
+          )
+        )
+  );
+});
+
 export const send = Effect.fn(function* (path: string, options: RequestInit = {}) {
   const app = yield* HttpRouter.toHttpEffect(
     Layer.mergeAll(ConnectionPages.layer, ConnectionPages.modelsRoutes(missing))
@@ -125,7 +154,8 @@ export const send = Effect.fn(function* (path: string, options: RequestInit = {}
       Effect.provideService(
         HttpServerRequest.HttpServerRequest,
         HttpServerRequest.fromWeb(new Request(new URL(path, base), options))
-      )
+      ),
+      Effect.provide(yield* callServices)
     )
   );
 });

@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { Analytics } from "@patchy/analytics";
+import type * as WideEvents from "@patchy/analytics/wide-events";
 import { type Companies, type Users } from "@patchy/companies";
 import type * as ConnectionStore from "./ConnectionStore.js";
 import type * as PatchVisibility from "./PatchVisibility.js";
@@ -18,6 +19,7 @@ import * as ConnectionsView from "./ConnectionsView.js";
 import type * as GithubFlows from "./github/Flows.js";
 import * as GithubPage from "./github/Page.js";
 import type * as GithubSource from "./github/Source.js";
+import type * as ModelsAdmission from "./models/Admission.js";
 import * as Models from "./models/Models.js";
 import type { Limits } from "@patchy/limits";
 import * as ModelsPage from "./models/Page.js";
@@ -301,6 +303,8 @@ export const modelsRoutes = (
       | PatchVisibility.PatchVisibility
       | RuntimeLog.RuntimeLog
       | ModelsSource.Source
+      | ModelsAdmission.Admission
+      | WideEvents.WideEvents
       | Limits.Limits
       | Analytics.Analytics
       | GithubSource.Source
@@ -359,7 +363,8 @@ export const modelsRoutes = (
         "reconnect",
         "delete",
         "edit",
-        "check"
+        "check",
+        "test"
       ] as const)
         yield* router.add(
           "POST",

@@ -2535,11 +2535,17 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             if (Option.isNone(found) || found.value.integration !== "models")
               return yield* notFound({ companyId: input.companyId, id: input.roleId });
             const role = found.value;
-            const builder = yield* (
-              "userId" in input
-                ? canUse(input.companyId, input.roleId, input.userId)
-                : ownerCanUse(input.companyId, input.patchId, input.roleId)
-            ).pipe(Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(false) }));
+            // A test call's admin may test any role while still an active admin of the company.
+            const builder =
+              "adminId" in input
+                ? (yield* sql`SELECT 1 FROM users WHERE company_id = ${input.companyId}
+                    AND id = ${input.adminId} AND role = 'admin' AND deactivated_at IS NULL`)
+                    .length > 0
+                : yield* (
+                    "userId" in input
+                      ? canUse(input.companyId, input.roleId, input.userId)
+                      : ownerCanUse(input.companyId, input.patchId, input.roleId)
+                  ).pipe(Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(false) }));
             // The key is read, and so unsealed, only for a builder this snapshot allows: a call it
             // denies is refused without it, which a key that can't be unsealed mustn't mask.
             const stored =

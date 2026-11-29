@@ -268,7 +268,8 @@ Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`, its co
 `bedrock-runtime`. Egress that allows only the runtime host refuses Bedrock's key checks and
 suggestions. Each is bounded per company per host replica,
 `models.checks.perMinute` for an admin's key checks and `models.suggestions.perMinute` for
-suggestions. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
+suggestions. A role's test call is a model call on the same hosts as any, through the host's one
+admission queue, bounded by `models.test.calls.perMinute` per company per host replica. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
 test server to a loopback port nothing listens on (DEVELOPMENT's fake provider).
 Three process settings bound them on the host, read from `PATCHY_LIMITS_JSON`
 like every operating limit and left at their registry values in production:

@@ -156,7 +156,10 @@ export type ModelProvider = typeof ModelProvider.Type;
 export interface ModelRead {
   readonly role: ModelsConnection;
   readonly provider: ModelProvider | undefined;
-  /** Whether the call's builder may build with the role: the patch's owner, or dev's person. */
+  /**
+   * Whether the call's builder may build with the role: the patch's owner, dev's person, or, for
+   * a test call, whether its admin is still one.
+   */
   readonly builderCanUse: boolean;
   /** A `patchy dev` call's machine key still authenticates its person. */
   readonly credential?: true;
@@ -168,13 +171,16 @@ export interface ModelRead {
  */
 export type ModelCall = ModelRead | { readonly credential: false };
 /**
- * Whose authority a model call rests on: a published call's patch, by its current owner, or a
+ * Whose authority a model call rests on: a published call's patch, by its current owner; a
  * `patchy dev` call's person, the one its machine token identifies, with the read of whether that
- * token still authenticates them, run inside the same snapshot as everything else.
+ * token still authenticates them, run inside the same snapshot as everything else; or the admin
+ * whose test call it is, who may test any role while an active admin of the company, read in
+ * that snapshot too.
  */
 export type ModelBuilder =
   | { readonly patchId: string }
-  | { readonly userId: string; readonly credential: Effect.Effect<boolean, SqlError> };
+  | { readonly userId: string; readonly credential: Effect.Effect<boolean, SqlError> }
+  | { readonly adminId: string };
 /** Where a connection reads, in its integration's terms; credentials of one target share it. */
 export type Target = {
   readonly [C in Connection as C["integration"]]: Pick<C, "integration" | "display">;

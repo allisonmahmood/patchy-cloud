@@ -33,6 +33,7 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import * as View from "../ConnectionsView.js";
 import * as Fields from "../Fields.js";
 import * as Models from "./Models.js";
+import type * as Operations from "./Operations.js";
 import * as ProviderPage from "./ProviderPage.js";
 
 /**
@@ -43,10 +44,10 @@ import * as ProviderPage from "./ProviderPage.js";
 
 /**
  * What an admin does to a provider or a role; `reconnect` is Resume and `check` is Check key,
- * posts with no dialog.
+ * posts with no dialog; `test` is a role's test call.
  */
 export type Action =
-  "add-role" | "rotate" | "disconnect" | "reconnect" | "delete" | "edit" | "check";
+  "add-role" | "rotate" | "disconnect" | "reconnect" | "delete" | "edit" | "check" | "test";
 
 export const path = View.modelsPath;
 /** The providers Patchy can keep a key for, to connect another, at the page's own address. */
@@ -119,6 +120,7 @@ const roleMenu = (role: ConnectionStore.ModelsConnection) =>
     label: roleName(role),
     items: [
       { kind: "link", label: "Edit…", href: dialogPath(role.id, "edit") },
+      { kind: "link", label: "Test call…", href: dialogPath(role.id, "test") },
       role.status === "connected"
         ? { kind: "link", label: "Pause…", href: dialogPath(role.id, "disconnect") }
         : { kind: "post", label: "Resume", action: recordPath(role.id, "reconnect") },
@@ -451,6 +453,71 @@ const declaredBy = (usage: ConnectionStore.Usage) => {
 };
 
 /** Delete a role, or why it can't be: the patches that declare it, with Pause instead. */
+/**
+ * Why a role can't take a test call as it stands, in Patchy's words, or nothing: paused, on a
+ * provider that is paused or this server doesn't know, or on one that doesn't serve its kind.
+ */
+export const untestable = (
+  records: Records,
+  role: ConnectionStore.ModelsConnection
+): string | undefined => {
+  if (role.status !== "connected") return "It's paused. Resume it to test it.";
+  const provider = providerOf(records, role);
+  if (role.role.provider === null || provider === undefined)
+    return "Its provider isn't one this server knows. Edit moves it to one that is.";
+  if (provider.status !== "connected")
+    return `Its provider, ${providerName(provider)}, is paused. Resume the provider to test it.`;
+  if (!Models.serves(provider.integration, role.role.kind))
+    return `${providerName(provider)} doesn't serve ${ProviderPage.kindLabel(role.role.kind).toLowerCase()} roles. Edit moves it to a provider that does.`;
+  return undefined;
+};
+
+/**
+ * A role's test call: exactly what it sends, to which model on which provider, and that it spends
+ * a little on the company's key, unlike Check key; or why it can't run, with nothing to press.
+ */
+export const testCall = (input: {
+  readonly records: Records;
+  readonly role: ConnectionStore.ModelsConnection;
+  readonly request: Operations.TestRequest;
+}) => {
+  const { records, role, request } = input;
+  const title = `Test call on ${roleName(role)}`;
+  const blocked = untestable(records, role);
+  const provider = providerOf(records, role);
+  if (blocked !== undefined || provider === undefined)
+    return shell({
+      action: "test",
+      id: role.id,
+      title,
+      form: false,
+      body: `<p class="prose">${escapeHtml(blocked ?? "")}</p>`,
+      foot: linkButton("Close", path, { autofocus: true })
+    });
+  const sends: ReadonlyArray<readonly [string, string]> =
+    request.op === "models.decide"
+      ? [
+          ...Object.values(request.args.questions).map(
+            (question) => ["Question", `${escapeHtml(question.instructions)} (yes or no)`] as const
+          ),
+          ["Input", escapeHtml(JSON.stringify(request.args.input))]
+        ]
+      : [
+          ["Instructions", escapeHtml(request.args.instructions ?? "")],
+          ["Input", escapeHtml(JSON.stringify(request.args.input))],
+          ["Answer", `At most ${request.args.maxOutputTokens} tokens`]
+        ];
+  return shell({
+    action: "test",
+    id: role.id,
+    title,
+    body: `<p class="prose">A real call to its model, which spends a little on the company's ${escapeHtml(providerName(provider))} key. Check key is the free one.</p>${facts(
+      [["Model", code(role.role.model)], ["Provider", escapeHtml(providerName(provider))], ...sends]
+    )}`,
+    foot: `${cancel(false)}${button("Run test call", { kind: "primary", pendingLabel: "Calling…", autofocus: true })}`
+  });
+};
+
 export const deleteRole = (
   role: ConnectionStore.ModelsConnection,
   records: Records,

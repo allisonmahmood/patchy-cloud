@@ -1996,6 +1996,29 @@ state, base, head, orderBy, limit, cursor })`, `pulls.get`, `pulls.files` and
   through the CI App; it notices a by-id route or the log host changing only when
   it runs.
 
+### Connecting Models
+
+Behind the Models switch, off in production, admins keep the company's model
+provider keys and the roles patches call on the Models page, under Integrations.
+A provider's key is checked for free when it is connected or replaced, from Check
+key and before a paused provider resumes. Each role's menu holds Edit, **Test
+call**, Pause or Resume, and Delete.
+
+- **Test call.** A dialog says exactly what it sends, to which model on which
+  provider, and that it spends a little on the company's key, unlike the free
+  Check key: a decision role is asked one yes-or-no question, a text role one
+  instruction with a 256-token cap, and nothing of a patch, a person or the
+  company goes in it. It is a real call through the same checks, host admission
+  queue, bounds and final check as a patch's, as the admin, whose authority is
+  read again with the role, its provider and key just before it sends. It answers
+  as a receipt on the page, the model, how long it took and the tokens counted,
+  nothing of the answer; or as a refusal with its code in Patchy's words and Edit,
+  saying when it may have been charged. A role that is paused, on a paused or
+  unknown provider, or on one that doesn't serve its kind says why and sends
+  nothing. It counts against `models.test.calls.perMinute` per company once its
+  first check passes, and is recorded as a `test` model attempt and in recent
+  calls as an admin's call.
+
 ### Discovery and binding
 
 Discovery reads metadata, never company rows: tables (including foreign tables)

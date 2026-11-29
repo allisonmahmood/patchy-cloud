@@ -2,8 +2,9 @@ import { Analytics } from "@patchy/analytics";
 import { ModelRoleKind } from "@patchy/api";
 import type { RequireSession } from "@patchy/auth";
 import { Companies, Teams } from "@patchy/companies";
-import { idFor } from "@patchy/core";
+import { Cryptography, idFor } from "@patchy/core";
 import { ContractLimits, Limits } from "@patchy/limits";
+import { type Runtime, RuntimeLog } from "@patchy/runtime";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -19,6 +20,7 @@ import * as Check from "./Check.js";
 import * as Models from "./Models.js";
 import * as ProviderPage from "./ProviderPage.js";
 import * as ModelsSource from "./Source.js";
+import * as TestCall from "./TestCall.js";
 import * as ModelsView from "./View.js";
 
 /**
@@ -35,7 +37,7 @@ import * as ModelsView from "./View.js";
 export type Target =
   { readonly kind: "index" } | { readonly kind: "connect"; readonly provider: Models.Provider };
 
-const dialogs = ["add-role", "rotate", "disconnect", "delete", "edit"] as const;
+const dialogs = ["add-role", "rotate", "disconnect", "delete", "edit", "test"] as const;
 
 /** A change an admin submits. */
 export type Change =
@@ -402,6 +404,7 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
         case "delete":
           return ModelsView.deleteProvider(records, provider, form);
         case "edit":
+        case "test":
           return undefined;
       }
     if (role !== undefined)
@@ -471,6 +474,8 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
           );
         case "delete":
           return ModelsView.deleteRole(role, records, form);
+        case "test":
+          return ModelsView.testCall({ records, role, request: TestCall.requests[role.role.kind] });
         case "add-role":
         case "rotate":
           return undefined;
@@ -571,8 +576,88 @@ export const read = Effect.fn("ModelsPage.read")(function* (
       Effect.catchTags({ ConnectionAdministrationDenied: () => Effect.fail(absent(viewer)) })
     );
   const key = query.get("result");
+  if (key === "test") {
+    const records = yield* load(viewer);
+    const notice = testReceipt(records, query);
+    return {
+      title: "Models",
+      ...ModelsView.renderPage({ records, ...(notice === undefined ? {} : { notice }) })
+    } satisfies ConnectionPage.Page;
+  }
   return yield* page(viewer, key !== null && isResult(key) ? { message: results[key] } : undefined);
 });
+
+/** "38 ms", "1.2 seconds", "12 seconds". */
+const took = (ms: number) =>
+  ms < 1000
+    ? `${ms} ms`
+    : ms < 10_000
+      ? `${(ms / 1000).toFixed(1)} seconds`
+      : `${Math.round(ms / 1000)} seconds`;
+const count = (value: string | null) =>
+  value === null || !/^\d+$/.test(value) ? undefined : Number(value);
+
+/**
+ * A test call's receipt, from where it landed: the role, the model that answered, how long it
+ * took and the tokens its provider counted, nothing of the answer. None unless the role is still
+ * on that model, so a link made up elsewhere can't name another.
+ */
+const testReceipt = (
+  records: ModelsView.Records,
+  query: URLSearchParams
+): View.Notice | undefined => {
+  const role = records.roles.find((item) => item.id === query.get("role"));
+  const ms = count(query.get("ms"));
+  if (role === undefined || role.role.model !== query.get("model") || ms === undefined)
+    return undefined;
+  const provider = records.providers.find((item) => item.id === role.role.providerId);
+  const into = count(query.get("in"));
+  const out = count(query.get("out"));
+  const tokens =
+    into === undefined || out === undefined
+      ? "its provider didn't count the tokens"
+      : `${into} tokens in and ${out} out`;
+  return {
+    message: `Test call answered: models/${role.handle} on ${role.role.model}${provider === undefined ? "" : ` (${ModelsView.providerName(provider)})`} in ${took(ms)}, ${tokens}.`
+  };
+};
+
+/** Where a test call that answered lands: the page at its role, with the receipt. */
+const testLanded = (id: string, receipt: TestCall.Receipt): ConnectionPage.Page => {
+  const query = new URLSearchParams({
+    result: "test",
+    role: id,
+    model: receipt.model,
+    ms: String(receipt.durationMs),
+    in: receipt.usage.inputTokens === null ? "" : String(receipt.usage.inputTokens),
+    out: receipt.usage.outputTokens === null ? "" : String(receipt.usage.outputTokens)
+  });
+  return {
+    title: "Models",
+    body: "",
+    redirect: `${ModelsView.path}?${query.toString()}#${idFor("role", id)}`
+  };
+};
+
+/**
+ * A test call's refusal as the page shows it: its code, in Patchy's words, saying when it may have
+ * been charged, with Edit for the role. A role or provider paused while it waited reads as that.
+ */
+const testRefusal = (error: Runtime.RuntimeError, id: string): View.Notice => {
+  const details = "details" in error ? error.details : undefined;
+  const sent = details !== undefined && "sent" in details && details.sent === true;
+  const message =
+    error.code === "access_denied"
+      ? "The role or its provider was paused while the call waited, so nothing was sent."
+      : error.message;
+  return {
+    title: "The test call failed",
+    message: sent && !/charg/i.test(message) ? `${message} It may have been charged.` : message,
+    code: error.code,
+    status: error.status,
+    next: { href: View.modelsDialogPath(id, "edit"), label: "Edit role" }
+  };
+};
 
 /** Where a change lands: the page, at the record it changed, with its receipt. */
 const landed = (result: Result, anchor?: string): ConnectionPage.Page => ({
@@ -636,12 +721,13 @@ const act = Effect.fn("ModelsPage.act")(function* (
   // A refused change draws its dialog again with what was sent; a refused Resume or Check key,
   // the page, its notice over every field.
   const refused = (notice: View.Notice) =>
-    kind === "reconnect" || kind === "check"
+    kind === "reconnect" || kind === "check" || kind === "test"
       ? page(viewer, {
           message: notice.message,
           ...(notice.title === undefined ? {} : { title: notice.title }),
           ...(notice.code === undefined ? {} : { code: notice.code }),
-          ...(notice.status === undefined ? {} : { status: notice.status })
+          ...(notice.status === undefined ? {} : { status: notice.status }),
+          ...(notice.next === undefined ? {} : { next: notice.next })
         })
       : notice.code === "connection_changed"
         ? // Saved over by someone else since it was drawn: the form as the role is now.
@@ -755,6 +841,58 @@ const act = Effect.fn("ModelsPage.act")(function* (
       case "delete":
         yield* store.changeModels({ ...input, change: { kind: "delete" } }, report);
         return landed("delete");
+      case "test": {
+        const records = yield* load(viewer);
+        const role = records.roles.find((item) => item.id === id);
+        if (role === undefined) return yield* absent(viewer, id);
+        // A role that can't run says why, spending nothing.
+        const blocked = ModelsView.untestable(records, role);
+        if (blocked !== undefined)
+          return yield* refused({
+            title: "It can't take a test call",
+            message: blocked,
+            status: 409
+          });
+        // Its row in recent calls, an admin's call from no patch, however it ends.
+        const log = yield* RuntimeLog.RuntimeLog;
+        const correlationId = yield* (yield* Cryptography.Cryptography).internalId("call");
+        const begun = yield* Clock.currentTimeMillis;
+        yield* log.begin({
+          companyId: viewer.company.id,
+          userId: viewer.user.id,
+          credentialKind: "admin",
+          patchId: null,
+          versionId: null,
+          op: TestCall.requests[role.role.kind].op,
+          resource: null,
+          connectionId: role.id,
+          correlationId,
+          deadlineMs: yield* ContractLimits.get("tier2.action.deadline")
+        });
+        // The call checks the admin again with the role before it sends; once it answers, so
+        // does the page, before it draws anything.
+        const outcome = yield* waited(
+          viewer,
+          Effect.result(TestCall.run(input, role)).pipe(
+            Effect.tap((ended) =>
+              Effect.gen(function* () {
+                yield* log
+                  .finish({
+                    correlationId,
+                    outcome: Result.isSuccess(ended) ? "success" : "failure",
+                    outcomeCode: Result.isFailure(ended) ? ended.failure.code : null,
+                    durationMs: (yield* Clock.currentTimeMillis) - begun,
+                    rowCount: null
+                  })
+                  .pipe(Effect.ignore);
+              })
+            )
+          )
+        );
+        return Result.isFailure(outcome)
+          ? yield* refused(testRefusal(outcome.failure, id))
+          : testLanded(id, outcome.success);
+      }
       case "rotate": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
         if (provider === undefined) return yield* absent(viewer, id);
