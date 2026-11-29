@@ -95,15 +95,21 @@ export const clerkEnv = (): Record<string, string> => ({
   PATCHY_PUBLIC_BASE_URL: PUBLIC_BASE_URL
 });
 
-const signJwt = (claims: Record<string, unknown>): string => {
-  const header = Buffer.from(
-    JSON.stringify({ alg: "RS256", typ: "JWT", kid: "patchy-offline" })
+const signJwt = (claims: Record<string, unknown>, header: Record<string, string> = {}): string => {
+  const encodedHeader = Buffer.from(
+    JSON.stringify({ alg: "RS256", typ: "JWT", kid: "patchy-offline", ...header })
   ).toString("base64url");
   const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
-  const content = `${header}.${payload}`;
+  const content = `${encodedHeader}.${payload}`;
   return `${content}.${sign("sha256", Buffer.from(content), privateKey).toString("base64url")}`;
 };
 
+/**
+ * A session token as Clerk issues it, signed by the offline key; `claims` override the defaults.
+ * Clerk heads every session token with its session category, `cat: "cl_B7d4PD111AAA"`, and since
+ * backend 3.28.0 a JWT without it is not a session token (`token-type-mismatch`); pass `header`
+ * to sign one that isn't.
+ */
 export const signSession = (
   claims: Partial<{
     sub: string;
@@ -115,21 +121,25 @@ export const signSession = (
     nbf: number;
     iss: string;
     azp: string | null;
-  }> = {}
+  }> = {},
+  header: Record<string, string> = { cat: "cl_B7d4PD111AAA" }
 ): string => {
   const now = Math.floor(Date.now() / 1_000);
-  return signJwt({
-    sub: "user_dev",
-    email: "dev@patchy.local",
-    name: "Patchy Dev",
-    sid: "sess_offline",
-    iat: now,
-    nbf: now,
-    exp: now + 60,
-    iss: `https://${FRONTEND_API_HOST}`,
-    azp: PUBLIC_BASE_URL,
-    ...claims
-  });
+  return signJwt(
+    {
+      sub: "user_dev",
+      email: "dev@patchy.local",
+      name: "Patchy Dev",
+      sid: "sess_offline",
+      iat: now,
+      nbf: now,
+      exp: now + 60,
+      iss: `https://${FRONTEND_API_HOST}`,
+      azp: PUBLIC_BASE_URL,
+      ...claims
+    },
+    header
+  );
 };
 
 /** SDK reads ClientUat alongside Session, and DevBrowser for development keys. */

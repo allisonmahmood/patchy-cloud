@@ -67,7 +67,7 @@ const harness = Effect.fn("test.preparation.harness")(function* ({
   yield* fs.writeFileString(path.join(root, "fixtures/shared-contacts.sql"), "");
   yield* fs.writeFileString(
     path.join(root, "patchy.config.ts"),
-    `import { defineConfig, table, t, members, posthog, sharedTable, sharedStore } from ${JSON.stringify(builders)};\n` +
+    `import { defineConfig, table, t, members, models, posthog, sharedTable, sharedStore } from ${JSON.stringify(builders)};\n` +
       'import { column } from "./fields.ts";\n' +
       `export default defineConfig({ name: "preparation-test", tier: ${tier}, tables: { notes: table("Notes identified by id.", { [column]: t.text() }) }, uses: ${uses} });\n`
   );
@@ -385,6 +385,40 @@ it.layer(NodeServices.layer)("DevPreparation.prepare", (it) => {
         notion: {},
         shared: {}
       });
+    })
+  );
+  it.effect("prepares a model role with no fixture, as one dev calls through the instance", () =>
+    Effect.gen(function* () {
+      const declaration = {
+        kind: "models" as const,
+        handle: "triage",
+        id: "conn_triage",
+        revision: 1
+      };
+      const { prepare } = yield* harness({
+        tier: 2,
+        uses: '{ triage: models("triage") }',
+        index: {
+          ...currentIndex,
+          uses: [
+            { alias: "triage", id: declaration.id, revision: 1, declaration, modelKind: "decision" }
+          ]
+        },
+        metadata: {
+          postgres: {},
+          posthog: {},
+          pidgeon: {},
+          attio: {},
+          imap: {},
+          github: {},
+          models: { triage: { declaration, snapshot: { version: 1, kind: "decision" } } },
+          shared: {}
+        }
+      });
+      const prepared = yield* prepare;
+      assert.deepStrictEqual(prepared.manifest.uses, { triage: declaration });
+      // Its calls are made for real on the instance, so dev starts with this machine's key.
+      assert.isTrue(Preparation.readsLive(prepared.metadata));
     })
   );
   it.effect("requires a directory for shared-store fixtures and preserves it while stamping", () =>

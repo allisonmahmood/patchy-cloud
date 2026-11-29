@@ -254,7 +254,10 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
     }
   };
 });
-const sleeping = Effect.fn("test.awaitSleeping")(function* (count: number, query: string | null = null) {
+const sleeping = Effect.fn("test.awaitSleeping")(function* (
+  count: number,
+  query: string | null = null
+) {
   const sql = yield* SqlClient.SqlClient;
   while (true) {
     const rows = yield* sql<{ count: number }>`SELECT count(*)::int AS count FROM pg_stat_activity

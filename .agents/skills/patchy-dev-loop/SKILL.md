@@ -158,8 +158,12 @@ Done when `pnpm dev status` exits 0.
   a decision, a line and a typed value, or how the call ended with its code. A
   marker in the request, such as `[fake:hang]`, `[fake:rate]` or
   `[fake:refuse]`, picks how it ends; `packages/integrations/src/models/Fake.ts`
-  lists them. Each call is a `[models]` line in `dev.log`. `patchy dev` refuses
-  a model role, so try a change to one by publishing.
+  lists them. Each call is a `[models]` line in `dev.log`. `patchy dev` calls
+  a role for real through the instance's dev model door, here the fake, as the
+  machine's person: `models.dev.calls.daily` a UTC day and
+  `models.dev.calls.perMinute` a minute each, refused `rate_limited` past them.
+  A refusal with no `details.sent` is an unknown outcome: the call may have
+  been sent, so retrying it can charge the company's key again.
   GitHub here is the person's development GitHub App: its `PATCHY_GITHUB_APP_*`
   settings in their dev.env reach the instance's server, and without them GitHub
   isn't offered. Its sign-in returns only to the callback the App registers, so

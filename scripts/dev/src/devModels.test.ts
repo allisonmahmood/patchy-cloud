@@ -1,6 +1,7 @@
 // @effect-diagnostics globalFetch:off -- the test watches the process's own fetch, which a source would use.
 import { assert, it } from "@effect/vitest";
-import { ModelsSource } from "@patchy/integrations";
+import { NodeCryptography } from "@patchy/core";
+import { Models, ModelsSource } from "@patchy/integrations";
 import * as FakeModels from "@patchy/integrations/models-fake";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -68,10 +69,79 @@ const call = (env: Record<string, string>) =>
         dispatch
       )
     );
-    return { generated, written, decided, sent: dispatch.attempt.sent };
+    // Azure OpenAI's stored credentials are its resource's name and key together.
+    const onResource = {
+      ...dispatch,
+      beforeSend: Effect.succeed(
+        Models.azureCredentials({ resource: "dev-resource", key: "stored-key" })
+      )
+    };
+    const resourced = yield* Effect.exit(
+      source.generate(
+        { provider: "azure-openai", model: "dev-writer" },
+        { input: "hello", maxOutputTokens: 16 },
+        onResource
+      )
+    );
+    const resourceDecided = yield* Effect.exit(
+      source.decide(
+        { provider: "azure-openai", model: "dev-decider" },
+        { input: "hello", questions: { spam: { type: "yesNo", instructions: "It is spam." } } },
+        onResource
+      )
+    );
+    // Bedrock's stored credentials are its region and access key, AWS's documented example.
+    const signed = {
+      ...dispatch,
+      beforeSend: Effect.succeed(
+        Models.bedrockCredentials({
+          region: "us-east-1",
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        })
+      )
+    };
+    const conversed = yield* Effect.exit(
+      source.generate(
+        { provider: "bedrock", model: "anthropic.claude-3-sonnet-20240229-v1:0" },
+        { input: "hello", maxOutputTokens: 16 },
+        signed
+      )
+    );
+    // OpenRouter names a model by its author and slug.
+    const routed = yield* Effect.exit(
+      source.generate(
+        { provider: "openrouter", model: "openai/gpt-5-mini" },
+        { input: "hello", maxOutputTokens: 16 },
+        dispatch
+      )
+    );
+    const routeDecided = yield* Effect.exit(
+      source.decide(
+        { provider: "openrouter", model: "typesafe/jev-1.14" },
+        { input: "hello", questions: { spam: { type: "yesNo", instructions: "It is spam." } } },
+        dispatch
+      )
+    );
+    return {
+      generated,
+      written,
+      decided,
+      resourced,
+      resourceDecided,
+      conversed,
+      routed,
+      routeDecided,
+      sent: dispatch.attempt.sent
+    };
   }).pipe(
     Effect.provide(
-      devModels.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))))
+      devModels.pipe(
+        Layer.provide([
+          ConfigProvider.layer(ConfigProvider.fromUnknown(env)),
+          NodeCryptography.layer
+        ])
+      )
     )
   );
 
@@ -83,7 +153,12 @@ it.effect("without the fake's address, a dev instance's model calls go nowhere",
     const exits: ReadonlyArray<Exit.Exit<unknown, unknown>> = [
       value.generated,
       value.written,
-      value.decided
+      value.decided,
+      value.resourced,
+      value.resourceDecided,
+      value.conversed,
+      value.routed,
+      value.routeDecided
     ];
     for (const exit of exits) {
       assert.isTrue(Exit.isFailure(exit));
@@ -105,11 +180,17 @@ it.effect("with an address off loopback, a dev instance doesn't start its model 
 it.effect("with the fake's loopback address, a dev instance calls only that", () =>
   Effect.gen(function* () {
     const { seen } = yield* watchingFetch(call({ PATCHY_DEV_MODELS_URL: "http://127.0.0.1:9" }));
-    // One request per call, each at its provider's documented path under the loopback origin.
+    // One request per call, each at its provider's documented path under the loopback origin,
+    // Bedrock's whatever its region.
     assert.deepStrictEqual(seen, [
       "http://127.0.0.1:9/v1/responses",
       "http://127.0.0.1:9/v1/messages",
-      "http://127.0.0.1:9/v1/decisions"
+      "http://127.0.0.1:9/v1/decisions",
+      "http://127.0.0.1:9/openai/v1/responses",
+      "http://127.0.0.1:9/openai/v1/decisions",
+      "http://127.0.0.1:9/model/anthropic.claude-3-sonnet-20240229-v1%3A0/converse",
+      "http://127.0.0.1:9/api/v1/chat/completions",
+      "http://127.0.0.1:9/api/alpha/decisions"
     ]);
   })
 );
@@ -128,4 +209,66 @@ it.effect(
         "/v1/messages"
       );
     }).pipe(Effect.scoped)
+);
+
+it.effect(
+  "with the fake running, a dev instance's Azure OpenAI calls answer from its resource's paths",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* FakeModels.start();
+      const value = yield* call({ PATCHY_DEV_MODELS_URL: fake.url });
+      assert.isTrue(Exit.isSuccess(value.resourced), String(value.resourced));
+      if (Exit.isSuccess(value.resourced))
+        assert.deepInclude(value.resourced.value, { text: 'Read 1 words, starting "hello".' });
+      assert.isTrue(Exit.isSuccess(value.resourceDecided), String(value.resourceDecided));
+      if (Exit.isSuccess(value.resourceDecided))
+        assert.deepStrictEqual(value.resourceDecided.value.usage.outputTokens, 0);
+      const azure = fake.entries.filter((entry) => entry.path.startsWith("/openai/v1/"));
+      assert.deepStrictEqual(
+        azure.map((entry) => entry.path),
+        ["/openai/v1/responses", "/openai/v1/decisions"]
+      );
+      for (const entry of azure) {
+        assert.include(entry.headers, "api-key");
+        assert.notInclude(entry.headers, "authorization");
+      }
+    }).pipe(Effect.scoped)
+);
+
+it.effect(
+  "with the fake running, a dev instance's Bedrock call answers from Converse, signed",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* FakeModels.start();
+      const value = yield* call({ PATCHY_DEV_MODELS_URL: fake.url });
+      assert.isTrue(Exit.isSuccess(value.conversed), String(value.conversed));
+      if (Exit.isSuccess(value.conversed))
+        assert.deepInclude(value.conversed.value, { text: 'Read 1 words, starting "hello".' });
+      const converse = fake.entries.find((entry) => entry.path.endsWith("/converse"));
+      assert.strictEqual(converse?.status, 200);
+      assert.includeMembers([...converse!.headers], ["authorization", "x-amz-date"]);
+    }).pipe(Effect.scoped)
+);
+
+it.effect("with the fake running, a dev instance's OpenRouter calls answer from its paths", () =>
+  Effect.gen(function* () {
+    const fake = yield* FakeModels.start();
+    const value = yield* call({ PATCHY_DEV_MODELS_URL: fake.url });
+    assert.isTrue(Exit.isSuccess(value.routed), String(value.routed));
+    if (Exit.isSuccess(value.routed))
+      assert.deepInclude(value.routed.value, { text: 'Read 1 words, starting "hello".' });
+    assert.isTrue(Exit.isSuccess(value.routeDecided), String(value.routeDecided));
+    if (Exit.isSuccess(value.routeDecided))
+      assert.deepStrictEqual(value.routeDecided.value.usage.outputTokens, 0);
+    const routed = fake.entries.filter((entry) => entry.path.startsWith("/api/"));
+    assert.deepStrictEqual(
+      routed.map((entry) => entry.path),
+      ["/api/v1/chat/completions", "/api/alpha/decisions"]
+    );
+    for (const entry of routed) {
+      assert.include(entry.headers, "authorization");
+      assert.notInclude(entry.headers, "http-referer");
+      assert.notInclude(entry.headers, "x-title");
+    }
+  }).pipe(Effect.scoped)
 );

@@ -23,8 +23,9 @@ import * as Fields from "./Fields.js";
  *
  * In task order: 1 Get it, what to make in the other system first, never marked done; 2 Paste
  * it, the credential's fields at answer width, secrets masked, or GitHub's sign-in; then any
- * sections a sign-in unlocks (GitHub's repositories); Name it, the fused `kind/` prefix; Once
- * connected, what it can and can't do and at most one caveat; Test and connect and Cancel.
+ * sections a sign-in unlocks (GitHub's repositories); Name it, the fused `kind/` prefix, where
+ * patches name it; Once connected, what it can and can't do and at most one caveat; Test and
+ * connect, or Connect where nothing is tested, and Cancel.
  */
 
 /** What an integration says to be connected; the frame draws all of it. */
@@ -73,8 +74,16 @@ export interface ConnectSpec {
    * `form` attribute, as GitHub's sign-in buttons do, so Enter in its fields never presses them.
    */
   readonly outside?: string;
-  /** Name it: an example handle and what a description might say. */
-  readonly name: { readonly example: string; readonly describe: string };
+  /**
+   * Name it: an example handle and what a description might say. Absent where patches never name
+   * it, as for a model provider, whose roles they name instead.
+   */
+  readonly name?: { readonly example: string; readonly describe: string };
+  /**
+   * Whether the one submit checks the credential before keeping it, as every integration's does
+   * unless it says `false`: then it reads Connect, never claiming a test.
+   */
+  readonly checks?: false;
   /**
    * Once connected: what patches read through it, whether builders' agents read it live while
    * they build, anything more it can do, what it never does, and at most one caveat. The frame
@@ -93,12 +102,12 @@ export interface ConnectSpec {
 
 /** The frame's one submit, which says "Testing…" while Patchy tests the credential. */
 const testAndConnect = button("Test and connect", { kind: "primary", pendingLabel: "Testing…" });
+const connectOnly = button("Connect", { kind: "primary", pendingLabel: "Connecting…" });
 
 /** The form fields a refusal can sit at on a connect page, by its spec. */
 export const shows = (spec: ConnectSpec): ReadonlyArray<View.Field> => [
   ...Fields.flat(spec.paste.fields).map((item) => item.field),
-  "handle",
-  "description"
+  ...(spec.name === undefined ? [] : (["handle", "description"] as const))
 ];
 
 /** 1 Get it: the steps in the other system, then what to set or have. */
@@ -123,7 +132,7 @@ const getIt = (spec: NonNullable<ConnectSpec["getIt"]>) =>
 /** Name it: the handle behind its fixed prefix, then the optional description. */
 const nameIt = (
   integration: View.Integration,
-  spec: ConnectSpec["name"],
+  spec: NonNullable<ConnectSpec["name"]>,
   submitted: Fields.Submitted,
   refusal: View.Notice | undefined,
   /** Whether a refused field here can take focus: not while the section waits locked. */
@@ -173,14 +182,14 @@ const nameIt = (
  * `/settings/integrations/connect/:integration`: the integration's connect page in the shared
  * frame. A refused submit keeps everything typed except secrets; a refusal about a field reads
  * under it, any other right above Test and connect, in focus. Cancel goes `back` to where the
- * integration was chosen.
+ * integration was chosen, the page the parent link names.
  */
 export const render = (input: {
   readonly integration: View.Integration;
   readonly spec: ConnectSpec;
   readonly submitted: Fields.Submitted;
   readonly notice?: View.Notice;
-  readonly back: string;
+  readonly back: { readonly label: string; readonly href: string };
 }): Template => {
   const { integration, spec, submitted, notice } = input;
   const refusal =
@@ -200,11 +209,9 @@ export const render = (input: {
   const choose = spec.choose?.(submitted, notice) ?? [];
   // Name it waits until the server says there's something to submit.
   const waiting = spec.ready === false;
+  const submit = spec.checks === false ? connectOnly : testAndConnect;
   return flowPage({
-    parent: {
-      label: input.back === View.indexPath ? "Integrations" : "Connect an integration",
-      href: input.back
-    },
+    parent: input.back,
     mark: productMark(integration.mark, { large: true }),
     title: `Connect ${integration.label}`,
     form: {
@@ -218,16 +225,20 @@ export const render = (input: {
         body: `${Fields.renderAll(spec.paste.fields, submitted, notice)}${spec.paste.after?.(submitted, notice) ?? ""}`
       },
       ...choose,
-      {
-        title: "Name it",
-        body: nameIt(integration, spec.name, submitted, notice, !waiting),
-        locked: waiting
-      }
+      ...(spec.name === undefined
+        ? []
+        : [
+            {
+              title: "Name it",
+              body: nameIt(integration, spec.name, submitted, notice, !waiting),
+              locked: waiting
+            }
+          ])
     ],
     outcome: `${once}${refusal}`,
     // Test and connect opens once there's something to submit.
     submit: `${
-      waiting ? `<fieldset class="fieldset" disabled>${testAndConnect}</fieldset>` : testAndConnect
-    }${linkButton("Cancel", input.back, { kind: "quiet" })}`
+      waiting ? `<fieldset class="fieldset" disabled>${submit}</fieldset>` : submit
+    }${linkButton("Cancel", input.back.href, { kind: "quiet" })}`
   });
 };

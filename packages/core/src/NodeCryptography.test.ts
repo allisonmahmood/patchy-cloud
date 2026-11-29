@@ -1,6 +1,7 @@
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { describe, expect, it } from "@effect/vitest";
 import * as Digest from "effect/crypto/Digest";
+import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Cryptography from "./Cryptography.js";
@@ -66,6 +67,16 @@ describe("formats", () => {
       expect(yield* random.uuidV7()).toMatch(
         /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
       );
+    }).pipe(Effect.provide(NodeCryptography.layer))
+  );
+
+  it.effect("provides Effect's Mac, as a signer takes it, computing RFC 4231's HMAC-SHA256", () =>
+    Effect.gen(function* () {
+      const mac = yield* Mac.Mac;
+      const key = yield* Mac.key(Mac.hmacSha256, new TextEncoder().encode("Jefe"));
+      expect(
+        hex(yield* mac.sign(key, new TextEncoder().encode("what do ya want for nothing?")))
+      ).toBe("5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
     }).pipe(Effect.provide(NodeCryptography.layer))
   );
 });

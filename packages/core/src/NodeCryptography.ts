@@ -1,8 +1,9 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Cryptography's Node implementation: the one place production code reaches node:crypto.
 /**
  * `Cryptography` over `node:crypto`. Bun implements the same module; a Web Crypto implementation
- * would replace this file and nothing else. `layer` also provides Effect's own `SecureRandom` and
- * `Digest`, on the runtime's Web Crypto, so it is the one crypto layer a host provides.
+ * would replace this file and nothing else. `layer` also provides Effect's own `SecureRandom`,
+ * `Digest` and `Mac`, on the runtime's Web Crypto, so it is the one crypto layer a host provides;
+ * Effect's Amazon Bedrock client signs requests with `Digest` and `Mac`.
  */
 // oxlint-disable-next-line no-restricted-imports -- Cryptography's Node implementation.
 import {
@@ -20,6 +21,7 @@ import {
 } from "node:crypto";
 import { Buffer } from "node:buffer";
 import * as Digest from "effect/crypto/Digest";
+import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -132,5 +134,6 @@ export const make = Cryptography.Cryptography.of({
 export const layer = Layer.mergeAll(
   Layer.succeed(Cryptography.Cryptography, make),
   SecureRandom.layerWebCrypto,
-  Digest.layerWebCrypto
+  Digest.layerWebCrypto,
+  Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto))
 );

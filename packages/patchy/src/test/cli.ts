@@ -52,6 +52,7 @@ import { generate as generatePostHog } from "../../../integrations/src/posthog/G
 import { generate as generatePidgeon } from "../../../integrations/src/pidgeon/Generate.js";
 import { generate as generateAttio } from "../../../integrations/src/attio/Generate.js";
 import { generate as generateImap } from "../../../integrations/src/imap/Generate.js";
+import { generate as generateModels } from "../../../integrations/src/models/Generate.js";
 import { starterFiles } from "../initProject.js";
 import toolchain from "../toolchain.json" with { type: "json" };
 import { embeddedFontFace, lookRevision, readLookFixture } from "../../../../test/look-fixtures.js";
@@ -404,6 +405,25 @@ export const projectConnections = {
       description: "Synthetic invoices mailbox",
       status: "connected",
       hint: "patchy add imap/invoices"
+    },
+    {
+      id: "conn-triage",
+      handle: "triage",
+      integration: "models",
+      description: "Routes requests",
+      status: "connected",
+      kind: "decision",
+      hint: "patchy add models/triage"
+    },
+    {
+      id: "conn-writer",
+      handle: "writer",
+      integration: "models",
+      description: "Writes replies",
+      status: "disconnected",
+      reason: "not_connected",
+      kind: "text",
+      hint: "Its model provider is paused. Ask an administrator to resume the provider at /settings/integrations/models."
     }
   ]
 };
@@ -476,12 +496,14 @@ export const generateProjectResponse = (
     id: string;
     revision: number;
     declaration: (typeof GenerateRequest.Type)["manifest"]["uses"][string];
+    modelKind?: "decision" | "text";
   }> = [];
   const postgres: Record<string, (typeof DeclarationMetadata.Type)["postgres"][string]> = {};
   const posthog: Record<string, (typeof DeclarationMetadata.Type)["posthog"][string]> = {};
   const pidgeon: Record<string, (typeof DeclarationMetadata.Type)["pidgeon"][string]> = {};
   const attio: Record<string, (typeof DeclarationMetadata.Type)["attio"][string]> = {};
   const imap: Record<string, (typeof DeclarationMetadata.Type)["imap"][string]> = {};
+  const models: Record<string, (typeof DeclarationMetadata.Type)["models"][string]> = {};
   const sharedMetadata: Record<string, (typeof DeclarationMetadata.Type)["shared"][string]> = {};
   const shared: Record<string, string> = {};
   const connections: Record<string, string> = {};
@@ -631,6 +653,27 @@ export const generateProjectResponse = (
       skills.add("patchy-imap");
       continue;
     }
+    if (declaration.kind === "models") {
+      // As `projectConnections` lists them: `triage` decides, `writer` writes.
+      const kind = declaration.handle === "triage" ? ("decision" as const) : ("text" as const);
+      const stamp = { ...declaration, id: `conn-${declaration.handle}`, revision: 1 };
+      const snapshot = { version: 1 as const, kind };
+      models[alias] = { declaration: stamp, snapshot };
+      const generated = generateModels(stamp, snapshot);
+      files.push(
+        { path: `patchy/_generated/uses/${alias}.ts`, contents: generated.client },
+        { path: `patchy/_generated/context/${alias}.md`, contents: generated.context }
+      );
+      connections[alias] = `./uses/${alias}.js`;
+      uses.push({
+        alias,
+        id: stamp.id,
+        revision: stamp.revision,
+        declaration: stamp,
+        modelKind: kind
+      });
+      continue;
+    }
     if (declaration.kind !== "postgres") throw new Error("Unexpected fixture declaration.");
     const stamp = { ...declaration, id: "conn-sales", revision: 1 };
     const snapshot = {
@@ -691,7 +734,7 @@ export const generateProjectResponse = (
       attio,
       imap,
       github: {},
-      models: {},
+      models,
       notion: {},
       shared: sharedMetadata
     },

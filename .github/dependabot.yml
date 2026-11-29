@@ -25,6 +25,10 @@ updates:
       effect:
         patterns:
           - effect
+          - "@effect/ai-amazon-bedrock"
+          - "@effect/ai-anthropic"
+          - "@effect/ai-openai"
+          - "@effect/ai-openai-compat"
           - "@effect/platform-node"
           - "@effect/sql-pg"
           - "@effect/sql-pglite"

@@ -32,11 +32,13 @@ export const Prepared = Schema.Struct({
 export type Prepared = typeof Prepared.Type;
 
 /**
- * Whether dev reads a declared connection through the instance, and so needs this machine's key
- * (ADR-0013): PostHog's, Pidgeon's, Attio's, IMAP's, GitHub's and Notion's have no fixture.
+ * Whether dev reaches a declared connection through the instance, and so needs this machine's key
+ * (ADR-0013): PostHog's, Pidgeon's, Attio's, IMAP's, GitHub's and Notion's have no fixture, and a
+ * model role's calls are made for real.
  */
 export const readsLive = (metadata: Prepared["metadata"]) =>
-  Object.keys(metadata.posthog).length +
+  Object.keys(metadata.models).length +
+    Object.keys(metadata.posthog).length +
     Object.keys(metadata.pidgeon).length +
     Object.keys(metadata.attio).length +
     Object.keys(metadata.imap).length +
@@ -98,13 +100,8 @@ export const prepare = Effect.fn("DevPreparation.prepare")(function* (
         const refused = lowerTierUses(unresolved);
         if (refused !== undefined) return yield* refused;
         for (const [alias, declaration] of Object.entries(unresolved.uses)) {
-          // Dev has no door to a model role yet, and inventing a model's answers would mislead.
-          if (declaration.kind === "models")
-            return yield* new LocalError({
-              code: "invalid_manifest",
-              message: `patchy dev can't call model roles yet, so it can't run "${alias}". Publish the patch to try its role.`
-            });
-          // PostHog, Pidgeon, Attio, IMAP and GitHub have no fixture: dev reads the real connection.
+          // PostHog, Pidgeon, Attio, IMAP, GitHub and Notion have no fixture: dev reads the real
+          // connection. A model role has none either: dev calls the real role.
           if (
             declaration.kind !== "postgres" &&
             declaration.kind !== "sharedTable" &&

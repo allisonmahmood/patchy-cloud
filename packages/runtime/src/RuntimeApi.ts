@@ -88,7 +88,8 @@ const forEachBodyChunk = Effect.fn("RuntimeApi.forEachBodyChunk")(function* (
 /** Count actual bytes, not Content-Length, and stop collecting before decoding an overflow. */
 export const readText = Effect.fn("RuntimeApi.readText")(function* (
   maxBytes: number,
-  limitId: RuntimeBodyLimitId
+  /** The bound read under: a runtime call's, or a `patchy dev` model call's. */
+  limitId: RuntimeBodyLimitId | "models.ingress.bytes"
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (Number(request.headers["content-length"]) > maxBytes)

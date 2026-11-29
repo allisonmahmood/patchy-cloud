@@ -10,5 +10,6 @@ export * as AttioOperations from "./attio/Operations.js";
 export * as ImapDev from "./imap/Dev.js";
 export * as NotionOperations from "./notion/Operations.js";
 export * as GithubOperations from "./github/Operations.js";
+export * as ModelsDev from "./models/Dev.js";
 
 export { readHandlers } from "./DevReadHandlers.js";

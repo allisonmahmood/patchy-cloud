@@ -1136,16 +1136,22 @@ const share = Command.make(
                 yield* Output.warn(`Warning: ${warning}`);
             }),
           Add: ({ email }) =>
-            client.addGuest({ params: { patchId }, payload: new GuestRequest({ email }) }).pipe(
-              Effect.catch((error) => refused(error, "Sharing failed.")),
-              Effect.flatMap((added) =>
-                Output.report(encodeGuestShared(added), [
-                  `Shared with ${guestLine(added.guest)}`,
-                  `They open it as themselves at ${added.address}. Patchy sends nothing, so send them the link.`,
-                  `Patch ID: ${added.patchId}`
-                ])
-              )
-            ),
+            client
+              .addGuest({
+                params: { patchId },
+                query: { integrations: Api.decodable },
+                payload: new GuestRequest({ email })
+              })
+              .pipe(
+                Effect.catch((error) => refused(error, "Sharing failed.")),
+                Effect.flatMap((added) =>
+                  Output.report(encodeGuestShared(added), [
+                    `Shared with ${guestLine(added.guest)}`,
+                    `They open it as themselves at ${added.address}. Patchy sends nothing, so send them the link.`,
+                    `Patch ID: ${added.patchId}`
+                  ])
+                )
+              ),
           Remove: ({ guest }) =>
             client.removeGuest({ params: { patchId, guest } }).pipe(
               Effect.catch((error) => refused(error, "Removing the guest failed.")),
