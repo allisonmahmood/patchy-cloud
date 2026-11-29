@@ -21,7 +21,7 @@ overrides:
   '@effect/tsgo': 0.68.1
 
 patchedDependencies:
-  '@tanstack/hotkeys@0.27.1': 8c7afdc2812d563cc2dc8586a53b7c8114c0294564f208dc1ab496085abdae5c
+  '@tanstack/hotkeys@0.36.0': dbf7e1d3227e62e637fa9ed61484cc388a9281f2d5b788491ab14bbf21dd5449
   exit-hook@5.1.0: 8dd3dcebff21c8a0a22d00292ddb88036daf68fa2d6e522e8d802fde6fdd5cb8
 
 importers:
@@ -379,8 +379,8 @@ importers:
         version: 6.0.0
     devDependencies:
       '@tanstack/hotkeys':
-        specifier: 0.27.1
-        version: 0.27.1(patch_hash=8c7afdc2812d563cc2dc8586a53b7c8114c0294564f208dc1ab496085abdae5c)
+        specifier: 0.36.0
+        version: 0.36.0(patch_hash=dbf7e1d3227e62e637fa9ed61484cc388a9281f2d5b788491ab14bbf21dd5449)
       '@types/css-tree':
         specifier: ^3.2.0
         version: 3.2.0
@@ -716,11 +716,11 @@ importers:
         specifier: workspace:*
         version: link:../serving
       '@tanstack/hotkeys':
-        specifier: 0.27.1
-        version: 0.27.1(patch_hash=8c7afdc2812d563cc2dc8586a53b7c8114c0294564f208dc1ab496085abdae5c)
+        specifier: 0.36.0
+        version: 0.36.0(patch_hash=dbf7e1d3227e62e637fa9ed61484cc388a9281f2d5b788491ab14bbf21dd5449)
       '@tanstack/preact-hotkeys':
-        specifier: 0.21.1
-        version: 0.21.1(preact@11.2.0)
+        specifier: 0.24.6
+        version: 0.24.6(preact@11.2.0)
       '@types/css-tree':
         specifier: ^3.2.0
         version: 3.2.0
@@ -2144,12 +2144,12 @@ packages:
   '@stablelib/base64@1.0.1':
     resolution: {integrity: sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ==}
 
-  '@tanstack/hotkeys@0.27.1':
-    resolution: {integrity: sha512-ZgZWw1jcAYwukEwF9Fk7JQSLh4dunfI5ElP48/YoRFBnXqtMwP9MmTKazMKcyW6tOLYZ1gx9bWe9KfQdPuRZMA==}
+  '@tanstack/hotkeys@0.36.0':
+    resolution: {integrity: sha512-kgpt1ri0zpEJ6zAzPtngKDhxU/SWRnMGTb/Re/5iJyXKO9+D6fn7+vvJNYFEnD2ss+oZDTUFAS87NwoFcfYUWw==}
     engines: {node: '>=20'}
 
-  '@tanstack/preact-hotkeys@0.21.1':
-    resolution: {integrity: sha512-OwBR/nga/lyODH86F84Hs1Nqc4l3BzSGxJWw26w7eaCfzp7T4J4c6C0wsTxd02OBDgCX3RYoybDEt/9Hua0bpQ==}
+  '@tanstack/preact-hotkeys@0.24.6':
+    resolution: {integrity: sha512-CQYVjpsg/lUl2lqiyErUB6RYpMA5o1eoEYLeW/TuPUfpVf+IGaIYfSp+Oprjicb1haIJGJkpKdydFoNoHgtRJA==}
     engines: {node: '>=20'}
     peerDependencies:
       preact: '>=10.5.2'
@@ -4046,11 +4046,11 @@ snapshots:
 
   '@stablelib/base64@1.0.1': {}
 
-  '@tanstack/hotkeys@0.27.1(patch_hash=8c7afdc2812d563cc2dc8586a53b7c8114c0294564f208dc1ab496085abdae5c)': {}
+  '@tanstack/hotkeys@0.36.0(patch_hash=dbf7e1d3227e62e637fa9ed61484cc388a9281f2d5b788491ab14bbf21dd5449)': {}
 
-  '@tanstack/preact-hotkeys@0.21.1(preact@11.2.0)':
+  '@tanstack/preact-hotkeys@0.24.6(preact@11.2.0)':
     dependencies:
-      '@tanstack/hotkeys': 0.27.1(patch_hash=8c7afdc2812d563cc2dc8586a53b7c8114c0294564f208dc1ab496085abdae5c)
+      '@tanstack/hotkeys': 0.36.0(patch_hash=dbf7e1d3227e62e637fa9ed61484cc388a9281f2d5b788491ab14bbf21dd5449)
       preact: 11.2.0
 
   '@tanstack/query-core@5.104.0': {}
