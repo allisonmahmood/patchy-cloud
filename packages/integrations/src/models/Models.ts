@@ -248,6 +248,22 @@ export const capabilities = {
 export const serves = (provider: Provider, kind: ModelRoleKind): boolean =>
   Object.hasOwn(capabilities[provider], kind);
 
+const table: {
+  readonly [P in Provider]: { readonly [K in ModelRoleKind]?: Pick<Capability, "models"> };
+} = capabilities;
+/**
+ * The models a provider documents for a kind of role, where it lists them, as OpenAI does for
+ * decisions; undefined where any model it serves will do, or where a model's name can't say,
+ * as an Azure deployment's can't.
+ */
+export const listedModels = (
+  provider: Provider,
+  kind: ModelRoleKind
+): ReadonlyArray<string> | undefined => {
+  const models = table[provider][kind]?.models;
+  return models === undefined || models === "any" ? undefined : models;
+};
+
 /** Every kind of connection the store keeps: the public integrations and the providers. */
 export type Kind = Integration | Provider;
 
@@ -335,9 +351,10 @@ export const readAzureCredentials = (sealed: Redacted.Redacted<string>) =>
 /**
  * An AWS region code, such as `us-east-1` or `us-gov-west-1`: the form of every region Bedrock's
  * endpoints page lists, each served at `bedrock-runtime.<region>.amazonaws.com`. An admin picks
- * a region, never a host.
+ * a region, never a host. China's `cn-` regions are served at `amazonaws.com.cn`, so they aren't
+ * one; the European Sovereign Cloud's and the ISO partitions' codes aren't in this form at all.
  */
-export const Region = Schema.String.check(Schema.isPattern(/^[a-z]{2}(-gov)?-[a-z]+-\d+$/));
+export const Region = Schema.String.check(Schema.isPattern(/^(?!cn-)[a-z]{2}(-gov)?-[a-z]+-\d+$/));
 
 /**
  * What an admin connects Amazon Bedrock with, sealed together as one provider's credentials: the
@@ -361,9 +378,6 @@ const BedrockFields = Schema.Struct({
   secretAccessKey: Schema.String
 });
 const encodeFields = Schema.encodeSync(Schema.fromJsonString(BedrockFields));
-const decodeKeyId = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ accessKeyId: Schema.String }))
-);
 
 /**
  * Bedrock's three values as the one sealed string a provider keeps, as an admin typed them:
@@ -376,23 +390,99 @@ export const bedrockCredentials = (fields: typeof BedrockFields.Type): Redacted.
 export const readBedrockCredentials = (credentials: Redacted.Redacted<string>) =>
   decodeBedrock(Redacted.value(credentials));
 
+/** A key as a request header carries it: 1 to 512 printable characters, no spaces or breaks. */
+const isKey = (value: string) => /^[\x21-\x7e]{1,512}$/.test(value);
+const isRegion = Schema.is(Region);
+const isResource = Schema.is(AzureResource);
+const decodeAzureFields = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ resource: Schema.String, key: Schema.String }))
+);
+const decodeBedrockFields = Schema.decodeUnknownOption(Schema.fromJsonString(BedrockFields));
+
+/** Where a provider's calls go besides its key: an Azure OpenAI resource or a Bedrock region. */
+export interface Destination {
+  readonly value: "resource" | "region";
+  /** Its name; undefined where the stored credentials don't say, which Replace key refuses. */
+  readonly name: string | undefined;
+}
+
+// Read as stored, by no rule of today's form: a name an older release took is still the one kept.
+const readResource = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ resource: Schema.NonEmptyString }))
+);
+const readRegion = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ region: Schema.NonEmptyString }))
+);
+
+/**
+ * Where a provider's credentials send its roles' input, which Replace key keeps: a new key would
+ * otherwise move it to another resource or region without anyone choosing that. None for a
+ * provider whose key alone decides; for one whose credentials don't say, a destination without
+ * a name, never none.
+ */
+export const destinationOf = (
+  provider: Provider,
+  credentials: Redacted.Redacted<string>
+): Destination | undefined => {
+  const stored = Redacted.value(credentials);
+  switch (provider) {
+    case "azure-openai":
+      return {
+        value: "resource",
+        name: Option.getOrUndefined(Option.map(readResource(stored), (read) => read.resource))
+      };
+    case "bedrock":
+      return {
+        value: "region",
+        name: Option.getOrUndefined(Option.map(readRegion(stored), (read) => read.region))
+      };
+    default:
+      return undefined;
+  }
+};
+
+/** Which of a provider's values a refusal is about, so the form says it under that field. */
+export type CredentialsValue = "key" | "resource" | "region" | "accessKeyId" | "secretAccessKey";
+/** Why credentials aren't ones their provider takes, and which value it is about. */
+export interface CredentialsProblem {
+  readonly reason: "form" | "temporary";
+  readonly value: CredentialsValue;
+}
+
 /**
  * Why credentials aren't ones their provider takes, or undefined when they are, before they are
- * kept and as the check on connect reads them. OpenAI's, Anthropic's and OpenRouter's are a key,
- * read only by the provider. Azure OpenAI's name a resource as Azure does, with a key, or are `form`. Bedrock's
- * are its three values, `temporary` for an access key from AWS STS and `form` for anything else.
+ * kept and as the check on connect reads them. OpenAI's, Anthropic's and OpenRouter's are a key a
+ * request header can carry, read only by the provider. Azure OpenAI's name a resource as Azure
+ * does, with such a key. Bedrock's are its three values, `temporary` for an access key from AWS
+ * STS and `form` for anything else. Each names the first value at fault.
  */
 export const credentialsProblem = (
   provider: Provider,
   credentials: Redacted.Redacted<string>
-): "form" | "temporary" | undefined => {
-  if (provider === "azure-openai")
-    return Option.isSome(readAzureCredentials(credentials)) ? undefined : "form";
-  if (provider !== "bedrock" || Option.isSome(readBedrockCredentials(credentials)))
-    return undefined;
-  return Option.exists(decodeKeyId(Redacted.value(credentials)), ({ accessKeyId }) =>
-    accessKeyId.startsWith("ASIA")
-  )
-    ? "temporary"
-    : "form";
+): CredentialsProblem | undefined => {
+  const form = (value: CredentialsValue): CredentialsProblem => ({ reason: "form", value });
+  switch (provider) {
+    case "openai":
+    case "anthropic":
+    case "openrouter":
+      return isKey(Redacted.value(credentials)) ? undefined : form("key");
+    case "azure-openai": {
+      const typed = Option.getOrUndefined(decodeAzureFields(Redacted.value(credentials)));
+      if (typed === undefined || !isResource(typed.resource)) return form("resource");
+      if (!isKey(typed.key)) return form("key");
+      return Option.isSome(readAzureCredentials(credentials)) ? undefined : form("resource");
+    }
+    case "bedrock": {
+      if (Option.isSome(readBedrockCredentials(credentials))) return undefined;
+      const typed = Option.getOrUndefined(decodeBedrockFields(Redacted.value(credentials)));
+      if (typed === undefined) return form("region");
+      // A temporary key is named as one first: no other value would make it work.
+      if (typed.accessKeyId.startsWith("ASIA"))
+        return { reason: "temporary", value: "accessKeyId" };
+      if (!isRegion(typed.region)) return form("region");
+      if (!/^\w{16,128}$/.test(typed.accessKeyId)) return form("accessKeyId");
+      // Each value in form, the three together aren't: something beside them, read with the region.
+      return /\S/.test(typed.secretAccessKey) ? form("region") : form("secretAccessKey");
+    }
+  }
 };

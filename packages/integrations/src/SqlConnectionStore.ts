@@ -8,6 +8,7 @@ import {
   ImapSnapshot,
   integrations,
   type Integration,
+  type ModelRoleKind,
   ModelsSnapshot,
   PidgeonSnapshot,
   PostHogSnapshot
@@ -57,7 +58,10 @@ import {
   ModelProvider,
   ModelsConnection,
   ModelsUnavailable,
+  ModelNotServed,
   PidgeonConnection,
+  ProviderDestinationFixed,
+  ProviderDestinationUnreadable,
   PostgresConnection,
   PostHogConnection,
   ProviderInUse,
@@ -83,6 +87,42 @@ import * as GithubFlows from "./github/Flows.js";
 import * as Models from "./models/Models.js";
 
 const isDescription = Schema.is(Description);
+/**
+ * A role as its Edit was drawn from it: its mapping, description, guest block and audience. Any
+ * change to one of them, by anyone, makes a form drawn before it stale.
+ */
+const encodeRevision = Schema.encodeSync(
+  Schema.fromJsonString(
+    Schema.Tuple([
+      Schema.String,
+      Schema.String,
+      Schema.String,
+      Schema.Boolean,
+      Schema.NullOr(Schema.Array(Schema.String))
+    ])
+  )
+);
+/** An audience's teams sorted and once each, or null for the company's. */
+const teamIdsOf = (audience: ConnectionStore.Audience) =>
+  audience.kind === "company" ? null : [...new Set(audience.teamIds)].sort();
+/** Whether two lists hold the same ids, in any order and however often. */
+const sameIds = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) => {
+  const [left, right] = [[...new Set(a)].sort(), [...new Set(b)].sort()];
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+};
+/** Whether two audiences admit the same people: the company, or the same teams in any order. */
+const sameAudience = (a: ConnectionStore.Audience, b: ConnectionStore.Audience) => {
+  const [left, right] = [teamIdsOf(a), teamIdsOf(b)];
+  return left === null || right === null ? left === right : sameIds(left, right);
+};
+const revisionOf = (role: ModelsConnection, audience: ConnectionStore.Audience) =>
+  encodeRevision([
+    role.role.providerId,
+    role.role.model,
+    role.description,
+    role.blockGuests,
+    teamIdsOf(audience)
+  ]);
 const decodeMetadata = Schema.decodeUnknownEffect(Metadata);
 const encodePostgresSnapshot = Schema.encodeSync(Schema.fromJsonString(Snapshot));
 const encodePostHogSnapshot = Schema.encodeSync(Schema.fromJsonString(PostHogSnapshot));
@@ -1423,9 +1463,14 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           return yield* new GithubConnection.SignInRequired({});
         return { flow: flow.value, who: flow.value.signedIn.value };
       });
-    /** The admin check, which locks the company first, as every change that consumes a flow does. */
-    const githubAdmin = (input: { readonly companyId: string; readonly userId: string }) =>
+    /**
+     * The admin check, which locks the company first, as every change that consumes a GitHub flow
+     * does and every Models write does: whoever stopped being an active admin since their page was
+     * drawn changes nothing.
+     */
+    const administrator = (input: { readonly companyId: string; readonly userId: string }) =>
       Users.lockAdministrator({ companyId: input.companyId, actorId: input.userId }).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
         Effect.catchTags({
           RoleForbidden: (cause) =>
             Effect.fail(new ConnectionStore.ConnectionAdministrationDenied({ cause }))
@@ -1510,7 +1555,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           return yield* githubSaved(
             input,
             Effect.gen(function* () {
-              yield* githubAdmin(input);
+              yield* administrator(input);
               const held = yield* GithubClaims.consumeFlow({
                 id: flow.id,
                 companyId: input.companyId,
@@ -1724,7 +1769,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       return yield* githubSaved(
         input,
         Effect.gen(function* () {
-          yield* githubAdmin(input);
+          yield* administrator(input);
           const held = yield* GithubClaims.consumeFlow({
             id: flow.id,
             companyId: input.companyId,
@@ -1776,7 +1821,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       const saved = yield* githubSaved(
         input,
         Effect.gen(function* () {
-          yield* githubAdmin(input);
+          yield* administrator(input);
           const held = yield* GithubClaims.consumeFlow({
             id: flow.id,
             companyId: input.companyId,
@@ -2087,13 +2132,16 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     );
     const liveOwners = SqlSchema.findAll({
       Request: Schema.Struct({ companyId: Schema.String, id: Schema.String }),
-      Result: Schema.Struct({ name: Schema.String, ownerId: Schema.String }),
-      execute: ({ companyId, id }) => sql`SELECT DISTINCT p.name, p.owner_user_id AS "ownerId"
+      Result: Schema.Struct({ id: Schema.String, name: Schema.String, ownerId: Schema.String }),
+      execute: ({ companyId, id }) => sql`SELECT DISTINCT p.id, p.name, p.owner_user_id AS "ownerId"
         FROM ${declarations(companyId)} AND ${live} AND v.id = p.current_version_id
           AND declaration.value->>'id' = ${id}
         ORDER BY p.name`
     });
-    /** The live patches declaring the connection whose owners `current` admits and `next` doesn't. */
+    /**
+     * The live patches declaring the connection whose owners `current` admits and `next` doesn't,
+     * by id and name.
+     */
     const cutOff = Effect.fn("ConnectionStore.cutOff")(function* (
       companyId: string,
       id: string,
@@ -2111,7 +2159,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           const owner = teams.get(patch.ownerId) ?? [];
           return Teams.admits(current, owner) && !Teams.admits(next, owner);
         })
-        .map((patch) => patch.name);
+        .map((patch) => ({ id: patch.id, name: patch.name }));
     });
     const setAudience = Effect.fn("ConnectionStore.setAudience")(
       function* (
@@ -2147,7 +2195,10 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             // A publish holds the company row while it checks build access, so this sees it.
             const stopped = yield* cutOff(input.companyId, input.id, previous, selected);
             if (stopped.length > 0 && input.acknowledged !== true)
-              return yield* new ConnectionStore.ConnectionCutsOff({ patches: stopped });
+              return yield* new ConnectionStore.ConnectionCutsOff({
+                patches: stopped.map((patch) => patch.name),
+                ids: stopped.map((patch) => patch.id)
+              });
             yield* sql`DELETE FROM connection_team_grants WHERE connection_id = ${input.id}`;
             // The grant's foreign key refuses a team that isn't the company's, or was just deleted.
             for (const teamId of ids)
@@ -2415,6 +2466,20 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       return row?.integration === "models" ? row : undefined;
     });
 
+    /**
+     * Refuses a model no role on the provider may name (`Models.ineligible`, with its reason), or
+     * one the provider doesn't list for the kind, where it lists them: the check a role's model
+     * meets when it is made, moved or edited.
+     */
+    const servedModel = (provider: Models.Provider, kind: ModelRoleKind, model: string) => {
+      const unmapped = Models.ineligible(provider, model);
+      if (unmapped !== undefined)
+        return Effect.fail(new InvalidModelId({ provider, reason: unmapped }));
+      const listed = Models.listedModels(provider, kind);
+      return listed === undefined || listed.includes(model)
+        ? Effect.void
+        : Effect.fail(new ModelNotServed({ kind, models: listed }));
+    };
     const providers = Effect.fn("ConnectionStore.providers")(
       function* (companyId: string) {
         if (!models) return yield* new ModelsUnavailable({});
@@ -2518,7 +2583,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         if (problem !== undefined)
           return yield* new InvalidProviderCredentials({
             provider: input.provider,
-            reason: problem
+            ...problem
           });
         const handle = input.handle ?? "main";
         if (!Companies.isHandle(handle)) return yield* new InvalidConnectionHandle({});
@@ -2530,6 +2595,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         // A provider has no description, audience or guest setting of its own: its roles do.
         return yield* reportedTransaction(
           Effect.gen(function* () {
+            yield* administrator(input);
             const inserted = yield* sql`INSERT INTO connections
               (id, company_id, integration, handle, description, mode, status, display, credentials,
                 key_id, credential_revision, metadata_revision, created_by)
@@ -2558,10 +2624,14 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         if (!Companies.isHandle(input.handle)) return yield* new InvalidConnectionHandle({});
         if (!isDescription(input.description)) return yield* new InvalidConnectionDescription({});
         if (!Models.isModelId(input.model)) return yield* new InvalidModelId({});
+        const audience = input.audience ?? { kind: "company" };
+        if (audience.kind === "teams" && audience.teamIds.length === 0)
+          return yield* new ConnectionStore.InvalidConnectionAudience({});
         const identity = { ...input, id: yield* cryptography.internalId("conn") };
         const now = yield* Clock.currentTimeMillis;
         return yield* reportedTransaction(
           Effect.gen(function* () {
+            yield* administrator(input);
             // Its provider's lock keeps it from being deleted while the role is made.
             const provider = yield* providerOf(
               { companyId: input.companyId, id: input.providerId },
@@ -2569,20 +2639,26 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             );
             if (!Models.serves(provider.integration, input.kind))
               return yield* new RoleKindUnsupported({ kind: input.kind });
-            const unmapped = Models.ineligible(provider.integration, input.model);
-            if (unmapped !== undefined)
-              return yield* new InvalidModelId({
-                provider: provider.integration,
-                reason: unmapped
-              });
+            yield* servedModel(provider.integration, input.kind, input.model);
             // A role holds no credential; its provider does.
             const inserted = yield* sql`INSERT INTO connections
               (id, company_id, integration, handle, description, mode, status, display, credentials,
-                key_id, credential_revision, metadata_revision, created_by)
+                key_id, credential_revision, metadata_revision, created_by, audience_kind,
+                block_guests)
               VALUES (${identity.id}, ${input.companyId}, 'models', ${input.handle},
-                ${input.description}, 'company', 'connected', '{}', '', '', 1, 1, ${input.userId})
+                ${input.description}, 'company', 'connected', '{}', '', '', 1, 1, ${input.userId},
+                ${audience.kind}, ${input.blockGuests === true})
               ON CONFLICT DO NOTHING RETURNING id`;
             if (inserted.length === 0) return yield* new ConnectionHandleTaken({});
+            // The grant's foreign key refuses a team that isn't the company's, as `setAudience`'s.
+            for (const teamId of audience.kind === "teams" ? new Set(audience.teamIds) : [])
+              yield* sql`INSERT INTO connection_team_grants(connection_id, company_id, team_id)
+                VALUES (${identity.id}, ${input.companyId}, ${teamId})`.pipe(
+                Effect.catchIf(
+                  (error) => error.reason._tag === "ConstraintError",
+                  (cause) => Effect.fail(new ConnectionStore.InvalidConnectionAudience({ cause }))
+                )
+              );
             yield* sql`INSERT INTO model_roles (connection_id, company_id, kind, provider_id, model)
               VALUES (${identity.id}, ${input.companyId}, ${input.kind}, ${input.providerId},
                 ${input.model})`;
@@ -2630,7 +2706,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                 if (problem !== undefined)
                   return yield* new InvalidProviderCredentials({
                     provider: integration,
-                    reason: problem
+                    ...problem
                   });
                 return yield* keys.encrypt({ ...input, integration }, change.credentials);
               })
@@ -2638,6 +2714,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         const where = sql`WHERE id = ${input.id} AND company_id = ${input.companyId}`;
         const outcome = yield* reportedTransaction(
           Effect.gen(function* () {
+            yield* administrator(input);
             // A statement that waited on the role's lock reads its mapping as it stood before the
             // wait, so the role is read again once locked.
             const role =
@@ -2677,12 +2754,36 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   reported: true
                 };
               }
-              case "replaceKey":
+              case "replaceKey": {
                 // Only a provider holds a key; a paused one stays paused.
-                if (role !== undefined || encrypted === undefined) return yield* notFound(input);
+                if (
+                  role !== undefined ||
+                  encrypted === undefined ||
+                  record.integration === "models"
+                )
+                  return yield* notFound(input);
+                // Its roles' input keeps going where it went, compared under its lock: a key
+                // for another resource or region is another provider.
+                const stored = Option.getOrUndefined(yield* providerSecret(input));
+                const was =
+                  stored === undefined
+                    ? undefined
+                    : Models.destinationOf(record.integration, yield* keys.decrypt(stored, stored));
+                if (was !== undefined) {
+                  if (was.name === undefined)
+                    return yield* new ProviderDestinationUnreadable({ value: was.value });
+                  if (
+                    Models.destinationOf(record.integration, change.credentials)?.name !== was.name
+                  )
+                    return yield* new ProviderDestinationFixed({
+                      value: was.value,
+                      name: was.name
+                    });
+                }
                 yield* sql`UPDATE connections SET credentials = ${encrypted.credentials},
                   key_id = ${encrypted.keyId}, credential_revision = credential_revision + 1 ${where}`;
                 break;
+              }
               case "remap": {
                 if (role === undefined) return yield* notFound(input);
                 // Both providers' locks, in id order: the one it joins can't be deleted while it
@@ -2693,12 +2794,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                     const joined = yield* providerOf({ companyId: input.companyId, id }, true);
                     if (!Models.serves(joined.integration, role.role.kind))
                       return yield* new RoleKindUnsupported({ kind: role.role.kind });
-                    const unmapped = Models.ineligible(joined.integration, change.model);
-                    if (unmapped !== undefined)
-                      return yield* new InvalidModelId({
-                        provider: joined.integration,
-                        reason: unmapped
-                      });
+                    yield* servedModel(joined.integration, role.role.kind, change.model);
                   } else
                     yield* sql`SELECT 1 FROM connections
                       WHERE company_id = ${input.companyId} AND id = ${id} FOR UPDATE`;
@@ -2734,6 +2830,161 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             outcome.reported && report !== undefined ? report(outcome.changed) : Effect.void
         );
         return outcome.changed;
+      },
+      Effect.catchTags(safe("models"))
+    );
+
+    const pauseReaches = Effect.fn("ConnectionStore.pauseReaches")(
+      function* (companyId: string, id: string) {
+        if (!models) return yield* new ModelsUnavailable({});
+        const role = yield* roleOf({ companyId, id });
+        const record = role ?? (yield* providerOf({ companyId, id }));
+        // As `changeModels` decides whom a pause reaches, without its locks.
+        if (record.status !== "connected") return [];
+        if (role !== undefined && role.role.provider?.status !== "connected") return [];
+        const rows = yield* affectedRows({
+          companyId,
+          id,
+          provider: role === undefined,
+          connected: role === undefined
+        });
+        return rows.map((row) => row.name);
+      },
+      Effect.catchTags(safe("models"))
+    );
+    const providerDestination = Effect.fn("ConnectionStore.providerDestination")(
+      function* (companyId: string, id: string) {
+        if (!models) return yield* new ModelsUnavailable({});
+        const stored = yield* providerSecret({ companyId, id });
+        if (Option.isNone(stored)) return yield* notFound({ companyId, id });
+        // Only where its calls go leaves the store, never the key beside it.
+        return Models.destinationOf(
+          stored.value.integration,
+          yield* keys.decrypt(stored.value, stored.value)
+        );
+      },
+      Effect.catchTags(safe("models"))
+    );
+    const roleForEdit = Effect.fn("ConnectionStore.roleForEdit")(
+      function* (companyId: string, id: string) {
+        if (!models) return yield* new ModelsUnavailable({});
+        // The role and its audience from one snapshot, so the revision names what is drawn.
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+            const role = yield* roleOf({ companyId, id });
+            if (role === undefined) return yield* notFound({ companyId, id });
+            const current = yield* audience(companyId, id);
+            return { role, audience: current, revision: revisionOf(role, current) };
+          })
+        );
+      },
+      Effect.catchTags(safe("models"))
+    );
+    const editRole = Effect.fn("ConnectionStore.editRole")(
+      function* (input: ConnectionStore.RoleEdit, report?: ConnectionStore.ModelsReport) {
+        if (!models) return yield* new ModelsUnavailable({});
+        if (!isDescription(input.description)) return yield* new InvalidConnectionDescription({});
+        if (!Models.isModelId(input.model)) return yield* new InvalidModelId({});
+        const next = input.audience;
+        const teamIds = teamIdsOf(next);
+        if (teamIds !== null && teamIds.length === 0)
+          return yield* new ConnectionStore.InvalidConnectionAudience({});
+        const outcome = yield* reportedTransaction(
+          Effect.gen(function* () {
+            yield* administrator(input);
+            // The role read again once locked, as a change that waited on its lock must.
+            if ((yield* roleOf(input, true)) === undefined) return yield* notFound(input);
+            const role = yield* roleOf(input);
+            if (role === undefined) return yield* notFound(input);
+            const current = yield* audience(input.companyId, input.id);
+            if (revisionOf(role, current) !== input.revision)
+              return yield* new ConnectionChanged({});
+            // Every team the company's, before anything warns about who it would stop.
+            if (teamIds !== null) {
+              const found = yield* sql`SELECT id FROM company_teams
+                WHERE company_id = ${input.companyId} AND id IN ${sql.in(teamIds)}`;
+              if (found.length !== teamIds.length)
+                return yield* new ConnectionStore.InvalidConnectionAudience({});
+            }
+            // Both providers' locks in id order, as a remap takes them: the one it joins can't be
+            // deleted or paused while the edit lands.
+            for (const id of [...new Set([role.role.providerId, input.providerId])].sort())
+              if (id === input.providerId) {
+                const joined = yield* providerOf({ companyId: input.companyId, id }, true);
+                if (!Models.serves(joined.integration, role.role.kind))
+                  return yield* new RoleKindUnsupported({ kind: role.role.kind });
+                yield* servedModel(joined.integration, role.role.kind, input.model);
+              } else
+                yield* sql`SELECT 1 FROM connections
+                  WHERE company_id = ${input.companyId} AND id = ${id} FOR UPDATE`;
+            const where = sql`WHERE id = ${input.id} AND company_id = ${input.companyId}`;
+            const audienceChanged = !sameAudience(current, next);
+            if (audienceChanged) {
+              // A publish holds the company's row while it checks build access, so none lands
+              // between this count and the commit. Save anyway confirms the warning it answers:
+              // the same audience, stopping the same patches.
+              const stopped = yield* cutOff(input.companyId, input.id, current, next);
+              const confirmed =
+                input.acknowledged !== undefined &&
+                sameAudience(input.acknowledged.audience, next) &&
+                sameIds(
+                  input.acknowledged.ids,
+                  stopped.map((patch) => patch.id)
+                );
+              if (stopped.length > 0 && !confirmed)
+                return yield* new ConnectionStore.ConnectionCutsOff({
+                  patches: stopped.map((patch) => patch.name),
+                  ids: stopped.map((patch) => patch.id)
+                });
+              yield* sql`DELETE FROM connection_team_grants WHERE connection_id = ${input.id}`;
+              // A team deleted since the check above is refused by the grant's foreign key.
+              for (const teamId of teamIds ?? [])
+                yield* sql`INSERT INTO connection_team_grants(connection_id, company_id, team_id)
+                  VALUES (${input.id}, ${input.companyId}, ${teamId})`.pipe(
+                  Effect.catchIf(
+                    (error) => error.reason._tag === "ConstraintError",
+                    (cause) => Effect.fail(new ConnectionStore.InvalidConnectionAudience({ cause }))
+                  )
+                );
+              yield* sql`UPDATE connections SET audience_kind = ${next.kind} ${where}`;
+            }
+            const remapped =
+              role.role.providerId !== input.providerId || role.role.model !== input.model;
+            if (remapped) {
+              yield* sql`UPDATE model_roles SET provider_id = ${input.providerId},
+                model = ${input.model} WHERE connection_id = ${input.id}`;
+              yield* sql`UPDATE connections SET credential_revision = credential_revision + 1 ${where}`;
+            }
+            const described =
+              role.description !== input.description || role.blockGuests !== input.blockGuests;
+            if (described)
+              yield* sql`UPDATE connections SET description = ${input.description},
+                block_guests = ${input.blockGuests} ${where}`;
+            const saved = yield* roleOf(input);
+            if (saved === undefined) return yield* notFound(input);
+            if (!audienceChanged && !remapped && !described) return { saved, changed: undefined };
+            const affected = (yield* affectedRows({
+              ...input,
+              provider: false,
+              connected: false
+            })).map((row) => row.name);
+            return {
+              saved,
+              changed: {
+                id: input.id,
+                integration: "models",
+                change: remapped ? "remapped" : "edited",
+                affected
+              } satisfies ConnectionStore.ModelsChanged
+            };
+          }),
+          (outcome) =>
+            outcome.changed !== undefined && report !== undefined
+              ? report(outcome.changed)
+              : Effect.void
+        );
+        return outcome.saved;
       },
       Effect.catchTags(safe("models"))
     );
@@ -2775,7 +3026,11 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       modelCall,
       connectProvider,
       createRole,
-      changeModels
+      changeModels,
+      pauseReaches,
+      providerDestination,
+      roleForEdit,
+      editRole
     });
   });
 
