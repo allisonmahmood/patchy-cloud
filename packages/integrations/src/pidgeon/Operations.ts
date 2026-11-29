@@ -50,6 +50,7 @@ import * as Call from "../Call.js";
 import * as Access from "../Access.js";
 import type * as Ledger from "./Ledger.js";
 import * as Source from "./Source.js";
+import { target } from "./Registration.js";
 
 const uncertain = Effect.flatMap(Effect.serviceOption(Binding.Binding), (binding) =>
   Option.isSome(binding)
@@ -1166,7 +1167,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: pidgeonWire,
   operations,
-  target: (display) => display.inboxId,
+  target,
   place: (display) => display.inboxId,
   writable: (connection) => connection.display.access === "send",
   parseCredentials: (secret) =>

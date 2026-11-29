@@ -26,6 +26,7 @@ import { ConnectionNotDeclared, InvalidCursor, NeedsAttention, NotFound } from "
 import * as Log from "./Log.js";
 import { answers, summary } from "./Records.js";
 import * as Source from "./Source.js";
+import { target } from "./Registration.js";
 
 export { ConnectionNotDeclared } from "./Errors.js";
 
@@ -600,7 +601,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: githubWire,
   operations,
-  target: (display) => String(display.installationId),
+  target,
   place: (display) => String(display.installationId),
   parseCredentials: (secret) =>
     Connection.parseCredentials(secret).pipe(

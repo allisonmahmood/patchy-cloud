@@ -22,6 +22,7 @@ import type * as DevDoor from "../DevDoor.js";
 import { type DeclarationMetadata } from "@patchy/api";
 import * as Source from "./Source.js";
 import * as Writes from "./Writes.js";
+import { target } from "./Registration.js";
 
 export const wire = notionWire;
 type Connection = typeof ConnectionStore.NotionConnection.Type;
@@ -185,7 +186,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire,
   operations,
-  target: (display) => display.workspace.id,
+  target,
   place: (display) => display.botId,
   writable: (connection) => connection.display.access === "write",
   parseCredentials: (secret) => Source.parseCredentials(secret).pipe(Effect.mapError(failure)),

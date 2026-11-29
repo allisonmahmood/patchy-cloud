@@ -43,6 +43,7 @@ import * as Query from "./Query.js";
 import * as Source from "./Source.js";
 import * as Values from "./Values.js";
 import { Cryptography } from "@patchy/core";
+import { target } from "./Registration.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "AttioConnectionNotDeclared",
@@ -629,7 +630,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: attioWire,
   operations,
-  target: (display) => display.workspace.id,
+  target,
   place: (display) => display.workspace.id,
   parseCredentials: (secret) =>
     Source.parseCredentials(secret).pipe(

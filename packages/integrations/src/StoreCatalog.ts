@@ -81,7 +81,7 @@ export { Connection as PostHogConnection } from "./posthog/Registration.js";
 export { Connection as PidgeonConnection } from "./pidgeon/Registration.js";
 export { Connection as AttioConnection } from "./attio/Registration.js";
 export { Connection as ImapConnection } from "./imap/Registration.js";
-export { Connection as GithubConnectionRow } from "./github/Registration.js";
+export { Connection as GithubConnection } from "./github/Registration.js";
 export { Connection as NotionConnection } from "./notion/Registration.js";
 export const targets = Schema.Union([
   Schema.Struct({ integration: Schema.Literal("postgres"), display: Postgres.Display }),
@@ -144,21 +144,22 @@ export const encodeDisplay = (target: Target) => {
       return encodeNotionDisplay(target.display);
   }
 };
-export const sameTarget = (current: Target, next: Target): boolean => {
-  switch (current.integration) {
+/** What a connection points at, from its integration's `target`. */
+export const target = (connection: Target): string => {
+  switch (connection.integration) {
     case "postgres":
-      return next.integration === "postgres" && Postgres.sameTarget(current.display, next.display);
+      return Postgres.target(connection.display);
     case "posthog":
-      return next.integration === "posthog" && PostHog.sameTarget(current.display, next.display);
+      return PostHog.target(connection.display);
     case "pidgeon":
-      return next.integration === "pidgeon" && Pidgeon.sameTarget(current.display, next.display);
+      return Pidgeon.target(connection.display);
     case "attio":
-      return next.integration === "attio" && Attio.sameTarget(current.display, next.display);
+      return Attio.target(connection.display);
     case "imap":
-      return next.integration === "imap" && Imap.sameTarget(current.display, next.display);
+      return Imap.target(connection.display);
     case "github":
-      return next.integration === "github" && Github.sameTarget(current.display, next.display);
+      return Github.target(connection.display);
     case "notion":
-      return next.integration === "notion" && Notion.sameTarget(current.display, next.display);
+      return Notion.target(connection.display);
   }
 };

@@ -47,6 +47,7 @@ import * as Summary from "./read/Summary.js";
 import * as Attachments from "./Attachments.js";
 import * as Sessions from "./Sessions.js";
 import * as ImapSource from "./Source.js";
+import { target } from "./Registration.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "ImapConnectionNotDeclared",
@@ -768,7 +769,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: imapWire,
   operations,
-  target: (display) => JSON.stringify([display.host, display.username]),
+  target,
   parseCredentials: (secret) =>
     ImapSource.parseCredentials(secret).pipe(
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))

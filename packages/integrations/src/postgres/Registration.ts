@@ -17,8 +17,12 @@ export const Metadata = Schema.Struct({
   integration: Schema.Literal("postgres"),
   snapshot: Snapshot
 });
-export const sameTarget = (current: typeof Display.Type, next: typeof Display.Type) =>
-  next.host === current.host && next.port === current.port && next.database === current.database;
+/**
+ * What the connection points at, the host, port and database: rotate refuses a key for anything else, and a call
+ * that waited refuses with connection_changed if it changed. Non-secret fields only.
+ */
+export const target = (display: typeof Display.Type) =>
+  JSON.stringify([display.host, display.port, display.database]);
 
 export const SnapshotDetail = Schema.Struct({
   ...detailFields,

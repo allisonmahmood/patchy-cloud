@@ -17,8 +17,11 @@ export const Metadata = Schema.Struct({
   integration: Schema.Literal("posthog"),
   snapshot: Snapshot
 });
-export const sameTarget = (current: typeof Display.Type, next: typeof Display.Type) =>
-  next.region === current.region && next.projectId === current.projectId;
+/**
+ * What the connection points at, the region and project; US and EU project ids overlap: rotate refuses a key for anything else, and a call
+ * that waited refuses with connection_changed if it changed. Non-secret fields only.
+ */
+export const target = (display: typeof Display.Type) => `${display.region}:${display.projectId}`;
 
 export const SnapshotDetail = Schema.Struct({
   ...detailFields,

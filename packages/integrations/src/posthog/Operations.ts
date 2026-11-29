@@ -10,6 +10,7 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import * as Mapping from "./Mapping.js";
 import * as Source from "./Source.js";
+import { target } from "./Registration.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "PostHogConnectionNotDeclared",
@@ -233,7 +234,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: posthogWire,
   operations,
-  target: (display) => `${display.region}:${display.projectId}`,
+  target,
   place: (display) => `${display.region}:${display.projectId}`,
   parseCredentials: (secret) =>
     Source.parseCredentials(secret).pipe(

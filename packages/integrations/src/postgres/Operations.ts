@@ -29,6 +29,7 @@ import {
   typeMapping
 } from "./Mapping.js";
 import type { Column, Relation, Snapshot } from "@patchy/api/postgres-snapshot";
+import { target } from "./Registration.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "PostgresConnectionNotDeclared",
@@ -660,7 +661,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: postgresWire,
   operations,
-  target: (display) => JSON.stringify([display.host, display.port, display.database]),
+  target,
   parseCredentials: (secret) =>
     Source.parseCredentials(secret).pipe(
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))

@@ -80,7 +80,7 @@ const sources: Record<string, string> = {
     export const Connection = Schema.Struct({...fields, integration:Schema.Literal("fake"),display:Display});
     export const Metadata = Schema.Struct({integration:Schema.Literal("fake"),snapshot:Snapshot});
     export const SnapshotDetail = Schema.Struct({...detailFields,integration:Schema.Literal("fake"),snapshot:Schema.NullOr(Snapshot)});
-    export const sameTarget = (a,b) => a.label === b.label;
+    export const target = display => display.label;
     export const credentialsReady=()=>Effect.void;
     export const describeDetail=(row,stamp)=>stampDetail(row,stamp);
     export const columns=sql=>sql\`\`;
@@ -94,11 +94,12 @@ const sources: Record<string, string> = {
     import { defineIntegration } from "../definition.js";
     import * as Schema from "effect/Schema";
     import { Source } from "./Source.js";
+    import { target } from "./Registration.js";
     export { state } from "./Source.js";
     const recent = {parts:()=>["fake"],rows:()=>1};
     const definition = defineIntegration({
       name:"fake",modes:["company"],credentials:Schema.String,generate:()=>({client:"",context:""}),
-      wire: fakeWire, target: display=>display.label, writable: connection=>connection.display.access==="write",
+      wire: fakeWire, target, writable: connection=>connection.display.access==="write",
       parseCredentials:()=>Effect.succeed("fake"),
       hold: (_first,_deadline,admit,use)=>Effect.flatMap(admit, admitted=>use({...admitted,session:null})),
       operations: {

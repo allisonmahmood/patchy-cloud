@@ -71,7 +71,8 @@ export const make = (
         if (
           current.integration === "models" ||
           target.integration === "models" ||
-          !Catalog.sameTarget(current, target)
+          current.integration !== target.integration ||
+          Catalog.target(current) !== Catalog.target(target)
         )
           return yield* new Store.ConnectionRetargetRequired({});
         const encrypted = yield* keys.encrypt(current, input.credentials);

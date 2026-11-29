@@ -14,11 +14,12 @@ export const Connection = Schema.Struct({
   display: Display
 });
 export const Metadata = Schema.Struct({ integration: Schema.Literal("imap"), snapshot: Snapshot });
-export const sameTarget = (current: typeof Display.Type, next: typeof Display.Type) =>
-  next.host === current.host &&
-  next.port === current.port &&
-  next.security === current.security &&
-  next.username === current.username;
+/**
+ * What the connection points at, the server, its security and the login: rotate refuses a key for anything else, and a call
+ * that waited refuses with connection_changed if it changed. Non-secret fields only.
+ */
+export const target = (display: typeof Display.Type) =>
+  JSON.stringify([display.host, display.port, display.security, display.username]);
 
 export const SnapshotDetail = Schema.Struct({
   ...detailFields,

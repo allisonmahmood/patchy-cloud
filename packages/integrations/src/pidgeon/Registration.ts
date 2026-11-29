@@ -17,8 +17,11 @@ export const Metadata = Schema.Struct({
   integration: Schema.Literal("pidgeon"),
   snapshot: Snapshot
 });
-export const sameTarget = (current: typeof Display.Type, next: typeof Display.Type) =>
-  next.inboxId === current.inboxId;
+/**
+ * What the connection points at, the inbox: rotate refuses a key for anything else, and a call
+ * that waited refuses with connection_changed if it changed. Non-secret fields only.
+ */
+export const target = (display: typeof Display.Type) => display.inboxId;
 
 export const SnapshotDetail = Schema.Struct({
   ...detailFields,
