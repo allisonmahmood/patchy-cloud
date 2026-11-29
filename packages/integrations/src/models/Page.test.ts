@@ -246,11 +246,13 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.include(form.html, "Connect OpenRouter");
         assert.include(form.html, "set the account's privacy settings first");
         assert.include(form.html, "A management key can't call models.");
+        assert.include(form.html, "Calls spend on this key, and Patchy sets no spend ceiling.");
         assert.include(
           form.html,
-          "OpenRouter stops them at the key's own credit limit, or at a budget set on its workspace."
+          "The limits are the ones set in OpenRouter on the key and its workspace, and charges on the account's own provider keys count toward them only when that is switched on."
         );
         assert.include(form.html, "Patchy sends no data-policy field");
+        assert.include(form.html, "whether those may keep or train on it");
         assert.notInclude(form.html, "Name it");
         assert.include(form.html, 'id="connection-key"');
         // A key no header can carry is refused under it, and nothing is kept.
@@ -289,6 +291,12 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
           assert.strictEqual(refused.status, 400, model);
           assert.include(errorAt(refused.html, "role-model") ?? "", words, model);
         }
+        // An id no provider names a model by reads as it does everywhere, not as OpenRouter's rule.
+        const malformed = "openai/gpt 5";
+        const plainWords = "no spaces and at most 200 characters";
+        const misformed = yield* add(router.id, "refused", "text", malformed);
+        assert.strictEqual(misformed.status, 400);
+        assert.include(errorAt(misformed.html, "role-model") ?? "", plainWords);
         assert.lengthOf(yield* rolesOf(owner), 0);
         for (const [handle, kind, model] of [
           ["triage", "decision", "typesafe/jev-1.14"],
@@ -318,6 +326,12 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
           assert.strictEqual(refused.status, 400, model);
           assert.include(errorAt(refused.html, "role-model") ?? "", words, model);
         }
+        const editMisformed = yield* edit(writer, router.id, malformed);
+        assert.strictEqual(editMisformed.status, 400);
+        assert.strictEqual(
+          errorAt(editMisformed.html, "role-model"),
+          errorAt(misformed.html, "role-model")
+        );
         // Moved onto OpenRouter keeping a name its rule refuses, a role is refused at once, never
         // asked whether that is its name there too.
         const openai = yield* connect(owner, "openai", { key: "sk-models-page-moves" });
@@ -341,6 +355,16 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
           (yield* edit(yield* byHandle("noted"), router.id, "openai/gpt-5-mini")).status,
           303
         );
+        // On a provider that lists its models, as OpenAI does for decisions, an id that isn't one
+        // is refused for that, before any other rule: it says what the role takes.
+        assert.strictEqual(
+          (yield* add(openai.id, "decider", "decision", "gpt-6-luna")).status,
+          303
+        );
+        const unlisted = yield* edit(yield* byHandle("decider"), openai.id, "gpt 6 luna");
+        assert.strictEqual(unlisted.status, 400);
+        assert.include(unlisted.html, "(model_not_served)");
+        assert.include(errorAt(unlisted.html, "role-model") ?? "", "takes gpt-6-luna");
         assert.deepStrictEqual(
           (yield* rolesOf(owner))
             .map(
@@ -348,6 +372,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
             )
             .sort(),
           [
+            "decider false gpt-6-luna",
             "noted true openai/gpt-5-mini",
             "routed false openai/auto",
             "triage true typesafe/jev-1.14",

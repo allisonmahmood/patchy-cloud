@@ -1982,7 +1982,9 @@ it.layer(layer)("Models", (it) => {
         ["openai", Redacted.make("sk-with a-space")],
         ["anthropic", Redacted.make("sk-ant-line\nbreak")],
         ["anthropic", Redacted.make(`sk-${"k".repeat(510)}`)],
-        ["azure-openai", azure("juniper-ai", "key with-space")]
+        ["azure-openai", azure("juniper-ai", "key with-space")],
+        ["openrouter", Redacted.make("sk-or-v1 spaced")],
+        ["openrouter", Redacted.make("")]
       ] as const) {
         const error = yield* Effect.flip(
           store.connectProvider({ ...who, provider: integration, handle: "spare", credentials })
