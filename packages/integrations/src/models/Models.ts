@@ -6,6 +6,8 @@
  */
 import { type Integration, integrations, type ModelRoleKind } from "@patchy/api";
 import * as Config from "effect/Config";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 /**
@@ -19,7 +21,7 @@ export const enabled = Config.Literals(["true", "false", ""], "PATCHY_MODELS").p
 );
 
 /** Every model provider this release can keep a key for; one integration literal each. */
-export const providers = ["openai", "anthropic"] as const;
+export const providers = ["openai", "anthropic", "bedrock"] as const;
 export const Provider = Schema.Literals(providers);
 export type Provider = typeof Provider.Type;
 
@@ -110,6 +112,34 @@ export const capabilities = {
       documentation: "https://platform.claude.com/docs/en/api/messages/create",
       typedDocumentation: "https://platform.claude.com/docs/en/build-with-claude/structured-outputs"
     }
+  },
+  /** Amazon Bedrock has no decision endpoint, so it serves text roles alone. */
+  bedrock: {
+    text: {
+      /** Converse, at the Bedrock Runtime endpoint of the region an admin chose. */
+      endpoint: "POST https://bedrock-runtime.{region}.amazonaws.com/model/{modelId}/converse",
+      /**
+       * Each request signed with Signature Version 4 for service `bedrock` in that region, by an
+       * IAM user's access key. Converse needs `bedrock:InvokeModel` on the model or inference
+       * profile.
+       */
+      credentials: "Region, an IAM user's access key id and secret access key, signed (SigV4)",
+      /**
+       * A base model's id, an inference profile's id, or either's ARN, as Converse takes them.
+       * `inferenceConfig.maxTokens` caps the answer.
+       */
+      models: "any",
+      /**
+       * No model gets a typed output natively: the documentation gives structured outputs'
+       * support on each model's own card, by model and endpoint, and some families need request
+       * fields of their own. A typed output asks for JSON in the instructions on every model and
+       * is checked on the host. Never a tool.
+       */
+      documentation:
+        "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html",
+      typedDocumentation:
+        "https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html"
+    }
   }
 } as const satisfies {
   readonly [P in Provider]: { readonly [K in ModelRoleKind]?: Capability };
@@ -135,3 +165,39 @@ export const ModelId = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/)
 );
 export const isModelId = Schema.is(ModelId);
+
+/**
+ * An AWS region code, such as `us-east-1` or `us-gov-west-1`: the form of every region Bedrock's
+ * endpoints page lists, each served at `bedrock-runtime.<region>.amazonaws.com`. An admin picks
+ * a region, never a host.
+ */
+export const Region = Schema.String.check(Schema.isPattern(/^[a-z]{2}(-gov)?-[a-z]+-\d$/));
+
+/**
+ * What an admin connects Amazon Bedrock with, sealed together as one provider's credentials: the
+ * region its calls go to, and an IAM user's access key id (word characters, 16 to 128 of them,
+ * as IAM documents it) and secret access key.
+ */
+export const BedrockCredentials = Schema.Struct({
+  region: Region,
+  accessKeyId: Schema.String.check(Schema.isPattern(/^\w{16,128}$/)),
+  secretAccessKey: Schema.NonEmptyString
+});
+export type BedrockCredentials = typeof BedrockCredentials.Type;
+const bedrockJson = Schema.fromJsonString(BedrockCredentials);
+const encodeBedrock = Schema.encodeSync(bedrockJson);
+const decodeBedrock = Schema.decodeUnknownOption(bedrockJson, { onExcessProperty: "error" });
+
+/** Bedrock's three values as the one sealed string a provider keeps. */
+export const bedrockCredentials = (value: BedrockCredentials): Redacted.Redacted<string> =>
+  Redacted.make(encodeBedrock(value));
+/** A provider's credentials as Bedrock's three values, or none when they aren't. */
+export const readBedrockCredentials = (credentials: Redacted.Redacted<string>) =>
+  decodeBedrock(Redacted.value(credentials));
+
+/**
+ * Whether credentials are in their provider's form, as the store checks them before sealing: any
+ * key for OpenAI and Anthropic, Bedrock's three values for Bedrock.
+ */
+export const accepts = (provider: Provider, credentials: Redacted.Redacted<string>): boolean =>
+  provider !== "bedrock" || Option.isSome(readBedrockCredentials(credentials));

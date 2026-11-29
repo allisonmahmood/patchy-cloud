@@ -415,6 +415,22 @@ export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("Invali
     return "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
   }
 }
+/**
+ * A provider's credentials not in its form: for Amazon Bedrock, a region in AWS's form, an access
+ * key id and a secret access key. Nothing was kept.
+ */
+export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProviderCredentials>()(
+  "InvalidProviderCredentials",
+  { provider: Models.Provider }
+) {
+  readonly code = "invalid_credentials";
+  readonly status = 400;
+  override get message() {
+    return this.provider === "bedrock"
+      ? "Amazon Bedrock takes an AWS region code such as us-east-1, never a host, and an IAM user's access key id and secret access key."
+      : "These aren't credentials this provider takes.";
+  }
+}
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
 export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>()(
   "RoleKindUnsupported",
@@ -445,6 +461,7 @@ export type ConnectionError =
   | ModelsUnavailable
   | ProviderInUse
   | InvalidModelId
+  | InvalidProviderCredentials
   | RoleKindUnsupported
   | CredentialKeys.CredentialError
   | PostgresSource.SourceError
@@ -517,6 +534,7 @@ export interface ProviderInput {
   readonly userId: string;
   readonly provider: Models.Provider;
   readonly handle?: string;
+  /** Its key; for Bedrock, its three values as `Models.bedrockCredentials` seals them. */
   readonly credentials: Redacted.Redacted<string>;
 }
 /** A role an admin makes from its provider: its handle and kind never change. */
@@ -533,7 +551,10 @@ export interface RoleInput {
 export type ModelsChange =
   /** Either; pausing a provider stops every role on it, and resuming starts them again. */
   | { readonly kind: "pause" | "resume" | "delete" }
-  /** A provider's new key; a paused provider stays paused. */
+  /**
+   * A provider's new key, in the same form as on connect (Bedrock's region with it); a paused
+   * provider stays paused.
+   */
   | { readonly kind: "replaceKey"; readonly credentials: Redacted.Redacted<string> }
   /**
    * A role's provider and model; patches that declare it follow from their next call. Refused
@@ -774,7 +795,10 @@ export class ConnectionStore extends Context.Service<
       readonly roleId: string;
       readonly key: boolean;
     }) => Effect.Effect<ModelCall, ConnectionError>;
-    /** Keeps a provider's key, sealed as every connection's credentials are. Nothing is called. */
+    /**
+     * Keeps a provider's key, sealed as every connection's credentials are, once they are in its
+     * provider's form (`Models.accepts`). Nothing is called.
+     */
     readonly connectProvider: (
       input: ProviderInput,
       report?: ModelsReport
