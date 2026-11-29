@@ -210,8 +210,8 @@ importers:
         specifier: 4.1.7
         version: 4.1.7
       posthog-node:
-        specifier: ^5.69.0
-        version: 5.69.0
+        specifier: ^6.1.1
+        version: 6.1.1
     devDependencies:
       '@effect/vitest':
         specifier: 4.1.7
@@ -1712,11 +1712,11 @@ packages:
     engines: {node: '>=20'}
     hasBin: true
 
-  '@posthog/core@1.67.1':
-    resolution: {integrity: sha512-Fq8YySx3G2ggxKV/dLf5nfbQocB3/yU6TNSGIyRvVynizrIW8tZfB2HQ/13cY61PoU+cNzvKch+B7Ac+OUkORw==}
+  '@posthog/core@1.69.2':
+    resolution: {integrity: sha512-toMfPKklwLW+a4ZY3/EzM3GNMVXmk2ylGb8NPJXRH4igXMoI8wgNL2jqXOiglWAXqFBLZGYFN1oQx6LVmUTxTg==}
 
-  '@posthog/types@1.424.0':
-    resolution: {integrity: sha512-58RE0+Lt4vMLYmty2MlyAyfxFJvlM3Fp0tgRT25Klky7FSQvpznX+W9xKyVESB5oIAEJDxfHKX0cwEBHROZKqw==}
+  '@posthog/types@1.427.2':
+    resolution: {integrity: sha512-86GJtdFt7zkk6tDpCFKfxyTtuXyLpiWPmTn5nlLDGlxGeky4s4l2fiWSRvYi6Lfn5MRrjiHE24RgKR4A75K+xA==}
 
   '@preact/signals-core@1.14.5':
     resolution: {integrity: sha512-vcRv7Ityz5JVmeiVqIluLFzT/PDS/AlhHUpw3/aUWqcVUs6bDGIPXE/6RSC4evBNWYvnniozg5Syfj33al3gkg==}
@@ -2834,8 +2834,8 @@ packages:
     resolution: {integrity: sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==}
     engines: {node: '>=0.10.0'}
 
-  posthog-node@5.69.0:
-    resolution: {integrity: sha512-sNTR0Ld3WfgXvdOtKw2K6f44MADcDED+35wId+ZJlk3qUt8CoKKBT4uP4jWMPuC9knCc9HWURXexJVY+/gat4g==}
+  posthog-node@6.1.1:
+    resolution: {integrity: sha512-eDarznTYjjnnPv475sJ8PAp9w34JYxl0S19A8219As+6svR3sqSm42N+WLKzUZ26aq6mM8t2zAmd4wD2+X9GcA==}
     engines: {node: ^20.20.0 || >=22.22.0}
     peerDependencies:
       '@opentelemetry/api': ^1.2.0
@@ -3660,11 +3660,11 @@ snapshots:
     dependencies:
       playwright: 1.65.1
 
-  '@posthog/core@1.67.1':
+  '@posthog/core@1.69.2':
     dependencies:
-      '@posthog/types': 1.424.0
+      '@posthog/types': 1.427.2
 
-  '@posthog/types@1.424.0': {}
+  '@posthog/types@1.427.2': {}
 
   '@preact/signals-core@1.14.5': {}
 
@@ -4358,9 +4358,9 @@ snapshots:
     dependencies:
       xtend: 4.0.2
 
-  posthog-node@5.69.0:
+  posthog-node@6.1.1:
     dependencies:
-      '@posthog/core': 1.67.1
+      '@posthog/core': 1.69.2
 
   preact@11.2.0: {}
 

@@ -31,7 +31,7 @@
   },
   "dependencies": {
     "effect": "catalog:",
-    "posthog-node": "^5.69.0"
+    "posthog-node": "^6.1.1"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
