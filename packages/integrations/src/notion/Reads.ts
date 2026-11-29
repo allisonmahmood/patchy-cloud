@@ -15,6 +15,7 @@ import {
   type NotionSearchOutput,
   type NotionSnapshot
 } from "@patchy/api";
+import { registry } from "@patchy/limits/registry";
 import { Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -199,6 +200,9 @@ export const sourceOf = (snapshot: NotionSnapshot, key: string) => {
  * Notion's page object holds at most 25 people, relation references and mentions in one value;
  * one at that cut is read whole through the property endpoint.
  */
+const cutTypes: ReadonlySet<string> = new Set(["people", "relation", "title", "rich_text"]);
+/** How many rows complete their cut values at once, inside the call's one slot. */
+const completing = 3;
 const isCut = (value: typeof RawProperty.Type) => {
   if (value.type === "relation") return value.has_more === true;
   if (value.type === "people")
@@ -358,6 +362,15 @@ export const planList = Effect.fnUntraced(function* (
     };
   }
 
+  // Each cut value costs a request of its own, so a page selecting types Notion cuts is sized
+  // for its worst case to finish inside the call's deadline; the caller pages on by its cursor.
+  const cuttable = selected.filter(({ type }) => cutTypes.has(type)).length;
+  const pageSize = Math.min(
+    input.limit ?? 100,
+    cuttable === 0
+      ? 100
+      : Math.max(1, Math.floor(registry["notion.list.completions"].default / cuttable))
+  );
   const request = HttpClientRequest.post(
     `/data_sources/${encodeURIComponent(source.id)}/query`
   ).pipe(
@@ -366,7 +379,7 @@ export const planList = Effect.fnUntraced(function* (
     ),
     HttpClientRequest.bodyJsonUnsafe({
       result_type: "page",
-      page_size: input.limit ?? 100,
+      page_size: pageSize,
       ...(filters.length === 0
         ? {}
         : { filter: filters.length === 1 ? filters[0] : { and: filters } }),
@@ -391,9 +404,11 @@ export const planList = Effect.fnUntraced(function* (
     // Notion marks every page of a query past its 10,000th row, and pages no further.
     if (answer.request_status?.type === "incomplete")
       return yield* new Refusal({ code: "offset_exhausted" });
-    const rows: Row[] = [];
-    for (const result of answer.results)
-      rows.push(yield* row(send, snapshot, yield* readRow(result), selected));
+    const rows = yield* Effect.forEach(
+      answer.results,
+      (result) => Effect.flatMap(readRow(result), (raw) => row(send, snapshot, raw, selected)),
+      { concurrency: completing }
+    );
     return { rows, cursor: nextCursor(answer) };
   });
 });

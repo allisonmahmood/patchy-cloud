@@ -435,7 +435,12 @@ export const make = Effect.gen(function* () {
         }
       )
     );
-    if (options.budget !== undefined) options.budget.remaining -= chunks.length;
+    if (options.budget !== undefined) {
+      options.budget.remaining -= chunks.length;
+      // Answers read at once each start from the same remaining budget; together they keep it.
+      if (options.budget.remaining < 0)
+        return yield* new Refusal({ code: oversized, upstreamStatus: status });
+    }
     const body = new Uint8Array(chunks.length);
     let offset = 0;
     for (const chunk of chunks.values) {

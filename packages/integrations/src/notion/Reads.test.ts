@@ -1,6 +1,10 @@
 import { assert, it } from "@effect/vitest";
 import { type NotionListInput, type NotionSnapshot } from "@patchy/api";
+import { registry } from "@patchy/limits/registry";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
+import * as TestClock from "effect/testing/TestClock";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as UrlParams from "effect/http/UrlParams";
 import { planGet, planList, planMarkdown, planPeople, planSearch } from "./Reads.js";
@@ -214,6 +218,46 @@ it.effect("reads people, mentions and relations at Notion's cut whole, page afte
       { ...rows[0]!.properties },
       { Name: "Page".repeat(26), Assignee: people, Project: [rowId, otherId] }
     );
+  })
+);
+
+it.effect("sizes a page of cut relations to finish inside the call's deadline, cursor kept", () =>
+  Effect.gen(function* () {
+    const relation = { id: "proj", name: "Project", type: "relation", relationTarget: otherId };
+    let inFlight = 0;
+    let most = 0;
+    // A Notion that takes 250 ms an answer, and cuts every row's relation.
+    const send = (request: HttpClientRequest.HttpClientRequest) =>
+      Effect.gen(function* () {
+        most = Math.max(most, ++inFlight);
+        yield* Effect.sleep("250 millis");
+        inFlight--;
+        if (request.url.endsWith("/properties/proj"))
+          return page([{ type: "relation", relation: { id: otherId } }]);
+        const size: number = body(request).page_size;
+        return page(
+          Array.from({ length: size }, (_, i) => ({
+            ...row({
+              ...rowFields,
+              Project: { ...property("proj", "relation", []), has_more: true }
+            }),
+            id: id(100 + i)
+          })),
+          "next"
+        );
+      });
+    const read = yield* list({}, snapshot([...fields, relation]));
+    const listed = yield* Effect.forkChild(
+      read(send).pipe(Effect.timeoutOption(registry["integration.deadline"].default))
+    );
+    yield* TestClock.adjust(registry["integration.deadline"].default);
+    const answer = yield* Fiber.join(listed);
+    if (Option.isNone(answer)) return assert.fail("The list didn't finish inside the deadline");
+    assert.equal(answer.value.cursor, "next");
+    assert.isAbove(answer.value.rows.length, 0);
+    for (const { properties } of answer.value.rows) assert.deepEqual(properties.Project, [otherId]);
+    // Completion runs a few requests at once, inside the call's one slot.
+    assert.isAtMost(most, 3);
   })
 );
 

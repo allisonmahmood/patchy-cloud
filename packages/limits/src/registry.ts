@@ -432,6 +432,16 @@ export const registry = {
     refusal: "too_large",
     overridable: false
   },
+  "notion.list.completions": {
+    kind: "contract",
+    default: 48,
+    unit: "requests",
+    scope: "viewer",
+    measure:
+      "Requests a Notion list page is sized for, to read whole the people, relations, titles and text Notion cuts at 25: a page selecting any of those types holds at most this many rows divided by how many it selects, read three at a time",
+    refusal: null,
+    overridable: false
+  },
   "notion.discovery.deadline": {
     kind: "contract",
     default: 60000,
