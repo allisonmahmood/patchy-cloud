@@ -12,7 +12,7 @@ import { runToolchain } from "./toolchain.js";
  */
 export { GuestAliases } from "./guestAliases.js";
 import { GuestAliases } from "./guestAliases.js";
-import { integrationNames } from "./integrationNames.generated.js";
+import { integrationNames } from "./integrations.generated.js";
 export const guestAliases = (
   uses: Readonly<Record<string, { readonly kind: string }>>,
   models: Readonly<Record<string, "decision" | "text">> = {}

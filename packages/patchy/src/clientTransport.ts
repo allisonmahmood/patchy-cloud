@@ -6,7 +6,7 @@ import { HandlerError, decodeHandlerError } from "./handlerError.js";
 import { WIRE_VERSION } from "./release.js";
 import type { QueryDriver, QueryFrame } from "./queryRegistry.js";
 import { serverReplyTimeoutMs as serverReplyTimeout } from "@patchy/api/query-config";
-import type { IntegrationOperation } from "./integrationOperations.generated.js";
+import type { IntegrationOperation } from "./integrations.generated.js";
 import type { HandlerKindName } from "./server.js";
 
 export type Operation =

@@ -1,4 +1,4 @@
-import { integrationNames } from "./integrationNames.generated.js";
+import { integrationNames } from "./integrations.generated.js";
 /**
  * Each command handler yields what it needs — the resolved
  * `Instance`, the `State` dir, the derived client — and fails only with a

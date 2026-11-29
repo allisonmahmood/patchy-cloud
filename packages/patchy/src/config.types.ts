@@ -1,5 +1,4 @@
 // Compile-only public contract checks: included in the package typecheck, never in its build entries.
-// Each integration's helper is checked in the generated integrationConfig.generated.types.ts.
 import {
   defineConfig,
   executeConfig,
@@ -15,6 +14,8 @@ import type { Id, Insert, Row, Update } from "./config.js";
 import type { Manifest } from "@patchy/api";
 import type { ExecutedManifest } from "./executeConfig.js";
 import type { Client } from "./client.js";
+import type * as IntegrationHelpers from "./integrationConfig.generated.js";
+import type { IntegrationName } from "./integrations.generated.js";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -68,7 +69,17 @@ const config = defineConfig({
   }
 });
 type Note = Row<typeof config, "notes">;
+/** Each integration's helper keeps its kind and its handle's literal type, as `models` does. */
+type IntegrationHelpersKeepKindAndHandle = {
+  readonly [K in IntegrationName]: (typeof IntegrationHelpers)[K] extends <const H extends string>(
+    handle: H
+  ) => { readonly kind: K; readonly handle: H }
+    ? true
+    : false;
+};
+
 export type ConfigAssertions = [
+  Assert<Equal<IntegrationHelpersKeepKindAndHandle, { readonly [K in IntegrationName]: true }>>,
   Assert<Equal<Note["title"], string>>,
   Assert<Equal<Note["titleOptional"], string | null>>,
   Assert<Equal<Note["titleDefault"], string>>,

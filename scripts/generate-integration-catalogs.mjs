@@ -282,13 +282,17 @@ export const defaultLayer = ${entries.length ? `Layer.fresh(Layer.mergeAll(${eac
 const renderPatchy = (entries, wires) => {
   const each = (format, list = entries, separator = "\n") => list.map(format).join(separator);
   const names = each(({ name }) => literal(name), entries, ", ");
-  const detailed = entries;
-  const fallbacks = detailed.filter(({ fallback }) => fallback === true);
+  const fallbacks = entries.filter(({ fallback }) => fallback === true);
   const target = "packages/patchy/src/";
   return [
     [
-      target + "integrationOperations.generated.ts",
-      `// Plain literals from the wire tables in @patchy/api, which the packed SDK can't import.
+      target + "integrations.generated.ts",
+      `// Plain literals from the manifest and the wire tables in @patchy/api, which the packed SDK can't import.
+import type { ErrorCode } from "./clientError.js";
+${each(({ name, symbol }) => `import type * as ${symbol} from "./${name}Details.js";`)}
+/** Every integration a patch can declare. */
+export const integrationNames = [${names}] as const;
+export type IntegrationName = (typeof integrationNames)[number];
 /** Every integration operation a patch can call. */
 export type IntegrationOperation = ${union(wires.rows.map(({ op }) => op))};
 /** The operations that write; a failed one always says whether it may have applied. */
@@ -296,22 +300,13 @@ export type WriteOperation = ${union(wires.rows.filter(({ access }) => access ==
 /** Why Patchy refused an integration call it could have made, whatever the integration. */
 export type IntegrationAccessReason = ${union(wires.accessReasons)};
 /** The connection changed while the call waited for its turn, so nothing was sent. */
-export type ConnectionChangedReason = ${union([wires.connectionChanged])};`
-    ],
-    [
-      target + "integrationDetails.generated.ts",
-      `import type { ErrorCode } from "./clientError.js";
-${each(({ name, symbol }) => `import type * as ${symbol} from "./${name}Details.js";`, detailed)}
+export type ConnectionChangedReason = ${union([wires.connectionChanged])};
 /** An integration's own details, or \`Default\` where it has none (\`never\`). */
 type Or<Own, Default> = [Own] extends [never] ? Default : Own;
 /** What code narrowing on refusal \`C\`'s code alone gets: each \`Fallback\` the manifest names. */
 export type FallbackDetails<C extends ErrorCode> = ${each(({ symbol }) => `Or<${symbol}.Fallback<C>, `, fallbacks, "")}Readonly<Record<string, unknown>>${">".repeat(fallbacks.length)};
 /** The details of refusal \`C\` of operation \`O\`, by the integration it belongs to. */
-export type IntegrationDetails<C extends ErrorCode, O extends string, Default> = ${each(({ name, symbol }) => `O extends \`${name}.\${string}\` ? Or<${symbol}.Details<C>, Default> : `, detailed, "")}Default;`
-    ],
-    [
-      target + "integrationNames.generated.ts",
-      `export const integrationNames = [${names}] as const;\nexport type IntegrationName = typeof integrationNames[number];`
+export type IntegrationDetails<C extends ErrorCode, O extends string, Default> = ${each(({ name, symbol }) => `O extends \`${name}.\${string}\` ? Or<${symbol}.Details<C>, Default> : `, entries, "")}Default;`
     ],
     [
       target + "integrationClient.generated.ts",
@@ -321,23 +316,9 @@ export type IntegrationDetails<C extends ErrorCode, O extends string, Default> =
       )
     ],
     [
-      target + "integrationConfig.generated.js",
-      each(({ name }) => `export const ${name} = (handle) => ({ kind: ${literal(name)}, handle });`)
-    ],
-    [
-      target + "integrationConfig.generated.d.ts",
-      `${each(({ name }) => `export declare const ${name}: <const Handle extends string>(handle: Handle) => { kind: ${literal(name)}; handle: Handle };`)}
+      target + "integrationConfig.generated.ts",
+      `${each((entry) => `/** The company's ${labelOf(entry, wires)} connection with this handle. */\nexport const ${entry.name} = <const Handle extends string>(handle: Handle) => ({ kind: ${literal(entry.name)} as const, handle });`)}
 export type IntegrationDeclaration = ${each(({ name }) => `Readonly<ReturnType<typeof ${name}>>`, entries, " | ")};`
-    ],
-    [
-      target + "integrationConfig.generated.types.ts",
-      `// Compile-only, like config.types.ts: each integration's helper keeps its kind and handle through defineConfig.
-import { defineConfig${each(({ name }) => `, ${name}`, entries, "")} } from "./config.js";
-type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
-type Assert<T extends true> = T;
-const config = defineConfig({ name: "integrations", tier: 1, uses: { ${each(({ name }) => `${name}: ${name}("probe")`, entries, ", ")} } });
-export type IntegrationConfigAssertions = [${entries.flatMap(({ name }) => [`Assert<Equal<typeof config.uses.${name}.kind, ${literal(name)}>>`, `Assert<Equal<typeof config.uses.${name}.handle, "probe">>`]).join(", ")}];
-void config;`
     ],
     [
       target + "integrationCli.generated.ts",
@@ -360,7 +341,7 @@ ${each(({ name, symbol }) => `case ${literal(name)}: return ${symbol}.detailLine
       )}
 import { connectionClient } from "./connectionClient.js";
 import type { Json } from "./config.js";
-import type { IntegrationName } from "./integrationNames.generated.js";
+import type { IntegrationName } from "./integrations.generated.js";
 /** The client a server handler gets for a connection of \`kind\`. */
 export const createIntegrationClient = (kind: IntegrationName, connection: string, call: (op: string, args: Readonly<Record<string,unknown>>) => Promise<Json>, invalidRequest: (message: string) => never): unknown => {
  switch(kind) {

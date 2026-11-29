@@ -6,7 +6,7 @@ import { createGithubClient } from "./github.js";
 import { createNotionClient } from "./notion.js";
 import { connectionClient } from "./connectionClient.js";
 import type { Json } from "./config.js";
-import type { IntegrationName } from "./integrationNames.generated.js";
+import type { IntegrationName } from "./integrations.generated.js";
 /** The client a server handler gets for a connection of `kind`. */
 export const createIntegrationClient = (
   kind: IntegrationName,

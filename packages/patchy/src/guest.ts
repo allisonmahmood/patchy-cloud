@@ -1,5 +1,5 @@
 import { createIntegrationClient } from "./integrationGuest.generated.js";
-import type { IntegrationName } from "./integrationNames.generated.js";
+import type { IntegrationName } from "./integrations.generated.js";
 import { connectionClient } from "./connectionClient.js";
 import * as GuestProtocol from "@patchy/api/guest";
 import { canonicalArgs } from "@patchy/api/canonical-args";

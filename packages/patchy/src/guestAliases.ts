@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { integrationNames } from "./integrationNames.generated.js";
+import { integrationNames } from "./integrations.generated.js";
 /**
  * What a CLI hands the builder child beside it, never another release's: only `inspect` runs
  * another release's child, and it carries no aliases. Integration connections come with their

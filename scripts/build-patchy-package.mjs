@@ -266,19 +266,6 @@ try {
   if (emit.status !== 0 && diagnostics.length === 0)
     throw new Error(`Declaration emit failed: ${emit.stderr || emit.stdout}`);
   record(lines.filter((line) => path.isAbsolute(line)));
-  // Authored declaration companions (for service-free JS config helpers) are inputs, not tsc
-  // outputs. Keep them beside the emitted declarations before bundling the public surface.
-  for (const source of lines.filter(
-    (line) =>
-      path.isAbsolute(line) &&
-      line.endsWith(".d.ts") &&
-      line.startsWith(path.join(packageDir, "src") + path.sep)
-  )) {
-    const target = path.join(declarationDir, path.relative(repoRoot, source));
-    await mkdir(path.dirname(target), { recursive: true });
-    await copyFile(source, target);
-  }
-
   const declarations = await rolldown({
     // Temporary emitter paths must not leak into published declarations or chunk hashes.
     experimental: { attachDebugInfo: "none" },

@@ -1,10 +1,11 @@
-import type { FallbackDetails, IntegrationDetails } from "./integrationDetails.generated.js";
-import type { IntegrationName } from "./integrationNames.generated.js";
 import type {
   ConnectionChangedReason,
+  FallbackDetails,
   IntegrationAccessReason,
+  IntegrationDetails,
+  IntegrationName,
   WriteOperation
-} from "./integrationOperations.generated.js";
+} from "./integrations.generated.js";
 
 /** Lightweight runtime-code contract; the browser acceptance test checks it against packages/api. */
 export const errorCodes = {
