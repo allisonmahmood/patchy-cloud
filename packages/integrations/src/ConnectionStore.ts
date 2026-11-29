@@ -694,6 +694,20 @@ export interface KeyCheck {
   readonly outcome: KeyCheckOutcome;
 }
 /**
+ * A role's calls over its last seven UTC days, today included: every attempt Patchy counted,
+ * those that returned no answer, the tokens providers reported in and out, and, for each side,
+ * how many calls a provider reported no count for, so each total says when it is only part of
+ * the calls.
+ */
+export interface RoleWeek {
+  readonly calls: number;
+  readonly failures: number;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly inputUnreported: number;
+  readonly outputUnreported: number;
+}
+/**
  * A provider's key as its check reads it, with the credential revision it was read at and the
  * database's clock then, when its check started.
  */
@@ -1050,6 +1064,25 @@ export class ConnectionStore extends Context.Service<
       companyId: string,
       id: string
     ) => Effect.Effect<ReadonlyArray<string>, ConnectionError>;
+    /**
+     * Counts one model call to one of the company's roles on the database's UTC day, as a
+     * failure unless it answered, adding the tokens its provider reported on each side, or one
+     * call it reported no count for on that side; an id that isn't the company's role counts
+     * nothing. A role's first
+     * call of a day drops the company's days older than the page shows. Never what was sent or
+     * what came back.
+     */
+    readonly countModelCall: (input: {
+      readonly companyId: string;
+      readonly roleId: string;
+      readonly failed: boolean;
+      readonly inputTokens: number | null;
+      readonly outputTokens: number | null;
+    }) => Effect.Effect<void, ConnectionError>;
+    /** Each role's last seven UTC days, by role id; a role no call reached in them has none. */
+    readonly modelRoleWeek: (
+      companyId: string
+    ) => Effect.Effect<ReadonlyMap<string, RoleWeek>, ConnectionError>;
     /** Each of the company's providers' last key check, by provider id; none for one never checked. */
     readonly keyChecks: (
       companyId: string

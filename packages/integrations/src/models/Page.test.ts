@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Teams } from "@patchy/companies";
 import { idFor } from "@patchy/core";
+import { RuntimeLog } from "@patchy/runtime";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ConnectionStore from "../ConnectionStore.js";
@@ -21,6 +22,7 @@ const dialog = (id: string, action: string) => `${models}?${action}=${encodeURIC
 const record = (id: string, action: string) => `${models}/${encodeURIComponent(id)}/${action}`;
 
 type Owner = Effect.Success<ReturnType<typeof Pages.createCompany>>;
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const providersOf = (owner: Owner) =>
   Effect.gen(function* () {
@@ -657,6 +659,234 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
   );
 
   it.effect(
+    "shows each role's last 7 days in its row and every role's in the header, and opens its calls with their tokens",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* Pages.createCompany("models-page-week");
+        const store = yield* ConnectionStore.ConnectionStore;
+        const journal = yield* RuntimeLog.RuntimeLog;
+        const openai = yield* connect(owner, "openai", { key: "sk-week" });
+        const who = { companyId: owner.company.id, userId: owner.user.id };
+        const role = (handle: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "",
+            providerId: openai.id,
+            model: "gpt-5-mini"
+          });
+        const writer = yield* role("week-writer");
+        const quiet = yield* role("week-quiet");
+        const calls = (id: string) => `href="${dialog(id, "calls")}"`;
+        // Before any call: none in the header, each row saying so, its patches kept for Edit.
+        const before = (yield* Pages.read(models, owner.user)).html;
+        assert.include(before, "0 calls in 7 days");
+        assert.include(before, "Last 7 days");
+        assert.notInclude(before, "Used by");
+        assert.include(before, `<a ${calls(writer.id)}>No calls in 7 days</a>`);
+
+        // A dev call answered, and a patch's call its provider refused.
+        yield* declare(owner, "week-desk", writer);
+        const patchId = `${owner.company.handle}-week-desk`;
+        const begun = {
+          companyId: owner.company.id,
+          userId: owner.user.id,
+          op: "models.generate",
+          resource: null,
+          connectionId: writer.id,
+          deadlineMs: 30_000
+        };
+        yield* journal.begin({
+          ...begun,
+          credentialKind: "machine",
+          machine: { id: "tok_week", name: "Week laptop" },
+          patchId: null,
+          versionId: null,
+          correlationId: "week-dev"
+        });
+        yield* journal.finish({
+          correlationId: "week-dev",
+          outcome: "success",
+          durationMs: 900,
+          rowCount: null,
+          model: "gpt-5-mini",
+          inputTokens: 1_200,
+          outputTokens: 340
+        });
+        yield* journal.begin({
+          ...begun,
+          credentialKind: "session",
+          patchId,
+          versionId: `${patchId}-v1`,
+          correlationId: "week-failed"
+        });
+        yield* journal.finish({
+          correlationId: "week-failed",
+          outcome: "failure",
+          outcomeCode: "source_rate_limited",
+          durationMs: 200,
+          rowCount: null,
+          model: "gpt-5-mini",
+          inputTokens: null,
+          outputTokens: null
+        });
+        const count = (failed: boolean, inputTokens: number | null, outputTokens: number | null) =>
+          store.countModelCall({
+            companyId: owner.company.id,
+            roleId: writer.id,
+            failed,
+            inputTokens,
+            outputTokens
+          });
+        yield* count(false, 1_200, 340);
+        yield* count(true, null, null);
+
+        const page = (yield* Pages.read(models, owner.user)).html;
+        assert.include(page, "2 calls in 7 days");
+        assert.include(page, `<a ${calls(writer.id)}>2 calls · 1 failed</a>`);
+        assert.include(page, "Tokens 1,200 in (unknown for 1 call) · 340 out (unknown for 1 call)");
+        // Its menu opens the same calls, wherever its row's count isn't.
+        assert.match(
+          page,
+          new RegExp(`href="${escapeRegExp(dialog(writer.id, "calls"))}"[^>]*>Calls<`)
+        );
+        assert.include(page, `<a ${calls(quiet.id)}>No calls in 7 days</a>`);
+        // The patch using the role stays in its Edit.
+        assert.include(
+          (yield* Pages.read(dialog(writer.id, "edit"), owner.user)).html,
+          "week-desk"
+        );
+
+        // Its calls, over the page, as every connection's Calls tab lists them, with tokens.
+        const opened = yield* Pages.read(dialog(writer.id, "calls"), owner.user);
+        assert.strictEqual(opened.status, 200);
+        assert.include(opened.html, "Calls to models/week-writer");
+        assert.include(
+          opened.html,
+          "Last 7 days: 2 calls · 1 failed. Tokens 1,200 in (unknown for 1 call) · 340 out (unknown for 1 call)."
+        );
+        assert.include(opened.html, '<h3 class="section-title">Latest calls</h3>');
+        assert.include(opened.html, 'aria-label="Calls"');
+        assert.include(opened.html, "patchy dev on Week laptop");
+        assert.include(opened.html, ">Dev<");
+        assert.include(opened.html, "week-desk");
+        assert.include(opened.html, "1,200 in · 340 out");
+        assert.include(opened.html, "unknown in · unknown out");
+        assert.include(opened.html, "source_rate_limited");
+        assert.include(opened.html, "<dt>Model</dt><dd><code>gpt-5-mini</code></dd>");
+        assert.include(opened.html, "2 calls in 7 days", "the page under it");
+        // A role no call reached says so plainly; an address naming no role is no dialog.
+        const none = (yield* Pages.read(dialog(quiet.id, "calls"), owner.user)).html;
+        assert.include(none, "No calls in the last 7 days.");
+        assert.include(none, "No calls yet");
+        assert.include(none, "never what was sent or what came back");
+        for (const id of [openai.id, "conn_never_made"]) {
+          const missing = yield* Pages.read(dialog(id, "calls"), owner.user);
+          assert.strictEqual(missing.status, 404, id);
+          assert.include(missing.html, "This connection could not be found.", id);
+        }
+        // Counts that can't be read say so where they'd be; the calls still list.
+        const unread = yield* Pages.read(dialog(writer.id, "calls"), owner.user).pipe(
+          Effect.provideService(ConnectionStore.ConnectionStore, {
+            ...store,
+            modelRoleWeek: () => Effect.fail(new ConnectionStore.ModelsUnavailable({}))
+          })
+        );
+        assert.strictEqual(unread.status, 200);
+        assert.include(unread.html, `<a href="${dialog(writer.id, "calls")}">Couldn't be read</a>`);
+        assert.include(unread.html, "Its last 7 days couldn't be read.");
+        assert.notInclude(unread.html, "calls in 7 days");
+        assert.include(unread.html, "patchy dev on Week laptop");
+      })
+  );
+
+  it.effect("never reads a week's calls as no calls, nor an older call as one of the week's", () =>
+    Effect.gen(function* () {
+      const owner = yield* Pages.createCompany("models-page-unseen");
+      const store = yield* ConnectionStore.ConnectionStore;
+      const journal = yield* RuntimeLog.RuntimeLog;
+      const sql = yield* SqlClient.SqlClient;
+      const openai = yield* connect(owner, "openai", { key: "sk-unseen" });
+      const who = { companyId: owner.company.id, userId: owner.user.id };
+      const role = (handle: string) =>
+        store.createRole({
+          ...who,
+          handle,
+          kind: "text",
+          description: "",
+          providerId: openai.id,
+          model: "gpt-5-mini"
+        });
+      const unseen = yield* role("unseen");
+      const older = yield* role("older");
+      const called = (roleId: string, correlationId: string, patchId: string | null) =>
+        Effect.andThen(
+          journal.begin({
+            companyId: owner.company.id,
+            userId: owner.user.id,
+            op: "models.generate",
+            resource: null,
+            connectionId: roleId,
+            deadlineMs: 30_000,
+            credentialKind: "session",
+            patchId,
+            versionId: patchId === null ? null : `${patchId}-v1`,
+            correlationId
+          }),
+          journal.finish({
+            correlationId,
+            outcome: "success",
+            durationMs: 10,
+            rowCount: null,
+            model: "gpt-5-mini",
+            inputTokens: 1,
+            outputTokens: 1
+          })
+        );
+      // Five calls today from a patch its admin can't open: counted, never listed to them.
+      for (let call = 0; call < 5; call++) {
+        yield* called(unseen.id, `unseen-${call}`, "team-only-desk");
+        yield* store.countModelCall({
+          companyId: owner.company.id,
+          roleId: unseen.id,
+          failed: false,
+          inputTokens: 1,
+          outputTokens: 1
+        });
+      }
+      const hidden = (yield* Pages.read(dialog(unseen.id, "calls"), owner.user)).html;
+      assert.include(hidden, "Last 7 days: 5 calls. Tokens 5 in · 5 out.");
+      assert.include(hidden, "None of its calls are visible to you");
+      assert.notInclude(hidden, "No calls yet");
+      // One call whose provider reported its output alone: the known side shows, the other
+      // reads unknown, as the call's own row does.
+      const halved = yield* role("halved");
+      yield* store.countModelCall({
+        companyId: owner.company.id,
+        roleId: halved.id,
+        failed: false,
+        inputTokens: null,
+        outputTokens: 3
+      });
+      assert.include((yield* Pages.read(models, owner.user)).html, "Tokens unknown in · 3 out");
+      assert.include(
+        (yield* Pages.read(dialog(halved.id, "calls"), owner.user)).html,
+        "Last 7 days: 1 call. Tokens unknown in · 3 out."
+      );
+      // A call ten days ago and none since: the week says none, and the list says it is the
+      // latest calls, whenever they were.
+      yield* called(older.id, "older-call", null);
+      yield* sql`UPDATE runtime_calls SET at = now() - interval '10 days'
+          WHERE correlation_id = 'older-call'`;
+      const earlier = (yield* Pages.read(dialog(older.id, "calls"), owner.user)).html;
+      assert.include(earlier, "No calls in the last 7 days.");
+      assert.include(earlier, '<h3 class="section-title">Latest calls</h3>');
+      assert.include(earlier, 'aria-label="Calls"');
+    })
+  );
+
+  it.effect(
     "is no page for a member, as on a host without Models, and the catalogue offers it to admins alone",
     () =>
       Effect.gen(function* () {
@@ -680,6 +910,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
           ["GET", models, missingConnection],
           ["GET", `${models}?connect`, missingConnection],
           ...[openai.id, role.id, "conn_never_made"].flatMap((id) => [
+            ["GET", dialog(id, "calls"), missingConnection] as const,
             ...(["add-role", "rotate", "disconnect", "delete", "edit"] as const).flatMap(
               (action) => [
                 ["GET", dialog(id, action), missingConnection] as const,
