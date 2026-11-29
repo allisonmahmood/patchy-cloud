@@ -178,26 +178,38 @@ const answerOf = (
 };
 
 /**
- * Where a provider of OpenAI's Responses API is, and what it changes there: how its key goes on a
- * request (a bearer token unless it says), how its answers, usage and refusals read, and how an
- * answer ended. `A` is a 2xx answer as its `reading` reads it.
+ * Where a provider of OpenAI's APIs is, and what it changes there: how its key goes on a request
+ * (a bearer token unless it says), and how its answers, usage and refusals read. `A` is a 2xx
+ * answer as its `reading` reads it.
  */
-export interface Responses<A extends Envelope> {
-  /** Its API, which `/responses` is under. */
+export interface Serving<A extends Envelope> {
+  /** Its API, which `/responses` and `/decisions` are under. */
   readonly api: string;
   readonly credential?: Wire.Credential;
   readonly reading: Wire.Reading<A>;
+}
+
+/** A provider of OpenAI's Responses API: how an answer ended, and its text where it differs. */
+export interface Responses<A extends Envelope> extends Serving<A> {
   readonly ending: (
     envelope: A | undefined,
     maxOutputTokens: number
   ) => Errors.CallError | undefined;
   /** A plain answer's text as its `reading` reads it, where that differs from Effect's. */
   readonly text?: (envelope: A | undefined) => string | undefined;
+}
+
+/** A provider of OpenAI's Decisions API, and its own check of an answer, where it has one. */
+export interface Decisions<A extends Envelope> extends Serving<A> {
   /**
-   * Whether a decision's answers, as its `reading` reads them, answer the questions `asked` one
-   * each and nothing else, checked before Effect's reading, which keeps one answer per name.
+   * Whether a decision answers the questions asked as they were asked, judged on the answer as
+   * its `reading` captured it from the body, before Effect decoded it into one answer per name.
+   * It runs once the decision has settled, before Patchy reads Effect's answers.
    */
-  readonly answered?: (envelope: A | undefined, asked: ReadonlyArray<string>) => boolean;
+  readonly answered?: (
+    envelope: A | undefined,
+    questions: Readonly<Record<string, ModelQuestion>>
+  ) => boolean;
 }
 
 /**
@@ -206,7 +218,7 @@ export interface Responses<A extends Envelope> {
  */
 const clientOf = <E, A extends Envelope>(
   http: HttpClient.HttpClient,
-  serving: Responses<A>,
+  serving: Serving<A>,
   wire: Wire.Wire<E, A>,
   dispatch: Source.Dispatch<E>
 ) =>
@@ -245,14 +257,15 @@ export const generating =
       const finished = <X>(
         exit: Exit.Exit<X, AiError.AiError>
       ): Effect.Effect<X, Errors.CallError | E> => {
-        if (wire.status !== undefined) dispatch.attempt.usage = usageOf(wire.envelope);
+        if (wire.status !== undefined)
+          dispatch.attempt.usage = serving.reading.usage(wire.envelope);
         const unread = Wire.unanswered(exit, wire, dispatch.attempt, serving.reading);
         if (unread !== undefined) return Effect.fail(unread);
         const ended = serving.ending(wire.envelope, args.maxOutputTokens);
         if (ended !== undefined) return Effect.fail(ended);
         if (Exit.isSuccess(exit)) return Effect.succeed(exit.value);
         // A completed answer that didn't decode: the typed output's shape, or Patchy's reading.
-        const usage = usageOf(wire.envelope);
+        const usage = serving.reading.usage(wire.envelope);
         const error = Cause.findErrorOption(exit.cause);
         return Effect.fail(
           Option.isSome(error) && error.value.reason._tag === "StructuredOutputError"
@@ -277,7 +290,7 @@ export const generating =
         const response = yield* settle(LanguageModel.generateText({ prompt }));
         return {
           text: serving.text?.(wire.envelope) ?? response.text,
-          usage: usageOf(wire.envelope)
+          usage: serving.reading.usage(wire.envelope)
         } satisfies ModelsGenerated;
       }
       const response = yield* settle(
@@ -285,7 +298,7 @@ export const generating =
       );
       return {
         value: response.value as typeof Schema.Json.Type,
-        usage: usageOf(wire.envelope)
+        usage: serving.reading.usage(wire.envelope)
       } satisfies ModelsGenerated;
     });
 
@@ -297,7 +310,7 @@ export const generating =
 export const deciding =
   <A extends Envelope>(
     http: HttpClient.HttpClient,
-    serving: Responses<A>,
+    serving: Decisions<A>,
     models: "any" | ReadonlyArray<string>
   ) =>
   <E>(
@@ -332,8 +345,7 @@ export const deciding =
       );
       const usage = serving.reading.usage(wire.envelope);
       dispatch.attempt.usage = usage;
-      const asked = entries.map(([name]) => name);
-      if (serving.answered?.(wire.envelope, asked) === false)
+      if (serving.answered?.(wire.envelope, args.questions) === false)
         return yield* new Errors.Unavailable({ reason: "answer", sent: true, usage });
       const answers: Record<string, ModelAnswer> = {};
       for (const [name, question] of entries) {

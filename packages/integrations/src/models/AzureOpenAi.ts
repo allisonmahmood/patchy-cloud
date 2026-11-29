@@ -21,7 +21,7 @@
  * `content_filters` saying `blocked` is a refusal too. Its 429 is its rate limit, waited out by
  * `retry-after-ms`; its quota and error pages give no credit or spend refusal.
  */
-import type { HandlerSchema } from "@patchy/api";
+import type { HandlerSchema, ModelQuestion } from "@patchy/api";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -49,14 +49,15 @@ const FIELDS = 100;
  * each count and each output element it could read. With them, whether an element, or a part of
  * a message, couldn't be read; the text of its text parts outside `commentary` messages, when it
  * has any, and whether a message supplying it isn't `completed`; whether any of its guardrail
- * results says blocked; and, for a decision, each answer's name, none where one has no name.
+ * results says blocked; and, for a decision, its answers as they came, before anything keeps one
+ * per name or per value.
  */
 type Envelope = OpenAi.Envelope & {
   readonly broken: boolean;
   readonly text: string | undefined;
   readonly unfinished: boolean;
   readonly blocked: boolean;
-  readonly answered: ReadonlyArray<string | undefined> | undefined;
+  readonly answers: ReadonlyArray<unknown> | undefined;
 };
 type Item = NonNullable<OpenAi.Envelope["output"]>[number];
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -108,12 +109,13 @@ const envelopeOf = (body: string): Envelope | undefined => {
       content.push({ type });
     }
     const stopped = stringOf(item.status);
-    // A message still being written supplies no final answer.
+    // A message still being written supplies no final answer. A preamble's own status neither
+    // supplies one nor stops it: it is left out of how the answer ended.
     if (!preamble && stopped !== "completed" && content.some((part) => part.type === "output_text"))
       unfinished = true;
     output.push({
       type: item.type,
-      ...(stopped === undefined ? {} : { status: stopped }),
+      ...(stopped === undefined || preamble ? {} : { status: stopped }),
       content
     });
   }
@@ -137,26 +139,89 @@ const envelopeOf = (body: string): Envelope | undefined => {
     text,
     unfinished,
     blocked: blockedIn(whole),
-    answered: Array.isArray(whole.answers)
-      ? whole.answers.map((answer) =>
-          Predicate.isObject(answer) ? stringOf(answer.name) : undefined
-        )
-      : undefined
+    answers: Array.isArray(whole.answers) ? whole.answers : undefined
   };
 };
 
+/** A probability: a number from 0 to 1. */
+const probability = (value: unknown) => typeof value === "number" && value >= 0 && value <= 1;
+
 /**
- * Whether a decision answers each question asked once and nothing else, as the guide gives one
- * answer per question, matched by name.
+ * Whether an answer's `probabilities` give each of `asked` exactly once, as `keyOf` reads an
+ * entry's, each with a probability, and nothing else.
  */
-const answeredOnce = (envelope: Envelope | undefined, asked: ReadonlyArray<string>) => {
-  if (envelope?.answered === undefined) return false;
-  const seen = new Set<string>();
-  for (const name of envelope.answered) {
-    if (name === undefined || !asked.includes(name) || seen.has(name)) return false;
-    seen.add(name);
+const covers = <K>(
+  entries: unknown,
+  asked: ReadonlyArray<K>,
+  keyOf: (entry: Readonly<Record<string, unknown>>) => K | undefined
+) => {
+  if (!Array.isArray(entries) || entries.length !== asked.length) return false;
+  const seen = new Set<K>();
+  for (const entry of entries) {
+    if (!Predicate.isObject(entry) || !probability(entry.probability)) return false;
+    const key = keyOf(entry);
+    if (key === undefined || !asked.includes(key) || seen.has(key)) return false;
+    seen.add(key);
   }
   return true;
+};
+
+/**
+ * Whether one answer, as it came, answers its question as asked, in the guide's shapes: a refusal;
+ * a `predicate` with its probability; a `choice` of one option asked, with a probability for each
+ * option asked, once; or a `score` within the levels asked, with a probability for each level's
+ * index, once, and the level's own label where it names one.
+ */
+const answersAsAsked = (answer: Readonly<Record<string, unknown>>, question: ModelQuestion) => {
+  if (answer.type === "refusal") return true;
+  switch (question.type) {
+    case "yesNo":
+      return answer.type === "predicate" && probability(answer.probability);
+    case "choice": {
+      const options = Object.keys(question.options);
+      return (
+        answer.type === "choice" &&
+        typeof answer.choice === "string" &&
+        options.includes(answer.choice) &&
+        covers(answer.probabilities, options, (entry) => stringOf(entry.value))
+      );
+    }
+    case "scale": {
+      const indices = question.levels.map((_, index) => index);
+      return (
+        answer.type === "score" &&
+        typeof answer.score === "number" &&
+        answer.score >= 0 &&
+        answer.score <= question.levels.length - 1 &&
+        covers(answer.probabilities, indices, (entry) =>
+          typeof entry.value === "number" &&
+          (entry.label === undefined || entry.label === question.levels[entry.value])
+            ? entry.value
+            : undefined
+        )
+      );
+    }
+  }
+};
+
+/**
+ * Whether a decision answers each question asked once, as asked, and nothing else, as the guide
+ * gives one answer per question, matched by name, judged on the answers as they came.
+ */
+const answeredAsAsked = (
+  envelope: Envelope | undefined,
+  questions: Readonly<Record<string, ModelQuestion>>
+) => {
+  if (envelope?.answers === undefined) return false;
+  const seen = new Set<string>();
+  for (const answer of envelope.answers) {
+    if (!Predicate.isObject(answer)) return false;
+    const name = stringOf(answer.name);
+    if (name === undefined || !Object.hasOwn(questions, name) || seen.has(name)) return false;
+    if (!answersAsAsked(answer, questions[name]!)) return false;
+    seen.add(name);
+  }
+  return seen.size === Object.keys(questions).length;
 };
 
 /**
@@ -275,7 +340,7 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
 
   const decide = OpenAi.deciding(
     http,
-    { api, credential, reading, ending, answered: answeredOnce },
+    { api, credential, reading, answered: answeredAsAsked },
     "any"
   );
   /** Effect redacts `authorization` in what it prints of a request, and not `api-key`. */

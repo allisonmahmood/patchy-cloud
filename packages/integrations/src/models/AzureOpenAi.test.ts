@@ -288,31 +288,41 @@ describe("Azure OpenAI text calls", () => {
 
   it.effect("reads the final answer, never the commentary before it, as typed or plain text", () =>
     Effect.gen(function* () {
-      // A preamble marked `commentary`, then the completed response marked `final_answer`.
-      const phased = (final: string) =>
+      // A preamble marked `commentary`, finished or not, then the completed response marked
+      // `final_answer`: the preamble neither supplies the answer nor stops it.
+      const phased = (final: string, preamble: "completed" | "incomplete") =>
         json(
           responses([], {
             output: [
-              { ...message([textPart("Here is the plan.")]), id: "msg_0", phase: "commentary" },
+              {
+                ...message([textPart("Here is the plan.")]),
+                id: "msg_0",
+                status: preamble,
+                phase: "commentary"
+              },
               { ...message([textPart(final)]), phase: "final_answer" }
             ]
           })
         );
       const plan = { team: "billing", summary: "Refund", tags: ["charge"] };
-      const typedCall = provider(() => phased(JSON.stringify(plan)));
-      assert.deepStrictEqual(
-        yield* (yield* typedCall.source).generate(
-          target,
-          generateArgs({ output: typed }),
-          yield* dispatch()
-        ),
-        { value: plan, usage: { inputTokens: 12, outputTokens: 7 } }
-      );
-      const plainCall = provider(() => phased("Order toner for floor 2."));
-      assert.deepStrictEqual(
-        yield* (yield* plainCall.source).generate(target, generateArgs(), yield* dispatch()),
-        { text: "Order toner for floor 2.", usage: { inputTokens: 12, outputTokens: 7 } }
-      );
+      for (const preamble of ["completed", "incomplete"] as const) {
+        const typedCall = provider(() => phased(JSON.stringify(plan), preamble));
+        assert.deepStrictEqual(
+          yield* (yield* typedCall.source).generate(
+            target,
+            generateArgs({ output: typed }),
+            yield* dispatch()
+          ),
+          { value: plan, usage: { inputTokens: 12, outputTokens: 7 } },
+          `typed, the preamble ${preamble}`
+        );
+        const plainCall = provider(() => phased("Order toner for floor 2.", preamble));
+        assert.deepStrictEqual(
+          yield* (yield* plainCall.source).generate(target, generateArgs(), yield* dispatch()),
+          { text: "Order toner for floor 2.", usage: { inputTokens: 12, outputTokens: 7 } },
+          `plain, the preamble ${preamble}`
+        );
+      }
     })
   );
 
@@ -685,6 +695,18 @@ describe("Azure OpenAI decision calls", () => {
     },
     { type: "predicate", name: "angry", probability: 0.2 }
   ];
+  const [team, urgency, angry] = answered as unknown as readonly [
+    { readonly name: "team"; readonly probabilities: ReadonlyArray<unknown> },
+    { readonly name: "urgency"; readonly probabilities: ReadonlyArray<unknown> },
+    { readonly name: "angry" }
+  ];
+  const billing = (probability: unknown) => ({ value: "billing", probability });
+  const technical = (probability: unknown) => ({ value: "technical", probability });
+  const level = (value: number, label: string, probability: unknown) => ({
+    value,
+    label,
+    probability
+  });
 
   it.effect(
     "sends fixed questions to the resource's Decisions API, the deployment as its model and the key in api-key alone",
@@ -795,11 +817,102 @@ describe("Azure OpenAI decision calls", () => {
           ],
           [
             "a count that isn't one",
-            decisions([answered[0], answered[1], { ...answered[2], probability: 1.4 }], {
-              usage: { ...documentedUsage(40, 0), input_tokens: "40" }
-            }),
+            decisions(answered, { usage: { ...documentedUsage(40, 0), input_tokens: "40" } }),
             { inputTokens: null, outputTokens: 0 }
-          ]
+          ],
+          // Inside an answer, each option or level asked once, nothing else, every probability
+          // within [0, 1], read before anything keeps one entry per value.
+          ...(
+            [
+              [
+                "a choice's option given twice",
+                { ...team, probabilities: [billing(0.5), billing(0.9), technical(0.1)] }
+              ],
+              [
+                "a choice's option not asked",
+                {
+                  ...team,
+                  probabilities: [
+                    billing(0.8),
+                    technical(0.1),
+                    { value: "sales", probability: 0.1 }
+                  ]
+                }
+              ],
+              ["a choice's option left out", { ...team, probabilities: [billing(1)] }],
+              ["a choice of an option not asked", { ...team, choice: "sales" }],
+              [
+                "a choice's probability past 1",
+                { ...team, probabilities: [billing(1.4), technical(0.1)] }
+              ],
+              [
+                "a choice's probability below 0",
+                { ...team, probabilities: [billing(1.1), technical(-0.1)] }
+              ],
+              [
+                "a choice's probability that isn't a number",
+                { ...team, probabilities: [billing("0.9"), technical(0.1)] }
+              ],
+              [
+                "a scale's level given twice",
+                {
+                  ...urgency,
+                  probabilities: [
+                    level(0, "low", 0.1),
+                    level(1, "medium", 0.3),
+                    level(1, "medium", 0.4),
+                    level(2, "high", 0.2)
+                  ]
+                }
+              ],
+              [
+                "a scale's level not asked",
+                { ...urgency, probabilities: [...urgency.probabilities, level(3, "critical", 0)] }
+              ],
+              [
+                "a scale's level left out",
+                { ...urgency, probabilities: urgency.probabilities.slice(0, 2) }
+              ],
+              [
+                "a scale's level named for another",
+                {
+                  ...urgency,
+                  probabilities: [
+                    level(0, "high", 0.1),
+                    level(1, "medium", 0.7),
+                    level(2, "low", 0.2)
+                  ]
+                }
+              ],
+              [
+                "a scale's probability past 1",
+                {
+                  ...urgency,
+                  probabilities: [
+                    level(0, "low", 0.1),
+                    level(1, "medium", 1.7),
+                    level(2, "high", 0.2)
+                  ]
+                }
+              ],
+              ["a scale's score past its top level", { ...urgency, score: 2.5 }],
+              ["a scale's score below its lowest", { ...urgency, score: -0.5 }],
+              ["a yes-or-no probability below 0", { ...angry, probability: -0.1 }],
+              ["a yes-or-no probability that isn't a number", { ...angry, probability: null }],
+              ["an answer of another kind than its question", { ...angry, type: "choice" }]
+            ] as const
+          ).map(
+            ([name, broken]) =>
+              [
+                name,
+                decisions(
+                  [team, urgency, angry].map((answer) =>
+                    answer.name === broken.name ? broken : answer
+                  )
+                ),
+                { inputTokens: 40, outputTokens: 0 }
+              ] as const
+          )
         ];
         for (const [name, response, usage] of cases) {
           const fake = provider(() => response);
