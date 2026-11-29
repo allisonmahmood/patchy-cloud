@@ -154,6 +154,9 @@ it.layer(Platform)("scenarios", (it) => {
         yield* write("claude", "gpt-6-luna", "anthropic");
         const unserved = yield* Effect.flip(loadScenario(root, "claude"));
         expect(unserved.message).toContain("on anthropic, which has no decision models");
+        yield* write("aws", "gpt-6-luna", "bedrock");
+        const converse = yield* Effect.flip(loadScenario(root, "aws"));
+        expect(converse.message).toContain("on bedrock, which has no decision models");
       }).pipe(Effect.scoped)
   );
 
