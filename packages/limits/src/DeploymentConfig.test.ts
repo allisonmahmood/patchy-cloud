@@ -158,6 +158,19 @@ it.effect("rejects malformed JSON and invalid operating values", () =>
       (yield* load({ "company.admission.rate": 0.5 })).get("company.admission.rate"),
       0.5
     );
+    // Whole MiB from the heap cap's floor to the task's memory.
+    const MiB = 1024 ** 2;
+    for (const value of [255 * MiB, 2049 * MiB, 512 * MiB + 1, 1e30]) {
+      assert.strictEqual(
+        (yield* load({ "execution.process.rss": value }).pipe(Effect.flip))._tag,
+        "ConfigError"
+      );
+    }
+    for (const value of [256 * MiB, 768 * MiB, 2048 * MiB])
+      assert.strictEqual(
+        (yield* load({ "execution.process.rss": value })).get("execution.process.rss"),
+        value
+      );
     const failure = yield* DeploymentConfig.load.pipe(
       Effect.provide(
         ConfigProvider.layer(ConfigProvider.fromUnknown({ PATCHY_LIMITS_JSON: "{broken" }))

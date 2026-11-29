@@ -36,6 +36,13 @@ export default { async fetch(request, env, ctx) {
       await ctx.props.callbacks.call({ op: "tick", args: {} });
     }
   }
+  if (input.handler === "demo.heap") {
+    while (true) {
+      const rows = new Array(10000);
+      for (let j = 0; j < 10000; j++) rows[j] = { j };
+      memory.push(rows);
+    }
+  }
   if (input.handler === "demo.callback") return Response.json(await ctx.props.callbacks.call({ op: "hold", args: {} }));
   if (input.handler === "demo.fanOut") {
     if (input.args.after) await new Promise((resolve) => setTimeout(resolve, input.args.after));
@@ -862,6 +869,128 @@ it.live(
           peak: report.peakRssBytes
         })
       );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
+  "reports a JavaScript heap that outgrows V8's cap as memory, as the RSS kill is",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const limit = 384 * 1024 ** 2;
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: {
+          ...largeAggregate,
+          // V8 aborts within a second; no RSS sample lands between the abort and the report.
+          "execution.probe.interval": 2_000,
+          "execution.process.rss": limit
+        }
+      });
+      const loaded = yield* bind(supervisor, "ver_heap");
+      const result = yield* supervisor
+        .invoke(invocation(loaded, host.url, "heap", { deadline: Date.now() + 30_000 }))
+        .pipe(Effect.result);
+      expect(result._tag).toBe("Failure");
+      const report = yield* reportFor(supervisor, loaded.processGeneration!);
+      expect(report.cause).toBe("memory");
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
+  "reports a bundle whose initializer outgrows V8's heap cap as memory",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: {
+          ...largeAggregate,
+          // The bind's own failure reads the abort; no watchdog tick lands first.
+          "execution.probe.interval": 2_000,
+          "execution.process.rss": 384 * 1024 ** 2
+        }
+      });
+      const code = `const held = [];
+while (true) {
+  const rows = new Array(10000);
+  for (let j = 0; j < 10000; j++) rows[j] = { j };
+  held.push(rows);
+}
+export default { async fetch() { return Response.json({ ok: true, handlers: {} }); } };`;
+      const result = yield* bind(supervisor, "ver_init_heap", code).pipe(Effect.result);
+      expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "process_killed" } });
+      const stats = yield* statsWhen(supervisor, (stats) => stats.reports.length > 0);
+      expect(stats.reports).toEqual([expect.objectContaining({ cause: "memory" })]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+/** The V8 heap cap a resident's workerd runs under, read from the config its command line names. */
+const capOf = Effect.fnUntraced(function* (
+  supervisor: Supervisor.Supervisor["Service"],
+  bound: Management.BindReply
+) {
+  const pid = (yield* supervisor.stats({ bindingEpoch: 1 })).processes.find(
+    (process) => process.processGeneration === bound.processGeneration
+  )!.pid;
+  return yield* Effect.promise(async () => {
+    const args = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0");
+    const config = await readFile(
+      args.find((arg) => arg.endsWith("config.capnp"))!,
+      "utf8"
+    );
+    return Number(/--max-old-space-size=(\d+)/.exec(config)?.[1]);
+  });
+});
+
+it.live.skipIf(process.platform !== "linux")(
+  "replaces a process between calls once an override moves its heap cap",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener((_request, response) => {
+        setTimeout(() => {
+          response.setHeader("content-type", "application/json");
+          response.end(JSON.stringify({ ok: true, value: "held" }));
+        }, 300);
+      });
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
+      });
+      const first = yield* bind(supervisor, "ver_cap");
+      expect(yield* capOf(supervisor, first)).toBe(320);
+      const call = yield* Effect.forkChild(
+        supervisor.invoke(invocation(first, host.url, "callback"))
+      );
+      yield* Effect.sleep(50);
+      yield* supervisor.bind({
+        companyId: "com_supervisor",
+        bindingEpoch: 1,
+        bundle: bundle("ver_cap"),
+        operatingLimits: { "execution.process.rss": 768 * 1024 ** 2 },
+        configRevision: { deploymentRevision: "override", overrideRevision: "1" }
+      });
+      // The call in flight finishes on the process it started on.
+      expect(yield* Fiber.join(call)).toMatchObject({
+        outcome: "returned",
+        reply: { ok: true, value: "held" }
+      });
+      expect((yield* reportFor(supervisor, first.processGeneration!)).cause).toBe("evicted");
+      const second = yield* bind(supervisor, "ver_cap");
+      expect(second.processGeneration).not.toBe(first.processGeneration);
+      expect(yield* capOf(supervisor, second)).toBe(576);
     }).pipe(
       Effect.scoped,
       Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])

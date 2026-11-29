@@ -29,7 +29,13 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Engine from "./engine.js";
 import * as WorkerHttp from "./workerHttp.js";
-import { sampleProcess, startWorkerd, type WorkerdError, type WorkerdProcess } from "./process.js";
+import {
+  oldSpaceCapMiB,
+  sampleProcess,
+  startWorkerd,
+  type WorkerdError,
+  type WorkerdProcess
+} from "./process.js";
 import { Cryptography } from "@patchy/core";
 
 export class SupervisorError extends Schema.TaggedError<SupervisorError>()("SupervisorError", {
@@ -203,6 +209,8 @@ interface Standby {
   /** The callback route its configuration names; the adopting resident registers it. */
   readonly path: string;
   readonly started: Deferred.Deferred<WorkerdProcess, WorkerdError>;
+  /** Its V8 heap cap, fixed at start; a bind adopts it only while the RSS limit still gives it. */
+  readonly oldSpaceMiB: number;
   process?: WorkerdProcess;
   /** False once discarded or adopted; a probe answering after that changes nothing. */
   alive: boolean;
@@ -400,6 +408,14 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       resident.cpuSeconds = Math.max(resident.cpuSeconds, sampled.cpuSeconds);
     }
   });
+  const exited = (child: WorkerdProcess) =>
+    child.child.exitCode !== null || child.child.signalCode !== null;
+  /** Waits for an exited process's output to close, a second at most, to read why it ended. */
+  const heapExhausted = (child: WorkerdProcess) =>
+    Effect.promise(child.heapExhausted).pipe(
+      Effect.timeoutOption(1_000),
+      Effect.map(Option.getOrElse(() => false))
+    );
   const discardStandby = Effect.gen(function* () {
     const previous = standby;
     standby = undefined;
@@ -812,6 +828,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       scope: yield* Scope.make(),
       path: `/callback/${yield* cryptography.randomUUID}`,
       started: yield* Deferred.make<WorkerdProcess, WorkerdError>(),
+      oldSpaceMiB: oldSpaceCapMiB(limit("execution.process.rss")),
       alive: true,
       probing: false,
       lastHealthy: Date.now(),
@@ -823,6 +840,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     yield* startWorkerd({
       callbackUrls: [`${proxyBase}${entry.path}`],
       separateUid: true,
+      rssLimitBytes: limit("execution.process.rss"),
       ...(options.workerdFrom === undefined ? {} : { workerdFrom: options.workerdFrom })
     }).pipe(
       Effect.provideService(Scope.Scope, entry.scope),
@@ -863,7 +881,11 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
   const takeStandby = Effect.gen(function* () {
     const taken = standby;
     if (taken === undefined) return undefined;
-    if (standbyFailing(taken, Date.now())) {
+    // A company override changed the RSS limit since it started, so its heap cap no longer fits.
+    if (
+      standbyFailing(taken, Date.now()) ||
+      taken.oldSpaceMiB !== oldSpaceCapMiB(limit("execution.process.rss"))
+    ) {
       yield* discardStandby;
       return undefined;
     }
@@ -931,9 +953,11 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           })
         );
       if (!resident.alive) continue;
-      const child = resident.process?.child;
-      if (child !== undefined && (child.exitCode !== null || child.signalCode !== null))
-        yield* terminate(resident, "exited");
+      const child = resident.process;
+      const ended = child !== undefined && exited(child);
+      // V8 aborts a process whose heap passed its cap: that is memory, as the RSS kill is.
+      const outOfHeap = ended ? yield* heapExhausted(child) : false;
+      if (ended) yield* terminate(resident, outOfHeap ? "memory" : "exited");
       else if (resident.rssBytes >= limit("execution.process.rss"))
         yield* terminate(resident, "memory");
       else if (
@@ -948,6 +972,15 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
         yield* terminate(resident, "stall");
       else if (resident.loading && now - resident.startedAt >= limit("execution.process.load"))
         yield* terminate(resident, "load_failed");
+      else if (
+        !resident.loading &&
+        resident.invocations.size === 0 &&
+        child !== undefined &&
+        child.oldSpaceMiB !== oldSpaceCapMiB(limit("execution.process.rss"))
+      )
+        // A company override moved the RSS limit since it started, so its heap cap no longer
+        // fits. Replaced between calls, never during one; the next call binds a fresh process.
+        yield* terminate(resident, "evicted");
       else if (
         !resident.loading &&
         resident.invocations.size === 0 &&
@@ -983,8 +1016,18 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     error: SupervisorError,
     cause: Management.ProcessReport["cause"]
   ) {
-    yield* Deferred.fail(resident.ready, error);
-    yield* terminate(resident, cause);
+    // An initializer that outgrew V8's heap cap ends for memory, as one past the RSS kill does,
+    // and its bind fails `process_killed` as that kill's would. Only a load that lost its process
+    // is read: a live process's output never closes.
+    const child = resident.process;
+    const outOfHeap =
+      cause === "load_failed" &&
+      child !== undefined &&
+      (exited(child) || error.reason === "transport")
+        ? yield* heapExhausted(child)
+        : false;
+    if (!outOfHeap) yield* Deferred.fail(resident.ready, error);
+    yield* terminate(resident, outOfHeap ? "memory" : cause);
   });
 
   const bind = Effect.fn("Supervisor.bind")(function* (input: Management.BindRequest) {
@@ -1107,6 +1150,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
             ? startWorkerd({
                 callbackUrls: [resident.proxyUrl],
                 separateUid: true,
+                rssLimitBytes: limit("execution.process.rss"),
                 ...(options.workerdFrom === undefined ? {} : { workerdFrom: options.workerdFrom })
               }).pipe(Effect.provideService(Scope.Scope, resident.scope))
             : Deferred.await(prestarted.started).pipe(

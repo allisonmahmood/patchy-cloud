@@ -23,7 +23,9 @@ export class InvalidOverride extends Schema.TaggedError<InvalidOverride>()("Inva
       this.limitId === "company.connections.waiters" ||
       this.limitId === "company.admission.burst"
         ? "positive safe integer"
-        : "positive finite value";
+        : this.limitId === "execution.process.rss"
+          ? "whole number of MiB from 256 MiB to 2 GiB"
+          : "positive finite value";
     return `Override for ${this.limitId} requires a ${value} and an actor.`;
   }
 }

@@ -157,7 +157,12 @@ every 250 ms. A ready process with none is sampled and probed once its last good
 probe is a second old, so a long idle window stays cheap, and one that stops
 answering is watched every tick again. It kills at the caller's absolute
 deadline plus one second, after six seconds without a successful health probe,
-or at 512 MiB RSS. Dispatch belongs to the supervisor's scope:
+or at 512 MiB RSS. Each process runs V8 with its old generation capped 192 MiB
+below that kill line (320 MiB at the default), so V8 collects garbage before the
+kill instead of growing toward its own heap limit. V8 aborts a process whose live
+heap passes the cap; V8's out-of-heap banner on the process's stderr, which only
+workerd and V8 write once structured logging sends console output to stdout,
+makes that a `memory` end like the RSS kill. Dispatch belongs to the supervisor's scope:
 losing the management HTTP caller does not remove the running deadline.
 Loading a bundle does not block the watchdog. An unfinished initializer is killed
 at `execution.process.load`, 60 seconds from spawn by default, even if health probes
