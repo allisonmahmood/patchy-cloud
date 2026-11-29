@@ -10,7 +10,7 @@ import { ReleaseToolchain } from "@patchy/api";
 import { LocalError } from "./CliError.js";
 import { processResult } from "./processResult.js";
 import { typescriptManifest, typescriptNotice } from "./typescriptNotice.js";
-import { type GuestAliases, encodeGuestAliases } from "./guestAliases.js";
+import { GuestAliases } from "./guestAliases.js";
 
 const decodeResult = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -31,7 +31,7 @@ const decodeResult = Schema.decodeUnknownSync(
 );
 const encodeToolchain = Schema.encodeSync(Schema.fromJsonString(ReleaseToolchain));
 const encodeModules = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-const encodeAliases = encodeGuestAliases;
+const encodeAliases = Schema.encodeSync(Schema.fromJsonString(GuestAliases));
 
 /** Why this release won't publish the repo's TypeScript, or nothing when it will. */
 export const typescriptRefusal = Effect.fn("typescriptRefusal")(function* (

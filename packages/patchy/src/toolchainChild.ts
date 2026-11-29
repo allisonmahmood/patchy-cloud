@@ -1,10 +1,10 @@
-import { decodeGuestAliases } from "./guestAliases.js";
 // @effect-diagnostics nodeBuiltinImport:off -- This is the isolated builder-toolchain process entrypoint.
 import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import * as Schema from "effect/Schema";
 import { ReleaseToolchain } from "@patchy/api";
+import { GuestAliases } from "./guestAliases.js";
 import { LocalError } from "./CliError.js";
 import { runToolchain } from "./toolchain.js";
 import { buildServer } from "./serverBuild.js";
@@ -14,7 +14,7 @@ import { withWorkerdBuildDeclined } from "./workerdBuild.js";
 
 const decodeToolchain = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseToolchain));
 const decodeModules = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-const decodeAliases = decodeGuestAliases;
+const decodeAliases = Schema.decodeUnknownSync(Schema.fromJsonString(GuestAliases));
 const isLocalError = Schema.is(LocalError);
 const isBuildFailure = Schema.is(Schema.Struct({ errors: Schema.Array(Schema.Unknown) }));
 const isUnresolvedImport = Schema.is(

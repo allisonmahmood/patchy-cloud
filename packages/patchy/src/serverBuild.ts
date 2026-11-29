@@ -6,9 +6,9 @@ import { LocalError } from "./CliError.js";
 import { runToolchain } from "./toolchain.js";
 
 /**
- * The declared aliases the guest builds its own clients for, by kind: a shared store's and a
- * Pidgeon, Attio, IMAP or GitHub connection's differ from a shared table's and a Postgres
- * connection's. A model role's comes with its kind, so its client has that kind's one call.
+ * The declared aliases the guest builds its own clients for: a shared store's differs from a
+ * shared table's, an integration connection's client follows its kind, and a model role's comes
+ * with its kind, so its client has that kind's one call.
  */
 export { GuestAliases } from "./guestAliases.js";
 import { GuestAliases } from "./guestAliases.js";
