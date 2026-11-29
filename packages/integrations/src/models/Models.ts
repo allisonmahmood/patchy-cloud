@@ -125,8 +125,9 @@ export const capabilities = {
        * A deployment's name. The guide supports `gpt-6-luna` deployments alone, in the regions
        * where it is available save East US 2, and a deployment's name doesn't say which model it
        * serves, so a decision is sent to any: one that can't decide, or a region without the
-       * endpoint, is Azure's to refuse, and the guide doesn't say how, so its 4xx reaches the
-       * handler as `invalid_request`.
+       * endpoint, is Azure's to refuse. Microsoft gives no decisions-specific status for either,
+       * so its answer reads as any refusal does: a key, filter or rate refusal by its own code,
+       * and an otherwise unclassified 4xx, such as a 400 or 404, as `invalid_request`.
        */
       models: "any",
       documentation: "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/decisions"

@@ -629,7 +629,6 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             }
             if (provider === "anthropic")
               return reply(404, anthropicError("not_found_error", "Not found"));
-            // The v1 API's one text path, with no `api-version`; it has no decisions.
             /** A Decisions answer, as OpenAI's reference and Azure's guide show one. */
             const decided = () => {
               const input =
