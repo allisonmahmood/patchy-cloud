@@ -2070,8 +2070,8 @@ just before it is sent, from one read of the role, its provider, the patch owner
 authority and the key; a remap or a replaced key while it waited sends nothing.
 A refusal's `details.sent` is `false` when Patchy withheld the request and `true`
 when it reached the transport and may be charged; with no `sent` the outcome is
-unknown, as with `unknown_outcome` when Patchy couldn't record a call the provider
-answered. A retry after a sent call or an unknown outcome can charge again. A role has no tools, runs no code and keeps nothing between calls,
+unknown, as with `unknown_outcome` when Patchy couldn't record the call's
+outcome. A retry after a sent call or an unknown outcome can charge again. A role has no tools, runs no code and keeps nothing between calls,
 and a typed or fixed answer limits its form, not what an action does with it.
 
 **Bounds.** Four calls at a time and 200 per action, across every role it
