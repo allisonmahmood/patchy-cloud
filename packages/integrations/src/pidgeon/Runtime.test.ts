@@ -927,7 +927,8 @@ it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUs
 
     it.effect("a deadline while the write waits for a place is false and failed", () =>
       Effect.gen(function* () {
-        let loaded: Deferred.Deferred<void> | undefined;
+        const loaded = yield* Deferred.make<void>();
+        let watching = false;
         const desk = yield* outcomes((store) =>
           ConnectionStore.ConnectionStore.of({
             ...store,
@@ -935,9 +936,7 @@ it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUs
               store
                 .get(companyId, id)
                 .pipe(
-                  Effect.tap(() =>
-                    loaded === undefined ? Effect.void : Deferred.succeed(loaded, undefined)
-                  )
+                  Effect.tap(() => (watching ? Deferred.succeed(loaded, undefined) : Effect.void))
                 )
           })
         );
@@ -949,7 +948,7 @@ it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUs
           desk.read("threads.list", {}).pipe(Effect.forkChild)
         );
         yield* until(() => desk.pidgeon.requests.filter(threads).length === 4);
-        loaded = yield* Deferred.make<void>();
+        watching = true;
         const waiting = yield* desk
           .refusal("threads.update", { id: desk.mail.threadId, status: "waiting" })
           .pipe(Effect.forkChild);
