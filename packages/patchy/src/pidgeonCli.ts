@@ -1,8 +1,6 @@
 import type { ConnectionDetail } from "@patchy/api";
-import type { Cli, Satisfies } from "../../integrationFacets.js";
 
-export const label = "Pidgeon";
-export const skill = "patchy-pidgeon";
+/** What `patchy list connections` says about a connection, after its shared `lines`. */
 export const detailLines = (
   connection: Extract<typeof ConnectionDetail.Type, { readonly integration: "pidgeon" }>,
   lines: string[]
@@ -19,5 +17,3 @@ export const detailLines = (
     `Taken at: ${snapshot.takenAt}`
   ];
 };
-
-export type Facet = Satisfies<Cli<"pidgeon">, typeof import("./Cli.js")>;

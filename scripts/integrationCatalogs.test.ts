@@ -25,12 +25,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 
 // The provider and all of its facets exist only in this test. Catalog generation receives the
 // same one entry a production provider adds; the test substitutes generated files, not consumers.
-const fake = {
-  name: "fake",
-  symbol: "Fake",
-  simple: true,
-  client: "./integrations/fake/Client.js"
-};
+const fake = { name: "fake", symbol: "Fake", simple: true };
 // Its modules are typed against the facet interfaces, each checking itself as a real provider's
 // does, and are typechecked with the catalogs that list them before anything runs.
 const sources: Record<string, string> = {
@@ -209,38 +204,24 @@ const sources: Record<string, string> = {
     });
     export const reads = (snapshot: FakeSnapshot) => ({ heading: "Fake records", summary: snapshot.label, items: [], more: 0 });
   `,
-  "packages/patchy/src/integrations/fake/Cli.ts": `
+  "packages/patchy/src/fakeCli.ts": `
     import type { ConnectionDetail } from "@patchy/api";
-    import type { Cli, Satisfies } from "../../integrationFacets.js";
-    export const label = "Fake";
-    export const skill = "patchy-fake";
     export const detailLines = (
       _connection: Extract<typeof ConnectionDetail.Type, { readonly integration: "fake" }>,
       lines: string[]
     ) => [...lines, "Fake details"];
-    export type Facet = Satisfies<Cli<"fake">, typeof import("./Cli.js")>;
   `,
-  "packages/patchy/src/integrations/fake/Guest.ts": `
-    import type { Guest, Satisfies } from "../../integrationFacets.js";
-    export const createClient: Guest["createClient"] = (connection, call) => ({
+  "packages/patchy/src/fake.ts": `
+    type Call = (op: string, args: Readonly<Record<string, unknown>>) => Promise<unknown>;
+    export const createFakeClient = (connection: string, call: Call) => ({
       write: (value: string) => call("fake.write", { connection, value })
     });
-    export type Facet = Satisfies<Guest, typeof import("./Guest.js")>;
   `,
-  "packages/patchy/src/integrations/fake/Client.ts": `export const fakeClient = true;`,
-  "packages/patchy/src/integrations/fake/Details.ts": `
-    import type { ErrorCode } from "../../clientError.js";
+  "packages/patchy/src/fakeDetails.ts": `
+    import type { ErrorCode } from "./clientError.js";
     export type Details<C extends ErrorCode> = C extends "invalid_request"
       ? { readonly value?: "empty" }
       : never;
-  `,
-  "packages/patchy/src/integrations/fake/Dev.ts": `
-    import { FakeOperations } from "@patchy/integrations/dev";
-    import type { Dev } from "../../integrationDev.js";
-    import type { Satisfies } from "../../integrationFacets.js";
-    export const handlers = FakeOperations.devHandlers;
-    export { noFixturePaths as fixturePaths, noFixtures as prepare } from "../../integrationDev.js";
-    export type Facet = Satisfies<Dev<"fake">, typeof import("./Dev.js")>;
   `,
   "scripts/dev/src/providers/fake.ts": `export const saved = () => { throw new Error("Not used by this test"); };`
 };

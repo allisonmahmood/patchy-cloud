@@ -18,6 +18,7 @@
  * Pidgeon hasn't said whether an email left, the answer says so, rather than send it again.
  */
 import {
+  type DeclarationMetadata,
   encodeRecent,
   pidgeonWire,
   PidgeonDevRead,
@@ -48,8 +49,11 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import type * as HttpClient from "effect/http/HttpClient";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { type DevRead } from "../definition.js";
+import type * as DevDoor from "../DevDoor.js";
+import * as DevHandlers from "../DevHandlers.js";
 import * as Call from "../Call.js";
 import * as Access from "../Access.js";
 import type * as Ledger from "./Ledger.js";
@@ -1322,4 +1326,34 @@ export const makeHandlers = Effect.gen(function* () {
       ),
     () => new ConnectionNotDeclared({})
   );
+});
+
+const answers: {
+  readonly [K in PidgeonReadOperation]: (value: unknown) => Option.Option<typeof Schema.Json.Type>;
+} = {
+  "threads.list": Schema.decodeUnknownOption(pidgeonReads["threads.list"].output),
+  "threads.get": Schema.decodeUnknownOption(pidgeonReads["threads.get"].output),
+  "messages.get": Schema.decodeUnknownOption(pidgeonReads["messages.get"].output),
+  "messages.search": Schema.decodeUnknownOption(pidgeonReads["messages.search"].output),
+  "labels.list": Schema.decodeUnknownOption(pidgeonReads["labels.list"].output)
+};
+/** What `patchy dev` runs: reads through the instance's dev door, sends simulated. */
+export const devHandlers = Effect.fn("PidgeonDev.handlers")(function* (
+  instance: DevDoor.Instance,
+  connections: (typeof DeclarationMetadata.Type)["pidgeon"],
+  simulated: (write: DevHandlers.Simulated) => Effect.Effect<void>
+): Effect.fn.Return<
+  { readonly "pidgeon.read": Runtime.JsonHandler; readonly "pidgeon.write": Runtime.JsonHandler },
+  never,
+  Cryptography.Cryptography | HttpClient.HttpClient
+> {
+  return yield* DevHandlers.handlers(callDefinition, {
+    instance,
+    connections,
+    simulated,
+    writable: (snapshot) => snapshot.access === "send",
+    notDeclared: () => new ConnectionNotDeclared({}),
+    decode: (args, value) =>
+      answers[(args as { readonly operation: PidgeonReadOperation }).operation](value)
+  });
 });

@@ -1,31 +1,30 @@
+import { type DeclarationMetadata } from "@patchy/api";
 import {
   ConnectionStore,
   ConnectionStoreDev,
   PostgresDev,
-  PostgresExecution,
-  PostgresOperations,
-  readHandlers
+  PostgresExecution
 } from "@patchy/integrations/dev";
 import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as LayerMap from "effect/LayerMap";
-import type { FixtureOptions } from "../../integrationDev.js";
-import { checkedPath } from "../../devPaths.js";
-import { FixtureMissing } from "../../devFixture.js";
-import { postgresWire, type DeclarationMetadata } from "@patchy/api";
-import * as Effect from "effect/Effect";
-import type { Dev } from "../../integrationDev.js";
-import type { Satisfies } from "../../integrationFacets.js";
+import { FixtureMissing } from "./devFixture.js";
+import { checkedPath } from "./devPaths.js";
 
-/** Postgres reads run against the local fixture database, never the company's. */
-export const handlers = Effect.fn("PostgresDev.handlers")(function* () {
-  return yield* readHandlers(postgresWire, { fixture: yield* PostgresOperations.makeHandlers });
-});
+/** Postgres reads run against a local fixture database, never the company's: its file and state. */
+export interface FixtureOptions {
+  readonly companyId: string;
+  readonly userId: string;
+  readonly root: string;
+  readonly stateDir: string;
+}
 
-export const fixturePaths = (handle: string): readonly string[] => [
-  `fixtures/postgres-${handle}.sql`
-];
+/** The fixture an agent writes a Postgres connection's rows into. */
+export const fixturePath = (handle: string) => `fixtures/postgres-${handle}.sql`;
+
+/** Each declared Postgres connection as a local connection over its own fixture database. */
 export const prepare = Effect.fn("PostgresDev.prepare")(function* (
   connections: (typeof DeclarationMetadata.Type)["postgres"],
   options: FixtureOptions
@@ -33,9 +32,9 @@ export const prepare = Effect.fn("PostgresDev.prepare")(function* (
   const fs = yield* FileSystem.FileSystem;
   // Check every declared path before opening a database, including declarations sharing a connection.
   for (const { declaration } of Object.values(connections)) {
-    const relative = `fixtures/postgres-${declaration.handle}.sql`;
-    const fixturePath = yield* checkedPath(options.root, relative);
-    if (!(yield* fs.exists(fixturePath))) return yield* new FixtureMissing({ path: relative });
+    const relative = fixturePath(declaration.handle);
+    const file = yield* checkedPath(options.root, relative);
+    if (!(yield* fs.exists(file))) return yield* new FixtureMissing({ path: relative });
     yield* checkedPath(options.stateDir, `postgres-${declaration.id}`);
     yield* checkedPath(options.stateDir, `postgres-${declaration.id}.json`);
   }
@@ -96,5 +95,3 @@ export const prepare = Effect.fn("PostgresDev.prepare")(function* (
 
   return { connections: [...locals.values()], layer: postgres };
 });
-
-export type Facet = Satisfies<Dev<"postgres">, typeof import("./Dev.js")>;

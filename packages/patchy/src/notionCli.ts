@@ -1,8 +1,6 @@
 import type { ConnectionDetail } from "@patchy/api";
-import type { Cli, Satisfies } from "../../integrationFacets.js";
 
-export const label = "Notion";
-export const skill = "patchy-notion";
+/** What `patchy list connections` says about a connection, after its shared `lines`. */
 export const detailLines = (
   connection: Extract<typeof ConnectionDetail.Type, { readonly integration: "notion" }>,
   lines: string[]
@@ -22,5 +20,3 @@ export const detailLines = (
     ])
   ];
 };
-
-export type Facet = Satisfies<Cli<"notion">, typeof import("./Cli.js")>;

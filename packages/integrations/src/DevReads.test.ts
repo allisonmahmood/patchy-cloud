@@ -27,7 +27,7 @@ import { Authorization, MachineTokens } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Directory, Teams } from "@patchy/companies";
 import { ContractLimits, Limits } from "@patchy/limits";
-import { Binding, LoadedVersions, Runtime, RuntimeLog } from "@patchy/runtime";
+import { Binding, FileStaging, LoadedVersions, Runtime, RuntimeLog } from "@patchy/runtime";
 import * as Testing from "@patchy/sql/testing";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -50,10 +50,9 @@ import * as DevDoor from "./DevDoor.js";
 import * as Call from "./Call.js";
 import * as DevHandlers from "./DevHandlers.js";
 import * as DevReads from "./DevReads.js";
-import * as PidgeonDev from "./pidgeon/Dev.js";
 import * as PidgeonOperations from "./pidgeon/Operations.js";
 import type * as PidgeonSource from "./pidgeon/Source.js";
-import * as ImapDev from "./imap/Dev.js";
+import * as ImapOperations from "./imap/Operations.js";
 import * as ImapSessions from "./imap/Sessions.js";
 import * as ImapSource from "./imap/Source.js";
 import * as ImapTest from "./test/imap.js";
@@ -452,8 +451,8 @@ const publishedDesk = (now: number) => ({
  * the writes it simulated, and one call through it as the given viewer.
  */
 const desk = Effect.fn("test.devReads.desk")(function* (token: string) {
-  const simulated: PidgeonDev.Simulated[] = [];
-  const handlers = yield* PidgeonDev.handlers(
+  const simulated: DevHandlers.Simulated[] = [];
+  const handlers = yield* PidgeonOperations.devHandlers(
     { apiUrl: yield* origin, token: Option.some(Redacted.make(token)) },
     {
       support: { declaration: desks.support, snapshot: snapshot(support.email, "send") },
@@ -2064,10 +2063,13 @@ it.layer(serve(RuntimeLog.layer, scriptedImap), {
           })
         });
         const staging = ImapTest.recordingStaging();
-        const handlers = yield* ImapDev.handlers(
-          { apiUrl: yield* origin, token: Option.some(Redacted.make(DEV_SEED.token)) },
-          staging.service
-        ).pipe(Effect.provide(FetchHttpClient.layer));
+        const handlers = yield* ImapOperations.devHandlers({
+          apiUrl: yield* origin,
+          token: Option.some(Redacted.make(DEV_SEED.token))
+        }).pipe(
+          Effect.provideService(FileStaging.FileStaging, staging.service),
+          Effect.provide(FetchHttpClient.layer)
+        );
         const answer = yield* handlers["imap.stageAttachment"]
           .run({
             connection: "mail",

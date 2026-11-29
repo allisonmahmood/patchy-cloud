@@ -172,11 +172,12 @@ const defined = (input: object) =>
   Object.fromEntries(Object.entries(input).filter(([, value]) => value !== undefined));
 
 export function createPidgeonClient(connection: string, call: Call, access: "read"): PidgeonReader;
-export function createPidgeonClient(connection: string, call: Call, access: "send"): PidgeonSender;
+/** A sender, unless `access` says the connection only reads; a server handler's client sends. */
+export function createPidgeonClient(connection: string, call: Call, access?: "send"): PidgeonSender;
 export function createPidgeonClient(
   connection: string,
   call: Call,
-  access: "read" | "send"
+  access: "read" | "send" = "send"
 ): PidgeonReader | PidgeonSender {
   const invoke = async <A>(
     op: "pidgeon.read" | "pidgeon.write",

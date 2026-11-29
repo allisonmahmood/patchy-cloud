@@ -1,4 +1,3 @@
-import { integrationFixturePaths } from "./integrationDev.generated.js";
 import {
   integrationWires,
   DeclarationMetadata,
@@ -53,6 +52,7 @@ export const readsLive = (metadata: Prepared["metadata"]) =>
 
 export { FixtureMissing } from "./devFixture.js";
 import { FixtureMissing } from "./devFixture.js";
+import * as DevPostgres from "./devPostgres.js";
 
 const io = <A>(operation: string, run: () => Promise<A>) =>
   Effect.tryPromise({
@@ -100,17 +100,16 @@ export const prepare = Effect.fn("DevPreparation.prepare")(function* (
         const refused = lowerTierUses(unresolved);
         if (refused !== undefined) return yield* refused;
         for (const [alias, declaration] of Object.entries(unresolved.uses)) {
-          // A model role has no fixture: dev calls the real role.
+          // Postgres reads a local fixture. Every other integration and a model role have none:
+          // dev reads the real connection and calls the real role.
           const fixtures =
-            declaration.kind === "models"
-              ? []
-              : "handle" in declaration
-                ? integrationFixturePaths(declaration.kind, declaration.handle)
-                : declaration.kind === "sharedStore"
-                  ? [`fixtures/shared-${alias}`]
-                  : declaration.kind === "sharedTable"
-                    ? [`fixtures/shared-${alias}.sql`]
-                    : [];
+            declaration.kind === "postgres"
+              ? [DevPostgres.fixturePath(declaration.handle)]
+              : declaration.kind === "sharedStore"
+                ? [`fixtures/shared-${alias}`]
+                : declaration.kind === "sharedTable"
+                  ? [`fixtures/shared-${alias}.sql`]
+                  : [];
           for (const relative of fixtures) {
             const fixture = yield* io("Read fixture path", () => safePath(root, relative));
             if (!(yield* fs.exists(fixture))) return yield* new FixtureMissing({ path: relative });

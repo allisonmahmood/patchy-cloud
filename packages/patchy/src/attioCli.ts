@@ -1,9 +1,7 @@
 import type { ConnectionDetail } from "@patchy/api";
-import * as Output from "../../Output.js";
-import type { Cli, Satisfies } from "../../integrationFacets.js";
+import * as Output from "./Output.js";
 
-export const label = "Attio";
-export const skill = "patchy-attio";
+/** What `patchy list connections` says about a connection, after its shared `lines`. */
 export const detailLines = (
   connection: Extract<typeof ConnectionDetail.Type, { readonly integration: "attio" }>,
   lines: string[]
@@ -36,5 +34,3 @@ export const detailLines = (
     )
   ];
 };
-
-export type Facet = Satisfies<Cli<"attio">, typeof import("./Cli.js")>;

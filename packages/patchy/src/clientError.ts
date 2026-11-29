@@ -57,7 +57,7 @@ type ProviderDetails<C extends ErrorCode, O extends string> = C extends ErrorCod
   : never;
 export type ShapeMismatchDetails<O extends string = string> = ProviderDetails<"shape_mismatch", O>;
 // Released under this name before Attio's details moved into its own folder.
-export type { ShapeMismatch as AttioShapeMismatchDetails } from "./integrations/attio/Details.js";
+export type { ShapeMismatch as AttioShapeMismatchDetails } from "./attioDetails.js";
 /**
  * A model call's refusals: `sent` says whether Patchy sent the provider a request, absent when a
  * reply was lost and that's unknown; a retry after one that was sent can charge again.

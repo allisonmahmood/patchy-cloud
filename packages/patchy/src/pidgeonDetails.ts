@@ -1,4 +1,4 @@
-import type { ErrorCode } from "../../clientError.js";
+import type { ErrorCode } from "./clientError.js";
 
 /**
  * What code narrowing on a refusal's code alone gets of Pidgeon's: only Pidgeon refuses

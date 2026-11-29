@@ -1,4 +1,4 @@
-import type { ErrorCode } from "../../clientError.js";
+import type { ErrorCode } from "./clientError.js";
 
 /**
  * IMAP's refusals that carry their own details: never a subject, address or search value.

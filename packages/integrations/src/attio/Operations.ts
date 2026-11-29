@@ -26,6 +26,8 @@ import type * as HttpClientRequestType from "effect/http/HttpClientRequest";
 import * as Schema from "effect/Schema";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Call from "../Call.js";
+import type * as DevDoor from "../DevDoor.js";
+import { readHandlers } from "../DevReadHandlers.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import {
@@ -694,3 +696,6 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
+/** What `patchy dev` runs: every read live through the instance's dev door. */
+export const devHandlers = (instance: DevDoor.Instance) =>
+  readHandlers(attioWire, { instance, notDeclared: () => new ConnectionNotDeclared({}) });

@@ -23,6 +23,8 @@ import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as SharedAccess from "../Access.js";
 import * as Call from "../Call.js";
+import type * as DevDoor from "../DevDoor.js";
+import { readHandlers } from "../DevReadHandlers.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import * as Access from "./Access.js";
@@ -638,3 +640,6 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
+/** What `patchy dev` runs: every read live through the instance's dev door. */
+export const devHandlers = (instance: DevDoor.Instance) =>
+  readHandlers(githubWire, { instance, notDeclared: () => new ConnectionNotDeclared({}) });

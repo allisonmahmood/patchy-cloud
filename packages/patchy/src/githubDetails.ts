@@ -1,4 +1,4 @@
-import type { ErrorCode } from "../../clientError.js";
+import type { ErrorCode } from "./clientError.js";
 
 /**
  * GitHub's refusals that carry their own details: never a branch, an id, code or a log.

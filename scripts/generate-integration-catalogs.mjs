@@ -301,7 +301,7 @@ export type ConnectionChangedReason = ${union([wires.connectionChanged])};`
     [
       target + "integrationDetails.generated.ts",
       `import type { ErrorCode } from "./clientError.js";
-${each(({ name, symbol }) => `import type * as ${symbol} from "./integrations/${name}/Details.js";`, detailed)}
+${each(({ name, symbol }) => `import type * as ${symbol} from "./${name}Details.js";`, detailed)}
 /** An integration's own details, or \`Default\` where it has none (\`never\`). */
 type Or<Own, Default> = [Own] extends [never] ? Default : Own;
 /** What code narrowing on refusal \`C\`'s code alone gets: each \`Fallback\` the manifest names. */
@@ -316,7 +316,7 @@ export type IntegrationDetails<C extends ErrorCode, O extends string, Default> =
     [
       target + "integrationClient.generated.ts",
       each(
-        ({ name, client }) => `export * from ${literal(client ?? "./" + name + ".js")};`,
+        ({ name }) => `export * from "./${name}.js";`,
         entries.filter(({ client }) => client !== false)
       )
     ],
@@ -341,11 +341,11 @@ void config;`
     ],
     [
       target + "integrationCli.generated.ts",
-      `${each(({ name, symbol }) => `import * as ${symbol} from "./integrations/${name}/Cli.js";`)}
+      `${each(({ name, symbol }) => `import * as ${symbol} from "./${name}Cli.js";`)}
 import type { ConnectionDetail } from "@patchy/api";
 export const connectionKinds = [${names}] as const;
-export const connectionLabels = {${each(({ name, symbol }) => `${name}: ${symbol}.label`, entries, ",")}} as const;
-export const connectionSkills = {${each(({ name, symbol }) => `${name}: ${symbol}.skill`, entries, ",")}} as const;
+export const connectionLabels = {${each((entry) => `${entry.name}: ${literal(labelOf(entry, wires))}`, entries, ", ")}} as const;
+export const connectionSkills = {${each(({ name }) => `${name}: ${literal(`patchy-${name}`)}`, entries, ", ")}} as const;
 export const integrationDetailLines = (connection: Exclude<typeof ConnectionDetail.Type, { readonly integration: "models" }>, lines: string[]): string[] => {
  switch(connection.integration) {
 ${each(({ name, symbol }) => `case ${literal(name)}: return ${symbol}.detailLines(connection,lines);`)}
@@ -354,36 +354,32 @@ ${each(({ name, symbol }) => `case ${literal(name)}: return ${symbol}.detailLine
     ],
     [
       target + "integrationGuest.generated.ts",
-      `${each(({ name, symbol }) => `import * as ${symbol} from "./integrations/${name}/Guest.js";`)}
+      `${each(
+        ({ name, symbol }) => `import { create${symbol}Client } from "./${name}.js";`,
+        entries.filter(({ client }) => client !== false)
+      )}
+import { connectionClient } from "./connectionClient.js";
 import type { Json } from "./config.js";
 import type { IntegrationName } from "./integrationNames.generated.js";
+/** The client a server handler gets for a connection of \`kind\`. */
 export const createIntegrationClient = (kind: IntegrationName, connection: string, call: (op: string, args: Readonly<Record<string,unknown>>) => Promise<Json>, invalidRequest: (message: string) => never): unknown => {
  switch(kind) {
-${each(({ name, symbol }) => `case ${literal(name)}: return ${symbol}.createClient(connection, call, invalidRequest);`)}
+${each(({ name, symbol, client }) => `case ${literal(name)}: return ${client === false ? "connectionClient(call, connection, invalidRequest)" : `create${symbol}Client(connection, call)`};`)}
 }
 };`
     ],
     [
       target + "integrationDev.generated.ts",
-      `${each(({ name, symbol }) => `import * as ${symbol} from "./integrations/${name}/Dev.js";`)}
+      `import type { DeclarationMetadata } from "@patchy/api";
+import { ${each(({ symbol }) => `${symbol}Operations`, entries, ", ")}, type DevDoor, type Simulated } from "@patchy/integrations/dev";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import type { DeclarationMetadata } from "@patchy/api";
-import type { DevDoor, Simulated } from "@patchy/integrations/dev";
-import type { DevModule, FixtureOptions } from "./integrationDev.js";
-import type { IntegrationName } from "./integrationNames.generated.js";
-${each(({ name, symbol }) => `const ${name}: DevModule<${literal(name)}, typeof ${symbol}> = ${symbol};`)}
+/** What \`patchy dev\` runs for every integration's declared connections. */
 export const integrationDevHandlers = Effect.fn("IntegrationDev.handlers")(function* (instance: DevDoor.Instance, metadata: typeof DeclarationMetadata.Type, simulated: (write: Simulated) => Effect.Effect<void>) {
- return {
-${each(({ name }) => `...(yield* ${name}.handlers(instance, metadata.${name}, simulated)),`)}
-};
-});
-export const integrationFixturePaths = (kind: IntegrationName, handle: string): readonly string[] => { switch(kind) {
-${each(({ name }) => `case ${literal(name)}: return ${name}.fixturePaths(handle);`)}
-} };
-export const prepareIntegrationResources = Effect.fn("IntegrationDev.prepare")(function* (metadata: typeof DeclarationMetadata.Type, options: FixtureOptions) {
-${each(({ name }) => `const ${name}Resources = yield* ${name}.prepare(metadata.${name}, options);`)}
-return { connections: [${each(({ name }) => `...${name}Resources.connections`, entries, ",")}], layer: ${entries.length ? `Layer.mergeAll(${each(({ name }) => `${name}Resources.layer`, entries, ",")})` : "Layer.empty"} };
+  /** One integration's \`devHandlers\`, which declares only the arguments it reads. */
+  const run = <Connections, A, E, R>(devHandlers: (instance: DevDoor.Instance, connections: Connections, simulated: (write: Simulated) => Effect.Effect<void>) => Effect.Effect<A, E, R>, connections: Connections) => devHandlers(instance, connections, simulated);
+  return {
+${each(({ name, symbol }) => `...(yield* run(${symbol}Operations.devHandlers, metadata.${name})),`)}
+  };
 });`
     ]
   ];

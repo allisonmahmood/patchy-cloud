@@ -4,7 +4,7 @@
  * @property {string} symbol Its name in identifiers, such as `NotionDeclaration`.
  * @property {number} [schemaOrder] Its place in the released schema unions.
  * @property {number} [kindOrder] Its place in the released list of connection kinds.
- * @property {false | string} [client] `false` where patches call it through the shared connection client.
+ * @property {false} [client] Patches call it through the shared connection client, not its own `<name>.ts`.
  * @property {ReadonlyArray<string>} [apiExports] Its `@patchy/api` modules, when not `<name>` and `<name>Snapshot`.
  * @property {true} [fallback] Code narrowing on a refusal's code alone gets its `Fallback` details.
  * @property {true} [requiredMetadata] Stored declaration metadata always has its key, as it did first.

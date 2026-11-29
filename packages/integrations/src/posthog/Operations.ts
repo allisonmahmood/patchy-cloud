@@ -1,5 +1,7 @@
 import { posthogWire } from "@patchy/api";
 import * as Call from "../Call.js";
+import type * as DevDoor from "../DevDoor.js";
+import { readHandlers } from "../DevReadHandlers.js";
 import { PostgresRows, PostHogQuery } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
 import { Runtime } from "@patchy/runtime/core";
@@ -276,3 +278,6 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
+/** What `patchy dev` runs: every read live through the instance's dev door. */
+export const devHandlers = (instance: DevDoor.Instance) =>
+  readHandlers(posthogWire, { instance, notDeclared: () => new ConnectionNotDeclared({}) });

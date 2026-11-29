@@ -1,4 +1,4 @@
-import type { ErrorCode } from "../../clientError.js";
+import type { ErrorCode } from "./clientError.js";
 
 /** The object or list an Attio call read, by slug. */
 type Where = { readonly object?: string; readonly list?: string };

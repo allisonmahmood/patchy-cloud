@@ -1,9 +1,7 @@
 import type { ConnectionDetail } from "@patchy/api";
-import * as Output from "../../Output.js";
-import type { Cli, Satisfies } from "../../integrationFacets.js";
+import * as Output from "./Output.js";
 
-export const label = "Postgres";
-export const skill = "patchy-postgres";
+/** What `patchy list connections` says about a connection, after its shared `lines`. */
 export const detailLines = (
   connection: Extract<typeof ConnectionDetail.Type, { readonly integration: "postgres" }>,
   lines: string[]
@@ -44,5 +42,3 @@ export const detailLines = (
   }
   return lines;
 };
-
-export type Facet = Satisfies<Cli<"postgres">, typeof import("./Cli.js")>;

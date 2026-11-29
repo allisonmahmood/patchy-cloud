@@ -1,4 +1,4 @@
-import type { ErrorCode } from "../../clientError.js";
+import type { ErrorCode } from "./clientError.js";
 
 /**
  * Notion's refusals that carry their own details: names and ids, never a value.

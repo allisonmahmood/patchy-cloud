@@ -1,4 +1,4 @@
-import type { ErrorCode, RelationIdentifier, ColumnReason } from "../../clientError.js";
+import type { ErrorCode, RelationIdentifier, ColumnReason } from "./clientError.js";
 
 /** Postgres's refusals that carry their own details, and `never` where the default applies. */
 export type Details<C extends ErrorCode> = C extends "invalid_query"

@@ -1,4 +1,5 @@
-import { integrationDevHandlers, prepareIntegrationResources } from "./integrationDev.generated.js";
+import { integrationDevHandlers } from "./integrationDev.generated.js";
+import * as DevPostgres from "./devPostgres.js";
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import { WIRE_VERSION } from "@patchy/api";
 import type { PatchInventory } from "@patchy/api";
@@ -12,7 +13,7 @@ import { FilesystemContentStore } from "@patchy/content-store";
 import { Cryptography } from "@patchy/core";
 import { ConnectionStoreDev, DevDoor, ModelsDev, type Simulated } from "@patchy/integrations/dev";
 import { Files, Members, TableOperations, Tables, SubscriptionReads } from "@patchy/primitives";
-import { Binding, LoadedVersions, Wakes, me } from "@patchy/runtime/core";
+import { Binding, FileStaging, LoadedVersions, Wakes, me } from "@patchy/runtime/core";
 import { Runtime, StreamLimits, Subscriptions } from "@patchy/runtime/dev";
 import * as Context from "effect/Context";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -281,7 +282,10 @@ const make = Effect.fn("DevResources.make")(function* (
     ...fileHandlers,
     // A model role's calls go to the instance, and are made for real.
     ...(yield* ModelsDev.handlers(options.instance)),
-    ...(yield* integrationDevHandlers(options.instance, prepared.metadata, simulated))
+    // An IMAP attachment stages in the dev daemon's own store.
+    ...(yield* integrationDevHandlers(options.instance, prepared.metadata, simulated).pipe(
+      Effect.provideService(FileStaging.FileStaging, yield* Files.makeStagingLocal)
+    ))
   };
   if (state.changed || state.initialize) yield* fs.writeFileString(state.stampPath, state.stamp);
   return { handlers, version: state.version };
@@ -371,7 +375,7 @@ export const prepare = Effect.fn("DevResources.prepare")(function* (
       }
     });
   }
-  const integrationResources = yield* prepareIntegrationResources(prepared.metadata, {
+  const postgresFixtures = yield* DevPostgres.prepare(prepared.metadata.postgres, {
     companyId: version.companyId,
     userId: prepared.identity.user.id,
     root,
@@ -480,8 +484,8 @@ export const prepare = Effect.fn("DevResources.prepare")(function* (
     Inventory.layer,
     loaded,
     DevMembers.layer(prepared.identity),
-    ConnectionStoreDev.layer(integrationResources.connections),
-    integrationResources.layer,
+    ConnectionStoreDev.layer(postgresFixtures.connections),
+    postgresFixtures.layer,
     FilesystemContentStore.layer.pipe(
       Layer.provide(
         ConfigProvider.layer(ConfigProvider.fromUnknown({ PATCHY_STORAGE_DIR: contentDir }))

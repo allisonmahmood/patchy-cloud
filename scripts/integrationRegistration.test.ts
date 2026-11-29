@@ -24,8 +24,9 @@ it("removing Notion's entry and its own files leaves the packages that list inte
       "packages/api/src/notion.ts",
       "packages/api/src/notionSnapshot.ts",
       "packages/integrations/src/notion",
-      "packages/patchy/src/integrations/notion",
-      "packages/patchy/src/notion.ts"
+      "packages/patchy/src/notion.ts",
+      "packages/patchy/src/notionCli.ts",
+      "packages/patchy/src/notionDetails.ts"
     ],
     packages: ["api", "integrations", "sdk", "patchy"]
   });

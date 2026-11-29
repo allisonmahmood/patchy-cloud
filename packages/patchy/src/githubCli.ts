@@ -1,8 +1,6 @@
 import type { ConnectionDetail } from "@patchy/api";
-import type { Cli, Satisfies } from "../../integrationFacets.js";
 
-export const label = "GitHub";
-export const skill = "patchy-github";
+/** What `patchy list connections` says about a connection, after its shared `lines`. */
 export const detailLines = (
   connection: Extract<typeof ConnectionDetail.Type, { readonly integration: "github" }>,
   lines: string[]
@@ -21,5 +19,3 @@ export const detailLines = (
     )
   ];
 };
-
-export type Facet = Satisfies<Cli<"github">, typeof import("./Cli.js")>;

@@ -1,5 +1,6 @@
 import { postgresWire } from "@patchy/api";
 import * as Call from "../Call.js";
+import { readHandlers } from "../DevReadHandlers.js";
 import * as Source from "./Source.js";
 import * as SourceClient from "./SourceClient.js";
 import { Buffer } from "node:buffer";
@@ -685,3 +686,7 @@ export const makeHandlers = Effect.gen(function* () {
 
 /** Postgres reads use local fixtures, never the live development door. */
 export const devReads = {};
+/** What `patchy dev` runs: reads against the local fixture database, never the company's. */
+export const devHandlers = Effect.fn("PostgresDev.handlers")(function* () {
+  return yield* readHandlers(postgresWire, { fixture: yield* makeHandlers });
+});

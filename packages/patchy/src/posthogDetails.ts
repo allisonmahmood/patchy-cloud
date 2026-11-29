@@ -1,4 +1,4 @@
-import type { ColumnReason, ErrorCode } from "../../clientError.js";
+import type { ColumnReason, ErrorCode } from "./clientError.js";
 
 /** PostHog's refusals that carry their own details, and `never` where the default applies. */
 export type Details<C extends ErrorCode> = C extends "invalid_query"

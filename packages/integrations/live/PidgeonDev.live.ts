@@ -26,7 +26,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ConnectionStore from "../src/ConnectionStore.js";
 import * as CredentialKeys from "../src/CredentialKeys.js";
 import * as DevReads from "../src/DevReads.js";
-import * as PidgeonDev from "../src/pidgeon/Dev.js";
+import type * as DevHandlers from "../src/DevHandlers.js";
+import * as PidgeonOperations from "../src/pidgeon/Operations.js";
 import * as Keys from "../src/pidgeon/Keys.js";
 import * as PostgresSource from "../src/postgres/Source.js";
 import * as AttioSource from "../src/attio/Source.js";
@@ -151,8 +152,8 @@ const desk = Effect.fn("live.dev.desk")(function* (connection: Pidgeon) {
     test: true,
     labels: []
   };
-  const simulated: PidgeonDev.Simulated[] = [];
-  const handlers = yield* PidgeonDev.handlers(
+  const simulated: DevHandlers.Simulated[] = [];
+  const handlers = yield* PidgeonOperations.devHandlers(
     { apiUrl: yield* origin, token: Option.some(Redacted.make(DEV_SEED.token)) },
     { support: { declaration, snapshot } },
     (write) => Effect.sync(() => void simulated.push(write))
