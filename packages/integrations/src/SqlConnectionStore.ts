@@ -3061,6 +3061,73 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       },
       Effect.catchTags(safe("models"))
     );
+    /** The days a role's counts are read over: today and the six before, by the database's UTC clock. */
+    const ROLE_WEEK_DAYS = 7;
+    const countModelCall = Effect.fn("ConnectionStore.countModelCall")(
+      function* (
+        input: Parameters<ConnectionStore.ConnectionStore["Service"]["countModelCall"]>[0]
+      ) {
+        if (!models) return yield* new ModelsUnavailable({});
+        // One statement: today's row for the role gains the call, if the id is one of the
+        // company's roles, and the row a day's first call opens drops the company's days the page
+        // no longer reads, so a company keeps at most a week of rows a role. The day is the
+        // database's, sampled as the row is written, so a call counted after midnight lands on
+        // the new day, and no day the drop removed can be written again. A side a provider gave
+        // no count for adds to that side's unreported calls, so a total of reported tokens never
+        // reads as complete.
+        yield* sql`WITH counted AS (
+            INSERT INTO model_role_days AS d (company_id, role_id, day, calls, failures,
+              input_tokens, output_tokens, input_unreported, output_unreported)
+            SELECT company_id, connection_id, (now() AT TIME ZONE 'UTC')::date, 1,
+              ${input.failed ? 1 : 0}, ${input.inputTokens ?? 0}, ${input.outputTokens ?? 0},
+              ${input.inputTokens === null ? 1 : 0}, ${input.outputTokens === null ? 1 : 0}
+            FROM model_roles WHERE company_id = ${input.companyId} AND connection_id = ${input.roleId}
+            ON CONFLICT (company_id, role_id, day) DO UPDATE SET
+              calls = d.calls + 1,
+              failures = d.failures + EXCLUDED.failures,
+              input_tokens = d.input_tokens + EXCLUDED.input_tokens,
+              output_tokens = d.output_tokens + EXCLUDED.output_tokens,
+              input_unreported = d.input_unreported + EXCLUDED.input_unreported,
+              output_unreported = d.output_unreported + EXCLUDED.output_unreported
+            RETURNING (xmax = 0) AS opened, day
+          )
+          DELETE FROM model_role_days
+          WHERE company_id = ${input.companyId}
+            AND day <= (SELECT day FROM counted WHERE opened) - ${ROLE_WEEK_DAYS}`;
+      },
+      Effect.catchTags({ SqlError: safe("models").SqlError })
+    );
+    const roleWeekRows = SqlSchema.findAll({
+      Request: Schema.String,
+      Result: Schema.Struct({
+        roleId: Schema.String,
+        calls: Schema.Number,
+        failures: Schema.Number,
+        inputTokens: Schema.Number,
+        outputTokens: Schema.Number,
+        inputUnreported: Schema.Number,
+        outputUnreported: Schema.Number
+      }),
+      execute: (companyId) => sql`SELECT role_id AS "roleId", sum(calls)::float8 AS calls,
+          sum(failures)::float8 AS failures, sum(input_tokens)::float8 AS "inputTokens",
+          sum(output_tokens)::float8 AS "outputTokens",
+          sum(input_unreported)::float8 AS "inputUnreported",
+          sum(output_unreported)::float8 AS "outputUnreported"
+        FROM model_role_days
+        WHERE company_id = ${companyId}
+          AND day > (now() AT TIME ZONE 'UTC')::date - ${ROLE_WEEK_DAYS}
+        GROUP BY role_id`
+    });
+    const modelRoleWeek = Effect.fn("ConnectionStore.modelRoleWeek")(
+      function* (companyId: string) {
+        if (!models) return yield* new ModelsUnavailable({});
+        const week = new Map<string, ConnectionStore.RoleWeek>();
+        for (const { roleId, ...counts } of yield* roleWeekRows(companyId))
+          week.set(roleId, counts);
+        return week;
+      },
+      Effect.catchTags(safe("models"))
+    );
     const stillAdmin = Effect.fn("ConnectionStore.stillAdmin")(
       function* (companyId: string, userId: string) {
         const admins = yield* sql`SELECT 1 FROM users WHERE company_id = ${companyId}
@@ -3249,6 +3316,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       changeModels,
       pauseReaches,
       providerDestination,
+      countModelCall,
+      modelRoleWeek,
       keyChecks,
       providerKey,
       recordKeyCheck,

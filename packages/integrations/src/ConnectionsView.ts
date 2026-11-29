@@ -672,11 +672,14 @@ const callName = (call: RuntimeLog.Call) => {
 };
 /**
  * Where a call came from, as markup: a patch and version (one since reclaimed leaves its ids in
- * Details), the connection pages, or `patchy dev` on someone's machine, marked Dev.
+ * Details), the connection pages, an admin's test of a model role, marked Test, or `patchy dev`
+ * on someone's machine, marked Dev.
  */
 const from = (call: RuntimeLog.Call, names: CallNames) => {
   if (call.machine !== null)
     return `${badge("Dev")} ${escapeHtml(`patchy dev on ${call.machine.name}`)}`;
+  if (call.patchId === null && call.op.startsWith("models.") && call.credentialKind === "admin")
+    return `${badge("Test")} Test call`;
   if (call.patchId === null) return "Connection administration";
   const version = call.versionId === null ? undefined : names.versions.get(call.versionId);
   return escapeHtml(
@@ -709,21 +712,32 @@ const took = (call: RuntimeLog.Call) =>
     .filter((part) => part !== null)
     .join(" · ") || "—";
 
+/** A count as its provider gave it, or unknown where none came back; never a zero it didn't give. */
+export const tokenCount = (count: number | null | undefined) =>
+  count === null || count === undefined ? "unknown" : count.toLocaleString("en-US");
+/** A model call's tokens, in then out. */
+const tokens = (call: RuntimeLog.Call) =>
+  `${tokenCount(call.inputTokens)} in · ${tokenCount(call.outputTokens)} out`;
+
 /**
  * The Calls tab: the latest calls, newest first, each opening to its ids, credential and query.
  * Every column stays on a phone, where the table scrolls in its wrapper. A log that can't be read
  * says so in the table's place, so the page's one notice stays the connection's own. `logged` is
- * what the integration's calls keep, and what they never do, in its own words.
+ * what the integration's calls keep, and what they never do, in its own words. A model role's
+ * calls show their tokens beside them, and their model in Details; `empty` names an empty list
+ * when "No calls yet" wouldn't be true, such as a role whose calls are all from patches its
+ * reader can't open.
  */
-const callsTable = (
+export const callsTable = (
   calls: ReadonlyArray<RuntimeLog.Call> | "unavailable",
   names: CallNames,
-  logged: string
+  logged: string,
+  options: { readonly tokens?: true; readonly empty?: string } = {}
 ) => {
   if (calls === "unavailable")
     return `<div class="box">${emptyState({ title: "Calls could not be loaded", body: "Reload the page to try again." })}</div>`;
   if (calls.length === 0)
-    return `<div class="box">${emptyState({ title: "No calls yet", body: logged })}</div>`;
+    return `<div class="box">${emptyState({ title: options.empty ?? "No calls yet", body: logged })}</div>`;
   const latest = calls.length >= RECENT_CALLS ? `The latest ${RECENT_CALLS} calls` : "Calls";
   return `${expandingTable({
     label: "Calls",
@@ -735,6 +749,7 @@ const callsTable = (
       { label: "Call" },
       { label: "As" },
       { label: "Took", align: "end" },
+      ...(options.tokens === true ? [{ label: "Tokens", align: "end" as const }] : []),
       { label: "Outcome" }
     ],
     rows: calls.map((call) => ({
@@ -744,6 +759,7 @@ const callsTable = (
         code(callName(call)),
         escapeHtml(as(call, names)),
         escapeHtml(took(call)),
+        ...(options.tokens === true ? [escapeHtml(tokens(call))] : []),
         outcome(call)
       ],
       detail: {
@@ -757,6 +773,9 @@ const callsTable = (
                   `${code(call.patchId)} / ${code(call.versionId ?? "unknown")}`
                 ] as const
               ]),
+          ...(call.model === null || call.model === undefined
+            ? []
+            : [["Model", code(call.model)] as const]),
           ["Correlation ID", code(call.correlationId)],
           ["Credential", escapeHtml(credential(call))]
         ])}${call.sql === null ? "" : `<pre class="code-panel"><code>${escapeHtml(call.sql)}</code></pre>`}`

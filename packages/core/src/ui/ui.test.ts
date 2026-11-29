@@ -416,6 +416,13 @@ describe("structure", () => {
     expect(html).toContain('<a class="btn btn-icon" href="/people" aria-label="Close">');
     const final = dialog({ id: "final", title: "Final step", body: "" });
     expect(final).not.toMatch(/data-close|aria-label="Close"/);
+    // A longer form, and a table of several columns, each at its own width.
+    expect(dialog({ id: "form", title: "Edit", body: "", size: "lg" })).toContain(
+      'class="dialog dialog-md"'
+    );
+    expect(dialog({ id: "calls", title: "Calls", body: "", size: "wide" })).toContain(
+      'class="dialog dialog-wide"'
+    );
   });
 
   it("numbers setup steps and marks the current one", () => {

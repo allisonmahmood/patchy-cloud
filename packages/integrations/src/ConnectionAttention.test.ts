@@ -1,3 +1,4 @@
+import { idFor } from "@patchy/core";
 import { describe, expect, it } from "vitest";
 import { attention } from "./ConnectionAttention.js";
 import * as ConnectionStore from "./ConnectionStore.js";
@@ -177,20 +178,54 @@ describe("what needs an admin among a company's connections", () => {
     ]);
   });
 
-  it("names no model role yet, whatever stops it: no page fixes one", () => {
+  it("names a paused role and a paused provider while live patches call them, each resumed on the Models page", () => {
+    const models = "/settings/integrations/models";
     expect(
       attention(
         [
           role("triage", "connected", "disconnected"),
-          role("drafts", "connected", null),
-          role("summaries", "disconnected", "connected")
+          role("routing", "connected", "disconnected"),
+          role("waiting", "disconnected", "disconnected"),
+          role("summaries", "disconnected", "connected"),
+          role("resting", "disconnected", "connected"),
+          role("drafts", "connected", null)
         ],
         new Map([
+          // Two roles on the paused provider, one patch calling both: named once.
           ["triage", used(2)],
-          ["drafts", used(1)],
-          ["summaries", used(1)]
+          ["routing", used(1)],
+          // Paused itself, it is named on its own, its provider's pause aside.
+          ["waiting", used(3)],
+          ["summaries", used(1)],
+          ["drafts", used(1)]
         ])
       )
-    ).toEqual([]);
+    ).toEqual([
+      {
+        id: "summaries",
+        name: "models/summaries",
+        mark: "AI",
+        problem: "Paused",
+        detail: "1 patch can't call it",
+        fix: { label: "Resume…", href: `${models}#${idFor("role", "summaries")}` }
+      },
+      {
+        id: "waiting",
+        name: "models/waiting",
+        mark: "AI",
+        problem: "Paused",
+        detail: "3 patches can't call it",
+        fix: { label: "Resume…", href: `${models}#${idFor("role", "waiting")}` }
+      },
+      {
+        id: "conn_openai",
+        // By its type, as the Models page names it, never its integration and hidden handle.
+        name: "OpenAI",
+        mark: { logo: "openai" },
+        problem: "Paused: its roles have stopped",
+        detail: "2 patches can't call its roles",
+        fix: { label: "Resume…", href: `${models}#${idFor("provider", "conn_openai")}` }
+      }
+    ]);
   });
 });
