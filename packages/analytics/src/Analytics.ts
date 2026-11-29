@@ -321,12 +321,7 @@ export const make = Effect.gen(function* () {
       .capture({
         distinctId: event.principalId ?? INSTANCE_DISTINCT_ID,
         event: event.name,
-        properties: {
-          ...event.properties,
-          companyId: event.companyId,
-          // User ids attribute business events without creating person profiles.
-          $process_person_profile: false
-        }
+        properties: { ...event.properties, companyId: event.companyId }
       })
       .pipe(
         Effect.catchCause((cause) =>

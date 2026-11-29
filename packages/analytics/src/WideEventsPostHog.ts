@@ -21,7 +21,7 @@ export const make = Effect.gen(function* () {
               distinctId:
                 ("viewerId" in event ? event.viewerId : undefined) ?? INSTANCE_DISTINCT_ID,
               event: `wide.${event.type}`,
-              properties: { ...event, $process_person_profile: false }
+              properties: event
             })
           ).pipe(Effect.catchCause(() => Effect.void))
         ],

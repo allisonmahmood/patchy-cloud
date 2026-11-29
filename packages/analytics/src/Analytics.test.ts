@@ -53,7 +53,7 @@ function failure(operation: "capture" | "shutdown") {
 const track = (event: Analytics.AnalyticsEvent) =>
   Effect.flatMap(Analytics.Analytics, (analytics) => analytics.track(event));
 
-it.effect("reports an event on its principal and company without a person profile", () =>
+it.effect("reports an event on its principal and company", () =>
   Effect.gen(function* () {
     const client = recording();
     yield* track(event).pipe(
@@ -67,8 +67,7 @@ it.effect("reports an event on its principal and company without a person profil
           patchId: "pch_1",
           ownerUserId: "usr_1",
           byAdmin: false,
-          companyId: "cmp_1",
-          $process_person_profile: false
+          companyId: "cmp_1"
         }
       }
     ]);
