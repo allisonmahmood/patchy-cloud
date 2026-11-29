@@ -463,48 +463,41 @@ describe("Bedrock text calls", () => {
       })
   );
 
-  it.effect(
-    "reads usage as unknown when the answer has none, counts cached input, and succeeds at the cap",
-    () =>
-      Effect.gen(function* () {
-        const missing = provider(() => json(answer([text("Hi")], { usage: undefined })));
-        assert.deepStrictEqual(
-          yield* (yield* missing.source).generate(target, generateArgs(), yield* dispatch()),
-          { text: "Hi", usage: { inputTokens: null, outputTokens: null } }
-        );
-        const cached = provider(() =>
-          json(
-            answer([text("Hi")], {
-              usage: {
-                inputTokens: 5,
-                outputTokens: 2,
-                totalTokens: 37,
-                cacheReadInputTokens: 20,
-                cacheWriteInputTokens: 10
-              }
-            })
-          )
-        );
-        assert.deepStrictEqual(
-          (yield* (yield* cached.source).generate(target, generateArgs(), yield* dispatch())).usage,
-          { inputTokens: 35, outputTokens: 2 }
-        );
-        const capped = provider(() =>
-          json(
-            answer([text("Exactly")], {
-              usage: { inputTokens: 3, outputTokens: 16, totalTokens: 19 }
-            })
-          )
-        );
-        assert.deepStrictEqual(
-          yield* (yield* capped.source).generate(
-            target,
-            generateArgs({ maxOutputTokens: 16 }),
-            yield* dispatch()
-          ),
-          { text: "Exactly", usage: { inputTokens: 3, outputTokens: 16 } }
-        );
-      })
+  it.effect("counts cached input, and succeeds at the cap", () =>
+    Effect.gen(function* () {
+      const cached = provider(() =>
+        json(
+          answer([text("Hi")], {
+            usage: {
+              inputTokens: 5,
+              outputTokens: 2,
+              totalTokens: 37,
+              cacheReadInputTokens: 20,
+              cacheWriteInputTokens: 10
+            }
+          })
+        )
+      );
+      assert.deepStrictEqual(
+        (yield* (yield* cached.source).generate(target, generateArgs(), yield* dispatch())).usage,
+        { inputTokens: 35, outputTokens: 2 }
+      );
+      const capped = provider(() =>
+        json(
+          answer([text("Exactly")], {
+            usage: { inputTokens: 3, outputTokens: 16, totalTokens: 19 }
+          })
+        )
+      );
+      assert.deepStrictEqual(
+        yield* (yield* capped.source).generate(
+          target,
+          generateArgs({ maxOutputTokens: 16 }),
+          yield* dispatch()
+        ),
+        { text: "Exactly", usage: { inputTokens: 3, outputTokens: 16 } }
+      );
+    })
   );
 
   it.effect("keeps each count it can read when another in the usage can't be read", () =>
@@ -667,8 +660,7 @@ describe("Bedrock text calls", () => {
         assert.deepStrictEqual(error.details, { sent: true, reason: "answer" }, name);
         assert.deepStrictEqual(call.attempt.usage, usage, `${name} keeps what it counted`);
       }
-      // A well-formed block of a member Patchy doesn't read is passed over, and an empty list is
-      // an empty answer.
+      // A well-formed block of a member Patchy doesn't read is passed over.
       const other = provider(() =>
         json(answer([{ citationsContent: { content: [], citations: [] } }, text("Fine.")]))
       );
@@ -676,14 +668,133 @@ describe("Bedrock text calls", () => {
         yield* (yield* other.source).generate(target, generateArgs(), yield* dispatch()),
         { text: "Fine.", usage: counted }
       );
-      const empty = provider(() =>
-        json({ ...whole, output: { message: { role: "assistant", content: [] } } })
-      );
-      assert.deepStrictEqual(
-        yield* (yield* empty.source).generate(target, generateArgs(), yield* dispatch()),
-        { text: "", usage: counted }
-      );
     })
+  );
+
+  it.effect(
+    "reads an empty content list as an answer with no text: empty for a text call, no value for a typed one",
+    () =>
+      Effect.gen(function* () {
+        // Message's content is required with no minimum (the Message page, and ContentBlocks
+        // in the API model has no length), so a finished turn may hold no block at all.
+        const empty = () =>
+          provider(() =>
+            json({ ...answer([]), output: { message: { role: "assistant", content: [] } } })
+          );
+        assert.deepStrictEqual(
+          yield* (yield* empty().source).generate(target, generateArgs(), yield* dispatch()),
+          { text: "", usage: { inputTokens: 12, outputTokens: 7 } }
+        );
+        const typedCall = yield* dispatch();
+        const error = failed(
+          yield* Effect.exit(
+            (yield* empty().source).generate(target, generateArgs({ output: typed }), typedCall)
+          )
+        );
+        assert.strictEqual(error.code, "shape_mismatch");
+        assert.deepStrictEqual(typedCall.attempt.usage, { inputTokens: 12, outputTokens: 7 });
+      })
+  );
+
+  it.effect(
+    "refuses a finished answer missing what Converse's API model requires, plain or typed, keeping each count it can read",
+    () =>
+      Effect.gen(function* () {
+        const counted = { inputTokens: 12, outputTokens: 7 };
+        const value = text(JSON.stringify({ team: "billing", summary: "R", tags: [] }));
+        const message = (content: ReadonlyArray<unknown>, extra: Record<string, unknown> = {}) => ({
+          output: { message: { role: "assistant", content, ...extra } }
+        });
+        /** An answer that would succeed but for `change`, with plain text or a typed value. */
+        const cases = (body: Record<string, unknown>) =>
+          [
+            ["no usage", { usage: undefined }, { inputTokens: null, outputTokens: null }],
+            ["usage without its total", { usage: { inputTokens: 12, outputTokens: 7 } }, counted],
+            [
+              "a count that isn't one",
+              { usage: { inputTokens: 12, outputTokens: "7", totalTokens: 19 } },
+              { inputTokens: 12, outputTokens: null }
+            ],
+            ["no metrics", { metrics: undefined }, counted],
+            ["metrics without a latency", { metrics: {} }, counted],
+            [
+              "an output of two members",
+              { output: { ...(body.output as object), unexpected: {} } },
+              counted
+            ]
+          ] as const;
+        for (const [kind, block, args] of [
+          ["text", text("Fine."), generateArgs()],
+          ["typed", value, generateArgs({ output: typed })]
+        ] as const) {
+          const whole = answer([block]);
+          const broken: ReadonlyArray<readonly [string, Record<string, unknown>, unknown]> = [
+            ...cases(whole).map(
+              ([name, change, usage]) => [name, { ...whole, ...change }, usage] as const
+            ),
+            [
+              "a message with no role",
+              { ...whole, ...message([block], { role: undefined }) },
+              counted
+            ],
+            [
+              "a message not the assistant's",
+              { ...whole, ...message([block], { role: "user" }) },
+              counted
+            ],
+            [
+              "a reasoning block of null beside it",
+              answer([{ reasoningContent: null }, block]),
+              counted
+            ],
+            ["a block whose member is null", answer([{ toolUse: null }, block]), counted],
+            ["a block member that isn't an object", answer([{ image: "x" }, block]), counted],
+            [
+              "a union block of two members",
+              answer([
+                { reasoningContent: { reasoningText: { text: "" }, redactedContent: "eA==" } },
+                block
+              ]),
+              counted
+            ],
+            ["a reasoning union of no member", answer([{ reasoningContent: {} }, block]), counted]
+          ];
+          for (const [name, body, usage] of broken) {
+            const fake = provider(() => json(body));
+            const call = yield* dispatch();
+            const error = failed(
+              yield* Effect.exit((yield* fake.source).generate(target, args, call))
+            );
+            const label = `${kind}: ${name}`;
+            assert.strictEqual(error.code, "source_unavailable", label);
+            assert.deepStrictEqual(error.details, { sent: true, reason: "answer" }, label);
+            assert.deepStrictEqual(call.attempt.usage, usage, `${label} keeps what it counted`);
+          }
+          // The same answer, whole, succeeds; a block of a member AWS may add later is passed over.
+          for (const body of [whole, answer([{ futureBlock: { detail: 1 } }, block])]) {
+            const fake = provider(() => json(body));
+            const exit = yield* Effect.exit(
+              (yield* fake.source).generate(target, args, yield* dispatch())
+            );
+            assert.isTrue(Exit.isSuccess(exit), kind);
+          }
+        }
+        // A refusal or a cut-off is read whatever its content and usage are.
+        for (const [stop, code] of [
+          ["guardrail_intervened", "model_refused"],
+          ["max_tokens", "output_truncated"]
+        ] as const) {
+          const fake = provider(() =>
+            json({ ...answer([{ reasoningContent: null }]), stopReason: stop, metrics: undefined })
+          );
+          const error = failed(
+            yield* Effect.exit(
+              (yield* fake.source).generate(target, generateArgs(), yield* dispatch())
+            )
+          );
+          assert.strictEqual(error.code, code, stop);
+        }
+      })
   );
 
   it.effect("refuses stored credentials that aren't Bedrock's three values, sending nothing", () =>

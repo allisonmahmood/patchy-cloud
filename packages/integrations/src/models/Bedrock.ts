@@ -62,8 +62,12 @@ const isNode = (value: unknown): value is Readonly<Record<string, unknown>> =>
  */
 const Ending = Schema.Struct({ stopReason: Schema.optionalKey(Schema.NullOr(Schema.String)) });
 const decodeEnding = Schema.decodeUnknownOption(Ending);
-/** A 2xx answer as read: its ending, and its usage and output as they came. */
-type Envelope = typeof Ending.Type & { readonly usage?: unknown; readonly output?: unknown };
+/** A 2xx answer as read: its ending, and its usage, output and metrics as they came. */
+type Envelope = typeof Ending.Type & {
+  readonly usage?: unknown;
+  readonly output?: unknown;
+  readonly metrics?: unknown;
+};
 /** A refusal's body, where it names its type: `__type` or `code`, beside its `message`. */
 const ErrorBody = Schema.Struct({
   __type: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -144,7 +148,8 @@ const reading: Wire.Reading<Envelope> = {
     return {
       ...Option.getOrElse(decodeEnding(parsed), () => ({})),
       usage: parsed.usage,
-      output: parsed.output
+      output: parsed.output,
+      metrics: parsed.metrics
     };
   },
   usage: usageOf,
@@ -183,23 +188,44 @@ const ending = (
   }
 };
 
+/** The members of the content block union that are unions themselves, holding one member. */
+const unionBlocks = new Set(["guardContent", "reasoningContent"]);
+
 /**
- * The answer: the text of its message's `text` blocks, in order, or undefined when it can't be
- * read: no message with a content list, an element that isn't one block (an object holding
- * exactly one member, as the content block union does), or a `text` that isn't text. A block of
- * another member, such as reasoning, is passed over.
+ * A finished answer's text, once the whole answer is what Converse's API model requires of one,
+ * or undefined when it isn't: `output` holding its one member, `message`, from the assistant,
+ * with a `content` list; `usage` with its three counts; `metrics` with its latency. Each block
+ * holds exactly one member: `text` a string, `reasoningContent` or `guardContent` an object of
+ * one member, any other an object, passed over. A member the API model doesn't name yet is an
+ * object passed over too, as Smithy has clients allow for a union's new members. An empty list
+ * is an answer with no text: the API model gives the list no minimum.
  */
-const textOf = (envelope: Envelope | undefined): string | undefined => {
+const completed = (envelope: Envelope | undefined): string | undefined => {
   const output = envelope?.output;
-  const message = isNode(output) ? output.message : undefined;
-  const content = isNode(message) ? message.content : undefined;
-  if (!Array.isArray(content)) return undefined;
+  if (!isNode(output) || Object.keys(output).length !== 1 || !isNode(output.message))
+    return undefined;
+  const { role, content } = output.message;
+  if (role !== "assistant" || !Array.isArray(content)) return undefined;
+  const usage = envelope?.usage;
+  if (
+    !isNode(usage) ||
+    [usage.inputTokens, usage.outputTokens, usage.totalTokens].some(
+      (count) => countOf(count) === null
+    )
+  )
+    return undefined;
+  const metrics = envelope?.metrics;
+  if (!isNode(metrics) || countOf(metrics.latencyMs) === null) return undefined;
   let text = "";
   for (const block of content) {
-    if (!isNode(block) || Object.keys(block).length !== 1) return undefined;
-    if (!Object.hasOwn(block, "text")) continue;
-    if (typeof block.text !== "string") return undefined;
-    text += block.text;
+    const members = isNode(block) ? Object.entries(block) : [];
+    if (members.length !== 1) return undefined;
+    const [name, value] = members[0]!;
+    if (name === "text") {
+      if (typeof value !== "string") return undefined;
+      text += value;
+    } else if (!isNode(value) || (unionBlocks.has(name) && Object.keys(value).length !== 1))
+      return undefined;
   }
   return text;
 };
@@ -330,7 +356,7 @@ export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
         if (unread !== undefined) return Effect.fail(unread);
         const ended = ending(wire.envelope, args.maxOutputTokens);
         if (ended !== undefined) return Effect.fail(ended);
-        const text = textOf(wire.envelope);
+        const text = completed(wire.envelope);
         if (text === undefined)
           return Effect.fail(new Errors.Unavailable({ reason: "answer", sent: true, usage }));
         if (schema === undefined) return Effect.succeed({ text, usage });
