@@ -33,7 +33,7 @@ The write dispatch marker around the one request that changes the outside system
 _Avoid_: retry, idempotency (the send ledger's guarantee)
 
 **Applied**:
-`details.applied` on every failed integration write: `false` means nothing changed; `"unknown"` means the write may have applied, including an earlier attempt with the same draft key. The sticky `uncertain` marker is set before recovering an earlier possibly sent request, and before anything can refuse a send whose draft key's row shows the same email may have left. Provider codes, details and recovery instructions remain the integration's.
+`details.applied` on every failed integration write: `false` means this call changed nothing; `"unknown"` means the write may have applied, including an earlier attempt with the same draft key. Earlier attempts count for refusals made inside the call envelope, so there `false` also rules them out. The door's viewer, declaration and owner refusals, and the gateway's refusals before the handler, describe only this call. The sticky `uncertain` marker is set before recovering an earlier possibly sent request, and before anything can refuse a send whose draft key's row shows the same email may have left or another attempt holding it under a live claim. While a ledger lookup for an earlier attempt is under way the call is unresolved, which also answers `"unknown"`. Provider codes, details and recovery instructions remain the integration's.
 _Avoid_: success (successful results keep their existing shape), sent (model calls' separate contract)
 
 **Recent calls parts**:
