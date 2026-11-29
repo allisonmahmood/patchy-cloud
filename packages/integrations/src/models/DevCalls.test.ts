@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- a stub instance answers on a real socket, as an older host or a proxy would.
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { assert, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import {
@@ -1568,17 +1568,54 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
       () =>
         Effect.gen(function* () {
           const scene = yield* setup();
+          /** A server on its own port, answering each request once its body is read. */
+          const serve = (answer: (response: ServerResponse, body: string) => void) =>
+            Effect.acquireRelease(
+              Effect.callback<ReturnType<typeof createServer>>((resume) => {
+                const server = createServer((request, response) => {
+                  let body = "";
+                  request.on("data", (chunk: Buffer) => void (body += chunk.toString("utf8")));
+                  request.on("end", () => answer(response, body));
+                });
+                server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
+              }),
+              (server) =>
+                Effect.callback<void>((resume) => {
+                  server.closeAllConnections();
+                  server.close(() => resume(Effect.void));
+                })
+            ).pipe(
+              Effect.map((server) => {
+                const address = server.address();
+                return address === null || typeof address === "string"
+                  ? assert.fail("Expected a port")
+                  : `http://127.0.0.1:${address.port}`;
+              })
+            );
+          // Where a redirect points: another origin, which must never hear the call.
+          const elsewhere: string[] = [];
+          const elsewhereUrl = yield* serve((response, body) => {
+            elsewhere.push(body);
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify({ ok: true, value: { text: "Answered elsewhere" } }));
+          });
           // A stub instance in front of the door: a refused key, the per-address limit, an
-          // older host without the route, a 404 from something else in front, an answer in no
-          // wire, and one that never comes.
+          // older host without the route, each as the instance answers them and as something
+          // else in front could; an answer in no wire; redirects; and one that never comes.
           const answers: Record<
             string,
-            { readonly status: number; readonly body: string } | "hang"
+            | {
+                readonly status: number;
+                readonly body: string;
+                readonly headers?: Record<string, string>;
+              }
+            | "hang"
           > = {
             key: {
               status: 401,
               body: JSON.stringify({ ok: false, error: "Missing or invalid API token." })
             },
+            otherKey: { status: 401, body: "<html>Sign in to the proxy</html>" },
             address: {
               status: 429,
               body: JSON.stringify({
@@ -1588,35 +1625,40 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
                 retryAfterSeconds: 7
               })
             },
+            otherAddress: {
+              status: 429,
+              body: JSON.stringify({
+                ok: false,
+                error: "Slow down.",
+                code: "rate_limited",
+                retryAfterSeconds: 3
+              })
+            },
             older: { status: 404, body: JSON.stringify({ ok: false, error: "Not found." }) },
             other404: { status: 404, body: JSON.stringify({ ok: false, error: "No such page." }) },
             proxy: { status: 502, body: "<html>Bad gateway</html>" },
+            moved: {
+              status: 307,
+              body: "",
+              headers: { location: `${elsewhereUrl}/api/connections/dev-model` }
+            },
+            movedForGood: {
+              status: 308,
+              body: "",
+              headers: { location: `${elsewhereUrl}/api/connections/dev-model` }
+            },
             silent: "hang"
           };
           let answering = "key";
-          const stub = yield* Effect.acquireRelease(
-            Effect.callback<ReturnType<typeof createServer>>((resume) => {
-              const server = createServer((request, response) => {
-                request.resume();
-                request.on("end", () => {
-                  const answer = answers[answering]!;
-                  if (answer === "hang") return;
-                  response.writeHead(answer.status, { "content-type": "application/json" });
-                  response.end(answer.body);
-                });
-              });
-              server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
-            }),
-            (server) =>
-              Effect.callback<void>((resume) => {
-                server.closeAllConnections();
-                server.close(() => resume(Effect.void));
-              })
-          );
-          const address = stub.address();
-          if (address === null || typeof address === "string")
-            return assert.fail("Expected a port");
-          const stubUrl = `http://127.0.0.1:${address.port}`;
+          const stubUrl = yield* serve((response) => {
+            const answer = answers[answering]!;
+            if (answer === "hang") return;
+            response.writeHead(answer.status, {
+              "content-type": "application/json",
+              ...answer.headers
+            });
+            response.end(answer.body);
+          });
           const seen: Record<string, unknown> = {};
           for (const name of Object.keys(answers)) {
             answering = name;
@@ -1637,12 +1679,18 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
           }
           assert.deepStrictEqual(seen, {
             key: ["access_denied", { sent: false }],
+            otherKey: ["access_denied", undefined],
             address: ["rate_limited", { sent: false }],
+            otherAddress: ["rate_limited", undefined],
             older: ["source_unavailable", { sent: false }],
             other404: ["source_unavailable", undefined],
             proxy: ["source_unavailable", undefined],
+            moved: ["source_unavailable", undefined],
+            movedForGood: ["source_unavailable", undefined],
             silent: ["timeout", undefined]
           });
+          // Neither redirect was followed: the other origin heard nothing.
+          assert.deepStrictEqual(elsewhere, []);
           // Nothing listening: whether a request left is unknown, so it says nothing either way.
           const closed = refusal(
             yield* Effect.exit(

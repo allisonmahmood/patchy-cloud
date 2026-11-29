@@ -16,7 +16,8 @@ import {
   type DevRead,
   RateLimited,
   RuntimeFailure,
-  RuntimeSuccess
+  RuntimeSuccess,
+  Unauthorized
 } from "@patchy/api";
 import { Cryptography } from "@patchy/core";
 import { registry } from "@patchy/limits/registry";
@@ -26,6 +27,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -171,18 +173,36 @@ const decodeSuccess = Schema.decodeUnknownOption(RuntimeSuccess);
 const decodeMeta = Schema.decodeUnknownOption(Schema.fromJsonString(DevAttachmentMeta));
 const decodeFailure = Schema.decodeUnknownOption(RuntimeFailure);
 const decodeGuard = Schema.decodeUnknownOption(RateLimited);
-/** The API's own answer to a route it doesn't have, exactly: anything else may stand in front. */
+/*
+ * The instance's own answers before anything could be sent, exactly: the same status from
+ * something in front of the instance may follow a call that was sent.
+ */
+const exactly = { onExcessProperty: "error" } as const;
+/** The API's one 401. */
+const decodeUnauthorized = Schema.decodeUnknownOption(Unauthorized, exactly);
+/** The per-address limit's own 429. */
+const decodeOwnGuard = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    error: Schema.Literal("Rate limit exceeded."),
+    code: Schema.Literal("rate_limited"),
+    retryAfterSeconds: Schema.Int
+  }),
+  exactly
+);
+/** The API's answer to a route it doesn't have. */
 const decodeAbsent = Schema.decodeUnknownOption(
   Schema.Struct({ ok: Schema.Literal(false), error: Schema.Literal("Not found.") }),
-  { onExcessProperty: "error" }
+  exactly
 );
 
 /**
  * What a response other than 200 says, in the instance's wire: a refused key whatever its body
  * says, a runtime failure as sent, or the per-address limit that answers before the door. For a
- * model call, `unsent`, the refusals that come before anything could be sent say so: any 401, the
- * per-address limit, and the API's own 404 for a host without the route, matched exactly, since
- * a 404 from anything in front of the host could follow a call that was sent.
+ * model call, `unsent`, the instance's own refusals from before anything could be sent say so,
+ * each matched exactly: the API's one 401, the per-address limit's own 429, and the API's 404 for
+ * a host without the route. The same status from anything in front of the instance could follow
+ * a call that was sent, so it leaves that unknown; a door refusal says for itself.
  */
 const refused = Effect.fnUntraced(function* (
   response: HttpClientResponse.HttpClientResponse,
@@ -192,13 +212,20 @@ const refused = Effect.fnUntraced(function* (
   const body = yield* Effect.result(response.json);
   const failure =
     body._tag === "Success" ? decodeFailure(body.success) : Option.none<RuntimeFailure>();
+  // Which of `body`'s exact answers it is, if it was read.
+  const is = (decode: (input: unknown) => Option.Option<unknown>) =>
+    body._tag === "Success" && Option.isSome(decode(body.success));
   if (response.status === 401) {
     const details = Option.isSome(failure) ? failure.value.details : undefined;
     return yield* new KeyRefused({
       ...(Option.isSome(failure) && failure.value.correlationId !== undefined
         ? { correlationId: failure.value.correlationId }
         : {}),
-      ...(details !== undefined ? { details } : unsent ? { details: { sent: false } } : {})
+      ...(details !== undefined
+        ? { details }
+        : unsent && is(decodeUnauthorized)
+          ? { details: { sent: false } }
+          : {})
     });
   }
   if (body._tag === "Failure") return yield* failed(body.failure);
@@ -216,10 +243,10 @@ const refused = Effect.fnUntraced(function* (
         limitId: "rate.protectedApi.perMinute",
         scope: registry["rate.protectedApi.perMinute"].scope,
         retryAfter: guard.value.retryAfterSeconds,
-        ...(unsent ? { details: { sent: false } } : {})
+        ...(unsent && is(decodeOwnGuard) ? { details: { sent: false } } : {})
       }
     });
-  const absent = unsent && response.status === 404 && Option.isSome(decodeAbsent(body.success));
+  const absent = unsent && response.status === 404 && is(decodeAbsent);
   return yield* failed(undefined, absent ? false : undefined);
 });
 
@@ -248,7 +275,8 @@ export const read = Effect.fn("DevDoor.read")(function* <A>(
  * `decode`, or the refusal the instance sent, which says whether anything was sent. The caller
  * bounds the request by its action's deadline; the instance by `payload.expiresAt` too. Untraced,
  * its HTTP request included, as the provider's request is: a span's exit would keep the bearer,
- * the input and the model's answer.
+ * the input and the model's answer. Never follows a redirect, which would resend the call, its
+ * input included, to wherever it points; a redirect leaves it unknown whether anything was sent.
  */
 export const model = Effect.fnUntraced(function* <A>(
   instance: Instance,
@@ -256,6 +284,7 @@ export const model = Effect.fnUntraced(function* <A>(
   decode: (value: unknown) => Option.Option<A>
 ) {
   return yield* post(DEV_MODEL_PATH, instance, payload, decode).pipe(
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
     Effect.withTracerEnabled(false)
   );
 });
@@ -286,6 +315,8 @@ const post = Effect.fnUntraced(function* <A>(
       )
     )
     .pipe(Effect.mapError(failed));
+  // A model call's redirect isn't followed, and may come from anything in front of the instance.
+  if (model && response.status >= 300 && response.status < 400) return yield* failed();
   if (response.status === 200) {
     const body = yield* Effect.result(response.json);
     if (body._tag === "Failure") return yield* failed(body.failure);
