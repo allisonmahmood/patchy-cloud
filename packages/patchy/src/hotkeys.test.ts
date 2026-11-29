@@ -146,6 +146,8 @@ it.each<Press>([
   ["US Mac ⌘=", ["Mod+="], ["Mod++"], "mac", "=", "Equal", 187, "Cmd"],
   ["US Mac ⌘/", ["Mod+/"], ["Mod+?"], "mac", "/", "Slash", 191, "Cmd"],
   ["US Mac ⌘⇧,", ["Mod+Shift+,"], ["Mod+<", "Mod+,"], "mac", ",", "Comma", 188, "Cmd Shift"],
+  ["US Mac ⌘⇧.", ["Mod+Shift+."], ["Mod+>", "Mod+."], "mac", ".", "Period", 190, "Cmd Shift"],
+  ["US Mac ⌘⇧-", ["Mod+_", "Mod+Shift+-"], ["Mod+-"], "mac", "-", "Minus", 189, "Cmd Shift"],
   ["US Mac ⌘⇧1", ["Mod+Shift+1"], ["Mod+!"], "mac", "1", "Digit1", 49, "Cmd Shift"],
   ["German Mac ⌘<, on its own key", ["Mod+<"], [], "mac", "<", "IntlBackslash", 226, "Cmd"],
   ["Ctrl+Shift+1", ["Mod+Shift+1", "Mod+!"], [], "windows", "!", "Digit1", 49, "Ctrl Shift"],
@@ -213,6 +215,7 @@ it.each<Press>([
   ],
   ["German Shift+ß typing ?", ["?", "Shift+/"], ["Shift+-"], "windows", "?", "Minus", 219, "Shift"],
   ["AZERTY Ctrl+= on /'s key", ["Mod+="], ["Mod+/"], "windows", "=", "Slash", 187, "Ctrl"],
+  ["German AltGr+Q typing @", ["@"], ["Q"], "linux", "@", "KeyQ", 81, "AltGr"],
   ["Turkish ı", ["I"], [], "windows", "ı", "KeyI", 73, ""]
 ])("%s fires %j and not %j", (_, fires, doesnt, platform, key, code, keyCode, held) => {
   const event = {
@@ -224,7 +227,7 @@ it.each<Press>([
     altKey: held.includes("Alt"),
     shiftKey: held.includes("Shift"),
     isComposing: false,
-    getModifierState: () => false
+    getModifierState: (modifier: string) => modifier === "AltGraph" && held.includes("AltGr")
   } as unknown as KeyboardEvent;
   const matches = (hotkey: string) => matchesKeyboardEvent(event, hotkey as HotkeyChord, platform);
   expect([fires.filter(matches), doesnt.filter(matches)]).toEqual([fires, []]);

@@ -86,6 +86,8 @@ useHotkey("Enter", saveTitle, { within: titleField });
   to its position, on a letter key too: Ctrl+Shift+/ on a US keyboard and Ctrl+Shift+, on
   AZERTY both type `?` and fire `"Mod+Shift+/"`, and German Shift+ß fires `"Shift+/"`. On a
   letter key whose legacy keyCode names that letter, the letter's position wins.
+- A character typed with AltGr never falls back, by position, keyCode or US key: German
+  AltGr+Q, which types `@` on the Q key, fires `"@"`, never `"Q"`.
 - Anything else matches only what it typed: a named key, a letter A–Z, an ASCII symbol
   typed without Shift, or German `ü` on its own. Turkish `ı` fires `"I"` too. So an unshifted
   symbol with Mod fires only
