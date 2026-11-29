@@ -19,11 +19,14 @@ import {
   DevAttachmentMeta,
   DevReadEnvelope,
   liveDevOperations,
+  integrationLabels,
+  integrationRows,
   type DevRead as DevReadRequest,
   PatchyApi,
   RuntimeSuccess,
   runtimeBodyLimitId
 } from "@patchy/api";
+import * as WideEvents from "@patchy/analytics/wide-events";
 import { Authorization, MachineTokens } from "@patchy/auth";
 import { Cryptography } from "@patchy/core";
 import { ContractLimits, Limits } from "@patchy/limits";
@@ -41,6 +44,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as ConnectionStore from "./ConnectionStore.js";
+import * as Access from "./Access.js";
 import * as AttioOperations from "./attio/Operations.js";
 import * as AttioSource from "./attio/Source.js";
 import * as ImapOperations from "./imap/Operations.js";
@@ -131,6 +135,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
     const log = yield* RuntimeLog.RuntimeLog;
     const tokens = yield* MachineTokens.MachineTokens;
     const connections = yield* ConnectionStore.ConnectionStore;
+    const wide = yield* Effect.serviceOption(WideEvents.WideEvents);
     const posthogSource = yield* PostHogSource.Source;
     const pidgeonSource = yield* PidgeonSource.Source;
     const attioSource = yield* AttioSource.Source;
@@ -163,7 +168,13 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       readonly sql?: string | undefined;
       readonly run:
         | ((
-            target: Target<KeyRefused | Runtime.AccessDenied | Runtime.SourceUnavailable>
+            target: Target<
+              | KeyRefused
+              | Runtime.AccessDenied
+              | Runtime.SourceUnavailable
+              | Access.ConnectionRemoved
+              | Access.OwnerCannotUse
+            >
           ) => Effect.Effect<
             A,
             | Runtime.RuntimeError
@@ -187,7 +198,16 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
     }) {
       const identity = yield* CurrentIdentity;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const named = `${call.op.slice(0, call.op.indexOf("."))}/${call.connection.handle}`;
+      const integration = call.op.slice(0, call.op.indexOf("."));
+      const named = `${integration}/${call.connection.handle}`;
+      const fields = {
+        label: integrationLabels[call.op] ?? integration,
+        alias: call.connection.handle,
+        door: "dev" as const
+      };
+      const sharedAccess = integration === "pidgeon";
+      const access = integrationRows.find((row) => row.op === call.op)?.access ?? "read";
+      const wait = { milliseconds: 0 };
       // Attribute the call only to a connection of the token's company: another company's id is
       // neither recorded nor confirmed. A lookup that failed refuses the call once it is logged.
       const lookup = yield* connections.get(identity.company.id, call.connection.id).pipe(
@@ -198,6 +218,25 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       const connectionId = lookup._tag === "Success" ? lookup.success : null;
       const correlationId = yield* cryptography.internalId("call");
       const startedAt = yield* Clock.currentTimeMillis;
+      const record = (outcome: "success" | "failure", code?: string) =>
+        Option.isNone(wide)
+          ? Effect.void
+          : wide.value.withEvent(
+              {
+                type: "integration",
+                companyId: identity.company.id,
+                viewerId: identity.user.id,
+                integration,
+                operation: call.op,
+                access,
+                door: "dev",
+                placeWaitMs: wait.milliseconds,
+                startedAt,
+                outcome,
+                ...(code === undefined ? {} : { code })
+              },
+              Effect.void
+            );
       yield* log
         .begin({
           companyId: identity.company.id,
@@ -213,7 +252,12 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
           correlationId,
           deadlineMs: settings.deadlineMs
         })
-        .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
+        .pipe(
+          Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
+          Effect.onExit((exit) =>
+            Exit.isFailure(exit) ? record("failure", "source_unavailable") : Effect.void
+          )
+        );
       // The same token, person, company and machine, once a slot is held and before the source hears.
       const recheck = Authorization.identify("build").pipe(
         Effect.provideService(HttpServerRequest.HttpServerRequest, request),
@@ -221,15 +265,31 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
         Effect.flatMap(
           (
             current
-          ): Effect.Effect<void, KeyRefused | Runtime.AccessDenied | Runtime.SourceUnavailable> =>
+          ): Effect.Effect<
+            void,
+            | KeyRefused
+            | Runtime.AccessDenied
+            | Runtime.SourceUnavailable
+            | Access.ConnectionRemoved
+            | Access.OwnerCannotUse
+          > =>
             Option.isSome(current) &&
             current.value.user.id === identity.user.id &&
             current.value.company.id === identity.company.id &&
             current.value.machine.id === identity.machine.id
               ? connections.canUse(identity.company.id, call.connection.id, identity.user.id).pipe(
-                  Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
-                  Effect.flatMap((allowed) =>
-                    allowed ? Effect.void : Effect.fail(new Runtime.AccessDenied({}))
+                  Effect.mapError((cause) =>
+                    sharedAccess && cause._tag === "ConnectionNotFound"
+                      ? new Access.ConnectionRemoved(fields)
+                      : new Runtime.SourceUnavailable({ cause })
+                  ),
+                  Effect.flatMap(
+                    (allowed): Effect.Effect<void, Runtime.AccessDenied | Access.OwnerCannotUse> =>
+                      allowed
+                        ? Effect.void
+                        : sharedAccess
+                          ? Effect.fail(new Access.OwnerCannotUse(fields))
+                          : Effect.fail(new Runtime.AccessDenied({}))
                   )
                 )
               : Effect.fail(new KeyRefused({}))
@@ -256,6 +316,8 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             companyId: identity.company.id,
             connection: call.connection,
             deadline: startedAt + settings.deadlineMs,
+            alias: call.connection.handle,
+            wait,
             recheck
           })
           .pipe(
@@ -268,9 +330,17 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             Effect.provideService(ConnectionStore.ConnectionStore, connections),
             Effect.catchTags({
               ConnectionNotFound: (cause) =>
-                Effect.fail(new ConnectionNotFound({ connection: named, cause })),
+                Effect.fail(
+                  sharedAccess
+                    ? new Access.ConnectionRemoved(fields)
+                    : new ConnectionNotFound({ connection: named, cause })
+                ),
               ConnectionNotConnected: (cause) =>
-                Effect.fail(new ConnectionNotConnected({ connection: named, cause }))
+                Effect.fail(
+                  sharedAccess
+                    ? new Access.ConnectionPaused(fields)
+                    : new ConnectionNotConnected({ connection: named, cause })
+                )
             })
           );
       }).pipe(
@@ -291,6 +361,10 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
           const failure = Exit.isFailure(result)
             ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
             : undefined;
+          yield* record(
+            Exit.isSuccess(result) ? "success" : "failure",
+            failure?.code ?? (Exit.isFailure(result) ? "source_unavailable" : undefined)
+          );
           const journal = yield* log
             .finish({
               correlationId,
