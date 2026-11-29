@@ -507,8 +507,17 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           providerId: main.id,
           model: "gpt-5-mini"
         });
+        const summarizer = yield* store.createRole({
+          ...who,
+          handle: "summarizer",
+          kind: "text",
+          description: "Writes notes",
+          providerId: main.id,
+          model: "gpt-5-mini"
+        });
         yield* declare(owner, "notes-desk", role);
         yield* declare(owner, "reply-desk", replier);
+        yield* declare(owner, "summary-desk", summarizer);
         const narrowed = (providerId: string) => ({
           providerId,
           model: "gpt-5-mini",
@@ -516,15 +525,16 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           audience: "teams",
           teamIds: team.id
         });
-        // Each answer's form sent back as drawn, until the save lands: the statuses on the way.
+        // Each answer's form sent back as drawn with the next fields, the last again until the
+        // save lands: the statuses on the way.
         const saveThrough = Effect.fn(function* (
           id: string,
-          first: Record<string, string>,
-          then: Record<string, string>
+          ...steps: ReadonlyArray<Record<string, string>>
         ) {
           let html = (yield* Pages.read(dialog(id, "edit"), owner.user)).html;
           const statuses: Array<number> = [];
-          for (const fields of [first, then, then, then, then]) {
+          for (let index = 0; index < 6; index++) {
+            const fields = steps[Math.min(index, steps.length - 1)]!;
             const response = yield* Pages.send(
               record(id, "edit"),
               Pages.post(owner.user, { ...hidden(html), ...fields })
@@ -545,7 +555,17 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           yield* saveThrough(replier.id, narrowed(main.id), narrowed(anthropic.id)),
           [409, 422, 303]
         );
-        for (const id of [role.id, replier.id]) {
+        // Another field's refusal between them keeps the answer already given.
+        assert.deepStrictEqual(
+          yield* saveThrough(
+            summarizer.id,
+            narrowed(anthropic.id),
+            { ...narrowed(anthropic.id), description: "Writes\u0000notes" },
+            narrowed(anthropic.id)
+          ),
+          [422, 400, 409, 303]
+        );
+        for (const id of [role.id, replier.id, summarizer.id]) {
           const now = yield* store.get(who.companyId, id);
           assert.deepInclude(now.integration === "models" ? now.role : {}, {
             providerId: anthropic.id,
@@ -598,6 +618,30 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
         const unserved = yield* send(anthropic.id);
         assert.strictEqual(unserved.status, 400);
         assert.include(yield* Effect.promise(() => unserved.text()), "role_kind_unsupported");
+        // A deployment's name OpenAI doesn't list for decisions is refused at once, not asked about.
+        const deployed = yield* store.createRole({
+          ...who,
+          handle: "deployed",
+          kind: "decision",
+          description: "",
+          providerId: azure.id,
+          model: "luna-prod"
+        });
+        const drawnDeployed = yield* Pages.read(dialog(deployed.id, "edit"), owner.user);
+        const unlisted = yield* Pages.send(
+          record(deployed.id, "edit"),
+          Pages.post(owner.user, {
+            ...hidden(drawnDeployed.html),
+            providerId: main.id,
+            model: "luna-prod",
+            description: "",
+            audience: "company"
+          })
+        );
+        assert.strictEqual(unlisted.status, 400);
+        const unlistedHtml = yield* Effect.promise(() => unlisted.text());
+        assert.include(unlistedHtml, "model_not_served");
+        assert.notProperty(hidden(unlistedHtml), "modelFor");
         // Saved over meanwhile, the form is stale, whatever else it asks.
         const latest = yield* store.roleForEdit(who.companyId, decision.id);
         yield* store.editRole({
@@ -610,9 +654,12 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           audience: { kind: "company" },
           blockGuests: false
         });
-        const stale = yield* send(main.id);
-        assert.strictEqual(stale.status, 409);
-        assert.include(yield* Effect.promise(() => stale.text()), "connection_changed");
+        // Stale, a provider that can't serve the role is refused as stale too: the revision first.
+        for (const providerId of [main.id, anthropic.id]) {
+          const stale = yield* send(providerId);
+          assert.strictEqual(stale.status, 409, providerId);
+          assert.include(yield* Effect.promise(() => stale.text()), "connection_changed");
+        }
       })
   );
 

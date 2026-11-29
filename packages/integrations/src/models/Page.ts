@@ -568,7 +568,7 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   const drawn = yield* store.roleForEdit(viewer.company.id, id);
   const role = drawn.role;
   // Whatever the store would refuse first is refused first: a stale form, then a provider that
-  // can't serve the role's kind, before this page asks anything of its own.
+  // can't serve the role's kind, then a model it doesn't list, before this page asks anything.
   if (fields.revision !== drawn.revision) return yield* new ConnectionStore.ConnectionChanged({});
   const target = records.providers.find((item) => item.id === fields.providerId);
   if (target === undefined)
@@ -583,6 +583,11 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   if (!Models.serves(target.integration, role.role.kind))
     return yield* new ConnectionStore.RoleKindUnsupported({ kind: role.role.kind });
   const model = fields.model.trim();
+  // A provider that lists its models for the role's kind refuses another as the store would,
+  // rather than ask a question whose yes it would refuse.
+  const listed = Models.listedModels(target.integration, role.role.kind);
+  if (listed !== undefined && !listed.includes(model))
+    return yield* new ConnectionStore.ModelNotServed({ kind: role.role.kind, models: listed });
   // Moving to another type of provider with the model unchanged asks once whether that is its
   // name there too; sent back for the same provider, the answer stands. A role on a provider
   // this host doesn't know had its model cleared from the form already.
