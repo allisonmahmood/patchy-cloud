@@ -424,8 +424,15 @@ server output; `pnpm dev logs` displays them.
 For PostHog delivery when running the server by hand, set
 `PATCHY_POSTHOG_API_KEY` securely. `PATCHY_POSTHOG_HOST` defaults to
 `https://us.i.posthog.com` and accepts an HTTP(S) collector URL for local checks.
+A collector there must speak PostHog's capture v1: batches arrive as
+`POST /i/v1/analytics/events` with the key as `Authorization: Bearer <key>`, and
+the answer is a 2xx JSON body with a `results` object (`{"results":{}}` accepts
+every event). One written for the older `/batch/` route needs all three; a 2xx
+without `results` counts as undelivered and is not sent again.
 Business events and wide events share one client and one shutdown flush, bounded
-to three seconds. The worktree runner does not forward these optional settings.
+to three seconds. The SDK stops sending half a second before that, so it can log
+how many events it couldn't deliver before the process exits. The worktree runner
+does not forward these optional settings.
 
 Set `PATCHY_REPLICA` and `PATCHY_DEPLOYMENT_REVISION` in a deployment to identify
 its host and running build. Without them, the server generates a replica id at
@@ -709,7 +716,8 @@ types its properties; the list below follows it.
 
 An event's distinct id is its principal: the user who acted, or `patchy-instance`
 when nobody did, as when the deletion sweep purges a patch. Events create no
-person profile (`$process_person_profile: false`) and use no PostHog groups.
+person profile (the `process_person_profile: false` event option) and use no
+PostHog groups.
 
 Every event carries `companyId`, so company numbers are queries over that
 property. Patch events also carry `patchId` and `ownerUserId`, the owner at the
@@ -1301,13 +1309,13 @@ connections. Raise it together with the compute's connection ceiling.
 Hosts and full company boxes each run at 1 vCPU and 2 GiB, and the hosts'
 `PATCHY_LIMITS_JSON` gives the fleet a budget of 24 vCPU with a floor of three warm
 full spares. [Small boxes](#small-boxes), half a vCPU for a one-member company, are
-off, so every box is full and the budget is 24 boxes. The account's Fargate
-On-Demand vCPU quota must cover the whole fleet budget, the four hosts of a rolling
-deploy and the promote task: 24 + 4 + 1 = 29 vCPUs, inside the account's current 30.
-Fargate refuses a launch past the quota, so raising the budget or a task's size
-needs the quota raised first; the budget goes to 30 once it is. With small boxes on
-and their default floor of two small spares beside the three full ones, 20 vCPU are
-left for bound boxes: 20 teams, 40 one-member companies or a mix.
+on, with their default floor of two small spares beside the three full ones.
+With both pools at their floors, 20 vCPU are left for bound boxes: 20 companies on
+full boxes, 40 on small boxes or a mix. The account's Fargate On-Demand vCPU quota
+must cover the whole fleet budget, the four hosts of a rolling deploy and the
+promote task: 24 + 4 + 1 = 29 vCPUs, inside the account's current 30. Fargate
+refuses a launch past the quota, so raising the budget or a task's size needs the
+quota raised first; the budget goes to 30 once it is.
 
 Two monthly cost budgets in the base stack email the alert addresses when the
 month's forecast passes their amount: `patchy-monthly` at $300 and
@@ -1776,9 +1784,12 @@ ten minutes after its last tab lets go (`execution.company.smallIdle`) rather th
 thirty. A full launch sends the request it always has; a small one adds only the
 task-level `cpu` and `memory` overrides. One switch, the `small_boxes` flag on the
 platform database's `execution_rollout` row, turns this on for every host at once,
-whatever release it runs, with no deploy. It is off: every claim is full, the small
-spare target is zero, a wait recorded small counts as full demand, ready small
-spares are trimmed as surplus, and small tasks still starting are drained.
+whatever release it runs, with no deploy. Production has had it on since
+2026-11-29, and a release keeps whatever it is set to; a newly initialized fleet
+starts with it off. While it is off, every claim is
+full, the small spare target is zero, a wait recorded small counts as full demand,
+ready small spares are trimmed as surplus, and small tasks still starting are
+drained.
 
 The migration that adds box sizes takes `execution_rollout`, `execution_tasks` and
 `execution_pool_waits`' locks up front, never waiting on one while it holds another,
