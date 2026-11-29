@@ -266,7 +266,7 @@ it.layer(services)("shared read admission", (it) => {
               );
               const store = ConnectionStore.ConnectionStore.of({
                 ...base,
-                ownerCanUse: () => Effect.succeed(owner),
+                ownerCanUse: () => Effect.suspend(() => Effect.succeed(owner)),
                 get: () =>
                   Effect.suspend(() =>
                     removed

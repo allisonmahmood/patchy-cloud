@@ -153,13 +153,13 @@ export class Access extends Context.Service<
   Access,
   {
     /**
-     * The seam reads call: given a connection and a repository name, a token that may read that
-     * repository, or a refusal. Holds one of the installation's slots while it works.
+     * An administrative token lookup for a connection and repository. Runtime operation rows use
+     * `read` with the connection already admitted by Call.run.
      */
     readonly reach: (target: Target) => Effect.Effect<Reach, ReachError>;
     /**
-     * A read: `body` runs holding one of the installation's slots, after `reach`'s checks, with
-     * a token for the connection's set. When GitHub refuses a cached token, it's dropped and
+     * A read under the envelope's already-held slot and current admitted connection, with a
+     * token for the connection's set. When GitHub refuses a cached token, it's dropped and
      * `body` runs once more with one minted then; a refused fresh token ends the call
      * unavailable, so recovery never restarts.
      */
@@ -779,30 +779,26 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const sealed = yield* held.credentials;
       const current: Loaded = { ...held.connection, sealed };
-      return yield* Effect.gen(function* () {
-        const first = yield* reachIn(current, repository, false);
-        const once = body(readingOf(first));
-        if (first.reach.fresh)
-          return yield* Effect.catchIf(once, isTokenRefused, (error) =>
+      const first = yield* reachIn(current, repository, false);
+      const once = body(readingOf(first));
+      if (first.reach.fresh)
+        return yield* Effect.catchIf(once, isTokenRefused, (error) => Effect.fail(refused(error)));
+      return yield* Effect.catchIf(once, isTokenRefused, () =>
+        Effect.gen(function* () {
+          // The cached token is refused: drop it, and read once more with one minted now, for
+          // the connection as it stands now.
+          yield* drop(first.reach);
+          yield* WideEvents.enrich({ githubTokenReplaced: true });
+          const reloaded = yield* load({ companyId: current.companyId, id: current.id });
+          yield* connected(reloaded);
+          if (reloaded.display.installationId !== current.display.installationId)
+            return yield* new Source.Unavailable({ stage: "request" });
+          const again = yield* reachIn(reloaded, repository, true);
+          return yield* Effect.catchIf(body(readingOf(again)), isTokenRefused, (error) =>
             Effect.fail(refused(error))
           );
-        return yield* Effect.catchIf(once, isTokenRefused, () =>
-          Effect.gen(function* () {
-            // The cached token is refused: drop it, and read once more with one minted now, for
-            // the connection as it stands now.
-            yield* drop(first.reach);
-            yield* WideEvents.enrich({ githubTokenReplaced: true });
-            const reloaded = yield* load({ companyId: current.companyId, id: current.id });
-            yield* connected(reloaded);
-            if (reloaded.display.installationId !== current.display.installationId)
-              return yield* new Source.Unavailable({ stage: "request" });
-            const again = yield* reachIn(reloaded, repository, true);
-            return yield* Effect.catchIf(body(readingOf(again)), isTokenRefused, (error) =>
-              Effect.fail(refused(error))
-            );
-          })
-        );
-      });
+        })
+      );
     });
 
   const drop = (reach: Reach) =>
