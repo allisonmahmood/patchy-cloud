@@ -1504,7 +1504,8 @@ One run goes at a time; a second waits. A run:
 4. decides, from the release record below, the secret slot the release reads and
    the release it rolls out beside, and records it as pending;
 5. builds the reproducible server image from the commit, as `server-image.yml` does,
-   with the display font beside the committed fonts;
+   with the display font beside the committed fonts, on the Node that commit's
+   `scripts/build-server-image.mjs` requires, since the image records it;
 6. deploys the base stack;
 7. pushes the image to ECR with `crane`, tagged with the commit;
 8. deploys the app stack, pinned to the image digest, with the promoted release

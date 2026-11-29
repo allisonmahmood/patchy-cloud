@@ -66,8 +66,9 @@ CI pins every job to a runner image, `ubuntu-24.04` except `install`'s
 `macos-15` and `windows-2025` and `browser-webkit`'s `macos-15`, and every job
 that runs the repository's code to an exact Node patch. Bump the patches by
 hand in every workflow under `.github/workflows/` that pins one, like the server
-image: Node 24 moves with the `node:24-slim` digest in `apps/server/Dockerfile`,
-which builds the image.
+image: Node 24 moves with the `node:24-slim` digest in `apps/server/Dockerfile`
+and the exact version `scripts/build-server-image.mjs` requires. Deploy pins
+none: it builds each commit on the Node that commit's script requires.
 Bun is pinned once, as the `bun: runtime:<version>` devDependency in
 `package.json`, and `pnpm install` downloads it with the lockfile's hashes. It is a
 devDependency rather than `devEngines.runtime` because npm, which the packed CLI
