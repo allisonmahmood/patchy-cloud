@@ -6,7 +6,6 @@ export const saved = (
   connection: OfflineConnection,
   secret: string
 ): Saved<"posthog"> => {
-  void scenario;
   const { handle } = connection;
 
   const apiKey = `phx_${secret}`;
