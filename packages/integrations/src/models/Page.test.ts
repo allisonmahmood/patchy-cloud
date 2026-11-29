@@ -102,7 +102,8 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.include(empty.html, "Decision and text roles");
         assert.include(empty.html, "Text roles");
 
-        // The shared frame with OpenAI's own words, no Name it, and Connect: nothing is tested.
+        // The shared frame with OpenAI's own words, no Name it, and Test and connect: the key is
+        // checked, for free, before it is kept.
         const form = yield* Pages.read(connectPath("openai"), owner.user);
         assert.strictEqual(form.status, 200);
         assert.include(form.html, "Connect OpenAI");
@@ -113,7 +114,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         );
         assert.include(form.html, `<a class="ph-parent" href="${models}">`);
         assert.notInclude(form.html, "Name it");
-        assert.notInclude(form.html, "Test and connect");
+        assert.include(form.html, "Test and connect");
         assert.include(form.html, `action="${connectPath("openai")}"`);
 
         // A key no header can carry is the store's refusal, under its field, and nothing is kept.
@@ -126,6 +127,18 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.match(spacedHtml, /id="connection-key"[^>]*aria-invalid="true"/);
         assert.include(spacedHtml, "(invalid_credentials)");
         assert.notInclude(spacedHtml, "sk-has a-space");
+        assert.lengthOf(yield* providersOf(owner), 0);
+        // A key the provider's check refuses reads under the key, in Patchy's words, and nothing
+        // is kept.
+        const refusedKey = yield* Pages.send(
+          connectPath("openai"),
+          Pages.post(owner.user, { key: "sk-refused-[fake:key]" })
+        );
+        assert.strictEqual(refusedKey.status, 400);
+        const refusedHtml = yield* Effect.promise(() => refusedKey.text());
+        assert.match(refusedHtml, /id="connection-key"[^>]*aria-invalid="true"/);
+        assert.include(refusedHtml, "OpenAI doesn't accept this key. (key_check_refused)");
+        assert.notInclude(refusedHtml, "sk-refused");
         assert.lengthOf(yield* providersOf(owner), 0);
 
         const openai = yield* connect(owner, "openai", { key: "sk-models-page-key" });

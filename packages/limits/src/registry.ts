@@ -1400,6 +1400,16 @@ export const registry = {
     refusal: "rate_limited",
     overridable: false
   },
+  "models.checks.perMinute": {
+    kind: "contract",
+    default: 30,
+    unit: "reads/minute",
+    scope: "company",
+    measure:
+      "Provider key checks and model lists the Models page asks for per company per host replica, refused before anything is sent",
+    refusal: "rate_limited",
+    overridable: false
+  },
   "models.outbound.host": {
     kind: "operating",
     default: 32,

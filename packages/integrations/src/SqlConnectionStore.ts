@@ -2790,6 +2790,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                     ? undefined
                     : Models.destinationOf(record.integration, yield* keys.decrypt(stored, stored));
                 if (was !== undefined) {
+                  const unkept = ConnectionStore.keptDestination(was);
+                  if (unkept !== undefined) return yield* unkept;
                   if (was.name === undefined)
                     return yield* new ProviderDestinationUnreadable({ value: was.value });
                   if (
@@ -2917,7 +2919,9 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       Effect.catchTags(safe("models"))
     );
     const recordKeyCheck = Effect.fn("ConnectionStore.recordKeyCheck")(
-      function* (input: Parameters<ConnectionStore.ConnectionStore["Service"]["recordKeyCheck"]>[0]) {
+      function* (
+        input: Parameters<ConnectionStore.ConnectionStore["Service"]["recordKeyCheck"]>[0]
+      ) {
         if (!models) return yield* new ModelsUnavailable({});
         return yield* sql.withTransaction(
           Effect.gen(function* () {

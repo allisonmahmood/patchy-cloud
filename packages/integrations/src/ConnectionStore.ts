@@ -508,6 +508,29 @@ export class ProviderDestinationUnreadable extends Schema.TaggedError<ProviderDe
     return `Patchy can't read which ${this.value} this provider calls, so Replace key can't keep it. Connect it as a new provider and move its roles there.`;
   }
 }
+/**
+ * A provider whose stored resource or region today's rules don't take, as one an older release
+ * took may not be: no new key can be sealed with it, so Replace key refuses.
+ */
+export class ProviderDestinationUnsupported extends Schema.TaggedError<ProviderDestinationUnsupported>()(
+  "ProviderDestinationUnsupported",
+  { value: Schema.Literals(["resource", "region"]), name: Schema.String }
+) {
+  readonly code = "provider_destination_unsupported";
+  readonly status = 409;
+  override get message() {
+    return `Patchy doesn't call the ${this.value} ${this.name} now, so Replace key can't keep it. Connect a new provider and move its roles there.`;
+  }
+}
+/** Why Replace key can't keep where a provider's calls go, or none when it can. */
+export const keptDestination = (destination: Models.Destination | undefined) =>
+  destination === undefined
+    ? undefined
+    : destination.name === undefined
+      ? new ProviderDestinationUnreadable({ value: destination.value })
+      : destination.supported
+        ? undefined
+        : new ProviderDestinationUnsupported({ value: destination.value, name: destination.name });
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
 export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>()(
   "RoleKindUnsupported",
@@ -542,6 +565,7 @@ export type ConnectionError =
   | ModelNotServed
   | ProviderDestinationFixed
   | ProviderDestinationUnreadable
+  | ProviderDestinationUnsupported
   | InvalidProviderCredentials
   | CredentialKeys.CredentialError
   | PostgresSource.SourceError

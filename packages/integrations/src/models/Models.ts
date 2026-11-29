@@ -323,6 +323,11 @@ export interface Destination {
   readonly value: "resource" | "region";
   /** Its name; undefined where the stored credentials don't say, which Replace key refuses. */
   readonly name: string | undefined;
+  /**
+   * Whether today's rules take that name, so a new key can be sealed with it: an older release
+   * took names this one refuses, such as a China region.
+   */
+  readonly supported: boolean;
 }
 
 // Read as stored, by no rule of today's form: a name an older release took is still the one kept.
@@ -345,16 +350,14 @@ export const destinationOf = (
 ): Destination | undefined => {
   const stored = Redacted.value(credentials);
   switch (provider) {
-    case "azure-openai":
-      return {
-        value: "resource",
-        name: Option.getOrUndefined(Option.map(readResource(stored), (read) => read.resource))
-      };
-    case "bedrock":
-      return {
-        value: "region",
-        name: Option.getOrUndefined(Option.map(readRegion(stored), (read) => read.region))
-      };
+    case "azure-openai": {
+      const name = Option.getOrUndefined(Option.map(readResource(stored), (read) => read.resource));
+      return { value: "resource", name, supported: name !== undefined && isResource(name) };
+    }
+    case "bedrock": {
+      const name = Option.getOrUndefined(Option.map(readRegion(stored), (read) => read.region));
+      return { value: "region", name, supported: name !== undefined && isRegion(name) };
+    }
     default:
       return undefined;
   }
