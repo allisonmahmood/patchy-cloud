@@ -1394,6 +1394,7 @@ it.layer(layer)("Models", (it) => {
           ["a region without its parts", { ...values, region: "useast1" }],
           ["an access key id too short", { ...values, accessKeyId: "AKIA" }],
           ["no secret", { ...values, secretAccessKey: "" }],
+          ["a blank secret", { ...values, secretAccessKey: " \t " }],
           ["a host beside the three", { ...values, endpoint: "https://bedrock.example" }]
         ] as const;
         const forms = [
@@ -1407,6 +1408,18 @@ it.layer(layer)("Models", (it) => {
           assert.strictEqual(error._tag, "InvalidProviderCredentials", name);
           assert.include(error.message, "region code such as us-east-1, never a host", name);
         }
+        // A temporary key from AWS STS needs a session token, which Patchy doesn't take.
+        const temporary = yield* Effect.flip(
+          store.connectProvider({
+            ...who,
+            provider: "bedrock",
+            credentials: Redacted.make(
+              JSON.stringify({ ...values, accessKeyId: "ASIAIOSFODNN7EXAMPLE" })
+            )
+          })
+        );
+        assert.strictEqual(temporary._tag, "InvalidProviderCredentials");
+        assert.include(temporary.message, "long-term access key");
         assert.deepStrictEqual(
           (yield* store.providers(who.companyId)).map((item) => item.integration),
           ["openai"]
@@ -1428,6 +1441,19 @@ it.layer(layer)("Models", (it) => {
           })
         );
         assert.strictEqual(changed._tag, "InvalidProviderCredentials");
+        const rekeyedTemporary = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: bedrock.id,
+            change: {
+              kind: "replaceKey",
+              credentials: Redacted.make(
+                JSON.stringify({ ...values, accessKeyId: "ASIAIOSFODNN7EXAMPLE" })
+              )
+            }
+          })
+        );
+        assert.include(rekeyedTemporary.message, "long-term access key");
         const kept = (yield* store.providers(who.companyId)).find((item) => item.id === bedrock.id);
         assert.strictEqual(kept?.credentialRevision, bedrock.credentialRevision);
         // A new key in another region replaces the old one, the region with it.

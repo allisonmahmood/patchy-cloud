@@ -417,18 +417,20 @@ export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("Invali
 }
 /**
  * A provider's credentials not in its form: for Amazon Bedrock, a region in AWS's form, an access
- * key id and a secret access key. Nothing was kept.
+ * key id and a secret access key (`form`), and a long-term key, not a temporary one from AWS STS
+ * (`temporary`). Nothing was kept.
  */
 export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProviderCredentials>()(
   "InvalidProviderCredentials",
-  { provider: Models.Provider }
+  { provider: Models.Provider, reason: Schema.Literals(["form", "temporary"]) }
 ) {
   readonly code = "invalid_credentials";
   readonly status = 400;
   override get message() {
-    return this.provider === "bedrock"
-      ? "Amazon Bedrock takes an AWS region code such as us-east-1, never a host, and an IAM user's access key id and secret access key."
-      : "These aren't credentials this provider takes.";
+    if (this.provider !== "bedrock") return "These aren't credentials this provider takes.";
+    return this.reason === "temporary"
+      ? "Amazon Bedrock needs an IAM user's long-term access key, whose id starts with AKIA. This one starts with ASIA, a temporary key from AWS STS, which needs a session token Patchy doesn't take."
+      : "Amazon Bedrock takes an AWS region code such as us-east-1, never a host, and an IAM user's access key id and secret access key.";
   }
 }
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
@@ -797,7 +799,7 @@ export class ConnectionStore extends Context.Service<
     }) => Effect.Effect<ModelCall, ConnectionError>;
     /**
      * Keeps a provider's key, sealed as every connection's credentials are, once they are in its
-     * provider's form (`Models.accepts`). Nothing is called.
+     * provider's form (`Models.credentialsProblem`). Nothing is called.
      */
     readonly connectProvider: (
       input: ProviderInput,

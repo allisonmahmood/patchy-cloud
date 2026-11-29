@@ -120,8 +120,10 @@ export const capabilities = {
       endpoint: "POST https://bedrock-runtime.{region}.amazonaws.com/model/{modelId}/converse",
       /**
        * Each request signed with Signature Version 4 for service `bedrock` in that region, by an
-       * IAM user's access key. Converse needs `bedrock:InvokeModel` on the model or inference
-       * profile.
+       * IAM user's long-term access key. Converse needs `bedrock:InvokeModel` on the model or
+       * inference profile and on the project; Patchy names none, so that is the account's
+       * default project. The check on connect needs `bedrock:ListFoundationModels` alone, so a
+       * key can pass it and still be refused a call.
        */
       credentials: "Region, an IAM user's access key id and secret access key, signed (SigV4)",
       /**
@@ -175,29 +177,55 @@ export const Region = Schema.String.check(Schema.isPattern(/^[a-z]{2}(-gov)?-[a-
 
 /**
  * What an admin connects Amazon Bedrock with, sealed together as one provider's credentials: the
- * region its calls go to, and an IAM user's access key id (word characters, 16 to 128 of them,
- * as IAM documents it) and secret access key.
+ * region its calls go to, and an IAM user's long-term access key: its id (word characters, 16 to
+ * 128 of them, as IAM documents it, and never `ASIA`, the prefix of a temporary key from AWS STS,
+ * which needs a session token Patchy doesn't take) and a secret access key that isn't blank.
  */
 export const BedrockCredentials = Schema.Struct({
   region: Region,
-  accessKeyId: Schema.String.check(Schema.isPattern(/^\w{16,128}$/)),
-  secretAccessKey: Schema.NonEmptyString
+  accessKeyId: Schema.String.check(Schema.isPattern(/^(?!ASIA)\w{16,128}$/)),
+  secretAccessKey: Schema.String.check(Schema.isPattern(/\S/))
 });
 export type BedrockCredentials = typeof BedrockCredentials.Type;
-const bedrockJson = Schema.fromJsonString(BedrockCredentials);
-const encodeBedrock = Schema.encodeSync(bedrockJson);
-const decodeBedrock = Schema.decodeUnknownOption(bedrockJson, { onExcessProperty: "error" });
+const decodeBedrock = Schema.decodeUnknownOption(Schema.fromJsonString(BedrockCredentials), {
+  onExcessProperty: "error"
+});
+/** The three values as typed, before anything checks them. */
+const BedrockFields = Schema.Struct({
+  region: Schema.String,
+  accessKeyId: Schema.String,
+  secretAccessKey: Schema.String
+});
+const encodeFields = Schema.encodeSync(Schema.fromJsonString(BedrockFields));
+const decodeKeyId = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ accessKeyId: Schema.String }))
+);
 
-/** Bedrock's three values as the one sealed string a provider keeps. */
-export const bedrockCredentials = (value: BedrockCredentials): Redacted.Redacted<string> =>
-  Redacted.make(encodeBedrock(value));
+/**
+ * Bedrock's three values as the one sealed string a provider keeps, as an admin typed them:
+ * nothing is checked here, so the store and the check on connect, which read them back, refuse
+ * any that aren't in AWS's form.
+ */
+export const bedrockCredentials = (fields: typeof BedrockFields.Type): Redacted.Redacted<string> =>
+  Redacted.make(encodeFields(fields));
 /** A provider's credentials as Bedrock's three values, or none when they aren't. */
 export const readBedrockCredentials = (credentials: Redacted.Redacted<string>) =>
   decodeBedrock(Redacted.value(credentials));
 
 /**
- * Whether credentials are in their provider's form, as the store checks them before sealing: any
- * key for OpenAI and Anthropic, Bedrock's three values for Bedrock.
+ * Why credentials aren't in their provider's form, or undefined when they are, as the store and
+ * the check on connect read them: any key for OpenAI and Anthropic; for Bedrock its three values,
+ * `temporary` for an access key from AWS STS and `form` for anything else.
  */
-export const accepts = (provider: Provider, credentials: Redacted.Redacted<string>): boolean =>
-  provider !== "bedrock" || Option.isSome(readBedrockCredentials(credentials));
+export const credentialsProblem = (
+  provider: Provider,
+  credentials: Redacted.Redacted<string>
+): "form" | "temporary" | undefined => {
+  if (provider !== "bedrock" || Option.isSome(readBedrockCredentials(credentials)))
+    return undefined;
+  return Option.exists(decodeKeyId(Redacted.value(credentials)), ({ accessKeyId }) =>
+    accessKeyId.startsWith("ASIA")
+  )
+    ? "temporary"
+    : "form";
+};
