@@ -227,6 +227,11 @@ servers turn it on. Any other value, `1` or `yes` included, stops the server at
 launch. Turned off again after roles were made, it hides them but keeps their
 team grants: a team a role names can't be deleted, and its delete says so.
 
+CLIs 0.46 and 0.47 decode roles but don't name `models` on a connection's detail or a guest
+share, so with Models on they list a role, then get a 404 for its detail, and a share a role's
+guest block refuses comes back as a plain 400 without its code. Both are structured refusals
+(exit 2), and `patchy refresh` brings the CLI to one that names `models`.
+
 A provider is a connection of its provider's own integration, `openai`, `anthropic`,
 `azure-openai`, `bedrock` or `openrouter`, holding the company's key, sealed under this keyring;
 an Azure OpenAI one holds its resource's name with the key, and a Bedrock one is an AWS region

@@ -998,6 +998,88 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
     );
 
     it.effect(
+      "follows a remap from the next call with no new version, and refuses while paused",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("remap");
+          const store = Option.getOrThrow(
+            yield* Effect.serviceOption(ConnectionStore.ConnectionStore)
+          );
+          const who = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId };
+          const writer = (yield* store.list(who.companyId)).find(
+            (row) => row.handle === "remap-writer"
+          )!;
+          const provider = yield* Provider;
+          /**
+           * One text call's answer, the provider and model its attempt names, and the requests
+           * that reached the fake for it: each endpoint with the model on the wire.
+           */
+          const called = Effect.fn(function* () {
+            const from = attempts.length;
+            const sent = provider.entries.length;
+            const answered = yield* ask(patch, "generate", "The printer on floor two is out");
+            const [record] = recordsSince(patch.patchId, from);
+            return {
+              answered,
+              reached: provider.entries.slice(sent).map((entry) => [entry.path, entry.model]),
+              mapped: [record?.provider, record?.model]
+            };
+          });
+          const before = yield* called();
+          assert.strictEqual(before.answered.status, 200);
+          assert.deepStrictEqual(before.mapped, ["openai", "gpt-5-mini"]);
+          assert.deepStrictEqual(before.reached, [["/v1/responses", "gpt-5-mini"]]);
+
+          // An admin moves the role to another provider: the published version, generated and
+          // stamped before, calls it there from its next call.
+          const claude = yield* store.connectProvider({
+            ...who,
+            provider: "anthropic",
+            handle: "remap-claude",
+            credentials: Redacted.make("sk-ant-fake-provider-key")
+          });
+          yield* store.changeModels({
+            ...who,
+            id: writer.id,
+            change: { kind: "remap", providerId: claude.id, model: "claude-haiku-5-5" }
+          });
+          const moved = yield* called();
+          assert.strictEqual(moved.answered.status, 200);
+          assert.deepStrictEqual(moved.mapped, ["anthropic", "claude-haiku-5-5"]);
+          assert.deepStrictEqual(moved.reached, [["/v1/messages", "claude-haiku-5-5"]]);
+
+          // Paused, its provider or itself, it is refused before anything is sent, as any paused
+          // connection's call is, and answers again once resumed.
+          for (const id of [claude.id, writer.id]) {
+            yield* store.changeModels({ ...who, id, change: { kind: "pause" } });
+            const paused = yield* called();
+            assert.deepInclude(refusal(paused.answered.body) as object, {
+              code: "access_denied",
+              details: { sent: false }
+            });
+            assert.deepStrictEqual(paused.reached, []);
+            // A provider resumes on a passing check of its key, as the Models page asks one; a
+            // role as it is.
+            const key = id === claude.id ? yield* store.providerKey(who.companyId, id) : undefined;
+            yield* store.changeModels({
+              ...who,
+              id,
+              change: {
+                kind: "resume",
+                ...(key === undefined
+                  ? {}
+                  : { checked: { revision: key.credentialRevision, startedAt: key.startedAt } })
+              }
+            });
+            const resumed = yield* called();
+            assert.strictEqual(resumed.answered.status, 200);
+            assert.deepStrictEqual(resumed.reached, [["/v1/messages", "claude-haiku-5-5"]]);
+          }
+        }),
+      60_000
+    );
+
+    it.effect(
       "hands the page every way a call ends, with its code and whether anything was sent",
       () =>
         Effect.gen(function* () {

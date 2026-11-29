@@ -24,6 +24,7 @@ import {
   cardPath,
   shareDialog
 } from "./test/fixtures.js";
+import { renderShareDialog } from "./share.js";
 
 /** The ids of the controls that ask for focus, or "" for one without an id. */
 const autofocused = (html: string) =>
@@ -160,6 +161,46 @@ it.layer(socket)("the Share dialog on a socket", (it) => {
           "company"
         );
       })
+  );
+
+  it.effect("refuses an invite for a role its sharer can't read without naming the role", () =>
+    Effect.gen(function* () {
+      const workspace = yield* company();
+      const patch = yield* publish(workspace.owner, "role-notes");
+      const row = yield* readPatch(workspace.owner, patch.patchId);
+      const reason = {
+        code: "connection_blocked" as const,
+        integration: "models" as const,
+        handle: "secret-triage"
+      };
+      const dialog = (refusal: GuestGrants.GuestsUnavailable) =>
+        renderShareDialog({
+          row,
+          teams: [],
+          viewer: {
+            user: { id: workspace.owner.id, email: workspace.owner.email, name: "Priya" },
+            company: { id: workspace.id, handle: workspace.handle, name: "Northwind" },
+            role: "member",
+            whatsNewSeen: 0,
+            singleKeyShortcuts: true
+          },
+          publicBaseUrl: "https://patchy.example",
+          back: "/patches",
+          guests: [],
+          suggestions: [],
+          reach: [],
+          refused: { email: "gil@guest.example", refusal }
+        });
+      // A sharer who reads the role is told which it is, as for any connection.
+      assert.include(
+        dialog(new GuestGrants.GuestsUnavailable({ reason })),
+        "It uses models/secret-triage, which blocks guests."
+      );
+      const unnamed = dialog(new GuestGrants.GuestsUnavailable({ reason, unnamed: true }));
+      assert.include(unnamed, GuestGrants.unnamedBlock);
+      assert.notInclude(unnamed, "secret-triage");
+      assert.notInclude(unnamed, "models");
+    })
   );
 
   it.effect("adds and removes guests in the Share dialog over the page it opened from", () =>

@@ -342,22 +342,55 @@ const row = (
   };
 };
 
+/**
+ * A model role as the index lists it to the people its audience admits: its handle, description
+ * and kind, Paused while it or its provider is, and never its provider or model. It has no page
+ * here: an admin's row links to its row on the Models page, anyone else's to nothing.
+ */
+const roleRow = (
+  role: ConnectionStore.ModelsConnection,
+  usage: ReadonlyMap<string, ConnectionStore.Usage>,
+  admin: boolean
+): View.Row => {
+  const kind = `${ProviderPage.kindLabel(role.role.kind)} role`;
+  return {
+    id: role.id,
+    integration: ProviderPage.offer.integration,
+    handle: role.handle,
+    description: role.description,
+    source: kind,
+    status: ConnectionStore.serving(role) ? "connected" : "disconnected",
+    ...(role.description === "" ? {} : { tag: kind }),
+    elsewhere: admin ? View.modelsRolePath(role.id) : null,
+    ...(usage.get(role.id) ?? ConnectionStore.unused)
+  };
+};
+/** Each connection's row, a role's included, as `viewer` may see it. */
+const rowsOf = (
+  connections: ReadonlyArray<ConnectionStore.Connection>,
+  usage: ReadonlyMap<string, ConnectionStore.Usage>,
+  people: ReadonlyMap<string, string>,
+  now: number,
+  admin: boolean
+) =>
+  connections.map((connection) =>
+    connection.integration === "models"
+      ? roleRow(connection, usage, admin)
+      : row(connection, usage, people, now)
+  );
+
 /** The word for replacing an integration's credentials, by its key: "Replace key". */
 const rotateLabel = (integration: string) =>
   isPageIntegration(integration) ? pages[integration].actions.rotate : "Replace key";
 const offersOf = (shown: ReadonlyArray<PageIntegration>) =>
   shown.map((integration) => pages[integration].offer);
 /**
- * The catalogue's offers for this viewer: Models last, to admins only and only while the store
- * reads Models, opening its own page, where providers are connected.
+ * The catalogue's offers: Models last, only while the store reads Models, opening its own page,
+ * where admins connect providers; members read it, as every offer, without Connect.
  */
-const catalogueOffers = Effect.fn("ConnectionPage.catalogueOffers")(function* (
-  viewer: RequireSession.Viewer["Service"]
-) {
+const catalogueOffers = Effect.gen(function* () {
   const shown = offersOf(yield* offered);
-  const models =
-    viewer.role === "admin" &&
-    (yield* ConnectionStore.ConnectionStore).integrations.includes("models");
+  const models = (yield* ConnectionStore.ConnectionStore).integrations.includes("models");
   return models ? [...shown, ProviderPage.offer] : shown;
 });
 
@@ -388,9 +421,9 @@ const index = Effect.fn("ConnectionPage.index")(function* (
   const store = yield* ConnectionStore.ConnectionStore;
   const admin = viewer.role === "admin";
   // Admins see every connection and every patch using it; members, what they can build with and
-  // the patches they can open.
+  // the patches they can open. A model role is one of them; its provider never is.
   const reader = admin ? undefined : viewer.user.id;
-  const connections = (yield* store.list(viewer.company.id, reader)).filter(isPageConnection);
+  const connections = yield* store.list(viewer.company.id, reader);
   const usage = yield* store.usage(viewer.company.id, reader);
   const now = yield* Clock.currentTimeMillis;
   // Members can see connection status, but must never read the call log. An admin's last call is
@@ -415,9 +448,9 @@ const index = Effect.fn("ConnectionPage.index")(function* (
     ...View.renderIndex({
       admin,
       admins: known?.admins ?? [],
-      rows: connections.map((connection) => row(connection, usage, people, now)),
+      rows: rowsOf(connections, usage, people, now, admin),
       lastCalls,
-      offers: yield* catalogueOffers(viewer),
+      offers: yield* catalogueOffers,
       rotate: rotateLabel,
       filters: filters(query),
       now,
@@ -431,20 +464,23 @@ const catalogue = Effect.fn("ConnectionPage.catalogue")(function* (
   viewer: RequireSession.Viewer["Service"]
 ) {
   // Members count only the connections they can build with, as on Integrations itself.
-  const reader = viewer.role === "admin" ? undefined : viewer.user.id;
-  const connections = (yield* (yield* ConnectionStore.ConnectionStore).list(
+  const admin = viewer.role === "admin";
+  const connections = yield* (yield* ConnectionStore.ConnectionStore).list(
     viewer.company.id,
-    reader
-  )).filter(isPageConnection);
+    admin ? undefined : viewer.user.id
+  );
   const now = yield* Clock.currentTimeMillis;
-  const admins = viewer.role === "admin" ? [] : ((yield* directory(viewer))?.admins ?? []);
+  const admins = admin ? [] : ((yield* directory(viewer))?.admins ?? []);
   return {
     title: "Connect an integration",
     ...View.renderCatalogue({
-      admin: viewer.role === "admin",
+      admin,
       admins,
-      rows: connections.map((connection) => row(connection, new Map(), new Map(), now)),
-      offers: yield* catalogueOffers(viewer)
+      // Its counts say connected, so a role stopped by its own pause or its provider's isn't one.
+      rows: rowsOf(connections, new Map(), new Map(), now, admin).filter(
+        (row) => row.integration.key !== "models" || row.status === "connected"
+      ),
+      offers: yield* catalogueOffers
     })
   } satisfies Page;
 });
@@ -518,9 +554,8 @@ const connectForm = Effect.fn("ConnectionPage.connectForm")(function* (
       lookup: { integration, handle: "" }
     });
   const submitted = given;
-  const connections = (yield* (yield* ConnectionStore.ConnectionStore).list(
-    viewer.company.id
-  )).filter(isPageConnection);
+  // A role is a row on the index too, so with one the index isn't the empty catalogue.
+  const connections = yield* (yield* ConnectionStore.ConnectionStore).list(viewer.company.id);
   const github =
     integration === "github" ? yield* githubSignIn(viewer, "connect", null) : undefined;
   const shown = notice ?? github?.problem;

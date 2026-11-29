@@ -638,10 +638,11 @@ it.layer(layer)("Models", (it) => {
               listed.connections.map((row) => `${row.integration}/${row.handle}`),
               ["models/triage"]
             );
-            // A role is declared in config, not added, so its hint says how and offers no add.
+            // A role is added as any connection is, and says which kind it is.
             assert.deepInclude(listed.connections[0], {
               status: "connected",
-              hint: 'Declare it in patchy.config.ts as models("triage"), then run patchy refresh.'
+              kind: "decision",
+              hint: "patchy add models/triage"
             });
             assert.deepStrictEqual(
               listed.offered?.map((offer) => offer.integration),
@@ -649,21 +650,24 @@ it.layer(layer)("Models", (it) => {
             );
             const hidden = yield* client.getIntegrationConnection({
               params: { integration: "openai", handle: "main" },
+              query: { integrations: "models" },
               responseMode: "response-only"
             });
             assert.strictEqual(hidden.status, 404);
             const shown = yield* client.getIntegrationConnection({
-              params: { integration: "models", handle: "triage" }
+              params: { integration: "models", handle: "triage" },
+              query: { integrations: "models" }
             });
             assert.deepInclude(shown, { integration: "models", status: "connected" });
           })
         );
 
-        // The Integrations pages show neither, and their forms reach neither.
+        // The Integrations pages list the role as a row with no page of its own, never the
+        // provider, and their forms reach neither.
         const index = yield* Pages.read("/settings/integrations", owner.user);
         assert.strictEqual(index.status, 200);
+        assert.notInclude(index.html, provider.id);
         for (const id of [provider.id, role.id]) {
-          assert.notInclude(index.html, id);
           assert.strictEqual(
             (yield* Pages.read(`/settings/integrations/${id}`, owner.user)).status,
             404
@@ -843,7 +847,8 @@ it.layer(layer)("Models", (it) => {
               Effect.all([
                 client.listConnections({ query: { integrations: olderCli, all: true } }),
                 client.getIntegrationConnection({
-                  params: { integration: "postgres", handle: "warehouse" }
+                  params: { integration: "postgres", handle: "warehouse" },
+                  query: {}
                 })
               ]),
             over
@@ -888,6 +893,7 @@ it.layer(layer)("Models", (it) => {
               );
               const detail = yield* client.getIntegrationConnection({
                 params: { integration: "models", handle: "triage" },
+                query: { integrations: "models" },
                 responseMode: "response-only"
               });
               assert.strictEqual(detail.status, 404);
@@ -921,6 +927,7 @@ it.layer(layer)("Models", (it) => {
           // A bare handle is looked up in that listing, then by its integration.
           const found = yield* client.getIntegrationConnection({
             params: { integration: "postgres", handle: "warehouse" },
+            query: {},
             responseMode: "response-only"
           });
           assert.deepInclude(yield* decodeOlderDetail(yield* found.json), {
@@ -931,6 +938,7 @@ it.layer(layer)("Models", (it) => {
           // other integrations, and is told there's none.
           const missing = yield* client.getIntegrationConnection({
             params: { integration: "postgres", handle: "triage" },
+            query: {},
             responseMode: "response-only"
           });
           assert.strictEqual(missing.status, 404);
@@ -963,6 +971,7 @@ it.layer(layer)("Models", (it) => {
             Effect.gen(function* () {
               const detail = yield* client.getIntegrationConnection({
                 params: { integration: "models", handle: "triage" },
+                query: { integrations: "models" },
                 responseMode: "response-only"
               });
               assert.strictEqual(detail.status, 404);
@@ -1124,6 +1133,7 @@ it.layer(layer)("Models", (it) => {
             );
             const hidden = yield* client.getIntegrationConnection({
               params: { integration: "anthropic", handle: "main" },
+              query: { integrations: "models" },
               responseMode: "response-only"
             });
             assert.strictEqual(hidden.status, 404);
@@ -1184,7 +1194,8 @@ it.layer(layer)("Models", (it) => {
             const detail = (role: ConnectionStore.ModelsConnection) =>
               Effect.map(
                 client.getIntegrationConnection({
-                  params: { integration: "models", handle: role.handle }
+                  params: { integration: "models", handle: role.handle },
+                  query: { integrations: "models" }
                 }),
                 (answer) => shape(answer, role)
               );
@@ -1406,6 +1417,7 @@ it.layer(layer)("Models", (it) => {
             );
             const hidden = yield* client.getIntegrationConnection({
               params: { integration: "bedrock", handle: "main" },
+              query: { integrations: "models" },
               responseMode: "response-only"
             });
             assert.strictEqual(hidden.status, 404);
@@ -1632,7 +1644,8 @@ it.layer(layer)("Models", (it) => {
             const detail = (role: ConnectionStore.ModelsConnection) =>
               Effect.map(
                 client.getIntegrationConnection({
-                  params: { integration: "models", handle: role.handle }
+                  params: { integration: "models", handle: role.handle },
+                  query: { integrations: "models" }
                 }),
                 (answer) => shape(answer, role)
               );
@@ -1866,6 +1879,7 @@ it.layer(layer)("Models", (it) => {
             );
             const hidden = yield* client.getIntegrationConnection({
               params: { integration: "azure-openai", handle: "main" },
+              query: { integrations: "models" },
               responseMode: "response-only"
             });
             assert.strictEqual(hidden.status, 404);
@@ -2123,7 +2137,8 @@ it.layer(layer)("Models", (it) => {
             const detail = (role: ConnectionStore.ModelsConnection) =>
               Effect.map(
                 client.getIntegrationConnection({
-                  params: { integration: "models", handle: role.handle }
+                  params: { integration: "models", handle: role.handle },
+                  query: { integrations: "models" }
                 }),
                 (answer) => shape(answer, role)
               );
@@ -2343,6 +2358,7 @@ it.layer(layer)("Models", (it) => {
             );
             const hidden = yield* client.getIntegrationConnection({
               params: { integration: "openrouter", handle: "main" },
+              query: {},
               responseMode: "response-only"
             });
             assert.strictEqual(hidden.status, 404);
@@ -2624,7 +2640,8 @@ it.layer(layer)("Models", (it) => {
             const detail = (role: ConnectionStore.ModelsConnection) =>
               Effect.map(
                 client.getIntegrationConnection({
-                  params: { integration: "models", handle: role.handle }
+                  params: { integration: "models", handle: role.handle },
+                  query: { integrations: "models" }
                 }),
                 (answer) => shape(answer, role)
               );

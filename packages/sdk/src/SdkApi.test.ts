@@ -1130,10 +1130,13 @@ it.layer(layer)("SDK company generation", (it) => {
         snapshot: { version: 1, kind: "decision" }
       });
       // A role whose provider is paused reaches nothing, so it doesn't generate, as discovery
-      // calls it unavailable and publish refuses it.
+      // calls it unavailable and publish refuses it; the refusal says why, naming no provider.
       yield* store.changeModels({ ...who, id: provider.id, change: { kind: "pause" } });
-      assert.include(yield* Effect.flip(api.generate({ payload: request })), {
-        code: "connection_not_connected"
+      const stopped = yield* Effect.flip(api.generate({ payload: request }));
+      assert.include(stopped, {
+        code: "connection_not_connected",
+        error:
+          "Model role triage's model provider is paused. Ask an administrator to resume the provider at /settings/integrations/models."
       });
       // A paused provider resumes only on a passing check of its key, as the Models page asks one.
       const key = yield* store.providerKey(who.companyId, provider.id);
@@ -1145,12 +1148,40 @@ it.layer(layer)("SDK company generation", (it) => {
           checked: { revision: key.credentialRevision, startedAt: key.startedAt }
         }
       });
+      yield* store.changeModels({ ...who, id: roles[1]!.id, change: { kind: "pause" } });
+      assert.include(yield* Effect.flip(api.generate({ payload: request })), {
+        code: "connection_not_connected",
+        error:
+          "Model role writer is paused. Ask an administrator to resume it at /settings/integrations/models."
+      });
+      yield* store.changeModels({ ...who, id: roles[1]!.id, change: { kind: "resume" } });
+      // On a release that doesn't know its provider, as discovery says there.
+      const earlier = yield* sdkOver(
+        Layer.succeed(
+          ConnectionStore.ConnectionStore,
+          yield* SqlConnectionStore.knowing([
+            "postgres",
+            "posthog",
+            "pidgeon",
+            "attio",
+            "imap",
+            "github",
+            "models"
+          ])
+        )
+      );
+      assert.include(yield* Effect.flip(earlier.generate({ payload: request })), {
+        code: "connection_not_connected",
+        error: "Model role triage's model provider isn't available on this server."
+      });
       // With the switch off, the role isn't there to resolve.
       const off = yield* sdkOver(
         Layer.succeed(ConnectionStore.ConnectionStore, yield* switched(false))
       );
       assert.include(yield* Effect.flip(off.generate({ payload: request })), {
-        code: "connection_not_connected"
+        code: "connection_not_connected",
+        error:
+          "No model role triage you can build with. Ask an administrator at /settings/integrations."
       });
     })
   );
