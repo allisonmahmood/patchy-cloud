@@ -1396,7 +1396,7 @@ export const registry = {
     unit: "nodes",
     scope: "viewer",
     measure:
-      "Fields, elements and enum values of a text call's typed output together, checked before it is converted. More is refused invalid_request",
+      "Parts of a text call's typed output together, the root, every field, element and nullable, and each enum value, checked before it is converted. More is refused invalid_request",
     refusal: null,
     overridable: false
   },
@@ -1458,6 +1458,16 @@ export const registry = {
     measure:
       "A role's model suggestions on the Models page per company per host replica; once spent, a dialog suggests nothing, never refused",
     refusal: null,
+    overridable: false
+  },
+  "models.test.calls.perMinute": {
+    kind: "contract",
+    default: 5,
+    unit: "calls/minute",
+    scope: "company",
+    measure:
+      "An admin's test calls on the Models page per company per host replica, which spend on the company's key, refused before anything is sent",
+    refusal: "rate_limited",
     overridable: false
   },
   "models.outbound.host": {

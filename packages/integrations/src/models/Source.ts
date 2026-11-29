@@ -59,6 +59,8 @@ export interface Attempt {
   roleId?: string;
   /** The model the role was mapped to when the call read it. */
   model?: string;
+  /** The provider record the call read the role on, by name, kept if the record goes meanwhile. */
+  provider?: { readonly integration: Models.Provider; readonly handle: string };
 }
 
 /** How one call is sent: the action's deadline, its record, and the caller's last check. */

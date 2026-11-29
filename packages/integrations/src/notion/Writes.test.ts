@@ -1,6 +1,8 @@
 import { assert, it } from "@effect/vitest";
 import { type NotionSnapshot } from "@patchy/api";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import { WriteDispatch } from "@patchy/runtime/core";
 import type * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
@@ -392,6 +394,36 @@ for (const reply of [
       const { error, requests } = yield* createThrough(() => Effect.succeed(reply()));
       assert.equal(error.code, "write_conflict");
       assert.equal(error.details?.applied, false);
+      assert.equal(requests, 1);
+    })
+  );
+
+/** A create whose answer sends `status` and then a body that never arrives, run to its deadline. */
+const stalledCreate = (status: number) =>
+  Effect.gen(function* () {
+    const running = yield* Effect.forkChild(
+      createThrough(() => Effect.succeed(new Response(new ReadableStream(), { status })))
+    );
+    yield* TestClock.adjust("15 seconds");
+    return yield* Fiber.join(running);
+  });
+
+for (const status of [403, 429])
+  it.effect(`a ${status} refuses a write from its status line, though its body stalls`, () =>
+    Effect.gen(function* () {
+      const { error, requests, dispatch } = yield* stalledCreate(status);
+      assert.equal(error.details?.applied, false);
+      assert.equal(dispatch, "refused");
+      assert.equal(requests, 1);
+    })
+  );
+
+for (const status of [500, 529])
+  it.effect(`a ${status} whose body stalls leaves a write unknown`, () =>
+    Effect.gen(function* () {
+      const { error, requests, dispatch } = yield* stalledCreate(status);
+      assert.equal(error.details?.applied, "unknown");
+      assert.equal(dispatch, "pending");
       assert.equal(requests, 1);
     })
   );

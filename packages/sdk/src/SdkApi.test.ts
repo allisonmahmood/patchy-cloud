@@ -1224,6 +1224,18 @@ it.layer(layer)("SDK company generation", (it) => {
           ["writer", "text"]
         ]
       );
+      // A role brings its skill, and a project without one doesn't get it, even naming it.
+      assert.include(file(".agents/skills/patchy-models/SKILL.md"), "name: patchy-models");
+      assert.deepInclude(index.skills, {
+        name: "patchy-models",
+        path: ".agents/skills/patchy-models/SKILL.md"
+      });
+      const bare = yield* api.generate({
+        payload: generateRequest({ ...Fixtures.manifest, tier: 2 }, ["patchy-models"])
+      });
+      assert.isFalse(
+        bare.files.some(({ path }) => path.startsWith(".agents/skills/patchy-models/"))
+      );
       assert.deepStrictEqual(output.metadata.models.triage, {
         declaration: { kind: "models", handle: "triage", id: roles[0]!.id, revision: 1 },
         snapshot: { version: 1, kind: "decision" }
@@ -1282,6 +1294,12 @@ it.layer(layer)("SDK company generation", (it) => {
         error:
           "No model role triage you can build with. Ask an administrator at /settings/integrations."
       });
+      const offBare = yield* off.generate({
+        payload: generateRequest({ ...Fixtures.manifest, tier: 2 }, ["patchy-models"])
+      });
+      assert.isFalse(
+        offBare.files.some(({ path }) => path.startsWith(".agents/skills/patchy-models/"))
+      );
     })
   );
 

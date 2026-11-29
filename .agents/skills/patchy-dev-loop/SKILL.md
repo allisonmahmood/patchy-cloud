@@ -157,8 +157,9 @@ Done when `pnpm dev status` exits 0.
   second, and publishes Request triage, whose page shows
   a decision, a line and a typed value, or how the call ended with its code. A
   marker in the request, such as `[fake:hang]`, `[fake:rate]` or
-  `[fake:refuse]`, picks how it ends; `packages/integrations/src/models/Fake.ts`
-  lists them. Each call is a `[models]` line in `dev.log`. `patchy dev` calls
+  `[fake:refuse]`, picks the provider's answer, not every way a call ends;
+  `packages/integrations/src/models/Fake.ts` lists them. Each request that
+  reached the fake is a `[models]` line in `dev.log`. `patchy dev` calls
   a role for real through the instance's dev model door, here the fake, as the
   machine's person: `models.dev.calls.daily` a UTC day and
   `models.dev.calls.perMinute` a minute each, refused `rate_limited` past them.
@@ -175,10 +176,12 @@ Done when `pnpm dev status` exits 0.
   offline `github/*` connections; check the flow itself over the suites'
   scripted GitHub (`packages/integrations/src/test/github.ts`).
   Models is on here, `PATCHY_MODELS=true` on the instance's server, and off in
-  production: the store keeps model providers and roles. Nothing in the
-  instance's pages or the CLI makes one yet, and discovery lists a role with no
-  add hint; check them through the store's suite in
-  `packages/integrations/src/models`.
+  production. Its admin page is `/settings/integrations/models`, as `allison`
+  in `models`. From the environment's CLI, `patchy add models/<handle>` in a
+  tier 2 repo writes the role's client, its context and
+  `.agents/skills/patchy-models/`, whose Bounds section
+  `pnpm --filter @patchy/limits render-docs` generates from the registry, again
+  whenever a limit it uses changes.
 - **Clerk sign-in, its handshake or real invitation mail.** These need
   `pnpm dev --clerk`, the person's Clerk keys and their browser; follow
   DEVELOPMENT's **Signing in with Clerk** and ask the person for each sign-in.
@@ -313,7 +316,8 @@ in on this machine and Playwright's Chromium; DEVELOPMENT's **Measuring how agen
 the rest. Results land in `.local/evals/<suite>/`, `scorecard.md` first.
 A model-role task names `model-roles` and gets its roles in each run's company
 where its side has Models on and sends model calls to its loopback fake; a side
-without either seeds none and says why in the run's notes, so such a task runs
-`--only-head` until a base has `patchy add models` and the `patchy-models` skill.
+without either seeds none and says why in the run's notes. Against a base
+without `patchy add models` and the `patchy-models` skill, such a task runs
+`--only-head`.
 
 Brightline has two admins, Allison and Robin, and seeded Design and Engineering teams. Its `design-review` page is owned by Allison and shared only with Design: Priya can open it, Marcus (Engineering only) cannot. Patch entries may name existing scenario team keys in `teams`; publication sets that audience with the first version.

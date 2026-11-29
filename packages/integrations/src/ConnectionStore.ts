@@ -75,7 +75,10 @@ export type ModelProvider = typeof ModelProvider.Type;
 export interface ModelRead {
   readonly role: ModelsConnection;
   readonly provider: ModelProvider | undefined;
-  /** Whether the call's builder may build with the role: the patch's owner, or dev's person. */
+  /**
+   * Whether the call's builder may build with the role: the patch's owner, dev's person, or, for
+   * a test call, whether its admin is still one.
+   */
   readonly builderCanUse: boolean;
   /** A `patchy dev` call's machine key still authenticates its person. */
   readonly credential?: true;
@@ -87,13 +90,16 @@ export interface ModelRead {
  */
 export type ModelCall = ModelRead | { readonly credential: false };
 /**
- * Whose authority a model call rests on: a published call's patch, by its current owner, or a
+ * Whose authority a model call rests on: a published call's patch, by its current owner; a
  * `patchy dev` call's person, the one its machine token identifies, with the read of whether that
- * token still authenticates them, run inside the same snapshot as everything else.
+ * token still authenticates them, run inside the same snapshot as everything else; or the admin
+ * whose test call it is, who may test any role while an active admin of the company, read in
+ * that snapshot too.
  */
 export type ModelBuilder =
   | { readonly patchId: string }
-  | { readonly userId: string; readonly credential: Effect.Effect<boolean, SqlError> };
+  | { readonly userId: string; readonly credential: Effect.Effect<boolean, SqlError> }
+  | { readonly adminId: string };
 /** Where a connection reads, in its integration's terms; credentials of one target share it. */
 export type Target = {
   readonly [C in Connection as C["integration"]]: Pick<C, "integration" | "display">;
@@ -321,6 +327,20 @@ export class ConnectionAdministrationDenied extends Schema.TaggedError<Connectio
   }
 }
 /**
+ * Whether the actor is still an admin couldn't be read after a wait: neither granted nor denied,
+ * so nothing of the company's is drawn and the request answers as a service that is down.
+ */
+export class ConnectionAdministrationUnreadable extends Schema.TaggedError<ConnectionAdministrationUnreadable>()(
+  "ConnectionAdministrationUnreadable",
+  { cause: Schema.Defect() }
+) {
+  readonly code = "service_unavailable";
+  readonly status = 503;
+  override get message() {
+    return "Company service unavailable.";
+  }
+}
+/**
  * The audience an admin chose stops live patches' owners building with the connection, by name;
  * saving again with acknowledgement goes ahead.
  */
@@ -525,6 +545,7 @@ export type ConnectionError =
   | ConnectionLosesReach
   | InvalidReplacementConfirmation
   | ConnectionAdministrationDenied
+  | ConnectionAdministrationUnreadable
   | InvalidConnectionAudience
   | ResolveError
   | ConnectionNotFound
@@ -1055,6 +1076,7 @@ export class ConnectionStore extends Context.Service<
     /**
      * Refuses `ConnectionAdministrationDenied` unless the actor is an active admin of the company
      * now: read again after a wait on a provider, before anything else of the company's is read.
+     * A read that can't complete is `ConnectionAdministrationUnreadable`, never a denial or a pass.
      */
     readonly stillAdmin: (
       companyId: string,
