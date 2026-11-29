@@ -481,6 +481,39 @@ describe("OpenRouter text calls", () => {
           generateArgs(),
           "model_refused"
         ],
+        // An error whose code is no status says nothing Patchy can read it by.
+        [
+          "an error with no code",
+          {
+            id: "gen-5",
+            error: { message: "Provider returned error" },
+            usage: documentedUsage(12, 7)
+          },
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "an error whose code isn't a status",
+          {
+            id: "gen-6",
+            ...error(200, "Provider returned error", { error_type: "server" }),
+            usage: documentedUsage(12, 7)
+          },
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "an error whose code is text",
+          completion(
+            { content: "partial" },
+            { finish_reason: "error", error: { code: "502", message: "Provider returned error" } }
+          ),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
         [
           "an error finish with nothing to say why",
           completion({ content: "partial" }, { finish_reason: "error" }),
@@ -719,19 +752,6 @@ describe("OpenRouter text calls", () => {
     })
   );
 
-  it.effect("reads a rate limit every provider reported in a 200 as one", () =>
-    Effect.gen(function* () {
-      const fake = provider(() =>
-        json(error(429, "Rate limit exceeded", { error_type: "rate_limit_exceeded" }))
-      );
-      const ended = failed(
-        yield* Effect.exit((yield* fake.source).generate(target, generateArgs(), yield* dispatch()))
-      );
-      assert.strictEqual(ended.code, "source_rate_limited");
-      assert.deepStrictEqual(ended.details, { sent: true, limit: "requests" });
-    })
-  );
-
   it.effect(
     "answers from OpenRouter's own fields where Effect's reading of the same body fails",
     () =>
@@ -920,6 +940,28 @@ describe("OpenRouter decision calls", () => {
       })
   );
 
+  it.effect("takes an answer without the legend and confidence the reference leaves optional", () =>
+    Effect.gen(function* () {
+      const fake = provider(() =>
+        decisions({
+          team: { type: "choice", choice: "billing", probabilities: team.probabilities },
+          urgency: { type: "score", score: 1.1, probabilities: urgency.probabilities },
+          angry: { type: "noul", noul: 0.2 }
+        })
+      );
+      const answer = yield* (yield* fake.source).decide(deciding, decideArgs, yield* dispatch());
+      assert.deepStrictEqual(answer.answers, {
+        team: { choice: "billing", probabilities: { billing: 0.9, technical: 0.1 } },
+        urgency: {
+          level: "medium",
+          score: 1.1,
+          probabilities: { low: 0.1, medium: 0.7, high: 0.2 }
+        },
+        angry: { probability: 0.2 }
+      });
+    })
+  );
+
   it.effect("answers null for a refused question while the others answer", () =>
     Effect.gen(function* () {
       const fake = provider(() => decisions({ team, urgency: { type: "refusal" }, angry }));
@@ -969,6 +1011,10 @@ describe("OpenRouter decision calls", () => {
         // Answers beside an error marker Patchy can't read are no answer.
         ["answers beside a scalar error", decisions(answered, { error: "boom" })],
         ["answers beside a number for an error", decisions(answered, { error: 502 })],
+        [
+          "answers beside an error with no code",
+          decisions(answered, { error: { message: "Provider returned error" } })
+        ],
         ["answers as a list", decisions([team, urgency, angry])],
         ["a question left unanswered", decisions({ team, urgency })],
         ["an answer that isn't one", decisions({ team, urgency, angry: null })],
@@ -997,7 +1043,16 @@ describe("OpenRouter decision calls", () => {
               "a choice's probability that isn't a number",
               { team: { ...team, probabilities: { billing: "0.9", technical: 0.1 } } }
             ],
+            // A confidence, which the reference gives as a number and no range, is held to the
+            // unit interval Effect holds every provider's to, on a yes-or-no question too.
             ["a choice's confidence past 1", { team: { ...team, confidence: 1.5 } }],
+            ["a choice's confidence that isn't a number", { team: { ...team, confidence: "0.9" } }],
+            ["a scale's confidence below 0", { urgency: { ...urgency, confidence: -0.1 } }],
+            ["a yes-or-no confidence past 1", { angry: { ...angry, confidence: 1.2 } }],
+            [
+              "a yes-or-no confidence that isn't a number",
+              { angry: { ...angry, confidence: "high" } }
+            ],
             [
               "a scale's level not asked",
               { urgency: { ...urgency, probabilities: { ...urgency.probabilities, "3": 0 } } }
@@ -1013,6 +1068,23 @@ describe("OpenRouter decision calls", () => {
             [
               "a scale's probability past 1",
               { urgency: { ...urgency, probabilities: { "0": 0.1, "1": 1.7, "2": 0.2 } } }
+            ],
+            // A scale's legend, where it gives one, names the levels asked, each by its index.
+            [
+              "a scale's legend of another level",
+              { urgency: { ...urgency, legend: { "0": "low", "1": "medium", "2": "urgent" } } }
+            ],
+            [
+              "a scale's legend missing a level",
+              { urgency: { ...urgency, legend: { "0": "low", "1": "medium" } } }
+            ],
+            [
+              "a scale's legend with a level not asked",
+              { urgency: { ...urgency, legend: { ...urgency.legend, "3": "critical" } } }
+            ],
+            [
+              "a scale's legend as a list",
+              { urgency: { ...urgency, legend: ["low", "medium", "high"] } }
             ],
             ["a scale's score past its top level", { urgency: { ...urgency, score: 2.5 } }],
             ["a scale's score below its lowest", { urgency: { ...urgency, score: -0.5 } }],
@@ -1060,39 +1132,6 @@ describe("OpenRouter decision calls", () => {
         const fake = provider(() => decisions(answered, { usage }));
         const answer = yield* (yield* fake.source).decide(deciding, decideArgs, yield* dispatch());
         assert.deepStrictEqual(answer.usage, counted, name);
-      }
-    })
-  );
-
-  it.effect("reads an error a decision's 200 reports by its typed code", () =>
-    Effect.gen(function* () {
-      const cases: ReadonlyArray<
-        readonly [string, Record<string, unknown>, string, Record<string, unknown>]
-      > = [
-        [
-          "the provider failing",
-          error(502, "Provider returned error", { error_type: "provider_unavailable" }),
-          "source_unavailable",
-          { sent: true, reason: "provider" }
-        ],
-        [
-          "a content policy",
-          error(403, "Flagged.", { error_type: "content_policy_violation" }),
-          "model_refused",
-          { sent: true }
-        ]
-      ];
-      for (const [name, body, code, details] of cases) {
-        const fake = provider(() =>
-          json({ ...body, usage: { input_tokens: 40, output_tokens: 0 } })
-        );
-        const call = yield* dispatch();
-        const refused = failed(
-          yield* Effect.exit((yield* fake.source).decide(deciding, decideArgs, call))
-        );
-        assert.strictEqual(refused.code, code, name);
-        assert.deepStrictEqual(refused.details, details, name);
-        assert.deepStrictEqual(call.attempt.usage, { inputTokens: 40, outputTokens: 0 }, name);
       }
     })
   );
@@ -1146,252 +1185,421 @@ describe("OpenRouter decision calls", () => {
 });
 
 describe("OpenRouter refusals", () => {
+  /**
+   * Each refusal OpenRouter documents, by its status and the fields beside it, as Patchy reads it:
+   * `[name, status, body, headers, code, details, retryAfter]`. One table for a refusal by HTTP
+   * status and for an error a 200 reports with that status as its `code`.
+   */
+  const refusalRows = (
+    now: number
+  ): ReadonlyArray<
+    readonly [
+      string,
+      number,
+      Record<string, unknown>,
+      Record<string, string>,
+      string,
+      Record<string, unknown>,
+      number | undefined
+    ]
+  > => [
+    [
+      "invalid",
+      400,
+      error(400, "Invalid request parameters", { error_type: "invalid_request" }),
+      {},
+      "invalid_request",
+      { sent: true, reason: "provider", upstreamStatus: 400 },
+      undefined
+    ],
+    [
+      "the key",
+      401,
+      error(401, "Invalid API key"),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "key", upstreamStatus: 401 },
+      undefined
+    ],
+    // A 402 is the account's credits or the key's own limit, which waiting doesn't clear.
+    [
+      "out of credits",
+      402,
+      error(402, "Insufficient credits.", { limit_source: "openrouter_credits" }),
+      {},
+      "source_rate_limited",
+      { sent: true, limit: "quota" },
+      undefined
+    ],
+    [
+      "the key's credit limit",
+      402,
+      error(402, "Key limit exceeded.", { limit_source: "openrouter_key_limit" }),
+      {},
+      "source_rate_limited",
+      { sent: true, limit: "quota" },
+      undefined
+    ],
+    [
+      "a 402 saying nothing more",
+      402,
+      error(402, "Insufficient credits."),
+      {},
+      "source_rate_limited",
+      { sent: true, limit: "quota" },
+      undefined
+    ],
+    // The in-flight spending budget clears as recent requests settle: a wait, as a rate is.
+    [
+      "the in-flight budget",
+      402,
+      error(402, "Retry after in-flight requests settle.", {
+        reason: "in_flight_budget_exhausted",
+        limit_source: "openrouter_in_flight_budget"
+      }),
+      { "retry-after": "3" },
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      3
+    ],
+    // A 403 is a budget an admin set when its source says so.
+    ...(
+      [
+        "openrouter_guardrail_budget",
+        "openrouter_workspace_budget",
+        "openrouter_key_limit"
+      ] as const
+    ).map(
+      (source) =>
+        [
+          `a spent budget, ${source}`,
+          403,
+          error(403, "Budget limit exceeded.", { limit_source: source }),
+          {},
+          "source_rate_limited",
+          { sent: true, limit: "quota" },
+          undefined
+        ] as const
+    ),
+    // The model, or a filter beside it, declining: a 403 of its own typed code.
+    [
+      "a content policy",
+      403,
+      error(403, "Flagged.", { error_type: "content_policy_violation" }),
+      {},
+      "model_refused",
+      { sent: true },
+      undefined
+    ],
+    [
+      "a refusal reported as an error",
+      403,
+      error(403, "The model refused.", { error_type: "refusal" }),
+      {},
+      "model_refused",
+      { sent: true },
+      undefined
+    ],
+    // A moderation flag, as the errors page gives its metadata, with no typed code.
+    [
+      "a moderation flag",
+      403,
+      error(403, "Your input was flagged.", {
+        reasons: ["harassment"],
+        flagged_input: "the flagged words",
+        provider_name: "OpenAI",
+        model_slug: "openai/gpt-5-mini"
+      }),
+      {},
+      "model_refused",
+      { sent: true },
+      undefined
+    ],
+    // Generation stopped at the cap, reported as an error.
+    [
+      "the cap reached, reported as an error",
+      400,
+      error(400, "Generation stopped at the output token limit.", {
+        error_type: "max_tokens_exceeded"
+      }),
+      {},
+      "output_truncated",
+      { sent: true, maxOutputTokens: 200 },
+      undefined
+    ],
+    [
+      "another typed 400",
+      400,
+      error(400, "The context window is full.", { error_type: "context_length_exceeded" }),
+      {},
+      "invalid_request",
+      { sent: true, reason: "provider", upstreamStatus: 400 },
+      undefined
+    ],
+    // No endpoint takes every parameter sent, the cap or the structured output.
+    [
+      "no endpoint meeting the routing requirements",
+      503,
+      error(503, "No endpoints found that can handle the requested parameters."),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "provider", upstreamStatus: 503 },
+      undefined
+    ],
+    [
+      "no endpoint meeting the routing requirements, as a 404",
+      404,
+      error(404, "No endpoints found that can handle the requested parameters."),
+      {},
+      "invalid_request",
+      { sent: true, reason: "provider", upstreamStatus: 404 },
+      undefined
+    ],
+    // Any other 403 is the rules set on OpenRouter for the key, never the key itself.
+    [
+      "a guardrail's check",
+      403,
+      error(403, "Request blocked: prompt injection patterns detected", {
+        patterns: ["ignore all previous instructions"]
+      }),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "policy", upstreamStatus: 403 },
+      undefined
+    ],
+    [
+      "a data region",
+      403,
+      error(403, "This request arrived on the global data region."),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "policy", upstreamStatus: 403 },
+      undefined
+    ],
+    [
+      "permission denied",
+      403,
+      error(403, "Forbidden", { error_type: "permission_denied" }),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "policy", upstreamStatus: 403 },
+      undefined
+    ],
+    [
+      "no such model",
+      404,
+      error(404, "Model not found", { error_type: "not_found" }),
+      {},
+      "invalid_request",
+      { sent: true, reason: "provider", upstreamStatus: 404 },
+      undefined
+    ],
+    // OpenRouter timing out is its failure, not the request's.
+    [
+      "OpenRouter timing out",
+      408,
+      error(408, "Operation timed out. Please try again later."),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "provider", upstreamStatus: 408 },
+      undefined
+    ],
+    [
+      "too large a request",
+      413,
+      error(413, "Request payload too large"),
+      {},
+      "invalid_request",
+      { sent: true, reason: "provider", upstreamStatus: 413 },
+      undefined
+    ],
+    [
+      "rate limited",
+      429,
+      error(429, "Rate limit exceeded", { error_type: "rate_limit_exceeded" }),
+      { "retry-after": "7" },
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      7
+    ],
+    // OpenRouter's own waits: a decimal `Retry-After` rounded up, at least a second, and the
+    // reset time of its own limit, in Unix milliseconds, where nothing else says how long.
+    [
+      "rate limited, a decimal wait",
+      429,
+      error(429, "Rate limit exceeded"),
+      { "retry-after": "1.5" },
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      2
+    ],
+    [
+      "rate limited, a wait under a second",
+      429,
+      error(429, "Rate limit exceeded"),
+      { "retry-after": "0.2" },
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      1
+    ],
+    [
+      "rate limited, the reset time alone",
+      429,
+      error(429, "Rate limit exceeded: free-models-per-min."),
+      {
+        "x-ratelimit-limit": "20",
+        "x-ratelimit-remaining": "0",
+        "x-ratelimit-reset": String(now + 30_500)
+      },
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      31
+    ],
+    [
+      "rate limited, a wait beside the reset time",
+      429,
+      error(429, "Rate limit exceeded"),
+      { "retry-after": "7", "x-ratelimit-reset": String(now + 600_000) },
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      7
+    ],
+    // A wait past any count Patchy keeps, or one it can't read, advises nothing.
+    [
+      "rate limited, an absurd wait",
+      429,
+      error(429, "Rate limit exceeded"),
+      { "retry-after": "9".repeat(20) },
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      undefined
+    ],
+    [
+      "rate limited, an absurd reset time",
+      429,
+      error(429, "Rate limit exceeded"),
+      { "x-ratelimit-reset": "9".repeat(20) },
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      undefined
+    ],
+    [
+      "rate limited, a reset time that isn't one",
+      429,
+      error(429, "Rate limit exceeded"),
+      { "x-ratelimit-reset": "soon" },
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      undefined
+    ],
+    [
+      "server error",
+      500,
+      error(500, "Internal Server Error", { error_type: "server" }),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "provider", upstreamStatus: 500 },
+      undefined
+    ],
+    [
+      "the model down",
+      502,
+      error(502, "Provider returned error"),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "provider", upstreamStatus: 502 },
+      undefined
+    ],
+    [
+      "no provider available",
+      503,
+      error(503, "Service temporarily unavailable"),
+      { "retry-after": "2" },
+      "source_unavailable",
+      { sent: true, reason: "provider", upstreamStatus: 503 },
+      2
+    ],
+    [
+      "an edge timeout",
+      524,
+      error(524, "Request timed out. Please try again later."),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "provider", upstreamStatus: 524 },
+      undefined
+    ],
+    [
+      "the provider overloaded",
+      529,
+      error(529, "Provider returned error"),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "provider", upstreamStatus: 529 },
+      undefined
+    ],
+    // A spend source or a typed code counts only on the status OpenRouter gives it.
+    [
+      "a credit source on a 429",
+      429,
+      error(429, "Rate limit exceeded", { limit_source: "openrouter_credits" }),
+      {},
+      "source_rate_limited",
+      { sent: true, limit: "requests" },
+      undefined
+    ],
+    [
+      "a budget source on a 400",
+      400,
+      error(400, "Invalid.", { limit_source: "openrouter_guardrail_budget" }),
+      {},
+      "invalid_request",
+      { sent: true, reason: "provider", upstreamStatus: 400 },
+      undefined
+    ],
+    [
+      "the in-flight source on a 403",
+      403,
+      error(403, "Forbidden.", { limit_source: "openrouter_in_flight_budget" }),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "policy", upstreamStatus: 403 },
+      undefined
+    ],
+    [
+      "a content policy on a 400",
+      400,
+      error(400, "Invalid.", { error_type: "content_policy_violation" }),
+      {},
+      "invalid_request",
+      { sent: true, reason: "provider", upstreamStatus: 400 },
+      undefined
+    ],
+    [
+      "a refusal on a 500",
+      500,
+      error(500, "Internal Server Error", { error_type: "refusal" }),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "provider", upstreamStatus: 500 },
+      undefined
+    ],
+    [
+      "the cap reached, on a 500",
+      500,
+      error(500, "Internal Server Error", { error_type: "max_tokens_exceeded" }),
+      {},
+      "source_unavailable",
+      { sent: true, reason: "provider", upstreamStatus: 500 },
+      undefined
+    ]
+  ];
+
   it.effect("maps each HTTP refusal to Patchy's codes, one request each", () =>
     Effect.gen(function* () {
-      const cases: ReadonlyArray<
-        readonly [string, Response, string, Record<string, unknown>, number | undefined]
-      > = [
-        [
-          "invalid",
-          json(error(400, "Invalid request parameters", { error_type: "invalid_request" }), 400),
-          "invalid_request",
-          { sent: true, reason: "provider", upstreamStatus: 400 },
-          undefined
-        ],
-        [
-          "the key",
-          json(error(401, "Invalid API key"), 401),
-          "source_unavailable",
-          { sent: true, reason: "key", upstreamStatus: 401 },
-          undefined
-        ],
-        // A 402 is the account's credits or the key's own limit, which waiting doesn't clear.
-        [
-          "out of credits",
-          json(error(402, "Insufficient credits.", { limit_source: "openrouter_credits" }), 402),
-          "source_rate_limited",
-          { sent: true, limit: "quota" },
-          undefined
-        ],
-        [
-          "the key's credit limit",
-          json(error(402, "Key limit exceeded.", { limit_source: "openrouter_key_limit" }), 402),
-          "source_rate_limited",
-          { sent: true, limit: "quota" },
-          undefined
-        ],
-        [
-          "a 402 saying nothing more",
-          json(error(402, "Insufficient credits."), 402),
-          "source_rate_limited",
-          { sent: true, limit: "quota" },
-          undefined
-        ],
-        // The in-flight spending budget clears as recent requests settle: a wait, as a rate is.
-        [
-          "the in-flight budget",
-          json(
-            error(402, "Retry after in-flight requests settle.", {
-              reason: "in_flight_budget_exhausted",
-              limit_source: "openrouter_in_flight_budget"
-            }),
-            402,
-            { "retry-after": "3" }
-          ),
-          "source_rate_limited",
-          { sent: true, limit: "requests" },
-          3
-        ],
-        // A 403 is a budget an admin set when its source says so.
-        ...(
-          [
-            "openrouter_guardrail_budget",
-            "openrouter_workspace_budget",
-            "openrouter_key_limit"
-          ] as const
-        ).map(
-          (source) =>
-            [
-              `a spent budget, ${source}`,
-              json(error(403, "Budget limit exceeded.", { limit_source: source }), 403),
-              "source_rate_limited",
-              { sent: true, limit: "quota" },
-              undefined
-            ] as const
-        ),
-        // The model, or a filter beside it, declining: a 403 of its own typed code.
-        [
-          "a content policy",
-          json(error(403, "Flagged.", { error_type: "content_policy_violation" }), 403),
-          "model_refused",
-          { sent: true },
-          undefined
-        ],
-        [
-          "a refusal reported as an error",
-          json(error(403, "The model refused.", { error_type: "refusal" }), 403),
-          "model_refused",
-          { sent: true },
-          undefined
-        ],
-        // A moderation flag, as the errors page gives its metadata, with no typed code.
-        [
-          "a moderation flag",
-          json(
-            error(403, "Your input was flagged.", {
-              reasons: ["harassment"],
-              flagged_input: "the flagged words",
-              provider_name: "OpenAI",
-              model_slug: "openai/gpt-5-mini"
-            }),
-            403
-          ),
-          "model_refused",
-          { sent: true },
-          undefined
-        ],
-        // Generation stopped at the cap, reported as an error.
-        [
-          "the cap reached, reported as an error",
-          json(
-            error(400, "Generation stopped at the output token limit.", {
-              error_type: "max_tokens_exceeded"
-            }),
-            400
-          ),
-          "output_truncated",
-          { sent: true, maxOutputTokens: 200 },
-          undefined
-        ],
-        [
-          "another typed 400",
-          json(
-            error(400, "The context window is full.", { error_type: "context_length_exceeded" }),
-            400
-          ),
-          "invalid_request",
-          { sent: true, reason: "provider", upstreamStatus: 400 },
-          undefined
-        ],
-        // No endpoint takes every parameter sent, the cap or the structured output.
-        [
-          "no endpoint meeting the routing requirements",
-          json(error(503, "No endpoints found that can handle the requested parameters."), 503),
-          "source_unavailable",
-          { sent: true, reason: "provider", upstreamStatus: 503 },
-          undefined
-        ],
-        [
-          "no endpoint meeting the routing requirements, as a 404",
-          json(error(404, "No endpoints found that can handle the requested parameters."), 404),
-          "invalid_request",
-          { sent: true, reason: "provider", upstreamStatus: 404 },
-          undefined
-        ],
-        // Any other 403 is the rules set on OpenRouter for the key, never the key itself.
-        [
-          "a guardrail's check",
-          json(
-            error(403, "Request blocked: prompt injection patterns detected", {
-              patterns: ["ignore all previous instructions"]
-            }),
-            403
-          ),
-          "source_unavailable",
-          { sent: true, reason: "policy", upstreamStatus: 403 },
-          undefined
-        ],
-        [
-          "a data region",
-          json(error(403, "This request arrived on the global data region."), 403),
-          "source_unavailable",
-          { sent: true, reason: "policy", upstreamStatus: 403 },
-          undefined
-        ],
-        [
-          "permission denied",
-          json(error(403, "Forbidden", { error_type: "permission_denied" }), 403),
-          "source_unavailable",
-          { sent: true, reason: "policy", upstreamStatus: 403 },
-          undefined
-        ],
-        [
-          "no such model",
-          json(error(404, "Model not found", { error_type: "not_found" }), 404),
-          "invalid_request",
-          { sent: true, reason: "provider", upstreamStatus: 404 },
-          undefined
-        ],
-        // OpenRouter timing out is its failure, not the request's.
-        [
-          "OpenRouter timing out",
-          json(error(408, "Operation timed out. Please try again later."), 408),
-          "source_unavailable",
-          { sent: true, reason: "provider", upstreamStatus: 408 },
-          undefined
-        ],
-        [
-          "too large a request",
-          json(error(413, "Request payload too large"), 413),
-          "invalid_request",
-          { sent: true, reason: "provider", upstreamStatus: 413 },
-          undefined
-        ],
-        [
-          "rate limited",
-          json(error(429, "Rate limit exceeded", { error_type: "rate_limit_exceeded" }), 429, {
-            "retry-after": "7"
-          }),
-          "source_rate_limited",
-          { sent: true, limit: "requests" },
-          7
-        ],
-        // A wait past any count Patchy keeps advises nothing rather than an endless one.
-        [
-          "rate limited, an absurd wait",
-          json(error(429, "Rate limit exceeded"), 429, { "retry-after": "9".repeat(20) }),
-          "source_rate_limited",
-          { sent: true, limit: "requests" },
-          undefined
-        ],
-        [
-          "server error",
-          json(error(500, "Internal Server Error", { error_type: "server" }), 500),
-          "source_unavailable",
-          { sent: true, reason: "provider", upstreamStatus: 500 },
-          undefined
-        ],
-        [
-          "the model down",
-          json(error(502, "Provider returned error"), 502),
-          "source_unavailable",
-          { sent: true, reason: "provider", upstreamStatus: 502 },
-          undefined
-        ],
-        [
-          "no provider available",
-          json(error(503, "Service temporarily unavailable"), 503, { "retry-after": "2" }),
-          "source_unavailable",
-          { sent: true, reason: "provider", upstreamStatus: 503 },
-          2
-        ],
-        [
-          "an edge timeout",
-          json(error(524, "Request timed out. Please try again later."), 524),
-          "source_unavailable",
-          { sent: true, reason: "provider", upstreamStatus: 524 },
-          undefined
-        ],
-        [
-          "the provider overloaded",
-          json(error(529, "Provider returned error"), 529),
-          "source_unavailable",
-          { sent: true, reason: "provider", upstreamStatus: 529 },
-          undefined
-        ]
-      ];
-      for (const [name, response, code, details, retryAfter] of cases) {
-        const fake = provider(() => response.clone());
+      for (const [name, status, body, headers, code, details, retryAfter] of refusalRows(
+        yield* Clock.currentTimeMillis
+      )) {
+        const fake = provider(() => json(body, status, headers));
         const source = yield* fake.source;
         const refused = failed(
           yield* Effect.exit(source.generate(target, generateArgs(), yield* dispatch()))
@@ -1408,51 +1616,55 @@ describe("OpenRouter refusals", () => {
     })
   );
 
-  it.effect("reads a spend source or a typed code only on the status OpenRouter gives it", () =>
-    Effect.gen(function* () {
-      const cases: ReadonlyArray<readonly [string, Response, string, Record<string, unknown>]> = [
-        [
-          "a credit source on a 429",
-          json(error(429, "Rate limit exceeded", { limit_source: "openrouter_credits" }), 429),
-          "source_rate_limited",
-          { sent: true, limit: "requests" }
-        ],
-        [
-          "a budget source on a 400",
-          json(error(400, "Invalid.", { limit_source: "openrouter_guardrail_budget" }), 400),
-          "invalid_request",
-          { sent: true, reason: "provider", upstreamStatus: 400 }
-        ],
-        [
-          "the in-flight source on a 403",
-          json(error(403, "Forbidden.", { limit_source: "openrouter_in_flight_budget" }), 403),
-          "source_unavailable",
-          { sent: true, reason: "policy", upstreamStatus: 403 }
-        ],
-        [
-          "a content policy on a 400",
-          json(error(400, "Invalid.", { error_type: "content_policy_violation" }), 400),
-          "invalid_request",
-          { sent: true, reason: "provider", upstreamStatus: 400 }
-        ],
-        [
-          "a refusal on a 500",
-          json(error(500, "Internal Server Error", { error_type: "refusal" }), 500),
-          "source_unavailable",
-          { sent: true, reason: "provider", upstreamStatus: 500 }
-        ]
-      ];
-      for (const [name, response, code, details] of cases) {
-        const fake = provider(() => response.clone());
-        const refused = failed(
-          yield* Effect.exit(
-            (yield* fake.source).generate(target, generateArgs(), yield* dispatch())
-          )
-        );
-        assert.strictEqual(refused.code, code, name);
-        assert.deepStrictEqual(refused.details, details, name);
-      }
-    })
+  it.effect(
+    "reads an error a 200 reports as a refusal of the status its code gives, text and decisions alike",
+    () =>
+      Effect.gen(function* () {
+        for (const [name, , body, , code, details] of refusalRows(yield* Clock.currentTimeMillis)) {
+          // At the top of the body, as a provider failing once it accepted the request; on the
+          // choice, beside what was generated before it failed.
+          const answers: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+            ["at the top", { id: "gen-4", ...body, usage: documentedUsage(12, 7) }],
+            [
+              "on the choice",
+              completion({ content: "partial" }, { finish_reason: "error", error: body.error })
+            ]
+          ];
+          for (const [where, answer] of answers) {
+            const fake = provider(() => json(answer));
+            const call = yield* dispatch();
+            const refused = failed(
+              yield* Effect.exit((yield* fake.source).generate(target, generateArgs(), call))
+            );
+            assert.strictEqual(refused.code, code, `${name}, ${where}`);
+            assert.deepStrictEqual(refused.details, details, `${name}, ${where}`);
+            // A 200 says no wait: only a refusal's headers are read for one.
+            assert.isUndefined(
+              "retryAfterSeconds" in refused ? refused.retryAfterSeconds : undefined,
+              `${name}, ${where}`
+            );
+            assert.deepStrictEqual(call.attempt.usage, { inputTokens: 12, outputTokens: 7 });
+          }
+          // A decision has no cap of its own: its cut-off is the 400 it came as.
+          const decided =
+            code === "output_truncated"
+              ? ([
+                  "invalid_request",
+                  { sent: true, reason: "provider", upstreamStatus: 400 }
+                ] as const)
+              : ([code, details] as const);
+          const fake = provider(() =>
+            json({ ...body, usage: { input_tokens: 40, output_tokens: 0 } })
+          );
+          const call = yield* dispatch();
+          const refused = failed(
+            yield* Effect.exit((yield* fake.source).decide(deciding, decideArgs, call))
+          );
+          assert.strictEqual(refused.code, decided[0], `${name}, a decision`);
+          assert.deepStrictEqual(refused.details, decided[1], `${name}, a decision`);
+          assert.deepStrictEqual(call.attempt.usage, { inputTokens: 40, outputTokens: 0 });
+        }
+      })
   );
 
   it.effect("tells an admin a 403 is the rules set on OpenRouter for the key, not the key", () =>

@@ -404,8 +404,12 @@ export const sending = <A, E, R>(
     );
   });
 
-/** A refusal by HTTP status, in Patchy's codes; the provider's words stay in the cause. */
-const byStatus = <A>(
+/**
+ * A refusal by HTTP status, in Patchy's codes; the provider's words stay in the cause. An adapter
+ * whose provider reports an error inside a 2xx answer by the status it stands for (OpenRouter)
+ * reads it here too, so both go by one table.
+ */
+export const byStatus = <A>(
   status: number,
   wire: Wire<unknown, A>,
   cause: unknown,

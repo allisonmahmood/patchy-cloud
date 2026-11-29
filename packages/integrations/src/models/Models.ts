@@ -218,7 +218,9 @@ export const capabilities = {
        * `provider.require_parameters` routes it only to an endpoint that takes every parameter
        * sent, since under default routing an endpoint ignores one it doesn't take; most endpoints
        * the pages show advertise `max_tokens`, some `max_completion_tokens` alone. A model none of
-       * whose endpoints takes them answers 503 or 404, `source_unavailable` or `invalid_request`.
+       * whose endpoints takes them answers 503, the errors page's status for no provider meeting a
+       * request's routing, `source_unavailable`; or 404, as routing the account's own provider
+       * rules leave nothing to answers, `invalid_request`.
        */
       models: "any",
       /**

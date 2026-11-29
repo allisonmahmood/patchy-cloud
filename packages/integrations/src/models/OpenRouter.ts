@@ -3,32 +3,37 @@
  * through Effect's OpenAI-compatible `LanguageModel` (`@effect/ai-openai-compat`), and decisions
  * on its Decisions API (`POST /api/alpha/decisions`) through Effect's `DecisionModel.decideSettled`,
  * at its one fixed address, with the company's key as a bearer token, the one credential, and
- * nothing else of Patchy's: no attribution headers, no provider routing or data-policy fields, no
- * trace headers, no tool definition, no session or user, no reasoning settings. OpenRouter sends
+ * nothing else of Patchy's: no attribution headers, no data-policy fields, no trace headers, no
+ * tool definition, no session or user, no reasoning settings. Of provider routing a text call
+ * sends `require_parameters` alone, so the cap binds, and the web plugin off. OpenRouter sends
  * each request on to a provider hosting the model, by its own default routing and the key's own
- * settings. `Models.capabilities.openrouter` names the pages each behaviour was read from.
+ * settings. A model whose variant searches the web (`:online`) is never sent. Each behaviour's
+ * page is named in `Models.capabilities.openrouter`.
  *
  * Patchy reads every answer itself, from the body's own fields as OpenRouter documents them, each
  * on its own; Effect's decoding of a text answer never decides. A text answer ends as its one
  * choice says: a `refusal` on its message is `model_refused` whatever came with it, an error the
- * body reports is read by its typed code, then `finish_reason`: `stop` is an answer, read for its
- * `content`, `content_filter` a refusal, `length` a cut-off at `maxOutputTokens`, and any other
- * stop `source_unavailable`. The answer is the message's `content` alone; the reasoning a model
- * returns beside it (`reasoning`, `reasoning_details`) is never returned or recorded. A typed
- * output goes as strict structured output and is checked on the host, an undeclared field at any
- * depth making it the wrong shape.
+ * body reports is read as a refusal of the status its `code` gives, then `finish_reason`: `stop`
+ * is an answer, read for its `content`, `content_filter` a refusal, `length` a cut-off at
+ * `maxOutputTokens`, and any other stop `source_unavailable`. The answer is the message's
+ * `content` alone; the reasoning a model returns beside it (`reasoning`, `reasoning_details`) is
+ * never returned or recorded. A typed output goes as strict structured output and is checked on
+ * the host, an undeclared field at any depth making it the wrong shape.
  *
- * A decision's answers, one per question keyed by its name, are checked against the questions as
- * asked before Effect validates them: each answered once and nothing else, a `noul` with its
- * probability, a `choice` among the options with a probability for each option and nothing else,
- * a `score` within the levels with a probability for each level's index and nothing else, every
- * probability from 0 to 1; a question the model refused answers `null`.
+ * A decision's answers, one per question keyed by its name, are checked as they came against the
+ * questions as asked, beside Effect's own checks: each answered once and nothing else, a `noul`
+ * with its probability, a `choice` among the options with a probability for each option and
+ * nothing else, a `score` within the levels with a probability for each level's index and nothing
+ * else and any legend naming the levels asked, every probability and confidence from 0 to 1; a
+ * question the model refused answers `null`.
  *
- * A refusal reads by status and by the fields OpenRouter's errors carry in `error.metadata`: a
- * 402 is the credits or the key's own limit, but for the in-flight spending budget, waited out by
- * `Retry-After`; a 403 is a budget an admin set when its `limit_source` says so, the model or a
- * filter declining when its `error_type` says so, and otherwise rules set on OpenRouter for the
- * key, such as a guardrail; a 408 is OpenRouter failing to answer in time.
+ * A refusal reads by status and by the fields OpenRouter's errors carry in `error.metadata`, the
+ * same for one by HTTP status and for an error a 200 reports: a 402 is the credits or the key's
+ * own limit, but for the in-flight spending budget, waited out; a 403 is a budget an admin set
+ * when its `limit_source` says so, the model or a filter declining when its `error_type` says so,
+ * and otherwise rules set on OpenRouter for the key, such as a guardrail; a 408 is OpenRouter
+ * failing to answer in time; a 400 of `max_tokens_exceeded` a cut-off at `maxOutputTokens`. A
+ * wait is `Retry-After`, or, without one, the reset time of OpenRouter's own limit.
  */
 import type {
   ModelAnswer,
@@ -77,9 +82,14 @@ const usageOf = (usage: unknown, input: string, output: string): ModelUsage => {
   return { inputTokens: countOf(counts[input]), outputTokens: countOf(counts[output]) };
 };
 
-/** An error a 2xx answer reports in its body, by the typed code OpenRouter gives it. */
+/**
+ * An error a 2xx answer reports in its body: the status its `code` gives, when it is one, what its
+ * metadata says it is, and its own words, which stay in the refusal's cause.
+ */
 interface Reported {
-  readonly type: string | undefined;
+  readonly status: number | undefined;
+  readonly refusal: Wire.Refusal;
+  readonly words: Readonly<Record<string, unknown>>;
 }
 /**
  * What kind of error an error object is: its typed code, `metadata.error_type`, or, for a
@@ -94,20 +104,59 @@ const typeOf = (error: Readonly<Record<string, unknown>>) => {
     : undefined;
 };
 
+/** What an error object says it is: its kind, and the source of the limit it reached. */
+const refusalOf = (error: Readonly<Record<string, unknown>>): Wire.Refusal => {
+  const type = typeOf(error);
+  const source =
+    isRecord(error.metadata) && typeof error.metadata.limit_source === "string"
+      ? error.metadata.limit_source
+      : undefined;
+  return {
+    ...(type === undefined ? {} : { type }),
+    ...(source === undefined ? {} : { code: source })
+  };
+};
+/** An error a 2xx answer reports, its `code` read as a status only when it is a refusal's. */
+const reportedOf = (error: Readonly<Record<string, unknown>>): Reported => ({
+  status:
+    typeof error.code === "number" &&
+    Number.isInteger(error.code) &&
+    error.code >= 400 &&
+    error.code <= 599
+      ? error.code
+      : undefined,
+  refusal: refusalOf(error),
+  words: error
+});
+
 /** The kinds of the model, a filter run beside it, or moderation declining the request. */
 const declined = new Set(["refusal", "content_policy_violation", "moderation"]);
 /** A field that is absent or null, as the reference lets an answer leave one. */
 const unset = (value: unknown) => value === undefined || value === null;
+/** Generation stopping at the cap, which OpenRouter reports as a 400 of its own typed code. */
+const capped = (status: number, error: Wire.Refusal | undefined) =>
+  status === 400 && error?.type === "max_tokens_exceeded";
 /**
- * An error a 2xx answer reports: the model or a filter declining, every provider rate limiting
- * it, or the provider failing to answer.
+ * An error a 2xx answer reports, read as OpenRouter's refusal of the status its `code` gives, by
+ * the table an HTTP refusal goes by (`Wire.byStatus` with OpenRouter's hooks); the cap reached
+ * first, for a text call, which has one. OpenRouter sends a 200 as soon as a provider accepts the
+ * request and says what failed after that in the body, its code the status it stands for. An
+ * error whose code is no refusal's status is no answer Patchy reads.
  */
-const reported = (error: Reported, usage: ModelUsage): Errors.CallError =>
-  declined.has(error.type ?? "")
-    ? new Errors.Refused({ usage })
-    : error.type === "rate_limit_exceeded"
-      ? new Errors.RateLimited({ limit: "requests" })
-      : new Errors.Unavailable({ reason: "provider", sent: true, usage });
+const reported = <A>(
+  error: Reported,
+  usage: ModelUsage,
+  reading: Wire.Reading<A>,
+  maxOutputTokens?: number
+): Errors.CallError =>
+  error.status === undefined
+    ? new Errors.Unavailable({ reason: "answer", sent: true, usage })
+    : maxOutputTokens !== undefined && capped(error.status, error.refusal)
+      ? new Errors.OutputTruncated({ maxOutputTokens, usage })
+      : Wire.byStatus(error.status, { error: error.refusal }, error.words, reading);
+/** A wait as a whole number of seconds Patchy can count, or none. */
+const counted = (seconds: number | undefined) =>
+  seconds !== undefined && Number.isSafeInteger(seconds) ? seconds : undefined;
 
 /** The spend caps an admin set on OpenRouter, a 403 until each one's window turns. */
 const budgets = new Set([
@@ -125,17 +174,7 @@ const IN_FLIGHT = "openrouter_in_flight_budget";
 const refusals = {
   refusal: (body: string): Wire.Refusal => {
     const whole = parsed(body);
-    const error = isRecord(whole) && isRecord(whole.error) ? whole.error : undefined;
-    if (error === undefined) return {};
-    const type = typeOf(error);
-    const source =
-      isRecord(error.metadata) && typeof error.metadata.limit_source === "string"
-        ? error.metadata.limit_source
-        : undefined;
-    return {
-      ...(type === undefined ? {} : { type }),
-      ...(source === undefined ? {} : { code: source })
-    };
+    return isRecord(whole) && isRecord(whole.error) ? refusalOf(whole.error) : {};
   },
   // A 402 is the account's credits or the key's limit, which waiting doesn't clear, but for the
   // in-flight budget; a 403 is a spend cap only when its source names one.
@@ -156,10 +195,22 @@ const refusals = {
         : status === 408
           ? ("provider" as const)
           : undefined,
-  // `Retry-After`, kept only when it is a whole number of seconds Patchy can count.
+  // `Retry-After` in seconds, which OpenRouter's own examples read as a decimal, rounded up here,
+  // or as every provider's is read; without one, the reset time OpenRouter's own limits give in
+  // `X-RateLimit-Reset`, in Unix milliseconds. Each at least a second, and kept only as a whole
+  // number of seconds Patchy can count.
   retryAfter: (headers: Readonly<Record<string, string>>, now: number) => {
-    const seconds = Wire.retryAfter(headers["retry-after"], now);
-    return seconds !== undefined && Number.isSafeInteger(seconds) ? seconds : undefined;
+    const after = headers["retry-after"]?.trim() ?? "";
+    const reset = headers["x-ratelimit-reset"]?.trim() ?? "";
+    if (after !== "")
+      return counted(
+        /^\d+\.\d+$/.test(after)
+          ? Math.max(1, Math.ceil(Number(after)))
+          : Wire.retryAfter(after, now)
+      );
+    return /^\d+$/.test(reset)
+      ? counted(Math.max(1, Math.ceil((Number(reset) - now) / 1_000)))
+      : undefined;
   }
 };
 
@@ -214,7 +265,7 @@ const chat: Wire.Reading<Chat> = {
     const error = errors.find(isRecord);
     return {
       finish: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined,
-      error: error === undefined ? undefined : { type: typeOf(error) },
+      error: error === undefined ? undefined : reportedOf(error),
       refused: typeof message?.refusal === "string" && message.refusal !== "",
       content: textOf(message?.content),
       broken:
@@ -243,7 +294,7 @@ const ending = (
   if (answer === undefined) return new Errors.Unavailable({ reason: "answer", sent: true });
   const usage = answer.usage;
   if (answer.refused) return new Errors.Refused({ usage });
-  if (answer.error !== undefined) return reported(answer.error, usage);
+  if (answer.error !== undefined) return reported(answer.error, usage, chat, maxOutputTokens);
   switch (answer.finish) {
     case "stop":
       return answer.broken
@@ -281,7 +332,7 @@ const decisions: Wire.Reading<Decided> = {
     if (!isRecord(whole)) return undefined;
     return {
       answers: isRecord(whole.answers) ? whole.answers : undefined,
-      error: isRecord(whole.error) ? { type: typeOf(whole.error) } : undefined,
+      error: isRecord(whole.error) ? reportedOf(whole.error) : undefined,
       broken: !unset(whole.error) && !isRecord(whole.error),
       usage: usageOf(whole.usage, "input_tokens", "output_tokens")
     };
@@ -310,13 +361,26 @@ const covers = (probabilities: unknown, asked: ReadonlyArray<string>) =>
   asked.every((key) => Object.hasOwn(probabilities, key) && probability(probabilities[key]));
 
 /**
+ * Whether a score's `legend`, where it gives one, names each level asked by its index, as it was
+ * sent, and nothing else.
+ */
+const legends = (legend: unknown, levels: ReadonlyArray<string>) =>
+  unset(legend) ||
+  (isRecord(legend) &&
+    Object.keys(legend).length === levels.length &&
+    levels.every((level, index) => legend[String(index)] === level));
+
+/**
  * Whether one answer, as it came, answers its question as asked, in the guide's shapes: a
  * refusal; a `noul` with its probability; a `choice` of an option asked, with a probability for
  * each option asked and nothing else; or a `score` within the levels asked, with a probability
- * for each level's index and nothing else.
+ * for each level's index and nothing else, and any legend naming the levels asked. A
+ * `confidence`, which the reference gives as a number of no stated range, is held to the unit
+ * interval Effect holds every provider's choice and score to, a `noul`'s too.
  */
 const answersAsAsked = (answer: Readonly<Record<string, unknown>>, question: ModelQuestion) => {
   if (answer.type === "refusal") return true;
+  if (!unset(answer.confidence) && !probability(answer.confidence)) return false;
   switch (question.type) {
     case "yesNo":
       return answer.type === "noul" && probability(answer.noul);
@@ -338,7 +402,8 @@ const answersAsAsked = (answer: Readonly<Record<string, unknown>>, question: Mod
         covers(
           answer.probabilities,
           question.levels.map((_, index) => String(index))
-        )
+        ) &&
+        legends(answer.legend, question.levels)
       );
   }
 };
@@ -470,12 +535,12 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
       ): Effect.Effect<ModelsGenerated, Errors.CallError | E> => {
         const usage = chat.usage(wire.envelope);
         if (wire.status !== undefined) dispatch.attempt.usage = usage;
-        // Generation stopped at the cap, reported as an invalid request.
+        // Generation stopped at the cap, which OpenRouter answers as a 400 of its own typed code.
         if (
           wire.refused === undefined &&
           wire.oversized === undefined &&
-          wire.status === 400 &&
-          wire.error?.type === "max_tokens_exceeded"
+          wire.status !== undefined &&
+          capped(wire.status, wire.error)
         )
           return Effect.fail(
             new Errors.OutputTruncated({ maxOutputTokens: args.maxOutputTokens, usage })
@@ -598,7 +663,7 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
       const usage = decisions.usage(wire.envelope);
       dispatch.attempt.usage = usage;
       const error = wire.envelope?.error;
-      if (error !== undefined) return yield* reported(error, usage);
+      if (error !== undefined) return yield* reported(error, usage, decisions);
       if (wire.envelope?.broken === true)
         return yield* new Errors.Unavailable({ reason: "answer", sent: true, usage });
       if (!answeredAsAsked(wire.envelope, args.questions))
