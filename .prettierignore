@@ -10,3 +10,6 @@ test/browser-tier1/hotkeys-0.38.html
 
 # Frozen released guest used to prove strict old-client compatibility.
 packages/integrations/src/pidgeon/test/guest-0.47.0.mjs
+
+# Frozen released agent guest for MCP relay compatibility.
+packages/mcp/src/test/pidgeon-agent-0.47.0.mjs
