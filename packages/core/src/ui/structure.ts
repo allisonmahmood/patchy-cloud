@@ -267,6 +267,8 @@ export type MenuItem =
       /** Trusted HTML, usually hidden inputs. */
       readonly fields?: string;
       readonly danger?: boolean;
+      /** What it says once pressed, while the page answers, such as "Checking key…". */
+      readonly pendingLabel?: string;
     }
   | { readonly kind: "copy"; readonly label: string; readonly text: string }
   | { readonly kind: "rule" };
@@ -294,7 +296,8 @@ export const menu = (spec: {
             item.label,
             item.fields ?? "",
             item.danger === true,
-            spec.label
+            spec.label,
+            item.pendingLabel
           );
         case "copy":
           return menuCopy(item.text, item.label, spec.label);
