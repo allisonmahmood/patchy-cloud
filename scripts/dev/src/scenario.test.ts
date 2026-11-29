@@ -37,7 +37,9 @@ it.layer(Platform)("scenarios", (it) => {
         "attio",
         "imap",
         "guests",
-        "kit-room"
+        "kit-room",
+        "models",
+        "model-roles"
       ]) {
         const { dir, scenario } = yield* loadScenario(repo, name);
         for (const patch of scenario.patches) {
@@ -72,7 +74,7 @@ it.layer(Platform)("scenarios", (it) => {
       const error = yield* Effect.flip(loadScenario(repo, "nope"));
       expect(error._tag).toBe("ScenarioNotFound");
       expect(error.message).toContain(
-        "brightline, dense, github, guests, imap, kit-room, models, pidgeon, team"
+        "brightline, dense, github, guests, imap, kit-room, model-roles, models, pidgeon, team"
       );
     })
   );

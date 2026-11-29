@@ -36,7 +36,10 @@ export interface Admitted<C, K> {
 export interface Held<C, K, S> extends Admitted<C, K> {
   readonly session: S;
 }
+/** What a row's check and plan know of the call before the connection loads: its declaration. */
 export interface PlanContext {
+  readonly companyId: string;
+  readonly patchId: string | null;
   readonly connectionId: string;
   readonly operation: string;
   readonly revision: number | undefined;
@@ -49,6 +52,11 @@ export interface Row<C, K, S, I, E, R, P = void> {
     input: I,
     context: PlanContext
   ) => Effect.Effect<P, E, R>;
+  /**
+   * Checks that need no snapshot, run first: before the connection loads and before anything can
+   * refuse the call. Nothing is sent.
+   */
+  readonly check?: (input: I, context: PlanContext) => Effect.Effect<void, E, R>;
   readonly run: (
     held: Held<C, K, S>,
     input: I,
@@ -212,9 +220,17 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
       return yield* new Access.ConnectionRemoved(fields);
     return found as C;
   });
+  const row = integration.operations[op];
+  const planning: PlanContext = {
+    companyId: target.companyId,
+    patchId: context.patchId,
+    connectionId: target.connection.id,
+    operation: integration.wire.operations[op]!.op,
+    revision: target.connection.revision
+  };
+  if (row.check !== undefined) yield* row.check(input, planning).pipe(Effect.mapError(row.failure));
   const first = yield* load;
   if (first.status !== "connected") return yield* new Access.ConnectionPaused(fields);
-  const row = integration.operations[op];
   let planned: Plan | undefined;
   if (row.plan !== undefined) {
     const revision = target.connection.revision ?? first.metadataRevision;
@@ -229,13 +245,7 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
             : new Runtime.SourceUnavailable({ cause })
         )
       );
-    planned = yield* row
-      .plan(snapshot, input, {
-        connectionId: first.id,
-        operation: integration.wire.operations[op]!.op,
-        revision: target.connection.revision
-      })
-      .pipe(Effect.mapError(row.failure));
+    planned = yield* row.plan(snapshot, input, planning).pipe(Effect.mapError(row.failure));
   }
   const began = yield* Clock.currentTimeMillis;
   let admitted = false;
@@ -320,7 +330,7 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
   integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
   op: P,
   args: W["operations"][P]["guest"]["Type"],
-  decodeInput: (
+  validate: (
     args: unknown
   ) => Effect.Effect<W["operations"][P]["input"]["Type"], Schema.SchemaError>,
   notDeclared: () => Runtime.RuntimeError
@@ -328,9 +338,6 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
   const binding = yield* Binding.Binding;
   // The alias only routes the call: the row gets the operation's own input.
   const { connection: alias, ...rest } = args;
-  const input = yield* decodeInput(rest).pipe(
-    Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
-  );
   const declaration = declarationFor(binding, alias, integration.wire.name);
   if (declaration === undefined) return yield* Effect.fail(notDeclared());
   if (
@@ -353,6 +360,9 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
     )
   );
   yield* owner;
+  const input = yield* validate(rest).pipe(
+    Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
+  );
   const deadline =
     binding.deadline ?? (yield* Clock.currentTimeMillis) + registry["integration.deadline"].default;
   const context: CallContext = {
@@ -401,7 +411,9 @@ export const handlers = <
 ) =>
   mapWireRows<W["operations"], Runtime.JsonHandler>(integration.wire.operations, (wire, name) => {
     const row = integration.operations[name];
-    const decodeInput = Schema.decodeUnknownEffect(wire.input);
+    // The handler gets the arguments already decoded by `guest`; the alias-free rest is checked
+    // against the input's type side, never decoded a second time.
+    const validate = Schema.decodeUnknownEffect(Schema.toType(wire.input));
     return Runtime.handler(
       {
         kind: "integration",
@@ -418,7 +430,7 @@ export const handlers = <
             ? (declarationFor(binding, args.connection, integration.wire.name)?.id ?? null)
             : null
       },
-      (args) => provide(published(integration, name, args, decodeInput, notDeclared))
+      (args) => provide(published(integration, name, args, validate, notDeclared))
     );
   });
 
