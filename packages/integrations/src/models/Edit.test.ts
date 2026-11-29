@@ -374,7 +374,21 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
               { id: role.id, change: { kind: "remap", providerId: backup.id, model: "gpt-5" } }
             ] as const,
             (write) => Effect.flip(store.changeModels({ ...as, ...write }))
-          ))
+          )),
+          yield* Effect.flip(
+            Effect.flatMap(store.roleForEdit(who.companyId, role.id), (drawn) =>
+              store.editRole({
+                ...as,
+                id: role.id,
+                revision: drawn.revision,
+                providerId: backup.id,
+                model: "gpt-5-mini",
+                description: "Changed by someone no longer an admin",
+                audience: { kind: "company" },
+                blockGuests: true
+              })
+            )
+          )
         ];
         for (const refused of refusals)
           assert.strictEqual(refused._tag, "ConnectionAdministrationDenied");

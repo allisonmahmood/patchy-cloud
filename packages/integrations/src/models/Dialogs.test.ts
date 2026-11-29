@@ -106,6 +106,14 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         });
         assert.isDefined(errorAt(badKey.html, "connection-key"));
         assert.isUndefined(errorAt(badKey.html, "connection-resource"));
+        // On Connect too, a missing key reads under the key, never under a name that was fine.
+        const keyless = yield* submit("/settings/integrations/connect/azure-openai", owner, {
+          resource: "juniper-other",
+          key: "",
+          handle: "other"
+        });
+        assert.isDefined(errorAt(keyless.html, "connection-key"));
+        assert.isUndefined(errorAt(keyless.html, "connection-resource"));
         // Another resource is another provider: its roles would send their input elsewhere.
         const moved = yield* submit(record(azure.id, "rotate"), owner, {
           resource: "juniper-elsewhere",
