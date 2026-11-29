@@ -18,8 +18,8 @@ import * as Counts from "./Counts.js";
  * The host's count lane, with one writer, room for one count waiting and a 200 ms deadline: a
  * held write holds one writer and no more, an offer never waits, a count past the backlog is
  * dropped and said, as is one cancelled at its deadline and one the database refuses; and when
- * the host stops, at once whatever its writers hold, what still waits is dropped and said, no
- * write beginning beyond the writers.
+ * the host stops, at once whatever its writers hold, what still waits is dropped and said, each
+ * write cut off is said as maybe landed, and no write begins beyond the writers.
  */
 
 /** What the lane's writer does with a count: the store's own write unless a test says else. */
@@ -96,6 +96,16 @@ const count = (roleId: string): Counts.Count => ({
   inputTokens: 1,
   outputTokens: 1
 });
+/** The next `model_count` events, `n` of them, as role and code, in order of role. */
+const missedSorted = (n: number) =>
+  Effect.gen(function* () {
+    const said: Array<string> = [];
+    for (let at = 0; at < n; at++) {
+      const event = yield* missed;
+      said.push(`${event.roleId} ${event.code}`);
+    }
+    return said.sort();
+  });
 /** The next `model_count` event, within a few seconds. */
 const missed = Seen.use(({ events }) =>
   Effect.gen(function* () {
@@ -207,7 +217,7 @@ it.layer(parts, { excludeTestServices: true })("the host's count lane", (it) => 
   );
 
   it.effect(
-    "stops at once with both writers held, dropping what waits and saying so, never past two writes",
+    "stops at once with both writers held, saying each write cut off and each count dropped, never past two writes",
     () =>
       fresh(
         Effect.gen(function* () {
@@ -230,9 +240,14 @@ it.layer(parts, { excludeTestServices: true })("the host's count lane", (it) => 
           const stopping = yield* Clock.currentTimeMillis;
           yield* Scope.close(scope, Exit.void);
           assert.isBelow((yield* Clock.currentTimeMillis) - stopping, 1_000);
-          // Each waiting count is said dropped, and one offered after is refused and said too.
-          assert.deepInclude(yield* missed, { roleId: "role_waiting_1", code: "dropped" });
-          assert.deepInclude(yield* missed, { roleId: "role_waiting_2", code: "dropped" });
+          // Each held write is said cut off, maybe landed, and each waiting count dropped; one
+          // offered after is refused and said too.
+          assert.deepStrictEqual(yield* missedSorted(4), [
+            "role_held_1 interrupted",
+            "role_held_2 interrupted",
+            "role_waiting_1 dropped",
+            "role_waiting_2 dropped"
+          ]);
           yield* counts.count(count("role_late"));
           assert.deepInclude(yield* missed, { roleId: "role_late", code: "dropped" });
           // No write began past the two writers, before or while stopping, and none landed.
@@ -244,7 +259,7 @@ it.layer(parts, { excludeTestServices: true })("the host's count lane", (it) => 
   );
 
   it.effect(
-    "stops within one deadline while a write is held past an earlier one, dropping what waits",
+    "stops within one deadline while a write is held past an earlier one, saying it cut off and what waits dropped",
     () =>
       fresh(
         Effect.gen(function* () {
@@ -266,7 +281,10 @@ it.layer(parts, { excludeTestServices: true })("the host's count lane", (it) => 
           const stopping = yield* Clock.currentTimeMillis;
           yield* Scope.close(scope, Exit.void);
           assert.isBelow((yield* Clock.currentTimeMillis) - stopping, 1_000);
-          assert.deepInclude(yield* missed, { roleId: "role_queued", code: "dropped" });
+          assert.deepStrictEqual(yield* missedSorted(2), [
+            "role_next interrupted",
+            "role_queued dropped"
+          ]);
           assert.strictEqual(at.most, 1);
           assert.strictEqual(at.now, 0);
         })

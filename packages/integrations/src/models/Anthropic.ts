@@ -118,6 +118,14 @@ const usageOf = (envelope: Envelope | undefined) => {
   };
 };
 
+/**
+ * Anthropic's codes, from its errors page: a 403 is the key's permission, and an organization
+ * Anthropic has put on hold answers 400 with its own code. Its billing (a 402) and its spend cap
+ * on a 429 are the reading's own, read before these.
+ */
+const reads: Check.Reads = (status, error) =>
+  status === 400 && error?.code === "organization_on_hold" ? "access" : undefined;
+
 const reading: Wire.Reading<Envelope> = {
   envelope: (body) => {
     const parsed = Option.getOrUndefined(decodeJson(body));
@@ -142,7 +150,9 @@ const reading: Wire.Reading<Envelope> = {
   },
   // A billing problem is a 402; a spend cap is its code on a 429. Neither is read on another
   // status, so an overload or a key refusal stays what its status says.
-  quota: (status, error) => status === 402 || (status === 429 && spending.has(error?.code ?? ""))
+  quota: (status, error) => status === 402 || (status === 429 && spending.has(error?.code ?? "")),
+  // A call's refusal by the same codes as the key check's: an organization on hold is access.
+  reads: (status, error) => (reads(status, error) === "access" ? "access" : undefined)
 };
 
 /**
@@ -301,14 +311,6 @@ const versioned: Wire.Credential = (request, key) =>
   Result.map(Wire.bearer(request, key), (keyed) =>
     HttpClientRequest.setHeader(keyed, "anthropic-version", VERSION)
   );
-
-/**
- * Anthropic's codes, from its errors page: a 403 is the key's permission, and an organization
- * Anthropic has put on hold answers 400 with its own code. Its billing (a 402) and its spend cap
- * on a 429 are the reading's own, read before these.
- */
-const reads: Check.Reads = (status, error) =>
-  status === 400 && error?.code === "organization_on_hold" ? "access" : undefined;
 
 /**
  * The check, which spends nothing: List Models (`GET /v1/models`, as many as one page holds),
