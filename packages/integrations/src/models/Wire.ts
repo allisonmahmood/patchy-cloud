@@ -15,6 +15,7 @@
  */
 import type { ModelUsage } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
+import { RuntimeLog } from "@patchy/runtime";
 import type * as AiError from "effect/ai/AiError";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -118,9 +119,19 @@ export type Credential = (
 export const bearer: Credential = (request, key) =>
   Result.succeed(HttpClientRequest.bearerToken(request, Redacted.value(key)));
 
-/** A token count as the provider said it, or null when it didn't say one Patchy can read. */
+/**
+ * A token count as the provider said it, or null when it didn't say one Patchy can read. A count
+ * past `RuntimeLog.TOKENS_MAX`, far beyond any model's window and more than a call's row holds,
+ * isn't a count: it is unknown, so the call's usage, its row and its role's day agree.
+ */
 export const tokens = (value: number | null | undefined): number | null =>
-  value === undefined || value === null || !Number.isSafeInteger(value) || value < 0 ? null : value;
+  value === undefined ||
+  value === null ||
+  !Number.isSafeInteger(value) ||
+  value < 0 ||
+  value > RuntimeLog.TOKENS_MAX
+    ? null
+    : value;
 
 /** `Retry-After` in seconds, at least 1, from a number of seconds or an HTTP date; none if neither. */
 export const retryAfter = (value: string | undefined, now: number) => {
