@@ -103,9 +103,30 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
             secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
           })
         });
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: Redacted.make("sk-or-v1-dialogs")
+        });
         const spaced = yield* submit(record(openai.id, "rotate"), owner, { key: "sk two" });
         assert.strictEqual(spaced.status, 400);
         assert.include(errorAt(spaced.html, "connection-key") ?? "", "no spaces");
+        // OpenRouter's key alone decides where its calls go: Replace key shows nothing to keep and
+        // asks for the key, refused under it as OpenAI's is.
+        const routerAsked = dialogOf(
+          (yield* Pages.read(dialog(router.id, "rotate"), owner.user)).html
+        );
+        assert.include(routerAsked, 'name="key"');
+        assert.notMatch(routerAsked, /<dt>(Resource name|Region)<\/dt>/);
+        const routerSpaced = yield* submit(record(router.id, "rotate"), owner, {
+          key: "sk-or-v1 two"
+        });
+        assert.strictEqual(routerSpaced.status, 400);
+        assert.include(errorAt(routerSpaced.html, "connection-key") ?? "", "no spaces");
+        assert.strictEqual(
+          (yield* submit(record(router.id, "rotate"), owner, { key: "sk-or-v1-next" })).status,
+          303
+        );
         // Azure's resource and Bedrock's region are shown, not asked for again.
         for (const [provider, label, name, asked] of [
           [azure, "Resource name", "juniper-ai", ["key"]],
@@ -169,7 +190,8 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
             "anthropic 1",
             `azure-openai ${azure.credentialRevision + 1}`,
             `bedrock ${bedrock.credentialRevision + 1}`,
-            `openai ${openai.credentialRevision}`
+            `openai ${openai.credentialRevision}`,
+            `openrouter ${router.credentialRevision + 1}`
           ]
         );
       })

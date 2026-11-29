@@ -629,7 +629,8 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   const drawn = yield* store.roleForEdit(viewer.company.id, id);
   const role = drawn.role;
   // Whatever the store would refuse first is refused first: a stale form, then a provider that
-  // can't serve the role's kind, then a model it doesn't list, before this page asks anything.
+  // can't serve the role's kind, then a model no role there may name or one it doesn't list,
+  // before this page asks anything.
   if (fields.revision !== drawn.revision) return yield* new ConnectionStore.ConnectionChanged({});
   const target = records.providers.find((item) => item.id === fields.providerId);
   if (target === undefined)
@@ -644,8 +645,15 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   if (!Models.serves(target.integration, role.role.kind))
     return yield* new ConnectionStore.RoleKindUnsupported({ kind: role.role.kind });
   const model = fields.model.trim();
-  // A provider that lists its models for the role's kind refuses another as the store would,
-  // rather than ask a question whose yes it would refuse.
+  // A model the provider's rule refuses, or one it doesn't list for the role's kind, is refused as
+  // the store would, in its reason's words, rather than asked about with a question whose yes it
+  // would refuse.
+  const unmapped = Models.ineligible(target.integration, model);
+  if (unmapped !== undefined)
+    return yield* new ConnectionStore.InvalidModelId({
+      provider: target.integration,
+      reason: unmapped
+    });
   const listed = Models.listedModels(target.integration, role.role.kind);
   if (listed !== undefined && !listed.includes(model))
     return yield* new ConnectionStore.ModelNotServed({ kind: role.role.kind, models: listed });

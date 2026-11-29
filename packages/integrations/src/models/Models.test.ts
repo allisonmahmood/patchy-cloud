@@ -2495,6 +2495,59 @@ it.layer(layer)("Models", (it) => {
   );
 
   it.effect(
+    "refuses on a role's Edit each id OpenRouter's rule refuses, with that reason, keeping the role as it was",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider, role, roleNow } = yield* setup("models-router-edit");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: routerKey
+        });
+        // Edit is the third way a role's provider and model change, beside its making and a remap.
+        for (const [model, reason] of [
+          ["gpt-5-mini", "form"],
+          ["openai/gpt-5-mini:Online", "search"],
+          ["openrouter/fusion", "openrouter"],
+          ["typesafe/jev-router", "router"]
+        ] as const) {
+          const drawn = yield* store.roleForEdit(who.companyId, role.id);
+          const refused = yield* Effect.flip(
+            store.editRole({
+              ...who,
+              id: role.id,
+              revision: drawn.revision,
+              providerId: router.id,
+              model,
+              description: "",
+              audience: { kind: "company" },
+              blockGuests: false
+            })
+          );
+          assert.deepInclude(
+            refused,
+            { _tag: "InvalidModelId", provider: "openrouter", reason },
+            model
+          );
+        }
+        assert.deepInclude((yield* roleNow).role, { providerId: provider.id, model: "gpt-6-luna" });
+        // By its author and slug, it moves.
+        const drawn = yield* store.roleForEdit(who.companyId, role.id);
+        const moved = yield* store.editRole({
+          ...who,
+          id: role.id,
+          revision: drawn.revision,
+          providerId: router.id,
+          model: "typesafe/jev-1.14",
+          description: "",
+          audience: { kind: "company" },
+          blockGuests: false
+        });
+        assert.deepInclude(moved.role, { providerId: router.id, model: "typesafe/jev-1.14" });
+      })
+  );
+
+  it.effect(
     "a CLI reads a role on OpenRouter exactly as one on OpenAI: no answer names a provider",
     () =>
       Effect.gen(function* () {

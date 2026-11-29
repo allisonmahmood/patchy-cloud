@@ -97,7 +97,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         const empty = yield* Pages.read(models, owner.user);
         assert.strictEqual(empty.status, 200);
         assert.include(empty.html, "Nothing connected yet");
-        for (const provider of ["openai", "anthropic", "azure-openai"])
+        for (const provider of ["openai", "anthropic", "azure-openai", "bedrock", "openrouter"])
           assert.include(empty.html, `href="${connectPath(provider)}"`);
         assert.include(empty.html, "Decision and text roles");
         assert.include(empty.html, "Text roles");
@@ -231,6 +231,129 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         const offered = yield* Pages.read(dialog(bedrock!.id, "add-role"), owner.user);
         assert.include(offered.html, 'value="text"');
         assert.notInclude(offered.html, 'value="decision"');
+      })
+  );
+
+  it.effect(
+    "connects OpenRouter by its key in its own words, and refuses an id it won't map in that reason's words, on Add role and on Edit",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* Pages.createCompany("models-page-openrouter");
+        /** The error a field shows, by its id. */
+        const errorAt = (html: string, id: string) =>
+          html.match(new RegExp(`<p class="field-error" id="${id}-error">([^<]*)</p>`))?.[1];
+        const form = yield* Pages.read(connectPath("openrouter"), owner.user);
+        assert.include(form.html, "Connect OpenRouter");
+        assert.include(form.html, "set the account's privacy settings first");
+        assert.include(form.html, "A management key can't call models.");
+        assert.include(
+          form.html,
+          "OpenRouter stops them at the key's own credit limit, or at a budget set on its workspace."
+        );
+        assert.include(form.html, "Patchy sends no data-policy field");
+        assert.notInclude(form.html, "Name it");
+        assert.include(form.html, 'id="connection-key"');
+        // A key no header can carry is refused under it, and nothing is kept.
+        const spaced = yield* Pages.send(
+          connectPath("openrouter"),
+          Pages.post(owner.user, { key: "sk-or-v1 spaced" })
+        );
+        assert.strictEqual(spaced.status, 400);
+        const spacedHtml = yield* Effect.promise(() => spaced.text());
+        assert.isDefined(errorAt(spacedHtml, "connection-key"));
+        assert.notInclude(spacedHtml, "sk-or-v1 spaced");
+        assert.lengthOf(yield* providersOf(owner), 0);
+        const router = yield* connect(owner, "openrouter", { key: "sk-or-v1-models-page" });
+
+        // Both kinds, and any id OpenRouter's rule takes: it lists no models of its own.
+        const offered = yield* Pages.read(dialog(router.id, "add-role"), owner.user);
+        assert.include(offered.html, 'value="decision"');
+        assert.include(offered.html, 'value="text"');
+        const add = (providerId: string, handle: string, kind: string, model: string) =>
+          Effect.gen(function* () {
+            const response = yield* Pages.send(
+              record(providerId, "add-role"),
+              Pages.post(owner.user, { handle, kind, description: "", model, audience: "company" })
+            );
+            return { status: response.status, html: yield* Effect.promise(() => response.text()) };
+          });
+        // One id of each reason, refused under Model in its own words.
+        const reasons = [
+          ["gpt-5-mini", "its author and slug"],
+          ["openai/gpt-5-mini:online", ":online"],
+          ["openrouter/auto", "OpenRouter's own routers and tools"],
+          ["openai/auto", "one model, not a router"]
+        ] as const;
+        for (const [model, words] of reasons) {
+          const refused = yield* add(router.id, "refused", "text", model);
+          assert.strictEqual(refused.status, 400, model);
+          assert.include(errorAt(refused.html, "role-model") ?? "", words, model);
+        }
+        assert.lengthOf(yield* rolesOf(owner), 0);
+        for (const [handle, kind, model] of [
+          ["triage", "decision", "typesafe/jev-1.14"],
+          ["writer", "text", "openai/gpt-5-mini"]
+        ] as const)
+          assert.strictEqual((yield* add(router.id, handle, kind, model)).status, 303, handle);
+
+        /** Edit's answer for `role` moved to `providerId` with `model`, from the form it draws. */
+        const edit = (role: ConnectionStore.ModelsConnection, providerId: string, model: string) =>
+          Effect.gen(function* () {
+            const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user);
+            const response = yield* Pages.send(
+              record(role.id, "edit"),
+              Pages.post(owner.user, {
+                ...Pages.hidden(drawn.html),
+                providerId,
+                model,
+                description: "",
+                audience: "company"
+              })
+            );
+            return { status: response.status, html: yield* Effect.promise(() => response.text()) };
+          });
+        const writer = (yield* rolesOf(owner)).find((item) => item.handle === "writer")!;
+        for (const [model, words] of reasons) {
+          const refused = yield* edit(writer, router.id, model);
+          assert.strictEqual(refused.status, 400, model);
+          assert.include(errorAt(refused.html, "role-model") ?? "", words, model);
+        }
+        // Moved onto OpenRouter keeping a name its rule refuses, a role is refused at once, never
+        // asked whether that is its name there too.
+        const openai = yield* connect(owner, "openai", { key: "sk-models-page-moves" });
+        const anthropic = yield* connect(owner, "anthropic", { key: "sk-ant-models-page-moves" });
+        assert.strictEqual((yield* add(openai.id, "noted", "text", "gpt-5-mini")).status, 303);
+        assert.strictEqual((yield* add(anthropic.id, "routed", "text", "openai/auto")).status, 303);
+        const byHandle = (handle: string) =>
+          Effect.map(rolesOf(owner), (roles) => roles.find((item) => item.handle === handle)!);
+        for (const [handle, words] of [
+          ["noted", "its author and slug"],
+          ["routed", "one model, not a router"]
+        ] as const) {
+          const role = yield* byHandle(handle);
+          const moved = yield* edit(role, router.id, role.role.model);
+          assert.strictEqual(moved.status, 400, handle);
+          assert.include(errorAt(moved.html, "role-model") ?? "", words, handle);
+          assert.notInclude(moved.html, "Save again", handle);
+        }
+        // By its author and slug, it moves.
+        assert.strictEqual(
+          (yield* edit(yield* byHandle("noted"), router.id, "openai/gpt-5-mini")).status,
+          303
+        );
+        assert.deepStrictEqual(
+          (yield* rolesOf(owner))
+            .map(
+              (item) => `${item.handle} ${item.role.providerId === router.id} ${item.role.model}`
+            )
+            .sort(),
+          [
+            "noted true openai/gpt-5-mini",
+            "routed false openai/auto",
+            "triage true typesafe/jev-1.14",
+            "writer true openai/gpt-5-mini"
+          ]
+        );
       })
   );
 
@@ -517,10 +640,12 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
             ),
             ["POST", record(id, "reconnect"), noAddress] as const
           ]),
-          ...["openai", "anthropic", "azure-openai", "bedrock"].flatMap((provider) => [
-            ["GET", connectPath(provider), missingConnection] as const,
-            ["POST", connectPath(provider), missingConnection] as const
-          ])
+          ...["openai", "anthropic", "azure-openai", "bedrock", "openrouter"].flatMap(
+            (provider) => [
+              ["GET", connectPath(provider), missingConnection] as const,
+              ["POST", connectPath(provider), missingConnection] as const
+            ]
+          )
         ];
         for (const [method, path, words] of rows) {
           const response = yield* Pages.send(
