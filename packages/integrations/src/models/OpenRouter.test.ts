@@ -173,7 +173,7 @@ const plan = { team: "billing", summary: "Refund", tags: ["charge"] };
 
 describe("OpenRouter text calls", () => {
   it.effect(
-    "sends one Chat Completions request with the key as a bearer token alone, and nothing to keep, route or attribute",
+    "sends one Chat Completions request with the key as a bearer token alone, its cap binding and web search off",
     () =>
       Effect.gen(function* () {
         const fake = provider(() => json(said("Order toner for floor 2.")));
@@ -191,11 +191,14 @@ describe("OpenRouter text calls", () => {
         assert.strictEqual(request!.method, "POST");
         // No attribution headers, no trace context, no organisation or project.
         assertHeaders(request!);
-        // The whole body: the cap in `max_completion_tokens`, instructions and input in separate
-        // messages; no provider routing, data policy, models to fall back to, plugins, user,
-        // session, tools, stream or reasoning settings.
+        // The whole body: the cap in `max_tokens`, routed only to an endpoint that takes every
+        // parameter sent, the web plugin off, instructions and input in separate messages; no
+        // other routing, data policy, models to fall back to, user, session, tools, stream or
+        // reasoning settings.
         assert.deepStrictEqual(request!.body, {
-          max_completion_tokens: 200,
+          max_tokens: 200,
+          provider: { require_parameters: true },
+          plugins: [{ id: "web", enabled: false }],
           model: "openai/gpt-5-mini",
           messages
         });
@@ -213,9 +216,12 @@ describe("OpenRouter text calls", () => {
       );
       assert.deepStrictEqual(answer, { value: plan, usage: { inputTokens: 12, outputTokens: 7 } });
       assertHeaders(fake.sent[0]!);
-      // The whole body, the schema in `response_format` as the guide shows: no tool.
+      // The whole body, the schema in `response_format` as the guide shows, routed only to an
+      // endpoint that takes it and the cap: no tool.
       assert.deepStrictEqual(fake.sent[0]!.body, {
-        max_completion_tokens: 200,
+        max_tokens: 200,
+        provider: { require_parameters: true },
+        plugins: [{ id: "web", enabled: false }],
         model: "openai/gpt-5-mini",
         messages,
         response_format: {
@@ -270,6 +276,117 @@ describe("OpenRouter text calls", () => {
     })
   );
 
+  it.effect(
+    "returns the text parts of a content list in order, passing over parts of other types",
+    () =>
+      Effect.gen(function* () {
+        const parts = (content: unknown) =>
+          Effect.gen(function* () {
+            const fake = provider(() => json(completion({ content })));
+            return yield* Effect.exit(
+              (yield* fake.source).generate(target, generateArgs(), yield* dispatch())
+            );
+          });
+        for (const [name, content] of [
+          ["one text part", [{ type: "text", text: "Done" }]],
+          [
+            "two text parts",
+            [
+              { type: "text", text: "Do" },
+              { type: "text", text: "ne" }
+            ]
+          ],
+          [
+            "an image part beside the text",
+            [
+              { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } },
+              { type: "text", text: "Done" }
+            ]
+          ]
+        ] as const)
+          assert.deepStrictEqual(
+            yield* parts(content),
+            Exit.succeed({ text: "Done", usage: { inputTokens: 12, outputTokens: 7 } }),
+            name
+          );
+        // A list Patchy can't read whole, or with no text in it, is no answer.
+        for (const [name, content] of [
+          ["a text part without its text", [{ type: "text" }]],
+          ["a part that isn't one", [null, { type: "text", text: "Done" }]],
+          ["a part without a type", [{ text: "Done" }]],
+          ["no parts", []]
+        ] as const) {
+          const ended = failed(yield* parts(content));
+          assert.deepStrictEqual(ended.details, { sent: true, reason: "answer" }, name);
+        }
+      })
+  );
+
+  it.effect(
+    "sends nothing for a model whose variant adds a web search, and sends one whose variant doesn't",
+    () =>
+      Effect.gen(function* () {
+        const fake = provider((sent) =>
+          sent.url.endsWith("/decisions")
+            ? json({
+                model: "typesafe/jev-1.14",
+                answers: {
+                  team: {
+                    type: "choice",
+                    choice: "billing",
+                    probabilities: { billing: 0.9, technical: 0.1 }
+                  },
+                  urgency: {
+                    type: "score",
+                    score: 1,
+                    probabilities: { "0": 0.1, "1": 0.7, "2": 0.2 }
+                  },
+                  angry: { type: "noul", noul: 0.2 }
+                },
+                usage: { input_tokens: 40, output_tokens: 0 }
+              })
+            : json(said("Order toner."))
+        );
+        const source = yield* fake.source;
+        // A mapping that names `:online` was made before Patchy refused one, or by hand.
+        for (const model of [
+          "openai/gpt-5-mini:online",
+          "liquid/lfm-2.5-2.6b:free:online",
+          "openai/gpt-5-mini:online:nitro"
+        ]) {
+          const call = yield* dispatch();
+          const written = failed(
+            yield* Effect.exit(source.generate({ ...target, model }, generateArgs(), call))
+          );
+          assert.strictEqual(written.code, "source_unavailable", model);
+          assert.deepStrictEqual(written.details, { sent: false, reason: "model" }, model);
+          assert.isFalse(call.attempt.sent, model);
+          const decided = failed(
+            yield* Effect.exit(source.decide({ ...deciding, model }, decideArgs, yield* dispatch()))
+          );
+          assert.deepStrictEqual(decided.details, { sent: false, reason: "model" }, model);
+        }
+        assert.strictEqual(fake.sent.length, 0);
+        // A variant that only routes, or a catalog entry, goes as named.
+        for (const model of [
+          "liquid/lfm-2.5-2.6b:free",
+          "openai/gpt-5-mini:nitro",
+          "openai/gpt-5-mini:floor",
+          "openai/gpt-5-mini:exacto"
+        ])
+          yield* source.generate({ ...target, model }, generateArgs(), yield* dispatch());
+        assert.deepStrictEqual(
+          fake.sent.map((request) => request.body.model),
+          [
+            "liquid/lfm-2.5-2.6b:free",
+            "openai/gpt-5-mini:nitro",
+            "openai/gpt-5-mini:floor",
+            "openai/gpt-5-mini:exacto"
+          ]
+        );
+      })
+  );
+
   it.effect("finishes each way the answer says, from its own fields before any decode", () =>
     Effect.gen(function* () {
       // Each case's code, and for `source_unavailable` its reason, so `answer`, `stopped` and
@@ -321,11 +438,10 @@ describe("OpenRouter text calls", () => {
         ],
         // An error the body reports, on the choice beside partial content or alone at its top.
         [
-          "an error on the choice beside partial content",
+          "an error on the choice beside content that finished",
           completion(
             { content: "partial output..." },
             {
-              finish_reason: "error",
               error: {
                 code: 502,
                 message: "Provider disconnected mid-stream",
@@ -378,7 +494,93 @@ describe("OpenRouter text calls", () => {
           completion({ content: "Hi" }, { finish_reason: "end_turn" }),
           generateArgs(),
           "source_unavailable",
-          "stopped"
+          "answer"
+        ],
+        // A finished answer whose message isn't the assistant's, or whose markers are broken, is
+        // no answer, however readable its content.
+        [
+          "a message from the user",
+          completion({ content: "Hi", role: "user" }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "a message with no role",
+          completion({ content: "Hi", role: undefined }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "a refusal that isn't text",
+          completion({ content: "Hi", refusal: 5 }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "a refusal that is an object",
+          completion({ content: "Hi", refusal: { reason: "x" } }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "tool calls on a finished answer",
+          completion({
+            content: "Hi",
+            tool_calls: [
+              { id: "call_1", type: "function", function: { name: "f", arguments: "{}" } }
+            ]
+          }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "tool calls that aren't a list",
+          completion({ content: "Hi", tool_calls: "f" }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "a scalar error at the top",
+          completion({ content: "Hi" }, {}, { error: "boom" }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "a number for an error at the top",
+          completion({ content: "Hi" }, {}, { error: 500 }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "a scalar error on the choice",
+          completion({ content: "Hi" }, { error: true }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        // A readable refusal or cut-off stays one beside a broken marker.
+        [
+          "a refusal beside a scalar error",
+          completion({ content: null, refusal: "I can't help with that." }, {}, { error: "boom" }),
+          generateArgs(),
+          "model_refused"
+        ],
+        [
+          "a cut-off beside tool calls",
+          completion(
+            { content: "Order", tool_calls: [{ id: "c", type: "function" }] },
+            { finish_reason: "length" }
+          ),
+          generateArgs(),
+          "output_truncated"
         ],
         // A body that doesn't say how it ended, or holds no one choice, is no answer.
         [
@@ -735,7 +937,11 @@ describe("OpenRouter decision calls", () => {
           decideArgs,
           yield* dispatch()
         );
-        assert.deepInclude(answer.answers.team as object, { choice: "billing" });
+        // Each probability scaled by the sum, 0.99, so the two make 1.
+        assert.deepStrictEqual(answer.answers.team, {
+          choice: "billing",
+          probabilities: { billing: 0.5 / 0.99, technical: 0.49 / 0.99 }
+        });
         const off = provider(() =>
           decisions({
             ...answered,
@@ -753,6 +959,9 @@ describe("OpenRouter decision calls", () => {
     Effect.gen(function* () {
       const cases: ReadonlyArray<readonly [string, Response]> = [
         ["no answers", decisions(undefined)],
+        // Answers beside an error marker Patchy can't read are no answer.
+        ["answers beside a scalar error", decisions(answered, { error: "boom" })],
+        ["answers beside a number for an error", decisions(answered, { error: 502 })],
         ["answers as a list", decisions([team, urgency, angry])],
         ["a question left unanswered", decisions({ team, urgency })],
         ["an answer that isn't one", decisions({ team, urgency, angry: null })],
@@ -1018,6 +1227,60 @@ describe("OpenRouter refusals", () => {
           { sent: true },
           undefined
         ],
+        // A moderation flag, as the errors page gives its metadata, with no typed code.
+        [
+          "a moderation flag",
+          json(
+            error(403, "Your input was flagged.", {
+              reasons: ["harassment"],
+              flagged_input: "the flagged words",
+              provider_name: "OpenAI",
+              model_slug: "openai/gpt-5-mini"
+            }),
+            403
+          ),
+          "model_refused",
+          { sent: true },
+          undefined
+        ],
+        // Generation stopped at the cap, reported as an error.
+        [
+          "the cap reached, reported as an error",
+          json(
+            error(400, "Generation stopped at the output token limit.", {
+              error_type: "max_tokens_exceeded"
+            }),
+            400
+          ),
+          "output_truncated",
+          { sent: true, maxOutputTokens: 200 },
+          undefined
+        ],
+        [
+          "another typed 400",
+          json(
+            error(400, "The context window is full.", { error_type: "context_length_exceeded" }),
+            400
+          ),
+          "invalid_request",
+          { sent: true, reason: "provider", upstreamStatus: 400 },
+          undefined
+        ],
+        // No endpoint takes every parameter sent, the cap or the structured output.
+        [
+          "no endpoint meeting the routing requirements",
+          json(error(503, "No endpoints found that can handle the requested parameters."), 503),
+          "source_unavailable",
+          { sent: true, reason: "provider", upstreamStatus: 503 },
+          undefined
+        ],
+        [
+          "no endpoint meeting the routing requirements, as a 404",
+          json(error(404, "No endpoints found that can handle the requested parameters."), 404),
+          "invalid_request",
+          { sent: true, reason: "provider", upstreamStatus: 404 },
+          undefined
+        ],
         // Any other 403 is the rules set on OpenRouter for the key, never the key itself.
         [
           "a guardrail's check",
@@ -1198,6 +1461,8 @@ describe("OpenRouter refusals", () => {
         });
       const forbidden = yield* said(403);
       assert.include(forbidden, "guardrail");
+      assert.include(forbidden, "permissions");
+      assert.include(forbidden, "workspace");
       assert.notInclude(forbidden, "replace");
       // A 401 is still the key's.
       assert.include(yield* said(401), "Ask an admin to replace it.");
@@ -1278,7 +1543,9 @@ describe("OpenRouter at the fake", () => {
           });
         const value = yield* ask("Refund the double charge", { output: typed });
         assert.isTrue(Exit.isSuccess(value), String(value));
+        // The fake's refusal says so on its message alone, and its filter in its finish alone.
         assert.deepInclude(failed(yield* ask("Help [fake:refuse]")), { code: "model_refused" });
+        assert.deepInclude(failed(yield* ask("Help [fake:filter]")), { code: "model_refused" });
         assert.deepInclude(failed(yield* ask("Help [fake:blocked]")), { code: "model_refused" });
         const rate = failed(yield* ask("Help [fake:rate]"));
         assert.deepInclude(rate, { code: "source_rate_limited", retryAfterSeconds: 7 });
@@ -1293,6 +1560,7 @@ describe("OpenRouter at the fake", () => {
             ["/api/v1/chat/completions", 200],
             ["/api/v1/chat/completions", 200],
             ["/api/v1/chat/completions", 200],
+            ["/api/v1/chat/completions", 200],
             ["/api/v1/chat/completions", 403],
             ["/api/v1/chat/completions", 429],
             ["/api/v1/chat/completions", 403]
@@ -1303,7 +1571,7 @@ describe("OpenRouter at the fake", () => {
           for (const header of ["http-referer", "x-title", "x-openrouter-title", "traceparent"])
             assert.notInclude(entry.headers, header);
           assert.includeMembers(
-            ["max_completion_tokens", "messages", "model", "response_format"],
+            ["max_tokens", "messages", "model", "plugins", "provider", "response_format"],
             [...entry.bodyKeys]
           );
         }

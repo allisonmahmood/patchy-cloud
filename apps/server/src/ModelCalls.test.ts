@@ -1138,11 +1138,14 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
             assert.include(entry.headers, "authorization");
             for (const header of ["http-referer", "x-title", "x-openrouter-title", "traceparent"])
               assert.notInclude(entry.headers, header);
+            // A text call routes only to an endpoint taking every parameter sent, its web plugin
+            // off; a decision names neither.
+            const chat = entry.path === "/api/v1/chat/completions";
+            assert.strictEqual(entry.bodyKeys.includes("provider"), chat, entry.path);
+            assert.strictEqual(entry.bodyKeys.includes("plugins"), chat, entry.path);
             for (const key of [
-              "provider",
               "models",
               "route",
-              "plugins",
               "user",
               "session_id",
               "trace",

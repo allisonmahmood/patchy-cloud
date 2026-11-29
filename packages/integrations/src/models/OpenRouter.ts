@@ -54,6 +54,7 @@ import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Errors from "./Errors.js";
+import * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
 import type * as Source from "./Source.js";
 import * as Wire from "./Wire.js";
@@ -80,14 +81,23 @@ const usageOf = (usage: unknown, input: string, output: string): ModelUsage => {
 interface Reported {
   readonly type: string | undefined;
 }
-/** The typed code of an error object, `metadata.error_type`, where it has one. */
-const typeOf = (error: Readonly<Record<string, unknown>>) =>
-  isRecord(error.metadata) && typeof error.metadata.error_type === "string"
-    ? error.metadata.error_type
+/**
+ * What kind of error an error object is: its typed code, `metadata.error_type`, or, for a
+ * moderation flag, which the errors page gives metadata of its own (`reasons`, `flagged_input`)
+ * and no typed code, `moderation`. None of the metadata's values is kept.
+ */
+const typeOf = (error: Readonly<Record<string, unknown>>) => {
+  const metadata = isRecord(error.metadata) ? error.metadata : {};
+  if (typeof metadata.error_type === "string") return metadata.error_type;
+  return Array.isArray(metadata.reasons) && typeof metadata.flagged_input === "string"
+    ? "moderation"
     : undefined;
+};
 
-/** The typed codes of the model, or a filter run beside it, declining the request. */
-const declined = new Set(["refusal", "content_policy_violation"]);
+/** The kinds of the model, a filter run beside it, or moderation declining the request. */
+const declined = new Set(["refusal", "content_policy_violation", "moderation"]);
+/** A field that is absent or null, as the reference lets an answer leave one. */
+const unset = (value: unknown) => value === undefined || value === null;
 /**
  * An error a 2xx answer reports: the model or a filter declining, every provider rate limiting
  * it, or the provider failing to answer.
@@ -132,7 +142,8 @@ const refusals = {
   quota: (status: number, error: Wire.Refusal | undefined) =>
     (status === 402 && error?.code !== IN_FLIGHT) ||
     (status === 403 && budgets.has(error?.code ?? "")),
-  // The model or a filter declining is a 403 of its own typed code, whatever the provider said.
+  // The model, a filter or moderation declining is a 403 of its own kind, whatever the provider
+  // said.
   filtered: (status: number, error: Wire.Refusal | undefined) =>
     status === 403 && declined.has(error?.type ?? ""),
   // The in-flight budget waits as a rate does; any other 403 is the rules set on OpenRouter for
@@ -162,10 +173,33 @@ interface Chat {
   readonly error: Reported | undefined;
   /** Whether the message says it refused. */
   readonly refused: boolean;
-  /** The message's `content`, when it is a string. */
+  /** The message's text: its `content` string, or its text parts in order. */
   readonly content: string | undefined;
+  /**
+   * Whether the answer holds what no finished answer can: a message that isn't the assistant's,
+   * a refusal or an error that isn't one, or tool calls, which Patchy never offers.
+   */
+  readonly broken: boolean;
   readonly usage: ModelUsage;
 }
+
+/**
+ * A message's text: its `content` as a string, or, as a list of parts, its `text` parts in order,
+ * passing over parts of other types; none when a part isn't one (an object with a non-empty
+ * string `type`, a text part with its text).
+ */
+const textOf = (content: unknown): string | undefined => {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return undefined;
+  let text = "";
+  for (const part of content) {
+    if (!isRecord(part) || typeof part.type !== "string" || part.type === "") return undefined;
+    if (part.type !== "text") continue;
+    if (typeof part.text !== "string") return undefined;
+    text += part.text;
+  }
+  return text;
+};
 
 const chat: Wire.Reading<Chat> = {
   ...refusals,
@@ -176,12 +210,20 @@ const chat: Wire.Reading<Chat> = {
     const choices = Array.isArray(whole.choices) ? whole.choices : [];
     const choice = choices.length === 1 && isRecord(choices[0]) ? choices[0] : undefined;
     const message = choice !== undefined && isRecord(choice.message) ? choice.message : undefined;
-    const error = [whole.error, choice?.error].find(isRecord);
+    const errors = [whole.error, choice?.error];
+    const error = errors.find(isRecord);
     return {
       finish: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined,
       error: error === undefined ? undefined : { type: typeOf(error) },
       refused: typeof message?.refusal === "string" && message.refusal !== "",
-      content: typeof message?.content === "string" ? message.content : undefined,
+      content: textOf(message?.content),
+      broken:
+        (message !== undefined && message.role !== "assistant") ||
+        (message !== undefined && !unset(message.refusal) && typeof message.refusal !== "string") ||
+        (message !== undefined &&
+          !unset(message.tool_calls) &&
+          !(Array.isArray(message.tool_calls) && message.tool_calls.length === 0)) ||
+        errors.some((marker) => !unset(marker) && !isRecord(marker)),
       usage: usageOf(whole.usage, "prompt_tokens", "completion_tokens")
     };
   },
@@ -191,7 +233,8 @@ const chat: Wire.Reading<Chat> = {
 /**
  * How a text answer ended, from its own fields: `undefined` when the model finished. A refusal
  * answers first, then an error the body reports, then `finish_reason`. An answer whose choice
- * gives no reason is no answer Patchy reads.
+ * gives no reason, or one OpenRouter doesn't document, or that finished holding what a finished
+ * answer can't, is no answer Patchy reads.
  */
 const ending = (
   answer: Chat | undefined,
@@ -203,19 +246,20 @@ const ending = (
   if (answer.error !== undefined) return reported(answer.error, usage);
   switch (answer.finish) {
     case "stop":
-      return undefined;
+      return answer.broken
+        ? new Errors.Unavailable({ reason: "answer", sent: true, usage })
+        : undefined;
     case "content_filter":
       return new Errors.Refused({ usage });
     case "length":
       return new Errors.OutputTruncated({ maxOutputTokens, usage });
     case "error":
       return new Errors.Unavailable({ reason: "provider", sent: true, usage });
-    case undefined:
-    case "":
-      return new Errors.Unavailable({ reason: "answer", sent: true, usage });
-    default:
-      // A tool call, which Patchy never offers, or a reason OpenRouter doesn't normalize.
+    case "tool_calls":
+      // A tool call, which Patchy never offers.
       return new Errors.Unavailable({ reason: "stopped", sent: true, usage });
+    default:
+      return new Errors.Unavailable({ reason: "answer", sent: true, usage });
   }
 };
 
@@ -225,6 +269,8 @@ const ending = (
 interface Decided {
   readonly answers: Readonly<Record<string, unknown>> | undefined;
   readonly error: Reported | undefined;
+  /** Whether it holds an error marker that isn't an error object. */
+  readonly broken: boolean;
   readonly usage: ModelUsage;
 }
 
@@ -236,6 +282,7 @@ const decisions: Wire.Reading<Decided> = {
     return {
       answers: isRecord(whole.answers) ? whole.answers : undefined,
       error: isRecord(whole.error) ? { type: typeOf(whole.error) } : undefined,
+      broken: !unset(whole.error) && !isRecord(whole.error),
       usage: usageOf(whole.usage, "input_tokens", "output_tokens")
     };
   },
@@ -395,11 +442,20 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
           : [{ role: "system" as const, content: args.instructions }]),
         { role: "user" as const, content: Wire.inputText(args.input) }
       ];
+      // A model whose variant searches the web is never sent, whatever mapped it.
+      if (Models.searching(target.model))
+        return yield* new Errors.Unavailable({ reason: "model", sent: false });
       const wire: Wire.Wire<E, Chat> = {};
-      // The cap in the field the reference gives it; it names `max_tokens` deprecated.
+      // The cap in `max_tokens`, which most endpoints advertise, made binding by routing only to
+      // an endpoint that takes every parameter sent; the web plugin off, as an account's default
+      // may have it on.
       const model = OpenAiCompatLanguageModel.layer({
         model: target.model,
-        config: { max_completion_tokens: args.maxOutputTokens }
+        config: {
+          max_tokens: args.maxOutputTokens,
+          provider: { require_parameters: true },
+          plugins: [{ id: "web", enabled: false }]
+        }
       }).pipe(
         Layer.provide(
           OpenAiCompatClient.layer({
@@ -414,6 +470,16 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
       ): Effect.Effect<ModelsGenerated, Errors.CallError | E> => {
         const usage = chat.usage(wire.envelope);
         if (wire.status !== undefined) dispatch.attempt.usage = usage;
+        // Generation stopped at the cap, reported as an invalid request.
+        if (
+          wire.refused === undefined &&
+          wire.oversized === undefined &&
+          wire.status === 400 &&
+          wire.error?.type === "max_tokens_exceeded"
+        )
+          return Effect.fail(
+            new Errors.OutputTruncated({ maxOutputTokens: args.maxOutputTokens, usage })
+          );
         const unread = Wire.unanswered(exit, wire, dispatch.attempt, chat);
         if (unread !== undefined) return Effect.fail(unread);
         const ended = ending(wire.envelope, args.maxOutputTokens);
@@ -463,6 +529,8 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
     dispatch: Source.Dispatch<E>
   ): Effect.Effect<ModelsDecided, Errors.CallError | E> =>
     Effect.gen(function* () {
+      if (Models.searching(target.model))
+        return yield* new Errors.Unavailable({ reason: "model", sent: false });
       const entries = Object.entries(args.questions);
       const definition = yield* Effect.try({
         try: () =>
@@ -531,6 +599,8 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
       dispatch.attempt.usage = usage;
       const error = wire.envelope?.error;
       if (error !== undefined) return yield* reported(error, usage);
+      if (wire.envelope?.broken === true)
+        return yield* new Errors.Unavailable({ reason: "answer", sent: true, usage });
       if (!answeredAsAsked(wire.envelope, args.questions))
         return yield* new Errors.Unavailable({ reason: "answer", sent: true, usage });
       const answers: Record<string, ModelAnswer> = {};

@@ -461,8 +461,10 @@ const respondChat = (body: ChatBody, mode: string) => {
           .map((word) => word.slice(0, 24))
           .join(" ")}".`;
   if (mode === "huge") text = "x".repeat(1024 * 1024 + 1);
+  // A refusal says so on its message alone, and a filter in its finish reason alone, so each is
+  // read on its own.
   const finish =
-    mode === "refuse" || mode === "filter"
+    mode === "filter"
       ? "content_filter"
       : mode === "stop"
         ? "tool_calls"
