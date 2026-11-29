@@ -1486,7 +1486,7 @@ export const registry = {
     unit: "milliseconds",
     scope: "host",
     measure:
-      "How long one day count may take, from waiting for a database connection to its statement's end; past it the count is dropped and recorded as a `model_count` event, its call unaffected",
+      "When a day count's write is cancelled, after it began waiting for a database connection; the cancelled count is recorded as a `model_count` event, its call unaffected, and its connection is released once the cancellation lands",
     refusal: null,
     overridable: false
   },

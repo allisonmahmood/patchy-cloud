@@ -268,20 +268,22 @@ the columns unread.
 
 Each attempt the host records as a `model` event, published or dev, is counted
 on its role's UTC day, by the database's clock, in `model_role_days`: its calls,
-those with no answer, the tokens providers reported, and how many calls they
-reported no count for. A published call is counted against the role its alias
+those with no answer, the tokens providers reported in and out, and, for each
+side, how many calls they reported no count for. A published call is counted against the role its alias
 declares, as its row is; a dev call against the role the door read for it, so a
 call naming no role of the company counts nothing, and the statement writes only
 an id that is one of the company's roles. The count runs off the call's path,
 once the call has settled, in one lane per host process:
 `models.counts.inFlight` writers (2), each holding one platform database
-connection for at most `models.counts.deadline` (2 s) from waiting for it to the
-statement's end, and `models.counts.waiting` counts (256) waiting for them. A
-count past the backlog or the deadline, or one the database refuses, is lost and
-never the call: it is a `model_count` wide event with the company, the role and
-`code` `dropped`, `timeout` or `failed`, and no content, so a day that reads low
-shows why. When a host stops, the counts still waiting are written within one
-deadline, best effort. A company's first count of a role's day drops the
+connection, and `models.counts.waiting` counts (256) waiting for them.
+`models.counts.deadline` (2 s) after a count began waiting for its connection,
+its write is cancelled; the driver releases the connection once the cancellation
+lands, which can take longer. A count past the backlog, a cancelled one, or one
+the database refuses is lost and never the call: it is a `model_count` wide
+event with the company, the role and `code` `dropped`, `timeout` or `failed`,
+and no content, so a day that reads low shows why. When a host stops, the lane
+takes no more counts and drops those still waiting, each said `dropped`, so it
+never holds more than its writers' connections; a restart can lose a few counts. A company's first count of a role's day drops the
 company's days older than the Models page's 7, so a company keeps at most a
 week of rows a role, however long it has been quiet; a role's rows go with it.
 `0050_model_role_days` creates the table, its foreign key on `model_roles`

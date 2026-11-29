@@ -194,10 +194,15 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
       );
       const deadline = Math.min(ceiling, input.expiresAt);
-      // Attribute the call only to a model role of the token's company: another company's id,
-      // or another integration's connection, is neither recorded nor confirmed.
+      // Attribute the call only to a model role of the token's company under the handle it
+      // named: another company's id, another integration's connection, or a role named by
+      // another's handle is neither recorded nor confirmed, as it isn't counted.
       const connectionId = yield* connections.get(identity.company.id, input.connection.id).pipe(
-        Effect.map((found): string | null => (found.integration === "models" ? found.id : null)),
+        Effect.map((found): string | null =>
+          found.integration === "models" && found.handle === input.connection.handle
+            ? found.id
+            : null
+        ),
         Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(null) }),
         Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
       );

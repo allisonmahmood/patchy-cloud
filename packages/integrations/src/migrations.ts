@@ -241,8 +241,8 @@ export const migrations: Migrations = {
   ),
   // Each model role's calls for one UTC day by the database's clock, as the Models page shows a
   // role's last seven: every attempt Patchy counted, those that returned no answer, the tokens
-  // providers reported, and how many calls a provider reported no count for. Never what was sent
-  // or what came back. A company's first call of a role's day drops the company's days older
+  // providers reported in and out, and, for each side, how many calls a provider reported no
+  // count for. Never what was sent or what came back. A company's first call of a role's day drops the company's days older
   // than the page shows, and a role's rows go with it, through its `model_roles` row, so no row
   // names anything but a role. A new table the release before this one never reads; a rollback
   // leaves it unread.
@@ -260,7 +260,10 @@ export const migrations: Migrations = {
       failures INTEGER NOT NULL CHECK (failures >= 0 AND failures <= calls),
       input_tokens BIGINT NOT NULL CHECK (input_tokens >= 0),
       output_tokens BIGINT NOT NULL CHECK (output_tokens >= 0),
-      unreported INTEGER NOT NULL CHECK (unreported >= 0 AND unreported <= calls),
+      input_unreported INTEGER NOT NULL
+        CHECK (input_unreported >= 0 AND input_unreported <= calls),
+      output_unreported INTEGER NOT NULL
+        CHECK (output_unreported >= 0 AND output_unreported <= calls),
       PRIMARY KEY (company_id, role_id, day)
     )`,
     `SET LOCAL lock_timeout TO DEFAULT`

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import * as WideEvents from "@patchy/analytics/wide-events";
+import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -16,8 +17,9 @@ import * as Counts from "./Counts.js";
 /**
  * The host's count lane, with one writer, room for one count waiting and a 200 ms deadline: a
  * held write holds one writer and no more, an offer never waits, a count past the backlog is
- * dropped and said, as are one past its deadline and one the database refuses, and what still
- * waits when the host stops is written.
+ * dropped and said, as is one cancelled at its deadline and one the database refuses; and when
+ * the host stops, at once whatever its writers hold, what still waits is dropped and said, no
+ * write beginning beyond the writers.
  */
 
 /** What the lane's writer does with a count: the store's own write unless a test says else. */
@@ -115,73 +117,159 @@ const written = Seen.use(({ written }) => Queue.take(written)).pipe(
     orElse: () => Effect.die(new Error("No count was written."))
   })
 );
-/** A write that says it began, then holds until released. */
-const held = Effect.gen(function* () {
-  const entered = yield* Deferred.make<void>();
+/** Writes that say each time one begins, then hold until released, or forever. */
+const holding = Effect.gen(function* () {
+  const entered = yield* Queue.unbounded<void>();
   const release = yield* Deferred.make<void>();
   writing.next = () =>
-    Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)));
-  return { entered, release };
+    Queue.offer(entered, undefined).pipe(Effect.andThen(Deferred.await(release)));
+  return { entered: Queue.take(entered), release: Deferred.succeed(release, undefined) };
 });
+/**
+ * One test's lane state from nothing: no write injected, no peak, nothing seen yet; and, however
+ * the test ends, no write left injected for the next.
+ */
+const fresh = <A, E, R>(test: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const { writing: at, written, events } = yield* Seen;
+    delete writing.next;
+    at.most = at.now;
+    yield* Queue.clear(written);
+    yield* Queue.clear(events);
+    return yield* test;
+  }).pipe(Effect.ensuring(Effect.sync(() => void delete writing.next)));
+/**
+ * A lane of its own, with `limits`, which the test stops by closing `scope`. It is made in an
+ * uninterruptible region, as a layer may be built: stopping it still ends its writes at once.
+ */
+const lane = (scope: Scope.Scope, limits: Record<string, number>) =>
+  Counts.make.pipe(
+    Effect.uninterruptible,
+    Scope.provide(scope),
+    Effect.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({ PATCHY_LIMITS_JSON: JSON.stringify(limits) })
+      )
+    )
+  );
 
 it.layer(parts, { excludeTestServices: true })("the host's count lane", (it) => {
   it.effect(
     "holds one writer for a held write, drops a count past its backlog and says so, and never makes an offer wait",
     () =>
-      Effect.scoped(
+      fresh(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const counts = yield* Counts.make;
+            const { entered, release } = yield* holding;
+            yield* counts.count(count("role_first"));
+            yield* entered;
+            // The writer is held: one count waits, and the next has no room.
+            yield* counts.count(count("role_second"));
+            yield* counts.count(count("role_third"));
+            assert.deepInclude(yield* missed, {
+              type: "model_count",
+              companyId: "cmp_counts",
+              roleId: "role_third",
+              outcome: "failure",
+              code: "dropped"
+            });
+            // Released, the held count lands, then the one that waited, with the store's own write.
+            delete writing.next;
+            yield* release;
+            assert.strictEqual((yield* written).roleId, "role_first");
+            assert.strictEqual((yield* written).roleId, "role_second");
+            assert.strictEqual((yield* Seen).writing.most, 1);
+          })
+        )
+      )
+  );
+
+  it.effect(
+    "cancels a write at its deadline, and says so, as it says one the database refused",
+    () =>
+      fresh(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const counts = yield* Counts.make;
+            const { entered } = yield* holding;
+            yield* counts.count(count("role_slow"));
+            yield* entered;
+            assert.deepInclude(yield* missed, { roleId: "role_slow", code: "timeout" });
+            // Cancelled, it holds the writer no longer.
+            assert.strictEqual((yield* Seen).writing.now, 0);
+            writing.next = () => Effect.fail(new ConnectionStore.ModelsUnavailable({}));
+            yield* counts.count(count("role_refused"));
+            assert.deepInclude(yield* missed, { roleId: "role_refused", code: "failed" });
+          })
+        )
+      )
+  );
+
+  it.effect(
+    "stops at once with both writers held, dropping what waits and saying so, never past two writes",
+    () =>
+      fresh(
         Effect.gen(function* () {
-          const counts = yield* Counts.make;
-          const { entered, release } = yield* held;
-          yield* counts.count(count("role_first"));
-          yield* Deferred.await(entered);
-          // The writer is held: one count waits, and the next has no room.
-          yield* counts.count(count("role_second"));
-          yield* counts.count(count("role_third"));
-          const event = yield* missed;
-          assert.deepInclude(event, {
-            type: "model_count",
-            companyId: "cmp_counts",
-            roleId: "role_third",
-            outcome: "failure",
-            code: "dropped"
+          const { writing: at, written } = yield* Seen;
+          // Two writers and room for two, as production has two writers; a deadline far off,
+          // so only stopping the lane can end the held writes.
+          const scope = yield* Scope.make();
+          const counts = yield* lane(scope, {
+            "models.counts.inFlight": 2,
+            "models.counts.waiting": 2,
+            "models.counts.deadline": 60_000
           });
-          // Released, the held count lands, then the one that waited, with the store's own write.
-          delete writing.next;
-          yield* Deferred.succeed(release, undefined);
-          assert.strictEqual((yield* written).roleId, "role_first");
-          assert.strictEqual((yield* written).roleId, "role_second");
-          assert.strictEqual((yield* Seen).writing.most, 1);
+          const { entered } = yield* holding;
+          yield* counts.count(count("role_held_1"));
+          yield* counts.count(count("role_held_2"));
+          yield* entered;
+          yield* entered;
+          yield* counts.count(count("role_waiting_1"));
+          yield* counts.count(count("role_waiting_2"));
+          const stopping = yield* Clock.currentTimeMillis;
+          yield* Scope.close(scope, Exit.void);
+          assert.isBelow((yield* Clock.currentTimeMillis) - stopping, 1_000);
+          // Each waiting count is said dropped, and one offered after is refused and said too.
+          assert.deepInclude(yield* missed, { roleId: "role_waiting_1", code: "dropped" });
+          assert.deepInclude(yield* missed, { roleId: "role_waiting_2", code: "dropped" });
+          yield* counts.count(count("role_late"));
+          assert.deepInclude(yield* missed, { roleId: "role_late", code: "dropped" });
+          // No write began past the two writers, before or while stopping, and none landed.
+          assert.strictEqual(at.most, 2);
+          assert.strictEqual(at.now, 0);
+          assert.strictEqual(yield* Queue.size(written), 0);
         })
       )
   );
 
-  it.effect("says a count was missed past its deadline, and when the database refused it", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const counts = yield* Counts.make;
-        yield* held;
-        yield* counts.count(count("role_slow"));
-        assert.deepInclude(yield* missed, { roleId: "role_slow", code: "timeout" });
-        writing.next = () => Effect.fail(new ConnectionStore.ModelsUnavailable({}));
-        yield* counts.count(count("role_refused"));
-        assert.deepInclude(yield* missed, { roleId: "role_refused", code: "failed" });
-        delete writing.next;
-      })
-    )
-  );
-
-  it.effect("writes what still waits when the host stops", () =>
-    Effect.gen(function* () {
-      const scope = yield* Scope.make();
-      const counts = yield* Counts.make.pipe(Scope.provide(scope));
-      const { entered } = yield* held;
-      yield* counts.count(count("role_held"));
-      yield* Deferred.await(entered);
-      yield* counts.count(count("role_waiting"));
-      writing.next = () => Effect.void;
-      yield* Scope.close(scope, Exit.void);
-      assert.strictEqual((yield* written).roleId, "role_waiting");
-      delete writing.next;
-    })
+  it.effect(
+    "stops within one deadline while a write is held past an earlier one, dropping what waits",
+    () =>
+      fresh(
+        Effect.gen(function* () {
+          const { writing: at } = yield* Seen;
+          const scope = yield* Scope.make();
+          const counts = yield* lane(scope, {
+            "models.counts.inFlight": 1,
+            "models.counts.waiting": 1,
+            "models.counts.deadline": 1_000
+          });
+          const { entered } = yield* holding;
+          // The first write is held past its deadline and cancelled; the next is held in turn.
+          yield* counts.count(count("role_stalled"));
+          yield* entered;
+          yield* counts.count(count("role_next"));
+          assert.deepInclude(yield* missed, { roleId: "role_stalled", code: "timeout" });
+          yield* entered;
+          yield* counts.count(count("role_queued"));
+          const stopping = yield* Clock.currentTimeMillis;
+          yield* Scope.close(scope, Exit.void);
+          assert.isBelow((yield* Clock.currentTimeMillis) - stopping, 1_000);
+          assert.deepInclude(yield* missed, { roleId: "role_queued", code: "dropped" });
+          assert.strictEqual(at.most, 1);
+          assert.strictEqual(at.now, 0);
+        })
+      )
   );
 });
