@@ -425,10 +425,10 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
     return yield* invalid(
       `models/${unserved.handle} is a ${unserved.kind} role on ${unserved.provider}, which has no ${unserved.kind} models.`
     );
-  // `up` writes roles straight into the database, so the store's own check on a model id is
-  // made here.
+  // `up` writes roles straight into the database, so the store's check on an OpenRouter model's
+  // id is made here; other providers' ids load as they always have.
   const misnamed = (scenario.models ?? []).find(
-    (role) => !Models.names(role.provider ?? "openai", role.model)
+    (role) => role.provider === "openrouter" && !Models.names(role.provider, role.model)
   );
   if (misnamed !== undefined)
     return yield* invalid(
