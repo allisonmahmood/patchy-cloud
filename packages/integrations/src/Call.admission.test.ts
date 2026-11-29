@@ -260,6 +260,20 @@ const cases: ReadonlyArray<Case> = [
     slot: Effect.map(GithubSource.Source, (source) => source.withSlot("1", 60_000))
   }
 ];
+/** The snapshot a call through `provider` plans against; Attio's stands in where none is read. */
+const snapshotOf = (provider: Case): ConnectionStore.Metadata =>
+  provider.name === "Notion"
+    ? {
+        integration: "notion",
+        snapshot: {
+          workspace: notion.display.workspace,
+          botId: "bot",
+          access: "write",
+          dataSources: [],
+          exclusions: []
+        }
+      }
+    : { integration: "attio", snapshot: attioSnapshot };
 it.layer(services)("shared read admission", (it) => {
   it.effect("GitHub refuses a cooldown before the wait, and again once the call is admitted", () =>
     Effect.gen(function* () {
@@ -444,7 +458,7 @@ it.layer(services)("shared read admission", (it) => {
           const store = ConnectionStore.ConnectionStore.of({
             ...base,
             get: () => Effect.succeed(provider.connection),
-            snapshot: () => Effect.succeed({ integration: "attio", snapshot: attioSnapshot }),
+            snapshot: () => Effect.succeed(snapshotOf(provider)),
             poolCredentials: () =>
               Effect.suspend(() => {
                 decrypts++;
@@ -506,19 +520,7 @@ it.layer(services)("shared read admission", (it) => {
                         )
                       : Deferred.succeed(loaded, undefined).pipe(Effect.as(current))
                   ),
-                snapshot: () =>
-                  provider.name === "Notion"
-                    ? Effect.succeed({
-                        integration: "notion" as const,
-                        snapshot: {
-                          workspace: notion.display.workspace,
-                          botId: "bot",
-                          access: "write" as const,
-                          dataSources: [],
-                          exclusions: []
-                        }
-                      })
-                    : Effect.succeed({ integration: "attio", snapshot: attioSnapshot }),
+                snapshot: () => Effect.succeed(snapshotOf(provider)),
                 poolCredentials: () =>
                   Effect.suspend(() => {
                     decrypts++;
