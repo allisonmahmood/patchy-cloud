@@ -21,6 +21,7 @@ import {
   Conflict,
   CurrentIdentity,
   decodeBody,
+  decodesIntegration,
   DescriptionRequest,
   ForceRequest,
   type MalformedBody,
@@ -292,6 +293,23 @@ const shareFailures = {
     }),
   ConnectionStorageFailed: Effect.die
 };
+
+/**
+ * Guests can't open the patch, as the wire names the reason, to a caller that decodes it. A model
+ * role's `connection_blocked` names an integration only a caller that says it decodes `models`
+ * can read, so any other, such as a CLI that doesn't name `models`, gets its words in a 400 every
+ * CLI reads; so does a sharer who can't read the role, whose words name none.
+ */
+const guestsUnavailable = (
+  error: GuestGrants.GuestsUnavailable,
+  decodes: string | ReadonlyArray<string> | undefined
+) =>
+  error.unnamed === true ||
+  (error.reason.code === "connection_blocked" &&
+    error.reason.integration === "models" &&
+    !decodesIntegration(decodes, "models"))
+    ? Effect.succeed(refuse(BadRequest, { ok: false, error: error.message }))
+    : shareFailures.GuestsUnavailable(error);
 
 /** A log page stops before passing this many bytes, so one noisy patch can't flood an agent. */
 const LOG_PAGE_BYTES = 2 * 1024 * 1024;
@@ -1295,7 +1313,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
           });
         })
       )
-      .handleRaw("addGuest", ({ params }) =>
+      .handleRaw("addGuest", ({ params, query }) =>
         Effect.gen(function* () {
           const identity = yield* CurrentIdentity;
           const payload = yield* readBody(maxShareBodyBytes).pipe(
@@ -1303,13 +1321,21 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
             Effect.catchTags(bodyFailures)
           );
           if (HttpServerResponse.isHttpServerResponse(payload)) return payload;
+          // The bearer acts as the owner, never as an admin, so a blocking role is named by the
+          // owner's audience alone; the browser's Share dialog names it to an admin.
           const shared = yield* guestGrants
             .share({
               patchId: params.patchId,
               actor: { userId: identity.user.id, admin: false },
               email: payload.email
             })
-            .pipe(Effect.catchTags({ ...managerFailures, ...shareFailures }));
+            .pipe(
+              Effect.catchTags({
+                ...managerFailures,
+                ...shareFailures,
+                GuestsUnavailable: (error) => guestsUnavailable(error, query.integrations)
+              })
+            );
           if (HttpServerResponse.isHttpServerResponse(shared)) return shared;
           yield* WideEvents.enrich(Patches.eventFields(shared.patch));
           return new GuestShared({

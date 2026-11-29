@@ -15,7 +15,7 @@ const draw = (
     integration: page.integration,
     spec: page.connect,
     submitted: {},
-    back: "/settings/integrations/connect",
+    back: { label: "Connect an integration", href: "/settings/integrations/connect" },
     ...options
   }).body;
 /** Where each part first appears, which must be in task order. */
@@ -99,10 +99,47 @@ describe("the connect frame", () => {
     expect(html.match(/autofocus/g)).toHaveLength(1);
   });
 
-  it("goes back to Integrations itself while it lists the integrations", () => {
-    const html = draw(AttioPage, { back: "/settings/integrations" });
-    expect(html).toContain('<a class="ph-parent" href="/settings/integrations">');
+  it("goes back to the page it names, Integrations itself while it lists the integrations", () => {
+    const html = draw(AttioPage, {
+      back: { label: "Integrations", href: "/settings/integrations" }
+    });
+    expect(html).toMatch(
+      /<a class="ph-parent" href="\/settings\/integrations">.*Integrations<\/a>/
+    );
     expect(html).toMatch(/href="\/settings\/integrations">Cancel<\/a>/);
+  });
+
+  it("draws an existing integration's connect page byte for byte as main did before its new slots", async () => {
+    // Rendered by main's own frame files at 2d414f89 and kept as they came.
+    for (const [name, page] of [
+      ["attio", AttioPage],
+      ["imap", ImapPage],
+      ["postgres", PostgresPage]
+    ] as const)
+      await expect(draw(page)).toMatchFileSnapshot(`./__baseline__/connect-${name}.html`);
+  });
+
+  it("leaves out Name it where patches never name it, and says Connect where nothing is tested", () => {
+    const spec: ConnectFrame.ConnectSpec = {
+      paste: AttioPage.connect.paste,
+      once: AttioPage.connect.once,
+      checks: false
+    };
+    const html = ConnectFrame.render({
+      integration: AttioPage.integration,
+      spec,
+      submitted: {},
+      back: { label: "Models", href: "/settings/integrations/models" }
+    }).body;
+    expect(html).not.toContain("Name it");
+    expect(html).not.toContain('id="connection-handle"');
+    expect(html).not.toContain("Test and connect");
+    inOrder(html, [
+      "Once connected",
+      '<button class="btn btn-primary" type="submit" data-pending="Connecting…"><span>Connect</span></button>',
+      ">Cancel</a>"
+    ]);
+    expect(ConnectFrame.shows(spec)).toStrictEqual(["key"]);
   });
 
   it("names the handle that was typed, live as it is typed, and lays paired fields on one row", () => {

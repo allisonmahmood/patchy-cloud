@@ -77,7 +77,7 @@ const connectionLines = (result: typeof Connections.Type) => {
   const lines: string[] = [];
   for (const connection of result.connections) {
     lines.push(
-      `${connection.integration}/${connection.handle}  ${connection.description}  ${connection.status}${connection.test === true ? " · test, mail stays in Pidgeon" : ""}${connection.paused === true ? " · needs attention, its password was refused" : ""}${connection.suspended === true ? " · suspended on GitHub" : ""}`,
+      `${connection.integration}/${connection.handle}  ${connection.description}  ${connection.status}${connection.kind === undefined ? "" : ` · ${connection.kind} role`}${connection.test === true ? " · test, mail stays in Pidgeon" : ""}${connection.paused === true ? " · needs attention, its password was refused" : ""}${connection.suspended === true ? " · suspended on GitHub" : ""}`,
       `  ${connection.hint}`
     );
   }
@@ -311,7 +311,10 @@ export const list = Effect.fn("Discovery.list")(function* (
     if (detail !== undefined) {
       const [integration, handle] = yield* connectionName(client, detail);
       const result = yield* client
-        .getIntegrationConnection({ params: { integration, handle } })
+        .getIntegrationConnection({
+          params: { integration, handle },
+          query: { integrations: Api.decodable }
+        })
         .pipe(Effect.catch(refusal));
       return yield* Output.report(encodeConnection(result), connectionDetailLines(result));
     }

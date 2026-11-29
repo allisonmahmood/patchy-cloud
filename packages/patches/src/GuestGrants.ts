@@ -46,13 +46,25 @@ export class AlreadyMember extends Schema.TaggedError<AlreadyMember>()("AlreadyM
   }
 }
 
-/** The patch's current version is one its guests can't open. */
+/**
+ * Why guests can't open a patch, said to someone who may not read the model role that blocks
+ * them, so it names none: nothing a host without Models couldn't say.
+ */
+export const unnamedBlock =
+  "A connection it uses blocks guests. Ask an admin to allow guests on it, or remove it from the patch.";
+
+/**
+ * The patch's current version is one its guests can't open. `unnamed` when the reason is a model
+ * role the sharer can't read, with Models off or outside its audience: the words then name none.
+ */
 export class GuestsUnavailable extends Schema.TaggedError<GuestsUnavailable>()(
   "GuestsUnavailable",
-  { reason: GuestReason }
+  { reason: GuestReason, unnamed: Schema.optionalKey(Schema.Literal(true)) }
 ) {
   override get message() {
-    return warning(this.reason);
+    return this.unnamed === true
+      ? `Guests can't open this patch. ${unnamedBlock}`
+      : warning(this.reason);
   }
 }
 
@@ -585,6 +597,28 @@ export const make = Effect.gen(function* () {
     }
     return [...found.values()];
   }, Effect.catchTags(dieOnSchemaError));
+  /**
+   * Whether a reason names a model role `actor` can't read: any while the store doesn't read
+   * Models, and otherwise one outside their audience, unless they're an admin, who reads every
+   * role on the Models page.
+   */
+  const unreadable = Effect.fn("GuestGrants.unreadable")(function* (
+    reason: GuestReason,
+    version: Version,
+    companyId: string,
+    actor: Patches.Actor
+  ) {
+    if (reason.code !== "connection_blocked" || reason.integration !== "models") return false;
+    if (!connections.integrations.includes("models")) return true;
+    if (actor.admin) return false;
+    const role = Object.values(version.manifest.uses).find(
+      (use) => use.kind === "models" && use.handle === reason.handle
+    );
+    if (role === undefined || role.kind !== "models") return true;
+    return !(yield* connections
+      .canUse(companyId, role.id, actor.userId)
+      .pipe(Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(false) })));
+  });
   const sharedWith = Effect.fn("GuestGrants.sharedWith")(function* (userId: string) {
     const rows = yield* sharedRows(userId);
     const blocked = yield* blockedAmong(rows.map(versionOf));
@@ -658,7 +692,13 @@ export const make = Effect.gen(function* () {
       if (patch.state !== "live") return yield* new Patches.WrongState({ state: patch.state });
       const version = versionOf(yield* currentVersion(patch.id));
       const reason = unavailable(patch, version, yield* blockedAmong([version]));
-      if (Option.isSome(reason)) return yield* new GuestsUnavailable({ reason: reason.value });
+      if (Option.isSome(reason))
+        return yield* new GuestsUnavailable({
+          reason: reason.value,
+          ...((yield* unreadable(reason.value, version, patch.companyId, actor))
+            ? { unnamed: true }
+            : {})
+        });
       const address = email.trim();
       const person = yield* users.findByEmail(address);
       if (person === null || person.deactivatedAt !== null)

@@ -12,6 +12,7 @@
  */
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { NodeCryptography } from "@patchy/core";
 import { ModelsSource } from "@patchy/integrations";
 import * as FakeModels from "@patchy/integrations/models-fake";
 import * as Config from "effect/Config";
@@ -53,7 +54,7 @@ await Effect.runPromise(
     );
     const fake = yield* FakeModels.start();
     const sourceOf = yield* ModelsSource.makeAt(fake.url).pipe(
-      Effect.provide(FetchHttpClient.layer)
+      Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
     );
     collect();
     const baseline = process.memoryUsage.rss();

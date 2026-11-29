@@ -261,9 +261,9 @@ TypeScript, Vite, `vite-plugin-singlefile` and `@types/node` belong to the repo;
 | Package                  | Accepted   | Tested against |
 | ------------------------ | ---------- | -------------- |
 | `typescript`             | `^7.0.2`   | 7.0.2          |
-| `vite`                   | `^8.3.0`   | 8.3.8          |
+| `vite`                   | `^8.3.0`   | 8.4.0          |
 | `vite-plugin-singlefile` | `^2.3.3`   | 2.3.4          |
-| `@types/node`            | `^22.19.0` | 22.20.5        |
+| `@types/node`            | `^22.19.0` | 22.20.7        |
 
 Publish refuses an installed TypeScript, Vite or single-file plugin outside its range with local `toolchain_unsupported`, exit 1. Dev refuses Vite and the plugin but runs TypeScript 6 with a warning; refresh only warns, naming each upgrade. Run the command in the message, then retry. `@types/node` isn't checked; new repos start on its range.
 
