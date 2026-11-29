@@ -398,7 +398,9 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
 
   /** Holds one call at the provider, starts another that waits in the queue, and changes things. */
   const whileWaiting = (
-    change: (scene: Scene) => Effect.Effect<unknown, unknown, ConnectionStore.ConnectionStore>,
+    change: (
+      scene: Scene
+    ) => Effect.Effect<unknown, unknown, ConnectionStore.ConnectionStore | SqlClient.SqlClient>,
     options: {
       readonly reauthorize?: (scene: Scene) => Binding.Binding["Service"]["reauthorize"];
     } = {}
@@ -479,6 +481,28 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
         assert.strictEqual(sent, 1, target);
       }
     })
+  );
+
+  it.effect(
+    "refuse an owner who loses the role while the call waits before reading its provider's key",
+    () =>
+      Effect.gen(function* () {
+        const { outcome, sent } = yield* whileWaiting((scene) =>
+          SqlClient.SqlClient.use((sql) =>
+            Effect.gen(function* () {
+              // The role is narrowed to teams, none of them the owner's, and the keyring no
+              // longer holds the key the provider's credentials were sealed with.
+              yield* sql`UPDATE connections SET audience_kind = 'teams' WHERE id = ${scene.writer.id}`;
+              yield* sql`UPDATE connections SET key_id = 'key_gone' WHERE id = ${scene.provider.id}`;
+            })
+          )
+        );
+        assert.deepStrictEqual(
+          [refusal(outcome).code, refusal(outcome).details],
+          ["access_denied", { sent: false }]
+        );
+        assert.strictEqual(sent, 1);
+      })
   );
 
   it.effect("refuse when the viewer loses access while the call waits", () =>
