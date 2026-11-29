@@ -8,10 +8,24 @@ import { promisify } from "node:util";
 const root = fileURLToPath(new URL("../", import.meta.url));
 
 /**
+ * A run that exited non-zero, as text: the error itself, then all it wrote. A checker killed,
+ * missing or panicking may write nothing to stdout, and still never reads as clean.
+ */
+const failed = (name: string, failure: unknown) => {
+  const parts = [`${name}: ${failure instanceof Error ? failure.message : String(failure)}`];
+  if (typeof failure === "object" && failure !== null) {
+    if ("stdout" in failure && typeof failure.stdout === "string") parts.push(failure.stdout);
+    if ("stderr" in failure && typeof failure.stderr === "string") parts.push(failure.stderr);
+  }
+  return parts.filter((part) => part !== "").join("\n");
+};
+
+/**
  * Typechecks `packages` in a copy of every package beside the repo, with `files` written over the
  * copy by repo path (only those under `packages/`) and `remove` deleted first. Workspace links are
  * copied as they are, so each package resolves its siblings' copies, and the real root
- * node_modules serves the rest. Answers the diagnostics, empty when every package is clean.
+ * node_modules serves the rest. Answers the diagnostics, empty only when every package's check
+ * exited cleanly.
  */
 export const typecheckTree = async (options: {
   readonly files: Iterable<readonly [string, string]>;
@@ -56,7 +70,7 @@ export const typecheckTree = async (options: {
         path.join(root, "node_modules/.bin/effect-tsgo"),
         ["tsc", "-p", config, "--pretty", "false"],
         { cwd: tree }
-      ).catch((failure: { readonly stdout: string }) => failures.push(failure.stdout));
+      ).catch((failure: unknown) => failures.push(failed(name, failure)));
     }
     return failures.join("\n");
   } finally {
