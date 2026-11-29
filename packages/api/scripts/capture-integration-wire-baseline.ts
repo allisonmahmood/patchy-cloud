@@ -1,12 +1,18 @@
 /** Run with a clean main checkout as argv[2]; never import the refactored wire for the baseline. */
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import * as Schema from "effect/Schema";
 
 const checkout = process.argv[2];
 if (checkout === undefined) throw new Error("Pass the path to a clean main checkout.");
+// The checkout's own Effect renders its schemas: a second copy names shared `$defs` differently.
+const Schema: typeof import("effect/Schema") = await import(
+  pathToFileURL(
+    createRequire(resolve(checkout, "packages/api/package.json")).resolve("effect/Schema")
+  ).href
+);
 const runtime: typeof import("../src/runtime.js") = await import(
   pathToFileURL(resolve(checkout, "packages/api/src/runtime.ts")).href
 );
@@ -25,6 +31,7 @@ const schemas = Object.fromEntries(
       return [
         name,
         {
+          ops: schema.members.map((member) => member.fields.op.literal),
           bytes: Buffer.byteLength(rendered),
           sha256: Buffer.from(digest).toString("hex")
         }

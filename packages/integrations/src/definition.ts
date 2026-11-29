@@ -77,7 +77,7 @@ export const connectionRecheck = (binding: Binding.Binding["Service"], id: strin
   viewerRecheck(binding).pipe(Effect.andThen(ownerCheck(binding, id)));
 
 /**
- * A `live` operation as the instance's dev door runs it (ADR-0013): its arguments arrive without
+ * A `liveDev` read as the instance's dev door runs it (ADR-0013): its arguments arrive without
  * the repo's alias and are decoded here, the caller is the door's, never a loaded version's, and
  * the door's refusal of that caller and the connection's absence come back as they are, for the
  * door to say. `R` is the integration's source, which the door shares with published patches.

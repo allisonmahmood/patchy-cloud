@@ -1,6 +1,6 @@
+import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
-import * as Schema from "effect/Schema";
 import { DefinitionName, PostgresText } from "./schemas.js";
 
 const Name = PostgresText.check(Schema.isMaxLength(63));

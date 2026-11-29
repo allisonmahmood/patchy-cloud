@@ -158,9 +158,36 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
 
     /**
      * One dev call as the token's person, logged before anything is checked and finished with
-     * its outcome: rate limited per person, refused while draining, rechecked once a slot is held,
+     * its outcome: rate limited per person, refused while draining, checked before it takes a place and again once it holds one,
      * bounded by the integration deadline. `run` is undefined for an operation dev doesn't read.
      */
+    /** A dev call's `integration` event: one per call, refusals included. */
+    const integrationEvent = (
+      identity: CurrentIdentity["Service"],
+      op: string,
+      startedAt: number,
+      placeWaitMs: number,
+      outcome: "success" | "failure",
+      code?: string
+    ) =>
+      Option.isNone(wide)
+        ? Effect.void
+        : wide.value.withEvent(
+            {
+              type: "integration",
+              companyId: identity.company.id,
+              viewerId: identity.user.id,
+              integration: op.slice(0, op.indexOf(".")),
+              operation: op,
+              access: integrationRows.find((row) => row.op === op)?.access ?? "read",
+              door: "dev",
+              placeWaitMs,
+              startedAt,
+              outcome,
+              ...(code === undefined ? {} : { code })
+            },
+            Effect.void
+          );
     const devCall = Effect.fnUntraced(function* <A>(call: {
       readonly op: string;
       readonly connection: { readonly id: string; readonly handle: string };
@@ -206,7 +233,6 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
         door: "dev" as const
       };
       const sharedAccess = ["pidgeon", "attio", "posthog", "github"].includes(integration);
-      const access = integrationRows.find((row) => row.op === call.op)?.access ?? "read";
       const wait = { milliseconds: 0 };
       // Attribute the call only to a connection of the token's company: another company's id is
       // neither recorded nor confirmed. A lookup that failed refuses the call once it is logged.
@@ -219,24 +245,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       const correlationId = yield* cryptography.internalId("call");
       const startedAt = yield* Clock.currentTimeMillis;
       const record = (outcome: "success" | "failure", code?: string) =>
-        Option.isNone(wide)
-          ? Effect.void
-          : wide.value.withEvent(
-              {
-                type: "integration",
-                companyId: identity.company.id,
-                viewerId: identity.user.id,
-                integration,
-                operation: call.op,
-                access,
-                door: "dev",
-                placeWaitMs: wait.milliseconds,
-                startedAt,
-                outcome,
-                ...(code === undefined ? {} : { code })
-              },
-              Effect.void
-            );
+        integrationEvent(identity, call.op, startedAt, wait.milliseconds, outcome, code);
       yield* log
         .begin({
           companyId: identity.company.id,
@@ -258,43 +267,59 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             Exit.isFailure(exit) ? record("failure", "source_unavailable") : Effect.void
           )
         );
-      // The same token, person, company and machine, once a slot is held and before the source hears.
-      const recheck = Authorization.identify("build").pipe(
-        Effect.provideService(HttpServerRequest.HttpServerRequest, request),
-        Effect.provideService(MachineTokens.MachineTokens, tokens),
-        Effect.flatMap(
-          (
-            current
-          ): Effect.Effect<
-            void,
-            | KeyRefused
-            | Runtime.AccessDenied
-            | Runtime.SourceUnavailable
-            | Access.ConnectionRemoved
-            | Access.OwnerCannotUse
-          > =>
-            Option.isSome(current) &&
-            current.value.user.id === identity.user.id &&
-            current.value.company.id === identity.company.id &&
-            current.value.machine.id === identity.machine.id
-              ? connections.canUse(identity.company.id, call.connection.id, identity.user.id).pipe(
-                  Effect.mapError((cause) =>
-                    sharedAccess && cause._tag === "ConnectionNotFound"
-                      ? new Access.ConnectionRemoved(fields)
-                      : new Runtime.SourceUnavailable({ cause })
-                  ),
-                  Effect.flatMap(
-                    (allowed): Effect.Effect<void, Runtime.AccessDenied | Access.OwnerCannotUse> =>
-                      allowed
-                        ? Effect.void
-                        : sharedAccess
-                          ? Effect.fail(new Access.OwnerCannotUse(fields))
-                          : Effect.fail(new Runtime.AccessDenied({}))
-                  )
-                )
-              : Effect.fail(new KeyRefused({}))
-        )
-      );
+      /**
+       * The same token, person, company and machine, and the person may still use the connection:
+       * before the call takes a place, and again once it holds one, before the source hears. Before
+       * the wait a connection that isn't there is left to the call, which says so in its own words.
+       */
+      const caller = (missing: "refuse" | "pass") =>
+        Authorization.identify("build").pipe(
+          Effect.provideService(HttpServerRequest.HttpServerRequest, request),
+          Effect.provideService(MachineTokens.MachineTokens, tokens),
+          Effect.flatMap(
+            (
+              current
+            ): Effect.Effect<
+              void,
+              | KeyRefused
+              | Runtime.AccessDenied
+              | Runtime.SourceUnavailable
+              | Access.ConnectionRemoved
+              | Access.OwnerCannotUse
+            > =>
+              Option.isSome(current) &&
+              current.value.user.id === identity.user.id &&
+              current.value.company.id === identity.company.id &&
+              current.value.machine.id === identity.machine.id
+                ? connections
+                    .canUse(identity.company.id, call.connection.id, identity.user.id)
+                    .pipe(
+                      Effect.catchTags({
+                        ConnectionNotFound: (cause) =>
+                          missing === "pass"
+                            ? Effect.succeed(true)
+                            : Effect.fail(
+                                sharedAccess
+                                  ? new Access.ConnectionRemoved(fields)
+                                  : new Runtime.SourceUnavailable({ cause })
+                              ),
+                        ConnectionStorageFailed: (cause) =>
+                          Effect.fail(new Runtime.SourceUnavailable({ cause }))
+                      }),
+                      Effect.flatMap(
+                        (
+                          allowed
+                        ): Effect.Effect<void, Runtime.AccessDenied | Access.OwnerCannotUse> =>
+                          allowed
+                            ? Effect.void
+                            : sharedAccess
+                              ? Effect.fail(new Access.OwnerCannotUse(fields))
+                              : Effect.fail(new Runtime.AccessDenied({}))
+                      )
+                    )
+                : Effect.fail(new KeyRefused({}))
+          )
+        );
       const run = Effect.gen(function* () {
         if (lookup._tag === "Failure")
           return yield* new Runtime.SourceUnavailable({ cause: lookup.failure });
@@ -311,6 +336,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             value: attempt.reason === "capacity" ? Limits.MAX_TRACKED_KEYS : settings.callsPerMinute
           });
         if (call.run === undefined) return yield* new Runtime.InvalidRequest({});
+        yield* caller("pass");
         return yield* call
           .run({
             companyId: identity.company.id,
@@ -318,7 +344,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             deadline: startedAt + settings.deadlineMs,
             alias: call.connection.handle,
             wait,
-            recheck
+            recheck: caller("refuse")
           })
           .pipe(
             Effect.provideService(PostHogSource.Source, posthogSource),
@@ -381,7 +407,8 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
           if (Exit.isFailure(recorded)) journal.interruptUnsafe();
           if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
             return yield* Effect.failCause(result.cause);
-          if (Exit.isFailure(recorded) && failure?.code !== "timeout")
+          // A call whose outcome couldn't be journaled answers unknown_outcome, however it ended.
+          if (Exit.isFailure(recorded))
             return yield* new Runtime.UnknownOutcome({
               cause: Option.getOrElse(Cause.findErrorOption(recorded.cause), () => recorded.cause),
               correlationId
@@ -406,7 +433,19 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       );
       const limitId = runtimeBodyLimitId(input.op);
       const maxBytes = sizes.get(limitId) ?? (yield* ContractLimits.get(limitId));
-      if (byteLength > maxBytes) return yield* new Runtime.TooLarge({ maxBytes, limitId });
+      if (byteLength > maxBytes) {
+        // Refused before it is a dev call, but an operation dev reads is still counted once.
+        if (isLive(input.op))
+          yield* integrationEvent(
+            yield* CurrentIdentity,
+            input.op,
+            yield* Clock.currentTimeMillis,
+            0,
+            "failure",
+            "too_large"
+          );
+        return yield* new Runtime.TooLarge({ maxBytes, limitId });
+      }
       const operation = isLive(input.op) ? runners[input.op] : undefined;
       return yield* devCall({
         op: input.op,
