@@ -392,6 +392,7 @@ const listMenu = menu({
     { kind: "link", label: "Open", href: "#rows" },
     { kind: "copy", label: "Copy link", text: "https://example.com/acme/kudos" },
     { kind: "link", label: "Share…", href: "#rows" },
+    { kind: "post", label: "Refresh", action: link("flow"), pendingLabel: "Refreshing…" },
     { kind: "rule" },
     { kind: "link", label: "Delete…", href: "#rows", danger: true }
   ]
@@ -467,6 +468,10 @@ const lists = demo(
       "a native popover with an ink edge and a hard shadow, under its button where the browser anchors it"
     ],
     ["Item", "a link, or a button in its own form; danger items in red"],
+    [
+      "Pending",
+      "an item with a pending label, once pressed, says it, named by it, shows progress without a hover, and turns away a second press"
+    ],
     ["New tab", "Open in a new tab, named for whose it is"],
     ["Rule", "a hairline between everyday items and destructive ones"],
     ["Escape", "closes it and focus returns to its button"]

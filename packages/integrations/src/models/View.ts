@@ -34,6 +34,7 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import * as View from "../ConnectionsView.js";
 import * as Fields from "../Fields.js";
 import * as Models from "./Models.js";
+import type * as Operations from "./Operations.js";
 import * as ProviderPage from "./ProviderPage.js";
 
 /**
@@ -44,10 +45,10 @@ import * as ProviderPage from "./ProviderPage.js";
 
 /**
  * What an admin does to a provider or a role; `reconnect` is Resume and `check` is Check key,
- * posts with no dialog.
+ * posts with no dialog; `test` is a role's test call.
  */
 export type Action =
-  "add-role" | "rotate" | "disconnect" | "reconnect" | "delete" | "edit" | "check";
+  "add-role" | "rotate" | "disconnect" | "reconnect" | "delete" | "edit" | "check" | "test";
 
 export const path = View.modelsPath;
 /** The providers Patchy can keep a key for, to connect another, at the page's own address. */
@@ -135,7 +136,11 @@ const sideWords = (week: ConnectionStore.RoleWeek, side: "in" | "out") => {
   return unreported === 0 ? known : `${known} (unknown for ${plural(unreported, "call")})`;
 };
 
-/** A role's last seven days in words: its calls, those that failed, and each side's tokens. */
+/**
+ * A role's last seven days in words: its calls, those that failed, and each side's tokens; when
+ * each side went unreported for as many calls, that number is said once. Not that they were the
+ * same calls: the counts can't tell.
+ */
 const weekWords = (week: ConnectionStore.RoleWeek) => ({
   calls: [
     plural(week.calls, "call"),
@@ -144,7 +149,9 @@ const weekWords = (week: ConnectionStore.RoleWeek) => ({
   tokens:
     week.inputUnreported === week.calls && week.outputUnreported === week.calls
       ? "Tokens unknown"
-      : `Tokens ${sideWords(week, "in")} · ${sideWords(week, "out")}`
+      : week.inputUnreported === week.outputUnreported && week.inputUnreported > 0
+        ? `Tokens ${View.tokenCount(week.inputTokens)} in · ${View.tokenCount(week.outputTokens)} out, each unknown for ${plural(week.inputUnreported, "call")}`
+        : `Tokens ${sideWords(week, "in")} · ${sideWords(week, "out")}`
 });
 
 /**
@@ -167,6 +174,7 @@ const roleMenu = (role: ConnectionStore.ModelsConnection) =>
     label: roleName(role),
     items: [
       { kind: "link", label: "Edit…", href: dialogPath(role.id, "edit") },
+      { kind: "link", label: "Test call…", href: dialogPath(role.id, "test") },
       { kind: "link", label: "Calls", href: callsPath(role.id) },
       role.status === "connected"
         ? { kind: "link", label: "Pause…", href: dialogPath(role.id, "disconnect") }
@@ -319,11 +327,16 @@ export const callsDialog = (
       calls.list,
       calls.names,
       calls.logged,
-      // An empty list says no more than is known: none visible, when the week counted calls or
-      // couldn't be read.
-      records.week !== "unavailable" && week === undefined
-        ? { tokens: true }
-        : { tokens: true, empty: "None of its calls are visible to you" }
+      // An empty list says no more than is known: none visible when the week counted calls, no
+      // claim of any when it couldn't be read, and none yet when it counted none.
+      {
+        tokens: true,
+        ...(records.week === "unavailable"
+          ? { empty: "No calls visible to you" }
+          : week === undefined
+            ? {}
+            : { empty: "None of its calls are visible to you" })
+      }
     )}`,
     // Nothing here to fill in: focus starts at the top, with the latest calls in sight.
     foot: linkButton("Close", path)
@@ -551,6 +564,118 @@ const declaredBy = (usage: ConnectionStore.Usage) => {
   return `${stored.length === 0 ? "A stored patch version declares it" : `Stored versions of ${View.listed(stored)} still declare it`}, so it can be deleted only once none does. Pause it instead.`;
 };
 
+/** A request's input as the wire sends it: a string as it is, anything else as its JSON. */
+const asSent = (input: unknown) => (typeof input === "string" ? input : JSON.stringify(input));
+
+/**
+ * Why a role can't take a test call as it stands, in Patchy's words, with the code the call
+ * would refuse with and the way out that exists in that state; or nothing: paused, on a provider
+ * that is paused or this server doesn't know, or on one that doesn't serve its kind.
+ */
+export const untestable = (
+  records: Records,
+  role: ConnectionStore.ModelsConnection
+):
+  | {
+      readonly message: string;
+      readonly code: string;
+      /** Where to go instead, as a link, for a refusal drawn on the page. */
+      readonly next: { readonly href: string; readonly label: string };
+      /** The way out as the dialog offers it: Resume posts, Edit opens. */
+      readonly action: string;
+    }
+  | undefined => {
+  const edit = {
+    next: { href: dialogPath(role.id, "edit"), label: "Edit role" },
+    action: linkButton("Edit role…", dialogPath(role.id, "edit"), { kind: "primary" })
+  };
+  if (role.status !== "connected")
+    return {
+      message: "It's paused. Resume it to test it.",
+      code: "access_denied",
+      next: { href: `${path}#${idFor("role", role.id)}`, label: "Go to the role" },
+      action: View.postForm(recordPath(role.id, "reconnect"), "Resume", { kind: "primary" })
+    };
+  const provider = providerOf(records, role);
+  if (role.role.provider === null || provider === undefined)
+    return {
+      message: "Its provider isn't one this server knows. Edit moves it to one that is.",
+      code: "source_unavailable",
+      ...edit
+    };
+  if (provider.status !== "connected")
+    return {
+      message: `Its provider, ${providerName(provider)}, is paused. Resume the provider to test it.`,
+      code: "access_denied",
+      next: { href: `${path}#${idFor("provider", provider.id)}`, label: "Go to the provider" },
+      action: View.postForm(
+        recordPath(provider.id, "reconnect"),
+        `Resume ${providerName(provider)}`,
+        {
+          kind: "primary",
+          pendingLabel: "Checking key…"
+        }
+      )
+    };
+  if (!Models.serves(provider.integration, role.role.kind))
+    return {
+      message: `${providerName(provider)} doesn't serve ${ProviderPage.kindLabel(role.role.kind).toLowerCase()} roles. Edit moves it to a provider that does.`,
+      code: "invalid_request",
+      ...edit
+    };
+  return undefined;
+};
+
+/**
+ * A role's test call: exactly what it sends, to which model on which provider, and that it spends
+ * a little on the company's key, unlike Check key, carrying what it showed so a change since
+ * sends nothing; or why it can't run, with the way out. A refusal it was drawn again for, such as
+ * a change since it was shown, reads above its actions.
+ */
+export const testCall = (input: {
+  readonly records: Records;
+  readonly role: ConnectionStore.ModelsConnection;
+  readonly request: Operations.TestRequest;
+  readonly notice?: View.Notice | undefined;
+}) => {
+  const { records, role, request } = input;
+  const title = `Test call on ${roleName(role)}`;
+  const blocked = untestable(records, role);
+  const provider = providerOf(records, role);
+  if (blocked !== undefined || provider === undefined)
+    return shell({
+      action: "test",
+      id: role.id,
+      title,
+      form: false,
+      body: `<p class="prose">${escapeHtml(blocked?.message ?? "")}</p>`,
+      foot: `${linkButton("Close", path, { kind: "quiet", autofocus: true })}${blocked?.action ?? ""}`
+    });
+  const sends: ReadonlyArray<readonly [string, string]> =
+    request.op === "models.decide"
+      ? [
+          ...Object.values(request.args.questions).map(
+            (question) => ["Question", `${escapeHtml(question.instructions)} (yes or no)`] as const
+          ),
+          ["Input", escapeHtml(asSent(request.args.input))]
+        ]
+      : [
+          ["Instructions", escapeHtml(request.args.instructions ?? "")],
+          ["Input", escapeHtml(asSent(request.args.input))],
+          ["Answer", `At most ${request.args.maxOutputTokens} tokens`]
+        ];
+  return shell({
+    action: "test",
+    id: role.id,
+    title,
+    body: `${hiddenField("providerId", provider.id)}${hiddenField("model", role.role.model)}${hiddenField("credentialRevision", String(provider.credentialRevision))}<p class="prose">A real call to its model, which spends a little on the company's ${escapeHtml(providerName(provider))} key. Check key is the free one.</p>${facts(
+      [["Model", code(role.role.model)], ["Provider", escapeHtml(providerName(provider))], ...sends]
+    )}${refusalBlock(input.notice)}`,
+    // A refusal over the form takes the focus, so Enter can't send what changed unread.
+    foot: `${cancel(false)}${button("Run test call", { kind: "primary", pendingLabel: "Calling…", autofocus: input.notice === undefined })}`
+  });
+};
+
 /** Delete a role, or why it can't be: the patches that declare it, with Pause instead. */
 export const deleteRole = (
   role: ConnectionStore.ModelsConnection,
@@ -629,6 +754,13 @@ const modelField = (spec: {
   readonly submitted: Fields.Submitted;
   readonly notice: View.Notice | undefined;
   readonly models?: Suggestions | undefined;
+  /**
+   * The dialog offers more than one kind, as Add role does before its kind is chosen: each model
+   * then says which it was listed for in its native label, "openai/gpt-5-mini · Text", whatever
+   * came back, since the page has no script to follow the choice. The label starts with the id,
+   * since Firefox shows and filters on the label in place of the value.
+   */
+  readonly kinds?: number;
 }) => {
   const words =
     spec.provider === undefined ? { label: "Model" } : ProviderPage.pages[spec.provider].model;
@@ -637,11 +769,7 @@ const modelField = (spec: {
     .join(" ");
   const error = Fields.errorAt("model", spec.notice);
   const suggested = spec.models?.models ?? [];
-  // Offered for more than one kind, as Add role is before its kind is chosen, each model says
-  // which it was listed for in its native label, "openai/gpt-5-mini · Text": the page has no
-  // script to follow the choice. The label starts with the id, since Firefox shows and filters on
-  // the label in place of the value.
-  const labelled = new Set(suggested.flatMap((model) => model.kinds)).size > 1;
+  const labelled = (spec.kinds ?? 1) > 1;
   return `${field({
     id: "role-model",
     label: words.label,
@@ -790,7 +918,8 @@ export const addRole = (input: {
         decision: kinds.includes("decision"),
         submitted,
         notice,
-        models: input.models
+        models: input.models,
+        kinds: kinds.length
       }
     )}${access({
       company: input.company,

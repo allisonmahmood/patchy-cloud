@@ -49,6 +49,8 @@ Fleet operations, such as a deploy's promote: bun dist/fleet.js.`);
 if (process.platform !== "linux" || process.arch !== "x64") {
   throw new Error("The server image recipe requires Linux x64 (the ECS X86_64 target).");
 }
+// The image records this Node. scripts/image-builder-node.sh reads the version from this line, so
+// Deploy builds each commit, a rollback's included, on its own Node: keep the line's shape.
 if (process.version !== "v24.20.0") {
   throw new Error("Use Node 24.20.0, matching the Dockerfile's builder and CI.");
 }

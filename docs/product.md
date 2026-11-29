@@ -526,6 +526,19 @@ work that continues a second past its deadline or stalls its event loop for six
 seconds. Guest memory may survive between calls, but is not durable state, and
 patch code has no supported background execution.
 
+Behind the Models switch, an action may call the company's model roles. It makes
+at most four model calls at a time and 200 in all, across every role it declares;
+its client holds the rest unsent, and the host refuses a fifth in flight. With its
+first model call that passes its checks and is admitted, the action moves from its
+action slots into the model pool, 4
+actions per person and 24 per company on each host replica, 64 per replica, and
+stays there until it ends, so actions waiting on a model leave the slots quick
+actions use. A call can wait for capacity before it is sent; `busy` refuses it for
+capacity, nothing sent. With under 2 seconds of the action left it is refused
+`timeout` with `sent: false`, and a sent call's provider request is cut off a
+second before the action's deadline. [Calling models](#calling-models) has the
+rest.
+
 The ECS fleet binds one Fargate task to one company from a pool of spares.
 A released task stops and is never reused. One workerd process runs each loaded
 version. The company task is the security boundary; separate version processes
@@ -1210,10 +1223,13 @@ Company Email (IMAP) connections log in to one mailbox with its password, and
 patches read its folders and messages without ever changing it. Company GitHub
 connections hold repositories on one GitHub account through Patchy's GitHub App,
 connected by someone GitHub shows administering them, and patches read their CI
-runs, job logs, check runs and pull requests. Other integrations and personal
-connections remain planned.
+runs, job logs, check runs and pull requests. Behind the Models switch, off in
+production, a company connects its own key for OpenAI, Anthropic, Azure OpenAI,
+Amazon Bedrock or OpenRouter and makes model roles on it, which patches' actions
+ask to decide or to write. Other integrations and personal connections remain
+planned.
 
-An **integration** is a capability Patchy builds and maintains, the same for every company. Postgres was the first, PostHog the second, Pidgeon the third, the first that can write, Attio the fourth, Email (IMAP) the fifth and GitHub the sixth; Salesforce and Gmail are examples of future integrations, not offered connections. A **connection** is the live, credentialed instance of an integration. That distinction was drawn with [Companies](#integrations-and-connections); this section is the layer itself — how a connection comes to exist, how a patch declares and uses one, and what patch code is actually handed.
+An **integration** is a capability Patchy builds and maintains, the same for every company. Postgres was the first, PostHog the second, Pidgeon the third, the first that can write, Attio the fourth, Email (IMAP) the fifth, GitHub the sixth and Models, behind its switch, the seventh; Salesforce and Gmail are examples of future integrations, not offered connections. A **connection** is the live, credentialed instance of an integration. That distinction was drawn with [Companies](#integrations-and-connections); this section is the layer itself — how a connection comes to exist, how a patch declares and uses one, and what patch code is actually handed.
 
 Integrations sit inside the **primitive** model. **Patch-scoped** primitives — the patch's own tables and file stores — are defined in config and provisioned with the patch. **Company-scoped** primitives — connections and the database those tables live in — are shared infrastructure, never owned by a consuming patch. A table remains patch-owned wherever it physically lives. Connections and shared tables are declared dependencies; omitting a definition does not delete its provisioned resources.
 
@@ -1225,8 +1241,8 @@ whose handlers declare it uses it through them; a page below tier 2 reaches no c
 checks company access and records the user; the source sees the shared role from
 the connection string, the admin's PostHog key, the admin's Pidgeon key for an
 inbox, the admin's read-only Attio workspace key, a mailbox's IMAP
-login, or a token Patchy mints through its GitHub App, not a separate identity
-for each person.
+login, a token Patchy mints through its GitHub App, or the company's key with a
+model provider, not a separate identity for each person.
 
 A company may hold several connections of that integration, each with an
 immutable **handle** and an editable description: `postgres/warehouse`,
@@ -1997,6 +2013,120 @@ state, base, head, orderBy, limit, cursor })`, `pulls.get`, `pulls.files` and
   through the CI App; it notices a by-id route or the log host changing only when
   it runs.
 
+### Connecting Models
+
+Models is built behind one host setting, the Models switch (`PATCHY_MODELS`),
+which is off in production; off, the server hides any model provider or role it
+holds and none is made or used, as a release before Models would. On, a company connects **model
+providers**, its own key for OpenAI, Anthropic, Azure OpenAI, Amazon Bedrock or
+OpenRouter, and makes **model roles** on them, the connections patches declare.
+Patchy has no key of its own and sets no spend ceiling: every call spends on the
+company's key, under its account's own limits and data policy, which each
+provider's connect page states in that provider's terms.
+
+**The Models page.** Admins manage both at `/settings/integrations/models`,
+reached from Connect an integration: each provider a section with its state and
+when its key was last checked, Add role or Resume, and Check key, Replace key,
+Pause and Delete, over a table of its roles with Edit, Test call, Pause or
+Resume and Delete.
+A key is checked, by a free read its provider gives, on connect, on Replace key and
+with Check key, and Resume checks it first, leaving a provider whose key is
+refused paused. Add role and Edit suggest the models the provider lists, as advice:
+a save never asks the provider about its model. An Azure OpenAI provider is the company's own
+resource there, by name, never a typed host; a Bedrock one is an AWS region and an
+IAM user's access key id and secret access key; Replace key keeps the resource or
+region. Pausing a provider stops every role on it at once, and Resume brings back
+those that aren't paused themselves; a role's own Pause stops it alone. A role a stored version declares can't
+be deleted, nor a provider a role points at, so pausing is how to stop one.
+Members and signed-out people get what a host without Models gives.
+
+**A role** has a fixed handle and kind, `decision` or `text`, a description, an
+audience and a block-guests setting, as any connection has, and is mapped to one
+of the company's providers and a model there. An admin can remap it or change its
+model at any time: new calls resolve the current mapping, since a role's snapshot
+holds only its kind, and a call already past its final check may still go to the
+previous one. A decision role goes only where a model decides:
+OpenAI's `gpt-6-luna`, an Azure OpenAI deployment or an OpenRouter model;
+Anthropic and Bedrock hold text roles only. On OpenRouter a role names a model by
+its author and slug, never a router, OpenRouter's own `openrouter/` routers and
+tools, or the `:online` variant that searches the web.
+
+**A test call.** Test call, in a role's menu, shows an admin exactly what it
+sends and to which model on which provider, then sends it when they press Run
+test call: one small fixed request on the company's key, a yes-or-no question
+for a decision role or one instruction capped at 256 tokens for a text role,
+with nothing of a patch, a person or the company in it. Unlike the free key
+check, it may be charged. It goes through the same checks and queue as a patch's
+call, as the admin, and answers as a receipt of the model, how long it took and
+the tokens counted, showing nothing of the answer, or as a refusal saying what
+to do. A company makes at most five a minute on each host replica
+(`models.test.calls.perMinute`).
+
+**What builders see.** While the switch is on, discovery lists a role to the
+people its audience admits, as `models/<handle>` with its kind, and disconnected,
+with a hint saying which, while it or its provider is paused or its provider
+isn't available on this server. `patchy add models/<handle>` declares it and
+installs the `patchy-models` skill. Nothing a builder
+reads names a provider, its model or its key: only the Models page shows them, to
+admins. How patches call a role is under [Calling models](#calling-models).
+
+### Calling models
+
+A tier 2 action reaches a role it declares, `patchy add models/<handle>`, through
+its one call: `decide` on a decision role, `generate` on a text role. Pages,
+queries and mutations can't call one. A **decision call** asks 1 to 20 fixed
+questions about one input, each a `choice` among described options, a `scale` of
+ordered levels or a `yesNo` statement, and answers each with probabilities, never
+free text, or `null` for a question the model refused. A **text call** sends
+instructions and input apart, with a required integer `maxOutputTokens` the
+provider enforces as its output cap, which a provider can count a model's thinking
+toward, and answers text or, with a typed `output`, a value of its shape, checked
+on the host.
+
+**At most one request, never retried.** Each call makes at most one provider
+request on the company's key, which never leaves the host. It is checked before it takes capacity and again
+just before it is sent, from one read of the role, its provider, the patch owner's
+authority and the key; a remap or a replaced key while it waited sends nothing.
+A refusal's `details.sent` is `false` when Patchy withheld the request and `true`
+when it reached the transport and may be charged; with no `sent` the outcome is
+unknown, as with `unknown_outcome` when Patchy couldn't record the call's
+outcome. A retry after a sent call or an unknown outcome can charge again. A role has no tools, runs no code and keeps nothing between calls,
+and a typed or fixed answer limits its form, not what an action does with it.
+
+**Bounds.** Four calls at a time and 200 per action, across every role it
+declares, with the rest held in the action unsent. Each also spends the
+invocation's callbacks and its call tree's callback bytes, so large calls can run
+out well before 200. A call can wait for capacity, needs 2 seconds of the action
+left to be sent, and a sent one's request is cut off a second before the action's
+60-second deadline. A call's arguments, its request and its answer are each at
+most 1 MiB, `maxOutputTokens` is 16 to 4,000, and a typed output is at most 5
+levels deep and 500 parts, the root, nullables and enum values included. Tier 2's
+model pool is under [Tier 2](#tier-2--hosted).
+
+**Who calls, and who can.** The patch's owner must be able to build with the role
+at publish and on every call, as with any connection. Anyone who can open the
+patch calls it through its actions, a guest through one marked `guest: true`, on
+the company's key, sending what the handler passes. An admin can block a role's
+guests, which keeps them from opening a version that declares it. An action
+declared `readOnly: true` is a read and may call a model role; every other action
+is a change, even if all it returns is model output.
+
+**What Patchy keeps.** Each attempt that reaches the host is one `model` event: the
+role, its provider record and type, the model, the kind, the outcome, whether a
+request was sent, timing, and tokens where known; a call the client refuses past
+200 never reaches it. An admin's test call is one too, and keeps its row in
+recent calls, as a call's. Never the instructions, the input or the answer; what
+a handler logs, throws or stores is the patch's own.
+
+**In `patchy dev`.** Calls are real: `patchy dev` sends each through the instance's
+dev door, as the machine token's person, on the role's provider with the company's
+key. Each that passes its first checks counts toward 200 per company, person and
+UTC day, so one can count without reaching the provider, and each counts toward 60
+a minute per person on each host replica before its request is checked
+([ADR-0013](adr/ADR-0013-dev-bindings-per-integration.md)).
+The project skill `patchy-models`, installed with a role's declaration, says the
+rest to a builder's agent.
+
 ### Discovery and binding
 
 Discovery reads metadata, never company rows: tables (including foreign tables)
@@ -2101,7 +2231,8 @@ Each integration chooses its **dev binding**
 fixtures or a fake, never live source rows or production credentials. An
 integration whose fixtures wouldn't resemble production reads the real connection
 in dev instead, and its connect page's Once connected says so; writes never run live in dev.
-Postgres keeps fixtures; PostHog, Pidgeon and Attio read live.
+Postgres keeps fixtures; PostHog, Pidgeon and Attio read live, and a model role's
+calls are real, as [Calling models](#calling-models) says.
 
 **Dev reads.** PostHog, Pidgeon and Attio have no fixture. `patchy dev` sends each
 PostHog query, each Pidgeon read and each Attio read to the instance as the machine token's
@@ -2197,7 +2328,7 @@ Agent tools are for agents only. They are reached through Patchy MCP and `patchy
 
 To give agents a handler the page already uses, re-export it: `export { listDeals } from "../server/deals.js"` makes it `deals.listDeals` for the page and the tool `listDeals` for agents, with one contract; as a tool it must be described, and its `ctx.agent` is null when the page calls it. A tool of its own can hold agents to rules the page doesn't have, such as requiring fields the page leaves optional, with the shared logic in a helper both call; its schema then tells the agent the fields are required, and a call missing one is refused before the handler runs. Calls an agent's action makes through `ctx.run` see the same `ctx.agent`.
 
-**Reads and changes.** An agent tool is a **read** when it is a query or a **read-only action**, and a **change** otherwise. `action({ readOnly: true, description, args, result, handler })` declares a read-only action. The literal flag gives its handler a `ReadOnlyActionContext`: `viewer`, `log`, `agent`, declared member reads, table `get`, `getMany` and `list`, shared reads, file `list`, `stat` and `get`, connections, and `ctx.run` for queries only, so a table or file write is a type error; connections keep their full types. Patchy enforces it too: the descriptor carries `readOnly: true` (its wire `kind` stays `action`), the host-issued invocation capability carries the flag, the callback gate refuses table inserts, updates and deletes, file puts and deletes and Pidgeon writes, nested-call admission refuses mutations and actions, and Postgres runs inside `BEGIN READ ONLY`. A read therefore never runs a Patchy write, because Patchy enforces it rather than taking the builder's word; its Postgres reads keep the connection's own promise, constrained reads through the role the admin supplied. The flag means the same on page calls, and is refused on queries and mutations. Postgres, PostHog, Pidgeon and Attio reads count as reads only from a read-only action, which can't reply, send or triage.
+**Reads and changes.** An agent tool is a **read** when it is a query or a **read-only action**, and a **change** otherwise. `action({ readOnly: true, description, args, result, handler })` declares a read-only action. The literal flag gives its handler a `ReadOnlyActionContext`: `viewer`, `log`, `agent`, declared member reads, table `get`, `getMany` and `list`, shared reads, file `list`, `stat` and `get`, connections, and `ctx.run` for queries only, so a table or file write is a type error; connections keep their full types. Patchy enforces it too: the descriptor carries `readOnly: true` (its wire `kind` stays `action`), the host-issued invocation capability carries the flag, the callback gate refuses table inserts, updates and deletes, file puts and deletes and Pidgeon writes, nested-call admission refuses mutations and actions, and Postgres runs inside `BEGIN READ ONLY`. A read therefore never runs a Patchy write, because Patchy enforces it rather than taking the builder's word; its Postgres reads keep the connection's own promise, constrained reads through the role the admin supplied. The flag means the same on page calls, and is refused on queries and mutations. Postgres, PostHog, Pidgeon and Attio reads count as reads only from a read-only action, which can't reply, send or triage. An action declared `readOnly: true` is a read and may call a model role; every other action is a change, even if all it returns is model output.
 
 **Descriptions.** A tool's `description` is required. Any handler value takes `.describe(text)`. Every description is nonblank and at most 2,000 characters. Undescribed top-level arguments warn at publish; nested and result descriptions are optional. When a nullable wrapper and its value are both described, the outer description wins. Table columns take no `.describe()`: the types and the config check refuse it, and a row's schema carries its table's description instead.
 

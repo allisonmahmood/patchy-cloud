@@ -245,8 +245,8 @@ test("a name's hint follows what is typed, and a pressed submit says Testing… 
       await route.fulfill({ response: await page.request.get(`${instance.origin}/~ui/flow`) });
     else await route.fulfill({ status: 303, headers: { location: "/~ui/flow" } });
   });
-  const pressed = await page.evaluate(() => {
-    const button = document.querySelector<HTMLButtonElement>("button[data-pending]")!;
+  const submit = page.getByRole("button", { name: "Test and connect", exact: true });
+  const pressed = await submit.evaluate((button: HTMLButtonElement) => {
     const sent: Array<boolean> = [];
     document.addEventListener("submit", (event) => sent.push(!event.defaultPrevented));
     const width = button.getBoundingClientRect().width;
@@ -287,8 +287,9 @@ test("a short label holds room for its pending one, so pressing it moves nothing
     route.request().method() === "POST" ? route.fulfill({ status: 204 }) : route.fallback()
   );
   await page.goto(`${instance.origin}/~ui`);
-  const test = page.locator("form button[data-pending]");
-  await expect(test).toHaveAccessibleName("Test");
+  // The gallery's own Test button in its form, not any other with a pending label on the page.
+  const test = page.locator("form").getByRole("button", { name: "Test", exact: true });
+  await expect(test).toHaveAttribute("data-pending", "Testing…");
   const pressed = await test.evaluate((button: HTMLButtonElement) => {
     const before = button.getBoundingClientRect();
     button.click();
@@ -299,6 +300,55 @@ test("a short label holds room for its pending one, so pressing it moves nothing
     };
   });
   expect(pressed).toEqual({ label: "Testing…", same: true });
+});
+
+test("a pressed menu item says its pending label, is named by it, shows progress and takes no second", async ({
+  page,
+  instance
+}) => {
+  // No content: the page stays as it is, its item still pending.
+  await page.route(`${instance.origin}/~ui/flow`, (route) =>
+    route.request().method() === "POST" ? route.fulfill({ status: 204 }) : route.fallback()
+  );
+  await page.goto(`${instance.origin}/~ui`);
+  await page.getByRole("button", { name: "Actions for Kudos" }).click();
+  const item = page.locator("#menu-g-kudos button[data-pending]");
+  await expect(item).toHaveAccessibleName("Refresh, Kudos");
+  const pressed = await item.evaluate((button: HTMLButtonElement) => {
+    const sent: Array<boolean> = [];
+    document.addEventListener("submit", (event) => sent.push(!event.defaultPrevented));
+    button.click();
+    const look = {
+      label: button.textContent,
+      disabled: button.getAttribute("aria-disabled"),
+      cursor: getComputedStyle(button).cursor
+    };
+    button.click();
+    return { ...look, sent };
+  });
+  expect(pressed).toEqual({
+    label: "Refreshing…",
+    disabled: "true",
+    cursor: "progress",
+    sent: [true, false]
+  });
+  await expect(item).toHaveAccessibleName("Refreshing…, Kudos");
+  // An item at rest takes the hover tint; the pending one doesn't.
+  const tint = (locator: typeof item) =>
+    locator.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const share = page.getByRole("link", { name: "Share…, Kudos" });
+  await share.hover();
+  const rest = await tint(share);
+  await item.hover();
+  expect(await tint(item)).not.toBe(rest);
+  expect(await tint(item)).toBe("rgba(0, 0, 0, 0)");
+  // Restored from the back-forward cache, it is as it was before the press.
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))
+  );
+  await expect(item).toHaveText("Refresh");
+  await expect(item).toHaveAccessibleName("Refresh, Kudos");
+  await expect(item).not.toHaveAttribute("aria-disabled");
 });
 
 test("without script, a dialog is the page, its close is a link, and secrets stay masked", async ({
