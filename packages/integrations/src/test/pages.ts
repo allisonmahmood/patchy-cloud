@@ -57,7 +57,8 @@ export const services = (
     GithubAccess.Access | GithubFlows.Flows | GithubSource.Source,
     CredentialKeys.InvalidCredentialKeys,
     SqlClient.SqlClient | CredentialKeys.CredentialKeys | Cryptography.Cryptography
-  > = GithubTest.unconfigured
+  > = GithubTest.unconfigured,
+  notion: Layer.Layer<NotionSource.Source> = NotionSource.layer
 ) =>
   Layer.mergeAll(
     Session.layer,
@@ -82,7 +83,7 @@ export const services = (
     ),
     Layer.provideMerge(PostHogSource.layer),
     Layer.provideMerge(attio),
-    Layer.provideMerge(NotionSource.layer),
+    Layer.provideMerge(notion),
     Layer.provideMerge(imap),
     Layer.provideMerge(pidgeon),
     Layer.provideMerge(github),
