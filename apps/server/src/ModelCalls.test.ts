@@ -1010,7 +1010,10 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
             (row) => row.handle === "remap-writer"
           )!;
           const provider = yield* Provider;
-          /** One text call's answer status, and the provider and model its attempt names. */
+          /**
+           * One text call's answer, the provider and model its attempt names, and the requests
+           * that reached the fake for it: each endpoint with the model on the wire.
+           */
           const called = Effect.fn(function* () {
             const from = attempts.length;
             const sent = provider.entries.length;
@@ -1018,13 +1021,14 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
             const [record] = recordsSince(patch.patchId, from);
             return {
               answered,
-              reached: provider.entries.length - sent,
+              reached: provider.entries.slice(sent).map((entry) => [entry.path, entry.model]),
               mapped: [record?.provider, record?.model]
             };
           });
           const before = yield* called();
           assert.strictEqual(before.answered.status, 200);
           assert.deepStrictEqual(before.mapped, ["openai", "gpt-5-mini"]);
+          assert.deepStrictEqual(before.reached, [["/v1/responses", "gpt-5-mini"]]);
 
           // An admin moves the role to another provider: the published version, generated and
           // stamped before, calls it there from its next call.
@@ -1042,6 +1046,7 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
           const moved = yield* called();
           assert.strictEqual(moved.answered.status, 200);
           assert.deepStrictEqual(moved.mapped, ["anthropic", "claude-haiku-5-5"]);
+          assert.deepStrictEqual(moved.reached, [["/v1/messages", "claude-haiku-5-5"]]);
 
           // Paused, its provider or itself, it is refused before anything is sent, as any paused
           // connection's call is, and answers again once resumed.
@@ -1052,10 +1057,11 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
               code: "access_denied",
               details: { sent: false }
             });
-            assert.strictEqual(paused.reached, 0);
+            assert.deepStrictEqual(paused.reached, []);
             yield* store.changeModels({ ...who, id, change: { kind: "resume" } });
             const resumed = yield* called();
             assert.strictEqual(resumed.answered.status, 200);
+            assert.deepStrictEqual(resumed.reached, [["/v1/messages", "claude-haiku-5-5"]]);
           }
         }),
       60_000
