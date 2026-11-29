@@ -24,6 +24,7 @@ import * as CredentialKeys from "../CredentialKeys.js";
 import { attio as attioDefinition } from "../attio/index.js";
 import * as Replacement from "../Replacement.js";
 import * as AttioSource from "../attio/Source.js";
+import { target } from "./Registration.js";
 
 import * as Lifecycle from "../Lifecycle.js";
 import type * as Facets from "../IntegrationFacets.js";
@@ -69,7 +70,7 @@ export const make: Effect.Effect<
   });
   /** The key's workspace must be the connection's: a key never moves a connection. */
   const sameWorkspace = (current: StoredAttio, self: AttioSource.Self) =>
-    self.workspace.id === current.display.workspace.id
+    target(self) === target(current.display)
       ? Effect.void
       : Effect.fail(
           new AttioSource.OtherWorkspace({

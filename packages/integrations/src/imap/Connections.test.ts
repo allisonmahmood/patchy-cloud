@@ -158,6 +158,18 @@ it.layer(fixture)("IMAP connections", (it) => {
       assert.strictEqual(pooled.code, "auth_failed");
       assert.instanceOf(yield* other.refresh(as(id)).pipe(Effect.flip), Source.ConnectionPaused);
       assert.strictEqual(logins(), sent);
+      // A password for another login is another connection: nothing is tried with it.
+      const elsewhere = yield* other
+        .rotate({
+          ...as(id),
+          credentials: Source.credentials({
+            ...(yield* Source.parseCredentials(login("the-new-password"))),
+            username: "billing@example.test"
+          })
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(elsewhere, ConnectionStore.ConnectionRetargetUnavailable);
+      assert.strictEqual(logins(), sent);
       // A new password that works unpauses it, as a new credential revision.
       mailbox.reply = "OK Logged in";
       const replaced = imap(

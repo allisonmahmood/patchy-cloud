@@ -24,6 +24,7 @@ import {
 import * as CredentialKeys from "../CredentialKeys.js";
 
 import * as ImapSource from "../imap/Source.js";
+import { target } from "./Registration.js";
 
 import * as Lifecycle from "../Lifecycle.js";
 import type * as Facets from "../IntegrationFacets.js";
@@ -31,15 +32,6 @@ import type * as Facets from "../IntegrationFacets.js";
 type StoredImap = Extract<Lifecycle.StoredConnection, { readonly integration: "imap" }>;
 
 const encodeDisplay = StoreCatalog.encodeDisplay;
-/** One mailbox login: the same host, port, security and username. */
-const sameLogin = (
-  current: Pick<ImapSource.Display, "host" | "port" | "security" | "username">,
-  next: Pick<ImapSource.Display, "host" | "port" | "security" | "username">
-) =>
-  next.host === current.host &&
-  next.port === current.port &&
-  next.security === current.security &&
-  next.username === current.username;
 /**
  * Where an IMAP connection logs in after a login that worked, `logins` of them so far, with no
  * pause: what each saved success leaves.
@@ -218,7 +210,8 @@ export const make: Effect.Effect<
     current: StoredImap
   ) {
     const login = yield* ImapSource.parseCredentials(input.credentials);
-    if (!sameLogin(current.display, login)) return yield* new ConnectionRetargetUnavailable({});
+    if (target(login) !== target(current.display))
+      return yield* new ConnectionRetargetUnavailable({});
     yield* audited(
       { ...input, integration: "imap" },
       "imap.replace",

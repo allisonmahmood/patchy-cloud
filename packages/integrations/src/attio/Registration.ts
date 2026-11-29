@@ -16,9 +16,10 @@ export const Connection = Schema.Struct({
 export const Metadata = Schema.Struct({ integration: Schema.Literal("attio"), snapshot: Snapshot });
 /**
  * What the connection points at, the workspace: rotate refuses a key for anything else, and a call
- * that waited refuses with connection_changed if it changed. Non-secret fields only.
+ * that waited refuses with connection_changed if it changed. Non-secret fields only, so what a key
+ * reaches compares by it too.
  */
-export const target = (display: typeof Display.Type) => display.workspace.id;
+export const target = (display: Pick<typeof Display.Type, "workspace">) => display.workspace.id;
 
 export const SnapshotDetail = Schema.Struct({
   ...detailFields,

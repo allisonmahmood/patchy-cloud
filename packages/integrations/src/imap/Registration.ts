@@ -15,11 +15,13 @@ export const Connection = Schema.Struct({
 });
 export const Metadata = Schema.Struct({ integration: Schema.Literal("imap"), snapshot: Snapshot });
 /**
- * What the connection points at, the server, its security and the login: rotate refuses a key for anything else, and a call
- * that waited refuses with connection_changed if it changed. Non-secret fields only.
+ * What the connection points at, the server, its security and the login: rotate refuses a key for
+ * anything else, and a call that waited refuses with connection_changed if it changed. Non-secret
+ * fields only, so a login's credentials compare by it too.
  */
-export const target = (display: typeof Display.Type) =>
-  JSON.stringify([display.host, display.port, display.security, display.username]);
+export const target = (
+  display: Pick<typeof Display.Type, "host" | "port" | "security" | "username">
+) => JSON.stringify([display.host, display.port, display.security, display.username]);
 
 export const SnapshotDetail = Schema.Struct({
   ...detailFields,
