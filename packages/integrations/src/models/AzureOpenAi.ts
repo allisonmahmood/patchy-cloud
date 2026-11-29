@@ -1,12 +1,14 @@
 /**
  * Azure OpenAI's adapter: text on the company's resource's Responses API, `POST
- * /openai/v1/responses` on the v1 API, which needs no `api-version`, through OpenAI's own text
- * calls (`OpenAi.generating`) at the resource's address, made from its name. The company's key goes
- * in `api-key`, the one credential, and nothing else of Patchy's: no storage directive, so Azure
+ * /openai/v1/responses`, and decisions on its Decisions API, `POST /openai/v1/decisions`, both on
+ * the v1 API, which needs no `api-version`, through OpenAI's own calls (`OpenAi.generating`,
+ * `OpenAi.deciding`) at the resource's address, made from its name. The company's key goes in
+ * `api-key`, the one credential, and nothing else of Patchy's: no storage directive, so Azure
  * keeps what its own defaults and the resource's arrangements say, no trace headers, no tool
- * definition, no previous response. A role's model is the name of a deployment on the resource.
- * Azure's v1 API has no decision endpoint, so a decision call is refused with nothing sent.
- * `Models.capabilities["azure-openai"]` names the pages each behaviour was read from.
+ * definition, no previous response. A role's model is the name of a deployment on the resource,
+ * which doesn't say which model it serves, so a decision goes to any; a deployment or region that
+ * can't decide is Azure's to refuse. `Models.capabilities["azure-openai"]` names the pages each
+ * behaviour was read from.
  *
  * How a call ended is read from the answer's own fields before anything decodes it, each on its
  * own, so one Patchy can't read leaves a readable refusal or cut-off and its counts; then as
@@ -19,7 +21,7 @@
  * `content_filters` saying `blocked` is a refusal too. Its 429 is its rate limit, waited out by
  * `retry-after-ms`; its quota and error pages give no credit or spend refusal.
  */
-import type { HandlerSchema, ModelsDecided } from "@patchy/api";
+import type { HandlerSchema } from "@patchy/api";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
@@ -235,24 +237,27 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
   const http = yield* HttpClient.HttpClient;
   const api = `${origin}/openai/v1`;
 
-  /** Azure's v1 API has no decision endpoint, so nothing is sent. */
-  const decide = <E>(): Effect.Effect<ModelsDecided, Errors.CallError | E> =>
-    Effect.fail(new Errors.Unavailable({ reason: "model", sent: false }));
+  const decide = OpenAi.deciding(http, { api, credential, reading, ending }, "any");
+  /** Effect redacts `authorization` in what it prints of a request, and not `api-key`. */
+  const redacted = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.updateService(Headers.CurrentRedactedNames, (names) => [...names, KEY_HEADER])
+    );
 
   return {
-    decide,
+    decide: (target, args, dispatch) => redacted(decide(target, args, dispatch)),
     // A schema past the documented object properties isn't one structured outputs take.
     generate: (target, args, schema, dispatch) =>
       args.output !== undefined && fieldsOf(args.output) > FIELDS
         ? Effect.fail(new Errors.InvalidRequest({ reason: "output", sent: false, fields: FIELDS }))
-        : OpenAi.generating(http, {
-            api,
-            credential,
-            reading,
-            ending: endingOf(schema),
-            text: (envelope) => envelope?.text
-          })(target, args, schema, dispatch).pipe(
-            Effect.updateService(Headers.CurrentRedactedNames, (names) => [...names, KEY_HEADER])
+        : redacted(
+            OpenAi.generating(http, {
+              api,
+              credential,
+              reading,
+              ending: endingOf(schema),
+              text: (envelope) => envelope?.text
+            })(target, args, schema, dispatch)
           )
   } satisfies Source.Adapter;
 });

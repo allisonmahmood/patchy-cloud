@@ -114,10 +114,23 @@ export const capabilities = {
     }
   },
   /**
-   * Azure OpenAI's v1 API has no decision endpoint, so it serves text roles alone, at the
-   * company's own resource, whose name makes the address.
+   * Azure OpenAI serves both kinds at the company's own resource, whose name makes the address.
+   * Its generated v1 OpenAPI document leaves the decisions path out; the Decisions guide shows it.
    */
   "azure-openai": {
+    decision: {
+      endpoint: "POST https://{resource}.openai.azure.com/openai/v1/decisions",
+      credentials: "The resource's name and one of its keys, the key in the api-key header",
+      /**
+       * A deployment's name. The guide supports `gpt-6-luna` deployments alone, in the regions
+       * where it is available save East US 2, and a deployment's name doesn't say which model it
+       * serves, so a decision is sent to any: one that can't decide, or a region without the
+       * endpoint, is Azure's to refuse, and the guide doesn't say how, so its 4xx reaches the
+       * handler as `invalid_request`.
+       */
+      models: "any",
+      documentation: "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/decisions"
+    },
     text: {
       endpoint: "POST https://{resource}.openai.azure.com/openai/v1/responses",
       credentials: "The resource's name and one of its keys, the key in the api-key header",
@@ -131,7 +144,10 @@ export const capabilities = {
       /**
        * Structured outputs are documented for listed models and versions, and a deployment's name
        * doesn't say which model it serves, so a typed output always goes as structured output
-       * (`text.format`, strict `json_schema`), within the documented 100 object properties.
+       * (`text.format`, strict `json_schema`), within the documented 100 object properties. As on
+       * OpenAI, a deployment that refuses the format is the provider's to refuse, and a 4xx
+       * reaches the handler as `invalid_request`: a role has no setting for it, and one request
+       * per call leaves no second try another way.
        */
       typed: "the models and versions listed for structured outputs",
       documentation: "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses",

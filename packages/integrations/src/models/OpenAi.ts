@@ -6,8 +6,9 @@
  * definition, no reasoning state to carry forward. `Models.capabilities.openai` names the pages
  * each behaviour was read from.
  *
- * Its text calls serve any provider of OpenAI's Responses API (`generating`), each saying where
- * its API is, how its key goes and how its answers read.
+ * Its text and decision calls serve any provider of OpenAI's Responses and Decisions APIs
+ * (`generating`, `deciding`), each saying where its API is, how its key goes and how its answers
+ * read.
  */
 import type {
   ModelAnswer,
@@ -41,7 +42,7 @@ import * as Wire from "./Wire.js";
 export const ORIGIN = "https://api.openai.com";
 
 /** The models OpenAI documents as answering decision calls. */
-const deciding: ReadonlyArray<string> = Models.capabilities.openai.decision.models;
+const decisionModels: ReadonlyArray<string> = Models.capabilities.openai.decision.models;
 
 /** What a 2xx answer says of how it ended, read leniently from its bytes. */
 const Envelope = Schema.Struct({
@@ -284,21 +285,24 @@ export const generating =
     });
 
 /**
- * OpenAI's adapter over the process's HTTP client, at `origin`. A published call passes the
- * host's admission queue before it gets here.
+ * Decision calls on `serving`'s Decisions API (`/decisions` under its API), over the process's
+ * HTTP client: only to a model `models` lists, or to any where the provider's model can't be told
+ * from its id. A question the model refused answers `null`.
  */
-export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
-  const http = yield* HttpClient.HttpClient;
-  const openai: Responses<Envelope> = { api: `${origin}/v1`, reading, ending };
-
-  const decide = <E>(
+export const deciding =
+  <A extends Envelope>(
+    http: HttpClient.HttpClient,
+    serving: Responses<A>,
+    models: "any" | ReadonlyArray<string>
+  ) =>
+  <E>(
     target: Source.Target,
     args: typeof ModelsDecideArgs.Type,
     dispatch: Source.Dispatch<E>
   ): Effect.Effect<ModelsDecided, Errors.CallError | E> =>
     Effect.gen(function* () {
       // Only a model the provider documents as deciding is sent a decision.
-      if (!deciding.includes(target.model))
+      if (models !== "any" && !models.includes(target.model))
         return yield* new Errors.Unavailable({ reason: "model", sent: false });
       const entries = Object.entries(args.questions);
       const definition = yield* Effect.try({
@@ -309,19 +313,19 @@ export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
           }),
         catch: () => new Errors.InvalidRequest({ reason: "provider", sent: false })
       });
-      const wire: Wire.Wire<E, Envelope> = {};
+      const wire: Wire.Wire<E, A> = {};
       const response = yield* Wire.sending(
         DecisionModel.decideSettled(definition, { input: Wire.inputText(args.input) }).pipe(
           Effect.provide(
             OpenAiDecisionModel.layer({ model: target.model }).pipe(
-              Layer.provide(clientOf(http, openai, wire, dispatch))
+              Layer.provide(clientOf(http, serving, wire, dispatch))
             )
           ),
-          Effect.mapError((error) => Wire.failure(error, wire, dispatch.attempt, reading))
+          Effect.mapError((error) => Wire.failure(error, wire, dispatch.attempt, serving.reading))
         ),
         dispatch
       );
-      const usage = usageOf(wire.envelope);
+      const usage = serving.reading.usage(wire.envelope);
       dispatch.attempt.usage = usage;
       const answers: Record<string, ModelAnswer> = {};
       for (const [name, question] of entries) {
@@ -334,5 +338,15 @@ export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
       return { answers, usage } satisfies ModelsDecided;
     });
 
-  return { decide, generate: generating(http, openai) } satisfies Source.Adapter;
+/**
+ * OpenAI's adapter over the process's HTTP client, at `origin`. A published call passes the
+ * host's admission queue before it gets here.
+ */
+export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
+  const http = yield* HttpClient.HttpClient;
+  const openai: Responses<Envelope> = { api: `${origin}/v1`, reading, ending };
+  return {
+    decide: deciding(http, openai, decisionModels),
+    generate: generating(http, openai)
+  } satisfies Source.Adapter;
 });

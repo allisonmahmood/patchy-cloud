@@ -1261,7 +1261,7 @@ it.layer(layer)("Models", (it) => {
     Redacted.make(JSON.stringify({ resource, key }));
 
   it.effect(
-    "an admin connects Azure OpenAI by resource name and key and maps a text role to a deployment, and no decision role goes there",
+    "an admin connects Azure OpenAI by resource name and key and maps a text and a decision role to its deployments",
     () =>
       Effect.gen(function* () {
         const { owner, store, who, reports, report, role } = yield* setup("models-azure");
@@ -1309,33 +1309,39 @@ it.layer(layer)("Models", (it) => {
           key: "azure-resource-key"
         });
 
-        // Azure OpenAI serves no decision role: none is made there, and none is moved there.
-        const refusals = yield* Effect.all([
-          Effect.flip(
-            store.createRole({
-              ...who,
-              handle: "sorter",
-              kind: "decision",
-              description: "",
-              providerId: resource.id,
-              model: "gpt-6-luna"
-            })
-          ),
-          Effect.flip(
-            store.changeModels({
+        // Azure OpenAI serves decision roles too: one is made there, and one is moved there, each
+        // on a deployment's name, which no list of models can check.
+        const sorter = yield* store.createRole(
+          {
+            ...who,
+            handle: "sorter",
+            kind: "decision",
+            description: "Sorts on Azure",
+            providerId: resource.id,
+            model: "juniper-decider"
+          },
+          report
+        );
+        assert.deepStrictEqual(sorter.role, {
+          kind: "decision",
+          model: "juniper-decider",
+          providerId: resource.id,
+          provider: { integration: "azure-openai", handle: "main", status: "connected" }
+        });
+        assert.deepInclude(
+          yield* store.changeModels(
+            {
               ...who,
               id: role.id,
-              change: { kind: "remap", providerId: resource.id, model: "gpt-6-luna" }
-            })
-          )
-        ]);
-        assert.deepStrictEqual(
-          refusals.map((error) => [error._tag, error.message]),
-          Array.from({ length: 2 }, () => [
-            "RoleKindUnsupported",
-            "This provider has no decision models, so a decision role can't be mapped to it."
-          ])
+              change: { kind: "remap", providerId: resource.id, model: "juniper-decider" }
+            },
+            report
+          ),
+          { change: "remapped" }
         );
+        assert.deepInclude((yield* store.detail(who.companyId, "models", "triage")) as object, {
+          status: "connected"
+        });
 
         // Discovery shows the role, never the provider. A listing can't name it, since the query
         // takes no name with a hyphen, and its detail isn't found.
@@ -1349,7 +1355,7 @@ it.layer(layer)("Models", (it) => {
             });
             assert.deepStrictEqual(
               listed.connections.map((row) => `${row.integration}/${row.handle}`).sort(),
-              ["models/triage", "models/writer"]
+              ["models/sorter", "models/triage", "models/writer"]
             );
             const hidden = yield* client.getIntegrationConnection({
               params: { integration: "azure-openai", handle: "main" },
@@ -1360,7 +1366,14 @@ it.layer(layer)("Models", (it) => {
         );
         assert.deepStrictEqual(
           reports.map((changed) => `${changed.integration} ${changed.change}`),
-          ["openai connected", "models created", "azure-openai connected", "models created"]
+          [
+            "openai connected",
+            "models created",
+            "azure-openai connected",
+            "models created",
+            "models created",
+            "models remapped"
+          ]
         );
       })
   );

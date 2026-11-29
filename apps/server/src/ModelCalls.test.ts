@@ -2,7 +2,7 @@
  * Model calls end to end: a published tier 2 action on the development executor's own workerd,
  * its callbacks through the execution process's proxy to the host's gateway, the two checks and
  * the host's queue, to the fake provider and back, and every way a call ends reaching the page's
- * call with its code, on OpenAI and, for text, on Anthropic and Azure OpenAI. The action's deadline
+ * call with its code, on OpenAI and Azure OpenAI and, for text, on Anthropic. The action's deadline
  * is six seconds here, so the cut-off and the pre-send floor are reached in moments.
  */
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -192,7 +192,8 @@ export default createGuest({ demo: { ask, go } }, [], {}, [], [], [], [], { tria
 /**
  * An OpenAI key of the company's, a decision role and a text role on it, and a patch calling both
  * as `triage` and `writer`; each case gets its own, by `name`. With `writer` Anthropic, the text
- * role is on an Anthropic key instead, and with Azure OpenAI on a resource's deployment.
+ * role is on an Anthropic key instead, and with Azure OpenAI both roles are on a resource's
+ * deployments.
  */
 const published = Effect.fn("test.published")(function* (
   name: string,
@@ -230,7 +231,10 @@ const published = Effect.fn("test.published")(function* (
       : undefined;
   const role = (handle: string, kind: "decision" | "text", model: string, providerId: string) =>
     store.createRole({ ...who, handle, kind, description: "", providerId, model });
-  const triage = yield* role(`${name}-triage`, "decision", "gpt-6-luna", provider.id);
+  const triage =
+    azure === undefined
+      ? yield* role(`${name}-triage`, "decision", "gpt-6-luna", provider.id)
+      : yield* role(`${name}-triage`, "decision", "juniper-decider", azure.id);
   const text =
     anthropic !== undefined
       ? yield* role(`${name}-writer`, "text", "claude-haiku-5-5", anthropic.id)
@@ -500,10 +504,10 @@ const anthropicEnds: ReadonlyArray<readonly [string, Kind, string, number, unkno
 ];
 
 /**
- * Every way a text call on Azure OpenAI can end that a page sees, asked of the fake in Azure's own
- * shapes: OpenAI's endings for text but out of credit, which Azure's pages give no refusal for, its rate
- * limit waited out by `retry-after-ms`, an input its guardrails blocked, the provider failing its
- * 503, which advises no retry, and too large an answer a text's.
+ * Every way a call on Azure OpenAI can end that a page sees, asked of the fake in Azure's own
+ * shapes: OpenAI's endings for text but out of credit, which Azure's pages give no refusal for, its
+ * rate limit waited out by `retry-after-ms`, an input its guardrails blocked, the provider failing
+ * its 503, which advises no retry, too large an answer, and a decision's own.
  */
 const azureEnds: ReadonlyArray<readonly [string, Kind, string, number, unknown]> = [
   ...ends.filter(
@@ -545,6 +549,37 @@ const azureEnds: ReadonlyArray<readonly [string, Kind, string, number, unknown]>
       limitId: "models.answer.bytes",
       details: { sent: true },
       operation: "models.generate"
+    }
+  ],
+  [
+    "a decision blocked by its guardrails",
+    "decide",
+    "[fake:blocked]",
+    0,
+    { code: "model_refused", details: { sent: true }, operation: "models.decide" }
+  ],
+  [
+    "a decision rate limited",
+    "decide",
+    "[fake:rate]",
+    0,
+    {
+      code: "source_rate_limited",
+      retryAfter: 7,
+      details: { sent: true, limit: "requests" },
+      operation: "models.decide"
+    }
+  ],
+  [
+    "too large a decision",
+    "decide",
+    "[fake:huge]",
+    0,
+    {
+      code: "too_large",
+      limitId: "models.answer.bytes",
+      details: { sent: true },
+      operation: "models.decide"
     }
   ]
 ];
@@ -865,12 +900,25 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
     );
 
     it.effect(
-      "answers a short text and a typed value on Azure OpenAI, sending only the selected key",
+      "answers a decision, a short text and a typed value on Azure OpenAI, sending only the selected key",
       () =>
         Effect.gen(function* () {
           const patch = yield* published("azure", "azure-openai");
           const provider = yield* Provider;
           const from = provider.entries.length;
+          const decided = yield* ask(
+            patch,
+            "decide",
+            "I was charged twice, please refund me today"
+          );
+          const { value } = decided.body as {
+            readonly value: {
+              readonly answers: Readonly<Record<string, { readonly choice?: string } | null>>;
+              readonly usage: { readonly outputTokens: number };
+            };
+          };
+          assert.strictEqual(value.answers.team?.choice, "billing");
+          assert.strictEqual(value.usage.outputTokens, 0);
           const text = yield* ask(patch, "generate", "The printer on floor two is out of toner");
           assert.deepInclude((text.body as { value: unknown }).value, {
             text: 'Read 9 words, starting "the printer on floor two".'
@@ -883,6 +931,7 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
           assert.deepStrictEqual(
             sent.map((entry) => [entry.path, entry.status]),
             [
+              ["/openai/v1/decisions", 200],
               ["/openai/v1/responses", 200],
               ["/openai/v1/responses", 200]
             ]
@@ -908,6 +957,7 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
           assert.deepStrictEqual(
             records.map((record) => [record.provider, record.model, record.outcome]),
             [
+              ["azure-openai", "juniper-decider", "success"],
               ["azure-openai", "juniper-writer", "success"],
               ["azure-openai", "juniper-writer", "success"]
             ]
@@ -919,7 +969,7 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
     );
 
     it.effect(
-      "hands the page every way a text call on Azure OpenAI ends, with its code and whether anything was sent",
+      "hands the page every way a call on Azure OpenAI ends, with its code and whether anything was sent",
       () =>
         Effect.gen(function* () {
           const patch = yield* published("azure-ends", "azure-openai");

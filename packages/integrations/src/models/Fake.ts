@@ -10,9 +10,9 @@
  * `stop_reason`, a refusal as an answer with `stop_details`, `{ type: "error", error }` bodies
  * with the spend cap's code, and an overload as 529. A typed call answers the schema in
  * `output_config.format`, or the one a system block asks for as JSON. Azure OpenAI's
- * `POST /openai/v1/responses`: OpenAI's answers with the guardrail results Azure adds in
- * `content_filters`, the key required in `api-key`, and Azure's `{ error: { code, message } }`
- * bodies. Only the dev runner's entrypoint and tests point a Source at it; production's entrypoint
+ * `POST /openai/v1/responses`, OpenAI's answers with the guardrail results Azure adds in
+ * `content_filters`, and `POST /openai/v1/decisions` for any deployment, the key required in
+ * `api-key`, and Azure's `{ error: { code, message } }` bodies. Only the dev runner's entrypoint and tests point a Source at it; production's entrypoint
  * has no way to.
  *
  * It answers from its input, enough to show a model at work: a text call gets a line naming the
@@ -630,19 +630,8 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             if (provider === "anthropic")
               return reply(404, anthropicError("not_found_error", "Not found"));
             // The v1 API's one text path, with no `api-version`; it has no decisions.
-            if (provider === "azure-openai")
-              return req.method === "POST" && req.url === "/openai/v1/responses"
-                ? reply(200, respondAzure(body as ResponsesBody, mode))
-                : reply(404, { error: { code: "404", message: "Resource not found" } });
-            if (req.method === "POST" && req.url === "/v1/decisions") {
-              if (body.model !== "gpt-6-luna")
-                return reply(400, {
-                  error: {
-                    message: "The model does not support decisions.",
-                    type: "invalid_request_error",
-                    param: "model"
-                  }
-                });
+            /** A Decisions answer, as OpenAI's reference and Azure's guide show one. */
+            const decided = () => {
               const input =
                 typeof body.input === "string" ? body.input : JSON.stringify(body.input);
               const questions = Array.isArray(body.questions) ? (body.questions as Question[]) : [];
@@ -653,6 +642,25 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                 model: "gpt-6-luna",
                 usage: usage(tokens(input), 0)
               });
+            };
+            // The v1 API's text and decisions paths, with no `api-version`. A deployment's name
+            // is the admin's own, so any decides here.
+            if (provider === "azure-openai")
+              return req.method === "POST" && req.url === "/openai/v1/responses"
+                ? reply(200, respondAzure(body as ResponsesBody, mode))
+                : req.method === "POST" && req.url === "/openai/v1/decisions"
+                  ? decided()
+                  : reply(404, { error: { code: "404", message: "Resource not found" } });
+            if (req.method === "POST" && req.url === "/v1/decisions") {
+              if (body.model !== "gpt-6-luna")
+                return reply(400, {
+                  error: {
+                    message: "The model does not support decisions.",
+                    type: "invalid_request_error",
+                    param: "model"
+                  }
+                });
+              return decided();
             }
             if (req.method === "POST" && req.url === "/v1/responses") {
               const cap = body.max_output_tokens;

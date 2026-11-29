@@ -69,19 +69,34 @@ const call = (env: Record<string, string>) =>
       )
     );
     // Azure OpenAI's stored credentials are its resource's name and key together.
+    const onResource = {
+      ...dispatch,
+      beforeSend: Effect.succeed(
+        Models.azureCredentials({ resource: "dev-resource", key: "stored-key" })
+      )
+    };
     const resourced = yield* Effect.exit(
       source.generate(
         { provider: "azure-openai", model: "dev-writer" },
         { input: "hello", maxOutputTokens: 16 },
-        {
-          ...dispatch,
-          beforeSend: Effect.succeed(
-            Models.azureCredentials({ resource: "dev-resource", key: "stored-key" })
-          )
-        }
+        onResource
       )
     );
-    return { generated, written, decided, resourced, sent: dispatch.attempt.sent };
+    const resourceDecided = yield* Effect.exit(
+      source.decide(
+        { provider: "azure-openai", model: "dev-decider" },
+        { input: "hello", questions: { spam: { type: "yesNo", instructions: "It is spam." } } },
+        onResource
+      )
+    );
+    return {
+      generated,
+      written,
+      decided,
+      resourced,
+      resourceDecided,
+      sent: dispatch.attempt.sent
+    };
   }).pipe(
     Effect.provide(
       devModels.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))))
@@ -97,7 +112,8 @@ it.effect("without the fake's address, a dev instance's model calls go nowhere",
       value.generated,
       value.written,
       value.decided,
-      value.resourced
+      value.resourced,
+      value.resourceDecided
     ];
     for (const exit of exits) {
       assert.isTrue(Exit.isFailure(exit));
@@ -124,7 +140,8 @@ it.effect("with the fake's loopback address, a dev instance calls only that", ()
       "http://127.0.0.1:9/v1/responses",
       "http://127.0.0.1:9/v1/messages",
       "http://127.0.0.1:9/v1/decisions",
-      "http://127.0.0.1:9/openai/v1/responses"
+      "http://127.0.0.1:9/openai/v1/responses",
+      "http://127.0.0.1:9/openai/v1/decisions"
     ]);
   })
 );
@@ -146,7 +163,7 @@ it.effect(
 );
 
 it.effect(
-  "with the fake running, a dev instance's Azure OpenAI call answers from its resource's Responses path",
+  "with the fake running, a dev instance's Azure OpenAI calls answer from its resource's paths",
   () =>
     Effect.gen(function* () {
       const fake = yield* FakeModels.start();
@@ -154,9 +171,17 @@ it.effect(
       assert.isTrue(Exit.isSuccess(value.resourced), String(value.resourced));
       if (Exit.isSuccess(value.resourced))
         assert.deepInclude(value.resourced.value, { text: 'Read 1 words, starting "hello".' });
-      const azure = fake.entries.filter((entry) => entry.path === "/openai/v1/responses");
-      assert.strictEqual(azure.length, 1);
-      assert.include(azure[0]!.headers, "api-key");
-      assert.notInclude(azure[0]!.headers, "authorization");
+      assert.isTrue(Exit.isSuccess(value.resourceDecided), String(value.resourceDecided));
+      if (Exit.isSuccess(value.resourceDecided))
+        assert.deepStrictEqual(value.resourceDecided.value.usage.outputTokens, 0);
+      const azure = fake.entries.filter((entry) => entry.path.startsWith("/openai/v1/"));
+      assert.deepStrictEqual(
+        azure.map((entry) => entry.path),
+        ["/openai/v1/responses", "/openai/v1/decisions"]
+      );
+      for (const entry of azure) {
+        assert.include(entry.headers, "api-key");
+        assert.notInclude(entry.headers, "authorization");
+      }
     }).pipe(Effect.scoped)
 );

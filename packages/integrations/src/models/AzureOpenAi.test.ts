@@ -4,7 +4,7 @@
  * and the fake provider's Azure path through the real fetch.
  */
 import { assert, describe, it } from "@effect/vitest";
-import type { HandlerSchema, ModelsGenerateArgs } from "@patchy/api";
+import type { HandlerSchema, ModelsDecideArgs, ModelsGenerateArgs, ModelUsage } from "@patchy/api";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -123,6 +123,23 @@ const provider = (answer: (sent: Sent) => Response | "hang") => {
 
 /** A role's model on Azure is its deployment's name, which the admin chose. */
 const target: Source.Target = { provider: "azure-openai", model: "juniper-writer" };
+const deciding: Source.Target = { provider: "azure-openai", model: "juniper-decider" };
+const decideArgs: typeof ModelsDecideArgs.Type = {
+  input: { subject: "Refund please", body: "I was charged twice." },
+  questions: {
+    team: {
+      type: "choice",
+      instructions: "Which team handles it?",
+      options: { billing: "Charges and refunds", technical: "Bugs and outages" }
+    },
+    urgency: {
+      type: "scale",
+      instructions: "How urgent is it?",
+      levels: ["low", "medium", "high"]
+    },
+    angry: { type: "yesNo", instructions: "The sender is angry." }
+  }
+};
 const dispatch = (
   deadlineMs = 60_000,
   beforeSend: Effect.Effect<Redacted.Redacted<string>, Errors.CallError> = Effect.succeed(
@@ -612,26 +629,209 @@ describe("Azure OpenAI text calls", () => {
       assert.deepStrictEqual(call.attempt.usage, { inputTokens: 12, outputTokens: null });
     })
   );
+});
 
-  it.effect("refuses a decision with nothing sent: Azure's v1 API has no decision endpoint", () =>
+describe("Azure OpenAI decision calls", () => {
+  /** A Decisions answer as the guide shows one: output tokens count 0. */
+  const decisions = (answers: unknown, extra: Record<string, unknown> = {}) =>
+    json({ model: "gpt-6-luna", answers, usage: documentedUsage(40, 0), ...extra });
+  const answered = [
+    {
+      type: "choice",
+      name: "team",
+      choice: "billing",
+      probabilities: [
+        { value: "billing", probability: 0.9 },
+        { value: "technical", probability: 0.1 }
+      ],
+      confidence: 0.9
+    },
+    {
+      type: "score",
+      name: "urgency",
+      score: 1.1,
+      probabilities: [
+        { value: 0, label: "low", probability: 0.1 },
+        { value: 1, label: "medium", probability: 0.7 },
+        { value: 2, label: "high", probability: 0.2 }
+      ],
+      confidence: 0.7
+    },
+    { type: "predicate", name: "angry", probability: 0.2 }
+  ];
+
+  it.effect(
+    "sends fixed questions to the resource's Decisions API, the deployment as its model and the key in api-key alone",
+    () =>
+      Effect.gen(function* () {
+        const fake = provider(() => decisions(answered));
+        const call = yield* dispatch();
+        const answer = yield* (yield* fake.source).decide(deciding, decideArgs, call);
+        assert.deepStrictEqual(answer, {
+          answers: {
+            team: { choice: "billing", probabilities: { billing: 0.9, technical: 0.1 } },
+            urgency: {
+              level: "medium",
+              score: 1.1,
+              probabilities: { low: 0.1, medium: 0.7, high: 0.2 }
+            },
+            angry: { probability: 0.2 }
+          },
+          usage: { inputTokens: 40, outputTokens: 0 }
+        });
+        assert.isTrue(call.attempt.sent);
+        assert.strictEqual(fake.sent.length, 1);
+        const [request] = fake.sent;
+        assert.strictEqual(
+          request!.url,
+          `https://${RESOURCE}.openai.azure.com/openai/v1/decisions`
+        );
+        assert.strictEqual(request!.method, "POST");
+        assertHeaders(request!);
+        // The whole body: the deployment the role is mapped to, the input as text, the questions.
+        assert.deepStrictEqual(request!.body, {
+          model: "juniper-decider",
+          input: JSON.stringify({ subject: "Refund please", body: "I was charged twice." }),
+          questions: [
+            {
+              type: "choice",
+              name: "team",
+              instructions: "Which team handles it?",
+              choices: [
+                { value: "billing", description: "Charges and refunds" },
+                { value: "technical", description: "Bugs and outages" }
+              ]
+            },
+            {
+              type: "score",
+              name: "urgency",
+              instructions: "How urgent is it?",
+              levels: [
+                { label: "low", description: "low" },
+                { label: "medium", description: "medium" },
+                { label: "high", description: "high" }
+              ]
+            },
+            { type: "predicate", name: "angry", instructions: "The sender is angry." }
+          ]
+        });
+      })
+  );
+
+  it.effect("answers null for a refused question while the others answer", () =>
     Effect.gen(function* () {
-      const fake = provider(() => json(responses([textPart("Hi")])));
-      const source = yield* fake.source;
-      const call = yield* dispatch();
-      const refused = failed(
-        yield* Effect.exit(
-          source.decide(
-            { provider: "azure-openai", model: "gpt-6-luna" },
-            { input: "hello", questions: { spam: { type: "yesNo", instructions: "It is spam." } } },
-            call
-          )
-        )
+      const fake = provider(() =>
+        decisions([answered[0], { type: "refusal", name: "urgency" }, answered[2]])
       );
-      assert.strictEqual(refused.code, "source_unavailable");
-      assert.deepStrictEqual(refused.details, { sent: false, reason: "model" });
-      assert.isFalse(call.attempt.sent);
-      assert.strictEqual(fake.sent.length, 0);
+      const answer = yield* (yield* fake.source).decide(deciding, decideArgs, yield* dispatch());
+      assert.strictEqual(answer.answers.urgency, null);
+      assert.deepStrictEqual(answer.answers.angry, { probability: 0.2 });
     })
+  );
+
+  it.effect(
+    "reads a decision's answers and counts on their own, and a malformed one is never an answer",
+    () =>
+      Effect.gen(function* () {
+        const cases: ReadonlyArray<readonly [string, Response, ModelUsage]> = [
+          [
+            "an answer outside its question's terms",
+            decisions([answered[0], answered[1], { ...answered[2], probability: 1.4 }]),
+            { inputTokens: 40, outputTokens: 0 }
+          ],
+          [
+            "a question left unanswered",
+            decisions([answered[0], answered[2]]),
+            { inputTokens: 40, outputTokens: 0 }
+          ],
+          [
+            "an answer that isn't one",
+            decisions([answered[0], null, answered[2]]),
+            { inputTokens: 40, outputTokens: 0 }
+          ],
+          ["no answers", decisions(undefined), { inputTokens: 40, outputTokens: 0 }],
+          [
+            "a count that isn't one",
+            decisions([answered[0], answered[1], { ...answered[2], probability: 1.4 }], {
+              usage: { ...documentedUsage(40, 0), input_tokens: "40" }
+            }),
+            { inputTokens: null, outputTokens: 0 }
+          ]
+        ];
+        for (const [name, response, usage] of cases) {
+          const fake = provider(() => response);
+          const call = yield* dispatch();
+          const refused = failed(
+            yield* Effect.exit((yield* fake.source).decide(deciding, decideArgs, call))
+          );
+          assert.strictEqual(refused.code, "source_unavailable", name);
+          assert.deepStrictEqual(refused.details, { sent: true, reason: "answer" }, name);
+          // The refusal keeps what was counted; the attempt's record reads it from there.
+          assert.deepStrictEqual(
+            "usage" in refused ? refused.usage : undefined,
+            usage,
+            `${name} keeps what was counted`
+          );
+        }
+        // An answer without usage is still an answer, its counts unknown.
+        const uncounted = provider(() => decisions(answered, { usage: undefined }));
+        const answer = yield* (yield* uncounted.source).decide(
+          deciding,
+          decideArgs,
+          yield* dispatch()
+        );
+        assert.deepStrictEqual(answer.usage, { inputTokens: null, outputTokens: null });
+      })
+  );
+
+  it.effect(
+    "maps a decision's refusals as a text call's, a deployment or region that can't decide included",
+    () =>
+      Effect.gen(function* () {
+        const cases: ReadonlyArray<readonly [string, Response, string, Record<string, unknown>]> = [
+          [
+            "blocked input",
+            json(error("content_filter", "The response was filtered."), 400),
+            "model_refused",
+            { sent: true }
+          ],
+          // The guide gives no refusal for a deployment that isn't gpt-6-luna, or a region
+          // the endpoint hasn't reached: whatever 4xx Azure answers is the provider's.
+          [
+            "a deployment that can't decide",
+            json(error("OperationNotSupported", "The operation is not supported."), 400),
+            "invalid_request",
+            { sent: true, reason: "provider", upstreamStatus: 400 }
+          ],
+          [
+            "a region without the endpoint",
+            json(error("404", "Resource not found"), 404),
+            "invalid_request",
+            { sent: true, reason: "provider", upstreamStatus: 404 }
+          ],
+          [
+            "rate limited",
+            json(error("429", "Rate limit is exceeded."), 429, { "retry-after-ms": "7000" }),
+            "source_rate_limited",
+            { sent: true, limit: "requests" }
+          ],
+          [
+            "network access",
+            json(error("403", "Denied."), 403),
+            "source_unavailable",
+            { sent: true, reason: "access", upstreamStatus: 403 }
+          ]
+        ];
+        for (const [name, response, code, details] of cases) {
+          const fake = provider(() => response.clone());
+          const refused = failed(
+            yield* Effect.exit((yield* fake.source).decide(deciding, decideArgs, yield* dispatch()))
+          );
+          assert.strictEqual(refused.code, code, name);
+          assert.deepStrictEqual(refused.details, details, name);
+          assert.strictEqual(fake.sent.length, 1, `${name}: one request`);
+        }
+      })
   );
 });
 
@@ -897,6 +1097,40 @@ describe("Azure OpenAI at the fake", () => {
         assert.notInclude(entry.headers, "authorization");
         assert.notInclude(entry.headers, "traceparent");
         assert.deepStrictEqual(entry.bodyKeys, ["input", "max_output_tokens", "model"]);
+      }
+    }).pipe(Effect.scoped)
+  );
+
+  it.live("decides at the fake's Azure path through the real fetch, its key in api-key alone", () =>
+    Effect.gen(function* () {
+      const fake = yield* Fake.start();
+      const source = yield* Source.makeAt(fake.url).pipe(Effect.provide(FetchHttpClient.layer));
+      const decide = (input: string) =>
+        Effect.flatMap(dispatch(), (call) =>
+          Effect.exit(source.decide(deciding, { ...decideArgs, input }, call))
+        );
+      const decided = yield* decide("I was charged twice, please refund me today");
+      assert.isTrue(Exit.isSuccess(decided), String(decided));
+      if (Exit.isSuccess(decided)) {
+        assert.deepInclude(decided.value.answers.team as object, { choice: "billing" });
+        assert.deepStrictEqual(decided.value.usage.outputTokens, 0);
+      }
+      const refused = yield* decide("Help [fake:refuse]");
+      assert.isTrue(Exit.isSuccess(refused), String(refused));
+      if (Exit.isSuccess(refused)) assert.strictEqual(refused.value.answers.angry, null);
+      assert.deepInclude(failed(yield* decide("Help [fake:blocked]")), { code: "model_refused" });
+      assert.deepStrictEqual(
+        fake.entries.map((entry) => [entry.path, entry.status]),
+        [
+          ["/openai/v1/decisions", 200],
+          ["/openai/v1/decisions", 200],
+          ["/openai/v1/decisions", 400]
+        ]
+      );
+      for (const entry of fake.entries) {
+        assert.include(entry.headers, "api-key");
+        assert.notInclude(entry.headers, "authorization");
+        assert.deepStrictEqual(entry.bodyKeys, ["input", "model", "questions"]);
       }
     }).pipe(Effect.scoped)
   );

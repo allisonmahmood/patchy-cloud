@@ -239,9 +239,9 @@ know is unavailable there, and nothing is made or remapped to that provider.
 With the switch on, a published action's model calls run on the host (ADR-0016).
 Production's entrypoint reaches only `https://api.openai.com/v1`,
 `https://api.anthropic.com/v1/messages` and a company's Azure OpenAI resource at
-`https://<resource>.openai.azure.com/openai/v1/responses`, so a host's egress needs those
-addresses, the last for any resource under `openai.azure.com`; the execution service
-reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
+`https://<resource>.openai.azure.com/openai/v1` (`/responses` and `/decisions`), so a host's
+egress needs those addresses, the last for any resource under `openai.azure.com`; the
+execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
 test server to a loopback port nothing listens on (DEVELOPMENT's fake provider).
 Three process settings bound them on the host, read from `PATCHY_LIMITS_JSON`
 like every operating limit and left at their registry values in production:
