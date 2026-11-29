@@ -92,7 +92,13 @@ export const execute = Effect.fnUntraced(function* <P extends NotionWrite>(
       recheck: Effect.void
     },
     input,
-    { companyId: connection.companyId, patchId: binding.patchId, door: "published", deadline }
+    {
+      companyId: connection.companyId,
+      patchId: binding.patchId,
+      door: "published",
+      deadline,
+      alias: connection.handle
+    }
   ).pipe(
     Effect.provideService(ConnectionStore.ConnectionStore, store),
     Effect.provideService(Source.Source, source),

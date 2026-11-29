@@ -140,7 +140,13 @@ const cases: ReadonlyArray<Case> = [
         "listPeople",
         target,
         {},
-        { companyId: fields.companyId, patchId: null, deadline: target.deadline, door: "dev" }
+        {
+          companyId: fields.companyId,
+          patchId: null,
+          deadline: target.deadline,
+          door: "dev",
+          alias: fields.handle
+        }
       ),
     slot: Effect.map(
       NotionSource.Source,
