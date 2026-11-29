@@ -226,7 +226,11 @@ export interface WorkerdProcess {
   readonly url: string;
   readonly child: ChildProcess;
   readonly directory: string;
-  /** The old-generation cap it runs under, from `oldSpaceCapMiB`. */
+  /**
+   * The RSS limit it was started under, which its supervisor kills it at, and the old-generation
+   * cap it gives. A later override applies to processes started after it.
+   */
+  readonly rssLimitBytes: number;
   readonly oldSpaceMiB: number;
   /** Once its output has closed: whether V8 ran out of heap, so the process ended for memory. */
   readonly heapExhausted: () => Promise<boolean>;
@@ -333,9 +337,8 @@ export const startWorkerd = Effect.fn("Execution.startWorkerd")(function* (
   } = {}
 ) {
   const executable = yield* binary(options.workerdFrom);
-  const oldSpaceMiB = oldSpaceCapMiB(
-    options.rssLimitBytes ?? registry["execution.process.rss"].default
-  );
+  const rssLimitBytes = options.rssLimitBytes ?? registry["execution.process.rss"].default;
+  const oldSpaceMiB = oldSpaceCapMiB(rssLimitBytes);
   const loader = yield* loaderSource;
   const configuration = yield* Effect.try({
     try: () => config(options.callbackUrls ?? [], oldSpaceMiB),
@@ -506,6 +509,7 @@ export const startWorkerd = Effect.fn("Execution.startWorkerd")(function* (
     url,
     child: resource.child,
     directory: resource.directory,
+    rssLimitBytes,
     oldSpaceMiB,
     heapExhausted: resource.heapExhausted
   } satisfies WorkerdProcess;

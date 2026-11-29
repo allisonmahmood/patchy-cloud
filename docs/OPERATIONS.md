@@ -1143,7 +1143,9 @@ The probe interval must be less than the six-second stall contract.
 Defaults are 12 resident processes, 1.5 GiB aggregate RSS, a 512 MiB per-process
 kill, ten minutes idle and a 250 ms probe. Each workerd runs V8 with its old
 generation capped 192 MiB below the per-process kill (`--max-old-space-size`, 320
-MiB at the default), and a process V8 aborts for heap ends as `memory`. The units are binary: one GiB is
+MiB at the default), and a process V8 aborts for heap ends as `memory`. A process
+keeps the limit it started with, which its process event reports under
+`execution.process.rss`; a company override reaches processes started after it. The units are binary: one GiB is
 2^30 bytes and one MiB is 2^20 bytes. An unfinished initializer expires at
 `execution.process.load`, 60 seconds from spawn, even when health probes succeed.
 Its bind refusal and process-report end cause are `load_failed`. The six-second stall and one-second
