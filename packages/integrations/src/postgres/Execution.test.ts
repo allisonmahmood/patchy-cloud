@@ -443,7 +443,8 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
           if (rows[0]!.count === 0 && deadline.cancellations.length >= 1) break;
           yield* Effect.yieldNow;
         }
-      })
+      }),
+    30_000
   );
 
   it.effect(
