@@ -880,6 +880,14 @@ describe("Azure OpenAI refusals", () => {
           { sent: true, limit: "requests" },
           2
         ],
+        // A count past any safe integer advises nothing rather than an endless wait.
+        [
+          "rate limited, an absurd wait",
+          json(error("429", "Rate limit is exceeded."), 429, { "retry-after-ms": "9".repeat(400) }),
+          "source_rate_limited",
+          { sent: true, limit: "requests" },
+          undefined
+        ],
         [
           "rate limited, in seconds",
           json(error("429", "Rate limit is exceeded."), 429, { "retry-after": "3" }),

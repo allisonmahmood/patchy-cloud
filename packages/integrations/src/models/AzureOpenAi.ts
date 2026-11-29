@@ -132,11 +132,15 @@ const envelopeOf = (body: string): Envelope | undefined => {
   };
 };
 
-/** Milliseconds as whole seconds, at least 1; none unless it is a count of them. */
-const seconds = (millis: string | undefined) =>
-  millis === undefined || !/^\d+$/.test(millis.trim())
-    ? undefined
-    : Math.max(1, Math.ceil(Number(millis) / 1_000));
+/**
+ * Milliseconds as whole seconds, at least 1; none unless it is a count of them that makes a safe
+ * integer of seconds.
+ */
+const seconds = (millis: string | undefined) => {
+  if (millis === undefined || !/^\d+$/.test(millis.trim())) return undefined;
+  const whole = Math.ceil(Number(millis) / 1_000);
+  return Number.isSafeInteger(whole) ? Math.max(1, whole) : undefined;
+};
 
 const reading: Wire.Reading<Envelope> = {
   envelope: envelopeOf,
