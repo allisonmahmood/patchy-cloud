@@ -18,20 +18,23 @@
  * documented shape, which the fake checks without any secret; the stop in `stopReason`, a
  * reasoning block before the answer, usage in `inputTokens` and `outputTokens`, and refusals named
  * in `x-amzn-errortype` with a `message` body. An access key id holding `NOLIST` reads as an IAM
- * user without `bedrock:ListFoundationModels`. OpenRouter's `POST /api/v1/chat/completions`, one
+ * user without `bedrock:ListFoundationModels`, `NOAUTH` as AWS's 400 `NotAuthorized`, and `OPTIN`
+ * as an account not opted in to the region, 403 `OptInRequired`. OpenRouter's `POST /api/v1/chat/completions`, one
  * choice whose `finish_reason` says how it ended, a refusal on its message, reasoning beside the
  * answer, and `POST /api/alpha/decisions` for any slug, its answers keyed by question;
- * `{ error: { code, message, metadata } }` bodies with their typed codes and limit sources. Only
- * the dev runner's entrypoint and tests point a Source at it; production's entrypoint has no way
- * to.
+ * `{ error: { code, message, metadata } }` bodies with their typed codes and limit sources. The
+ * free reads the Models page asks, in their documented shapes: OpenAI's and Anthropic's (with
+ * `anthropic-version`) `GET /v1/models`, Azure's `GET /openai/v1/models`, and OpenRouter's
+ * `GET /api/v1/key` and `GET /api/v1/models/user`. A test can hold any of them open (`hold`). Only the dev runner's entrypoint and tests point a Source at
+ * it; production's entrypoint has no way to.
  *
  * It answers from its input, enough to show a model at work: a text call gets a line naming the
  * input's first words and counting them, a typed call a value of its schema made from those
  * words, and a decision leans each choice on the option whose words the input shares, each scale
  * on words of urgency and each yes-or-no on its own statement's words.
  *
- * A marker in the input asks for another answer instead, for a test, a scenario's page or a load
- * run to reach each way a call ends:
+ * A marker in the input, or in the key for a request that has none, asks for another answer
+ * instead, for a test, a scenario's page or a load run to reach each way a call ends:
  *
  * - `[fake:delay=<ms>]` or `[fake:at=<epoch ms>]`: the usual answer, after that long or then.
  * - `[fake:trickle=<ms>]`: the usual answer, its body sent a few bytes at a time over that long.
@@ -57,13 +60,29 @@
  * - `[fake:short]`: stopped at its token cap with usage below the cap; `[fake:atcap]`:
  *   complete with usage equal to it. A client that reads a cut-off from the token count instead of
  *   the stop reason gets both wrong.
- * - `[fake:mismatch]`: a typed answer outside its schema; `[fake:huge]`: an answer past 1 MiB.
+ * - `[fake:mismatch]`: a typed answer outside its schema, or a list of models that isn't one;
+ *   `[fake:huge]`: an answer past 1 MiB.
+ * - `[fake:forbidden]`: a 403: OpenAI's unsupported country, Anthropic's `permission_error`,
+ *   Azure's network rules, and OpenRouter's key read refused at the global address.
+ * - `[fake:management]` and `[fake:regional]`: an OpenRouter management key, and one whose
+ *   guardrails leave out the global region; `[fake:crowded]`: its decision models a thousand
+ *   long, as many as a role's suggestions show.
+ * - `[fake:bare]`: OpenAI's and Azure's lists and OpenRouter's key read without their documented
+ *   fields.
+ * - On OpenAI, `[fake:scope]` and `[fake:unscoped]`: a 401 for a key without a scope, with the
+ *   code `missing_scope` and with none, its words naming the scope; `[fake:coded]`: those words
+ *   under another code; `[fake:vague]`: words of permissions naming no scope, under no code;
+ *   `[fake:member]`: a 401 for an account in no organization.
+ * - On Anthropic, `[fake:billing]`: a 402 `billing_error`; `[fake:hold]`: a 400 for an
+ *   organization on hold, `organization_on_hold`.
  *
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
  * the caller closed it before the answer, and its header names and body keys.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 interface JsonSchema {
@@ -96,6 +115,17 @@ export interface Fake {
   readonly entries: ReadonlyArray<Entry>;
   /** Requests the fake has read and not yet answered or dropped. */
   readonly open: () => number;
+  /**
+   * Holds the next GET it reads, a key's check or a list, until released: `arrived` settles when
+   * it is read, and `release` answers it, as another marker's answer when given one.
+   * Holds are taken in order, one per GET.
+   */
+  readonly hold: () => Hold;
+}
+/** A GET the fake holds unanswered; see `Fake.hold`. */
+export interface Hold {
+  readonly arrived: Promise<void>;
+  readonly release: (mode?: string) => void;
 }
 
 /** Usage as OpenAI documents it, with its detail objects. */
@@ -753,6 +783,17 @@ const failures = {
         }
       }
     },
+    // Where the request comes from, which OpenAI's error codes guide gives as a 403.
+    forbidden: {
+      status: 403,
+      body: {
+        error: {
+          message: "Country, region, or territory not supported",
+          type: "request_forbidden",
+          code: "unsupported_country_region_territory"
+        }
+      }
+    },
     key: {
       status: 401,
       body: {
@@ -766,6 +807,69 @@ const failures = {
     invalid: {
       status: 400,
       body: { error: { message: "Invalid request.", type: "invalid_request_error" } }
+    },
+    // A restricted key without a scope a request needs, as OpenAI answers it with its code and
+    // without one.
+    scope: {
+      status: 401,
+      body: {
+        error: {
+          message:
+            "You have insufficient permissions for this operation. Missing scopes: api.model.read.",
+          type: "invalid_request_error",
+          param: null,
+          code: "missing_scope"
+        }
+      }
+    },
+    unscoped: {
+      status: 401,
+      body: {
+        error: {
+          message:
+            "You have insufficient permissions for this operation. Missing scopes: api.model.read.",
+          type: "invalid_request_error",
+          param: null,
+          code: null
+        }
+      }
+    },
+    // Words naming the scope under a code, standing for any but the two the check reads, which
+    // decides; and words of permissions naming no scope, under none.
+    coded: {
+      status: 401,
+      body: {
+        error: {
+          message:
+            "You have insufficient permissions for this operation. Missing scopes: api.model.read.",
+          type: "invalid_request_error",
+          param: null,
+          code: "another_code"
+        }
+      }
+    },
+    vague: {
+      status: 401,
+      body: {
+        error: {
+          message: "You have insufficient permissions for this operation.",
+          type: "invalid_request_error",
+          param: null,
+          code: null
+        }
+      }
+    },
+    // An account in no organization, which the error codes guide gives as a 401 without a code.
+    member: {
+      status: 401,
+      body: {
+        error: {
+          message: "You must be a member of an organization to use the API.",
+          type: "invalid_request_error",
+          param: null,
+          code: null
+        }
+      }
     },
     overloaded: {
       status: 503,
@@ -794,7 +898,24 @@ const failures = {
     },
     key: { status: 401, body: anthropicError("authentication_error", "Invalid API key.") },
     invalid: { status: 400, body: anthropicError("invalid_request_error", "Invalid request.") },
-    overloaded: { status: 529, body: anthropicError("overloaded_error", "Overloaded") }
+    billing: {
+      status: 402,
+      body: anthropicError("billing_error", "There's an issue with your billing.")
+    },
+    hold: {
+      status: 400,
+      body: anthropicError("invalid_request_error", "This organization is on hold.", {
+        error_code: "organization_on_hold"
+      })
+    },
+    overloaded: { status: 529, body: anthropicError("overloaded_error", "Overloaded") },
+    forbidden: {
+      status: 403,
+      body: anthropicError(
+        "permission_error",
+        "Your API key does not have permission to use the specified resource."
+      )
+    }
   },
   "azure-openai": {
     rate: {
@@ -816,6 +937,12 @@ const failures = {
     overloaded: {
       status: 503,
       body: { error: { code: "ServiceUnavailable", message: "The service is unavailable." } }
+    },
+    forbidden: {
+      status: 403,
+      body: {
+        error: { code: "403", message: "Access denied due to Virtual Network/Firewall rules." }
+      }
     },
     blocked: {
       status: 400,
@@ -904,6 +1031,31 @@ const failureOf = (provider: Provider, mode: string): Failure | undefined =>
     ? failures[provider][mode as keyof (typeof failures)[Provider]]
     : undefined;
 
+/** The models OpenAI lists to a key, and Anthropic to a workspace's key. */
+const openaiModels = ["gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-6-luna", "text-embedding-3-small"];
+const anthropicModels = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+/** A list of models as OpenAI's and Azure's `GET /models` give it. */
+const listOf = (ids: ReadonlyArray<string>) => ({
+  object: "list",
+  data: ids.map((id) => ({ id, object: "model", created: 1_767_225_600, owned_by: "system" }))
+});
+
+/** The models OpenRouter lists to a key: text by the paths that serve it, and decision models. */
+const openRouterTextModels: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["openai/gpt-5-mini", ["/api/v1/chat/completions", "/api/v1/responses"]],
+  ["anthropic/claude-haiku-5-5", ["/api/v1/chat/completions"]],
+  ["openrouter/auto", ["/api/v1/chat/completions"]],
+  ["openai/text-embedding-3-small", ["/api/v1/embeddings"]]
+];
+const openRouterDecisionModels: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["typesafe/jev-1.14", ["/api/alpha/decisions"]]
+];
+/** As many decision models as a role's suggestions show at most, for `[fake:crowded]`. */
+const crowdedDecisionModels: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = Array.from(
+  { length: 1000 },
+  (_, n) => [`typesafe/jev-${n}`, ["/api/alpha/decisions"]] as const
+);
+
 /** The marker a request's text carries, and its argument: `[fake:delay=500]` is delay, 500. */
 const markerOf = (raw: string) => {
   const found = /\[fake:([a-z]+)(?:=(\d+))?\]/.exec(raw);
@@ -915,6 +1067,22 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
   Effect.acquireRelease(
     Effect.callback<Fake & { readonly close: () => Promise<void> }>((resume) => {
       const entries: Entry[] = [];
+      const holds: Array<{
+        readonly arrive: () => void;
+        readonly released: Promise<string | undefined>;
+      }> = [];
+      const hold = (): Hold => {
+        let arrive = () => {};
+        let release: (mode?: string) => void = () => {};
+        const arrived = new Promise<void>((settle) => {
+          arrive = settle;
+        });
+        const released = new Promise<string | undefined>((settle) => {
+          release = settle;
+        });
+        holds.push({ arrive, released });
+        return { arrived, release };
+      };
       let open = 0;
       const send = (
         res: ServerResponse,
@@ -938,7 +1106,12 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
               error: { message: "We could not parse the JSON body.", type: "invalid_request_error" }
             });
           }
-          const { mode, argument } = markerOf(raw);
+          // A request with no body, such as a list of models, carries its marker in its key.
+          const marked = markerOf(
+            `${raw} ${req.headers.authorization ?? ""} ${String(req.headers["api-key"] ?? "")}`
+          );
+          let mode = marked.mode;
+          const argument = marked.argument;
           const entry: Entry = {
             at: Date.now(),
             path: req.url ?? "",
@@ -986,15 +1159,17 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             next();
           };
           const url = req.url ?? "";
-          const provider: Provider = url.startsWith("/v1/messages")
-            ? "anthropic"
-            : url.startsWith("/openai/")
-              ? "azure-openai"
-              : url.startsWith("/model/") || url.startsWith("/foundation-models")
-                ? "bedrock"
-                : url.startsWith("/api/")
-                  ? "openrouter"
-                  : "openai";
+          const provider: Provider =
+            url.startsWith("/v1/messages") ||
+            (url.startsWith("/v1/models") && req.headers["anthropic-version"] !== undefined)
+              ? "anthropic"
+              : url.startsWith("/openai/")
+                ? "azure-openai"
+                : url.startsWith("/model/") || url.startsWith("/foundation-models")
+                  ? "bedrock"
+                  : url.startsWith("/api/")
+                    ? "openrouter"
+                    : "openai";
           const signed = provider === "bedrock" ? signer(req) : undefined;
           const answer = () => {
             if (provider === "bedrock" && signed === undefined) {
@@ -1018,7 +1193,19 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             }
             if (mode === "hang") return;
             const failure = failureOf(provider, mode);
-            if (failure !== undefined) return reply(failure.status, failure.body, failure.headers);
+            // A refusal of a key's own read echoes the key, as some providers' do, so a test sees
+            // none of it reach Patchy's answer, its logs or its spans.
+            if (failure !== undefined)
+              return reply(
+                failure.status,
+                req.method === "GET" && typeof failure.body === "object" && failure.body !== null
+                  ? {
+                      ...failure.body,
+                      echo: `${req.headers.authorization ?? ""}${String(req.headers["api-key"] ?? "")}`
+                    }
+                  : failure.body,
+                failure.headers
+              );
             if (req.method === "POST" && req.url === "/v1/messages") {
               if (req.headers["anthropic-version"] === undefined)
                 return reply(
@@ -1032,17 +1219,47 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                 );
               return reply(200, respondMessages(body as MessagesBody, mode));
             }
+            if (req.method === "GET" && url.startsWith("/v1/models") && provider === "anthropic")
+              return reply(
+                200,
+                mode === "mismatch"
+                  ? { data: "none" }
+                  : {
+                      data: anthropicModels.map((id) => ({
+                        type: "model",
+                        id,
+                        display_name: id,
+                        created_at: "2026-01-01T00:00:00Z"
+                      })),
+                      has_more: false,
+                      first_id: anthropicModels[0],
+                      last_id: anthropicModels.at(-1)
+                    }
+              );
             if (provider === "anthropic")
               return reply(404, anthropicError("not_found_error", "Not found"));
             if (req.method === "GET" && url === "/foundation-models") {
-              if (signed?.accessKeyId.includes("NOLIST") === true) {
-                const denied = bedrockError(
-                  403,
-                  "AccessDeniedException",
-                  "This user is not authorized to perform bedrock:ListFoundationModels."
-                );
-                return reply(denied.status, denied.body, denied.headers);
-              }
+              const accessKeyId = signed?.accessKeyId ?? "";
+              const denied = accessKeyId.includes("NOLIST")
+                ? bedrockError(
+                    403,
+                    "AccessDeniedException",
+                    "This user is not authorized to perform bedrock:ListFoundationModels."
+                  )
+                : accessKeyId.includes("NOAUTH")
+                  ? bedrockError(
+                      400,
+                      "NotAuthorized",
+                      "You do not have permission to perform this action."
+                    )
+                  : accessKeyId.includes("OPTIN")
+                    ? bedrockError(
+                        403,
+                        "OptInRequired",
+                        "The account is not opted in to this region."
+                      )
+                    : undefined;
+              if (denied !== undefined) return reply(denied.status, denied.body, denied.headers);
               return reply(200, { modelSummaries: foundationModels });
             }
             if (req.method === "POST" && /^\/model\/[^/]+\/converse$/.test(url))
@@ -1067,6 +1284,49 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             // Chat Completions under `/api/v1`, Decisions under `/api/alpha`: any slug answers
             // either here, the answers keyed by each question's name.
             if (provider === "openrouter") {
+              // The key's own read: a management key, guardrails without the global region, or
+              // a read refused at the global address itself.
+              if (req.method === "GET" && url === "/api/v1/key") {
+                if (mode === "forbidden")
+                  return reply(
+                    403,
+                    openRouterError(
+                      403,
+                      "This request arrived on the global data region, but the key's workspace permits requests only on these OpenRouter hostnames: eu.openrouter.ai"
+                    )
+                  );
+                if (mode === "bare") return reply(200, { data: {} });
+                return reply(200, {
+                  data: {
+                    label: "sk-or-v1-fak...e00",
+                    limit: null,
+                    usage: 0,
+                    is_free_tier: false,
+                    is_management_key: mode === "management",
+                    allowed_data_regions: mode === "regional" ? ["europe"] : ["global", "europe"]
+                  }
+                });
+              }
+              // The models the key may reach, by output modality.
+              if (req.method === "GET" && url.startsWith("/api/v1/models/user")) {
+                const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+                const listed =
+                  query.get("output_modalities") !== "decisions"
+                    ? openRouterTextModels
+                    : mode === "crowded"
+                      ? crowdedDecisionModels
+                      : openRouterDecisionModels;
+                return reply(200, {
+                  data: listed.map(([id, endpoints]) => ({
+                    id,
+                    canonical_slug: id,
+                    name: id,
+                    endpoints
+                  })),
+                  total_count: listed.length,
+                  links: { next: null }
+                });
+              }
               if (req.method === "POST" && req.url === "/api/v1/chat/completions")
                 return reply(200, respondChat(body as ChatBody, mode));
               if (req.method !== "POST" || req.url !== "/api/alpha/decisions")
@@ -1087,12 +1347,30 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             }
             // The v1 API's text and decisions paths, with no `api-version`. A deployment's name
             // is the admin's own, so any decides here.
+            if (provider === "azure-openai" && req.method === "GET" && url === "/openai/v1/models")
+              return reply(
+                200,
+                mode === "bare"
+                  ? { data: [] }
+                  : mode === "mismatch"
+                    ? { error: { code: "500", message: "An error answered as a success." } }
+                    : listOf(["gpt-6-luna", "gpt-5-mini"])
+              );
             if (provider === "azure-openai")
               return req.method === "POST" && req.url === "/openai/v1/responses"
                 ? reply(200, respondAzure(body as ResponsesBody, mode))
                 : req.method === "POST" && req.url === "/openai/v1/decisions"
                   ? decided()
                   : reply(404, { error: { code: "404", message: "Resource not found" } });
+            if (req.method === "GET" && url === "/v1/models")
+              return reply(
+                200,
+                mode === "mismatch"
+                  ? { data: "none" }
+                  : mode === "bare"
+                    ? { data: listOf(openaiModels).data }
+                    : listOf(openaiModels)
+              );
             if (req.method === "POST" && req.url === "/v1/decisions") {
               if (body.model !== "gpt-6-luna")
                 return reply(400, {
@@ -1121,9 +1399,21 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
               error: { message: "Unknown request URL.", type: "invalid_request_error" }
             });
           };
-          if (mode === "delay") setTimeout(answer, argument);
-          else if (mode === "at") setTimeout(answer, Math.max(0, argument - Date.now()));
-          else answer();
+          const go = () => {
+            if (mode === "delay") setTimeout(answer, argument);
+            else if (mode === "at") setTimeout(answer, Math.max(0, argument - Date.now()));
+            else answer();
+          };
+          // A GET a test holds waits for its release, answered then as it says.
+          const held = req.method === "GET" ? holds.shift() : undefined;
+          if (held === undefined) go();
+          else {
+            held.arrive();
+            void held.released.then((override) => {
+              if (override !== undefined) mode = override;
+              go();
+            });
+          }
         });
       });
       server.keepAliveTimeout = 60_000;
@@ -1135,6 +1425,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             url: `http://127.0.0.1:${port}`,
             entries,
             open: () => open,
+            hold,
             close: () =>
               new Promise<void>((done) => {
                 server.closeAllConnections();
@@ -1146,3 +1437,10 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
     }),
     (fake) => Effect.promise(fake.close)
   );
+
+/** The fake a test's Source answers from, for its entries and holds. */
+export class Instance extends Context.Service<Instance, Fake>()(
+  "@patchy/integrations/models/Fake/Instance"
+) {}
+/** A fake on loopback for the scope, as `Instance`. */
+export const layer = Layer.effect(Instance, start());

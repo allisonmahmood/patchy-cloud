@@ -35,8 +35,7 @@ export const page: ProviderPage.ProviderPage = {
       cannot: ["Nothing sent to a model, or answered, is kept by Patchy"],
       caveat:
         "The key's own data policy applies: Anthropic deletes API inputs and outputs within 30 days by default, and may keep what its safety systems flag for up to 2 years."
-    },
-    checks: false
+    }
   },
   credentials: (form) => Redacted.make((form.key ?? "").trim()),
   model: { label: "Model" }

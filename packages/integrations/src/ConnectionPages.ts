@@ -19,7 +19,9 @@ import type * as GithubFlows from "./github/Flows.js";
 import * as GithubPage from "./github/Page.js";
 import type * as GithubSource from "./github/Source.js";
 import * as Models from "./models/Models.js";
+import type { Limits } from "@patchy/limits";
 import * as ModelsPage from "./models/Page.js";
+import type * as ModelsSource from "./models/Source.js";
 import * as ModelsView from "./models/View.js";
 
 type Params = Readonly<Record<string, string | undefined>>;
@@ -298,6 +300,8 @@ export const modelsRoutes = (
       | ConnectionStore.ConnectionStore
       | PatchVisibility.PatchVisibility
       | RuntimeLog.RuntimeLog
+      | ModelsSource.Source
+      | Limits.Limits
       | Analytics.Analytics
       | GithubSource.Source
       | GithubFlows.Flows
@@ -354,7 +358,8 @@ export const modelsRoutes = (
         "disconnect",
         "reconnect",
         "delete",
-        "edit"
+        "edit",
+        "check"
       ] as const)
         yield* router.add(
           "POST",
