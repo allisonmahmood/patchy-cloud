@@ -67,6 +67,8 @@ import {
   ConnectionStore,
   ConnectionsApi,
   connectionPath,
+  modelsRecordPath,
+  modelsRolePath,
   DevReads,
   SqlConnectionStore,
   CredentialKeys,
@@ -332,14 +334,23 @@ const teamReach = Layer.effect(
               Teams.admits({ kind: "teams", teamIds: connection.teamIds }, person?.teamIds ?? [])
           )
           .map((connection) => {
-            // No page shows or changes a model role yet, so its row links nowhere.
-            const page = connection.integration !== "models";
+            // A model role lives on the Models page, which only admins open: its row there, and
+            // its Edit, where its audience changes.
+            const role = connection.integration === "models";
             return {
               id: connection.id,
               label: `${connection.integration}/${connection.handle}`,
               teamIds: connection.teamIds,
-              href: page ? connectionPath(connection.id) : null,
-              audienceHref: admin && page ? connectionPath(connection.id, "audience") : null,
+              href: !role
+                ? connectionPath(connection.id)
+                : admin
+                  ? modelsRolePath(connection.id)
+                  : null,
+              audienceHref: !admin
+                ? null
+                : role
+                  ? modelsRecordPath(connection.id, "edit")
+                  : connectionPath(connection.id, "audience"),
               usedBy: (usage.get(connection.id)?.usedBy ?? []).flatMap((name) => {
                 const patch = live.get(name);
                 return patch === undefined
