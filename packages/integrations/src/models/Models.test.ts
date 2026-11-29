@@ -1853,7 +1853,13 @@ it.layer(layer)("Models", (it) => {
           (item) => item.id === kept!.id
         );
         assert.strictEqual(unchanged!.credentialRevision, kept!.credentialRevision);
-        assert.deepInclude(yield* replace(azure("juniper-ai-2")), { change: "key_replaced" });
+        // A new key for the same resource is kept; another resource is another provider.
+        const elsewhere = yield* Effect.flip(replace(azure("juniper-ai-2")));
+        assert.strictEqual(elsewhere._tag, "ProviderDestinationFixed");
+        // The first by handle is `longest`, on the longest name.
+        assert.deepInclude(yield* replace(azure(`j${"a".repeat(62)}x`, "azure-new-key")), {
+          change: "key_replaced"
+        });
         assert.deepStrictEqual(
           reports.map((changed) => `${changed.integration} ${changed.change}`),
           [

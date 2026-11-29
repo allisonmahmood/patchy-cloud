@@ -60,6 +60,7 @@ import {
   ModelsUnavailable,
   ModelNotServed,
   PidgeonConnection,
+  ProviderDestinationFixed,
   PostgresConnection,
   PostHogConnection,
   ProviderInUse,
@@ -2739,12 +2740,28 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   reported: true
                 };
               }
-              case "replaceKey":
+              case "replaceKey": {
                 // Only a provider holds a key; a paused one stays paused.
-                if (role !== undefined || encrypted === undefined) return yield* notFound(input);
+                if (
+                  role !== undefined ||
+                  encrypted === undefined ||
+                  record.integration === "models"
+                )
+                  return yield* notFound(input);
+                // Its roles' input keeps going where it went: a key for another resource or
+                // region is another provider.
+                const stored = Option.getOrUndefined(yield* providerSecret(input));
+                const was =
+                  stored === undefined
+                    ? undefined
+                    : Models.destinationOf(record.integration, yield* keys.decrypt(stored, stored));
+                const next = Models.destinationOf(record.integration, change.credentials);
+                if (was !== undefined && next !== undefined && was.name !== next.name)
+                  return yield* new ProviderDestinationFixed(was);
                 yield* sql`UPDATE connections SET credentials = ${encrypted.credentials},
                   key_id = ${encrypted.keyId}, credential_revision = credential_revision + 1 ${where}`;
                 break;
+              }
               case "remap": {
                 if (role === undefined) return yield* notFound(input);
                 // Both providers' locks, in id order: the one it joins can't be deleted while it

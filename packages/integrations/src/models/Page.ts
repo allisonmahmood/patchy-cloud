@@ -107,7 +107,10 @@ const fieldOf = (code: string | undefined): View.Field | undefined =>
  */
 const refusal = (error: ConnectionStore.ConnectionError): View.Notice => {
   const notice = ConnectionPage.refusal(error);
-  const field = error._tag === "InvalidProviderCredentials" ? error.value : fieldOf(notice.code);
+  const field =
+    error._tag === "InvalidProviderCredentials" || error._tag === "ProviderDestinationFixed"
+      ? error.value
+      : fieldOf(notice.code);
   return field === undefined ? notice : { ...notice, field };
 };
 

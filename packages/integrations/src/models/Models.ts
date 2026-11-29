@@ -310,6 +310,22 @@ const decodeAzureFields = Schema.decodeUnknownOption(
 );
 const decodeBedrockFields = Schema.decodeUnknownOption(Schema.fromJsonString(BedrockFields));
 
+/**
+ * The company resource an Azure OpenAI key belongs to, which Replace key keeps: a role's input
+ * would otherwise go to another resource without anyone choosing that. Bedrock's Replace key
+ * replaces its region with its key, as it was built.
+ */
+export const destinationOf = (
+  provider: Provider,
+  credentials: Redacted.Redacted<string>
+): { readonly value: "resource"; readonly name: string } | undefined =>
+  provider !== "azure-openai"
+    ? undefined
+    : Option.match(readAzureCredentials(credentials), {
+        onNone: () => undefined,
+        onSome: (read) => ({ value: "resource" as const, name: read.resource })
+      });
+
 /** Which of a provider's values a refusal is about, so the form says it under that field. */
 export type CredentialsValue = "key" | "resource" | "region" | "accessKeyId" | "secretAccessKey";
 /** Why credentials aren't ones their provider takes, and which value it is about. */

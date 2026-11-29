@@ -475,6 +475,20 @@ export class ModelNotServed extends Schema.TaggedError<ModelNotServed>()("ModelN
     return `A ${this.kind} role on this provider takes ${this.models.join(" or ")}.`;
   }
 }
+/**
+ * A new Azure OpenAI key for another resource than the provider's own: its roles would send their
+ * input to a new resource without anyone choosing that, so another resource is another provider.
+ */
+export class ProviderDestinationFixed extends Schema.TaggedError<ProviderDestinationFixed>()(
+  "ProviderDestinationFixed",
+  { value: Schema.Literal("resource"), name: Schema.String }
+) {
+  readonly code = "provider_destination_fixed";
+  readonly status = 409;
+  override get message() {
+    return `Replace key keeps this provider on its ${this.value}, ${this.name}. To use another ${this.value}, connect it as a new provider and move its roles there.`;
+  }
+}
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
 export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>()(
   "RoleKindUnsupported",
@@ -507,6 +521,7 @@ export type ConnectionError =
   | InvalidModelId
   | RoleKindUnsupported
   | ModelNotServed
+  | ProviderDestinationFixed
   | InvalidProviderCredentials
   | CredentialKeys.CredentialError
   | PostgresSource.SourceError
