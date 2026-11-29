@@ -297,16 +297,17 @@ const shareFailures = {
 /**
  * Guests can't open the patch, as the wire names the reason, to a caller that decodes it. A model
  * role's `connection_blocked` names an integration only a caller that says it decodes `models`
- * can read, so any other, such as a CLI from before Models, gets its words in a 400 every CLI
- * reads.
+ * can read, so any other, such as a CLI that doesn't name `models`, gets its words in a 400 every
+ * CLI reads; so does a sharer who can't read the role, whose words name none.
  */
 const guestsUnavailable = (
   error: GuestGrants.GuestsUnavailable,
   decodes: string | ReadonlyArray<string> | undefined
 ) =>
-  error.reason.code === "connection_blocked" &&
-  error.reason.integration === "models" &&
-  !decodesIntegration(decodes, "models")
+  error.unnamed === true ||
+  (error.reason.code === "connection_blocked" &&
+    error.reason.integration === "models" &&
+    !decodesIntegration(decodes, "models"))
     ? Effect.succeed(refuse(BadRequest, { ok: false, error: error.message }))
     : shareFailures.GuestsUnavailable(error);
 

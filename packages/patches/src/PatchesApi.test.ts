@@ -3533,6 +3533,54 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
           (yield* api.listGuests({ params: { patchId: created.patchId } })).guests,
           []
         );
+
+        // An owner the role's audience no longer admits is still refused, and told no role's
+        // name, even naming models.
+        const unnamed = `Guests can't open this patch. ${GuestGrants.unnamedBlock}`;
+        const team = yield* (yield* Teams.Teams).create({
+          companyId: admin.company.id,
+          actorId: admin.user.id,
+          name: "Blocked role builders"
+        });
+        yield* store.setAudience({
+          ...who,
+          id: role.id,
+          audience: { kind: "teams", teamIds: [team.id] },
+          acknowledged: true
+        });
+        for (const decodes of [integrations.join(","), undefined]) {
+          const outside = yield* share(decodes);
+          assert.strictEqual(outside.status, 400, String(decodes));
+          const said = yield* outside.json;
+          assert.deepStrictEqual(Schema.decodeUnknownSync(BadRequest)(said), {
+            ok: false,
+            error: unnamed
+          });
+          assert.notInclude(JSON.stringify(said), "guest-blocked");
+          assert.notInclude(JSON.stringify(said), "models");
+        }
+        // With Models off the role still blocks guests, and nobody, an admin included, is told
+        // its name.
+        const off = yield* SqlConnectionStore.make.pipe(
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({})))
+        );
+        const grants = yield* GuestGrants.make.pipe(
+          Effect.provideService(ConnectionStore.ConnectionStore, off)
+        );
+        for (const actor of [
+          { userId: uploader.user.id, admin: false },
+          { userId: admin.user.id, admin: true }
+        ]) {
+          const refused = yield* Effect.flip(
+            grants.share({ patchId: created.patchId, actor, email: guest.user.email })
+          );
+          assert.strictEqual(refused._tag, "GuestsUnavailable");
+          assert.strictEqual(refused.message, unnamed);
+        }
+        assert.deepStrictEqual(
+          (yield* api.listGuests({ params: { patchId: created.patchId } })).guests,
+          []
+        );
       })
   );
 
