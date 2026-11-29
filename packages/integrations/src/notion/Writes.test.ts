@@ -354,7 +354,7 @@ it.effect("a successful write stays pending so later response failures remain am
         observed = { ...state };
       }
     });
-    assert.deepEqual(observed, { state: "pending", uncertain: false });
+    assert.deepEqual(observed, { state: "pending", uncertain: false, unresolved: false });
     assert.deepEqual(fake.sent(), ["POST /pages"]);
   })
 );
