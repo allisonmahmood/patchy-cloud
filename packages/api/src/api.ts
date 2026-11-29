@@ -600,8 +600,10 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
           '`{ code: "shared_source", kind, alias }` or `{ code: "connection_blocked", integration, handle }`. ' +
           "A model role's `connection_blocked` goes only to a caller whose integrations, named as " +
           "on the connections listing, include `models`; any other, such as a CLI that doesn't " +
-          "name `models`, gets the same words as a 400 every CLI reads. Any other integrations " +
-          "value, a repeated key or one past 200 characters included, names none and refuses nothing. " +
+          "name `models`, gets the same words as a 400 every CLI reads. A sharer who can't read the " +
+          "role, anyone while the host's Models switch is off and otherwise someone outside its " +
+          "audience, gets a 400 whose words name no connection. Any other integrations value, a " +
+          "repeated key or one past 200 characters included, names none and refuses nothing. " +
           "A retired or deleted patch answers `wrong_state`; a same-company non-owner answers 403 `not_owner`. " +
           "The JSON body is bounded at 1.5 MiB; an oversized declared body answers 413."
       )
