@@ -19,7 +19,7 @@ it.layer(
     NotionDouble.layer
   )
 )("Notion connection pages", (it) => {
-  it.effect("reviews a token that reaches less in its own words", () =>
+  it.effect("asks to replace a token that reaches less anyway, in its own words", () =>
     Effect.gen(function* () {
       const owner = yield* createCompany("notion-loss");
       const connected = yield* send(
@@ -39,15 +39,15 @@ it.layer(
       assert.strictEqual(review.status, 409);
       const html = yield* Effect.promise(() => review.text());
       for (const part of [
-        "<title>Replace token",
-        "The new token would reach less",
-        "Current token",
-        "New token",
-        "Access the new token would lose",
+        'id="connection-dialog"',
+        ">Replace token anyway?</h2>",
+        "The new token can't read these",
         "Projects",
-        "Replace anyway"
+        "Cancel keeps the current token.",
+        `href="${path}/settings" autofocus>Cancel</a>`
       ])
         assert.include(html, part);
+      assert.match(html, /class="btn btn-danger"[^>]*><span>Replace anyway<\/span>/);
       assert.notInclude(html, NotionDouble.limitedToken);
     })
   );
