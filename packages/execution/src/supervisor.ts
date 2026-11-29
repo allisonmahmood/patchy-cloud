@@ -271,6 +271,9 @@ interface Resident {
 }
 const versionKey = (binding: GuestProtocol.BundleBinding) =>
   JSON.stringify([binding.patchId, binding.versionId]);
+/** Where a process replaced for its heap cap serves its own generation's calls until they end. */
+const drainingKey = (binding: GuestProtocol.BundleBinding, generation: number) =>
+  JSON.stringify([binding.patchId, binding.versionId, generation]);
 const attemptKey = (attempt: Pick<GuestProtocol.Attempt, "invocationId" | "attemptId">) =>
   JSON.stringify([attempt.invocationId, attempt.attemptId]);
 
@@ -455,7 +458,12 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     );
     stampPeaks();
     yield* Scope.close(resident.scope, Exit.void);
-    residents.delete(versionKey(resident.binding));
+    const current = versionKey(resident.binding);
+    residents.delete(
+      residents.get(current) === resident
+        ? current
+        : drainingKey(resident.binding, resident.generation)
+    );
     const endedAt = Date.now();
     const report: Management.ProcessReport = {
       reportId: resident.eventId,
@@ -1056,23 +1064,41 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
             limit("execution.probe.interval")) >= registry["execution.stall"].default
         )
           return yield* new SupervisorError({ operation: "bind", reason: "protocol" });
-        const existing = named === undefined ? undefined : residents.get(versionKey(named));
+        let existing = named === undefined ? undefined : residents.get(versionKey(named));
         if (existing?.alive === true && existing.binding.sha256 !== named?.sha256)
           return yield* new SupervisorError({ operation: "bind", reason: "binding_conflict" });
-        const held = existing?.alive === true ? existing : undefined;
-        // Refused before any effect, so the host can send the same bind with its bundle.
-        if (request.binding !== undefined && held === undefined)
-          return yield* new SupervisorError({ operation: "bind", reason: "bundle_required" });
-        if (request.operatingLimits !== undefined && request.configRevision !== undefined) {
-          // Late acknowledgements cannot restore an older company override snapshot.
-          if (
-            request.bindingEpoch > bindingEpoch ||
+        let held = existing?.alive === true ? existing : undefined;
+        // Late acknowledgements cannot restore an older company override snapshot.
+        const override =
+          request.operatingLimits !== undefined &&
+          request.configRevision !== undefined &&
+          (request.bindingEpoch > bindingEpoch ||
             BigInt(request.configRevision.overrideRevision) >=
-              BigInt(configRevision.overrideRevision)
-          ) {
-            Object.assign(operatingLimits, request.operatingLimits);
-            configRevision = request.configRevision;
-          }
+              BigInt(configRevision.overrideRevision))
+            ? { limits: request.operatingLimits, revision: request.configRevision }
+            : undefined;
+        // A ready process whose heap cap no longer fits the RSS limit, this bind's override
+        // included, drains: it keeps serving its own generation's calls, nested ones included,
+        // and this bind starts a replacement, so new calls move to it without a refusal.
+        const drains =
+          held?.loading === false &&
+          held.process !== undefined &&
+          held.process.oldSpaceMiB !==
+            oldSpaceCapMiB(
+              override?.limits["execution.process.rss"] ?? limit("execution.process.rss")
+            );
+        // Refused before any effect, so the host can send the same bind with its bundle.
+        if (request.binding !== undefined && (held === undefined || drains))
+          return yield* new SupervisorError({ operation: "bind", reason: "bundle_required" });
+        if (override !== undefined) {
+          Object.assign(operatingLimits, override.limits);
+          configRevision = override.revision;
+        }
+        if (drains && held !== undefined) {
+          residents.delete(versionKey(held.binding));
+          residents.set(drainingKey(held.binding, held.generation), held);
+          held = undefined;
+          existing = undefined;
         }
         for (const url of request.callbackUrls ?? []) callbackUrls.add(url);
         companyId = request.companyId;
@@ -1233,7 +1259,13 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
                 operation: "invoke",
                 reason: "binding_conflict"
               });
-            const resident = residents.get(versionKey(request.binding));
+            const current = residents.get(versionKey(request.binding));
+            // A process replaced for its heap cap still serves its own generation's calls.
+            const resident =
+              current?.generation === request.processGeneration
+                ? current
+                : (residents.get(drainingKey(request.binding, request.processGeneration)) ??
+                  current);
             if (
               resident === undefined ||
               !resident.alive ||
@@ -1316,12 +1348,20 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
             // The loader's refusals and this proxy's, both the task's own, ride the reply.
             Effect.map((reply) => withRefusals(reply, refusals)),
             Effect.catchTags({
-              ExecutionError: (cause) => {
-                uncertain = cause.reason === "transport";
-                return Effect.fail(
-                  new SupervisorError({ operation: "invoke", reason: cause.reason, cause })
-                );
-              }
+              ExecutionError: (cause) =>
+                Effect.gen(function* () {
+                  uncertain = cause.reason === "transport";
+                  // A heap abort reaches the caller as the process loss it is, as the watchdog's
+                  // kill would; the attempt stays registered for the process report.
+                  const child = resident.process;
+                  const outOfHeap =
+                    uncertain && child !== undefined ? yield* heapExhausted(child) : false;
+                  return yield* new SupervisorError({
+                    operation: "invoke",
+                    reason: outOfHeap ? "process_killed" : cause.reason,
+                    cause
+                  });
+                })
             }),
             Effect.raceFirst(Deferred.await(resident.dead)),
             Effect.exit,

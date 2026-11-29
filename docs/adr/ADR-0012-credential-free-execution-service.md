@@ -162,7 +162,10 @@ below that kill line (320 MiB at the default), so V8 collects garbage before the
 kill instead of growing toward its own heap limit. V8 aborts a process whose live
 heap passes the cap; V8's out-of-heap banner on the process's stderr, which only
 workerd and V8 write once structured logging sends console output to stdout,
-makes that a `memory` end like the RSS kill. Dispatch belongs to the supervisor's scope:
+makes that a `memory` end like the RSS kill, including for the call in flight. A company
+override that moves the RSS limit drains a ready process on its cap: the next bind
+starts a replacement, and the old process serves its own generation's calls until they
+end. Dispatch belongs to the supervisor's scope:
 losing the management HTTP caller does not remove the running deadline.
 Loading a bundle does not block the watchdog. An unfinished initializer is killed
 at `execution.process.load`, 60 seconds from spawn by default, even if health probes

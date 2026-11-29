@@ -892,12 +892,16 @@ it.live(
         }
       });
       const loaded = yield* bind(supervisor, "ver_heap");
+      // The call's own transport failure reads the abort before any watchdog tick.
       const result = yield* supervisor
         .invoke(invocation(loaded, host.url, "heap", { deadline: Date.now() + 30_000 }))
         .pipe(Effect.result);
-      expect(result._tag).toBe("Failure");
+      expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "process_killed" } });
       const report = yield* reportFor(supervisor, loaded.processGeneration!);
       expect(report.cause).toBe("memory");
+      expect(report.invocations).toEqual([
+        expect.objectContaining({ processGeneration: loaded.processGeneration })
+      ]);
     }).pipe(
       Effect.scoped,
       Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
@@ -956,14 +960,14 @@ const capOf = Effect.fnUntraced(function* (
 });
 
 it.live.skipIf(process.platform !== "linux")(
-  "replaces a process between calls once an override moves its heap cap",
+  "drains a busy process once an override moves its heap cap, without refusing a call",
   () =>
     Effect.gen(function* () {
       const host = yield* listener((_request, response) => {
         setTimeout(() => {
           response.setHeader("content-type", "application/json");
           response.end(JSON.stringify({ ok: true, value: "held" }));
-        }, 300);
+        }, 400);
       });
       const supervisor = yield* Supervisor.make({
         callbackUrls: [host.url],
@@ -971,26 +975,52 @@ it.live.skipIf(process.platform !== "linux")(
       });
       const first = yield* bind(supervisor, "ver_cap");
       expect(yield* capOf(supervisor, first)).toBe(320);
-      const call = yield* Effect.forkChild(
+      const running = yield* Effect.forkChild(
         supervisor.invoke(invocation(first, host.url, "callback"))
       );
       yield* Effect.sleep(50);
-      yield* supervisor.bind({
-        companyId: "com_supervisor",
-        bindingEpoch: 1,
-        bundle: bundle("ver_cap"),
+      const override = {
         operatingLimits: { "execution.process.rss": 768 * 1024 ** 2 },
         configRevision: { deploymentRevision: "override", overrideRevision: "1" }
+      };
+      // A bind by hash can't start the replacement, so it asks for the bundle, with no effect.
+      const { companyId, patchId, versionId, sha256 } = bundle("ver_cap");
+      expect(
+        yield* supervisor
+          .bind({
+            companyId,
+            bindingEpoch: 1,
+            binding: { companyId, patchId, versionId, sha256 },
+            ...override
+          })
+          .pipe(Effect.flip)
+      ).toMatchObject({ reason: "bundle_required" });
+      // With its bundle, the bind starts a replacement while the busy process keeps its call.
+      const second = yield* supervisor.bind({
+        companyId,
+        bindingEpoch: 1,
+        bundle: bundle("ver_cap"),
+        ...override
       });
-      // The call in flight finishes on the process it started on.
-      expect(yield* Fiber.join(call)).toMatchObject({
-        outcome: "returned",
-        reply: { ok: true, value: "held" }
-      });
-      expect((yield* reportFor(supervisor, first.processGeneration!)).cause).toBe("evicted");
-      const second = yield* bind(supervisor, "ver_cap");
       expect(second.processGeneration).not.toBe(first.processGeneration);
       expect(yield* capOf(supervisor, second)).toBe(576);
+      // Work still running on the old generation, a nested call's included, is served there.
+      const nested = yield* Effect.forkChild(
+        supervisor.invoke(invocation(first, host.url, "callback", { invocationId: "inv_nested" }))
+      );
+      // New calls run on the replacement.
+      expect(yield* supervisor.invoke(invocation(second, host.url))).toMatchObject({
+        outcome: "returned",
+        reply: { ok: true, value: "alive" }
+      });
+      for (const call of [running, nested])
+        expect(yield* Fiber.join(call)).toMatchObject({
+          outcome: "returned",
+          reply: { ok: true, value: "held" }
+        });
+      // The drained process goes once its calls end.
+      expect((yield* reportFor(supervisor, first.processGeneration!)).cause).toBe("evicted");
+      expect((yield* bind(supervisor, "ver_cap")).processGeneration).toBe(second.processGeneration);
     }).pipe(
       Effect.scoped,
       Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
