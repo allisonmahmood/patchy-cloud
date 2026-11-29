@@ -125,14 +125,7 @@ const callLabel = (op: string) =>
         : "call";
 // Stored relations are quoted identifiers; plain ones read better bare.
 const resource = (value: string) => value.replace(/"([a-z_][a-z0-9_]*)"/gu, "$1");
-/**
- * "postgres/warehouse.customers.list": the connection by name (its id once deleted), relation,
- * method. A PostHog query's resource is its name, shown as written: "posthog/product.query daily".
- * A Pidgeon call's resource names its operation: "pidgeon/support.threads.get thr_1". An Attio
- * call's names its object or list, as a relation: "attio/crm.deals.listRecords". An IMAP call
- * names no folder or message, only its operation: "imap/invoices.scanMessages". A GitHub call's
- * names its repository, as a relation: "github/platform.api.listRuns".
- */
+/** A line stored before Recent calls parts, rendered as each integration wrote it then. */
 const legacyConnectionCall = (item: InvocationLog.TreeItem, name: string, method: string) => {
   if (item.name.startsWith("pidgeon.")) return `${name}.${item.resource ?? method}`;
   if (item.name.startsWith("posthog."))
@@ -141,6 +134,14 @@ const legacyConnectionCall = (item: InvocationLog.TreeItem, name: string, method
     item.resource === null ? "" : `.${resource(item.resource).replace(/^public\./u, "")}`;
   return `${name}${relation}.${method}`;
 };
+/**
+ * "postgres/warehouse.customers.list": the connection by name (its id once deleted), relation,
+ * method. A PostHog query's resource is its name, shown as written: "posthog/product.query daily".
+ * A Pidgeon call's resource names its operation: "pidgeon/support.threads.get thr_1". An Attio
+ * call's names its object or list, as a relation: "attio/crm.deals.listRecords". An IMAP call
+ * names no folder or message, only its operation: "imap/invoices.scanMessages". A GitHub call's
+ * names its repository, as a relation: "github/platform.api.listRuns".
+ */
 const connectionCall = (item: InvocationLog.TreeItem, names: LogNames) => {
   const name =
     item.connectionId === null
