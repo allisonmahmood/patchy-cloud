@@ -113,7 +113,16 @@ export const serve = Effect.fn("Dev.serve")(function* (
       ? yield* DevServerWatch.watch(
           record.root,
           toolchain,
-          guestAliases(prepared.manifest.uses),
+          // Each role's kind gives its alias the client a published build gives it.
+          guestAliases(
+            prepared.manifest.uses,
+            Object.fromEntries(
+              Object.entries(prepared.metadata.models).map(([alias, entry]) => [
+                alias,
+                entry.snapshot.kind
+              ])
+            )
+          ),
           prepared.manifest.tables
         )
       : undefined;

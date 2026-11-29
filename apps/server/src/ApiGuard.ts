@@ -26,11 +26,11 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import type * as HttpServerResponse from "effect/http/HttpServerResponse";
 import {
   BadRequest,
-  NotFound,
   PatchyApi,
   rateLimited,
   refuse,
-  RequestTargetTooLong
+  RequestTargetTooLong,
+  routeNotFound
 } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Authorization, MachineTokens } from "@patchy/auth";
@@ -124,13 +124,11 @@ export function classify(method: string, requestTarget: string): Target {
 /** The API's catch-all route, and the route a request the guard answers itself is recorded under. */
 const apiFallback = "/api/*";
 
-const notFoundBody = refuse(NotFound, { ok: false, error: "Not found." });
-
 const refusal = (status: 400 | 404 | 414) =>
   status === 400
     ? refuse(BadRequest, { ok: false, error: "Malformed request target." })
     : status === 404
-      ? notFoundBody
+      ? routeNotFound
       : refuse(RequestTargetTooLong, { ok: false, error: "Request target is too long." });
 
 /** The identity behind the request, or the 401 it gets instead. */
@@ -206,7 +204,7 @@ export const make = Effect.gen(function* () {
 export const notFound = HttpRouter.add(
   "*",
   apiFallback,
-  authenticated(Effect.succeed(notFoundBody))
+  authenticated(Effect.succeed(routeNotFound))
 );
 
 // --- request-target classification ----------------------------------------

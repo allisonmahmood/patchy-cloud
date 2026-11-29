@@ -741,7 +741,10 @@ connection through the cloud's dev read door, as the CLI's machine key
 ([ADR-0013](adr/ADR-0013-dev-bindings-per-integration.md)), so the connection must
 exist on this instance. Pidgeon's sends, replies and triage are simulated in the
 dev process, never sent: `patchy dev logs` names each one with its recipients
-and subject.
+and subject. A model role's `decide` and `generate` go through the cloud's dev
+model door and are made for real, as the machine key's person, on the role's
+provider, which on this instance is the dev runner's fake; each person has
+`models.dev.calls.daily` of them a UTC day.
 With the cloud healthy, initialize beneath this checkout so discovery finds it:
 
 ```sh
@@ -1025,8 +1028,18 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
 - **Models.** On in the dev instance and in tests: the dev runner starts the
   instance's server with `PATCHY_MODELS=true`, as the vitest server and page
   harnesses do, so the store keeps model providers and the roles mapped to them.
-  Production leaves the [switch](OPERATIONS.md#models) off. Nothing in the
-  instance's pages or the CLI makes either yet; `pnpm exec vitest run
+  Production leaves the [switch](OPERATIONS.md#models) off. `patchy dev` in the
+  `models` scenario's workspace calls its roles through the dev model door, which
+  sends them to the fake; `packages/integrations/src/models/DevCalls.test.ts` runs
+  a repo's dev binding against that door, ordered by barriers on the host's queue,
+  the provider transport and the event sink, and timed by a clock the suite moves:
+  answers and what the final request carried, the daily and per-minute limits and
+  the day's rollover, a builder without access, changes while a call waits, a call
+  that expires waiting or arrives too late, the ingress cap, a client that goes,
+  and refusals from before the door. With the switch off,
+  `apps/server/src/DevModelDoor.test.ts` shows the door answering as a host without it.
+  Nothing in the instance's pages or the CLI makes a provider or role yet;
+  `pnpm exec vitest run
 packages/integrations/src/models` is the store's suite. It covers the switch
   off, a CLI from before Models decoding a host's answers with that release's
   frozen codecs, and the store limited to that release's integrations, which

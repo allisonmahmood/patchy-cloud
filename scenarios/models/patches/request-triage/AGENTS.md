@@ -13,4 +13,4 @@ Installation already ran. Do not reinstall to start building. Run `pnpm patchy -
 - `src/`, `index.html`: the page, which calls the action and shows what came back, or how the call ended.
 - `patchy/_generated/index.json`: the generated index, each role with its kind. Never edit generated files.
 
-`patchy dev` can't call model roles yet: publish to try a change. Run `pnpm typecheck` before publishing, and `pnpm patchy refresh` after editing declarations.
+`patchy dev` calls both roles for real through the instance, so try a change there before publishing. Run `pnpm typecheck` before publishing, and `pnpm patchy refresh` after editing declarations.

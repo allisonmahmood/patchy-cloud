@@ -2436,18 +2436,23 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         FROM connections p WHERE p.company_id = ${companyId} AND p.id = ${id} AND ${knownProvider}`
     });
     const modelCall = Effect.fn("ConnectionStore.modelCall")(
-      function* (input: {
-        readonly companyId: string;
-        readonly patchId: string;
-        readonly roleId: string;
-        readonly key: boolean;
-      }) {
+      function* (
+        input: {
+          readonly companyId: string;
+          readonly roleId: string;
+          readonly key: boolean;
+        } & ConnectionStore.ModelBuilder
+      ) {
         if (!models) return yield* new ModelsUnavailable({});
-        // One snapshot for every read, so the role, its provider, the owner's authority and the
-        // key agree with each other however changes land around it.
+        // One snapshot for every read, so the role, its provider, the builder's authority, a dev
+        // builder's machine key and the provider's key agree with each other however changes land
+        // around it.
         const read = yield* sql.withTransaction(
           Effect.gen(function* () {
             yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+            const credential = "credential" in input ? yield* input.credential : undefined;
+            // A key that stopped working answers first, from this same snapshot.
+            if (credential === false) return { credential } as const;
             const found = yield* connectionRow({
               companyId: input.companyId,
               id: input.roleId,
@@ -2456,11 +2461,19 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             if (Option.isNone(found) || found.value.integration !== "models")
               return yield* notFound({ companyId: input.companyId, id: input.roleId });
             const role = found.value;
-            const stored = input.key
-              ? Option.getOrUndefined(
-                  yield* providerSecret({ companyId: input.companyId, id: role.role.providerId })
-                )
-              : undefined;
+            const builder = yield* (
+              "userId" in input
+                ? canUse(input.companyId, input.roleId, input.userId)
+                : ownerCanUse(input.companyId, input.patchId, input.roleId)
+            ).pipe(Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(false) }));
+            // The key is read, and so unsealed, only for a builder this snapshot allows: a call it
+            // denies is refused without it, which a key that can't be unsealed mustn't mask.
+            const stored =
+              input.key && builder
+                ? Option.getOrUndefined(
+                    yield* providerSecret({ companyId: input.companyId, id: role.role.providerId })
+                  )
+                : undefined;
             const provider =
               stored ??
               Option.getOrUndefined(
@@ -2470,12 +2483,11 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   locked: false
                 })
               );
-            const owner = yield* ownerCanUse(input.companyId, input.patchId, input.roleId).pipe(
-              Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(false) })
-            );
-            return { role, provider, stored, owner };
+            return { role, provider, stored, builder, credential };
           })
         );
+        if (read.credential === false)
+          return { credential: false } satisfies ConnectionStore.ModelCall;
         const key =
           read.stored === undefined ? undefined : yield* keys.decrypt(read.stored, read.stored);
         return {
@@ -2492,7 +2504,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   credentialRevision: read.provider.credentialRevision,
                   createdBy: read.provider.createdBy
                 },
-          ownerCanUse: read.owner,
+          builderCanUse: read.builder,
+          ...(read.credential === true ? { credential: true } : {}),
           ...(key === undefined ? {} : { key })
         } satisfies ConnectionStore.ModelCall;
       },

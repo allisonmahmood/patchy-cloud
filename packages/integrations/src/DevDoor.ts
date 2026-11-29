@@ -1,19 +1,23 @@
 /**
  * `patchy dev`'s side of the instance's dev door (ADR-0013). An integration that reads the real
  * connection in dev sends each read there as the machine token's person, whichever local viewer
- * asked. The token stays in this process's memory, out of workerd, generated files and logs. The
- * instance decides everything; its refusals reach the patch as it sent them.
+ * asked, and a model role's calls go there to be made for real. The token stays in this process's
+ * memory, out of workerd, generated files and logs. The instance decides everything; its refusals
+ * reach the patch as it sent them.
  */
 import {
   DEV_ATTACHMENT_HEADER,
   DEV_ATTACHMENT_PATH,
+  DEV_MODEL_PATH,
   DEV_READ_PATH,
   type DevAttachment,
   DevAttachmentMeta,
+  type DevModelCall,
   type DevRead,
   RateLimited,
   RuntimeFailure,
-  RuntimeSuccess
+  RuntimeSuccess,
+  Unauthorized
 } from "@patchy/api";
 import { Cryptography } from "@patchy/core";
 import { registry } from "@patchy/limits/registry";
@@ -23,13 +27,18 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
-/** The instance refused this machine's key, before or while the read waited. */
+/**
+ * The instance refused this machine's key, before or while the call waited, with the details it
+ * gave: a model call's say nothing was sent.
+ */
 export class KeyRefused extends Schema.TaggedError<KeyRefused>()("DevDoorKeyRefused", {
-  correlationId: Schema.optionalKey(Schema.String)
+  correlationId: Schema.optionalKey(Schema.String),
+  details: Schema.optionalKey(RuntimeFailure.fields.details)
 }) {
   readonly code = "access_denied" as const;
   readonly status = 403;
@@ -38,7 +47,9 @@ export class KeyRefused extends Schema.TaggedError<KeyRefused>()("DevDoorKeyRefu
   }
 }
 
-const integrations: Readonly<Record<DevRead["op"] | DevAttachment["op"], string>> = {
+const integrations: Readonly<
+  Record<DevRead["op"] | DevAttachment["op"] | DevModelCall["op"], string>
+> = {
   "posthog.query": "PostHog",
   "pidgeon.read": "Pidgeon",
   "attio.listRecords": "Attio",
@@ -65,7 +76,9 @@ const integrations: Readonly<Record<DevRead["op"] | DevAttachment["op"], string>
   "github.listPulls": "GitHub",
   "github.getPull": "GitHub",
   "github.listPullFiles": "GitHub",
-  "github.listPullReviews": "GitHub"
+  "github.listPullReviews": "GitHub",
+  "models.decide": "a model role",
+  "models.generate": "a model role"
 };
 
 /** The instance couldn't be reached, or answered with something other than its wire. */
@@ -99,16 +112,26 @@ export class InstanceUnavailable extends Schema.TaggedError<InstanceUnavailable>
       "github.listPulls",
       "github.getPull",
       "github.listPullFiles",
-      "github.listPullReviews"
+      "github.listPullReviews",
+      "models.decide",
+      "models.generate"
     ]),
     instance: Schema.String,
+    /**
+     * Set only when the answer proves the call never reached the door, such as a host without the
+     * route; a transport failure leaves it unknown.
+     */
+    sent: Schema.optionalKey(Schema.Literal(false)),
     cause: Schema.optionalKey(Schema.Redacted(Schema.Defect()))
   }
 ) {
   readonly code = "source_unavailable" as const;
   readonly status = 503;
+  get details() {
+    return this.sent === false ? { sent: false } : undefined;
+  }
   override get message() {
-    return `patchy dev couldn't read ${integrations[this.op]} through ${this.instance}: it can't be reached or answered unexpectedly. Other dev work keeps going.`;
+    return `patchy dev couldn't ${this.op.startsWith("models.") ? "call" : "read"} ${integrations[this.op]} through ${this.instance}: it can't be reached or answered unexpectedly. Other dev work keeps going.`;
   }
 }
 
@@ -150,28 +173,72 @@ const decodeSuccess = Schema.decodeUnknownOption(RuntimeSuccess);
 const decodeMeta = Schema.decodeUnknownOption(Schema.fromJsonString(DevAttachmentMeta));
 const decodeFailure = Schema.decodeUnknownOption(RuntimeFailure);
 const decodeGuard = Schema.decodeUnknownOption(RateLimited);
+/*
+ * The instance's own answers before anything could be sent, exactly: the same status from
+ * something in front of the instance may follow a call that was sent.
+ */
+const exactly = { onExcessProperty: "error" } as const;
+/** The API's one 401. */
+const decodeUnauthorized = Schema.decodeUnknownOption(Unauthorized, exactly);
+/** The per-address limit's own 429. */
+const decodeOwnGuard = Schema.decodeUnknownOption(
+  Schema.Struct({
+    ok: Schema.Literal(false),
+    error: Schema.Literal("Rate limit exceeded."),
+    code: Schema.Literal("rate_limited"),
+    retryAfterSeconds: Schema.Int
+  }),
+  exactly
+);
+/** The API's answer to a route it doesn't have. */
+const decodeAbsent = Schema.decodeUnknownOption(
+  Schema.Struct({ ok: Schema.Literal(false), error: Schema.Literal("Not found.") }),
+  exactly
+);
 
 /**
  * What a response other than 200 says, in the instance's wire: a refused key whatever its body
- * says, a runtime failure as sent, or the per-address limit that answers before the door.
+ * says, a runtime failure as sent, or the per-address limit that answers before the door. For a
+ * model call, `unsent`, the instance's own refusals from before anything could be sent say so,
+ * each matched exactly: the API's one 401, the per-address limit's own 429, and the API's 404 for
+ * a host without the route. The same status from anything in front of the instance could follow
+ * a call that was sent, so it leaves that unknown and, being no refusal of the instance's, reads
+ * as the instance answering unexpectedly rather than with its advice; a door refusal says for
+ * itself.
  */
 const refused = Effect.fnUntraced(function* (
   response: HttpClientResponse.HttpClientResponse,
-  failed: (cause?: unknown) => InstanceUnavailable
+  failed: (cause?: unknown, sent?: false) => InstanceUnavailable,
+  unsent = false
 ) {
   const body = yield* Effect.result(response.json);
   const failure =
     body._tag === "Success" ? decodeFailure(body.success) : Option.none<RuntimeFailure>();
-  if (response.status === 401)
-    return yield* new KeyRefused(
-      Option.isSome(failure) && failure.value.correlationId !== undefined
+  // Which of `body`'s exact answers it is, if it was read.
+  const is = (decode: (input: unknown) => Option.Option<unknown>) =>
+    body._tag === "Success" && Option.isSome(decode(body.success));
+  // A model call's 401 from in front of the instance isn't its key's refusal.
+  if (response.status === 401 && (!unsent || Option.isSome(failure) || is(decodeUnauthorized))) {
+    const details = Option.isSome(failure) ? failure.value.details : undefined;
+    return yield* new KeyRefused({
+      ...(Option.isSome(failure) && failure.value.correlationId !== undefined
         ? { correlationId: failure.value.correlationId }
-        : {}
-    );
+        : {}),
+      ...(details !== undefined
+        ? { details }
+        : unsent && is(decodeUnauthorized)
+          ? { details: { sent: false } }
+          : {})
+    });
+  }
   if (body._tag === "Failure") return yield* failed(body.failure);
   if (Option.isSome(failure))
     return yield* new Refused({ status: response.status, failure: failure.value });
-  const guard = response.status === 429 ? decodeGuard(body.success) : Option.none();
+  // Nor is a 429 from in front of it the per-address limit.
+  const guard =
+    response.status === 429 && (!unsent || is(decodeOwnGuard))
+      ? decodeGuard(body.success)
+      : Option.none();
   if (Option.isSome(guard))
     return yield* new Refused({
       status: 429,
@@ -182,10 +249,12 @@ const refused = Effect.fnUntraced(function* (
         error: `The instance is limiting requests from this address. Try again in ${guard.value.retryAfterSeconds} seconds.`,
         limitId: "rate.protectedApi.perMinute",
         scope: registry["rate.protectedApi.perMinute"].scope,
-        retryAfter: guard.value.retryAfterSeconds
+        retryAfter: guard.value.retryAfterSeconds,
+        ...(unsent ? { details: { sent: false } } : {})
       }
     });
-  return yield* failed();
+  const absent = unsent && response.status === 404 && is(decodeAbsent);
+  return yield* failed(undefined, absent ? false : undefined);
 });
 
 /** Where the instance is and the key dev reads with; absent when no live integration is declared. */
@@ -205,29 +274,94 @@ export const read = Effect.fn("DevDoor.read")(function* <A>(
   payload: Pick<DevRead, "op" | "connection"> & { readonly args: unknown },
   decode: (value: unknown) => Option.Option<A>
 ) {
+  return yield* post(DEV_READ_PATH, instance, payload, decode);
+});
+
+/**
+ * One model call through the door, made for real on the company's provider: its answer through
+ * `decode`, or the refusal the instance sent, which says whether anything was sent. The caller
+ * bounds the request by its action's deadline; the instance by `payload.expiresAt` too. Untraced,
+ * its HTTP request included, as the provider's request is: a span's exit would keep the bearer,
+ * the input and the model's answer. Sent once: it never follows a redirect, which would resend
+ * the call, its input included, to wherever it points, and its body can't be replayed, as Node's
+ * fetch replays one after a 421; a redirect leaves it unknown whether anything was sent.
+ */
+export const model = Effect.fnUntraced(function* <A>(
+  instance: Instance,
+  payload: DevModelCall,
+  decode: (value: unknown) => Option.Option<A>
+) {
+  const fetch = yield* FetchHttpClient.Fetch;
+  return yield* post(DEV_MODEL_PATH, instance, payload, decode).pipe(
+    Effect.provideService(FetchHttpClient.Fetch, once(fetch)),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+    Effect.withTracerEnabled(false)
+  );
+});
+
+/**
+ * `fetch` with a buffered body sent as a one-shot stream of the same bytes, with its length
+ * declared: the request is the same on the wire, but fetch has no source to send it from again.
+ * Node's replays a body it holds on a new connection when an answer is 421 Misdirected Request.
+ */
+const once =
+  (fetch: typeof globalThis.fetch): typeof globalThis.fetch =>
+  (input, init) => {
+    const body = init?.body;
+    if (typeof body !== "string" && !(body instanceof Uint8Array)) return fetch(input, init);
+    const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
+    const headers = new Headers(init?.headers);
+    headers.set("content-length", String(bytes.byteLength));
+    // A stream body is sent half-duplex: the whole request goes before the answer is read.
+    const sent: RequestInit & { readonly duplex: "half" } = {
+      ...init,
+      headers,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        }
+      }),
+      duplex: "half"
+    };
+    return fetch(input, sent);
+  };
+
+/** `payload` posted to the door at `path` with this machine's key, answered in its wire. */
+const post = Effect.fnUntraced(function* <A>(
+  path: string,
+  instance: Instance,
+  payload: { readonly op: InstanceUnavailable["op"] },
+  decode: (value: unknown) => Option.Option<A>
+) {
   const http = yield* HttpClient.HttpClient;
-  const failed = (cause?: unknown) =>
+  const model = payload.op.startsWith("models.");
+  const failed = (cause?: unknown, sent?: false) =>
     new InstanceUnavailable({
       op: payload.op,
       instance: instance.apiUrl,
+      ...(sent === false ? { sent } : {}),
       ...(cause === undefined ? {} : { cause: Redacted.make(cause) })
     });
-  if (Option.isNone(instance.token)) return yield* new KeyRefused({});
+  if (Option.isNone(instance.token))
+    return yield* new KeyRefused(model ? { details: { sent: false } } : {});
   const response = yield* http
     .execute(
-      HttpClientRequest.post(`${instance.apiUrl}/api${DEV_READ_PATH}`).pipe(
+      HttpClientRequest.post(`${instance.apiUrl}/api${path}`).pipe(
         HttpClientRequest.bearerToken(instance.token.value),
         HttpClientRequest.bodyJsonUnsafe(payload)
       )
     )
     .pipe(Effect.mapError(failed));
+  // A model call's redirect isn't followed, and may come from anything in front of the instance.
+  if (model && response.status >= 300 && response.status < 400) return yield* failed();
   if (response.status === 200) {
     const body = yield* Effect.result(response.json);
     if (body._tag === "Failure") return yield* failed(body.failure);
     const value = Option.flatMap(decodeSuccess(body.success), (success) => decode(success.value));
     return Option.isSome(value) ? value.value : yield* failed();
   }
-  return yield* refused(response, failed);
+  return yield* refused(response, failed, model);
 });
 
 /**

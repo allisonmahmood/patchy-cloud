@@ -86,7 +86,7 @@ export function run(): void {
     if (Option.isNone(token) && readsLive(prepared.metadata))
       return yield* new LocalError({
         message:
-          "patchy dev started without this machine's key, which PostHog, Pidgeon, Attio and IMAP reads need."
+          "patchy dev started without this machine's key, which PostHog, Pidgeon, Attio, IMAP and GitHub reads and model calls need."
       });
     return yield* DevServer.serve(prepared, stateDir, record, prepared.toolchain, token).pipe(
       Effect.provide([DevServer.layer, DirectoryWatch.layer])

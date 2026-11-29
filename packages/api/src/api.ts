@@ -125,8 +125,10 @@ import {
 import {
   DEV_ATTACHMENT_HEADER,
   DEV_ATTACHMENT_PATH,
+  DEV_MODEL_PATH,
   DEV_READ_PATH,
   DevAttachment,
+  DevModelCall,
   DevRead
 } from "./devRead.js";
 
@@ -136,12 +138,19 @@ export class CurrentIdentity extends Context.Service<CurrentIdentity, Identity>(
 ) {}
 
 /**
+ * When a protected request reached its route, before its bearer was looked up, in epoch
+ * milliseconds: what a route whose time counts from arrival counts from.
+ */
+export class ArrivedAt extends Context.Service<ArrivedAt, number>()("@patchy/api/api/ArrivedAt") {}
+
+/**
  * Bearer auth for every protected route. A missing credential and a bad one
- * answer the same 401, so the wire never says which.
+ * answer the same 401, so the wire never says which. It also notes `ArrivedAt`
+ * before it looks the bearer up.
  */
 export class Authorization extends HttpApiMiddleware.Service<
   Authorization,
-  { provides: CurrentIdentity; requires: never }
+  { provides: CurrentIdentity | ArrivedAt; requires: never }
 >()("@patchy/api/api/Authorization", {
   requiredForClient: true,
   security: { bearer: HttpApiSecurity.bearer },
@@ -1077,6 +1086,57 @@ export class DevReadsGroup extends HttpApiGroup.make("devReads", { topLevel: tru
   .middleware(Authorization)
   .prefix("/api") {}
 
+/** The statuses a model call's own endings add to the runtime's: the model's answer, and a huge one. */
+const modelErrors = [422, 502].map((status) => RuntimeFailure.pipe(HttpApiSchema.status(status)));
+
+/**
+ * Bearer auth as every protected route has it, with the call's arrival noted before it, so the
+ * door's ceiling counts from arrival.
+ */
+export class DevModelsGroup extends HttpApiGroup.make("devModels", { topLevel: true })
+  .add(
+    HttpApiEndpoint.post("devModel", DEV_MODEL_PATH, {
+      payload: DevModelCall,
+      success: RuntimeSuccess,
+      error: [...runtimeErrors, ...modelErrors, ...protectedErrors]
+    }).annotateMerge(
+      describe(
+        "`patchy dev` calls a model role for real, as the bearer: `models.decide` or " +
+          "`models.generate`, on the provider and model an admin mapped the role to, with the " +
+          "company's key, which never leaves the instance. Served only while the host's Models " +
+          "switch is on; off, it answers exactly as a host without it would: 401 without a valid " +
+          "token, else 404 `Not found.`. The machine token is the only authority. Each call is " +
+          "checked twice as a published call is, as the token's person in place of the patch's " +
+          "owner: before it takes any capacity, then once queued and prepared, just before it is " +
+          "sent, reading the token, the role, its provider, model and key, and the person's access " +
+          "to the role in one snapshot. A token that stopped working meanwhile answers 401 with " +
+          "nothing sent. `connection` only routes: it must name a connected role of the token's " +
+          "company, of the operation's kind, which the person may build with; a role they may not " +
+          "build with answers as a missing one. `args` are the runtime operation's without its " +
+          "alias. In order: the token; a draining host answers `busy`; " +
+          "`models.dev.calls.perMinute` per person (`rate_limited`, 429), before the body is " +
+          "read, closing the connection; the body, read only up to `models.ingress.bytes` " +
+          "whether or not its length is declared (`too_large`, 413), and only within the call's " +
+          "time from arrival (`timeout`, 504, closing the connection); the first check; less than `models.send.floor` left " +
+          "answers `timeout` (504) with nothing counted; `models.dev.calls.daily` per company, " +
+          "person and UTC day by the database's clock (`rate_limited`, 429); then the host's one " +
+          "admission queue with published calls (`busy`). Each call has until the earlier of an " +
+          "action's deadline from when it arrived (`tier2.action.deadline`) and `expiresAt`, the " +
+          "local action's own deadline; it isn't sent with less than `models.send.floor` left and " +
+          "is cut off `models.cutoff` before then (`timeout`, 504). A client that disconnects ends " +
+          "its call: before it is sent, nothing is sent; after, the provider's connection is " +
+          "closed and the provider may still charge for it. Every refusal says in `details.sent` " +
+          "whether a request reached the provider, except an `unknown_outcome`. A call with a " +
+          "valid envelope that passed the draining and per-minute checks is one machine call in " +
+          "recent calls, with no patch or version, and one model attempt for the `dev` door from " +
+          "its first check on, never with its input or answer. Success is `{ ok: true, value }`, " +
+          "the operation's runtime result. Responses are no-store."
+      )
+    )
+  )
+  .middleware(Authorization)
+  .prefix("/api") {}
+
 export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true })
   .add(
     HttpApiEndpoint.post("call", "/runtime/call", {
@@ -1548,6 +1608,7 @@ export class PatchyApi extends HttpApi.make("patchy")
     PatchesGroup,
     ConnectionsGroup,
     DevReadsGroup,
+    DevModelsGroup,
     LookGroup,
     FeedbackGroup,
     SdkGroup,
