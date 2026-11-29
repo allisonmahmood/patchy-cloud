@@ -199,17 +199,47 @@ const ending = (
   }
 };
 
-/** The members of the content block union that are unions themselves, holding one member. */
-const unionBlocks = new Set(["guardContent", "reasoningContent"]);
+/**
+ * The content block union's members other than `text`, as the API model names them: each holds
+ * an object, and the unions among them an object of one member. A tool's call or result is never
+ * part of a finished answer, since Patchy offers no tool.
+ */
+const blockMembers: ReadonlyMap<string, "structure" | "union" | "tool"> = new Map([
+  ["image", "structure"],
+  ["document", "structure"],
+  ["video", "structure"],
+  ["audio", "structure"],
+  ["toolUse", "tool"],
+  ["toolResult", "tool"],
+  ["guardContent", "union"],
+  ["cachePoint", "structure"],
+  ["reasoningContent", "union"],
+  ["citationsContent", "structure"],
+  ["searchResult", "structure"],
+  ["toolAddition", "structure"],
+  ["toolRemoval", "structure"]
+]);
+
+/** Whether a block, one member of the union, is one a finished answer may hold. */
+const blockFits = (name: string, value: unknown) => {
+  if (name === "text") return typeof value === "string";
+  // restJson1 sets a union's member only when it isn't null.
+  if (value === null || value === undefined) return false;
+  const kind = blockMembers.get(name);
+  // A member the API model doesn't name yet, passed over whatever it holds, as Smithy has
+  // clients allow for a union's new members.
+  if (kind === undefined) return true;
+  if (kind === "tool" || !isNode(value)) return false;
+  return kind === "structure" || Object.keys(value).length === 1;
+};
 
 /**
  * A finished answer's text, once the whole answer is what Converse's API model requires of one,
  * or undefined when it isn't: `output` holding its one member, `message`, from the assistant,
- * with a `content` list; `usage` with its three counts; `metrics` with its latency. Each block
- * holds exactly one member: `text` a string, `reasoningContent` or `guardContent` an object of
- * one member, any other an object, passed over. A member the API model doesn't name yet is an
- * object passed over too, as Smithy has clients allow for a union's new members. An empty list
- * is an answer with no text: the API model gives the list no minimum.
+ * with a `content` list; `usage` with its three counts and any cache count it gives a count;
+ * `metrics` with its latency. Each block holds exactly one member that a finished answer may
+ * hold (`blockFits`); `text` is read and every other member passed over. An empty list is an
+ * answer with no text: the API model gives the list no minimum.
  */
 const completed = (envelope: Envelope | undefined): string | undefined => {
   const output = envelope?.output;
@@ -222,6 +252,9 @@ const completed = (envelope: Envelope | undefined): string | undefined => {
     !isNode(usage) ||
     [usage.inputTokens, usage.outputTokens, usage.totalTokens].some(
       (count) => countOf(count) === null
+    ) ||
+    [usage.cacheReadInputTokens, usage.cacheWriteInputTokens].some(
+      (count) => cachedOf(count) === null
     )
   )
     return undefined;
@@ -232,11 +265,8 @@ const completed = (envelope: Envelope | undefined): string | undefined => {
     const members = isNode(block) ? Object.entries(block) : [];
     if (members.length !== 1) return undefined;
     const [name, value] = members[0]!;
-    if (name === "text") {
-      if (typeof value !== "string") return undefined;
-      text += value;
-    } else if (!isNode(value) || (unionBlocks.has(name) && Object.keys(value).length !== 1))
-      return undefined;
+    if (!blockFits(name, value)) return undefined;
+    if (name === "text" && typeof value === "string") text += value;
   }
   return text;
 };

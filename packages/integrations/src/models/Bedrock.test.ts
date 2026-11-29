@@ -717,6 +717,30 @@ describe("Bedrock text calls", () => {
               { usage: { inputTokens: 12, outputTokens: "7", totalTokens: 19 } },
               { inputTokens: 12, outputTokens: null }
             ],
+            [
+              "a cache count that isn't one",
+              {
+                usage: {
+                  inputTokens: 12,
+                  outputTokens: 7,
+                  totalTokens: 19,
+                  cacheReadInputTokens: "3"
+                }
+              },
+              { inputTokens: null, outputTokens: 7 }
+            ],
+            [
+              "a negative cache count",
+              {
+                usage: {
+                  inputTokens: 12,
+                  outputTokens: 7,
+                  totalTokens: 19,
+                  cacheWriteInputTokens: -1
+                }
+              },
+              { inputTokens: null, outputTokens: 7 }
+            ],
             ["no metrics", { metrics: undefined }, counted],
             ["metrics without a latency", { metrics: {} }, counted],
             [
@@ -759,7 +783,25 @@ describe("Bedrock text calls", () => {
               ]),
               counted
             ],
-            ["a reasoning union of no member", answer([{ reasoningContent: {} }, block]), counted]
+            ["a reasoning union of no member", answer([{ reasoningContent: {} }, block]), counted],
+            // Patchy offers no tool, so a finished turn holds no tool's call or result.
+            ["a tool's call alone", answer([{ toolUse: {} }]), counted],
+            [
+              "a tool's call beside it",
+              answer([{ toolUse: { toolUseId: "t1", name: "output", input: {} } }, block]),
+              counted
+            ],
+            [
+              "a tool's result beside it",
+              answer([{ toolResult: { toolUseId: "t1", content: [] } }, block]),
+              counted
+            ],
+            // restJson1 sets a union's member only when it isn't null.
+            [
+              "a member AWS may add later, set to null",
+              answer([{ futureBlock: null }, block]),
+              counted
+            ]
           ];
           for (const [name, body, usage] of broken) {
             const fake = provider(() => json(body));
@@ -772,8 +814,15 @@ describe("Bedrock text calls", () => {
             assert.deepStrictEqual(error.details, { sent: true, reason: "answer" }, label);
             assert.deepStrictEqual(call.attempt.usage, usage, `${label} keeps what it counted`);
           }
-          // The same answer, whole, succeeds; a block of a member AWS may add later is passed over.
-          for (const body of [whole, answer([{ futureBlock: { detail: 1 } }, block])]) {
+          // The same answer, whole, succeeds; a block of a member AWS may add later is passed
+          // over, whatever its value.
+          for (const body of [
+            whole,
+            answer([{ futureBlock: { detail: 1 } }, block]),
+            answer([{ futureBlock: "a scalar" }, block]),
+            answer([{ futureBlock: 7 }, block]),
+            answer([{ futureBlock: [1, 2] }, block])
+          ]) {
             const fake = provider(() => json(body));
             const exit = yield* Effect.exit(
               (yield* fake.source).generate(target, args, yield* dispatch())
