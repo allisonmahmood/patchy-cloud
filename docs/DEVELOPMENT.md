@@ -615,10 +615,15 @@ builds, two judges review what each run published.
   gives its runs roles only when both hold: its own discovery, asked once as the
   eval's boot identity, offers `models`, and its own runner's `dev.log` says it
   started a fake model provider on loopback, which that runner hands its server
-  as the only place model calls go. A side without either, such as a base from
-  before Models or one whose instance had the live providers, seeds none, and
-  each of its runs says why in the scorecard's notes. The keys stay in the
-  runner's process, and a builder reaches the fake only through its side's
+  as the only place model calls go. Only the running supervisor's section of
+  `dev.log` counts, for that line and for the model calls a check reads: an
+  earlier supervisor's fake, or its calls, says nothing about this one. A side
+  without either, such as a base from before Models or one whose instance had
+  the live providers, seeds none, and each of its runs says why in the
+  scorecard's notes. Before the builder starts, the run's publisher lists its
+  connections with its own CLI, and a role it doesn't see connected is noted on
+  the run too, so a setup fault doesn't pass for a builder's. The keys stay in
+  the runner's process, and a builder reaches the fake only through its side's
   instance, as any caller does. Model-role tasks name `model-roles`, whose
   patches declare no connections, and run `--only-head` against a base without
   `patchy add models` and the `patchy-models` skill.
@@ -630,7 +635,14 @@ builds, two judges review what each run published.
   published source (pulled into the run's HOME) has to pass `pnpm typecheck`,
   a colleague has to see it render with no console errors or failed calls
   during grading, and the task's own checks run as the run's people. Desktop
-  and phone screenshots are kept.
+  and phone screenshots are kept. A check can also run an agent tool through
+  `patchy dev agent` in the published source, as its builder would, in one
+  sandboxed command that starts `patchy dev` and stops it after, and read the
+  model calls Patchy recorded for the run's company since the check started:
+  the journal's calls with the handler call each was made in, and the attempt
+  records the server logged, each with its role, whether it came from
+  `patchy dev` or the published patch, and how it ended. Model-role checks pass
+  on those and the tool's own answer, never on what a page shows.
 - **Outcomes.** `built`, `asked`, `gave-up`, `timed-out`, or `infra` when setup
   or the model provider failed: retried once, and never counted against a
   builder. A run passes when it built and every check passed.
@@ -674,10 +686,19 @@ write `{email:<key>}` for that person's address in the run; the judges read
 it as "<key>'s email". The suite: `cheers` (one shared count),
 `spend-approvals` (tier 2: receipts, and only admins decide),
 `broken-handler` (fix `kit-room`'s failing Kit loans), `kudos-agents`
-(agent tools on `brightline`'s Kudos) and `war-room`, the reference for the
+(agent tools on `brightline`'s Kudos), `war-room`, the reference for the
 hardest builds: a live incident room on `brightline` where only the commander
 or an admin resolves, Taylor at Cedar Works works incidents as a guest, and
-agents never resolve a SEV1.
+agents never resolve a SEV1, and two on `model-roles`. `triage-one` is a single
+call: an agent tool that routes a support request through the company's
+decision role, driven with `patchy dev agent` and then through Ben's agent on
+the published patch, each passing on one recorded decision on `models/triage`
+that succeeded. `triage-rows` is a call per row: a page that collects requests
+and triages every waiting one with a button. Ben adds three, one carrying the
+fake's rate marker, and presses it in the browser: it passes when Patchy
+recorded one decision per request, only the marked one refused
+`source_rate_limited`, without that refusal failing the others' handler call,
+and a second press triages at most the refused one again.
 
 Flags: `--base <ref>` or `--only-head`, `--tasks` (comma-separated ids; every
 task that isn't held out by default), `--builders` (`sonnet,terra`),

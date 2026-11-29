@@ -11,6 +11,7 @@
 import * as Arr from "effect/Array";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -24,7 +25,7 @@ import { layerFromUrl } from "@patchy/sql";
 import { saveModels } from "../connections.js";
 import { FAKE_PROVIDER, readPlan, sectionOf } from "../state.js";
 import { ids, type Person, publisherToken, type Scenario, seedScenario } from "../scenario.js";
-import type { RunPerson } from "./task.js";
+import type { AttemptedCall, JournaledCall, ModelRecords, RunPerson } from "./task.js";
 
 export class SideNotRunning extends Schema.TaggedError<SideNotRunning>()("SideNotRunning", {
   clone: Schema.String
@@ -234,6 +235,173 @@ export const seedRunModels = Effect.fn("Eval.seedRunModels")(function* (
 ) {
   if ((scenario.models ?? []).length === 0 || !("keys" in side)) return;
   yield* saveModels(namespaceScenario(scenario, run)).pipe(Effect.provideContext(side.keys));
+});
+
+/** `patchy list connections --json`, as far as a run's roles are concerned. */
+const Listing = Schema.Struct({
+  connections: Schema.Array(
+    Schema.Struct({ integration: Schema.String, handle: Schema.String, status: Schema.String })
+  )
+});
+const decodeListing = Schema.decodeUnknownOption(Schema.fromJsonString(Listing));
+
+/**
+ * What a run's record says about the roles its publisher was given, from what `patchy list
+ * connections --json` printed as them before the builder started: nothing when every one of the
+ * scenario's roles is listed connected, else which aren't. A failed build then can't pass for a
+ * builder's fault when its setup was the trouble, as on a side that knows fewer providers.
+ */
+export const roleNotes = (scenario: Scenario, listed: string | null): ReadonlyArray<string> => {
+  const expected = (scenario.models ?? []).map((role) => role.handle);
+  if (expected.length === 0) return [];
+  const listing = listed === null ? Option.none() : decodeListing(listed);
+  if (Option.isNone(listing))
+    return ["The run's publisher couldn't list its connections, so its roles weren't checked."];
+  const connected = new Set(
+    listing.value.connections
+      .filter((connection) => connection.integration === "models")
+      .filter((connection) => connection.status === "connected")
+      .map((connection) => connection.handle)
+  );
+  const missing = expected.filter((handle) => !connected.has(handle));
+  return missing.length === 0
+    ? []
+    : [
+        `The run's publisher didn't see ${missing.map((handle) => `models/${handle}`).join(" and ")} connected before the build.`
+      ];
+};
+
+/** The attempt record an instance writes for each model call, as its log keeps it. */
+const ModelEvent = Schema.Struct({
+  type: Schema.Literal("model"),
+  companyId: Schema.String,
+  roleId: Schema.optionalKey(Schema.String),
+  modelKind: Schema.optionalKey(Schema.String),
+  door: Schema.String,
+  outcome: Schema.String,
+  code: Schema.optionalKey(Schema.String),
+  sent: Schema.optionalKey(Schema.Boolean),
+  startedAt: Schema.Number
+});
+const decodeModelEvent = Schema.decodeUnknownOption(Schema.fromJsonString(ModelEvent));
+/** A wide event the server printed, in the supervisor's `dev.log` shape. */
+const SERVER_EVENT = /^\S+ \[server\] (\{.*\})$/gm;
+
+/**
+ * The model attempts `companyId` made from `since` (epoch milliseconds) on, as the instance's
+ * own attempt records in the running supervisor's part of its log keep them, each role by the
+ * handle `roles` gives its id. Each record is the host's own account of one call: whether a
+ * request reached the provider, and how it ended.
+ */
+export const modelAttempts = (
+  log: string,
+  supervisor: number | undefined,
+  companyId: string,
+  since: number,
+  roles: ReadonlyMap<string, string>
+): ReadonlyArray<AttemptedCall> =>
+  [...sectionOf(log, supervisor).matchAll(SERVER_EVENT)].flatMap((match) => {
+    const event = decodeModelEvent(match[1]!);
+    if (Option.isNone(event)) return [];
+    const {
+      companyId: company,
+      roleId,
+      modelKind,
+      door,
+      outcome,
+      code,
+      sent,
+      startedAt
+    } = event.value;
+    if (company !== companyId || startedAt < since) return [];
+    return [
+      {
+        role: roles.get(roleId ?? "") ?? roleId ?? "none",
+        call: modelKind === "text" ? "generate" : "decide",
+        via: door === "dev" ? "dev" : "published",
+        outcome,
+        code: code ?? null,
+        sent: sent ?? false
+      } satisfies AttemptedCall
+    ];
+  });
+
+/** A run's company id, from its publisher's. */
+export const runCompany = Effect.fn("Eval.runCompany")(function* (userId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  const [row] = yield* sql<{ readonly companyId: string }>`SELECT company_id AS "companyId"
+    FROM users WHERE id = ${userId}`;
+  return row?.companyId;
+});
+
+/**
+ * `companyId`'s model calls from `since` on, as the journal keeps them (`runtime_calls`), with
+ * the published handler call each was made in, and its model attempts as its side's log keeps
+ * them (`modelAttempts`).
+ */
+export const modelRecords = Effect.fn("Eval.modelRecords")(function* (
+  clone: string,
+  companyId: string,
+  since: DateTime.Utc
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const rows = yield* sql<{
+    readonly handle: string | null;
+    readonly op: string;
+    readonly outcome: string;
+    readonly code: string | null;
+    readonly credential: string;
+    readonly invocationId: string | null;
+    readonly handler: string | null;
+    readonly viewer: string | null;
+    readonly handled: string | null;
+    readonly handledCode: string | null;
+    readonly startedAt: Date | null;
+  }>`SELECT role.handle, call.op, call.outcome, call.outcome_code AS code,
+      call.credential_kind AS credential, call.invocation_id AS "invocationId",
+      made.handler, made.initiating_viewer_id AS viewer, made.outcome AS handled,
+      made.outcome_code AS "handledCode", made.started_at AS "startedAt"
+    FROM runtime_calls call
+    LEFT JOIN connections role ON role.id = call.connection_id
+    LEFT JOIN runtime_invocations made ON made.id = call.invocation_id
+    WHERE call.company_id = ${companyId} AND call.op LIKE 'models.%'
+      AND call.at >= ${DateTime.toDateUtc(since)}
+    ORDER BY call.at, call.id`;
+  const journal = rows.map((row): JournaledCall => ({
+    role: row.handle ?? "none",
+    call: row.op === "models.generate" ? "generate" : "decide",
+    via: row.credential === "machine" ? "dev" : "published",
+    outcome: row.outcome,
+    code: row.code,
+    invocation:
+      row.invocationId === null
+        ? null
+        : {
+            id: row.invocationId,
+            handler: row.handler ?? "",
+            viewer: row.viewer ?? "",
+            outcome: row.handled ?? "pending",
+            code: row.handledCode,
+            startedAt: row.startedAt === null ? "" : row.startedAt.toISOString()
+          }
+  }));
+  const roles = yield* sql<{ readonly id: string; readonly handle: string }>`SELECT id, handle
+    FROM connections WHERE company_id = ${companyId} AND integration = 'models'`;
+  const plan = yield* readPlan(path.join(clone, ".local", "dev"));
+  if (Option.isNone(plan)) return yield* new SideNotRunning({ clone });
+  const log = yield* fs
+    .readFileString(path.join(plan.value.stateDir, "dev.log"))
+    .pipe(Effect.orElseSucceed(() => ""));
+  const attempts = modelAttempts(
+    log,
+    plan.value.pids?.supervisor,
+    companyId,
+    DateTime.toEpochMillis(since),
+    new Map(roles.map((role) => [role.id, role.handle]))
+  );
+  return { journal, attempts } satisfies ModelRecords;
 });
 
 /** Deactivates a graded run's people and revokes its publisher's token. */

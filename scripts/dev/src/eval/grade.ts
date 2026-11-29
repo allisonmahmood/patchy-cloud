@@ -28,17 +28,22 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { Browser, Page } from "@playwright/test";
+import { ChildProcessSpawner } from "effect/process";
 import { doorAgent, GRADER_AGENT, mintAgents } from "./agent.js";
 import { type Barrier, noBarrier, raiseBarrier, watchErrors } from "./barrier.js";
+import { modelRecords, runCompany } from "./fixtures.js";
 import { HOME, runSandboxed, type SandboxSpec } from "./sandbox.js";
 import type { StagedPatch } from "./stage.js";
 import {
   type Agent,
+  type AgentCall,
   type CheckContext,
   type CheckOutcome,
   type ExpectedRefusal,
+  GraderTrouble,
   type HandlerKind,
   isGraderTrouble,
+  type ModelRecords,
   type RunPerson,
   type Target,
   type Task,
@@ -394,6 +399,74 @@ export const openAs = async (
 };
 
 /**
+ * `patchy dev agent` in one sandboxed command, since the sandbox ends every process when its
+ * command does: `patchy dev` started in the published source, the tool (`$1`) called with its
+ * arguments (`$2`) as `--json`, and dev stopped whatever the call answered. A dev that didn't
+ * start exits 90, with what it printed.
+ */
+const DEV_AGENT = [
+  'started=$(patchy dev --json 2>&1) || { printf "%s\\n" "$started" >&2; exit 90; }',
+  'patchy dev agent "$1" "$2" --json',
+  "answered=$?",
+  "patchy dev stop >/dev/null 2>&1",
+  'exit "$answered"'
+].join("\n");
+
+const DevAnswer = Schema.Struct({ result: Schema.Unknown });
+const decodeDevAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(DevAnswer));
+const DevRefusal = Schema.Struct({ error: Schema.String, code: Schema.optionalKey(Schema.String) });
+const decodeDevRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(DevRefusal));
+
+/** What `patchy dev agent` answered, from its exit code and output, as a person's agent reads it. */
+export const devAnswer = (outcome: {
+  readonly exitCode: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}): AgentCall => {
+  if (outcome.exitCode === null)
+    return { ok: false, code: "timeout", message: "`patchy dev agent` didn't finish in time." };
+  if (outcome.exitCode === 0) {
+    const answer = decodeDevAnswer(outcome.stdout.trim());
+    return Option.isSome(answer)
+      ? { ok: true, result: answer.value.result }
+      : {
+          ok: false,
+          code: "unreadable",
+          message: "`patchy dev agent` printed no answer it reads."
+        };
+  }
+  if (outcome.exitCode === 90)
+    return {
+      ok: false,
+      code: "dev_not_started",
+      message: `\`patchy dev\` didn't start: ${lastLine(outcome.stderr) || "it printed nothing"}`
+    };
+  // Its `--json` refusal is the whole of stderr; the last line covers anything printed before it.
+  const refusal = decodeDevRefusal(outcome.stderr.trim()).pipe(
+    Option.orElse(() => decodeDevRefusal(lastLine(outcome.stderr)))
+  );
+  return Option.isSome(refusal)
+    ? { ok: false, code: refusal.value.code ?? "refused", message: refusal.value.error }
+    : {
+        ok: false,
+        code: "failed",
+        message: lastLine(`${outcome.stderr}\n${outcome.stdout}`) || "It printed nothing."
+      };
+};
+
+/** How long a check waits for its model calls to settle in the journal and the attempt records. */
+const SETTLED_MS = 30_000;
+const SETTLE_POLL_MS = 500;
+
+/**
+ * Whether model records have settled: no journaled call still pending, and an attempt record
+ * for each journaled call, which is written once the call settles, apart from it.
+ */
+export const settledRecords = (records: ModelRecords) =>
+  records.journal.every((call) => call.outcome !== "pending") &&
+  records.attempts.length >= records.journal.length;
+
+/**
  * The browser half of grading: `opens ready` as a colleague, the screenshots,
  * then the task's checks, each with fresh contexts closed after it. A check
  * whose pages logged a console or page error fails, however it ended.
@@ -414,6 +487,10 @@ const inBrowser = (input: {
   readonly staged: StagedPatch | undefined;
   /** The kind of each of the target's handlers, from its published manifest. */
   readonly handlers: ReadonlyMap<string, HandlerKind>;
+  /** `patchy dev agent` on the published source; none for a single-file page. */
+  readonly devAgent: CheckContext["devAgent"] | undefined;
+  /** The run's company's model calls from `since` on, as Patchy recorded them, once settled. */
+  readonly modelCalls: (since: DateTime.Utc) => Promise<ModelRecords>;
 }) => {
   // Where it got to, for the error: set from inside the browser code and its callbacks.
   const state = { launched: false, signInRefused: false };
@@ -478,11 +555,19 @@ const inBrowser = (input: {
             if (found === undefined) throw new Error(`The run has no person ${key}.`);
             return found;
           };
+          // A model call counts for this check from its start.
+          const checkStarted = DateTime.nowUnsafe();
           const ctx: CheckContext = {
             target: input.target,
             people: input.people,
             person,
             code: input.code,
+            devAgent: (tool, args) => {
+              if (input.devAgent === undefined)
+                throw new Error("A single-file page has no repo to run `patchy dev` in.");
+              return input.devAgent(tool, args);
+            },
+            modelCalls: (since = checkStarted) => input.modelCalls(since),
             ...(input.staged === undefined ? {} : { staged: input.staged }),
             expectRefusal: ({ person: key, ...refusal }) => {
               input.expected.push({ userId: person(key).id, ...refusal });
@@ -606,6 +691,8 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
   readonly staged: ReadonlyArray<StagedPatch>;
   /** Where credentials grading makes go, for the scorecard's sanitizer. */
   readonly secrets: Ref.Ref<ReadonlyArray<string>>;
+  /** The side's checkout, whose running instance's log holds its model attempt records. */
+  readonly clone: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -715,6 +802,54 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
     );
   const gradingFrom = DateTime.formatIso(yield* DateTime.now);
   const expected: Array<LoggedRefusal> = [];
+  // Checks run in the browser's promises, so the two calls they make back into grading, the
+  // sandbox and the side's records, run on grading's own services.
+  const company = yield* runCompany(input.publisher.id);
+  const services = yield* Effect.context<
+    | SqlClient.SqlClient
+    | FileSystem.FileSystem
+    | Path.Path
+    | ChildProcessSpawner.ChildProcessSpawner
+  >();
+  const onGrading = Effect.runPromiseWith(services);
+  const devAgent: CheckContext["devAgent"] | undefined =
+    source === null
+      ? undefined
+      : (tool, args) =>
+          onGrading(
+            runSandboxed(
+              { ...input.spec, cwd: `${HOME}/.eval/published` },
+              "sh",
+              ["-c", DEV_AGENT, "sh", tool, JSON.stringify(args)],
+              { timeout: "4 minutes" }
+            ).pipe(Effect.map(devAnswer))
+          );
+  const read = (since: DateTime.Utc) =>
+    company === undefined
+      ? Effect.fail(new GraderTrouble({ what: "The run's company couldn't be found." }))
+      : modelRecords(input.clone, company, since).pipe(
+          Effect.mapError(
+            (cause) =>
+              new GraderTrouble({ what: "The side's model call records couldn't be read.", cause })
+          )
+        );
+  /** Reads again until the records have settled, or `SETTLED_MS` has passed. */
+  const settled = (
+    since: DateTime.Utc,
+    waited = 0
+  ): Effect.Effect<
+    ModelRecords,
+    GraderTrouble,
+    SqlClient.SqlClient | FileSystem.FileSystem | Path.Path
+  > =>
+    Effect.flatMap(read(since), (records) =>
+      settledRecords(records) || waited >= SETTLED_MS
+        ? Effect.succeed(records)
+        : Effect.sleep(SETTLE_POLL_MS).pipe(
+            Effect.andThen(Effect.suspend(() => settled(since, waited + SETTLE_POLL_MS)))
+          )
+    );
+  const modelCalls = (since: DateTime.Utc) => onGrading(settled(since));
   const browsed = yield* inBrowser({
     task: input.task,
     target,
@@ -726,7 +861,9 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
     code: (yield* Random.next).toString(36).slice(2, 8),
     expected,
     staged: stagedTarget(input.task.target, input.staged),
-    handlers: handlers.success
+    handlers: handlers.success,
+    devAgent,
+    modelCalls
   }).pipe(Effect.result);
   if (Result.isFailure(browsed)) return unfinished(browsed.failure.message, checks, target, source);
 

@@ -32,6 +32,7 @@ import {
   modelNotes,
   randomId,
   retireRun,
+  roleNotes,
   seedRun,
   seedRunModels,
   sideDatabase,
@@ -59,7 +60,7 @@ import {
 } from "./judges.js";
 import { metricsOf } from "./metrics.js";
 import { type Network, openNetwork } from "./network.js";
-import { checkSandbox, readToolchain, type Toolchain } from "./sandbox.js";
+import { checkSandbox, readToolchain, runSandboxed, type Toolchain } from "./sandbox.js";
 import { classify, RunRecord, Scorecard, scorecardMarkdown, scorecardRun } from "./scorecard.js";
 import { stage, unstageable } from "./stage.js";
 import { type Task, taskPrompt } from "./task.js";
@@ -93,6 +94,8 @@ interface SideContext {
   /** The side's template HOME: its release's CLI and global skill. */
   readonly template: string;
   readonly network: Network;
+  /** The side's checkout, whose running instance's log holds its model attempt records. */
+  readonly clone: string;
 }
 
 interface Planned {
@@ -160,7 +163,18 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     });
     const door = { apiUrl: side.apiUrl, key: suite.doorKey };
     const staged = yield* stage({ task, scenario, scenarioDir, spec, identities, door });
-    return { identities, spec, staged };
+    // The roles the run's publisher sees before the builder starts: one it doesn't see connected
+    // is the setup's trouble, which its notes say, not the builder's.
+    const roles =
+      "keys" in side.models && (scenario.models ?? []).length > 0
+        ? roleNotes(
+            scenario,
+            yield* runSandboxed(spec, "patchy", ["list", "connections", "--json"], {
+              timeout: "1 minute"
+            }).pipe(Effect.map((listed) => (listed.exitCode === 0 ? listed.stdout : null)))
+          )
+        : [];
+    return { identities, spec, staged, roles };
   }).pipe(Effect.result);
   if (setUp._tag === "Failure") {
     yield* Console.error(`  ${label.padEnd(24)}  setup failed: ${setUp.failure.message}`);
@@ -177,7 +191,8 @@ const runOne = Effect.fn("Eval.runOne")(function* (
       screenshots: []
     } satisfies RunRecord;
   }
-  const { identities, spec, staged } = setUp.success;
+  const { identities, spec, staged, roles } = setUp.success;
+  const runNotes = [...notes, ...roles];
   // The run's own credential files, read after every tool call and at the end, as the trial
   // reads CLI state: a token a harness refreshes, logs and replaces is still redacted.
   const collect = Effect.gen(function* () {
@@ -206,7 +221,8 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     publisher: identities.publisher,
     door: { apiUrl: side.apiUrl, key: suite.doorKey },
     staged,
-    secrets: suite.seen
+    secrets: suite.seen,
+    clone: side.clone
   }).pipe(Effect.provideContext(side.database));
   // The grader's own trouble gets one more try before the run counts as infrastructure.
   const first = yield* grading;
@@ -217,6 +233,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
   const pass = outcome === "built" && graded.checks.every((check) => check.status === "pass");
   const record = {
     ...base,
+    ...(runNotes.length === 0 ? {} : { notes: runNotes }),
     outcome,
     pass,
     detail,
@@ -422,7 +439,8 @@ const setUpSide = Effect.fn("Eval.setUpSide")(function* (input: {
     database,
     models,
     template,
-    network
+    network,
+    clone: input.side.clone
   };
   return { context, installed };
 });

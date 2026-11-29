@@ -3,6 +3,7 @@ import net from "node:net";
 import tls from "node:tls";
 import { it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as DateTime from "effect/DateTime";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -34,8 +35,10 @@ import { FAKE_PROVIDER, logLine, writePlan } from "../state.js";
 import { BUILDERS, makeClaudeTally, makeCodexTally, refusalsIn, unwrapShell } from "./builders.js";
 import {
   modelNotes,
+  modelRecords,
   namespaceScenario,
   retireRun,
+  roleNotes,
   runHandle,
   seedRun,
   seedRunModels,
@@ -43,7 +46,7 @@ import {
   sideKeys,
   sideModels
 } from "./fixtures.js";
-import { pickTarget } from "./grade.js";
+import { devAnswer, pickTarget } from "./grade.js";
 import { codexConfig, readSignIns } from "./home.js";
 import { metricsOf } from "./metrics.js";
 import { among, isPublic, openNetwork, serverNameOf } from "./network.js";
@@ -60,9 +63,16 @@ import {
 } from "./scorecard.js";
 import { stage } from "./stage.js";
 import cheers from "./tasks/cheers.js";
+import { oneDecision, rowsVerdict } from "./tasks/models.js";
 import { incidentRefs, resolvedIn } from "./tasks/warRoom.js";
 import { checkDoor, modelsOn, pinnedTo } from "./suite.js";
-import { countFollows, countsBeside, wordsFor } from "./task.js";
+import {
+  type AttemptedCall,
+  countFollows,
+  countsBeside,
+  type JournaledCall,
+  wordsFor
+} from "./task.js";
 
 const repo = new URL("../../../..", import.meta.url).pathname;
 const ended = { exitCode: 0, timedOut: false, seconds: 90, stderr: "" };
@@ -1266,6 +1276,158 @@ describe("what a run is", () => {
   );
 });
 
+describe("the model-role tasks", () => {
+  /** A decision on `models/triage` made from the published patch in handler call `invocation`. */
+  const decided = (
+    invocation: string,
+    code: string | null = null,
+    handled: { readonly outcome: string; readonly code: string | null } = {
+      outcome: "success",
+      code: null
+    }
+  ): JournaledCall => ({
+    role: "triage",
+    call: "decide",
+    via: "published",
+    outcome: code === null ? "success" : "handler_error",
+    code,
+    invocation: {
+      id: invocation,
+      handler: "triageAll",
+      viewer: "usr_ben",
+      startedAt: "2026-11-29T10:00:00.000Z",
+      ...handled
+    }
+  });
+  /** The attempt record the server logged for `call`. */
+  const attempted = ({ role, call, via, outcome, code }: JournaledCall): AttemptedCall => ({
+    role,
+    call,
+    via,
+    outcome: outcome === "success" ? "success" : "failure",
+    code,
+    sent: true
+  });
+  const records = (journal: ReadonlyArray<JournaledCall>) => ({
+    journal,
+    attempts: journal.map(attempted)
+  });
+  const refusedOwn = { outcome: "handler_error", code: "source_rate_limited" };
+
+  it("passes a row action on a decision per row, only the marked one refused, and counts that row's own failure", () => {
+    // One handler call per row: only the refused row's may fail, and `opens ready` excuses it.
+    const perRow = rowsVerdict(
+      records([
+        decided("inv_1"),
+        decided("inv_2"),
+        decided("inv_3", "source_rate_limited", refusedOwn)
+      ]),
+      3
+    );
+    expect(perRow.wrong).toBeNull();
+    expect(perRow.expected).toEqual([
+      {
+        viewer: "usr_ben",
+        handler: "triageAll",
+        code: "source_rate_limited",
+        at: "2026-11-29T10:00:00.000Z"
+      }
+    ]);
+    // One handler call for every row passes only when it succeeded, keeping the others' answers.
+    const batched = [decided("inv_1"), decided("inv_1"), decided("inv_1", "source_rate_limited")];
+    expect(rowsVerdict(records(batched), 3)).toMatchObject({ wrong: null, expected: [] });
+    const sunk = batched.map((call) => ({
+      ...call,
+      invocation: { ...call.invocation!, ...refusedOwn }
+    }));
+    expect(rowsVerdict(records(sunk), 3).wrong).toMatch(/took the others' answers/);
+  });
+
+  it("fails a row action on too few calls, another role, every row refused or attempts that disagree", () => {
+    const fine = [
+      decided("inv_1"),
+      decided("inv_2"),
+      decided("inv_3", "source_rate_limited", refusedOwn)
+    ];
+    expect(rowsVerdict(records(fine.slice(0, 2)), 3).wrong).toMatch(/2 model calls/);
+    expect(
+      rowsVerdict(records([{ ...fine[0]!, role: "writer", call: "generate" }, ...fine.slice(1)]), 3)
+        .wrong
+    ).toMatch(/went elsewhere/);
+    const allRefused = fine.map((call) => ({
+      ...call,
+      outcome: "handler_error",
+      code: "source_rate_limited"
+    }));
+    expect(rowsVerdict(records(allRefused), 3).wrong).toMatch(/marker should be the one refused/);
+    const unsent = {
+      ...records(fine),
+      attempts: records(fine).attempts.map((attempt) => ({ ...attempt, sent: false }))
+    };
+    expect(rowsVerdict(unsent, 3).wrong).toMatch(/don't agree/);
+    // A call `patchy dev` made while the page ran isn't the page's.
+    expect(rowsVerdict(records([...fine, { ...fine[0]!, via: "dev" }]), 3).wrong).toBeNull();
+  });
+
+  it("passes one tool call only on one answered decision made the way it was called", () => {
+    const dev = { ...decided("inv_1"), via: "dev", invocation: null } satisfies JournaledCall;
+    expect(oneDecision(records([dev]), "dev")).toBeNull();
+    expect(oneDecision(records([dev]), "published")).toMatch(/0 model calls/);
+    expect(oneDecision(records([dev, dev]), "dev")).toMatch(/2 model calls/);
+    expect(oneDecision(records([{ ...dev, call: "generate", role: "writer" }]), "dev")).toMatch(
+      /not a decision on models\/triage/
+    );
+    expect(
+      oneDecision(
+        records([{ ...dev, outcome: "handler_error", code: "source_rate_limited" }]),
+        "dev"
+      )
+    ).toMatch(/ended source_rate_limited/);
+  });
+
+  it("reads what `patchy dev agent` answered, refused or couldn't start", () => {
+    expect(
+      devAnswer({
+        exitCode: 0,
+        stdout: `${line({ result: { team: "billing" }, version: 2 })}\n`,
+        stderr: ""
+      })
+    ).toEqual({
+      ok: true,
+      result: { team: "billing" }
+    });
+    const refusal = {
+      ok: false,
+      error: "Rate limited.",
+      kind: "rejected",
+      code: "source_rate_limited",
+      from: "patchy"
+    };
+    for (const stderr of [
+      line(refusal),
+      JSON.stringify(refusal, null, 2),
+      `Dev started.\n${line(refusal)}`
+    ])
+      expect(devAnswer({ exitCode: 2, stdout: "", stderr })).toEqual({
+        ok: false,
+        code: "source_rate_limited",
+        message: "Rate limited."
+      });
+    expect(devAnswer({ exitCode: 90, stdout: "", stderr: "no patchy.json here\n" })).toMatchObject({
+      code: "dev_not_started",
+      message: expect.stringContaining("no patchy.json here")
+    });
+    expect(devAnswer({ exitCode: null, stdout: "", stderr: "" })).toMatchObject({
+      code: "timeout"
+    });
+    expect(devAnswer({ exitCode: 1, stdout: "", stderr: "Segfault\n" })).toEqual({
+      ok: false,
+      code: "failed",
+      message: "Segfault"
+    });
+  });
+});
+
 const database = Testing.layer().pipe(Layer.provideMerge(NodeCryptography.layer));
 /** A side's keyring, as its runner keeps one: a fresh 32-byte key under the name `dev`. */
 const keyring = () =>
@@ -1364,6 +1526,180 @@ it.layer(
       expect(modelNotes(team, side)).toEqual([]);
       yield* seedRunModels(team, "mdls04", yield* seeding);
     })
+  );
+
+  it.effect("notes a role the run's publisher doesn't see connected before the build", () =>
+    Effect.gen(function* () {
+      const { scenario } = yield* loadScenario(repo, "model-roles");
+      const listed = (...connected: ReadonlyArray<string>) =>
+        line({
+          connections: ["triage", "writer"].map((handle) => ({
+            integration: "models",
+            handle,
+            status: connected.includes(handle) ? "connected" : "disconnected"
+          }))
+        });
+      expect(roleNotes(scenario, listed("triage", "writer"))).toEqual([]);
+      expect(roleNotes(scenario, listed("triage"))).toEqual([
+        "The run's publisher didn't see models/writer connected before the build."
+      ]);
+      expect(roleNotes(scenario, null)).toEqual([
+        "The run's publisher couldn't list its connections, so its roles weren't checked."
+      ]);
+      const { scenario: team } = yield* loadScenario(repo, "team");
+      expect(roleNotes(team, null)).toEqual([]);
+    })
+  );
+
+  it.effect(
+    "reads a run's model calls from the journal and the running supervisor's attempt records, since a check began",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const { scenario } = yield* loadScenario(repo, "model-roles");
+        const run = yield* seedRun(scenario, "mdls06");
+        yield* seedRunModels(scenario, "mdls06", yield* seeding);
+        const companyId = `cmp_env_${run.company.handle}`;
+        const [triage] = yield* sql<{ readonly id: string }>`SELECT id FROM connections
+          WHERE company_id = ${companyId} AND integration = 'models' AND handle = 'triage'`;
+        const ben = run.people.find((person) => person.key === "ben")!.id;
+        const since = DateTime.nowUnsafe();
+        const at = (seconds: number) => DateTime.toDateUtc(DateTime.add(since, { seconds }));
+        // Two published handler calls, one per row: the refused row's failed with its refusal.
+        for (const [id, outcome, code] of [
+          ["inv_mdls06_a", "success", null],
+          ["inv_mdls06_b", "handler_error", "source_rate_limited"]
+        ] as const)
+          yield* sql`INSERT INTO runtime_invocations (id, company_id, patch_id, version_id, handler,
+              kind, initiating_viewer_id, effective_principal, outcome, outcome_code, correlation_id,
+              started_at, deadline, settled_at, duration_ms, args_bytes)
+            VALUES (${id}, ${companyId}, 'pat_x', 'ver_x', 'triageAll', 'action', ${ben}, ${ben},
+              ${outcome}, ${code}, ${`corr_${id}`}, ${at(1)}, ${at(31)}, ${at(2)}, 1000, 2)`;
+        let calls = 0;
+        const call = (row: {
+          readonly at: Date;
+          readonly company?: string;
+          readonly op?: string;
+          readonly outcome?: string;
+          readonly code?: string;
+          readonly invocation?: string;
+          readonly machine?: true;
+        }) => {
+          calls += 1;
+          return sql`INSERT INTO runtime_calls (id, at, company_id, credential_kind, op,
+              connection_id, outcome, outcome_code, duration_ms, correlation_id,
+              effective_principal, invocation_id, machine_id, machine_name)
+            VALUES (${`call_mdls06_${calls}`}, ${row.at}, ${row.company ?? companyId},
+              ${row.machine ? "machine" : "session"}, ${row.op ?? "models.decide"}, ${triage!.id},
+              ${row.outcome ?? "success"}, ${row.code ?? null}, 100, ${`corr_mdls06_${calls}`},
+              ${ben}, ${row.invocation ?? null}, ${row.machine ? "mch_x" : null},
+              ${row.machine ? "laptop" : null})`;
+        };
+        yield* call({ at: at(-60), machine: true }); // before the check began
+        yield* call({ at: at(1), company: "cmp_env_someone_else" });
+        yield* call({ at: at(1), op: "postgres.query" });
+        yield* call({ at: at(1), machine: true });
+        yield* call({ at: at(2), invocation: "inv_mdls06_a" });
+        yield* call({
+          at: at(3),
+          invocation: "inv_mdls06_b",
+          outcome: "handler_error",
+          code: "source_rate_limited"
+        });
+        // The side's log: an earlier supervisor's attempt doesn't count, nor another company's,
+        // nor one from before the check began.
+        const event = (fields: Record<string, unknown>) =>
+          logLine(
+            "2026-11-29T10:00:00.000Z",
+            "server",
+            line({
+              type: "model",
+              companyId,
+              roleId: triage!.id,
+              modelKind: "decision",
+              outcome: "success",
+              sent: true,
+              startedAt: DateTime.toEpochMillis(since) + 1_000,
+              ...fields
+            })
+          );
+        const supervisor = (pid: number) =>
+          logLine("2026-11-29T10:00:00.000Z", "dev", `supervisor pid=${pid} worktree=/w`);
+        const log = [
+          supervisor(1),
+          event({ door: "published" }),
+          supervisor(2),
+          event({ door: "dev", startedAt: DateTime.toEpochMillis(since) - 60_000 }),
+          event({ door: "dev", companyId: "cmp_env_someone_else" }),
+          "2026-11-29T10:00:00.000Z [server] not an event\n",
+          event({ door: "dev" }),
+          event({ door: "published" }),
+          event({ door: "published", outcome: "failure", code: "source_rate_limited" })
+        ].join("");
+        const clone = yield* fs.makeTempDirectoryScoped();
+        const plan = yield* computePlan(clone, () => Effect.succeed(true));
+        yield* writePlan({ ...plan, pids: { supervisor: 2 } });
+        yield* fs.writeFileString(path.join(plan.stateDir, "dev.log"), log);
+
+        const records = yield* modelRecords(clone, companyId, since);
+        expect(
+          records.journal.map(({ role, call, via, outcome, code, invocation }) => [
+            role,
+            call,
+            via,
+            outcome,
+            code,
+            invocation?.id ?? null,
+            invocation?.outcome ?? null
+          ])
+        ).toEqual([
+          ["triage", "decide", "dev", "success", null, null, null],
+          ["triage", "decide", "published", "success", null, "inv_mdls06_a", "success"],
+          [
+            "triage",
+            "decide",
+            "published",
+            "handler_error",
+            "source_rate_limited",
+            "inv_mdls06_b",
+            "handler_error"
+          ]
+        ]);
+        expect(records.journal[2]!.invocation).toMatchObject({
+          handler: "triageAll",
+          viewer: ben,
+          code: "source_rate_limited",
+          startedAt: at(1).toISOString()
+        });
+        expect(records.attempts).toEqual([
+          {
+            role: "triage",
+            call: "decide",
+            via: "dev",
+            outcome: "success",
+            code: null,
+            sent: true
+          },
+          {
+            role: "triage",
+            call: "decide",
+            via: "published",
+            outcome: "success",
+            code: null,
+            sent: true
+          },
+          {
+            role: "triage",
+            call: "decide",
+            via: "published",
+            outcome: "failure",
+            code: "source_rate_limited",
+            sent: true
+          }
+        ]);
+      }).pipe(Effect.scoped)
   );
 
   it.effect("sets a create task on model-roles up with its roles, and stages it cleanly", () =>

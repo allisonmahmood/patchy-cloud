@@ -5,6 +5,7 @@
  * each, and come from the runner's own checkout for every side, so a base and
  * a head are graded by the same suite.
  */
+import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import type { FrameLocator, Page } from "@playwright/test";
 import type { Barrier } from "./barrier.js";
@@ -91,6 +92,44 @@ export type AgentCall =
   | { readonly ok: true; readonly result: unknown }
   | { readonly ok: false; readonly code: string; readonly message: string };
 
+/**
+ * One model call of the run's company, as Patchy recorded it: the role by its handle
+ * (`triage` for `models/triage`), the call its kind gives, whether `patchy dev` made it or a
+ * published patch did, and how it ended (`success`, or a failure with its code).
+ */
+export interface ModelCall {
+  readonly role: string;
+  readonly call: "decide" | "generate";
+  readonly via: "dev" | "published";
+  readonly outcome: string;
+  readonly code: string | null;
+}
+
+/** A model call as the journal (`runtime_calls`) keeps it, with the handler call that made it. */
+export interface JournaledCall extends ModelCall {
+  /** The published handler call it was made in; none for one `patchy dev` made. */
+  readonly invocation: {
+    readonly id: string;
+    readonly handler: string;
+    /** Who called the handler, by user id. */
+    readonly viewer: string;
+    readonly outcome: string;
+    readonly code: string | null;
+    readonly startedAt: string;
+  } | null;
+}
+
+/** A model call as the instance's attempt record keeps it: whether a request reached the provider. */
+export interface AttemptedCall extends ModelCall {
+  readonly sent: boolean;
+}
+
+/** The run's company's model calls, as the journal and the attempt records each keep them. */
+export interface ModelRecords {
+  readonly journal: ReadonlyArray<JournaledCall>;
+  readonly attempts: ReadonlyArray<AttemptedCall>;
+}
+
 /** A person's own agent on the target, through Patchy MCP, as a worker agent reaches it. */
 export interface Agent {
   readonly tools: () => Promise<ReadonlyArray<AgentTool>>;
@@ -115,6 +154,19 @@ export interface CheckContext {
   readonly staged?: StagedPatch;
   /** `person`'s agent, for a person the check names in its `agents`. */
   readonly agent: (person: string) => Agent;
+  /**
+   * Calls one of the published repo's agent tools through `patchy dev agent`, as its builder's
+   * agent would while building: in the run's sandbox, in the published source the grader pulled,
+   * `patchy dev` started, the tool called as the run's publisher, and dev stopped, in one
+   * command. Its answer, or the refusal `patchy dev agent` printed. A single-file page has none.
+   */
+  readonly devAgent: (tool: string, args: Readonly<Record<string, unknown>>) => Promise<AgentCall>;
+  /**
+   * The model calls the run's company made from `since`, or from this check's start, as Patchy
+   * recorded them, once each has settled: the evidence a model call happened and how it ended,
+   * never the page.
+   */
+  readonly modelCalls: (since?: DateTime.Utc) => Promise<ModelRecords>;
   /**
    * Notes one refusal the check provoked and asserts itself, such as a
    * member trying an admin's decision: `person`'s refusal in `handler` with

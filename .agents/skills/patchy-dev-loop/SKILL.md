@@ -316,8 +316,15 @@ in on this machine and Playwright's Chromium; DEVELOPMENT's **Measuring how agen
 the rest. Results land in `.local/evals/<suite>/`, `scorecard.md` first.
 A model-role task names `model-roles` and gets its roles in each run's company
 where its side has Models on and sends model calls to its loopback fake; a side
-without either seeds none and says why in the run's notes. Against a base
-without `patchy add models` and the `patchy-models` skill, such a task runs
-`--only-head`.
+without either seeds none and says why in the run's notes, as it does for a role
+the run's publisher doesn't see connected before the build. The fake is read
+from the running supervisor's section of `dev.log` only, and so are the
+attempt records a check reads. Against a base without `patchy add models` and
+the `patchy-models` skill, such a task runs `--only-head`. `triage-one` (an
+agent tool making one decision, driven with `patchy dev agent` and through an
+agent on the published patch) and `triage-rows` (a page whose button makes one
+decision per row, one row carrying the fake's rate marker) are those tasks:
+their checks pass on the model calls Patchy recorded, each call's role and how
+it ended, and the tool's answer, never on page text.
 
 Brightline has two admins, Allison and Robin, and seeded Design and Engineering teams. Its `design-review` page is owned by Allison and shared only with Design: Priya can open it, Marcus (Engineering only) cannot. Patch entries may name existing scenario team keys in `teams`; publication sets that audience with the first version.
