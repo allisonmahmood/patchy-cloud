@@ -366,8 +366,10 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     const integrationHandler = operation?.kind === "integration" ? operation : undefined;
     // An integration read changes nothing the action's outcome depends on. Staging an attachment
     // reads from IMAP but creates a temporary Patchy upload, so it is tracked as an effect.
-    const integrationRead = integrationHandler?.access === "read" && !modelCall;
-    const untrackedRead = integrationRead && integrationHandler.tracksEffect !== true;
+    const untrackedRead =
+      integrationHandler?.access === "read" &&
+      integrationHandler.tracksEffect !== true &&
+      !modelCall;
     // Model handlers are omitted while Models is off. Keep their existing missing-handler reply.
     if (!allowed(capability.kind, request.op, integrationHandler !== undefined || modelCall))
       return remember(
@@ -692,14 +694,15 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
           // An unsent model call or a write interrupted because its action ended was told
           // `access_denied`.
           const fenced = ended !== undefined && (unsent || writeCall);
-          // A read that failed, however it ended, changed nothing.
+          // An untracked read that failed, however it ended, changed nothing. Staging that was
+          // cut off may have created its upload, as a write may have landed.
           const uncertain = writeCall
             ? prepared !== undefined &&
               !prepared.ok &&
               prepared.source === "patchy" &&
               prepared.details?.applied === "unknown"
             : lost ||
-              (!integrationRead &&
+              (!untrackedRead &&
                 !unsent &&
                 Exit.isFailure(result) &&
                 (Cause.hasInterrupts(result.cause) ||

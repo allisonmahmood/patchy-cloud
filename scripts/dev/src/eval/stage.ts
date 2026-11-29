@@ -134,6 +134,18 @@ const loadSamples = (door: Door, person: RunPerson, addresses: ReadonlyArray<str
       })
   });
 
+/**
+ * The first of a scenario's repo patches that declares connections, which a run can't stage: an
+ * eval makes no connections. A task's scenario is held to it before any instance starts, and its
+ * patches must declare none; model-role tasks name `model-roles`, which has the roles and no
+ * patches.
+ */
+export const unstageable = (scenario: Scenario): string | undefined => {
+  for (const patch of scenario.patches)
+    if ("repo" in patch && (patch.connections ?? []).length > 0) return patch.repo;
+  return undefined;
+};
+
 /** Stages the task scenario's patches for a run; returns each one's staged version. */
 export const stage = Effect.fn("Eval.stage")(function* (input: {
   readonly task: Task;
@@ -146,6 +158,12 @@ export const stage = Effect.fn("Eval.stage")(function* (input: {
 }) {
   const { scenario, spec, identities } = input;
   if (scenario.patches.length === 0) return [];
+  const refused = unstageable(scenario);
+  if (refused !== undefined)
+    return yield* new SetupFailed({
+      step: `Staging ${refused}`,
+      detail: "an eval can't make a scenario's connections yet"
+    });
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const workspace = path.join(spec.home, "Patchy");
@@ -154,11 +172,6 @@ export const stage = Effect.fn("Eval.stage")(function* (input: {
   for (const patch of scenario.patches) {
     const source = `${HOME}/Patchy/${sourceName(patch)}`;
     if ("repo" in patch) {
-      if ((patch.connections ?? []).length > 0)
-        return yield* new SetupFailed({
-          step: `Staging ${patch.repo}`,
-          detail: "an eval can't make a scenario's connections yet"
-        });
       const inRepo = { ...spec, cwd: source };
       yield* step(`Initializing ${patch.repo}`, spec, "patchy", [
         "init",

@@ -443,7 +443,8 @@ Supplies with `imap/invoices` connected to a dev mailbox in Docker on this machi
 holding the scenario's supplier mail; `models` is Juniper Works with an OpenAI
 and an Anthropic provider, a decision role on the first and a text role on the
 second, seeded offline, and a tier 2 Request triage whose one action calls both,
-against the dev runner's fake provider;
+against the dev runner's fake provider; `model-roles` is the same two roles with
+no patches, for eval tasks that call a role;
 `guests` is Harbor Works
 with a tier 1 and a tier 2 patch, both shared with Jo at a second company, Pine
 Studio, and brightline shares Kudos with Taylor at Cedar Works. `up` shares a
@@ -607,6 +608,19 @@ builds, two judges review what each run published.
   it, so runs share the instance without seeing each other's patches or
   colliding on names. Its people all start past the terms prompt, `termsPending`
   or not, and are deactivated once it is graded.
+- **A run's model roles.** A task scenario's `models` are seeded into each
+  run's company as `up` seeds them: its providers with invented keys, sealed
+  with the side's own keys from its state, and each role on its provider. A side
+  gives its runs roles only when both hold: its own discovery, asked once as the
+  eval's boot identity, offers `models`, and its own runner's `dev.log` says it
+  started a fake model provider on loopback, which that runner hands its server
+  as the only place model calls go. A side without either, such as a base from
+  before Models or one whose instance had the live providers, seeds none, and
+  each of its runs says why in the scorecard's notes. The keys stay in the
+  runner's process, and a builder reaches the fake only through its side's
+  instance, as any caller does. Model-role tasks name `model-roles`, whose
+  patches declare no connections, and run `--only-head` until a base has
+  `patchy add models` and the `patchy-models` skill.
 - **The unattended line.** Every task ends with the same sentence telling the
   builder nobody will answer questions. A run that ends on a question without
   publishing is `asked`.

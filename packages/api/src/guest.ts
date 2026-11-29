@@ -142,10 +142,10 @@ export const InspectionReply = Schema.Union([
 ]);
 export type InspectionReply = typeof InspectionReply.Type;
 /**
- * A refusal the execution task itself gave one of the attempt's model calls, the loader or its
- * proxy, as the guest got it, with the status and operation a host relays it under. Only these,
- * from the task's own record, and the host's own refusals does a host relay from a guest: a guest's
- * claim alone never makes one.
+ * A refusal the execution task itself gave one of the attempt's model or write calls, the loader
+ * or its proxy, as the guest got it, with the status and operation a host relays it under. Only
+ * these, from the task's own record, and the host's own refusals does a host relay from a guest: a
+ * guest's claim alone never makes one.
  */
 export const ExecutionRefusal = Schema.Struct({
   failure: RuntimeFailure,

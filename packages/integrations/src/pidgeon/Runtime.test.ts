@@ -789,7 +789,9 @@ const outcomes = Effect.fn("PidgeonOutcomes.desk")(function* (
   const sends = () => pidgeon.requests.filter(PidgeonTest.route("POST", /\/send$/));
   /** The draft id of the one send Pidgeon was asked to issue. */
   const sentDraft = () => sends()[0]!.path.split("/")[3]!;
-  return { pidgeon, inbox, mail, read, write, refusal, email, sends, sentDraft };
+  /** An admin pauses the connection. */
+  const pause = store.disconnect({ ...who, id: connection.id });
+  return { pidgeon, inbox, mail, read, write, refusal, email, sends, sentDraft, pause };
 });
 
 it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUses)))(
@@ -1055,6 +1057,76 @@ it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUs
         assert.lengthOf(desk.sends(), 1);
         yield* Deferred.succeed(release, undefined);
       })
+    );
+
+    it.effect("a replay whose ledger lookup is cut off may follow an earlier send: unknown", () =>
+      Effect.gen(function* () {
+        const claiming = yield* Deferred.make<void>();
+        let stall = false;
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            // Only the claim would see the earlier attempt's row, as when that attempt claims just
+            // after the replay's read before the wait.
+            readDraft: (key) => (stall ? Effect.succeed(undefined) : store.readDraft(key)),
+            claimDraft: (input) =>
+              stall
+                ? Deferred.succeed(claiming, undefined).pipe(Effect.andThen(Effect.never))
+                : store.claimDraft(input)
+          })
+        );
+        desk.pidgeon.fault(PidgeonTest.route("POST", /\/send$/), { lost: true });
+        yield* desk.refusal("messages.send", desk.email("cut-lookup-01"));
+        // The replay's claim never answers, and the deadline cuts it off.
+        stall = true;
+        const waiting = yield* desk
+          .refusal("messages.send", desk.email("cut-lookup-01"))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(claiming);
+        yield* TestClock.adjust(20_000);
+        const { reply, outcome } = yield* Fiber.join(waiting);
+        assert.deepInclude(reply, { code: "timeout", details: { applied: "unknown" } });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 1);
+      })
+    );
+
+    it.effect(
+      "a refusal before the wait is unknown after a send whose reply was lost; false for a new key",
+      () =>
+        Effect.gen(function* () {
+          let unreadable = false;
+          const desk = yield* outcomes((store) =>
+            ConnectionStore.ConnectionStore.of({
+              ...store,
+              readDraft: (key) => (unreadable ? Effect.fail(lostAck()) : store.readDraft(key))
+            })
+          );
+          desk.pidgeon.fault(PidgeonTest.route("POST", /\/send$/), { lost: true });
+          yield* desk.refusal("messages.send", desk.email("paused-key-01"));
+          yield* desk.pause;
+          const replay = yield* desk.refusal("messages.send", desk.email("paused-key-01"));
+          assert.deepInclude(replay.reply, {
+            code: "access_denied",
+            details: { reason: "connection_paused", applied: "unknown" }
+          });
+          assert.strictEqual(replay.outcome, "unknown");
+          const fresh = yield* desk.refusal("messages.send", desk.email("paused-key-02"));
+          assert.deepInclude(fresh.reply, {
+            code: "access_denied",
+            details: { reason: "connection_paused", applied: false }
+          });
+          assert.strictEqual(fresh.outcome, "failure");
+          // A ledger that can't be read can't rule an earlier send out.
+          unreadable = true;
+          const unread = yield* desk.refusal("messages.send", desk.email("paused-key-03"));
+          assert.deepInclude(unread.reply, {
+            code: "access_denied",
+            details: { reason: "connection_paused", applied: "unknown" }
+          });
+          assert.strictEqual(unread.outcome, "unknown");
+          assert.lengthOf(desk.sends(), 1);
+        })
     );
 
     it.effect(

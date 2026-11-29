@@ -54,7 +54,7 @@ export const readHandlers = Effect.fn("Integrations.readHandlers")(function* <
           output: Schema.Json
         },
         Effect.fnUntraced(function* (input) {
-          const { connection: alias, ...args } = input as { readonly connection: string };
+          const { connection: alias, ...args } = input;
           const binding = yield* Binding.Binding;
           const declaration = binding.manifest.uses[alias];
           if (
@@ -64,6 +64,8 @@ export const readHandlers = Effect.fn("Integrations.readHandlers")(function* <
             !("handle" in declaration)
           )
             return yield* Effect.fail(options.notDeclared());
+          // `args` are already decoded by `row.guest`, and the instance decodes them again
+          // with `wire.input`. A transforming input codec would need encoding before this.
           return yield* DevDoor.read(
             options.instance,
             {
