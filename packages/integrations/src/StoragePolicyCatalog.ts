@@ -2,6 +2,7 @@
 import * as Effect from "effect/Effect";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type * as Statement from "effect/sql/Statement";
+import type { ConnectionDetail } from "@patchy/api";
 import * as Postgres from "./postgres/Registration.js";
 import * as PostHog from "./posthog/Registration.js";
 import * as Pidgeon from "./pidgeon/Registration.js";
@@ -28,7 +29,7 @@ export const extraColumns = (sql: SqlClient.SqlClient): Statement.Fragment =>
 export const describeDetail = (
   row: Unstamped<DetailRow>,
   stamp: { readonly revision: number; readonly takenAt: string } | null
-) => {
+): Exclude<ConnectionDetail, { readonly integration: "models" }> => {
   switch (row.integration) {
     case "postgres":
       return Postgres.describeDetail(row, stamp);

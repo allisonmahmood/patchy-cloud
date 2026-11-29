@@ -1,7 +1,7 @@
 import { PidgeonSnapshot } from "./pidgeonSnapshot.js";
 import * as IntegrationSchema from "./integrationSchema.js";
 
-export const snapshot = PidgeonSnapshot;
+export const snapshot: typeof PidgeonSnapshot = PidgeonSnapshot;
 export const declaration = IntegrationSchema.declaration("pidgeon");
 export const generationDeclaration = IntegrationSchema.generationDeclaration(declaration);
 export const detail = IntegrationSchema.detail("pidgeon", snapshot.fields);

@@ -34,7 +34,15 @@ export const integrationSchemas = {
   github,
   notion
 } as const;
-export const connectionDeclarations = [
+export const connectionDeclarations: readonly [
+  typeof postgres.declaration,
+  typeof posthog.declaration,
+  typeof pidgeon.declaration,
+  typeof attio.declaration,
+  typeof notion.declaration,
+  typeof imap.declaration,
+  typeof github.declaration
+] = [
   postgres.declaration,
   posthog.declaration,
   pidgeon.declaration,
@@ -42,8 +50,16 @@ export const connectionDeclarations = [
   notion.declaration,
   imap.declaration,
   github.declaration
-] as const;
-export const generationDeclarations = [
+];
+export const generationDeclarations: readonly [
+  typeof postgres.generationDeclaration,
+  typeof posthog.generationDeclaration,
+  typeof pidgeon.generationDeclaration,
+  typeof attio.generationDeclaration,
+  typeof notion.generationDeclaration,
+  typeof imap.generationDeclaration,
+  typeof github.generationDeclaration
+] = [
   postgres.generationDeclaration,
   posthog.generationDeclaration,
   pidgeon.generationDeclaration,
@@ -51,8 +67,16 @@ export const generationDeclarations = [
   notion.generationDeclaration,
   imap.generationDeclaration,
   github.generationDeclaration
-] as const;
-export const connectionDetails = [
+];
+export const connectionDetails: readonly [
+  typeof postgres.detail,
+  typeof posthog.detail,
+  typeof pidgeon.detail,
+  typeof attio.detail,
+  typeof notion.detail,
+  typeof imap.detail,
+  typeof github.detail
+] = [
   postgres.detail,
   posthog.detail,
   pidgeon.detail,
@@ -60,8 +84,16 @@ export const connectionDetails = [
   notion.detail,
   imap.detail,
   github.detail
-] as const;
-export const declarationMetadataFields = {
+];
+export const declarationMetadataFields: {
+  readonly postgres: typeof postgres.metadata;
+  readonly posthog: typeof posthog.metadata;
+  readonly pidgeon: typeof pidgeon.metadata;
+  readonly attio: typeof attio.metadata;
+  readonly notion: typeof notion.metadata;
+  readonly imap: typeof imap.metadata;
+  readonly github: typeof github.metadata;
+} = {
   postgres: postgres.metadata,
   posthog: posthog.metadata,
   pidgeon: pidgeon.metadata,

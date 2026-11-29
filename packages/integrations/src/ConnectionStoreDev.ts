@@ -1,10 +1,9 @@
-import { integrations, ConnectionDetail } from "@patchy/api";
+import { integrations } from "@patchy/api";
 import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import * as ConnectionStore from "./ConnectionStore.js";
 
-const decodeDetail = Schema.decodeUnknownEffect(ConnectionDetail);
+import { stampDetail } from "./ConnectionFields.js";
 
 export interface DevConnection {
   readonly connection: ConnectionStore.Connection;
@@ -53,11 +52,7 @@ export const layer = (metadata: ReadonlyArray<DevConnection> = []) => {
       return Effect.succeed({ ...base, integration, snapshot: null });
     const stamp = { revision, takenAt: found.takenAt };
     const kept = found.metadata;
-    return decodeDetail({
-      ...base,
-      integration: kept.integration,
-      snapshot: { ...kept.snapshot, ...stamp }
-    }).pipe(Effect.orDie);
+    return Effect.succeed({ ...base, ...stampDetail(kept, stamp) });
   };
   return Layer.succeed(
     ConnectionStore.ConnectionStore,

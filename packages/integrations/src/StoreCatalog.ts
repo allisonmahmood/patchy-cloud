@@ -15,7 +15,15 @@ export type ProviderConnectionError =
   | Imap.ConnectionError
   | Github.ConnectionError
   | Notion.ConnectionError;
-export const connectionSchemas = [
+export const connectionSchemas: readonly [
+  typeof Postgres.Connection,
+  typeof PostHog.Connection,
+  typeof Pidgeon.Connection,
+  typeof Attio.Connection,
+  typeof Notion.Connection,
+  typeof Imap.Connection,
+  typeof Github.Connection
+] = [
   Postgres.Connection,
   PostHog.Connection,
   Pidgeon.Connection,
@@ -23,8 +31,16 @@ export const connectionSchemas = [
   Notion.Connection,
   Imap.Connection,
   Github.Connection
-] as const;
-export const metadataSchemas = [
+];
+export const metadataSchemas: readonly [
+  typeof Postgres.Metadata,
+  typeof PostHog.Metadata,
+  typeof Pidgeon.Metadata,
+  typeof Attio.Metadata,
+  typeof Notion.Metadata,
+  typeof Imap.Metadata,
+  typeof Github.Metadata
+] = [
   Postgres.Metadata,
   PostHog.Metadata,
   Pidgeon.Metadata,
@@ -32,7 +48,7 @@ export const metadataSchemas = [
   Notion.Metadata,
   Imap.Metadata,
   Github.Metadata
-] as const;
+];
 const secret = { credentials: Schema.String, keyId: Schema.String };
 export const storedConnectionSchemas = [
   Schema.Struct({ ...Postgres.Connection.fields, ...secret }),
@@ -43,7 +59,15 @@ export const storedConnectionSchemas = [
   Schema.Struct({ ...Imap.Connection.fields, ...secret }),
   Schema.Struct({ ...Github.Connection.fields, ...secret })
 ] as const;
-export const snapshotDetailSchemas = [
+export const snapshotDetailSchemas: readonly [
+  typeof Postgres.SnapshotDetail,
+  typeof PostHog.SnapshotDetail,
+  typeof Pidgeon.SnapshotDetail,
+  typeof Attio.SnapshotDetail,
+  typeof Notion.SnapshotDetail,
+  typeof Imap.SnapshotDetail,
+  typeof Github.SnapshotDetail
+] = [
   Postgres.SnapshotDetail,
   PostHog.SnapshotDetail,
   Pidgeon.SnapshotDetail,
@@ -51,7 +75,7 @@ export const snapshotDetailSchemas = [
   Notion.SnapshotDetail,
   Imap.SnapshotDetail,
   Github.SnapshotDetail
-] as const;
+];
 export { Connection as PostgresConnection } from "./postgres/Registration.js";
 export { Connection as PostHogConnection } from "./posthog/Registration.js";
 export { Connection as PidgeonConnection } from "./pidgeon/Registration.js";

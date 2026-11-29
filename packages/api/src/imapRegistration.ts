@@ -2,7 +2,7 @@ import * as Schema from "effect/Schema";
 import { ImapSnapshot } from "./imapSnapshot.js";
 import * as IntegrationSchema from "./integrationSchema.js";
 
-export const snapshot = ImapSnapshot;
+export const snapshot: typeof ImapSnapshot = ImapSnapshot;
 export const declaration = IntegrationSchema.declaration("imap");
 export const generationDeclaration = IntegrationSchema.generationDeclaration(declaration);
 export const detail = Schema.Struct({

@@ -9,7 +9,7 @@ export const renderApi = (entries) => {
     .map(({ name }) => `import * as ${name} from "./${name}Registration.js";`)
     .join("\n");
   const tuple = (name, facet) =>
-    `export const ${name} = [${schemas.map(({ name }) => `${name}.${facet}`).join(", ")}] as const;`;
+    `export const ${name}: readonly [${schemas.map(({ name }) => `typeof ${name}.${facet}`).join(", ")}] = [${schemas.map(({ name }) => `${name}.${facet}`).join(", ")}];`;
   return new Map([
     [
       "packages/api/src/integrationExports.generated.ts",
@@ -37,7 +37,7 @@ export const renderApi = (entries) => {
         "\n" +
         tuple("connectionDetails", "detail") +
         "\n" +
-        `export const declarationMetadataFields = {${schemas.map(({ name }) => `${name}: ${name}.metadata`).join(", ")}};\n` +
+        `export const declarationMetadataFields: {${schemas.map(({ name }) => `readonly ${name}: typeof ${name}.metadata`).join("; ")}} = {${schemas.map(({ name }) => `${name}: ${name}.metadata`).join(", ")}};\n` +
         `export const isIntegrationKind = (kind: string): kind is (typeof integrationNames)[number] => (integrationNames as readonly string[]).includes(kind);\n` +
         `export const isConnectionKind = (kind: string): kind is (typeof integrationKinds)[number] => (integrationKinds as readonly string[]).includes(kind);\n` +
         entries

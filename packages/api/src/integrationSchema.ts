@@ -13,16 +13,15 @@ export const declaration = <const Name extends string>(name: Name) =>
     revision: Revision
   });
 
-export const generationDeclaration = <F extends Schema.Struct.Fields>(schema: Schema.Struct<F>) => {
-  const { id, revision, ...fields } = schema.fields;
-  void id;
-  void revision;
-  return Schema.Struct({
-    ...fields,
+export const generationDeclaration = <Kind extends Schema.Top>(schema: {
+  readonly fields: { readonly kind: Kind; readonly handle: Schema.String };
+}) =>
+  Schema.Struct({
+    kind: schema.fields.kind,
+    handle: schema.fields.handle,
     id: Schema.optionalKey(NonEmptyText),
     revision: Schema.optionalKey(Revision)
   });
-};
 
 export const detail = <const Name extends string, F extends Schema.Struct.Fields>(
   name: Name,

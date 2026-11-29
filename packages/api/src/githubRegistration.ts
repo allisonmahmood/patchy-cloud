@@ -1,7 +1,7 @@
 import { GithubSnapshot } from "./githubSnapshot.js";
 import * as IntegrationSchema from "./integrationSchema.js";
 
-export const snapshot = GithubSnapshot;
+export const snapshot: typeof GithubSnapshot = GithubSnapshot;
 export const declaration = IntegrationSchema.declaration("github");
 export const generationDeclaration = IntegrationSchema.generationDeclaration(declaration);
 export const detail = IntegrationSchema.detail("github", snapshot.fields);
