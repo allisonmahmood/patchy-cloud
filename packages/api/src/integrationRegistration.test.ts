@@ -4,7 +4,8 @@ import * as Schema from "effect/Schema";
 import * as Api from "./schemas.js";
 import baseline from "./test/fixtures/integration-registration-base.json" with { type: "json" };
 
-// Captured from #1621 at 6e53b70d before moving registration ownership.
+// Captured from #1621 at 6e53b70d before moving registration ownership. ConnectionSummary and
+// Connections were captured again from #1621 at eb45f4e7, after main gave a model role its `kind`.
 for (const name of Object.keys(baseline) as Array<keyof typeof baseline>) {
   it(`${name} retains its released registration schema byte for byte`, () => {
     const rendered = JSON.stringify(Schema.toJsonSchemaDocument(Api[name]));

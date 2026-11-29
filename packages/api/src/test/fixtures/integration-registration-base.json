@@ -16,12 +16,12 @@
     "sha256": "db40732b050fbcf52ad89ad2fe04da30681768f61642dbc4da8aeba6c3de17b0"
   },
   "ConnectionSummary": {
-    "bytes": 648,
-    "sha256": "a8f268287f9d3428a2e12ff03c5d0fc5766e99ef117b64b13063656c247b6474"
+    "bytes": 700,
+    "sha256": "1f817abb8973aea0616fbb76a6fe7ddda25029c4a648f3a006afea0a230c6539"
   },
   "Connections": {
-    "bytes": 1055,
-    "sha256": "99a59f054a29f96b9dfa59d0f49c49b46f8c68cb96e100a4410589e3c6fb5e17"
+    "bytes": 1107,
+    "sha256": "7bbd506dc84b76af2b905ee42b4cb47dea71fd5f5ef304c2796d8ef27a0e9f27"
   },
   "ConnectionDetail": {
     "bytes": 15859,
