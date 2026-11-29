@@ -118,6 +118,11 @@ export interface Row extends Usage {
   /** A word beside its name wherever it's shown, such as a test connection's. */
   readonly tag?: string;
   readonly attention?: Attention;
+  /**
+   * Where its name goes when it has no page here, as a model role, changed on the Models page:
+   * its row there for an admin, or null, linking nowhere, for anyone else. It has no menu here.
+   */
+  readonly elsewhere?: string | null;
 }
 
 /** When each connection's newest call began, or "unavailable" when the call log could not be read. */
@@ -336,13 +341,20 @@ const connectionsTable = (
       ...(input.lastCalls === undefined ? [] : [{ label: "Last call", hideOnPhone: true }]),
       ...(input.admin ? [{ label: "Actions", hidden: true, align: "end" as const }] : [])
     ],
-    rows: shown.map((item) => [
-      `<div class="cell-name">${productMark(item.integration.mark)}<div class="row-main"><a class="row-link" href="${escapeAttribute(connectionPath(item.id))}">${escapeHtml(name(item))}</a><span class="row-desc">${escapeHtml(line(item))}</span></div></div>`,
-      status(item),
-      usedByCell(item),
-      ...(input.lastCalls === undefined ? [] : [lastCallCell(input.lastCalls, item.id, input.now)]),
-      ...(input.admin ? [rowMenu(item, input.rotate(item.integration.key))] : [])
-    ])
+    rows: shown.map((item) => {
+      const href = item.elsewhere === undefined ? connectionPath(item.id) : item.elsewhere;
+      return [
+        `<div class="cell-name">${productMark(item.integration.mark)}<div class="row-main">${href === null ? `<span class="strong">${escapeHtml(name(item))}</span>` : `<a class="row-link" href="${escapeAttribute(href)}">${escapeHtml(name(item))}</a>`}<span class="row-desc">${escapeHtml(line(item))}</span></div></div>`,
+        status(item),
+        usedByCell(item),
+        ...(input.lastCalls === undefined
+          ? []
+          : [lastCallCell(input.lastCalls, item.id, input.now)]),
+        ...(input.admin
+          ? [item.elsewhere === undefined ? rowMenu(item, input.rotate(item.integration.key)) : ""]
+          : [])
+      ];
+    })
   });
 
 /**

@@ -957,7 +957,9 @@ describe("patchy list", () => {
         "/api/connections?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
       )
         return respond(200, projectConnections);
-      expect(request.url).toBe("/api/connections/posthog/product");
+      expect(request.url).toBe(
+        "/api/connections/posthog/product?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
+      );
       respond(200, detail);
     });
     for (const name of ["posthog/product", "product"]) {
@@ -1017,6 +1019,49 @@ describe("patchy list", () => {
     expect(JSON.parse(json.stdout)).toEqual(listed);
   });
 
+  it("lists a model role with its kind, and asks for its detail naming what it decodes", async () => {
+    const detail = {
+      integration: "models",
+      handle: "triage",
+      description: "Routes requests",
+      status: "connected",
+      snapshot: { version: 1, kind: "decision", revision: 1, takenAt: "2026-11-01T00:00:00.000Z" }
+    };
+    const instance = await stubInstance((request, respond) => {
+      if (request.url?.startsWith("/api/connections?") === true)
+        return respond(200, projectConnections);
+      // A role's detail is answered only to a caller that says it decodes one.
+      expect(request.url).toBe(
+        "/api/connections/models/triage?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
+      );
+      respond(200, detail);
+    });
+    const listed = await runCli(["list", "connections", "--api-url", instance.url], { env });
+    expect(listed).toMatchObject({ status: 0, stderr: "" });
+    expect(listed.stdout).toContain(
+      "models/triage  Routes requests  connected · decision role\n  patchy add models/triage\n"
+    );
+    expect(listed.stdout).toContain(
+      "models/writer  Writes replies  disconnected · text role\n  Its model provider is paused. Ask an administrator to resume the provider at /settings/integrations/models.\n"
+    );
+    const shown = await runCli(
+      ["list", "connections", "models/triage", "--api-url", instance.url],
+      {
+        env
+      }
+    );
+    expect(shown).toMatchObject({ status: 0, stderr: "" });
+    expect(shown.stdout).toBe(
+      [
+        "models/triage  Routes requests  connected",
+        "Kind: decision",
+        "Snapshot revision: 1",
+        "Taken at: 2026-11-01T00:00:00.000Z",
+        ""
+      ].join("\n")
+    );
+  });
+
   it("prints a Pidgeon connection's address, access, mode and labels", async () => {
     const detail = {
       integration: "pidgeon",
@@ -1045,7 +1090,9 @@ describe("patchy list", () => {
         "/api/connections?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
       )
         return respond(200, projectConnections);
-      expect(request.url).toBe("/api/connections/pidgeon/support");
+      expect(request.url).toBe(
+        "/api/connections/pidgeon/support?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
+      );
       respond(200, detail);
     });
     for (const name of ["pidgeon/support", "support"]) {
@@ -1117,7 +1164,9 @@ describe("patchy list", () => {
     };
     const instance = await stubInstance((request, respond) => {
       if (request.url?.startsWith("/api/connections?")) return respond(200, summary);
-      expect(request.url).toBe("/api/connections/imap/invoices");
+      expect(request.url).toBe(
+        "/api/connections/imap/invoices?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
+      );
       respond(200, detail);
     });
     const listed = await runCli(["list", "connections", "--api-url", instance.url], { env });
@@ -1206,7 +1255,9 @@ describe("patchy list", () => {
           "/api/connections?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
         )
           return respond(200, projectConnections);
-        expect(request.url).toBe("/api/connections/postgres/sales-db");
+        expect(request.url).toBe(
+          "/api/connections/postgres/sales-db?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
+        );
         respond(200, detail);
       });
       const args = ["list", "connections", name, "--api-url", instance.url];

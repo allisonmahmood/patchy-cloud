@@ -23,6 +23,7 @@ import * as PostHogSource from "./posthog/Source.js";
 import * as AttioSource from "./attio/Source.js";
 import * as ImapTest from "./test/imap.js";
 import * as GithubTest from "./test/github.js";
+import * as IntegrationsQuery from "./test/integrationsQuery.js";
 import * as PidgeonSource from "./pidgeon/Source.js";
 import * as PidgeonTest from "./test/pidgeon.js";
 import { NodeCryptography } from "@patchy/core";
@@ -118,6 +119,12 @@ const client = (token: string) =>
   HttpApiTest.groups(PatchyApi, ["connections"]).pipe(
     Effect.provide(authorizationClient(Redacted.make(token)))
   );
+/** The connections API as a bearer of `token` calls it, with `integrations` set raw. */
+const rawClient = (token: string, integrations: ReadonlyArray<string>) =>
+  HttpApiTest.groups(PatchyApi, ["connections"]).pipe(
+    Effect.provide(IntegrationsQuery.rawIntegrations(token, integrations))
+  );
+
 const memberClient = Effect.gen(function* () {
   const tokens = yield* MachineTokens.MachineTokens;
   return yield* client(
@@ -154,6 +161,7 @@ it.layer(layer)("connections group", (it) => {
         );
         const denied = yield* api.getIntegrationConnection({
           params: { integration: "postgres", handle: "restricted-api" },
+          query: {},
           responseMode: "response-only"
         });
         assert.equal(denied.status, 404);
@@ -303,7 +311,8 @@ it.layer(layer)("connections group", (it) => {
         const api = yield* memberClient;
         assert.deepStrictEqual(
           yield* api.getIntegrationConnection({
-            params: { integration: "postgres", handle: "warehouse" }
+            params: { integration: "postgres", handle: "warehouse" },
+            query: {}
           }),
           yield* api.getConnection({ params: { handle: "warehouse" } })
         );
@@ -318,11 +327,32 @@ it.layer(layer)("connections group", (it) => {
         ]) {
           const response = yield* api.getIntegrationConnection({
             params,
+            query: {},
             responseMode: "response-only"
           });
           assert.strictEqual(response.status, 404);
           assert.strictEqual(response.headers["cache-control"], "private, no-store");
           assert.deepStrictEqual(yield* response.json, yield* unknown.json);
+        }
+        // A value that isn't one valid list opts into nothing and refuses nothing: the route
+        // answers as it did before callers named any.
+        const tokens = yield* MachineTokens.MachineTokens;
+        const token = (yield* tokens.mint({ userId: "connections-member", name: "Raw" })).token;
+        const plain = yield* api.getIntegrationConnection({
+          params: { integration: "postgres", handle: "warehouse" },
+          query: {},
+          responseMode: "response-only"
+        });
+        const plainBody = yield* plain.json;
+        for (const values of IntegrationsQuery.malformed) {
+          const raw = yield* rawClient(token, values);
+          const answered = yield* raw.getIntegrationConnection({
+            params: { integration: "postgres", handle: "warehouse" },
+            query: {},
+            responseMode: "response-only"
+          });
+          assert.strictEqual(answered.status, 200, values.join("&"));
+          assert.deepStrictEqual(yield* answered.json, plainBody);
         }
         // With Postgres the only integration, every integration lists what Postgres alone does.
         const legacy = yield* api.listConnections({ query: { all: true } });
@@ -349,6 +379,7 @@ it.layer(layer)("connections group", (it) => {
           }),
           yield* api.getIntegrationConnection({
             params: { integration: "postgres", handle: "warehouse" },
+            query: {},
             responseMode: "response-only"
           })
         ])
@@ -575,7 +606,8 @@ it.layer(layer)("connections group", (it) => {
         assert.include(row?.hint, "replace the password or test it at /settings/integrations");
         assert.notInclude(row?.hint, "patchy add");
         const detail = yield* api.getIntegrationConnection({
-          params: { integration: "imap", handle: "paused" }
+          params: { integration: "imap", handle: "paused" },
+          query: {}
         });
         assert.deepInclude(detail, { integration: "imap", paused: { at } });
       })

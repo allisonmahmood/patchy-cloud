@@ -67,8 +67,7 @@ const labels = {
   pidgeon: "Pidgeon",
   attio: "Attio",
   imap: "Email (IMAP)",
-  github: "GitHub",
-  models: "Model role"
+  github: "GitHub"
 } as const;
 export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConnected>()(
   "SdkConnectionNotConnected",
@@ -82,12 +81,30 @@ export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConn
       "github",
       "models"
     ]),
-    handle: Schema.String
+    handle: Schema.String,
+    /**
+     * Why a model role listed to the caller can't serve, as discovery says: paused itself, its
+     * provider paused, or its provider of an integration this server doesn't know; never named.
+     */
+    stopped: Schema.optionalKey(
+      Schema.Literals(["paused", "provider paused", "provider unavailable"])
+    )
   }
 ) {
   readonly code = "connection_not_connected" as const;
   override get message() {
-    return `${labels[this.integration]} connection ${this.handle} is not connected. Ask an administrator at /settings/integrations.`;
+    if (this.integration !== "models")
+      return `${labels[this.integration]} connection ${this.handle} is not connected. Ask an administrator at /settings/integrations.`;
+    switch (this.stopped) {
+      case "paused":
+        return `Model role ${this.handle} is paused. Ask an administrator to resume it at /settings/integrations/models.`;
+      case "provider paused":
+        return `Model role ${this.handle}'s model provider is paused. Ask an administrator to resume the provider at /settings/integrations/models.`;
+      case "provider unavailable":
+        return `Model role ${this.handle}'s model provider isn't available on this server.`;
+      case undefined:
+        return `No model role ${this.handle} you can build with. Ask an administrator at /settings/integrations.`;
+    }
   }
 }
 export class PatchNotOpenable extends Schema.TaggedError<PatchNotOpenable>()(
@@ -382,17 +399,26 @@ export const generate = Effect.fn("Generation.generate")(function* (
     ) {
       // A role is listed only while the host's Models switch is on, so it resolves only then,
       // and only while its provider serves it too: as discovery reads it and publish checks it.
-      const connection = available.find(
-        (entry) =>
-          entry.integration === declaration.kind &&
-          entry.handle === declaration.handle &&
-          ConnectionStore.serving(entry)
+      const named = available.find(
+        (entry) => entry.integration === declaration.kind && entry.handle === declaration.handle
       );
-      if (connection === undefined)
+      const connection = named !== undefined && ConnectionStore.serving(named) ? named : undefined;
+      if (connection === undefined) {
+        // A role listed but stopped says why, as discovery does.
+        const stopped =
+          named?.integration !== "models"
+            ? undefined
+            : named.status !== "connected"
+              ? ("paused" as const)
+              : named.role.provider === null
+                ? ("provider unavailable" as const)
+                : ("provider paused" as const);
         return yield* new ConnectionNotConnected({
           integration: declaration.kind,
-          handle: declaration.handle
+          handle: declaration.handle,
+          ...(stopped === undefined ? {} : { stopped })
         });
+      }
       const resolved = {
         handle: connection.handle,
         id: connection.id,
