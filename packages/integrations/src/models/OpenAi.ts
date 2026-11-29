@@ -102,6 +102,24 @@ export const usageOf = (envelope: Envelope | undefined) => ({
   outputTokens: Wire.tokens(envelope?.usage?.output_tokens)
 });
 
+/**
+ * OpenAI's codes, from its error codes guide and its roles and permissions guide: a key without
+ * the permission an endpoint needs, `/v1/models`'s `api.model.read`, is the key's permission; a
+ * 401 is the key only as `invalid_api_key`, since an organization's membership and a project's IP
+ * allowlist answer 401 too; a 403 is where Patchy calls from. Its spending limits, which waiting
+ * doesn't clear, are the reading's own.
+ */
+const reads: Check.Reads = (status, error) =>
+  (status === 401 || status === 403) && error?.code === "missing_scope"
+    ? "permission"
+    : status === 401
+      ? error?.code === "invalid_api_key"
+        ? "key"
+        : "access"
+      : status === 403
+        ? "access"
+        : undefined;
+
 const reading: Wire.Reading<Envelope> = {
   envelope: (body) => Option.getOrUndefined(decodeEnvelope(body)),
   usage: usageOf,
@@ -113,7 +131,10 @@ const reading: Wire.Reading<Envelope> = {
     };
   },
   quota: (status, error) =>
-    status === 429 && (quota.has(error?.code ?? "") || error?.type === "insufficient_quota")
+    status === 429 && (quota.has(error?.code ?? "") || error?.type === "insufficient_quota"),
+  // A call's refusal by the same codes as the key check's: a 401 that isn't the key, or a 403,
+  // is where Patchy calls from or the account, which a new key won't change.
+  reads: (status, error) => (reads(status, error) === "access" ? "access" : undefined)
 };
 
 /**
@@ -394,24 +415,6 @@ const listed: Wire.Reading<typeof ModelList.Type> = {
       : read;
   }
 };
-
-/**
- * OpenAI's codes, from its error codes guide and its roles and permissions guide: a key without
- * the permission an endpoint needs, `/v1/models`'s `api.model.read`, is the key's permission; a
- * 401 is the key only as `invalid_api_key`, since an organization's membership and a project's IP
- * allowlist answer 401 too; a 403 is where Patchy calls from. Its spending limits, which waiting
- * doesn't clear, are the reading's own.
- */
-const reads: Check.Reads = (status, error) =>
-  (status === 401 || status === 403) && error?.code === "missing_scope"
-    ? "permission"
-    : status === 401
-      ? error?.code === "invalid_api_key"
-        ? "key"
-        : "access"
-      : status === 403
-        ? "access"
-        : undefined;
 
 /**
  * The check, which spends nothing: `GET /v1/models`, the models the key can use, which also fill

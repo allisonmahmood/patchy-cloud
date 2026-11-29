@@ -209,6 +209,7 @@ export const refusalOf = <A>(
   if (reading.access?.(status, error) === true) return refused("access");
   const read = reading.reads?.(status, error);
   if (read === "key") return refused("key");
+  if (read === "access") return refused("access");
   if (read === "requests") return refused("rate");
   if (read === "provider") return refused("unavailable");
   if (status === 401) return refused("key");

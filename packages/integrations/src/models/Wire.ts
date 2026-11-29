@@ -98,13 +98,14 @@ export interface Reading<A> {
   readonly retryAfter?: (headers: Headers.Headers, now: number) => number | undefined;
   /**
    * What a refusal is where the provider's own fields say otherwise than its status would, after
-   * `filtered` and `quota`: its key or permissions, its rate, its own failure, or rules set on the
+   * `filtered` and `quota`: its key or permissions, access denied from where Patchy calls or to
+   * its account, which a new key won't change, its rate, its own failure, or rules set on the
    * provider for the key refusing the request. Undefined, or left out, goes by the status.
    */
   readonly reads?: (
     status: number,
     error: Wire<unknown, A>["error"]
-  ) => "key" | "policy" | "requests" | "provider" | undefined;
+  ) => "key" | "access" | "policy" | "requests" | "provider" | undefined;
 }
 
 /**
@@ -450,8 +451,8 @@ export const byStatus = <A>(
   // read after the filter and the spending limit, which each provider names by its own code on
   // the status it documents, and before the status alone decides.
   const read = reading.reads?.(status, wire.error);
-  if (read === "policy")
-    return new Errors.Unavailable({ reason: "policy", sent: true, ...upstream, cause: redacted });
+  if (read === "policy" || read === "access")
+    return new Errors.Unavailable({ reason: read, sent: true, ...upstream, cause: redacted });
   if (read === "key" || (read === undefined && (status === 401 || status === 403)))
     return new Errors.Unavailable({
       reason: reading.access?.(status, wire.error) === true ? "access" : "key",

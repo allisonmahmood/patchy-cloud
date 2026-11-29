@@ -1009,6 +1009,14 @@ describe("Bedrock refusals", () => {
           { sent: true, reason: "key", upstreamStatus: 403 },
           undefined
         ],
+        // As the key check reads it: a service the account hasn't opted in to is the account's.
+        [
+          "a service not opted in to",
+          refusing(403, "OptInRequired"),
+          "source_unavailable",
+          { sent: true, reason: "access", upstreamStatus: 403 },
+          undefined
+        ],
         [
           "not authorized",
           refusing(401, "NotAuthorized"),

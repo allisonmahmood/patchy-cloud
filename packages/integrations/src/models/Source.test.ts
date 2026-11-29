@@ -441,6 +441,45 @@ describe("OpenAI refusals", () => {
           { sent: true, reason: "key", upstreamStatus: 401 },
           undefined
         ],
+        // As the key check reads them: a 401 that isn't the key, such as an account in no
+        // organization, and a 403, such as a country OpenAI doesn't serve, are access.
+        [
+          json(
+            {
+              error: {
+                type: "invalid_request_error",
+                code: null,
+                message: "You must be a member of an organization to use the API."
+              }
+            },
+            401
+          ),
+          "source_unavailable",
+          { sent: true, reason: "access", upstreamStatus: 401 },
+          undefined
+        ],
+        [
+          json(
+            {
+              error: {
+                type: "request_forbidden",
+                code: "unsupported_country_region_territory",
+                message: "Country, region, or territory not supported"
+              }
+            },
+            403
+          ),
+          "source_unavailable",
+          { sent: true, reason: "access", upstreamStatus: 403 },
+          undefined
+        ],
+        // A key without the permission the endpoint needs is the key's, as the check reads it.
+        [
+          json({ error: { type: "invalid_request_error", code: "missing_scope" } }, 401),
+          "source_unavailable",
+          { sent: true, reason: "key", upstreamStatus: 401 },
+          undefined
+        ],
         [
           json({ error: { type: "invalid_request_error" } }, 400),
           "invalid_request",

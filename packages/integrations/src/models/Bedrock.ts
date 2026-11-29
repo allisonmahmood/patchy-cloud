@@ -149,6 +149,9 @@ const refusals = {
     if (status === 400 && error?.type === "RequestExpired") return "provider" as const;
     if (status === 400 && error?.type !== undefined && refusedSignatures.has(error.type))
       return "key" as const;
+    // A service the account hasn't subscribed or opted in to is the account's, as the key check
+    // reads it: a new key won't change it.
+    if (error?.type === "OptInRequired") return "access" as const;
     return undefined;
   }
 };

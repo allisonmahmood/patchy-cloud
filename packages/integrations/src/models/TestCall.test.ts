@@ -445,6 +445,23 @@ it.layer(
   );
 
   it.effect(
+    "a refusal a new key won't fix sends the admin to the provider, never Replace key",
+    () =>
+      Effect.gen(function* () {
+        // OpenAI's 403 for a country it doesn't serve, which its key check reads as access too.
+        const { openai, notes, run } = yield* setup("test-access", "sk-[fake:forbidden]");
+        const refused = yield* run(notes.id);
+        assert.include(
+          refused.html,
+          "OpenAI refused access, which a new key won't change. It may have been charged. Check the provider's network rules and that its account is active."
+        );
+        assert.include(refused.html, "<code>source_unavailable</code>");
+        assert.notInclude(refused.html, `href="${dialog(openai.id, "rotate")}">Replace key</a>`);
+        assert.notInclude(refused.html, "Replace key fixes it");
+      })
+  );
+
+  it.effect(
     "a connection dropped after sending says it may have been charged, and to run it again",
     () =>
       Effect.gen(function* () {
