@@ -71,7 +71,7 @@ import {
   modelsRolePath,
   DevReads,
   SqlConnectionStore,
-  IntegrationRuntime,
+  IntegrationCatalog,
   CredentialKeys,
   PostgresSource,
   PostgresExecution,
@@ -390,7 +390,7 @@ const services = Layer.mergeAll(
       const files = yield* Files.make;
       const members = yield* Members.make;
       const staging = yield* Files.makeStaging;
-      const integrations = yield* IntegrationRuntime.makeHandlers.pipe(
+      const integrations = yield* IntegrationCatalog.makeHandlers.pipe(
         Effect.provideService(FileStaging.FileStaging, staging)
       );
       // Models retain their own admission and settlement, and are never ordinary providers.

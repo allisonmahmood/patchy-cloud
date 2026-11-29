@@ -256,7 +256,7 @@ import * as InvocationCapabilities from "../packages/runtime/src/InvocationCapab
 import * as CallbackFixtures from "../packages/runtime/src/test/callbacks.js";
 import { extractHandlerDescriptors } from "../packages/patchy/src/handlerDescriptors.js";
 import * as demo from "./fake-patch/server/demo.js";
-import * as RuntimeCatalog from "../packages/integrations/src/RuntimeCatalog.js";
+import * as IntegrationCatalog from "../packages/integrations/src/IntegrationCatalog.js";
 import * as Fake from "../packages/integrations/src/fake/Operations.js";
 import { integrationDevHandlers } from "../packages/patchy/src/integrationDev.generated.js";
 import { fake } from "../packages/patchy/src/integrationConfig.generated.js";
@@ -298,7 +298,7 @@ export const run = (bundleServer) => Effect.gen(function*(){
   const viewer={user:identity.user,company:identity.company,admin:true};
   const binding=Binding.Binding.of({...loaded,principal:{userId:identity.user.id},identity:viewer,reauthorize:Effect.succeed(viewer),correlationId:"fake-registration"});
   const staging=yield* Files.makeStagingLocal;
-  const handlers=yield* RuntimeCatalog.makeHandlers.pipe(Effect.provideService(FileStaging.FileStaging,staging));
+  const handlers=yield* IntegrationCatalog.makeHandlers.pipe(Effect.provideService(FileStaging.FileStaging,staging));
   const capabilities=yield* InvocationCapabilities.make;
   const gateway=yield* CallbackGateway.make(handlers).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities,capabilities));
   const capability=yield* CallbackFixtures.issue(capabilities,{kind:"action",binding});

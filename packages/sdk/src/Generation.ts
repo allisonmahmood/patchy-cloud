@@ -20,7 +20,7 @@ import {
   usesRefusal
 } from "@patchy/api";
 import { Looks } from "@patchy/companies";
-import { ConnectionStore, ModelsGenerate, SdkCatalog } from "@patchy/integrations";
+import { ConnectionStore, IntegrationCatalog, ModelsGenerate } from "@patchy/integrations";
 import type { CompanyDatabases } from "@patchy/company-database";
 import { Audiences, Patches } from "@patchy/patches";
 import { sdkCapabilities, sdkCapabilitiesMarkdown } from "./sdkCapabilities.js";
@@ -70,7 +70,7 @@ export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConn
   readonly code = "connection_not_connected" as const;
   override get message() {
     if (this.integration !== "models")
-      return `${SdkCatalog.labels[this.integration]} connection ${this.handle} is not connected. Ask an administrator at /settings/integrations.`;
+      return `${IntegrationCatalog.labels[this.integration]} connection ${this.handle} is not connected. Ask an administrator at /settings/integrations.`;
     switch (this.stopped) {
       case "paused":
         return `Model role ${this.handle} is paused. Ask an administrator to resume it at /settings/integrations/models.`;
@@ -170,7 +170,7 @@ const knownSkills = [
   "patchy-preact",
   "patchy-hotkeys",
   "patchy-server",
-  ...SdkCatalog.skills,
+  ...IntegrationCatalog.skills,
   "patchy-shared-tables",
   "patchy-shared-stores",
   "patchy-members"
@@ -312,7 +312,7 @@ export const generate = Effect.fn("Generation.generate")(function* (
     context: string;
   }> = [];
   const shared: Record<string, string> = Object.create(null);
-  const metadata = SdkCatalog.emptyMetadata();
+  const metadata = IntegrationCatalog.emptyMetadata();
   const factories: Record<string, string> = Object.create(null);
   const available = Object.values(request.manifest.uses).some((entry) =>
     isConnectionKind(entry.kind)
@@ -388,7 +388,7 @@ export const generate = Effect.fn("Generation.generate")(function* (
           modelKind: stored.snapshot.kind
         });
       } else {
-        const generated = SdkCatalog.generate(stored, described);
+        const generated = IntegrationCatalog.generate(stored, described);
         Object.assign(metadata[generated.declaration.kind], {
           [alias]: { declaration: generated.declaration, snapshot: generated.snapshot }
         });

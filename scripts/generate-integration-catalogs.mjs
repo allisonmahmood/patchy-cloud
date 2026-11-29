@@ -108,8 +108,9 @@ const labelOf = (entry, wires) => entry.label ?? wires.labels[entry.name];
 const renderIntegrations = (entries, wires) => {
   const schemas = ranked(entries, "schemaOrder");
   const each = (format, list = entries, separator = "\n") => list.map(format).join(separator);
-  const imports = (module) =>
-    each(({ name, symbol }) => `import * as ${symbol} from "./${name}/${module}.js";`);
+  /** Each integration's `module`, as `<Symbol><suffix>`. */
+  const imports = (module, suffix = "") =>
+    each(({ name, symbol }) => `import * as ${symbol}${suffix} from "./${name}/${module}.js";`);
   const metadataEntries = ranked([...entries, { name: "models", kindOrder: 6 }], "kindOrder");
   return [
     [
@@ -126,18 +127,27 @@ export * as ${symbol}Operations from "./${name}/Operations.js";`
     ],
     [
       "packages/integrations/src/StoreCatalog.ts",
-      `import * as Schema from "effect/Schema";
+      `// Apart from IntegrationCatalog: ConnectionStore imports these schemas, and lifecycles import ConnectionStore.
+import type { ConnectionDetail } from "@patchy/api";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
+import type * as Statement from "effect/sql/Statement";
 ${imports("Registration")}
 export type ProviderConnectionError = ${each((e) => `${e.symbol}.ConnectionError`, entries, " | ")};
-export const connectionSchemas: readonly [${each((e) => `typeof ${e.symbol}.registration.Connection`, schemas, ", ")}] = [${each((e) => `${e.symbol}.registration.Connection`, schemas, ", ")}];
-export const metadataSchemas: readonly [${each((e) => `typeof ${e.symbol}.registration.Metadata`, schemas, ", ")}] = [${each((e) => `${e.symbol}.registration.Metadata`, schemas, ", ")}];
+export const connectionSchemas = [${each((e) => `${e.symbol}.registration.Connection`, schemas, ", ")}] as const;
+export const metadataSchemas = [${each((e) => `${e.symbol}.registration.Metadata`, schemas, ", ")}] as const;
 const secret = { credentials: Schema.String, keyId: Schema.String };
 export const storedConnectionSchemas = [${each((e) => `Schema.Struct({...${e.symbol}.registration.Connection.fields, ...secret})`, schemas, ", ")}] as const;
-export const snapshotDetailSchemas: readonly [${each((e) => `typeof ${e.symbol}.registration.SnapshotDetail`, schemas, ", ")}] = [${each((e) => `${e.symbol}.registration.SnapshotDetail`, schemas, ", ")}];
-${each(({ name, symbol }) => `export const ${symbol}Connection = ${symbol}.registration.Connection;`)}
+export const snapshotDetailSchemas = [${each((e) => `${e.symbol}.registration.SnapshotDetail`, schemas, ", ")}] as const;
+${each(({ symbol }) => `export const ${symbol}Connection = ${symbol}.registration.Connection;`)}
 export const targets = Schema.Union([${each((e) => `Schema.Struct({ integration: Schema.Literal("${e.name}"), display: ${e.symbol}.registration.Display })`, entries, ", ")}]);
+/** Each integration's limit on discovering it. */
+export const deadlineIds = {${each((e) => `${e.name}: ${e.symbol}.registration.discoveryDeadlineId`, entries, ", ")}} as const;
 type Target = typeof targets.Type;
+type Connection = (typeof connectionSchemas)[number]["Type"];
 type Metadata = (typeof metadataSchemas)[number]["Type"];
+type Unstamped<Row> = Row extends object ? Omit<Row, "revision" | "takenAt"> : never;
 ${each((e) => `const encode${e.symbol}Snapshot = Schema.encodeSync(Schema.fromJsonString(${e.symbol}.registration.Snapshot));\nconst encode${e.symbol}Display = Schema.encodeSync(Schema.fromJsonString(${e.symbol}.registration.Display));`)}
 export const encodeSnapshot = (metadata: Metadata) => {
  switch (metadata.integration) {
@@ -154,91 +164,71 @@ export const target = (connection: Target): string => {
  switch(connection.integration) {
 ${each((e) => ` case "${e.name}": return ${e.symbol}.registration.target(connection.display);`)}
  }
-};`
-    ],
-    [
-      "packages/integrations/src/StoragePolicyCatalog.ts",
-      `import * as Effect from "effect/Effect";
-import type * as SqlClient from "effect/sql/SqlClient";
-import type * as Statement from "effect/sql/Statement";
-import type {ConnectionDetail} from "@patchy/api";
-${imports("Registration")}
-type Connection = (typeof import("./StoreCatalog.js").connectionSchemas)[number]["Type"];
-type DetailRow = (typeof import("./StoreCatalog.js").snapshotDetailSchemas)[number]["Type"];
-type Unstamped<Row> = Row extends object ? Omit<Row,"revision"|"takenAt"> : never;
-export const extraColumns = (sql:SqlClient.SqlClient): Statement.Fragment => sql.join("", false)([${each((e) => `${e.symbol}.registration.columns(sql)`, entries, ", ")}]);
-export const describeDetail = (row: Unstamped<DetailRow>, stamp:{readonly revision:number;readonly takenAt:string}|null): Exclude<ConnectionDetail,{readonly integration:"models"}> => {
+};
+/** The columns of their own that integrations add to the connection query. */
+export const extraColumns = (sql: SqlClient.SqlClient): Statement.Fragment => sql.join("", false)([${each((e) => `${e.symbol}.registration.columns(sql)`, entries, ", ")}]);
+export const describeDetail = (row: Unstamped<(typeof snapshotDetailSchemas)[number]["Type"]>, stamp: { readonly revision: number; readonly takenAt: string } | null): Exclude<ConnectionDetail, { readonly integration: "models" }> => {
  switch(row.integration) {
-${each((e) => ` case "${e.name}": return ${e.symbol}.registration.describeDetail(row,stamp);`)}
+${each((e) => ` case "${e.name}": return ${e.symbol}.registration.describeDetail(row, stamp);`)}
  }
 };
-export const credentialsReady = (connection:Connection):Effect.Effect<void,${each((e) => `${e.symbol}.ConnectionError`, entries, " | ")}> => {
+export const credentialsReady = (connection: Connection): Effect.Effect<void, ProviderConnectionError> => {
  switch(connection.integration) {
 ${each((e) => ` case "${e.name}": return ${e.symbol}.registration.credentialsReady(connection);`)}
  }
 };`
     ],
     [
-      "packages/integrations/src/LifecycleCatalog.ts",
-      `import * as Effect from "effect/Effect";
-import * as Simple from "./SimpleLifecycle.js";
-${each(({ name, symbol, simple }) => `import * as ${symbol} from "./${name}/${simple ? "Source" : "Lifecycle"}.js";`)}
-export const make = Effect.gen(function* () {
- return {
-${each(({ name, symbol, simple }) => ` ${name}: yield* ${simple ? `Simple.make("${name}", ${symbol}.Source)` : `${symbol}.make`},`)}
- };
-});`
-    ],
-    [
-      "packages/integrations/src/DiscoveryCatalog.ts",
-      `${imports("Registration")}
-export const deadlineIds = {${each((e) => `${e.name}: ${e.symbol}.registration.discoveryDeadlineId`, entries, ", ")}} as const;`
-    ],
-    [
-      "packages/integrations/src/RuntimeCatalog.ts",
-      `import * as Effect from "effect/Effect";
+      "packages/integrations/src/IntegrationCatalog.ts",
+      `import type { DeclarationMetadata, ConnectionDeclaration } from "@patchy/api";
 import { Runtime } from "@patchy/runtime/core";
-${imports("Operations")}
-export const makeHandlers: Effect.Effect<Record<string, Runtime.JsonHandler>, never, ${each((e) => `Effect.Services<typeof ${e.symbol}.makeHandlers>`, entries, " | ")}> = Effect.gen(function* () {
+import * as Effect from "effect/Effect";
+import type { About, IntegrationPage } from "./ConnectionPage.js";
+import type * as Store from "./ConnectionStore.js";
+import * as Simple from "./SimpleLifecycle.js";
+${each(({ name, symbol, simple }) => `import * as ${symbol}Lifecycle from "./${name}/${simple ? "Source" : "Lifecycle"}.js";`)}
+${imports("Operations", "Operations")}
+${imports("Page", "Page")}
+${imports("Generate", "Generate")}
+${each(({ name }) => `import { capability as ${name}Capability } from "./${name}/Capability.js";`)}
+
+/** Every integration's connect, rotate, test, discover and reconnect, for the store. */
+export const lifecycles = Effect.gen(function* () {
  return {
-${each((e) => ` ...(yield* ${e.symbol}.makeHandlers),`)}
+${each(({ name, symbol, simple }) => ` ${name}: yield* ${simple ? `Simple.make("${name}", ${symbol}Lifecycle.Source)` : `${symbol}Lifecycle.make`},`)}
  };
 });
+
+/** Every integration's published handlers. */
+export const makeHandlers: Effect.Effect<Record<string, Runtime.JsonHandler>, never, ${each((e) => `Effect.Services<typeof ${e.symbol}Operations.makeHandlers>`, entries, " | ")}> = Effect.gen(function* () {
+ return {
+${each((e) => ` ...(yield* ${e.symbol}Operations.makeHandlers),`)}
+ };
+});
+/** The reads the dev door runs. */
 export const devReads = {
-${each((e) => ` ...${e.symbol}.devReads,`)}
+${each((e) => ` ...${e.symbol}Operations.devReads,`)}
 };
 export type DevReadRequirements = Effect.Services<ReturnType<(typeof devReads)[keyof typeof devReads]["run"]>>;
-export const captureDevReads = Effect.context<DevReadRequirements>();`
-    ],
-    [
-      "packages/integrations/src/PageCatalog.ts",
-      `import type * as Store from "./ConnectionStore.js";
-import type { IntegrationPage, About } from "./ConnectionPage.js";
-${imports("Page")}
+export const captureDevReads = Effect.context<DevReadRequirements>();
+
+/** Each integration's parts of the connection pages, in its own words. */
 export const pages: { readonly [K in Exclude<Store.Connection["integration"], "models">]: IntegrationPage } = {
-${each((e) => ` ${e.name}: ${e.symbol},`)}
+${each((e) => ` ${e.name}: ${e.symbol}Page,`)}
 };
 export const about = (connection: Exclude<Store.Connection, { readonly integration: "models" }>, people: ReadonlyMap<string,string>, now: number): About => {
  switch (connection.integration) {
-${each((e) => ` case "${e.name}": return ${e.symbol}.connectionAbout(connection, people, now);`)}
+${each((e) => ` case "${e.name}": return ${e.symbol}Page.connectionAbout(connection, people, now);`)}
  }
 };
 export const readsOf = (metadata: Exclude<Store.Metadata, { readonly integration: "models" }>) => {
  switch (metadata.integration) {
-${each((e) => ` case "${e.name}": return ${e.symbol}.reads(metadata.snapshot);`)}
+${each((e) => ` case "${e.name}": return ${e.symbol}Page.reads(metadata.snapshot);`)}
  }
-};`
-    ],
-    [
-      "packages/integrations/src/Capabilities.ts",
-      `${each((e) => `import { capability as ${e.name} } from "./${e.name}/Capability.js";`)}
-export const integrationCapabilities = [${each((e) => e.name, entries, ", ")}] as const;`
-    ],
-    [
-      "packages/integrations/src/SdkCatalog.ts",
-      `import type { DeclarationMetadata, ConnectionDeclaration } from "@patchy/api";
-import type { Metadata } from "./ConnectionStore.js";
-${imports("Generate")}
+};
+
+/** Each integration's entry in the SDK's capability index. */
+export const integrationCapabilities = [${each((e) => `${e.name}Capability`, entries, ", ")}] as const;
 export const labels = {${each((entry) => `${entry.name}: ${literal(labelOf(entry, wires))}`, entries, ", ")}, models: "Model role"} as const;
 export const skills = [${each(({ name }) => literal(`patchy-${name}`), entries, ", ")}] as const;
 export const emptyMetadata = (): { -readonly [K in keyof typeof DeclarationMetadata.Type]: Record<string, (typeof DeclarationMetadata.Type)[K][string]> } => ({
@@ -263,9 +253,9 @@ const generated = <const Kind extends string, Snapshot>(
   output: generate({ ...resolved, kind }, snapshot)
 });
 /** The switch keeps each snapshot's concrete type at its integration's boundary. */
-export const generate = (stored: Exclude<Metadata, { readonly integration: "models" }>, resolved: Resolved) => {
+export const generate = (stored: Exclude<Store.Metadata, { readonly integration: "models" }>, resolved: Resolved) => {
   switch (stored.integration) {
-${each(({ name, symbol }) => `    case "${name}": return generated("${name}", resolved, stored.snapshot, ${symbol}.generate);`)}
+${each(({ name, symbol }) => `    case "${name}": return generated("${name}", resolved, stored.snapshot, ${symbol}Generate.generate);`)}
   }
 };`
     ],

@@ -19,7 +19,7 @@ import {
   devReads as integrationDevReads,
   captureDevReads,
   type DevReadRequirements
-} from "./RuntimeCatalog.js";
+} from "./IntegrationCatalog.js";
 import {
   CurrentIdentity,
   DEV_ATTACHMENT_HEADER,

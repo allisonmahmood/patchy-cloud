@@ -1,7 +1,7 @@
 import { runtimeByteLimits } from "@patchy/api";
 
 export type { SdkCapability } from "@patchy/integrations";
-import { integrationCapabilities, type SdkCapability } from "@patchy/integrations";
+import { IntegrationCatalog, type SdkCapability } from "@patchy/integrations";
 
 /** Only shipped APIs belong here. A reserved import is not an available capability. */
 export const sdkCapabilities: readonly SdkCapability[] = [
@@ -176,7 +176,7 @@ export const sdkCapabilities: readonly SdkCapability[] = [
     limits:
       "Declare with patchy add members. Candidates are active company users; resolution includes deactivated users. Prefix search only, pages of 50, getMany at most 1,000 ids. Queries track directory dependencies. Member columns need the declaration, so they are tier 2's, and check new assignments on arrival, outside the company transaction snapshot. Outsiders and direct page operations are refused."
   },
-  ...integrationCapabilities,
+  ...IntegrationCatalog.integrationCapabilities,
   {
     id: "helpers.csv",
     group: "Helpers",

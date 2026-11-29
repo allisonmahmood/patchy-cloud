@@ -21,11 +21,9 @@ export * as ModelsGenerate from "./models/Generate.js";
 export { migrations } from "./migrations.js";
 export * as PatchVisibility from "./PatchVisibility.js";
 
-export { integrationCapabilities } from "./Capabilities.js";
 export type { SdkCapability } from "./Capability.js";
 
-export * as SdkCatalog from "./SdkCatalog.js";
-export * as IntegrationRuntime from "./RuntimeCatalog.js";
+export * as IntegrationCatalog from "./IntegrationCatalog.js";
 export * as StoreCatalog from "./StoreCatalog.js";
 
 export * from "./ProviderExports.js";

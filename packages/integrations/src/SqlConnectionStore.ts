@@ -1,7 +1,5 @@
 import * as Lifecycle from "./Lifecycle.js";
-import * as StoragePolicyCatalog from "./StoragePolicyCatalog.js";
-import { deadlineIds as discoveryDeadlineIds } from "./DiscoveryCatalog.js";
-import * as LifecycleCatalog from "./LifecycleCatalog.js";
+import * as IntegrationCatalog from "./IntegrationCatalog.js";
 import * as StoreCatalog from "./StoreCatalog.js";
 import { detailFields } from "./ConnectionFields.js";
 import {
@@ -184,7 +182,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     block_guests AS "blockGuests", display, credential_revision AS "credentialRevision", metadata_revision AS "metadataRevision",
     to_char(last_tested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastTestedAt",
     to_char(last_discovered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastDiscoveredAt",
-    created_by AS "createdBy" ${StoragePolicyCatalog.extraColumns(sql)}
+    created_by AS "createdBy" ${StoreCatalog.extraColumns(sql)}
     ${models ? sql`, ${role}` : sql``}`;
     const safe = (operation: ConnectionStorageFailed["operation"]) => ({
       SqlError: (cause: SqlError) =>
@@ -367,7 +365,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
               role.snapshot === null || stamp === null ? null : { ...role.snapshot, ...stamp }
           } satisfies ConnectionDetail;
         }
-        return StoragePolicyCatalog.describeDetail(row, stamp) satisfies ConnectionDetail;
+        return StoreCatalog.describeDetail(row, stamp) satisfies ConnectionDetail;
       },
       Effect.catchTags(safe("detail"))
     );
@@ -436,7 +434,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             registry[
               input.integration === "models"
                 ? "integration.deadline"
-                : discoveryDeadlineIds[input.integration]
+                : StoreCatalog.deadlineIds[input.integration]
             ].default
         });
         return yield* effect.pipe(
@@ -551,7 +549,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       connectionRow,
       liveOwners: (input) => liveOwners(input)
     };
-    const lifecycles = yield* LifecycleCatalog.make.pipe(
+    const lifecycles = yield* IntegrationCatalog.lifecycles.pipe(
       Effect.provideService(Lifecycle.Persistence, storage)
     );
     const pauseLogin: ConnectionStore.ConnectionStore["Service"]["pauseLogin"] = (input) => {
@@ -971,8 +969,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           return yield* new ConnectionNotConnected({});
         if (found.value.credentialRevision !== credentialRevision)
           return yield* new ConnectionChanged({});
-        if (found.value.integration !== "models")
-          yield* StoragePolicyCatalog.credentialsReady(found.value);
+        if (found.value.integration !== "models") yield* StoreCatalog.credentialsReady(found.value);
         return yield* keys.decrypt(found.value, found.value);
       },
       Effect.catchTags(safe("poolCredentials"))

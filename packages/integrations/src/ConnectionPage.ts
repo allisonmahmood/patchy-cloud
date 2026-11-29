@@ -116,7 +116,7 @@ export type PageConnection = Exclude<
   ConnectionStore.Connection,
   { readonly integration: "models" }
 >;
-import { pages, about, readsOf } from "./PageCatalog.js";
+import { pages, about, readsOf } from "./IntegrationCatalog.js";
 /**
  * The integrations this instance offers, in order: GitHub only while its App is configured, so
  * with its settings empty nothing about it shows.
