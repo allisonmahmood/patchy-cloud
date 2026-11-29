@@ -191,21 +191,37 @@ export const make = Effect.gen(function* () {
       overrideRevision: state.value.overrideRevision
     });
     const { overrides } = state.value;
-    return Object.fromEntries(
-      entries.map(([key, limitId]) => {
-        const overrideValue = overrides[limitId] ?? null;
-        return [
-          key,
-          new EffectiveLimit({
+    const effective: Array<[string, EffectiveLimit]> = [];
+    for (const [key, limitId] of entries) {
+      const overrideValue = overrides[limitId] ?? null;
+      let value = overrideValue ?? deployment.get(limitId);
+      // An override stored before process RSS had a range is read inside it, so the heap cap the
+      // limit gives keeps its headroom below the kill. The stored row is left as it is.
+      if (limitId === "execution.process.rss") {
+        const bounded = Math.min(
+          Math.max(value, DeploymentConfig.processRssBytes.minimum),
+          DeploymentConfig.processRssBytes.maximum
+        );
+        if (bounded !== value)
+          yield* Effect.logWarning("A stored process RSS override is outside its range.", {
             companyId: input.companyId,
-            limitId,
-            value: overrideValue ?? deployment.get(limitId),
-            overrideValue,
-            configRevision
-          })
-        ];
-      })
-    ) as { readonly [Key in keyof Limits]: EffectiveLimit };
+            stored: value,
+            applied: bounded
+          });
+        value = bounded;
+      }
+      effective.push([
+        key,
+        new EffectiveLimit({
+          companyId: input.companyId,
+          limitId,
+          value,
+          overrideValue,
+          configRevision
+        })
+      ]);
+    }
+    return Object.fromEntries(effective) as { readonly [Key in keyof Limits]: EffectiveLimit };
   });
   const get = Effect.fn("OperatingLimits.get")(function* (input: LimitRef) {
     const result = yield* getMany({

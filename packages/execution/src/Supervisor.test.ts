@@ -1106,6 +1106,99 @@ it.live(
 );
 
 it.live(
+  "retires the attempt of a reply that breaks off on a process that stays healthy",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      // The guest answers in full; its reply's body breaks off on the way, the process unharmed.
+      const workers = (yield* WorkerHttp.WorkerHttp).pipe(
+        HttpClient.transform((response, request) =>
+          new URL(request.url).pathname !== "/invoke"
+            ? response
+            : Effect.map(response, () =>
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    new ReadableStream<Uint8Array>({
+                      pull() {
+                        throw new Error("The connection closed mid-reply.");
+                      }
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } }
+                  )
+                )
+              )
+        )
+      );
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
+      }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
+      const loaded = yield* bind(supervisor, "ver_cut_reply");
+      expect(
+        yield* supervisor
+          .invoke(invocation(loaded, host.url, "reply", { deadline: Date.now() + 1_500 }))
+          .pipe(Effect.flip)
+      ).toMatchObject({ reason: "transport" });
+      // The loader had settled the attempt, so nothing holds it for a deadline kill.
+      expect((yield* supervisor.stats({ bindingEpoch: 1 })).processes).toEqual([
+        expect.objectContaining({
+          processGeneration: loaded.processGeneration,
+          activeInvocations: 0
+        })
+      ]);
+      yield* Effect.sleep(2_500);
+      const stats = yield* supervisor.stats({ bindingEpoch: 1 });
+      expect(stats.reports).toEqual([]);
+      expect(stats.processes).toEqual([
+        expect.objectContaining({ processGeneration: loaded.processGeneration })
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live.skipIf(process.platform !== "linux")(
+  "reports the revision an adopted standby's limit came from, not a later one",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 },
+        standby: true
+      });
+      const [standby] = yield* childrenWhen((pids) => pids.size === 1);
+      // An unrelated override moves the revision, not the RSS limit, so the standby is adopted.
+      yield* supervisor.bind({
+        companyId: "com_supervisor",
+        bindingEpoch: 1,
+        operatingLimits: { "execution.process.idle": 1_000 },
+        configRevision: { deploymentRevision: "override", overrideRevision: "2" }
+      });
+      const loaded = yield* bind(supervisor, "ver_adopted");
+      expect((yield* supervisor.stats({ bindingEpoch: 1 })).processes).toEqual([
+        expect.objectContaining({ pid: standby })
+      ]);
+      const report = yield* reportFor(supervisor, loaded.processGeneration!);
+      expect(report.cause).toBe("idle");
+      expect(report.event.limits).toContainEqual(
+        expect.objectContaining({
+          limitId: "execution.process.rss",
+          value: registry["execution.process.rss"].default,
+          configRevision: expect.objectContaining({ overrideRevision: "0" })
+        })
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
   "reports how long each process took to start, and whether it was its task's first",
   () =>
     Effect.gen(function* () {

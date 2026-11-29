@@ -93,6 +93,29 @@ it.layer(services)("operating limits", (it) => {
     })
   );
 
+  it.effect("reads a process RSS override stored before its range inside the range", () =>
+    Effect.gen(function* () {
+      const limits = yield* OperatingLimits.OperatingLimits;
+      const sql = yield* SqlClient.SqlClient;
+      const MiB = 1024 ** 2;
+      for (const [name, stored, applied] of [
+        ["legacy-low", 64 * MiB, 256 * MiB],
+        ["legacy-high", 4096 * MiB, 2048 * MiB]
+      ] as const) {
+        const company = yield* createCompany(name);
+        // Written as an earlier release could, before the range existed.
+        yield* sql`INSERT INTO limits_overrides (company_id, limit_id, value)
+          VALUES (${company.companyId}, 'execution.process.rss', ${stored})`;
+        const { rss } = yield* limits.getMany({
+          companyId: company.companyId,
+          limits: { rss: "execution.process.rss" }
+        });
+        assert.strictEqual(rss.value, applied);
+        assert.strictEqual(rss.overrideValue, stored);
+      }
+    })
+  );
+
   it.effect("rejects invalid batch IDs before resolving the company", () =>
     Effect.gen(function* () {
       const limits = yield* OperatingLimits.OperatingLimits;

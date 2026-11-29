@@ -14,6 +14,16 @@ const decodeBindReply = Schema.decodeUnknownEffect(GuestProtocol.BindReply, stri
 const decodeInvokeReply = Schema.decodeUnknownEffect(GuestProtocol.InvokeReply, strict);
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
+/** Why a reply whose head arrived failed: the connection broke while its body was read. */
+export class ReplyBrokeOff extends Schema.TaggedError<ReplyBrokeOff>()("ReplyBrokeOff", {
+  cause: Schema.Defect()
+}) {
+  override get message() {
+    return "The process's reply broke off after its head.";
+  }
+}
+export const isReplyBrokeOff = Schema.is(ReplyBrokeOff);
+
 /**
  * Wraps each request the engine sends, from the moment the prepared request is handed to the
  * transport until its answer has been read. By default it adds nothing; the supervisor puts
@@ -50,7 +60,12 @@ export const make = Effect.fn("ExecutionEngine.make")(function* (options: {
         // that arrived whole but isn't JSON is a protocol failure.
         const text = yield* response.text.pipe(
           Effect.mapError(
-            (cause) => new Executor.ExecutionError({ operation, reason: "transport", cause })
+            (cause) =>
+              new Executor.ExecutionError({
+                operation,
+                reason: "transport",
+                cause: new ReplyBrokeOff({ cause })
+              })
           )
         );
         const value = yield* decodeJson(text).pipe(
