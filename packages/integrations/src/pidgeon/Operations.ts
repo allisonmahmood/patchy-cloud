@@ -1,5 +1,3 @@
-import { pidgeonWire } from "@patchy/api";
-import { wireHandlers } from "../WireHandlers.js";
 /**
  * The operations patch code calls on one Pidgeon inbox. Each is a request Patchy builds, with the
  * connection's inbox filled in, and a result decoded from Pidgeon's answer into the wire's fields
@@ -20,6 +18,7 @@ import { wireHandlers } from "../WireHandlers.js";
  * Pidgeon hasn't said whether an email left, the answer says so, rather than send it again.
  */
 import {
+  pidgeonWire,
   PidgeonDevRead,
   PidgeonRead,
   PidgeonWrite,
@@ -53,6 +52,7 @@ import {
   ViewerRefusal,
   type DevRead
 } from "../definition.js";
+import { wireHandlers } from "../WireHandlers.js";
 import * as Calls from "./Calls.js";
 import type * as Ledger from "./Ledger.js";
 import * as Source from "./Source.js";
