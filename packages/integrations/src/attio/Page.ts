@@ -290,12 +290,13 @@ const required = [
 
 type Submitted = Readonly<Record<string, string | undefined>>;
 
-/** Refusals about the key, shown under its field rather than atop the page. */
+/** Refusals a new key fixes, with the next step that offers one. */
 export const credentialNextSteps: ReadonlyMap<string, string> = new Map([
   ["attio_key_unknown", "Replace key…"],
   ["attio_write_scopes", "Replace key…"]
 ]);
 
+/** Refusals about the key, shown under its field rather than atop the page. */
 export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map([
   ["invalid_credentials", "key"],
   ["attio_key_unknown", "key"],

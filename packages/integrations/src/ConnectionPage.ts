@@ -90,8 +90,9 @@ interface IntegrationPage {
   readonly removal?: (
     connection: ConnectionStore.Connection
   ) => { readonly href: string; readonly label: string } | undefined;
-  /** Refusal codes about the credentials, by the field they are shown under. */
+  /** Refusal codes new credentials fix, by the label of the next step that replaces them. */
   readonly credentialNextSteps?: ReadonlyMap<string, string>;
+  /** Refusal codes about the credentials, by the field they are shown under. */
   readonly credentialRefusals: ReadonlyMap<string, View.Field>;
   /** A refusal's bold first line, by its code, where the integration gives one. */
   readonly refusalTitles?: ReadonlyMap<string, string>;
@@ -1196,6 +1197,7 @@ const act = Effect.fn("ConnectionPage.act")(function* (
         case "allow-guests":
           return yield* connectionPage(viewer, id, "settings", notice);
         default: {
+          // A refusal that new credentials fix offers the integration's way to replace them.
           const loaded = yield* connectionView(viewer, id);
           const label =
             notice.code === undefined
