@@ -946,7 +946,9 @@ behavior.
 `dev.log` records each settled call's viewer, handler, outcome and milliseconds,
 plus `ctx.log` output. Handler failures include their original message and stack
 locally; browsers still receive the normal redacted error. A daemon started with
-`--json` writes full wide-event JSON and invocation records to the log. There are
+`--json` writes full wide-event JSON and invocation records to the log. Simulated
+integration writes also emit `{ type: "simulated", integration, viewerId, connection, operation, summary }`;
+`integration` is the integration key, such as `"pidgeon"`. There are
 no local runtime log rows or PostHog event delivery; the instance logs PostHog dev
 reads as Dev calls on the connection's page.
 
@@ -1031,7 +1033,10 @@ when such a declaration exists, never argv, the environment, state files or
 `patchy login` and a dev restart; an unreachable instance fails `source_unavailable`
 and the rest of dev keeps working. Pidgeon's sends, replies and triage never leave
 the daemon: each is checked as the host checks it, answered with ids starting
-`dev_`, and written to `dev.log` with its recipients and subject.
+`dev_`, and written to `dev.log` with its recipients and subject. Simulation checks
+the generated snapshot's access as of dev start. Restart dev after an admin changes
+access; lowering access while dev runs can make a published call refuse even
+when simulation succeeds.
 `patchy dev` refuses a model role declaration with `invalid_manifest`: it has no door to
 one yet, so publish the patch to try its role.
 Shared tables need `fixtures/shared-<alias>.sql`

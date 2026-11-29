@@ -597,8 +597,12 @@ dev, nothing reached Pidgeon`, the summary naming a send's recipients and subjec
 Each call logs viewer, handler, outcome and milliseconds, plus
 `ctx.log` output and dev-only failure message/stack, without PostHog delivery.
 A daemon started with `--json` writes full wide events, invocation JSON and
-`{ type: "simulated", viewerId, connection, operation, summary }` lines to
-`dev.log`; `dev logs --json` still returns `{ ok, log, text }`.
+`{ type: "simulated", integration, viewerId, connection, operation, summary }` lines to
+`dev.log`; `integration` is the integration key, such as `"pidgeon"`, and the other
+keys keep their meanings. `dev logs --json` still returns `{ ok, log, text }`.
+Simulated writes check the generated snapshot's access as of dev start. An admin
+allowing writes requires a dev restart; lowering access while dev runs cannot
+be detected by local simulation and can make published calls refuse.
 Every session returns a second `colleagueUrl` at a distinct loopback origin,
 authenticated as a fixed non-admin colleague in the same company, and a third
 `guestUrl`, as the patch's guest from another company: in the patch's company,

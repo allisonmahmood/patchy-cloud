@@ -8,6 +8,38 @@ The company capability for connecting outside systems without handing credential
 A capability Patchy ships for reaching an outside system, the same capability for every company. Postgres, PostHog, Pidgeon, Attio, Email (IMAP) and GitHub are built; OAuth integrations such as Salesforce and Gmail remain future work.
 _Avoid_: connector, app (Zapier's word), resource (Retool and Windmill's word), toolkit
 
+**Wire row**:
+One integration operation's service-free contract in `@patchy/api`: its input, guest input, public output, read or write access and argument limit id. Read rows may opt into live dev reads and snapshot revisions.
+_Avoid_: handler (the runtime adapter), endpoint (the transport)
+
+**Runnable row**:
+The implementation paired with a wire row: planning, provider execution, result encoding and Recent calls parts. Every write row also supplies its offline `simulate(snapshot, input)` result. A wire row without an implementation, or a write without simulation, fails to compile.
+_Avoid_: hook, callback registry
+
+**Call envelope**:
+`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon uses it first; the other integrations retain their existing execution until their own migrations.
+_Avoid_: provider runner, transport
+
+**Place**:
+The non-secret identity whose capacity a call holds, derived from the current connection display rather than a generated snapshot or decrypted key. Pidgeon's is its inbox id. A place or target changed while waiting refuses `connection_changed` before anything is sent.
+_Avoid_: credential, snapshot key
+
+**Hold**:
+The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`; session protocols can retain their own pools behind the same interface. `Held` carries the admitted connection, memoized credentials and sender or session.
+_Avoid_: shared pool, lease (a database connection's lifetime)
+
+**Once**:
+The write dispatch marker around the one request that changes the outside system. It marks `pending` at transport; a definite provider refusal marks `refused`, while success remains `pending` until a usable reply is prepared. Pidgeon's email marker wraps only the final send POST, with its ledger still enforcing one send per draft key.
+_Avoid_: retry, idempotency (the send ledger's guarantee)
+
+**Applied**:
+`details.applied` on every failed integration write: `false` means nothing changed; `"unknown"` means the write may have applied, including an earlier attempt with the same draft key. The sticky `uncertain` marker is set before recovering an earlier possibly sent request. Provider codes, details and recovery instructions remain the integration's.
+_Avoid_: success (successful results keep their existing shape), sent (model calls' separate contract)
+
+**Recent calls parts**:
+The safe names and ids a row selects from unchecked arguments for its call text. Each part is bounded and checked separately, joined with a format marker into the existing `resource` column, then escaped once by each HTML reader. Stored lines without the marker retain their legacy formatting; bodies, values and credentials are never parts.
+_Avoid_: payload log, audit body
+
 **Connection**:
 A credentialed instance of an integration, used by a patch rather than owned by it. Today's company connection carries a handle and an admin description and is shared company-wide; pausing preserves its identity and metadata while denying new use.
 _Avoid_: data source, datasource, connected account, credential (what it holds, not what it is)
@@ -265,7 +297,7 @@ One live dev binding call: the instance runs a read the integration opts into on
 _Avoid_: Dev proxy, impersonated read
 
 **Simulated write**:
-A Pidgeon send, reply or triage in `patchy dev`, which never reaches the instance or Pidgeon. Dev checks its arguments and the connection's access as the host would, answers it with new ids starting `dev_`, and prints it in dev's output; nothing changes, so the next dev read doesn't show it. It keeps no **send ledger**.
+A Pidgeon send, reply or triage in `patchy dev`, which never reaches the instance or Pidgeon. Dev checks its alias, viewer, arguments and the connection snapshot's access as of dev start, answers it with new ids starting `dev_`, and prints it in dev's output; nothing changes, so the next dev read doesn't show it. It keeps no **send ledger**.
 _Avoid_: dry run, fake send, test send (a test-mode key's send, which does land in Pidgeon)
 
 **Fixture**:

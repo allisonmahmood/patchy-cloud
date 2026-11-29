@@ -57,6 +57,8 @@ if (sent.status === "sent")
 - A send answers `status`, `messageId` and `threadId`. `sent`: Pidgeon handed it to the mail service. `held`: Pidgeon was keeping it for a member of the Pidgeon account to approve when Patchy last looked, which happens when the account is flagged; nothing has gone yet. No answer says which recipients a mail provider refused: delivery is Pidgeon's to report.
 - A message read back carries `test: true` when it was test mail, which never left Pidgeon.
 
+On a failed write, read `details.applied`: `false` means nothing changed; `"unknown"` means this email or triage may have applied. An `in_progress` or `unconfirmed` draft key is `"unknown"`, including an earlier send. Keep the same draft key and follow the refusal's retry instructions; a new key can send a second email. Recent calls shows these ambiguous failures as Unknown.
+
 **One draft key is one email.** `idempotencyKey`, 8 to 128 of `A–Z a–z 0–9 _ -`, names that email, and Patchy sends each key's email at most once:
 
 - Make it when the person starts the draft, keep it with the draft until a send answers, and make a new one for the next email. Send only when the person asks.
@@ -70,11 +72,11 @@ The page makes the draft key and passes it to an action, which calls `ctx.connec
 ## In `patchy dev`
 
 - **Reads are real.** `patchy dev` reads the inbox through Patchy, as the person your publishing key belongs to, from either local viewer: the colleague mount reads as you too. Each read appears in the connection's recent calls marked Dev, naming your machine. Held mail stays empty there too. Messages are real company mail; keep them out of commits, fixtures and transcripts beyond what the task needs.
-- **Writes are simulated.** Replies, sends and triage never leave dev, so nobody receives mail and nothing in Pidgeon changes. Dev checks each call's arguments and the connection's access as Patchy does: a `read` connection's write fails `access_denied`. Then it answers:
+- **Writes are simulated.** Replies, sends and triage never leave dev, so nobody receives mail and nothing in Pidgeon changes. Dev checks each call's arguments and the connection's access as Patchy does: a `read` connection's write fails `access_denied` with `details.reason: "read_only_connection"`. Access is the snapshot from when dev started; restart `patchy dev` after an admin allows writes. An admin lowering access while dev runs cannot be detected by local simulation; published calls check current access after their slot wait. Then it answers:
   - a send or reply: `status: "sent"`, with a `messageId` and `threadId` starting `dev_`, and `replayed: false`;
   - `threads.update`: the thread with its id and new status, its other fields empty;
   - `threads.label`: the label it named, if the context lists it; `threads.unlabel`: no labels.
-- `pnpm patchy dev logs` shows each simulated write, with a send's recipients and subject.
+- `pnpm patchy dev logs` shows each simulated write, with a send's recipients and subject. JSON lines include `integration: "pidgeon"` beside the existing viewer, connection, operation and summary.
 - Nothing changed, so the next read shows the conversation as it was, and reading a `dev_` id fails `not_found`.
 - Dev doesn't apply Pidgeon's holds, its check on text from other conversations, sending once per key or the daily send budget: a send is never `held`, and the same draft sent twice answers twice. Those apply once the page is published.
 - A key that expired or was revoked, or a deactivated account, fails reads `access_denied` naming `patchy login`: log in, then `pnpm patchy dev stop` and `pnpm patchy dev`, since a running session keeps the key it started with. A disconnected connection, which the pages call paused, also fails reads `access_denied`; an admin resumes it. An unreachable instance fails reads `source_unavailable`. In each case the rest of dev keeps working, simulated writes included. Dev reads share the inbox's slots with published patches, and the instance limits them per person and per network address with `rate_limited`.

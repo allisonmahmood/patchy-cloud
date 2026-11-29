@@ -16,6 +16,10 @@ _Avoid_: engagement, adoption, first open (the event activation is counted in, n
 Who an event belongs to: the user who acted, or the instance itself when no user is attributable. A wide event's viewer is its principal when known; the company is attribution, not a principal, and reporting creates no person profile.
 _Avoid_: machine (the credential is provenance, not the actor), distinct id (PostHog's word for the same slot)
 
+**Integration event**:
+The `integration` wide event emitted once when a connection call settles: its integration, operation, read or write access, published or dev door, wait for a place, outcome and `applied`. The callback gateway emits published calls; the instance dev door emits live dev reads. Names, subjects, SQL and payloads stay out of this event.
+_Avoid_: call log (Runtime's persisted Recent calls), provider telemetry
+
 **Wide event**:
 One structured record of a single hop of work, emitted once at its end. It sits beside the analytics event, shares its reporting client, and carries attribution, outcome, timing and peak limit usage without sampling; it is not the billing record.
 _Avoid_: log line, metric, trace (the linkage, not the record)
