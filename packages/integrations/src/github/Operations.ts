@@ -817,8 +817,16 @@ export const makeHandlers = Effect.gen(function* () {
     },
     record: ReturnType<typeof recordedBy>
   ) =>
-    Runtime.handler({ kind: "integration", ...definition, ...record, connectionId }, (args) =>
-      provide(definition.run(args))
+    Runtime.handler(
+      {
+        kind: "integration",
+        access: "read",
+        argsLimitId: "runtime.github.bytes",
+        ...definition,
+        ...record,
+        connectionId
+      },
+      (args) => provide(definition.run(args))
     );
   return {
     "github.listRepos": handler(operations.listRepos, recorded.listRepos),

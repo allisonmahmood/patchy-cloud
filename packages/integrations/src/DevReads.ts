@@ -30,6 +30,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -152,7 +153,8 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
     const githubAccess = yield* GithubAccess.Access;
     const settings = yield* Effect.all({
       callsPerMinute: ContractLimits.get("runtime.calls.perMinute"),
-      deadlineMs: ContractLimits.get("integration.deadline")
+      deadlineMs: ContractLimits.get("integration.deadline"),
+      cleanupMs: ContractLimits.get("tier2.settlement.cleanup")
     });
     const sizes = new Map(
       yield* Effect.forEach(bounds, (limitId) =>
@@ -298,10 +300,28 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             )
         })
       );
-      const result = yield* Effect.exit(run);
-      // A lost client or shutdown leaves the row pending, and so unknown, as the runtime's do.
-      if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
-        return yield* Effect.failCause(result.cause);
+      const result = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const result = yield* Effect.exit(restore(run));
+          if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause)) {
+            const journal = yield* log
+              .finish({
+                correlationId,
+                outcome: "failure",
+                outcomeCode: "source_unavailable",
+                durationMs: (yield* Clock.currentTimeMillis) - startedAt,
+                rowCount: null
+              })
+              .pipe(Effect.interruptible, Effect.forkDetach);
+            const recorded = yield* Fiber.await(journal).pipe(
+              Effect.timeoutOption(settings.cleanupMs)
+            );
+            if (Option.isNone(recorded)) journal.interruptUnsafe();
+            return yield* Effect.failCause(result.cause);
+          }
+          return result;
+        })
+      );
       const failure = Exit.isFailure(result)
         ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
         : undefined;

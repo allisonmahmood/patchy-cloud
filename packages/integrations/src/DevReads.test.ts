@@ -855,7 +855,17 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           assert.isTrue(Option.isNone(gaveUp));
           held.resolve();
           for (const fiber of holding) yield* Fiber.join(fiber);
-          yield* Effect.sleep("200 millis");
+          const interrupted = yield* Effect.gen(function* () {
+            while (true) {
+              const row = (yield* devCalls).find((call) => call.resource === "gaveUp");
+              if (row !== undefined && row.outcome !== "pending") return row;
+              yield* Effect.sleep("10 millis");
+            }
+          }).pipe(Effect.timeout("3 seconds"));
+          assert.deepInclude(interrupted, {
+            outcome: "failure",
+            outcomeCode: "source_unavailable"
+          });
           assert.strictEqual(queries().length, before + 3);
           held = undefined;
 

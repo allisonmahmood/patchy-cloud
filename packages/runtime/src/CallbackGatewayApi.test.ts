@@ -338,6 +338,8 @@ it.layer(
           "tables.get": { kind: "read", run: () => Effect.succeed(null) },
           "models.generate": {
             kind: "integration",
+            access: "read",
+            argsLimitId: "models.ingress.bytes",
             fence: "action",
             connectionId: () => "role",
             run: () =>
@@ -402,6 +404,8 @@ it.layer(
           "tables.get": { kind: "read", run: () => Effect.succeed(null) },
           "models.generate": {
             kind: "integration",
+            access: "read",
+            argsLimitId: "models.ingress.bytes",
             fence: "action",
             connectionId: () => "role",
             run: () =>
@@ -472,6 +476,8 @@ it.layer(
         const gateway = yield* CallbackGateway.make({
           "models.generate": {
             kind: "integration",
+            access: "read",
+            argsLimitId: "models.ingress.bytes",
             fence: "action",
             connectionId: () => "role",
             run: () =>
@@ -577,6 +583,8 @@ it.layer(
         const gateway = yield* CallbackGateway.make({
           "models.generate": {
             kind: "integration",
+            access: "read",
+            argsLimitId: "models.ingress.bytes",
             fence: "action",
             connectionId: () => "role",
             run: () =>

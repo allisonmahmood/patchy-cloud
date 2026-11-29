@@ -109,8 +109,20 @@ export const handlers = Effect.fn("ImapDev.handlers")(function* (
     input: I,
     run: (
       args: I["Type"]
-    ) => Effect.Effect<typeof Schema.Json.Type, Runtime.RuntimeError, Binding.Binding>
-  ) => Runtime.handler({ kind: "integration", input, output: Schema.Json }, run);
+    ) => Effect.Effect<typeof Schema.Json.Type, Runtime.RuntimeError, Binding.Binding>,
+    tracksEffect?: true
+  ) =>
+    Runtime.handler(
+      {
+        kind: "integration",
+        access: "read",
+        argsLimitId: "runtime.imap.bytes",
+        input,
+        output: Schema.Json,
+        ...(tracksEffect ? { tracksEffect } : {})
+      },
+      run
+    );
   return {
     "imap.listFolders": handler(ImapListFolders, read("listFolders")),
     "imap.folderStatus": handler(ImapFolderStatus, read("folderStatus")),
@@ -118,6 +130,6 @@ export const handlers = Effect.fn("ImapDev.handlers")(function* (
     "imap.listMessages": handler(ImapListMessages, read("listMessages")),
     "imap.searchMessages": handler(ImapSearchMessages, read("searchMessages")),
     "imap.getMessages": handler(ImapGetMessages, read("getMessages")),
-    "imap.stageAttachment": handler(ImapStageAttachment, stage)
+    "imap.stageAttachment": handler(ImapStageAttachment, stage, true)
   };
 });

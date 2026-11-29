@@ -944,10 +944,20 @@ export const makeHandlers = Effect.gen(function* () {
         | FileStaging.FileStaging
       >;
     },
-    record: (typeof recorded)[ImapRead | "stageAttachment"]
+    record: (typeof recorded)[ImapRead | "stageAttachment"],
+    tracksEffect?: true
   ) =>
-    Runtime.handler({ kind: "integration", ...definition, ...record, connectionId }, (args) =>
-      provide(definition.run(args))
+    Runtime.handler(
+      {
+        kind: "integration",
+        access: "read",
+        argsLimitId: "runtime.imap.bytes",
+        ...definition,
+        ...record,
+        connectionId,
+        ...(tracksEffect ? { tracksEffect } : {})
+      },
+      (args) => provide(definition.run(args))
     );
   return {
     "imap.listFolders": handler(listFolders, recorded.listFolders),
@@ -956,6 +966,6 @@ export const makeHandlers = Effect.gen(function* () {
     "imap.listMessages": handler(listMessages, recorded.listMessages),
     "imap.searchMessages": handler(searchMessages, recorded.searchMessages),
     "imap.getMessages": handler(getMessages, recorded.getMessages),
-    "imap.stageAttachment": handler(stageAttachment, recorded.stageAttachment)
+    "imap.stageAttachment": handler(stageAttachment, recorded.stageAttachment, true)
   };
 });

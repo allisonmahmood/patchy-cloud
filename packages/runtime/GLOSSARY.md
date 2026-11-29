@@ -45,7 +45,7 @@ The identity of one mutation call, bound to its handler, loaded version, initiat
 _Avoid_: correlation id, invocation id, action retry, change key (Patchy MCP's, which maps onto it)
 
 **Action**:
-A handler for work outside one transaction, including file bytes, company integrations and sibling queries or mutations. It cannot call another action, and each nested mutation owns its own transaction. A read-only action is held to reads.
+A handler for work outside one transaction, including file bytes, company integrations and sibling queries or mutations. It cannot call another action, and each nested mutation owns its own transaction. A read-only action is held to reads, including integration operations declared as reads. IMAP attachment staging is a read that creates a temporary Patchy upload.
 _Avoid_: background job, transaction
 
 **Model pool**:

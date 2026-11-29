@@ -105,7 +105,8 @@ export const versions = (
 export const page = Effect.fn("RuntimeTest.page")(function* (
   handlers: Readonly<Record<string, Runtime.Handler>>,
   patchId: string,
-  versionId: string
+  versionId: string,
+  readOnly = false
 ) {
   yield* seedPatch(patchId);
   const loaded = yield* (yield* LoadedVersions.LoadedVersions).find(patchId, versionId);
@@ -128,7 +129,7 @@ export const page = Effect.fn("RuntimeTest.page")(function* (
       correlationId: newInternalId("call")
     },
     kind: "action",
-    readOnly: false,
+    readOnly,
     attempt: {
       invocationId: newInternalId("inv"),
       attemptId: "journey",

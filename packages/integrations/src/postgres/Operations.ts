@@ -664,7 +664,14 @@ export const makeHandlers = Effect.gen(function* () {
       Effect.provideService(Execution.Execution, execution),
       Effect.provideService(ConnectionStore.ConnectionStore, connections)
     );
-  const metadata = { kind: "integration" as const, resource, connectionId, rowCount };
+  const metadata = {
+    kind: "integration",
+    access: "read",
+    argsLimitId: "runtime.postgres.bytes",
+    resource,
+    connectionId,
+    rowCount
+  } as const;
   return {
     "postgres.list": Runtime.handler({ ...metadata, ...list }, (args) => capture(list.run(args))),
     "postgres.get": Runtime.handler({ ...metadata, ...get }, (args) => capture(get.run(args))),

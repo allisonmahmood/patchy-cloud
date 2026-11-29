@@ -346,7 +346,14 @@ export const makeHandlers = Effect.gen(function* () {
   const connections = yield* ConnectionStore.ConnectionStore;
   return {
     "posthog.query": Runtime.handler(
-      { kind: "integration", ...query, ...recorded, connectionId },
+      {
+        kind: "integration",
+        access: "read",
+        argsLimitId: "runtime.posthog.bytes",
+        ...query,
+        ...recorded,
+        connectionId
+      },
       (args) =>
         query
           .run(args)

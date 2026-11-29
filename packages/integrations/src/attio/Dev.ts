@@ -65,7 +65,17 @@ export const handlers = Effect.fn("AttioDev.handlers")(function* (instance: DevD
     run: (
       args: I["Type"]
     ) => Effect.Effect<typeof Schema.Json.Type, Runtime.RuntimeError, Binding.Binding>
-  ) => Runtime.handler({ kind: "integration", input, output: Schema.Json }, run);
+  ) =>
+    Runtime.handler(
+      {
+        kind: "integration",
+        access: "read",
+        argsLimitId: "runtime.attio.bytes",
+        input,
+        output: Schema.Json
+      },
+      run
+    );
   return {
     "attio.listRecords": handler(AttioListRecords, read("listRecords")),
     "attio.getRecord": handler(AttioGetRecord, read("getRecord")),

@@ -312,7 +312,6 @@ export const toFailure = (error: RuntimeError): RuntimeFailure => {
 };
 
 interface HandlerMetadata {
-  readonly kind: "read" | "mutation" | "integration";
   /**
    * `action`: an integration call that may take what is left of its action, as a model call
    * does, cutting itself off before the action's deadline, instead of `integration.deadline`.
@@ -326,10 +325,20 @@ interface HandlerMetadata {
   readonly sql?: (args: unknown) => string | undefined;
 }
 
-export interface JsonHandler extends HandlerMetadata {
-  readonly transport?: never;
-  readonly run: (args: unknown) => Effect.Effect<unknown, RuntimeError, Binding.Binding>;
+interface IntegrationMetadata {
+  readonly kind: "integration";
+  readonly access: "read" | "write";
+  readonly argsLimitId: RuntimeBodyLimitId | "models.ingress.bytes";
+  readonly tracksEffect?: true;
 }
+
+type JsonHandlerKind = IntegrationMetadata | { readonly kind: "read" | "mutation" };
+
+export type JsonHandler = HandlerMetadata &
+  JsonHandlerKind & {
+    readonly transport?: never;
+    readonly run: (args: unknown) => Effect.Effect<unknown, RuntimeError, Binding.Binding>;
+  };
 
 export interface BytesPutHandler extends HandlerMetadata {
   readonly transport: "bytes-put";
@@ -353,29 +362,33 @@ export const handler = <
   Input extends Schema.Top & Schema.Codec<unknown, unknown>,
   Output extends Schema.Top & Schema.Codec<unknown, unknown>
 >(
-  definition: {
-    readonly kind: Handler["kind"];
-    readonly input: Input;
-    readonly output: Output;
-    readonly resource?: Handler["resource"];
-    readonly rowCount?: Handler["rowCount"];
-    readonly bytes?: Handler["bytes"];
-    readonly connectionId?: Handler["connectionId"];
-    readonly sql?: Handler["sql"];
-    readonly fence?: Handler["fence"];
-  },
+  definition: HandlerMetadata &
+    JsonHandlerKind & {
+      readonly input: Input;
+      readonly output: Output;
+    },
   run: (args: Input["Type"]) => Effect.Effect<Output["Type"], RuntimeError, Binding.Binding>
 ): JsonHandler => {
-  const decode = Schema.decodeUnknownEffect(definition.input, { onExcessProperty: "error" });
-  const encode = Schema.encodeEffect(definition.output);
+  const { kind, input, output, resource, rowCount, bytes, connectionId, sql, fence } = definition;
+  const decode = Schema.decodeUnknownEffect(input, { onExcessProperty: "error" });
+  const encode = Schema.encodeEffect(output);
   return {
-    kind: definition.kind,
-    ...(definition.resource === undefined ? {} : { resource: definition.resource }),
-    ...(definition.rowCount === undefined ? {} : { rowCount: definition.rowCount }),
-    ...(definition.bytes === undefined ? {} : { bytes: definition.bytes }),
-    ...(definition.connectionId === undefined ? {} : { connectionId: definition.connectionId }),
-    ...(definition.sql === undefined ? {} : { sql: definition.sql }),
-    ...(definition.fence === undefined ? {} : { fence: definition.fence }),
+    ...(kind === "integration"
+      ? {
+          kind,
+          access: definition.access,
+          argsLimitId: definition.argsLimitId,
+          ...(definition.tracksEffect === undefined
+            ? {}
+            : { tracksEffect: definition.tracksEffect })
+        }
+      : { kind }),
+    ...(resource === undefined ? {} : { resource }),
+    ...(rowCount === undefined ? {} : { rowCount }),
+    ...(bytes === undefined ? {} : { bytes }),
+    ...(connectionId === undefined ? {} : { connectionId }),
+    ...(sql === undefined ? {} : { sql }),
+    ...(fence === undefined ? {} : { fence }),
     run: (args) =>
       decode(args).pipe(
         Effect.mapError((cause) => new InvalidRequest({ cause })),

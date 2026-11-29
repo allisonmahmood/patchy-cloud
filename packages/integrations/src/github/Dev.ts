@@ -73,7 +73,17 @@ export const handlers = Effect.fn("GithubDev.handlers")(function* (instance: Dev
     run: (
       args: I["Type"]
     ) => Effect.Effect<typeof Schema.Json.Type, Runtime.RuntimeError, Binding.Binding>
-  ) => Runtime.handler({ kind: "integration", input, output: Schema.Json }, run);
+  ) =>
+    Runtime.handler(
+      {
+        kind: "integration",
+        access: "read",
+        argsLimitId: "runtime.github.bytes",
+        input,
+        output: Schema.Json
+      },
+      run
+    );
   return {
     "github.listRepos": handler(GithubListRepos, read("listRepos")),
     "github.getRepo": handler(GithubGetRepo, read("getRepo")),
