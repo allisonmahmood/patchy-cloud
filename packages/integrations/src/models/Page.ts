@@ -424,6 +424,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
         ? // Saved over by someone else since it was drawn: the form as the role is now.
           dialogPage(viewer, id, kind, { notice })
         : dialogPage(viewer, id, kind, {
+            ...(kind === "edit" ? confirmationsOf(form ?? {}) : {}),
             submitted,
             audience,
             // One a record now refuses for what it holds, such as a role a patch just declared,
@@ -511,6 +512,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
         // answer sent back stands.
         return "modelFor" in saved
           ? yield* dialogPage(viewer, id, "edit", {
+              ...confirmationsOf(form),
               submitted,
               audience,
               notice: saved.refused,
@@ -616,6 +618,7 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
         // anyway must send back to confirm exactly this.
         ConnectionCutsOff: (warned) =>
           dialogPage(viewer, id, "edit", {
+            ...confirmationsOf(form),
             submitted: ConnectionPage.submittedOf(form),
             audience,
             cutOff: warned.patches,
@@ -624,6 +627,18 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
           })
       })
     );
+});
+
+/**
+ * The confirmations an Edit form already carries, which each redraw sends back: the provider its
+ * model was asked about, and the cut-off it warned of. The page and the store each still check
+ * that what was confirmed is what is saved.
+ */
+const confirmationsOf = (form: Readonly<Record<string, string | ReadonlyArray<string>>>) => ({
+  ...(typeof form.modelFor === "string" && form.modelFor !== "" ? { modelFor: form.modelFor } : {}),
+  ...(typeof form.acknowledged === "string" && form.acknowledged !== ""
+    ? { acknowledged: form.acknowledged }
+    : {})
 });
 
 /** Whether a role's provider is one of the company's here that can serve its kind. */

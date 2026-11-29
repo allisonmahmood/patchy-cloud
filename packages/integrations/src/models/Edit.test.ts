@@ -485,6 +485,81 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
   );
 
   it.effect(
+    "Edit carries every confirmation it was given: a move with a narrower audience saves in three submits, either way round",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, main, role } = yield* setup("edit-both");
+        const anthropic = yield* store.connectProvider({
+          ...who,
+          provider: "anthropic",
+          credentials: Redacted.make("sk-ant-both")
+        });
+        const team = yield* (yield* Teams.Teams).create({
+          companyId: who.companyId,
+          actorId: who.userId,
+          name: "Elsewhere"
+        });
+        const replier = yield* store.createRole({
+          ...who,
+          handle: "replier",
+          kind: "text",
+          description: "Writes notes",
+          providerId: main.id,
+          model: "gpt-5-mini"
+        });
+        yield* declare(owner, "notes-desk", role);
+        yield* declare(owner, "reply-desk", replier);
+        const narrowed = (providerId: string) => ({
+          providerId,
+          model: "gpt-5-mini",
+          description: "Writes notes",
+          audience: "teams",
+          teamIds: team.id
+        });
+        // Each answer's form sent back as drawn, until the save lands: the statuses on the way.
+        const saveThrough = Effect.fn(function* (
+          id: string,
+          first: Record<string, string>,
+          then: Record<string, string>
+        ) {
+          let html = (yield* Pages.read(dialog(id, "edit"), owner.user)).html;
+          const statuses: Array<number> = [];
+          for (const fields of [first, then, then, then, then]) {
+            const response = yield* Pages.send(
+              record(id, "edit"),
+              Pages.post(owner.user, { ...hidden(html), ...fields })
+            );
+            statuses.push(response.status);
+            if (response.status === 303) break;
+            html = yield* Effect.promise(() => response.text());
+          }
+          return statuses;
+        });
+        // The model's question, then the warning, then the save.
+        assert.deepStrictEqual(
+          yield* saveThrough(role.id, narrowed(anthropic.id), narrowed(anthropic.id)),
+          [422, 409, 303]
+        );
+        // The warning first, then the question once the provider changes, then the save.
+        assert.deepStrictEqual(
+          yield* saveThrough(replier.id, narrowed(main.id), narrowed(anthropic.id)),
+          [409, 422, 303]
+        );
+        for (const id of [role.id, replier.id]) {
+          const now = yield* store.get(who.companyId, id);
+          assert.deepInclude(now.integration === "models" ? now.role : {}, {
+            providerId: anthropic.id,
+            model: "gpt-5-mini"
+          });
+          assert.deepStrictEqual(yield* store.audience(who.companyId, id), {
+            kind: "teams",
+            teamIds: [team.id]
+          });
+        }
+      })
+  );
+
+  it.effect(
     "asking for the model never hides a stale form or a provider that can't serve the role",
     () =>
       Effect.gen(function* () {

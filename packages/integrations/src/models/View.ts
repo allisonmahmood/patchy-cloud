@@ -615,7 +615,10 @@ export const editRole = (input: {
   readonly form: Form & {
     readonly submitted: Fields.Submitted;
     readonly revision: string;
-    /** The audience and patches a cut-off warning showed, as Save anyway sends them back. */
+    /**
+     * The audience and patches a cut-off warning showed, as Save anyway sends them back; kept
+     * through a later question, such as the model's, so it isn't asked for again.
+     */
     readonly acknowledged?: string;
     /** The provider a redraw asked the model on, so the same answer sent back stands. */
     readonly modelFor?: string;
@@ -679,8 +682,8 @@ export const editRole = (input: {
     }${
       form.cutOff === undefined || form.acknowledged === undefined
         ? refusalBlock(notice)
-        : `${refusal(View.cutOffWarning(form.cutOff))}${hiddenField("acknowledged", form.acknowledged)}`
-    }`,
+        : refusal(View.cutOffWarning(form.cutOff))
+    }${form.acknowledged === undefined ? "" : hiddenField("acknowledged", form.acknowledged)}`,
     foot: `${cancel(false)}${button(form.cutOff === undefined ? "Save" : "Save anyway", { kind: "primary", pendingLabel: "Saving…" })}`
   });
 };
