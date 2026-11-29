@@ -149,5 +149,24 @@ export const migrations: Migrations = {
     `ALTER TABLE runtime_calls
       ADD COLUMN bytes INTEGER CONSTRAINT runtime_calls_bytes_nonnegative CHECK (bytes >= 0),
       ADD CONSTRAINT runtime_calls_bytes_settled CHECK (outcome <> 'pending' OR bytes IS NULL)`
+  ),
+  // A model call's model and the tokens its provider counted, where it said: what the Models
+  // page's calls dialog shows beside the call. Never what was sent or what came back. Null for
+  // every other call, for counts a provider didn't give, and while a call is pending. The
+  // release before this one never reads them, so a rollback leaves them unread.
+  //
+  // Adding columns takes `runtime_calls`' exclusive lock for a moment; behind a long transaction
+  // it would queue every callback's write, so, as `0045_model_roles` does for `connections`, the
+  // step gives up after three seconds and the batch rolls back.
+  "0050_runtime_calls_model": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `ALTER TABLE runtime_calls
+      ADD COLUMN model TEXT
+        CONSTRAINT runtime_calls_model_length CHECK (length(model) BETWEEN 1 AND 200),
+      ADD COLUMN input_tokens INTEGER
+        CONSTRAINT runtime_calls_input_tokens_nonnegative CHECK (input_tokens >= 0),
+      ADD COLUMN output_tokens INTEGER
+        CONSTRAINT runtime_calls_output_tokens_nonnegative CHECK (output_tokens >= 0)`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };

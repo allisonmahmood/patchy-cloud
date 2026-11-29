@@ -143,7 +143,7 @@ const unauthorized = Effect.fn(function* (prefix: string) {
   const signedOut = {};
   const browser = { navigation: true };
   const crossSite = { cookie: owner, crossSite: true };
-  const nested = ["add-role", "rotate", "disconnect", "delete", "edit", "test"] as const;
+  const nested = ["add-role", "rotate", "disconnect", "delete", "edit", "test", "calls"] as const;
   // The page and its dialogs, which are queries on it, answer as the `:id` route there does.
   const asPage = (path: string) =>
     [

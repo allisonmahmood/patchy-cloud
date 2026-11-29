@@ -253,6 +253,20 @@ database's clock, in `model_dev_calls`, before the provider hears one; a person'
 days before yesterday are forgotten as their next call is counted, and their rows
 go with them. Its migration waits at most three seconds for `users`' lock, as
 `0045_model_roles` does for `connections`'.
+A model call's row in the runtime log keeps the role's model and the tokens its
+provider counted, in and out, where it said, as long as the row is kept, and never
+what was sent or what came back. `0050_runtime_calls_model` adds those three
+nullable columns to `runtime_calls`, waiting at most three seconds for its lock;
+a release before it leaves them unread. Each attempt the host records as a `model`
+event is counted on its role's UTC day, by the database's clock, in
+`model_role_days`: its calls, those with no answer, and the tokens summed where a
+provider gave them, null where none did. The count runs apart from the call once
+it has settled, so a count that fails is lost and never the call, and it holds no
+lock across a provider's wait. A role's days older than the Models page's 7 are
+dropped as its next day's first call is counted, and its rows go with it.
+`0051_model_role_days` creates the table, waiting at most three seconds for
+`connections`' lock, which its foreign key takes; a release before it leaves the
+table unread.
 
 With the switch on, a published action's model calls run on the host (ADR-0016).
 Production's entrypoint reaches only `https://api.openai.com/v1`,

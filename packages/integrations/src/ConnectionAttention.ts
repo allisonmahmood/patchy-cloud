@@ -1,10 +1,11 @@
 // What Home's Needs attention says about a company's connections, in the integrations' own
 // words, so the portal never decides what a connection's state means.
-import type { ProductMark } from "@patchy/core";
+import { idFor, type ProductMark } from "@patchy/core";
 import * as Effect from "effect/Effect";
 import { integrationOf } from "./ConnectionPage.js";
 import * as ConnectionStore from "./ConnectionStore.js";
-import { connectionPath } from "./ConnectionsView.js";
+import { connectionPath, modelsPath } from "./ConnectionsView.js";
+import * as ProviderPage from "./models/ProviderPage.js";
 
 /** A connection an admin has to act on: what's wrong, what it stops, and the one place that fixes it. */
 export interface Attention {
@@ -77,9 +78,10 @@ const providerStop = (
         ? githubStop(connection)
         : undefined;
 
-/** Whether patches that declare it can't read it now. */
+/** Whether patches that declare it can't read it now; a role, while its provider is paused too. */
 const stops = (connection: ConnectionStore.Connection) =>
   connection.status === "disconnected" ||
+  (connection.integration === "models" && connection.role.provider?.status === "disconnected") ||
   (connection.integration === "imap" && connection.display.paused !== undefined) ||
   (connection.integration === "github" && connection.suspendedAt !== null);
 
@@ -90,18 +92,82 @@ const testMode = (connection: ConnectionStore.Connection) =>
   connection.display.test;
 
 /**
+ * The model roles among `connections` that need an admin, each fixed by its Resume on the Models
+ * page: a role paused while live patches declare it, and a paused provider, once, while live
+ * patches declare roles on it that aren't paused themselves. A pause nothing it stops uses was a
+ * choice, not a problem, so it isn't here.
+ */
+const modelAttention = (
+  connections: ReadonlyArray<ConnectionStore.Connection>,
+  usage: ReadonlyMap<string, ConnectionStore.Usage>
+): ReadonlyArray<Attention> => {
+  const using = (id: string) => (usage.get(id) ?? ConnectionStore.unused).usedBy;
+  const roles = connections.filter(
+    (connection): connection is ConnectionStore.ModelsConnection =>
+      connection.integration === "models"
+  );
+  const paused = roles.flatMap((role): ReadonlyArray<Attention> => {
+    const count = using(role.id).length;
+    return role.status === "disconnected" && count > 0
+      ? [
+          {
+            id: role.id,
+            name: `models/${role.handle}`,
+            mark: ProviderPage.offer.integration.mark,
+            problem: "Paused",
+            detail: plural(count, "patch can't call it", "patches can't call it"),
+            fix: { label: "Resume…", href: `${modelsPath}#${idFor("role", role.id)}` }
+          }
+        ]
+      : [];
+  });
+  // A provider's own pause stops its roles that are still connected; patches named once each.
+  const stopped = new Map<
+    string,
+    { provider: ConnectionStore.ModelsConnection["role"]["provider"]; patches: Set<string> }
+  >();
+  for (const role of roles) {
+    const provider = role.role.provider;
+    if (role.status !== "connected" || provider?.status !== "disconnected") continue;
+    const entry = stopped.get(role.role.providerId) ?? { provider, patches: new Set<string>() };
+    for (const patch of using(role.id)) entry.patches.add(patch);
+    stopped.set(role.role.providerId, entry);
+  }
+  const providers = [...stopped].flatMap(([id, { provider, patches }]): ReadonlyArray<Attention> =>
+    provider === null || patches.size === 0
+      ? []
+      : [
+          {
+            id,
+            name: `${provider.integration}/${provider.handle}`,
+            mark: ProviderPage.pages[provider.integration].integration.mark,
+            problem: "Paused: its roles have stopped",
+            detail: plural(
+              patches.size,
+              "patch can't call its roles",
+              "patches can't call its roles"
+            ),
+            fix: { label: "Resume…", href: `${modelsPath}#${idFor("provider", id)}` }
+          }
+        ]
+  );
+  return [...paused, ...providers];
+};
+
+/**
  * The connections among `connections` that need an admin, given who declares each: one its
  * provider stopped, one an admin disconnected while live patches still declare it, and a Pidgeon
  * test key live patches use, whose mail stays in Pidgeon. A disconnected connection or a
- * test key nothing uses was a choice, not a problem, so it isn't here. Names in order. A model
- * role is never here yet: each item has the one fix that settles it, and no page fixes a role.
+ * test key nothing uses was a choice, not a problem, so it isn't here. Model roles and their
+ * providers are as `modelAttention` finds them. Names in order.
  */
 export const attention = (
   connections: ReadonlyArray<ConnectionStore.Connection>,
   usage: ReadonlyMap<string, ConnectionStore.Usage>
 ): ReadonlyArray<Attention> =>
-  connections
-    .flatMap((connection): ReadonlyArray<Attention> => {
+  [
+    ...modelAttention(connections, usage),
+    ...connections.flatMap((connection): ReadonlyArray<Attention> => {
       if (connection.integration === "models") return [];
       const named = {
         id: connection.id,
@@ -137,7 +203,7 @@ export const attention = (
           ]
         : [];
     })
-    .sort((a, b) => a.name.localeCompare(b.name));
+  ].sort((a, b) => a.name.localeCompare(b.name));
 
 /**
  * A company's connections that need an admin, for Home. Who declares each is read only when one

@@ -395,10 +395,61 @@ const catalogueOffers = Effect.gen(function* () {
 });
 
 /**
+ * A connection's latest calls with the names they show, for an admin: its Calls tab, and a model
+ * role's calls on the Models page. A patch's calls are its content, shown only to an admin who
+ * can open it now; calls from no patch, such as the admins' own and `patchy dev`'s, stay. A log
+ * or its names that cannot be read leave the page working, saying so in the calls' place.
+ */
+export const recentCalls = Effect.fn("ConnectionPage.recentCalls")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  connectionId: string,
+  people: ReadonlyMap<string, string>,
+  logged: string
+) {
+  return yield* Effect.gen(function* () {
+    const store = yield* ConnectionStore.ConnectionStore;
+    const list = yield* (yield* RuntimeLog.RuntimeLog).recent({
+      companyId: viewer.company.id,
+      connectionId,
+      limit: View.RECENT_CALLS,
+      patchIds: yield* (yield* PatchVisibility.PatchVisibility).openableIds(
+        viewer.company.id,
+        viewer.user.id
+      )
+    });
+    const versions = yield* store.versions(
+      viewer.company.id,
+      list.flatMap((call) => (call.versionId === null ? [] : [call.versionId]))
+    );
+    // A patch's guests call as themselves, from outside the company's directory.
+    const guests = yield* (yield* Users.Users).names(
+      list.flatMap((call) =>
+        call.effectivePrincipal === "patch" || people.has(call.effectivePrincipal)
+          ? []
+          : [call.effectivePrincipal]
+      )
+    );
+    return {
+      list,
+      names: { people: new Map([...people, ...guests]), versions },
+      logged
+    };
+  }).pipe(
+    Effect.catch(() =>
+      Effect.succeed({
+        list: "unavailable" as const,
+        names: { people, versions: new Map() },
+        logged
+      })
+    )
+  );
+});
+
+/**
  * The company's people by id, and its active admins' names for the line that tells members whom
  * to ask. A directory that can't be read leaves the pages and their actions working, without names.
  */
-const directory = Effect.fn("ConnectionPage.directory")(function* (
+export const directory = Effect.fn("ConnectionPage.directory")(function* (
   viewer: RequireSession.Viewer["Service"]
 ) {
   return yield* (yield* Users.Users).list(viewer.company.id).pipe(
@@ -705,49 +756,9 @@ const connectionPage = Effect.fn("ConnectionPage.connectionPage")(function* (
           Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(null) })
         )
       : null;
-  // Members can see safe connection metadata, but must never read the call log. A patch's calls
-  // are its content, shown only to an admin who can open it now; calls from no patch, such as the
-  // admins' own and `patchy dev`'s, stay. A log or its names that cannot be read leave
-  // administration working.
+  // Members can see safe connection metadata, but must never read the call log.
   const calls =
-    admin && tab === "calls"
-      ? yield* Effect.gen(function* () {
-          const list = yield* (yield* RuntimeLog.RuntimeLog).recent({
-            companyId: viewer.company.id,
-            connectionId: id,
-            limit: View.RECENT_CALLS,
-            patchIds: yield* (yield* PatchVisibility.PatchVisibility).openableIds(
-              viewer.company.id,
-              viewer.user.id
-            )
-          });
-          const versions = yield* store.versions(
-            viewer.company.id,
-            list.flatMap((call) => (call.versionId === null ? [] : [call.versionId]))
-          );
-          // A patch's guests call as themselves, from outside the company's directory.
-          const guests = yield* (yield* Users.Users).names(
-            list.flatMap((call) =>
-              call.effectivePrincipal === "patch" || people.has(call.effectivePrincipal)
-                ? []
-                : [call.effectivePrincipal]
-            )
-          );
-          return {
-            list,
-            names: { people: new Map([...people, ...guests]), versions },
-            logged: page.logged
-          };
-        }).pipe(
-          Effect.catch(() =>
-            Effect.succeed({
-              list: "unavailable" as const,
-              names: { people, versions: new Map() },
-              logged: page.logged
-            })
-          )
-        )
-      : undefined;
+    admin && tab === "calls" ? yield* recentCalls(viewer, id, people, page.logged) : undefined;
   return {
     title: `${connection.integration}/${connection.handle}`,
     ...View.renderConnection({
