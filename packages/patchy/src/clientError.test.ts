@@ -1,5 +1,5 @@
 import { expect, expectTypeOf, it } from "vitest";
-import type { IntegrationAccessReason } from "@patchy/api";
+import type { IntegrationAccessReason, IntegrationWireRow } from "@patchy/api";
 import { decodeError, type ErrorDetails } from "./clientError.js";
 
 it("keeps write outcome alongside provider reasons and relay metadata", () => {
@@ -30,5 +30,15 @@ it("keeps write outcome alongside provider reasons and relay metadata", () => {
   >();
   expectTypeOf<ErrorDetails<"access_denied", "attio.listRecords">["reason"]>().toEqualTypeOf<
     IntegrationAccessReason | undefined
+  >();
+});
+
+it("keeps required applied details aligned with the wire's write operations", () => {
+  type Operation = IntegrationWireRow["op"];
+  type RequiredApplied = {
+    [O in Operation]: undefined extends ErrorDetails<"timeout", O>["applied"] ? never : O;
+  }[Operation];
+  expectTypeOf<RequiredApplied>().toEqualTypeOf<
+    Extract<IntegrationWireRow, { readonly access: "write" }>["op"]
   >();
 });

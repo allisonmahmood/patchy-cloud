@@ -576,10 +576,11 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
                       new SourceUnavailable({ stage: "connect", cause: Redacted.make(cause) })
                   )
                 );
+                // Opening a backend can race a rotation, retarget or disconnect.
+                const latest = yield* admit;
+                if (latest.connection.credentialRevision !== reserved.revision) return undefined;
+                return { reserved, admitted: latest };
               }
-              // Connection creation and queueing can race a rotation, retarget or disconnect.
-              const latest = yield* admit;
-              if (latest.connection.credentialRevision !== reserved.revision) return undefined;
               return { reserved, admitted };
             })
           ).pipe(
