@@ -178,6 +178,8 @@ export class Source extends Context.Service<
     /**
      * One request to the API with the token, answering its decoded JSON or a refusal. The answer
      * is collected under `notion.response.bytes`, and under `budget` when the request shares one.
+     * A write's `dispatch` wraps the request, and is handed a 4xx's refusal as soon as its status
+     * line arrives, before the body is read.
      */
     readonly send: (
       key: Redacted.Redacted<string>,
@@ -387,7 +389,7 @@ export const make = Effect.gen(function* () {
   const sendOne = Effect.fn("Notion.send")(function* (
     key: Redacted.Redacted<string>,
     request: HttpClientRequest.HttpClientRequest,
-    options: { readonly budget?: Budget } = {}
+    options: Parameters<Source["Service"]["send"]>[2] = {}
   ) {
     const cap = yield* ContractLimits.get("notion.response.bytes");
     const limit = Math.min(cap, options.budget?.remaining ?? cap);
@@ -424,6 +426,13 @@ export const make = Effect.gen(function* () {
         : status >= 400 && status < 500
           ? "source_unavailable"
           : "too_large";
+    // A 4xx decides a write from its status line, so its dispatch is handed that refusal before
+    // the body is read for details: a body that stalls, overruns or is cut off then can't leave a
+    // write Notion refused unknown.
+    if (options.dispatch !== undefined && status >= 400 && status < 500)
+      yield* Effect.ignore(
+        options.dispatch(Effect.fail(new Refusal({ code: oversized, upstreamStatus: status })))
+      );
     if (Number(response.headers["content-length"]) > limit)
       return yield* new Refusal({ code: oversized, upstreamStatus: status });
     const chunks = yield* response.stream.pipe(
