@@ -22,7 +22,7 @@ import * as Struct from "effect/Struct";
 import { CredentialKeys } from "@patchy/integrations";
 import { layerFromUrl } from "@patchy/sql";
 import { saveModels } from "../connections.js";
-import { readPlan } from "../state.js";
+import { FAKE_PROVIDER, readPlan, sectionOf } from "../state.js";
 import { ids, type Person, publisherToken, type Scenario, seedScenario } from "../scenario.js";
 import type { RunPerson } from "./task.js";
 
@@ -131,13 +131,12 @@ export const sideKeys = Effect.fn("Eval.sideKeys")(function* (clone: string) {
   const path = yield* Path.Path;
   const plan = yield* readPlan(path.join(clone, ".local", "dev"));
   if (Option.isNone(plan)) return yield* new SideNotRunning({ clone });
-  const text = yield* fs
-    .readFileString(path.join(plan.value.stateDir, "dev.env"))
-    .pipe(
-      Effect.catchTag("PlatformError", (error) =>
+  const text = yield* fs.readFileString(path.join(plan.value.stateDir, "dev.env")).pipe(
+    Effect.catchTags({
+      PlatformError: (error) =>
         Effect.fail(error.reason._tag === "NotFound" ? new SideKeysMissing({ clone }) : error)
-      )
-    );
+    })
+  );
   const keys = yield* CredentialKeys.config.pipe(
     Effect.provide(ConfigProvider.layer(ConfigProvider.fromDotEnvContents(text))),
     Effect.flatMap(CredentialKeys.makeFromKeys),
@@ -146,16 +145,18 @@ export const sideKeys = Effect.fn("Eval.sideKeys")(function* (clone: string) {
   return Context.make(CredentialKeys.CredentialKeys, keys);
 });
 
-/** The supervisor's line, in its own `[dev]` voice, naming the fake model provider it started. */
-const FAKE_LINE = /^\S+ \[dev\] fake model provider (\S+)$/gm;
+/** The supervisor's own `[dev]` line naming the fake model provider it started, and its address. */
+const FAKE_LINE = new RegExp(`^\\S+ \\[dev\\] ${FAKE_PROVIDER}(\\S+)$`, "gm");
 
 /**
  * The fake model provider a side's own runner said it started for the running instance, when it
  * is on loopback. The runner that writes this line hands the fake's address to its server, which
  * sends every model call there and stops on an address off loopback (`devModels.ts`): the line,
  * the address and that source came in together. A runner whose instance has the live providers,
- * as Models had before its fake, never writes it. So this line, from the side's own log and never
- * a list of commits, is what lets a side's runs have model roles.
+ * as Models had before its fake, never writes it. The log is appended to across restarts, so only
+ * the running supervisor's part of it counts: the plan's supervisor's, or the last one's. So this
+ * line, from the side's own log and never a list of commits, is what lets a side's runs have
+ * model roles.
  */
 export const sideFake = Effect.fn("Eval.sideFake")(function* (clone: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -165,7 +166,7 @@ export const sideFake = Effect.fn("Eval.sideFake")(function* (clone: string) {
   const log = yield* fs
     .readFileString(path.join(plan.value.stateDir, "dev.log"))
     .pipe(Effect.orElseSucceed(() => ""));
-  const named = [...log.matchAll(FAKE_LINE)].at(-1)?.[1];
+  const named = [...sectionOf(log, plan.value.pids?.supervisor).matchAll(FAKE_LINE)].at(-1)?.[1];
   const url = named === undefined || !URL.canParse(named) ? undefined : new URL(named);
   return url !== undefined && url.protocol === "http:" && url.hostname === "127.0.0.1"
     ? Option.some(url.origin)

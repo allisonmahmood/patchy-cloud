@@ -30,7 +30,7 @@ import { claudeEnv } from "../claudeSignIn.js";
 import { realNode } from "../runtimes.js";
 import { computePlan } from "../plan.js";
 import { loadScenario } from "../scenario.js";
-import { writePlan } from "../state.js";
+import { FAKE_PROVIDER, logLine, writePlan } from "../state.js";
 import { BUILDERS, makeClaudeTally, makeCodexTally, refusalsIn, unwrapShell } from "./builders.js";
 import {
   modelNotes,
@@ -979,6 +979,16 @@ describe("what a run is", () => {
       runs: [scorecardRun({ ...decoded, notes: [note] })]
     });
     expect(markdown).toContain(`| ${before.detail}; ${note} |`);
+    // A long detail is cut on its own, and the note stays whole.
+    const long = scorecardMarkdown({
+      suite: "20261129-abc1234",
+      commit: "def5678abc",
+      base: "abc1234def",
+      startedAt: "2026-11-29T10:00:00.000Z",
+      toolchain: [],
+      runs: [scorecardRun({ ...decoded, detail: "x".repeat(400), notes: [note] })]
+    });
+    expect(long).toContain(`| ${"x".repeat(160)}; ${note} |`);
   });
 
   const log = (overrides: Partial<Parameters<typeof classify>[0]> = {}) => ({
@@ -1437,21 +1447,28 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, NodeCryptography.l
   "a side's model roles",
   (it) => {
     /** A side's clone as its runner leaves it: a plan, and whichever of `files` its state has. */
-    const sideClone = (files: { readonly "dev.env"?: string; readonly "dev.log"?: string }) =>
+    const sideClone = (
+      files: { readonly "dev.env"?: string; readonly "dev.log"?: string },
+      supervisor?: number
+    ) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const clone = yield* fs.makeTempDirectoryScoped();
         const plan = yield* computePlan(clone, () => Effect.succeed(true));
-        yield* writePlan(plan);
+        yield* writePlan(supervisor === undefined ? plan : { ...plan, pids: { supervisor } });
         for (const [name, text] of Object.entries(files))
           yield* fs.writeFileString(path.join(plan.stateDir, name), text);
         return { clone, stateDir: plan.stateDir };
       });
     const ring = keyring();
     const keysFile = `PATCHY_CREDENTIAL_KEYS=${Redacted.value(ring)}\n`;
-    const fakeLine = (url: string) =>
-      `2026-11-29T10:00:00.000Z [dev] supervisor pid=1 worktree=/w\n2026-11-29T10:00:00.100Z [dev] fake model provider ${url}\n`;
+    /** A supervisor's start in a side's log, as the supervisor writes it. */
+    const started = (pid: number) =>
+      logLine("2026-11-29T10:00:00.000Z", "dev", `supervisor pid=${pid} worktree=/w`);
+    /** A supervisor's start and its line naming the fake it started. */
+    const fakeLine = (url: string, pid = 1) =>
+      `${started(pid)}${logLine("2026-11-29T10:00:00.100Z", "dev", `${FAKE_PROVIDER}${url}`)}`;
 
     it.effect("read their keys once from the side's state, and never make them", () =>
       Effect.gen(function* () {
@@ -1485,7 +1502,9 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, NodeCryptography.l
           [fakeLine("http://127.0.0.1:40123"), Option.some("http://127.0.0.1:40123")],
           [fakeLine("http://127.0.0.1:40123/v1"), Option.some("http://127.0.0.1:40123")],
           // A runner from before the fake, whose instance had the live providers, says nothing.
-          ["2026-11-29T10:00:00.000Z [dev] supervisor pid=1 worktree=/w\n", Option.none()],
+          [started(1), Option.none()],
+          // An earlier supervisor's line, in a log appended to since, doesn't speak for this one.
+          [`${fakeLine("http://127.0.0.1:40123", 1)}${started(2)}`, Option.none()],
           [fakeLine("https://api.openai.com"), Option.none()],
           // Only the runner's own voice counts, never a line its server printed.
           [
@@ -1498,8 +1517,23 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, NodeCryptography.l
         }
         const { clone } = yield* sideClone({});
         expect(yield* sideFake(clone)).toEqual(Option.none());
+        // The plan names the running supervisor, whose part of the log alone counts.
+        const log = `${fakeLine("http://127.0.0.1:40123", 1)}${started(2)}`;
+        expect(yield* sideFake((yield* sideClone({ "dev.log": log }, 2)).clone)).toEqual(
+          Option.none()
+        );
+        const current = `${started(1)}${fakeLine("http://127.0.0.1:40124", 2)}`;
+        expect(yield* sideFake((yield* sideClone({ "dev.log": current }, 2)).clone)).toEqual(
+          Option.some("http://127.0.0.1:40124")
+        );
       }).pipe(Effect.scoped)
     );
+
+    it("reads the fake's line in the words and shape the supervisor writes it", () => {
+      expect(
+        logLine("2026-11-29T10:00:00.100Z", "dev", `${FAKE_PROVIDER}http://127.0.0.1:40123`)
+      ).toBe("2026-11-29T10:00:00.100Z [dev] fake model provider http://127.0.0.1:40123\n");
+    });
 
     it.effect(
       "give keys only to a side with Models on whose model calls go to its loopback fake",

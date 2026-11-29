@@ -293,20 +293,25 @@ export const scorecardMarkdown = (card: Scorecard) => {
   lines.push("| Run | Outcome | Checks | Minutes | Notes |", "| --- | --- | --- | --- | --- |");
   for (const run of card.runs) {
     const failedChecks = run.checks.filter((check) => check.status === "fail");
+    // A long detail or a long run of failures is cut on its own, so the harness's notes stay whole.
     const notes = [
-      ...(run.detail === null ? [] : [run.detail]),
+      ...(run.detail === null ? [] : [run.detail.slice(0, 160)]),
       ...(run.notes ?? []),
-      ...failedChecks.map((check) => `${check.name}: ${check.detail ?? ""}`),
-      ...run.judges.flatMap((each) => [
-        ...(each.infra === null ? [] : [`${each.judge}: no verdict, ${each.infra}`]),
-        ...(each.attributionInfra === null
-          ? []
-          : [`${each.judge}: no attribution, ${each.attributionInfra}`])
-      ])
+      [
+        ...failedChecks.map((check) => `${check.name}: ${check.detail ?? ""}`),
+        ...run.judges.flatMap((each) => [
+          ...(each.infra === null ? [] : [`${each.judge}: no verdict, ${each.infra}`]),
+          ...(each.attributionInfra === null
+            ? []
+            : [`${each.judge}: no attribution, ${each.attributionInfra}`])
+        ])
+      ]
+        .join("; ")
+        .slice(0, 240)
     ]
+      .filter((note) => note !== "")
       .join("; ")
-      .replaceAll("|", "\\|")
-      .slice(0, 240);
+      .replaceAll("|", "\\|");
     lines.push(
       `| ${card.base === null ? "" : `${run.side}:`}${run.task}/${run.builder}/${run.repeat} | ${run.outcome}${run.pass ? " ✓" : ""} | ${run.checks.map((check) => mark(check.status)).join("")} | ${fmt(run.log === null ? null : run.log.seconds / 60, 1)} | ${notes} |`
     );
