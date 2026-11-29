@@ -424,6 +424,11 @@ server output; `pnpm dev logs` displays them.
 For PostHog delivery when running the server by hand, set
 `PATCHY_POSTHOG_API_KEY` securely. `PATCHY_POSTHOG_HOST` defaults to
 `https://us.i.posthog.com` and accepts an HTTP(S) collector URL for local checks.
+A collector there must speak PostHog's capture v1: batches arrive as
+`POST /i/v1/analytics/events` with the key as `Authorization: Bearer <key>`, and
+the answer is a 2xx JSON body with a `results` object (`{"results":{}}` accepts
+every event). One written for the older `/batch/` route needs all three; a 2xx
+without `results` counts as undelivered and is not sent again.
 Business events and wide events share one client and one shutdown flush, bounded
 to three seconds. The SDK stops sending half a second before that, so it can log
 how many events it couldn't deliver before the process exits. The worktree runner
