@@ -831,6 +831,89 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
     );
 
     it.effect(
+      "reach Bedrock's Converse path signed for its region, and record which stop refused a call",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const bedrock = yield* scene.connections.connectProvider({
+            ...scene.who,
+            provider: "bedrock",
+            credentials: Models.bedrockCredentials({
+              region: "eu-west-1",
+              accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+              secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+            })
+          });
+          const writing = yield* scene.connections.createRole({
+            ...scene.who,
+            handle: "bedrock-writer",
+            kind: "text",
+            description: "bedrock-writer",
+            providerId: bedrock.id,
+            model: "anthropic.claude-3-sonnet-20240229-v1:0"
+          });
+          // The repo's writer, mapped to the company's Bedrock model.
+          const onBedrock = {
+            ...scene,
+            uses: {
+              ...scene.uses,
+              writer: {
+                kind: "models",
+                handle: "bedrock-writer",
+                id: writing.id,
+                revision: writing.metadataRevision
+              }
+            } satisfies Scene["uses"]
+          };
+          const written = yield* write(onBedrock, scene.keys.owner, "Refund it through Bedrock");
+          assert.include(
+            (written as { readonly text: string }).text,
+            'starting "refund it through bedrock"'
+          );
+          // Converse's path names the model, which Bedrock's body doesn't carry, and the request
+          // goes signed for the key's region, with no other credential.
+          const [sent] = sentWith("Refund it through Bedrock");
+          assert.strictEqual(
+            sent?.path,
+            "/model/anthropic.claude-3-sonnet-20240229-v1%3A0/converse"
+          );
+          assert.match(
+            sent?.authorization ?? "",
+            /^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/\d{8}\/eu-west-1\/bedrock\/aws4_request, SignedHeaders=[a-z0-9;-]+, Signature=[0-9a-f]{64}$/
+          );
+          assert.isUndefined(sent?.apiKey);
+          assert.deepInclude(yield* attempt(scene.owner.user.id), {
+            door: "dev",
+            provider: "bedrock",
+            outcome: "success"
+          });
+          // A guardrail's stop and the content filter's each reach the caller as the model's
+          // refusal, the call sent and the stop unsaid; the dev attempt's record keeps which.
+          for (const [marker, stop] of [
+            ["[fake:refuse]", "guardrail_intervened"],
+            ["[fake:filter]", "content_filtered"]
+          ] as const) {
+            const refused = refusal(
+              yield* Effect.exit(write(onBedrock, scene.keys.owner, `Help with it ${marker}`))
+            );
+            assert.deepStrictEqual(
+              [refused.code, refused.details],
+              ["model_refused", { sent: true }]
+            );
+            assert.notInclude(JSON.stringify(refused), stop);
+            const recorded = yield* attempt(scene.owner.user.id);
+            assert.deepInclude(recorded, {
+              door: "dev",
+              provider: "bedrock",
+              outcome: "failure",
+              code: "model_refused",
+              outcomeDetail: stop
+            });
+          }
+        })
+    );
+
+    it.effect(
       "answer through the generated client, which sends the bearer the endpoint declares",
       () =>
         Effect.gen(function* () {
