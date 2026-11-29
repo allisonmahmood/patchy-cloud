@@ -275,8 +275,15 @@ export class OutputTruncated extends Schema.TaggedError<OutputTruncated>()(
   }
 }
 
-/** The model declined to answer, or the provider's filter stopped it. */
-export class Refused extends Schema.TaggedError<Refused>()("ModelsRefused", { usage: Usage }) {
+/**
+ * The model declined to answer, or the provider's filter stopped it. `stopReason` is the
+ * provider's own word for which stop it was, where it tells two apart (Bedrock's guardrail and its
+ * content filter): for the attempt record's outcome detail, never the page.
+ */
+export class Refused extends Schema.TaggedError<Refused>()("ModelsRefused", {
+  usage: Usage,
+  stopReason: Schema.optionalKey(Schema.Literals(["guardrail_intervened", "content_filtered"]))
+}) {
   readonly code = "model_refused" as const;
   readonly status = 422;
   readonly sent = true;

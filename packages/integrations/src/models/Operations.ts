@@ -52,6 +52,7 @@ const ACTION_MS = registry["tier2.action.deadline"].default;
 
 const isAccessDenied = Schema.is(Runtime.AccessDenied);
 const isInvalidRequest = Schema.is(Errors.InvalidRequest);
+const isRefused = Schema.is(Errors.Refused);
 const isViewerRefusal = Schema.is(ViewerRefusal);
 const strict = { onExcessProperty: "error" } as const;
 const decodeDecide = Schema.decodeUnknownEffect(ModelsDecide, strict);
@@ -335,6 +336,9 @@ export const makeHandlers = Effect.gen(function* () {
                 sent: attempt.sent,
                 ...(Predicate.isObject(error) && typeof error.code === "string"
                   ? { code: error.code }
+                  : {}),
+                ...(isRefused(error) && error.stopReason !== undefined
+                  ? { outcomeDetail: error.stopReason }
                   : {}),
                 ...(usage === undefined
                   ? {}
