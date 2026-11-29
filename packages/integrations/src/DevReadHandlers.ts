@@ -23,20 +23,22 @@ interface Live {
   /** Pidgeon's public union retains its stricter inner-action result decoder. */
   readonly decode?: (args: unknown, value: unknown) => Option.Option<typeof Schema.Json.Type>;
 }
-interface Fixture {
-  readonly fixture: Readonly<Record<string, Runtime.JsonHandler>>;
+/** The integration's own handler for every read in its table; a missing one doesn't compile. */
+interface Fixture<W extends IntegrationWire> {
+  readonly fixture: ReadHandlers<W>;
 }
 const decodeJson = Schema.decodeUnknownOption(Schema.Json);
 
 /** Read registration shared by live forwarding and the integration's existing fixture binding. */
 export const readHandlers = Effect.fn("Integrations.readHandlers")(function* <
   const W extends IntegrationWire,
-  const O extends Live | Fixture
+  const O extends Live | Fixture<W>
 >(wire: W, options: O) {
   const handlers: Record<string, Runtime.JsonHandler> = {};
   if ("fixture" in options) {
+    const fixture: Readonly<Record<string, Runtime.JsonHandler>> = options.fixture;
     for (const row of Object.values(wire.operations)) {
-      if (row.access === "read") handlers[row.op] = options.fixture[row.op]!;
+      if (row.access === "read") handlers[row.op] = fixture[row.op]!;
     }
   } else {
     const http = yield* HttpClient.HttpClient;
@@ -84,5 +86,5 @@ export const readHandlers = Effect.fn("Integrations.readHandlers")(function* <
       );
     }
   }
-  return handlers as O extends Fixture ? ReadHandlers<W> : LiveReadHandlers<W>;
+  return handlers as O extends Fixture<W> ? ReadHandlers<W> : LiveReadHandlers<W>;
 });
