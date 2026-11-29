@@ -897,6 +897,70 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
     );
 
     it.effect(
+      "follows a remap from the next call with no new version, and refuses while paused",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("remap");
+          const store = Option.getOrThrow(
+            yield* Effect.serviceOption(ConnectionStore.ConnectionStore)
+          );
+          const who = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId };
+          const writer = (yield* store.list(who.companyId)).find(
+            (row) => row.handle === "remap-writer"
+          )!;
+          const provider = yield* Provider;
+          /** One text call's answer status, and the provider and model its attempt names. */
+          const called = Effect.fn(function* () {
+            const from = attempts.length;
+            const sent = provider.entries.length;
+            const answered = yield* ask(patch, "generate", "The printer on floor two is out");
+            const [record] = recordsSince(patch.patchId, from);
+            return {
+              answered,
+              reached: provider.entries.length - sent,
+              mapped: [record?.provider, record?.model]
+            };
+          });
+          const before = yield* called();
+          assert.strictEqual(before.answered.status, 200);
+          assert.deepStrictEqual(before.mapped, ["openai", "gpt-5-mini"]);
+
+          // An admin moves the role to another provider: the published version, generated and
+          // stamped before, calls it there from its next call.
+          const claude = yield* store.connectProvider({
+            ...who,
+            provider: "anthropic",
+            handle: "remap-claude",
+            credentials: Redacted.make("sk-ant-fake-provider-key")
+          });
+          yield* store.changeModels({
+            ...who,
+            id: writer.id,
+            change: { kind: "remap", providerId: claude.id, model: "claude-haiku-5-5" }
+          });
+          const moved = yield* called();
+          assert.strictEqual(moved.answered.status, 200);
+          assert.deepStrictEqual(moved.mapped, ["anthropic", "claude-haiku-5-5"]);
+
+          // Paused, its provider or itself, it is refused before anything is sent, as any paused
+          // connection's call is, and answers again once resumed.
+          for (const id of [claude.id, writer.id]) {
+            yield* store.changeModels({ ...who, id, change: { kind: "pause" } });
+            const paused = yield* called();
+            assert.deepInclude(refusal(paused.answered.body) as object, {
+              code: "access_denied",
+              details: { sent: false }
+            });
+            assert.strictEqual(paused.reached, 0);
+            yield* store.changeModels({ ...who, id, change: { kind: "resume" } });
+            const resumed = yield* called();
+            assert.strictEqual(resumed.answered.status, 200);
+          }
+        }),
+      60_000
+    );
+
+    it.effect(
       "hands the page every way a call ends, with its code and whether anything was sent",
       () =>
         Effect.gen(function* () {
