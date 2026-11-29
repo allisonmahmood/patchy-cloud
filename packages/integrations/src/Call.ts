@@ -195,12 +195,15 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   const row = integration.operations[op];
   let planned: Plan | undefined;
   if (row.plan !== undefined) {
+    const revision = target.connection.revision ?? first.metadataRevision;
+    // Snapshots outlive their connection, which `load` just found: a miss is a revision this
+    // connection never had, not a removed connection.
     const snapshot = yield* store
-      .snapshot(target.companyId, first.id, target.connection.revision ?? first.metadataRevision)
+      .snapshot(target.companyId, first.id, revision)
       .pipe(
         Effect.mapError((cause) =>
           cause._tag === "ConnectionNotFound"
-            ? new Access.ConnectionRemoved(fields)
+            ? new Access.RevisionNotFound({ ...fields, revision })
             : new Runtime.SourceUnavailable({ cause })
         )
       );

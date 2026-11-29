@@ -258,6 +258,47 @@ it.layer(services)("shared read admission", (it) => {
     })
   );
 
+  it.effect("a snapshot revision the connection never had isn't a removed connection", () =>
+    Effect.gen(function* () {
+      const base = yield* ConnectionStore.ConnectionStore.pipe(
+        Effect.provide(ConnectionStoreDev.layer())
+      );
+      const store = ConnectionStore.ConnectionStore.of({
+        ...base,
+        get: () => Effect.succeed(attio),
+        snapshot: (companyId, id, revision) =>
+          Effect.fail(
+            new ConnectionStore.ConnectionNotFound({ companyId, lookup: { id, revision } })
+          )
+      });
+      const failure = yield* Call.run(
+        Attio.callDefinition,
+        "listMembers",
+        {
+          companyId: fields.companyId,
+          connection: { id: fields.id, handle: fields.handle, revision: 7 },
+          deadline: 60_000,
+          recheck: Effect.void
+        },
+        {},
+        {
+          companyId: fields.companyId,
+          patchId: null,
+          deadline: 60_000,
+          door: "dev",
+          alias: fields.handle
+        }
+      ).pipe(
+        Effect.provideService(ConnectionStore.ConnectionStore, store),
+        Effect.flip,
+        Effect.map(Runtime.toFailure)
+      );
+      assert.strictEqual(failure.code, "access_denied");
+      assert.isUndefined(failure.details?.reason);
+      assert.include(failure.error, "has no snapshot at the revision this repo was generated from");
+    })
+  );
+
   for (const provider of cases) {
     for (const door of ["dev", "published"] as const) {
       it.effect(
