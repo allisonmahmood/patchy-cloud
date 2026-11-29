@@ -8,14 +8,9 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import type * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as Source from "./Source.js";
-import {
-  execute,
-  fakeSource,
-  planCreate,
-  planRestore,
-  planTrash,
-  planUpdate
-} from "./EnvelopeTest.js";
+import { execute, fakeSource } from "./EnvelopeTest.js";
+import { planCreate, planUpdate, planTrash, planRestore } from "./Writes.js";
+import { Runtime } from "@patchy/runtime/core";
 
 const id = (suffix: number) => `00000000-0000-4000-8000-${suffix.toString(16).padStart(12, "0")}`;
 const sourceId = id(1);
@@ -178,15 +173,10 @@ it.effect("trashes and restores a row of this data source", () =>
 
 it.effect("refuses an option this version doesn't know, naming the ones it does", () =>
   Effect.gen(function* () {
-    const fake = notion(() => assert.fail("Unknown option sent a request"));
-    const refused = yield* (yield* create({ Status: "Doing" }))(fake.send).pipe(Effect.flip);
-    assert.equal(refused.code, "invalid_request");
-    assert.deepEqual(refused.details, {
-      property: "Status",
-      knownOptions: ["To do", "Done"],
-      applied: false
-    });
-    assert.deepEqual(fake.sent(), []);
+    const refused = yield* create({ Status: "Doing" }).pipe(Effect.flip);
+    if (!(refused instanceof Source.Refusal)) return assert.fail("Expected a Notion refusal");
+    assert.include(refused, { code: "invalid_request", property: "Status" });
+    assert.deepEqual(refused.knownOptions, ["To do", "Done"]);
   })
 );
 
@@ -197,12 +187,7 @@ it.effect("refuses a read-only property and an overlong value before planning a 
       { Link: `https://${"x".repeat(2000)}` }
     ];
     for (const properties of refusals)
-      assert.equal(
-        (yield* (yield* create(properties))(
-          notion(() => assert.fail("Invalid property sent")).send
-        ).pipe(Effect.flip)).code,
-        "invalid_request"
-      );
+      assert.instanceOf(yield* create(properties).pipe(Effect.flip), Runtime.InvalidRequest);
   })
 );
 
@@ -236,7 +221,7 @@ it.effect("refuses a relation to a data source no longer shared, with nothing wr
     const execute = yield* create({ Project: [rowId] });
     const error = yield* execute(fake.send).pipe(Effect.flip);
     assert.equal(error.code, "not_found");
-    assert.deepEqual(error.details, { dataSource: "Projects", applied: false });
+    assert.equal(error.dataSource, "Projects");
     assert.deepEqual(fake.sent(), [`GET /data_sources/${projectsId}`]);
   })
 );

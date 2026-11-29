@@ -189,7 +189,7 @@ const write = <A>(
   send: Send,
   request: HttpClientRequest.HttpClientRequest,
   read: (body: unknown) => Effect.Effect<A, Refusal>
-) => send(request).pipe(Effect.flatMap(read), Effect.mapError(afterWrite));
+) => send(request, true).pipe(Effect.flatMap(read), Effect.mapError(afterWrite));
 
 /** A row in the data source, answering its id and URL. */
 export const planCreate = Effect.fnUntraced(function* (

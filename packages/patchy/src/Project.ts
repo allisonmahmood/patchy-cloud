@@ -12,7 +12,6 @@ import {
   DefinitionName,
   DescriptionText,
   Generated,
-  integrations,
   IsoTimestamp,
   Manifest,
   normalizeDescriptionText,
@@ -146,7 +145,15 @@ export const manifestFile = (manifest: typeof Manifest.Type) => json(encodeManif
 type Change = typeof changeSchema.Type;
 
 /** The integrations `patchy add <integration>/<handle>` declares, as their pages name them. */
-const connectionKinds = integrations.filter((kind) => kind !== "models");
+const connectionKinds = [
+  "postgres",
+  "posthog",
+  "pidgeon",
+  "attio",
+  "imap",
+  "github",
+  "notion"
+] as const;
 const connectionLabels: { readonly [K in (typeof connectionKinds)[number]]: string } = {
   postgres: "Postgres",
   posthog: "PostHog",

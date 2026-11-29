@@ -35,7 +35,8 @@ type Property = DataSource["properties"][number];
 type Row = NotionListOutput["rows"][number];
 /** One request with the call's token, within its byte budget. */
 export type Send = (
-  request: HttpClientRequest.HttpClientRequest
+  request: HttpClientRequest.HttpClientRequest,
+  mutation?: true
 ) => Effect.Effect<unknown, Refusal>;
 /**
  * A call checked against its snapshot, ready to send. Bad arguments fail `invalid_request` with

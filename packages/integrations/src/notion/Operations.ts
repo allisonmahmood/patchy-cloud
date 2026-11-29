@@ -15,8 +15,8 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Call from "../Call.js";
 import * as ConnectionStore from "../ConnectionStore.js";
-import { type Send, planList, planGet, planMarkdown, planSearch, planPeople } from "./Reads.js";
 import * as Reads from "./Reads.js";
+import type { Send } from "./Reads.js";
 import * as DevHandlers from "../DevHandlers.js";
 import type * as DevDoor from "../DevDoor.js";
 import { type DeclarationMetadata } from "@patchy/api";
@@ -58,12 +58,6 @@ const decided = (error: Source.Refusal) =>
     error.code
   ) ||
   (error.upstreamStatus !== undefined && error.upstreamStatus >= 300 && error.upstreamStatus < 500);
-const plans = {
-  create: Writes.planCreate,
-  update: Writes.planUpdate,
-  trash: Writes.planTrash,
-  restore: Writes.planRestore
-};
 const label = (value: unknown): string | null =>
   typeof value === "string" && /^[\p{L}\p{N}_ -]{1,80}$/u.test(value) ? value : null;
 const isId = Schema.is(NotionWriteId);
@@ -126,11 +120,27 @@ const simulatedInput = <I>(snapshot: NotionSnapshot, input: I): I => {
       : {})
   };
 };
-function readRow<N extends NotionRead, I, A>(
+type Operation = keyof typeof wire.operations;
+type Inputs = { readonly [N in Operation]: (typeof wire.operations)[N]["input"]["Type"] };
+type Rows = Call.Rows<
+  typeof wire,
+  Connection,
+  Credentials,
+  Send,
+  Failure,
+  never,
+  NotionSnapshot,
+  Plan
+>;
+type Planner<N extends Operation> = (
+  snapshot: NotionSnapshot,
+  input: Inputs[N]
+) => Effect.Effect<Plan, Failure>;
+const row = <N extends Operation>(
   name: N,
-  plan: Reads.Plan<I, A>
-): Call.Row<Connection, Credentials, Send, I, Failure, never, Plan> {
-  return Call.read<Connection, Credentials, Send, I, Failure, never, Plan>({
+  plan: Planner<N>
+): Call.Row<Connection, Credentials, Send, Inputs[N], Failure, never, Plan> =>
+  Call.read({
     output: wire.operations[name].output,
     plan: (stored, input) =>
       stored.integration === "notion"
@@ -140,54 +150,28 @@ function readRow<N extends NotionRead, I, A>(
     failure,
     recent: recent(name)
   });
-}
-export const operations: Call.Rows<
-  typeof wire,
-  Connection,
-  Credentials,
-  Send,
-  Failure,
-  never,
-  NotionSnapshot,
-  Plan
-> = {
-  listRows: readRow("listRows", planList),
-  getRow: readRow("getRow", planGet),
-  markdown: readRow("markdown", planMarkdown),
-  search: readRow("search", planSearch),
-  listPeople: readRow("listPeople", planPeople),
-  create: makeRow("create"),
-  update: makeRow("update"),
-  trash: makeRow("trash"),
-  restore: makeRow("restore")
+const write = <N extends NotionWrite>(name: N, plan: Planner<N>) => ({
+  ...row(name, plan),
+  simulate: (snapshot: NotionSnapshot, input: Inputs[N]) =>
+    Effect.gen(function* () {
+      yield* plan(snapshot, simulatedInput(snapshot, input));
+      if (name === "create")
+        return { id: `dev_${yield* (yield* Cryptography.Cryptography).randomUUID}`, url: "" };
+      if (!("id" in input)) return yield* new Runtime.InvalidRequest({});
+      return name === "update" ? { id: input.id } : { id: input.id, inTrash: name === "trash" };
+    })
+});
+export const operations: Rows = {
+  listRows: row("listRows", Reads.planList),
+  getRow: row("getRow", Reads.planGet),
+  markdown: row("markdown", Reads.planMarkdown),
+  search: row("search", Reads.planSearch),
+  listPeople: row("listPeople", Reads.planPeople),
+  create: write("create", Writes.planCreate),
+  update: write("update", Writes.planUpdate),
+  trash: write("trash", Writes.planTrash),
+  restore: write("restore", Writes.planRestore)
 };
-function makeRow<P extends NotionWrite>(
-  name: P
-): Call.Rows<typeof wire, Connection, Credentials, Send, Failure, never, NotionSnapshot, Plan>[P] {
-  const entry = wire.operations[name];
-  const plan = plans[name] as (
-    snapshot: NotionSnapshot,
-    input: typeof entry.input.Type
-  ) => Effect.Effect<Plan, Failure>;
-  return Call.write({
-    output: entry.output,
-    plan: (stored, input) =>
-      stored.integration === "notion"
-        ? plan(stored.snapshot, input)
-        : Effect.fail(new Runtime.InvalidRequest({})),
-    run: (held, _input, _context, execute) => execute(held.session),
-    failure,
-    recent: recent(name),
-    simulate: (snapshot, input) =>
-      Effect.gen(function* () {
-        yield* plan(snapshot, simulatedInput(snapshot, input));
-        if (name === "create")
-          return { id: `dev_${yield* (yield* Cryptography.Cryptography).randomUUID}`, url: "" };
-        if (!("id" in input)) return yield* new Runtime.InvalidRequest({});
-        return name === "update" ? { id: input.id } : { id: input.id, inTrash: name === "trash" };
-      })
-  });
-}
 export const callDefinition: Call.Integration<
   typeof wire,
   Connection,
@@ -218,20 +202,20 @@ export const callDefinition: Call.Integration<
           )(effect)
           .pipe(Effect.mapError((error) => (isRefusal(error) ? failure(error) : error))),
       (connection) => connection.display.botId,
-      (admitted) => (request) =>
+      (admitted) => (request, mutation) =>
         Effect.gen(function* () {
           const credentials = yield* admitted.credentials;
           return yield* source.send(Redacted.make(credentials.key), request, {
             deadline,
             budget,
-            ...(request.method === "GET" || (request.method === "POST" && request.url !== "/pages")
-              ? {}
-              : {
+            ...(mutation === true
+              ? {
                   dispatch: (attempt: Effect.Effect<unknown, Source.Refusal>) =>
                     WriteDispatch.once(attempt, { decided }).pipe(
                       Effect.provideService(Binding.Binding, Option.getOrThrow(binding))
                     )
-                })
+                }
+              : {})
           });
         }).pipe(
           Effect.mapError((error) =>
@@ -245,7 +229,6 @@ export const callDefinition: Call.Integration<
   })
 };
 
-export const integration = callDefinition;
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "NotionConnectionNotDeclared",
   {}
