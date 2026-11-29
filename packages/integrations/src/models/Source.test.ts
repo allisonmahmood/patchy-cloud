@@ -10,6 +10,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { NodeCryptography } from "@patchy/core";
 import * as Errors from "./Errors.js";
 import * as Source from "./Source.js";
 
@@ -89,7 +90,13 @@ const provider = (answer: (sent: Sent) => Response | "hang") => {
       return HttpClientResponse.fromWeb(request, reply);
     })
   );
-  return { sent, source: Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client)) };
+  return {
+    sent,
+    source: Source.make.pipe(
+      Effect.provideService(HttpClient.HttpClient, client),
+      Effect.provide(NodeCryptography.layer)
+    )
+  };
 };
 
 const target: Source.Target = { provider: "openai", model: "gpt-test" };
@@ -741,7 +748,10 @@ describe("OpenAI calls at their edges", () => {
           );
         })
       );
-      const source = yield* Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client));
+      const source = yield* Source.make.pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provide(NodeCryptography.layer)
+      );
       const error = failed(
         yield* Effect.exit(source.generate(target, generateArgs(), yield* dispatch()))
       );
@@ -835,7 +845,10 @@ describe("OpenAI calls at their edges", () => {
           return Object.create(real, { status: { value: 103 } }) as typeof real;
         })
       );
-      const source = yield* Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client));
+      const source = yield* Source.make.pipe(
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.provide(NodeCryptography.layer)
+      );
       const error = failed(
         yield* Effect.exit(source.generate(target, generateArgs(), yield* dispatch()))
       );
@@ -944,7 +957,7 @@ describe("OpenAI's transport", () => {
       const address = server.address();
       const port = typeof address === "object" && address !== null ? address.port : 0;
       const source = yield* Source.makeAt(`http://127.0.0.1:${port}`).pipe(
-        Effect.provide(FetchHttpClient.layer)
+        Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
       );
       const error = failed(
         yield* Effect.exit(source.generate(target, generateArgs(), yield* dispatch()))
@@ -974,7 +987,7 @@ describe("OpenAI's transport", () => {
         });
       });
       const source = yield* Source.makeAt(`http://127.0.0.1:${port}`).pipe(
-        Effect.provide(FetchHttpClient.layer)
+        Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
       );
       const call = yield* dispatch();
       const error = failed(yield* Effect.exit(source.generate(target, generateArgs(), call)));
@@ -1010,7 +1023,8 @@ describe("OpenAI's transport", () => {
             )
           );
           const source = yield* Source.make.pipe(
-            Effect.provideService(HttpClient.HttpClient, client)
+            Effect.provideService(HttpClient.HttpClient, client),
+            Effect.provide(NodeCryptography.layer)
           );
           const call = yield* dispatch();
           const error = failed(yield* Effect.exit(source.generate(target, generateArgs(), call)));

@@ -99,9 +99,16 @@ const decided = json({
 });
 
 /** A scripted provider: answers by path, holds a call whose input says `hold`. */
-/** A scripted provider: answers by path, holds a call, or drops the connection once it is sent. */
+/**
+ * A scripted provider: answers by path, holds a call, or drops the connection once it is sent;
+ * it may answer from the request's `authorization` too.
+ */
 const scripted = (
-  answer: (path: string, body: Record<string, unknown>) => Response | "hang" | "reset"
+  answer: (
+    path: string,
+    body: Record<string, unknown>,
+    authorization: string | undefined
+  ) => Response | "hang" | "reset"
 ) => {
   const sent: Array<{
     readonly path: string;
@@ -118,7 +125,7 @@ const scripted = (
         authorization: request.headers["authorization"],
         apiKey: request.headers["api-key"]
       });
-      const reply = answer(url.pathname, body);
+      const reply = answer(url.pathname, body, request.headers["authorization"]);
       if (reply === "hang") return yield* Effect.never;
       if (reply === "reset")
         return yield* new HttpClientError.HttpClientError({
@@ -135,12 +142,17 @@ const ordinary = scripted((path, body) =>
 );
 
 let companies = 0;
+/** The AWS access key id the Bedrock provider signs with, beside `KEY` as its secret. */
+const ACCESS_KEY_ID = "AKIAIOSFODNN7EXAMPLE";
 /**
  * A company with an OpenAI key, a decision role and a text role, and a patch declaring both; with
- * `writer` Anthropic, Azure OpenAI or OpenRouter, the text role is on that provider's key instead.
+ * `writer` Anthropic, Azure OpenAI, Bedrock or OpenRouter, the text role is on that provider's key
+ * instead.
  */
 const setup = Effect.fn(function* (
-  options: { readonly writer?: "openai" | "anthropic" | "azure-openai" | "openrouter" } = {}
+  options: {
+    readonly writer?: "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter";
+  } = {}
 ) {
   const owner = yield* Pages.createCompany(`models-ops-${++companies}`);
   const store = yield* ConnectionStore.ConnectionStore;
@@ -164,13 +176,23 @@ const setup = Effect.fn(function* (
             provider: "azure-openai",
             credentials: Models.azureCredentials({ resource: "ops-resource", key: KEY })
           })
-        : options.writer === "openrouter"
+        : options.writer === "bedrock"
           ? yield* store.connectProvider({
               ...who,
-              provider: "openrouter",
-              credentials: Redacted.make(KEY)
+              provider: "bedrock",
+              credentials: Models.bedrockCredentials({
+                region: "eu-west-1",
+                accessKeyId: ACCESS_KEY_ID,
+                secretAccessKey: KEY
+              })
             })
-          : undefined;
+          : options.writer === "openrouter"
+            ? yield* store.connectProvider({
+                ...who,
+                provider: "openrouter",
+                credentials: Redacted.make(KEY)
+              })
+            : undefined;
   const role = (handle: string, kind: "decision" | "text") =>
     store.createRole({
       ...who,
@@ -185,9 +207,11 @@ const setup = Effect.fn(function* (
             ? "gpt-test"
             : options.writer === "azure-openai"
               ? "ops-writer"
-              : options.writer === "openrouter"
-                ? "openai/ops-writer"
-                : "claude-haiku-5-5"
+              : options.writer === "bedrock"
+                ? "anthropic.claude-3-sonnet-20240229-v1:0"
+                : options.writer === "openrouter"
+                  ? "openai/ops-writer"
+                  : "claude-haiku-5-5"
     });
   const triage = yield* role("triage", "decision");
   const writer = yield* role("writer", "text");
@@ -702,6 +726,130 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
           }
         })
     );
+
+  it.effect(
+    "keep the secret, its signature and the input out of events, logs, spans and every refusal, on bedrock",
+    () =>
+      Effect.gen(function* () {
+        events.length = 0;
+        const scene = yield* setup({ writer: "bedrock" });
+        const logs: string[] = [];
+        const spans: Tracer.NativeSpan[] = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          }
+        });
+        // A 403 that echoes the secret, the request's signature and the whole request.
+        const echoing = scripted(
+          (_, body, authorization) =>
+            new Response(
+              JSON.stringify({
+                message: `Signature ${authorization} for secret ${KEY} over ${JSON.stringify(body)}`
+              }),
+              {
+                status: 403,
+                headers: {
+                  "content-type": "application/json",
+                  "x-amzn-errortype": "SignatureDoesNotMatch"
+                }
+              }
+            )
+        );
+        const made = yield* handlers(echoing);
+        const failure = refusal(
+          yield* Effect.exit(
+            call(made, "models.generate", generateArgs(), scene.binding()).pipe(
+              Effect.withTracer(tracer),
+              Effect.provide(
+                Logger.layer(
+                  [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                  { mergeWithExisting: true }
+                )
+              )
+            )
+          )
+        );
+        assert.strictEqual(failure.code, "source_unavailable");
+        assert.deepStrictEqual(failure.details, {
+          sent: true,
+          reason: "key",
+          upstreamStatus: 403
+        });
+        const authorization = echoing.sent[0]?.authorization ?? "";
+        assert.match(
+          authorization,
+          /^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/\d{8}\/eu-west-1\/bedrock\/aws4_request, /
+        );
+        const signature = /Signature=([0-9a-f]{64})$/.exec(authorization)![1]!;
+        yield* settled;
+        assert.deepStrictEqual(
+          modelEvents()
+            .filter((event) => event.companyId === scene.who.companyId)
+            .map((event) => [event.provider, event.outcome, event.sent]),
+          [["bedrock", "failure", true]]
+        );
+        const said = [
+          JSON.stringify(failure),
+          ...modelEvents().map((event) => JSON.stringify(event)),
+          ...logs,
+          ...spans.map((span) =>
+            JSON.stringify({
+              name: span.name,
+              attributes: [...span.attributes],
+              events: span.events,
+              status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+            })
+          )
+        ];
+        assert.isAbove(said.length, 1);
+        for (const line of said)
+          for (const secret of [KEY, signature, ACCESS_KEY_ID, INPUT])
+            assert.notInclude(line, secret);
+      })
+  );
+
+  it.effect(
+    "record a guardrail's or the content filter's stop as the attempt's outcome detail, never its words",
+    () =>
+      Effect.gen(function* () {
+        events.length = 0;
+        const scene = yield* setup({ writer: "bedrock" });
+        for (const stop of ["guardrail_intervened", "content_filtered"] as const) {
+          const stopped = scripted(() =>
+            json({
+              output: {
+                message: { role: "assistant", content: [{ text: "BLOCKED-MESSAGE-MARKER" }] }
+              },
+              stopReason: stop,
+              usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+              metrics: { latencyMs: 1 }
+            })
+          );
+          const failure = refusal(
+            yield* Effect.exit(
+              call(yield* handlers(stopped), "models.generate", generateArgs(), scene.binding())
+            )
+          );
+          assert.strictEqual(failure.code, "model_refused", stop);
+          assert.deepStrictEqual(failure.details, { sent: true }, stop);
+          assert.notInclude(JSON.stringify(failure), stop);
+          assert.notInclude(JSON.stringify(failure), "BLOCKED-MESSAGE-MARKER");
+        }
+        yield* settled;
+        const records = modelEvents().filter((event) => event.companyId === scene.who.companyId);
+        assert.deepStrictEqual(
+          records.map((event) => [event.code, event.outcomeDetail, event.inputTokens]),
+          [
+            ["model_refused", "guardrail_intervened", 0],
+            ["model_refused", "content_filtered", 0]
+          ]
+        );
+        assert.notInclude(JSON.stringify(records), "BLOCKED-MESSAGE-MARKER");
+      })
+  );
 
   /** A final check whose authorization lands `change` while it runs, then approves the viewer. */
   const landing = (

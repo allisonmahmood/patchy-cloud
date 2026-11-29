@@ -5,6 +5,7 @@
  */
 import { assert, describe, it } from "@effect/vitest";
 import type { ModelsDecideArgs, ModelsGenerateArgs, ModelUsage } from "@patchy/api";
+import { NodeCryptography } from "@patchy/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -93,7 +94,13 @@ const provider = (answer: (sent: Sent) => Response | "hang") => {
       return HttpClientResponse.fromWeb(request, reply);
     })
   );
-  return { sent, source: Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client)) };
+  return {
+    sent,
+    source: Source.make.pipe(
+      Effect.provideService(HttpClient.HttpClient, client),
+      Effect.provide(NodeCryptography.layer)
+    )
+  };
 };
 
 /** A role's model on OpenRouter is its author and slug. */
@@ -1530,7 +1537,9 @@ describe("OpenRouter at the fake", () => {
     () =>
       Effect.gen(function* () {
         const fake = yield* Fake.start();
-        const source = yield* Source.makeAt(fake.url).pipe(Effect.provide(FetchHttpClient.layer));
+        const source = yield* Source.makeAt(fake.url).pipe(
+          Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
+        );
         const ask = (text: string, args: Partial<typeof ModelsGenerateArgs.Type> = {}) =>
           Effect.flatMap(dispatch(), (call) =>
             Effect.exit(source.generate(target, generateArgs({ input: text, ...args }), call))
@@ -1583,7 +1592,9 @@ describe("OpenRouter at the fake", () => {
     () =>
       Effect.gen(function* () {
         const fake = yield* Fake.start();
-        const source = yield* Source.makeAt(fake.url).pipe(Effect.provide(FetchHttpClient.layer));
+        const source = yield* Source.makeAt(fake.url).pipe(
+          Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
+        );
         const decide = (input: string) =>
           Effect.flatMap(dispatch(), (call) =>
             Effect.exit(source.decide(deciding, { ...decideArgs, input }, call))

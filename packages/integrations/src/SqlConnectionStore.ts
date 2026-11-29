@@ -2514,8 +2514,12 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     const connectProvider = Effect.fn("ConnectionStore.connectProvider")(
       function* (input: ConnectionStore.ProviderInput, report?: ConnectionStore.ModelsReport) {
         if (!providerKinds.includes(input.provider)) return yield* new ModelsUnavailable({});
-        if (!Models.takes(input.provider, input.credentials))
-          return yield* new InvalidProviderCredentials({ provider: input.provider });
+        const problem = Models.credentialsProblem(input.provider, input.credentials);
+        if (problem !== undefined)
+          return yield* new InvalidProviderCredentials({
+            provider: input.provider,
+            reason: problem
+          });
         const handle = input.handle ?? "main";
         if (!Companies.isHandle(handle)) return yield* new InvalidConnectionHandle({});
         const id = yield* cryptography.internalId("conn");
@@ -2617,9 +2621,13 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         const encrypted =
           change.kind === "replaceKey"
             ? yield* Effect.gen(function* () {
-                const integration = (yield* providerOf(input)).integration;
-                if (!Models.takes(integration, change.credentials))
-                  return yield* new InvalidProviderCredentials({ provider: integration });
+                const { integration } = yield* providerOf(input);
+                const problem = Models.credentialsProblem(integration, change.credentials);
+                if (problem !== undefined)
+                  return yield* new InvalidProviderCredentials({
+                    provider: integration,
+                    reason: problem
+                  });
                 return yield* keys.encrypt({ ...input, integration }, change.credentials);
               })
             : undefined;

@@ -157,6 +157,9 @@ it.layer(Platform)("scenarios", (it) => {
         // On Azure OpenAI a decision role names the admin's own deployment.
         yield* write("azure", "juniper-decider", "azure-openai");
         expect((yield* loadScenario(root, "azure")).scenario.models).toHaveLength(1);
+        yield* write("aws", "gpt-6-luna", "bedrock");
+        const converse = yield* Effect.flip(loadScenario(root, "aws"));
+        expect(converse.message).toContain("on bedrock, which has no decision models");
         // On OpenRouter any decision model by its author and slug, and nothing the store refuses.
         yield* write("router", "typesafe/jev-1.14", "openrouter");
         expect((yield* loadScenario(root, "router")).scenario.models).toHaveLength(1);

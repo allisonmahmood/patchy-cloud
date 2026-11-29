@@ -5,6 +5,7 @@
  */
 import { assert, describe, it } from "@effect/vitest";
 import type { HandlerSchema, ModelsDecideArgs, ModelsGenerateArgs, ModelUsage } from "@patchy/api";
+import { NodeCryptography } from "@patchy/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -118,7 +119,13 @@ const provider = (answer: (sent: Sent) => Response | "hang") => {
       return HttpClientResponse.fromWeb(request, reply);
     })
   );
-  return { sent, source: Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client)) };
+  return {
+    sent,
+    source: Source.make.pipe(
+      Effect.provideService(HttpClient.HttpClient, client),
+      Effect.provide(NodeCryptography.layer)
+    )
+  };
 };
 
 /** A role's model on Azure is its deployment's name, which the admin chose. */
@@ -1269,7 +1276,9 @@ describe("Azure OpenAI at the fake", () => {
   it.live("answers at the fake's Azure path through the real fetch, its key in api-key alone", () =>
     Effect.gen(function* () {
       const fake = yield* Fake.start();
-      const source = yield* Source.makeAt(fake.url).pipe(Effect.provide(FetchHttpClient.layer));
+      const source = yield* Source.makeAt(fake.url).pipe(
+        Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
+      );
       const ask = (text: string) =>
         Effect.flatMap(dispatch(), (call) =>
           Effect.exit(source.generate(target, generateArgs({ input: text }), call))
@@ -1305,7 +1314,9 @@ describe("Azure OpenAI at the fake", () => {
   it.live("decides at the fake's Azure path through the real fetch, its key in api-key alone", () =>
     Effect.gen(function* () {
       const fake = yield* Fake.start();
-      const source = yield* Source.makeAt(fake.url).pipe(Effect.provide(FetchHttpClient.layer));
+      const source = yield* Source.makeAt(fake.url).pipe(
+        Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
+      );
       const decide = (input: string) =>
         Effect.flatMap(dispatch(), (call) =>
           Effect.exit(source.decide(deciding, { ...decideArgs, input }, call))

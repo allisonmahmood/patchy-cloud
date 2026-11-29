@@ -433,7 +433,8 @@ export const modelRoleId = (scenario: Scenario, role: ModelRole) =>
 /**
  * Saves the scenario's providers, one `main` of each type its model roles name, with invented keys
  * sealed by the instance's own keys, an Azure OpenAI one with an invented resource's name beside
- * it, and each role on its provider, the rows the store's connect and create write. A row already
+ * it, a Bedrock one in `us-east-1` with AWS's example access key id, and each role on its
+ * provider, the rows the store's connect and create write. A row already
  * saved under its id is left be, so a resumed `up` changes nothing.
  */
 export const saveModels = Effect.fn("saveModels")(
@@ -452,7 +453,13 @@ export const saveModels = Effect.fn("saveModels")(
         { companyId, id: providerId, integration: provider },
         provider === "azure-openai"
           ? Models.azureCredentials({ resource: `${scenario.company.handle}-dev`, key })
-          : Redacted.make(key)
+          : provider === "bedrock"
+            ? Models.bedrockCredentials({
+                region: "us-east-1",
+                accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+                secretAccessKey: key
+              })
+            : Redacted.make(key)
       );
       yield* sql`INSERT INTO connections
         (id, company_id, integration, handle, description, mode, status, display, credentials,

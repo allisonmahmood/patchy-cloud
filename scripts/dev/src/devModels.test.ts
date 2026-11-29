@@ -1,5 +1,6 @@
 // @effect-diagnostics globalFetch:off -- the test watches the process's own fetch, which a source would use.
 import { assert, it } from "@effect/vitest";
+import { NodeCryptography } from "@patchy/core";
 import { Models, ModelsSource } from "@patchy/integrations";
 import * as FakeModels from "@patchy/integrations/models-fake";
 import * as Clock from "effect/Clock";
@@ -89,6 +90,24 @@ const call = (env: Record<string, string>) =>
         onResource
       )
     );
+    // Bedrock's stored credentials are its region and access key, AWS's documented example.
+    const signed = {
+      ...dispatch,
+      beforeSend: Effect.succeed(
+        Models.bedrockCredentials({
+          region: "us-east-1",
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        })
+      )
+    };
+    const conversed = yield* Effect.exit(
+      source.generate(
+        { provider: "bedrock", model: "anthropic.claude-3-sonnet-20240229-v1:0" },
+        { input: "hello", maxOutputTokens: 16 },
+        signed
+      )
+    );
     // OpenRouter names a model by its author and slug.
     const routed = yield* Effect.exit(
       source.generate(
@@ -110,13 +129,19 @@ const call = (env: Record<string, string>) =>
       decided,
       resourced,
       resourceDecided,
+      conversed,
       routed,
       routeDecided,
       sent: dispatch.attempt.sent
     };
   }).pipe(
     Effect.provide(
-      devModels.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))))
+      devModels.pipe(
+        Layer.provide([
+          ConfigProvider.layer(ConfigProvider.fromUnknown(env)),
+          NodeCryptography.layer
+        ])
+      )
     )
   );
 
@@ -131,6 +156,7 @@ it.effect("without the fake's address, a dev instance's model calls go nowhere",
       value.decided,
       value.resourced,
       value.resourceDecided,
+      value.conversed,
       value.routed,
       value.routeDecided
     ];
@@ -154,13 +180,15 @@ it.effect("with an address off loopback, a dev instance doesn't start its model 
 it.effect("with the fake's loopback address, a dev instance calls only that", () =>
   Effect.gen(function* () {
     const { seen } = yield* watchingFetch(call({ PATCHY_DEV_MODELS_URL: "http://127.0.0.1:9" }));
-    // One request per call, each at its provider's documented path under the loopback origin.
+    // One request per call, each at its provider's documented path under the loopback origin,
+    // Bedrock's whatever its region.
     assert.deepStrictEqual(seen, [
       "http://127.0.0.1:9/v1/responses",
       "http://127.0.0.1:9/v1/messages",
       "http://127.0.0.1:9/v1/decisions",
       "http://127.0.0.1:9/openai/v1/responses",
       "http://127.0.0.1:9/openai/v1/decisions",
+      "http://127.0.0.1:9/model/anthropic.claude-3-sonnet-20240229-v1%3A0/converse",
       "http://127.0.0.1:9/api/v1/chat/completions",
       "http://127.0.0.1:9/api/alpha/decisions"
     ]);
@@ -204,6 +232,21 @@ it.effect(
         assert.include(entry.headers, "api-key");
         assert.notInclude(entry.headers, "authorization");
       }
+    }).pipe(Effect.scoped)
+);
+
+it.effect(
+  "with the fake running, a dev instance's Bedrock call answers from Converse, signed",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* FakeModels.start();
+      const value = yield* call({ PATCHY_DEV_MODELS_URL: fake.url });
+      assert.isTrue(Exit.isSuccess(value.conversed), String(value.conversed));
+      if (Exit.isSuccess(value.conversed))
+        assert.deepInclude(value.conversed.value, { text: 'Read 1 words, starting "hello".' });
+      const converse = fake.entries.find((entry) => entry.path.endsWith("/converse"));
+      assert.strictEqual(converse?.status, 200);
+      assert.includeMembers([...converse!.headers], ["authorization", "x-amz-date"]);
     }).pipe(Effect.scoped)
 );
 

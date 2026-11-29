@@ -30,6 +30,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@effect/ai-amazon-bedrock": "catalog:",
     "@effect/ai-anthropic": "catalog:",
     "@effect/ai-openai": "catalog:",
     "@effect/ai-openai-compat": "catalog:",

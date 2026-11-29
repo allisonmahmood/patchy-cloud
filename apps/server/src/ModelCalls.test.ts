@@ -2,9 +2,9 @@
  * Model calls end to end: a published tier 2 action on the development executor's own workerd,
  * its callbacks through the execution process's proxy to the host's gateway, the two checks and
  * the host's queue, to the fake provider and back, and every way a call ends reaching the page's
- * call with its code, on OpenAI, Azure OpenAI and OpenRouter and, for text, on Anthropic. The
- * action's deadline is six seconds here, so the cut-off and the pre-send floor are reached in
- * moments.
+ * call with its code, on OpenAI, Azure OpenAI and OpenRouter and, for text, on Anthropic and
+ * Amazon Bedrock. The action's deadline is six seconds here, so the cut-off and the pre-send floor
+ * are reached in moments.
  */
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { assert, it } from "@effect/vitest";
@@ -192,13 +192,13 @@ export default createGuest({ demo: { ask, go } }, [], {}, [], [], [], [], { tria
 
 /**
  * An OpenAI key of the company's, a decision role and a text role on it, and a patch calling both
- * as `triage` and `writer`; each case gets its own, by `name`. With `writer` Anthropic, the text
- * role is on an Anthropic key instead, with Azure OpenAI both roles are on a resource's
- * deployments, and with OpenRouter both are on an OpenRouter key.
+ * as `triage` and `writer`; each case gets its own, by `name`. With `writer` Anthropic or Bedrock,
+ * the text role is on that provider's key instead, and with Azure OpenAI both roles are on a
+ * resource's deployments, and with OpenRouter both are on an OpenRouter key.
  */
 const published = Effect.fn("test.published")(function* (
   name: string,
-  writer: "openai" | "anthropic" | "azure-openai" | "openrouter" = "openai"
+  writer: "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter" = "openai"
 ) {
   // The server's own store: its layer doesn't name it among what it provides.
   const store = Option.getOrThrow(yield* Effect.serviceOption(ConnectionStore.ConnectionStore));
@@ -230,6 +230,20 @@ const published = Effect.fn("test.published")(function* (
           })
         })
       : undefined;
+  // AWS's documented example access key, in a region of its own.
+  const bedrock =
+    writer === "bedrock"
+      ? yield* store.connectProvider({
+          ...who,
+          provider: "bedrock",
+          handle: `${name}-aws`,
+          credentials: Models.bedrockCredentials({
+            region: "eu-west-1",
+            accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+          })
+        })
+      : undefined;
   const router =
     writer === "openrouter"
       ? yield* store.connectProvider({
@@ -252,9 +266,16 @@ const published = Effect.fn("test.published")(function* (
       ? yield* role(`${name}-writer`, "text", "claude-haiku-5-5", anthropic.id)
       : azure !== undefined
         ? yield* role(`${name}-writer`, "text", "juniper-writer", azure.id)
-        : router !== undefined
-          ? yield* role(`${name}-writer`, "text", "openai/gpt-5-mini", router.id)
-          : yield* role(`${name}-writer`, "text", "gpt-5-mini", provider.id);
+        : bedrock !== undefined
+          ? yield* role(
+              `${name}-writer`,
+              "text",
+              "anthropic.claude-3-sonnet-20240229-v1:0",
+              bedrock.id
+            )
+          : router !== undefined
+            ? yield* role(`${name}-writer`, "text", "openai/gpt-5-mini", router.id)
+            : yield* role(`${name}-writer`, "text", "gpt-5-mini", provider.id);
   const declared = (connection: ConnectionStore.ModelsConnection) => ({
     kind: "models" as const,
     handle: connection.handle,
@@ -594,6 +615,75 @@ const azureEnds: ReadonlyArray<readonly [string, Kind, string, number, unknown]>
       limitId: "models.answer.bytes",
       details: { sent: true },
       operation: "models.decide"
+    }
+  ]
+];
+
+/**
+ * Every way a text call on Bedrock can end that a page sees, asked of the fake in Bedrock's own
+ * shapes: OpenAI's endings for text, with a throttle that says nothing of when to retry, as
+ * Bedrock's documentation gives none, a guardrail's refusal and the content filter's, the key
+ * refused, the service unavailable, and too large an answer a text's. Bedrock documents no
+ * credit or spend refusal.
+ */
+const bedrockEnds: ReadonlyArray<readonly [string, Kind, string, number, unknown]> = [
+  ...ends.filter(
+    ([name, call]) =>
+      call !== "decide" &&
+      name !== "the provider failing" &&
+      name !== "out of credit" &&
+      name !== "rate limited"
+  ),
+  [
+    "rate limited",
+    "generate",
+    "[fake:rate]",
+    0,
+    {
+      code: "source_rate_limited",
+      details: { sent: true, limit: "requests" },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "filtered",
+    "generate",
+    "[fake:filter]",
+    0,
+    { code: "model_refused", details: { sent: true }, operation: "models.generate" }
+  ],
+  [
+    "the key refused",
+    "generate",
+    "[fake:key]",
+    0,
+    {
+      code: "source_unavailable",
+      details: { sent: true, reason: "key", upstreamStatus: 403 },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "the provider failing",
+    "generate",
+    "[fake:overloaded]",
+    0,
+    {
+      code: "source_unavailable",
+      details: { sent: true, reason: "provider", upstreamStatus: 503 },
+      operation: "models.generate"
+    }
+  ],
+  [
+    "too large an answer",
+    "generate",
+    "[fake:huge]",
+    0,
+    {
+      code: "too_large",
+      limitId: "models.answer.bytes",
+      details: { sent: true },
+      operation: "models.generate"
     }
   ]
 ];
@@ -1080,6 +1170,87 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
             assert.notStrictEqual(ended.status, 200, name);
             assert.deepStrictEqual(refusal(ended.body), expected, name);
           }
+          // Busy: the person's one place in the model pool is held by a slow call of their own.
+          const provider = yield* Provider;
+          const holding = yield* ask(patch, "generate", "[fake:delay=2500]").pipe(Effect.forkChild);
+          while (provider.open() === 0) yield* Effect.sleep(10);
+          const refused = yield* ask(patch, "generate", "second");
+          assert.deepInclude(refusal(refused.body) as object, {
+            code: "busy",
+            limitId: "tier2.models.viewer",
+            details: { sent: false },
+            operation: "models.generate"
+          });
+          assert.strictEqual((yield* Fiber.join(holding)).status, 200);
+        }),
+      90_000
+    );
+
+    it.effect(
+      "answers a short text and a typed value on Bedrock, signed for its region, with only the selected credentials",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("bedrock", "bedrock");
+          const provider = yield* Provider;
+          const from = provider.entries.length;
+          const text = yield* ask(patch, "generate", "The printer on floor two is out of toner");
+          assert.deepInclude((text.body as { value: unknown }).value, {
+            text: 'Read 9 words, starting "the printer on floor two".'
+          });
+          const typed = yield* ask(patch, "typed", "Refund the double charge on my card");
+          assert.deepInclude((typed.body as { value: unknown }).value, {
+            value: { team: "billing", reply: "refund the double charge on my" }
+          });
+          const sent = provider.entries.slice(from);
+          assert.deepStrictEqual(
+            sent.map((entry) => [entry.path, entry.status]),
+            Array.from({ length: 2 }, () => [
+              "/model/anthropic.claude-3-sonnet-20240229-v1%3A0/converse",
+              200
+            ])
+          );
+          for (const entry of sent) {
+            assert.includeMembers([...entry.headers], ["authorization", "x-amz-date"]);
+            for (const header of ["traceparent", "x-amzn-trace-id", "x-amz-security-token"])
+              assert.notInclude(entry.headers, header);
+            // Instructions, input and the cap alone: no tools, guardrail, metadata or output config.
+            assert.includeMembers(["inferenceConfig", "messages", "system"], [...entry.bodyKeys]);
+          }
+          // Each attempt names its provider type, never what was sent or answered.
+          const records = attempts.filter((record) => record.patchId === patch.patchId);
+          assert.deepStrictEqual(
+            records.map((record) => [record.provider, record.model, record.outcome]),
+            Array.from({ length: 2 }, () => [
+              "bedrock",
+              "anthropic.claude-3-sonnet-20240229-v1:0",
+              "success"
+            ])
+          );
+          assert.notInclude(JSON.stringify(records), "toner");
+          assert.notInclude(JSON.stringify(records), "fake-reasoning-signature");
+          assert.notInclude(JSON.stringify(records), "eu-west-1");
+        }),
+      60_000
+    );
+
+    it.effect(
+      "hands the page every way a text call on Bedrock ends, with its code and whether anything was sent",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("bedrock-ends", "bedrock");
+          const from = attempts.length;
+          for (const [name, call, input, waitMs, expected] of bedrockEnds) {
+            const ended = yield* ask(patch, call, input, waitMs);
+            assert.notStrictEqual(ended.status, 200, name);
+            assert.deepStrictEqual(refusal(ended.body), expected, name);
+          }
+          // The guardrail's and the filter's stops are on their attempts' records alone.
+          assert.deepStrictEqual(
+            recordsSince(patch.patchId, from)
+              .filter((record) => record.code === "model_refused")
+              .map((record) => record.outcomeDetail),
+            ["guardrail_intervened", "content_filtered"]
+          );
           // Busy: the person's one place in the model pool is held by a slow call of their own.
           const provider = yield* Provider;
           const holding = yield* ask(patch, "generate", "[fake:delay=2500]").pipe(Effect.forkChild);

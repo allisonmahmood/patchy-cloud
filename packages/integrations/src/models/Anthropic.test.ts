@@ -12,6 +12,7 @@ import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import { NodeCryptography } from "@patchy/core";
 import * as Errors from "./Errors.js";
 import * as Fake from "./Fake.js";
 import * as Source from "./Source.js";
@@ -90,11 +91,23 @@ const provider = (answer: (sent: Sent) => Response | "hang") => {
       return HttpClientResponse.fromWeb(request, reply);
     })
   );
-  return { sent, source: Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client)) };
+  return {
+    sent,
+    source: Source.make.pipe(
+      Effect.provideService(HttpClient.HttpClient, client),
+      Effect.provide(NodeCryptography.layer)
+    )
+  };
 };
 
-/** A model documented for native structured outputs, and one that isn't. */
-const target: Source.Target = { provider: "anthropic", model: "claude-haiku-5-5" };
+/**
+ * A model documented for native structured outputs, and one that isn't; the first's provider is
+ * its literal, so the cases that run on it and on OpenAI index a map of the two.
+ */
+const target = {
+  provider: "anthropic",
+  model: "claude-haiku-5-5"
+} as const satisfies Source.Target;
 const plain: Source.Target = { provider: "anthropic", model: "claude-haiku-4-5" };
 const dispatch = (
   deadlineMs = 60_000,
@@ -1051,7 +1064,9 @@ describe("Anthropic's fake, through the real fetch", () => {
   it.live("answers text and a typed value at the documented path, with nothing else sent", () =>
     Effect.gen(function* () {
       const fake = yield* Fake.start();
-      const source = yield* Source.makeAt(fake.url).pipe(Effect.provide(FetchHttpClient.layer));
+      const source = yield* Source.makeAt(fake.url).pipe(
+        Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
+      );
       const text = yield* source.generate(
         target,
         generateArgs({ input: "The printer on floor two is out of toner" }),

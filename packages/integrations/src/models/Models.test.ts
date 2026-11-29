@@ -1255,6 +1255,413 @@ it.layer(layer)("Models", (it) => {
       })
   );
 
+  /** AWS's documented example access key, in a region. */
+  const bedrockKey = (region = "eu-west-1") =>
+    Models.bedrockCredentials({
+      region,
+      accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+    });
+
+  it.effect(
+    "an admin connects Bedrock by region and access key and maps a text role to it, and no decision role goes there",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, reports, report, role } = yield* setup("models-bedrock");
+        const bedrock = yield* store.connectProvider(
+          { ...who, provider: "bedrock", credentials: bedrockKey() },
+          report
+        );
+        // The first key of its own type is `main`, beside OpenAI's.
+        assert.deepInclude(bedrock, { integration: "bedrock", handle: "main" });
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId)).map(
+            (item) => `${item.integration}/${item.handle}`
+          ),
+          ["bedrock/main", "openai/main"]
+        );
+        const writer = yield* store.createRole(
+          {
+            ...who,
+            handle: "writer",
+            kind: "text",
+            description: "Writes notes",
+            providerId: bedrock.id,
+            model: "anthropic.claude-3-sonnet-20240229-v1:0"
+          },
+          report
+        );
+        assert.deepStrictEqual(writer.role, {
+          kind: "text",
+          model: "anthropic.claude-3-sonnet-20240229-v1:0",
+          providerId: bedrock.id,
+          provider: { integration: "bedrock", handle: "main", status: "connected" }
+        });
+        assert.isTrue(ConnectionStore.serving(writer));
+        // A call from a patch that declares the role reads the region and both keys it was
+        // connected with.
+        yield* declare(owner, "writer", writer);
+        const call = yield* store.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.deepStrictEqual(
+          Models.readBedrockCredentials(call.key!),
+          Option.some({
+            region: "eu-west-1",
+            accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+          })
+        );
+
+        // Bedrock serves no decision role: none is made there, and none is moved there.
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            store.createRole({
+              ...who,
+              handle: "sorter",
+              kind: "decision",
+              description: "",
+              providerId: bedrock.id,
+              model: "anthropic.claude-3-sonnet-20240229-v1:0"
+            })
+          ),
+          Effect.flip(
+            store.changeModels({
+              ...who,
+              id: role.id,
+              change: {
+                kind: "remap",
+                providerId: bedrock.id,
+                model: "anthropic.claude-3-sonnet-20240229-v1:0"
+              }
+            })
+          )
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => [error._tag, error.message]),
+          Array.from({ length: 2 }, () => [
+            "RoleKindUnsupported",
+            "This provider has no decision models, so a decision role can't be mapped to it."
+          ])
+        );
+        assert.deepInclude((yield* store.detail(who.companyId, "models", "triage")) as object, {
+          status: "connected"
+        });
+        // Discovery shows the roles, never the provider, by any name.
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = yield* client.listConnections({
+              query: {
+                integrations: [...before, "models", "openai", "bedrock"].join(","),
+                all: true
+              }
+            });
+            assert.deepStrictEqual(
+              listed.connections.map((row) => `${row.integration}/${row.handle}`).sort(),
+              ["models/triage", "models/writer"]
+            );
+            const hidden = yield* client.getIntegrationConnection({
+              params: { integration: "bedrock", handle: "main" },
+              responseMode: "response-only"
+            });
+            assert.strictEqual(hidden.status, 404);
+          })
+        );
+        assert.deepStrictEqual(
+          reports.map((changed) => `${changed.integration} ${changed.change}`),
+          ["openai connected", "models created", "bedrock connected", "models created"]
+        );
+      })
+  );
+
+  it.effect(
+    "refuses Bedrock credentials not in AWS's form, on connect and on Replace key, keeping nothing",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider } = yield* setup("models-bedrock-form");
+        const values = {
+          region: "us-east-1",
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        };
+        const refused = [
+          [
+            "a host for the region",
+            { ...values, region: "bedrock-runtime.us-east-1.amazonaws.com" }
+          ],
+          ["an address", { ...values, region: "https://bedrock-runtime.us-east-1.amazonaws.com" }],
+          ["a region in capitals", { ...values, region: "US-EAST-1" }],
+          ["a region with a space", { ...values, region: "us-east-1 " }],
+          ["a region without its parts", { ...values, region: "useast1" }],
+          ["an access key id too short", { ...values, accessKeyId: "AKIA" }],
+          ["no secret", { ...values, secretAccessKey: "" }],
+          ["a blank secret", { ...values, secretAccessKey: " \t " }],
+          ["a host beside the three", { ...values, endpoint: "https://bedrock.example" }]
+        ] as const;
+        const forms = [
+          ...refused.map(([name, value]) => [name, Redacted.make(JSON.stringify(value))] as const),
+          ["a key alone", Redacted.make("AKIAIOSFODNN7EXAMPLE")] as const
+        ];
+        for (const [name, credentials] of forms) {
+          const error = yield* Effect.flip(
+            store.connectProvider({ ...who, provider: "bedrock", credentials })
+          );
+          assert.strictEqual(error._tag, "InvalidProviderCredentials", name);
+          assert.include(error.message, "region code such as us-east-1, never a host", name);
+        }
+        // A temporary key from AWS STS needs a session token, which Patchy doesn't take.
+        const temporary = yield* Effect.flip(
+          store.connectProvider({
+            ...who,
+            provider: "bedrock",
+            credentials: Redacted.make(
+              JSON.stringify({ ...values, accessKeyId: "ASIAIOSFODNN7EXAMPLE" })
+            )
+          })
+        );
+        assert.strictEqual(temporary._tag, "InvalidProviderCredentials");
+        assert.include(temporary.message, "long-term access key");
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId)).map((item) => item.integration),
+          ["openai"]
+        );
+        // A region's last part may be more than one digit.
+        for (const region of ["us-gov-west-1", "ap-southeast-10"])
+          assert.isTrue(Option.isSome(Models.readBedrockCredentials(bedrockKey(region))), region);
+        // GovCloud's regions are in the same form.
+        const bedrock = yield* store.connectProvider({
+          ...who,
+          provider: "bedrock",
+          credentials: bedrockKey("us-gov-west-1")
+        });
+        const changed = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: bedrock.id,
+            change: {
+              kind: "replaceKey",
+              credentials: Redacted.make(JSON.stringify(refused[0][1]))
+            }
+          })
+        );
+        assert.strictEqual(changed._tag, "InvalidProviderCredentials");
+        const rekeyedTemporary = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: bedrock.id,
+            change: {
+              kind: "replaceKey",
+              credentials: Redacted.make(
+                JSON.stringify({ ...values, accessKeyId: "ASIAIOSFODNN7EXAMPLE" })
+              )
+            }
+          })
+        );
+        assert.include(rekeyedTemporary.message, "long-term access key");
+        const kept = (yield* store.providers(who.companyId)).find((item) => item.id === bedrock.id);
+        assert.strictEqual(kept?.credentialRevision, bedrock.credentialRevision);
+        // A new key in another region replaces the old one, the region with it.
+        assert.deepInclude(
+          yield* store.changeModels({
+            ...who,
+            id: bedrock.id,
+            change: { kind: "replaceKey", credentials: bedrockKey("ap-south-1") }
+          }),
+          { change: "key_replaced" }
+        );
+        const moved = (yield* store.providers(who.companyId)).find(
+          (item) => item.id === bedrock.id
+        );
+        assert.strictEqual(moved?.credentialRevision, bedrock.credentialRevision + 1);
+        // OpenAI's key is still any key.
+        assert.deepInclude(
+          yield* store.changeModels({
+            ...who,
+            id: provider.id,
+            change: { kind: "replaceKey", credentials: Redacted.make("us-east-1") }
+          }),
+          { change: "key_replaced" }
+        );
+      })
+  );
+
+  it.effect(
+    "a CLI reads a role on Bedrock exactly as one on OpenAI: no answer names a provider",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-bedrock-cli");
+        const bedrock = yield* store.connectProvider({
+          ...who,
+          provider: "bedrock",
+          credentials: bedrockKey()
+        });
+        const text = (handle: string, providerId: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "Writes",
+            providerId,
+            model
+          });
+        const onOpenAi = yield* text("openai-writer", provider.id, "gpt-5-mini");
+        const onBedrock = yield* text(
+          "bedrock-writer",
+          bedrock.id,
+          "anthropic.claude-3-sonnet-20240229-v1:0"
+        );
+        yield* declare(owner, "writer", onBedrock);
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = (yield* client.listConnections({ query: { integrations: "models" } }))
+              .connections;
+            /** An answer as a CLI reads it, with the role's own id and handle taken out. */
+            const shape = (answer: object, role: ConnectionStore.ModelsConnection) =>
+              JSON.parse(
+                JSON.stringify(answer)
+                  .replaceAll(role.id, "<id>")
+                  .replaceAll(role.handle, "<handle>")
+              ) as unknown;
+            const row = (role: ConnectionStore.ModelsConnection) =>
+              shape(
+                listed.find((item) => item.id === role.id)!,
+                role
+              );
+            assert.deepStrictEqual(row(onBedrock), row(onOpenAi));
+            const detail = (role: ConnectionStore.ModelsConnection) =>
+              Effect.map(
+                client.getIntegrationConnection({
+                  params: { integration: "models", handle: role.handle }
+                }),
+                (answer) => shape(answer, role)
+              );
+            const details = [yield* detail(onOpenAi), yield* detail(onBedrock)];
+            assert.deepStrictEqual(details[1], details[0]);
+            for (const said of [JSON.stringify(listed), JSON.stringify(details)]) {
+              assert.notInclude(said, 'bedrock"');
+              assert.notInclude(said, bedrock.id);
+              assert.notInclude(said, "eu-west-1");
+            }
+            // The release before Models decodes the listing it asks for, as before.
+            const answer = yield* client.listConnections({
+              query: { integrations: olderCli, all: true },
+              responseMode: "response-only"
+            });
+            assert.deepStrictEqual((yield* decodeOlderListing(yield* answer.json)).connections, []);
+          })
+        );
+      })
+  );
+
+  it.effect(
+    "a store that knows OpenAI, Anthropic and Azure OpenAI alone, as the release before Bedrock does, leaves Bedrock's rows unreachable",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-before-bedrock");
+        const bedrock = yield* store.connectProvider({
+          ...who,
+          provider: "bedrock",
+          credentials: bedrockKey()
+        });
+        const writer = yield* store.createRole({
+          ...who,
+          handle: "writer",
+          kind: "text",
+          description: "",
+          providerId: bedrock.id,
+          model: "anthropic.claude-3-sonnet-20240229-v1:0"
+        });
+        yield* declare(owner, "writer", writer);
+        // The current store with the release before's allowlist: it shows the filters hide what
+        // they should, not that the release before's own code does.
+        const earlier = yield* SqlConnectionStore.knowing([
+          ...before,
+          "models",
+          "openai",
+          "anthropic",
+          "azure-openai"
+        ]);
+        assert.deepStrictEqual(
+          (yield* earlier.providers(who.companyId)).map((item) => item.id),
+          [provider.id]
+        );
+        const read = (yield* earlier.list(who.companyId)).find((row) => row.id === writer.id);
+        assert.strictEqual(read?.integration, "models");
+        if (read?.integration === "models") assert.isNull(read.role.provider);
+        assert.isFalse(ConnectionStore.serving(read!));
+        assert.strictEqual(
+          (yield* earlier.detail(who.companyId, "models", "writer")).status,
+          "disconnected"
+        );
+        // A call finds no provider it knows, so it reads no key and is refused, nothing sent.
+        const call = yield* earlier.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.isUndefined(call.provider);
+        assert.isUndefined(call.key);
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            earlier.connectProvider({
+              ...who,
+              provider: "bedrock",
+              handle: "second",
+              credentials: bedrockKey()
+            })
+          ),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: writer.id,
+              change: { kind: "remap", providerId: bedrock.id, model: "amazon.nova-lite-v1:0" }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: bedrock.id, change: { kind: "pause" } })),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: bedrock.id,
+              change: { kind: "replaceKey", credentials: bedrockKey("us-east-1") }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: bedrock.id, change: { kind: "delete" } }))
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => error._tag),
+          [
+            "ModelsUnavailable",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound"
+          ]
+        );
+        yield* api(
+          owner,
+          (client) =>
+            Effect.gen(function* () {
+              const row = (yield* client.listConnections({
+                query: { integrations: "models" }
+              })).connections.find((item) => item.handle === "writer");
+              assert.deepInclude(row, { status: "disconnected", reason: "not_connected" });
+              assert.include(row?.hint, "isn't available");
+            }),
+          earlier
+        );
+        // The release that knows it serves it again, untouched.
+        assert.isTrue(ConnectionStore.serving(yield* store.get(who.companyId, writer.id)));
+      })
+  );
+
   /**
    * An Azure OpenAI resource's credentials as the connect form will seal what an admin typed,
    * whatever it is: the store alone decides whether they're kept.
@@ -1917,7 +2324,8 @@ it.layer(layer)("Models", (it) => {
           "models",
           "openai",
           "anthropic",
-          "azure-openai"
+          "azure-openai",
+          "bedrock"
         ]);
         assert.deepStrictEqual(
           (yield* earlier.providers(who.companyId)).map((item) => item.id),
