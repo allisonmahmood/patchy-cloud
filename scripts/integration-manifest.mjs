@@ -1,7 +1,12 @@
 /**
- * @typedef {{ name:string, symbol:string, schemaOrder?:number, kindOrder?:number,
- * client?:false|string, apiExports?:ReadonlyArray<string>, cli?:string, guest?:string,
- * dev?:string, testing?:string, details?:false|string, fallback?:true }} IntegrationRegistration
+ * @typedef {object} IntegrationRegistration
+ * @property {string} name Its kind, and its folder's and modules' name.
+ * @property {string} symbol Its name in identifiers, such as `NotionDeclaration`.
+ * @property {number} [schemaOrder] Its place in the released schema unions.
+ * @property {number} [kindOrder] Its place in the released list of connection kinds.
+ * @property {false | string} [client] `false` where patches call it through the shared connection client.
+ * @property {ReadonlyArray<string>} [apiExports] Its `@patchy/api` modules, when not `<name>` and `<name>Snapshot`.
+ * @property {true} [fallback] Code narrowing on a refusal's code alone gets its `Fallback` details.
  */
 /** Membership lives here. Ranks retain the order of released wire schemas. */
 /** @type {ReadonlyArray<IntegrationRegistration>} */

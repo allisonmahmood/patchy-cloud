@@ -3,7 +3,6 @@
   "globalDependencies": [
     "tsconfig.base.json",
     "scripts/integration-manifest.mjs",
-    "scripts/integration-catalogs/*.mjs",
     "scripts/generate-integration-catalogs.mjs"
   ],
   "agentGuidance": false,

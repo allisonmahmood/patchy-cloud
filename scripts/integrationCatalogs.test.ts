@@ -8,8 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { integrations } from "./integration-manifest.mjs";
-import { renderCatalogs } from "./generate-integration-catalogs.mjs";
-import { loadWires } from "./integration-catalogs/wires.mjs";
+import { loadWires, renderCatalogs } from "./generate-integration-catalogs.mjs";
 import { typecheckTree } from "./integrationTree.js";
 import { serverEntry, type GuestAliases } from "../packages/patchy/src/serverBuild.js";
 
@@ -411,16 +410,14 @@ it.effect(
       );
       // The fake's wire table exists only in memory, so its rows join the real tables' by hand.
       const wires = loadWires(integrations);
-      const catalogs = yield* Effect.promise(() =>
-        renderCatalogs([...integrations, fake], {
-          ...wires,
-          rows: [
-            ...wires.rows,
-            { op: "fake.read", access: "read" },
-            { op: "fake.write", access: "write" }
-          ]
-        })
-      );
+      const catalogs = renderCatalogs([...integrations, fake], {
+        ...wires,
+        rows: [
+          ...wires.rows,
+          { op: "fake.read", access: "read" },
+          { op: "fake.write", access: "write" }
+        ]
+      });
       expect(
         yield* Effect.promise(() =>
           typecheckTree({
