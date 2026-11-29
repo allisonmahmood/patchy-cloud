@@ -528,8 +528,9 @@ patch code has no supported background execution.
 
 Behind the Models switch, an action may call the company's model roles. It makes
 at most four model calls at a time and 200 in all, across every role it declares;
-its client holds the rest unsent, and the host refuses a fifth in flight. On its
-first model call the action moves from its action slots into the model pool, 4
+its client holds the rest unsent, and the host refuses a fifth in flight. With its
+first model call that passes its checks and is admitted, the action moves from its
+action slots into the model pool, 4
 actions per person and 24 per company on each host replica, 64 per replica, and
 stays there until it ends, so actions waiting on a model leave the slots quick
 actions use. A call can wait for capacity before it is sent; `busy` refuses it for
