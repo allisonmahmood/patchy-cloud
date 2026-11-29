@@ -78,28 +78,13 @@ const sources: Record<string, string> = {
     }));
   `,
   "packages/integrations/src/fake/Registration.ts": `
-    import * as Effect from "effect/Effect";
     import * as Schema from "effect/Schema";
-    import type * as SqlClient from "effect/sql/SqlClient";
-    import type * as Statement from "effect/sql/Statement";
     import { FakeSnapshot as Snapshot } from "@patchy/api";
-    import { detailFields, fields, stampDetail } from "../ConnectionFields.js";
-    import type * as Facets from "../IntegrationFacets.js";
-    export { Snapshot };
+    import { stored } from "../ConnectionFields.js";
     export const Display = Schema.Struct({ label: Schema.String, access: Schema.Literals(["read", "write"]) });
-    export const Connection = Schema.Struct({ ...fields, integration: Schema.Literal("fake"), display: Display });
-    export const Metadata = Schema.Struct({ integration: Schema.Literal("fake"), snapshot: Snapshot });
-    export const SnapshotDetail = Schema.Struct({ ...detailFields, integration: Schema.Literal("fake"), snapshot: Schema.NullOr(Snapshot) });
     export type ConnectionError = never;
     export const target = (display: typeof Display.Type) => display.label;
-    export const discoveryDeadlineId = "notion.discovery.deadline" as const;
-    export const credentialsReady: (connection: typeof Connection.Type) => Effect.Effect<void> = () => Effect.void;
-    export const describeDetail = (
-      row: Omit<typeof SnapshotDetail.Type, "revision" | "takenAt">,
-      stamp: { readonly revision: number; readonly takenAt: string } | null
-    ) => stampDetail(row, stamp);
-    export const columns: (sql: SqlClient.SqlClient) => Statement.Fragment = (sql) => sql\`\`;
-    export type Facet = Facets.Satisfies<Facets.Registration<"fake">, typeof import("./Registration.js")>;
+    export const registration = stored({ name: "fake", Display, Snapshot, target });
   `,
   "packages/integrations/src/fake/Lifecycle.ts": `
     import * as Effect from "effect/Effect";

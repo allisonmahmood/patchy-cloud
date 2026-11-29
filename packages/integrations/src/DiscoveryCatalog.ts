@@ -7,11 +7,11 @@ import * as Imap from "./imap/Registration.js";
 import * as Github from "./github/Registration.js";
 import * as Notion from "./notion/Registration.js";
 export const deadlineIds = {
-  postgres: Postgres.discoveryDeadlineId,
-  posthog: PostHog.discoveryDeadlineId,
-  pidgeon: Pidgeon.discoveryDeadlineId,
-  attio: Attio.discoveryDeadlineId,
-  imap: Imap.discoveryDeadlineId,
-  github: Github.discoveryDeadlineId,
-  notion: Notion.discoveryDeadlineId
+  postgres: Postgres.registration.discoveryDeadlineId,
+  posthog: PostHog.registration.discoveryDeadlineId,
+  pidgeon: Pidgeon.registration.discoveryDeadlineId,
+  attio: Attio.registration.discoveryDeadlineId,
+  imap: Imap.registration.discoveryDeadlineId,
+  github: Github.registration.discoveryDeadlineId,
+  notion: Notion.registration.discoveryDeadlineId
 } as const;

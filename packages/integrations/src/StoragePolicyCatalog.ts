@@ -18,13 +18,13 @@ export const extraColumns = (sql: SqlClient.SqlClient): Statement.Fragment =>
     "",
     false
   )([
-    Postgres.columns(sql),
-    PostHog.columns(sql),
-    Pidgeon.columns(sql),
-    Attio.columns(sql),
-    Imap.columns(sql),
-    Github.columns(sql),
-    Notion.columns(sql)
+    Postgres.registration.columns(sql),
+    PostHog.registration.columns(sql),
+    Pidgeon.registration.columns(sql),
+    Attio.registration.columns(sql),
+    Imap.registration.columns(sql),
+    Github.registration.columns(sql),
+    Notion.registration.columns(sql)
   ]);
 export const describeDetail = (
   row: Unstamped<DetailRow>,
@@ -32,19 +32,19 @@ export const describeDetail = (
 ): Exclude<ConnectionDetail, { readonly integration: "models" }> => {
   switch (row.integration) {
     case "postgres":
-      return Postgres.describeDetail(row, stamp);
+      return Postgres.registration.describeDetail(row, stamp);
     case "posthog":
-      return PostHog.describeDetail(row, stamp);
+      return PostHog.registration.describeDetail(row, stamp);
     case "pidgeon":
-      return Pidgeon.describeDetail(row, stamp);
+      return Pidgeon.registration.describeDetail(row, stamp);
     case "attio":
-      return Attio.describeDetail(row, stamp);
+      return Attio.registration.describeDetail(row, stamp);
     case "imap":
-      return Imap.describeDetail(row, stamp);
+      return Imap.registration.describeDetail(row, stamp);
     case "github":
-      return Github.describeDetail(row, stamp);
+      return Github.registration.describeDetail(row, stamp);
     case "notion":
-      return Notion.describeDetail(row, stamp);
+      return Notion.registration.describeDetail(row, stamp);
   }
 };
 export const credentialsReady = (
@@ -61,18 +61,18 @@ export const credentialsReady = (
 > => {
   switch (connection.integration) {
     case "postgres":
-      return Postgres.credentialsReady(connection);
+      return Postgres.registration.credentialsReady(connection);
     case "posthog":
-      return PostHog.credentialsReady(connection);
+      return PostHog.registration.credentialsReady(connection);
     case "pidgeon":
-      return Pidgeon.credentialsReady(connection);
+      return Pidgeon.registration.credentialsReady(connection);
     case "attio":
-      return Attio.credentialsReady(connection);
+      return Attio.registration.credentialsReady(connection);
     case "imap":
-      return Imap.credentialsReady(connection);
+      return Imap.registration.credentialsReady(connection);
     case "github":
-      return Github.credentialsReady(connection);
+      return Github.registration.credentialsReady(connection);
     case "notion":
-      return Notion.credentialsReady(connection);
+      return Notion.registration.credentialsReady(connection);
   }
 };

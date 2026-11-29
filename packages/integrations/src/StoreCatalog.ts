@@ -16,98 +16,109 @@ export type ProviderConnectionError =
   | Github.ConnectionError
   | Notion.ConnectionError;
 export const connectionSchemas: readonly [
-  typeof Postgres.Connection,
-  typeof PostHog.Connection,
-  typeof Pidgeon.Connection,
-  typeof Attio.Connection,
-  typeof Notion.Connection,
-  typeof Imap.Connection,
-  typeof Github.Connection
+  typeof Postgres.registration.Connection,
+  typeof PostHog.registration.Connection,
+  typeof Pidgeon.registration.Connection,
+  typeof Attio.registration.Connection,
+  typeof Notion.registration.Connection,
+  typeof Imap.registration.Connection,
+  typeof Github.registration.Connection
 ] = [
-  Postgres.Connection,
-  PostHog.Connection,
-  Pidgeon.Connection,
-  Attio.Connection,
-  Notion.Connection,
-  Imap.Connection,
-  Github.Connection
+  Postgres.registration.Connection,
+  PostHog.registration.Connection,
+  Pidgeon.registration.Connection,
+  Attio.registration.Connection,
+  Notion.registration.Connection,
+  Imap.registration.Connection,
+  Github.registration.Connection
 ];
 export const metadataSchemas: readonly [
-  typeof Postgres.Metadata,
-  typeof PostHog.Metadata,
-  typeof Pidgeon.Metadata,
-  typeof Attio.Metadata,
-  typeof Notion.Metadata,
-  typeof Imap.Metadata,
-  typeof Github.Metadata
+  typeof Postgres.registration.Metadata,
+  typeof PostHog.registration.Metadata,
+  typeof Pidgeon.registration.Metadata,
+  typeof Attio.registration.Metadata,
+  typeof Notion.registration.Metadata,
+  typeof Imap.registration.Metadata,
+  typeof Github.registration.Metadata
 ] = [
-  Postgres.Metadata,
-  PostHog.Metadata,
-  Pidgeon.Metadata,
-  Attio.Metadata,
-  Notion.Metadata,
-  Imap.Metadata,
-  Github.Metadata
+  Postgres.registration.Metadata,
+  PostHog.registration.Metadata,
+  Pidgeon.registration.Metadata,
+  Attio.registration.Metadata,
+  Notion.registration.Metadata,
+  Imap.registration.Metadata,
+  Github.registration.Metadata
 ];
 const secret = { credentials: Schema.String, keyId: Schema.String };
 export const storedConnectionSchemas = [
-  Schema.Struct({ ...Postgres.Connection.fields, ...secret }),
-  Schema.Struct({ ...PostHog.Connection.fields, ...secret }),
-  Schema.Struct({ ...Pidgeon.Connection.fields, ...secret }),
-  Schema.Struct({ ...Attio.Connection.fields, ...secret }),
-  Schema.Struct({ ...Notion.Connection.fields, ...secret }),
-  Schema.Struct({ ...Imap.Connection.fields, ...secret }),
-  Schema.Struct({ ...Github.Connection.fields, ...secret })
+  Schema.Struct({ ...Postgres.registration.Connection.fields, ...secret }),
+  Schema.Struct({ ...PostHog.registration.Connection.fields, ...secret }),
+  Schema.Struct({ ...Pidgeon.registration.Connection.fields, ...secret }),
+  Schema.Struct({ ...Attio.registration.Connection.fields, ...secret }),
+  Schema.Struct({ ...Notion.registration.Connection.fields, ...secret }),
+  Schema.Struct({ ...Imap.registration.Connection.fields, ...secret }),
+  Schema.Struct({ ...Github.registration.Connection.fields, ...secret })
 ] as const;
 export const snapshotDetailSchemas: readonly [
-  typeof Postgres.SnapshotDetail,
-  typeof PostHog.SnapshotDetail,
-  typeof Pidgeon.SnapshotDetail,
-  typeof Attio.SnapshotDetail,
-  typeof Notion.SnapshotDetail,
-  typeof Imap.SnapshotDetail,
-  typeof Github.SnapshotDetail
+  typeof Postgres.registration.SnapshotDetail,
+  typeof PostHog.registration.SnapshotDetail,
+  typeof Pidgeon.registration.SnapshotDetail,
+  typeof Attio.registration.SnapshotDetail,
+  typeof Notion.registration.SnapshotDetail,
+  typeof Imap.registration.SnapshotDetail,
+  typeof Github.registration.SnapshotDetail
 ] = [
-  Postgres.SnapshotDetail,
-  PostHog.SnapshotDetail,
-  Pidgeon.SnapshotDetail,
-  Attio.SnapshotDetail,
-  Notion.SnapshotDetail,
-  Imap.SnapshotDetail,
-  Github.SnapshotDetail
+  Postgres.registration.SnapshotDetail,
+  PostHog.registration.SnapshotDetail,
+  Pidgeon.registration.SnapshotDetail,
+  Attio.registration.SnapshotDetail,
+  Notion.registration.SnapshotDetail,
+  Imap.registration.SnapshotDetail,
+  Github.registration.SnapshotDetail
 ];
-export { Connection as PostgresConnection } from "./postgres/Registration.js";
-export { Connection as PostHogConnection } from "./posthog/Registration.js";
-export { Connection as PidgeonConnection } from "./pidgeon/Registration.js";
-export { Connection as AttioConnection } from "./attio/Registration.js";
-export { Connection as ImapConnection } from "./imap/Registration.js";
-export { Connection as GithubConnection } from "./github/Registration.js";
-export { Connection as NotionConnection } from "./notion/Registration.js";
+export const PostgresConnection = Postgres.registration.Connection;
+export const PostHogConnection = PostHog.registration.Connection;
+export const PidgeonConnection = Pidgeon.registration.Connection;
+export const AttioConnection = Attio.registration.Connection;
+export const ImapConnection = Imap.registration.Connection;
+export const GithubConnection = Github.registration.Connection;
+export const NotionConnection = Notion.registration.Connection;
 export const targets = Schema.Union([
-  Schema.Struct({ integration: Schema.Literal("postgres"), display: Postgres.Display }),
-  Schema.Struct({ integration: Schema.Literal("posthog"), display: PostHog.Display }),
-  Schema.Struct({ integration: Schema.Literal("pidgeon"), display: Pidgeon.Display }),
-  Schema.Struct({ integration: Schema.Literal("attio"), display: Attio.Display }),
-  Schema.Struct({ integration: Schema.Literal("imap"), display: Imap.Display }),
-  Schema.Struct({ integration: Schema.Literal("github"), display: Github.Display }),
-  Schema.Struct({ integration: Schema.Literal("notion"), display: Notion.Display })
+  Schema.Struct({
+    integration: Schema.Literal("postgres"),
+    display: Postgres.registration.Display
+  }),
+  Schema.Struct({ integration: Schema.Literal("posthog"), display: PostHog.registration.Display }),
+  Schema.Struct({ integration: Schema.Literal("pidgeon"), display: Pidgeon.registration.Display }),
+  Schema.Struct({ integration: Schema.Literal("attio"), display: Attio.registration.Display }),
+  Schema.Struct({ integration: Schema.Literal("imap"), display: Imap.registration.Display }),
+  Schema.Struct({ integration: Schema.Literal("github"), display: Github.registration.Display }),
+  Schema.Struct({ integration: Schema.Literal("notion"), display: Notion.registration.Display })
 ]);
 type Target = typeof targets.Type;
 type Metadata = (typeof metadataSchemas)[number]["Type"];
-const encodePostgresSnapshot = Schema.encodeSync(Schema.fromJsonString(Postgres.Snapshot));
-const encodePostgresDisplay = Schema.encodeSync(Schema.fromJsonString(Postgres.Display));
-const encodePostHogSnapshot = Schema.encodeSync(Schema.fromJsonString(PostHog.Snapshot));
-const encodePostHogDisplay = Schema.encodeSync(Schema.fromJsonString(PostHog.Display));
-const encodePidgeonSnapshot = Schema.encodeSync(Schema.fromJsonString(Pidgeon.Snapshot));
-const encodePidgeonDisplay = Schema.encodeSync(Schema.fromJsonString(Pidgeon.Display));
-const encodeAttioSnapshot = Schema.encodeSync(Schema.fromJsonString(Attio.Snapshot));
-const encodeAttioDisplay = Schema.encodeSync(Schema.fromJsonString(Attio.Display));
-const encodeImapSnapshot = Schema.encodeSync(Schema.fromJsonString(Imap.Snapshot));
-const encodeImapDisplay = Schema.encodeSync(Schema.fromJsonString(Imap.Display));
-const encodeGithubSnapshot = Schema.encodeSync(Schema.fromJsonString(Github.Snapshot));
-const encodeGithubDisplay = Schema.encodeSync(Schema.fromJsonString(Github.Display));
-const encodeNotionSnapshot = Schema.encodeSync(Schema.fromJsonString(Notion.Snapshot));
-const encodeNotionDisplay = Schema.encodeSync(Schema.fromJsonString(Notion.Display));
+const encodePostgresSnapshot = Schema.encodeSync(
+  Schema.fromJsonString(Postgres.registration.Snapshot)
+);
+const encodePostgresDisplay = Schema.encodeSync(
+  Schema.fromJsonString(Postgres.registration.Display)
+);
+const encodePostHogSnapshot = Schema.encodeSync(
+  Schema.fromJsonString(PostHog.registration.Snapshot)
+);
+const encodePostHogDisplay = Schema.encodeSync(Schema.fromJsonString(PostHog.registration.Display));
+const encodePidgeonSnapshot = Schema.encodeSync(
+  Schema.fromJsonString(Pidgeon.registration.Snapshot)
+);
+const encodePidgeonDisplay = Schema.encodeSync(Schema.fromJsonString(Pidgeon.registration.Display));
+const encodeAttioSnapshot = Schema.encodeSync(Schema.fromJsonString(Attio.registration.Snapshot));
+const encodeAttioDisplay = Schema.encodeSync(Schema.fromJsonString(Attio.registration.Display));
+const encodeImapSnapshot = Schema.encodeSync(Schema.fromJsonString(Imap.registration.Snapshot));
+const encodeImapDisplay = Schema.encodeSync(Schema.fromJsonString(Imap.registration.Display));
+const encodeGithubSnapshot = Schema.encodeSync(Schema.fromJsonString(Github.registration.Snapshot));
+const encodeGithubDisplay = Schema.encodeSync(Schema.fromJsonString(Github.registration.Display));
+const encodeNotionSnapshot = Schema.encodeSync(Schema.fromJsonString(Notion.registration.Snapshot));
+const encodeNotionDisplay = Schema.encodeSync(Schema.fromJsonString(Notion.registration.Display));
 export const encodeSnapshot = (metadata: Metadata) => {
   switch (metadata.integration) {
     case "postgres":
@@ -148,18 +159,18 @@ export const encodeDisplay = (target: Target) => {
 export const target = (connection: Target): string => {
   switch (connection.integration) {
     case "postgres":
-      return Postgres.target(connection.display);
+      return Postgres.registration.target(connection.display);
     case "posthog":
-      return PostHog.target(connection.display);
+      return PostHog.registration.target(connection.display);
     case "pidgeon":
-      return Pidgeon.target(connection.display);
+      return Pidgeon.registration.target(connection.display);
     case "attio":
-      return Attio.target(connection.display);
+      return Attio.registration.target(connection.display);
     case "imap":
-      return Imap.target(connection.display);
+      return Imap.registration.target(connection.display);
     case "github":
-      return Github.target(connection.display);
+      return Github.registration.target(connection.display);
     case "notion":
-      return Notion.target(connection.display);
+      return Notion.registration.target(connection.display);
   }
 };

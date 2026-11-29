@@ -115,16 +115,16 @@ const renderIntegrations = (entries) => {
       `import * as Schema from "effect/Schema";
 ${imports("Registration")}
 export type ProviderConnectionError = ${each((e) => `${e.symbol}.ConnectionError`, entries, " | ")};
-export const connectionSchemas: readonly [${each((e) => `typeof ${e.symbol}.Connection`, schemas, ", ")}] = [${each((e) => `${e.symbol}.Connection`, schemas, ", ")}];
-export const metadataSchemas: readonly [${each((e) => `typeof ${e.symbol}.Metadata`, schemas, ", ")}] = [${each((e) => `${e.symbol}.Metadata`, schemas, ", ")}];
+export const connectionSchemas: readonly [${each((e) => `typeof ${e.symbol}.registration.Connection`, schemas, ", ")}] = [${each((e) => `${e.symbol}.registration.Connection`, schemas, ", ")}];
+export const metadataSchemas: readonly [${each((e) => `typeof ${e.symbol}.registration.Metadata`, schemas, ", ")}] = [${each((e) => `${e.symbol}.registration.Metadata`, schemas, ", ")}];
 const secret = { credentials: Schema.String, keyId: Schema.String };
-export const storedConnectionSchemas = [${each((e) => `Schema.Struct({...${e.symbol}.Connection.fields, ...secret})`, schemas, ", ")}] as const;
-export const snapshotDetailSchemas: readonly [${each((e) => `typeof ${e.symbol}.SnapshotDetail`, schemas, ", ")}] = [${each((e) => `${e.symbol}.SnapshotDetail`, schemas, ", ")}];
-${each(({ name, symbol }) => `export { Connection as ${symbol}Connection } from "./${name}/Registration.js";`)}
-export const targets = Schema.Union([${each((e) => `Schema.Struct({ integration: Schema.Literal("${e.name}"), display: ${e.symbol}.Display })`, entries, ", ")}]);
+export const storedConnectionSchemas = [${each((e) => `Schema.Struct({...${e.symbol}.registration.Connection.fields, ...secret})`, schemas, ", ")}] as const;
+export const snapshotDetailSchemas: readonly [${each((e) => `typeof ${e.symbol}.registration.SnapshotDetail`, schemas, ", ")}] = [${each((e) => `${e.symbol}.registration.SnapshotDetail`, schemas, ", ")}];
+${each(({ name, symbol }) => `export const ${symbol}Connection = ${symbol}.registration.Connection;`)}
+export const targets = Schema.Union([${each((e) => `Schema.Struct({ integration: Schema.Literal("${e.name}"), display: ${e.symbol}.registration.Display })`, entries, ", ")}]);
 type Target = typeof targets.Type;
 type Metadata = (typeof metadataSchemas)[number]["Type"];
-${each((e) => `const encode${e.symbol}Snapshot = Schema.encodeSync(Schema.fromJsonString(${e.symbol}.Snapshot));\nconst encode${e.symbol}Display = Schema.encodeSync(Schema.fromJsonString(${e.symbol}.Display));`)}
+${each((e) => `const encode${e.symbol}Snapshot = Schema.encodeSync(Schema.fromJsonString(${e.symbol}.registration.Snapshot));\nconst encode${e.symbol}Display = Schema.encodeSync(Schema.fromJsonString(${e.symbol}.registration.Display));`)}
 export const encodeSnapshot = (metadata: Metadata) => {
  switch (metadata.integration) {
 ${each((e) => ` case "${e.name}": return encode${e.symbol}Snapshot(metadata.snapshot);`)}
@@ -138,7 +138,7 @@ ${each((e) => ` case "${e.name}": return encode${e.symbol}Display(target.display
 /** What a connection points at, from its integration's \`target\`. */
 export const target = (connection: Target): string => {
  switch(connection.integration) {
-${each((e) => ` case "${e.name}": return ${e.symbol}.target(connection.display);`)}
+${each((e) => ` case "${e.name}": return ${e.symbol}.registration.target(connection.display);`)}
  }
 };`
     ],
@@ -152,15 +152,15 @@ ${imports("Registration")}
 type Connection = (typeof import("./StoreCatalog.js").connectionSchemas)[number]["Type"];
 type DetailRow = (typeof import("./StoreCatalog.js").snapshotDetailSchemas)[number]["Type"];
 type Unstamped<Row> = Row extends object ? Omit<Row,"revision"|"takenAt"> : never;
-export const extraColumns = (sql:SqlClient.SqlClient): Statement.Fragment => sql.join("", false)([${each((e) => `${e.symbol}.columns(sql)`, entries, ", ")}]);
+export const extraColumns = (sql:SqlClient.SqlClient): Statement.Fragment => sql.join("", false)([${each((e) => `${e.symbol}.registration.columns(sql)`, entries, ", ")}]);
 export const describeDetail = (row: Unstamped<DetailRow>, stamp:{readonly revision:number;readonly takenAt:string}|null): Exclude<ConnectionDetail,{readonly integration:"models"}> => {
  switch(row.integration) {
-${each((e) => ` case "${e.name}": return ${e.symbol}.describeDetail(row,stamp);`)}
+${each((e) => ` case "${e.name}": return ${e.symbol}.registration.describeDetail(row,stamp);`)}
  }
 };
 export const credentialsReady = (connection:Connection):Effect.Effect<void,${each((e) => `${e.symbol}.ConnectionError`, entries, " | ")}> => {
  switch(connection.integration) {
-${each((e) => ` case "${e.name}": return ${e.symbol}.credentialsReady(connection);`)}
+${each((e) => ` case "${e.name}": return ${e.symbol}.registration.credentialsReady(connection);`)}
  }
 };`
     ],
@@ -178,7 +178,7 @@ ${each((e) => ` ${e.name}: yield* ${e.symbol}.make,`)}
     [
       "packages/integrations/src/DiscoveryCatalog.ts",
       `${imports("Registration")}
-export const deadlineIds = {${each((e) => `${e.name}: ${e.symbol}.discoveryDeadlineId`, entries, ", ")}} as const;`
+export const deadlineIds = {${each((e) => `${e.name}: ${e.symbol}.registration.discoveryDeadlineId`, entries, ", ")}} as const;`
     ],
     [
       "packages/integrations/src/RuntimeCatalog.ts",
