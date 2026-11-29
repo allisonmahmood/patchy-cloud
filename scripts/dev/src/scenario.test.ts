@@ -157,6 +157,12 @@ it.layer(Platform)("scenarios", (it) => {
         // On Azure OpenAI a decision role names the admin's own deployment.
         yield* write("azure", "juniper-decider", "azure-openai");
         expect((yield* loadScenario(root, "azure")).scenario.models).toHaveLength(1);
+        // On OpenRouter any decision model by its author and slug, and nothing the store refuses.
+        yield* write("router", "typesafe/jev-1.14", "openrouter");
+        expect((yield* loadScenario(root, "router")).scenario.models).toHaveLength(1);
+        yield* write("unrouted", "jev-1.14", "openrouter");
+        const misnamed = yield* Effect.flip(loadScenario(root, "unrouted"));
+        expect(misnamed.message).toContain("isn't how openrouter names a model");
       }).pipe(Effect.scoped)
   );
 

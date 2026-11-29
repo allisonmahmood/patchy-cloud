@@ -224,7 +224,8 @@ export const ModelRole = Schema.Struct({
   provider: Schema.optionalKey(Models.Provider),
   /**
    * The model id it's mapped to: on OpenAI a decision role's must be `gpt-6-luna`, the one that
-   * decides; on Azure OpenAI it is a deployment's name, any the admin chose.
+   * decides; on Azure OpenAI it is a deployment's name, any the admin chose; on OpenRouter its
+   * author and slug, as the store takes it.
    */
   model: Schema.NonEmptyString
 });
@@ -423,6 +424,15 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
   if (unserved !== undefined)
     return yield* invalid(
       `models/${unserved.handle} is a ${unserved.kind} role on ${unserved.provider}, which has no ${unserved.kind} models.`
+    );
+  // `up` writes roles straight into the database, so the store's own check on a model id is
+  // made here.
+  const misnamed = (scenario.models ?? []).find(
+    (role) => !Models.names(role.provider ?? "openai", role.model)
+  );
+  if (misnamed !== undefined)
+    return yield* invalid(
+      `models/${misnamed.handle} names ${misnamed.model}, which isn't how ${misnamed.provider ?? "openai"} names a model.`
     );
   const deciding = (scenario.models ?? []).find(
     (role) =>
