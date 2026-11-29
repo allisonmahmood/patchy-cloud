@@ -15,7 +15,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Access from "./Access.js";
 import * as ConnectionStore from "./ConnectionStore.js";
-import { viewerRecheck, type Target } from "./definition.js";
+import { viewerRecheck, type Target, type DevRead } from "./definition.js";
 
 const isRemoved = Schema.is(Access.ConnectionRemoved);
 export interface CallContext {
@@ -37,10 +37,15 @@ export interface Admitted<C, K> {
 export interface Held<C, K, S> extends Admitted<C, K> {
   readonly session: S;
 }
+export interface PlanContext {
+  readonly connectionId: string;
+  readonly operation: string;
+  readonly revision: number | undefined;
+}
 export interface Row<C, K, S, I, E, R, P = void> {
   readonly output: WireCodec;
   readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>;
-  readonly plan?: (snapshot: ConnectionStore.Metadata, input: I) => Effect.Effect<P, E, R>;
+  readonly plan?: (snapshot: ConnectionStore.Metadata, input: I, context: PlanContext) => Effect.Effect<P, E, R>;
   readonly run: (
     held: Held<C, K, S>,
     input: I,
@@ -188,7 +193,13 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
     const snapshot = yield* store
       .snapshot(target.companyId, first.id, target.connection.revision ?? first.metadataRevision)
       .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
-    planned = yield* row.plan(snapshot, input).pipe(Effect.mapError(row.failure));
+    planned = yield* row
+      .plan(snapshot, input, {
+        connectionId: first.id,
+        operation: integration.wire.operations[op]!.op,
+        revision: target.connection.revision
+      })
+      .pipe(Effect.mapError(row.failure));
   }
   const began = yield* Clock.currentTimeMillis;
   let admitted = false;
@@ -362,3 +373,46 @@ export const handlers = <
       (args) => provide(published(integration, name, args, notDeclared))
     );
   });
+
+/** Live dev uses the same runnable rows with its own door's recheck. */
+export const devReads = <
+  W extends IntegrationWire,
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  E,
+  R,
+  HR,
+  Snapshot,
+  Plan
+>(
+  integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>
+) => {
+  const rows: Record<string, DevRead<R | HR>> = {};
+  for (const name of Object.keys(integration.wire.operations) as Array<
+    keyof W["operations"] & string
+  >) {
+    const wire = integration.wire.operations[name]!;
+    if (wire.access !== "read" || !wire.liveDev) continue;
+    const row = integration.operations[name];
+    const decode = Schema.decodeUnknownEffect(wire.input, { onExcessProperty: "error" });
+    rows[wire.op] = {
+      resource: (args) => encodeRecent(row.recent.parts(args)),
+      rowCount: row.recent.rows,
+      ...(row.recent.sql === undefined ? {} : { sql: row.recent.sql }),
+      run: (target, args) =>
+        decode(args).pipe(
+          Effect.mapError((cause) => new Runtime.InvalidRequest({ cause })),
+          Effect.flatMap((input) =>
+            run(integration, name, target, input, {
+              companyId: target.companyId,
+              patchId: null,
+              deadline: target.deadline,
+              door: "dev"
+            })
+          )
+        )
+    };
+  }
+  return rows as { readonly [Op in W["operations"][keyof W["operations"]]["op"]]: DevRead<R | HR> };
+};
