@@ -3,6 +3,7 @@ import {
   Connections,
   ConnectionUnavailable,
   CurrentIdentity,
+  decodesIntegration,
   NotFound,
   PatchyApi,
   refuse
@@ -27,21 +28,53 @@ const unavailable = (error: ConnectionStore.ConnectionStorageFailed) =>
     )
   );
 
+/** Where an admin resumes a role or its provider; only admins open it. */
+const modelsPage = "/settings/integrations/models";
+
+/**
+ * A role's listing in discovery: its kind, and while it can serve, the add hint every connection
+ * gets. Paused, or on a provider that's paused or unknown to this release, it reads as paused,
+ * saying which and where an admin resumes it, never naming the provider.
+ */
+const roleListing = (row: ConnectionStore.ModelsConnection) =>
+  ConnectionStore.serving(row)
+    ? { kind: row.role.kind, hint: `patchy add models/${row.handle}` }
+    : {
+        kind: row.role.kind,
+        status: "disconnected" as const,
+        reason: "not_connected" as const,
+        hint:
+          row.status !== "connected"
+            ? `It's paused. Ask an administrator to resume it at ${modelsPage}.`
+            : row.role.provider === null
+              ? "Its model provider isn't available on this server."
+              : `Its model provider is paused. Ask an administrator to resume the provider at ${modelsPage}.`
+      };
+
 /**
  * Active members read safe metadata; administration remains browser-only. Only the integrations
  * the store reads are answered and offered: a model provider never is, nor a role while Models is
- * off, as an older release answers integrations it doesn't know.
+ * off, as an older release answers integrations it doesn't know. A caller names the integrations
+ * it decodes, and a role is answered only to one that names `models`.
  */
 export const layer = HttpApiBuilder.group(PatchyApi, "connections", (handlers) =>
   Effect.gen(function* () {
     const connections = yield* ConnectionStore.ConnectionStore;
     // GitHub is offered only while its App is configured.
     const github = Option.isSome((yield* GithubSource.Source).app);
-    const detail = (integration: string, handle: string) =>
+    const detail = (
+      integration: string,
+      handle: string,
+      decodes?: string | ReadonlyArray<string>
+    ) =>
       Effect.gen(function* () {
         const identity = yield* CurrentIdentity;
-        // An integration it doesn't serve answers like an unknown handle, before any lookup.
-        const known = connections.integrations.find((name) => name === integration);
+        // An integration it doesn't serve answers like an unknown handle, before any lookup, and
+        // so does a role to a caller that can't read one, as a CLI from before Models.
+        const known = connections.integrations.find(
+          (name) =>
+            name === integration && (name !== "models" || decodesIntegration(decodes, "models"))
+        );
         if (known === undefined)
           return yield* new ConnectionStore.ConnectionNotFound({
             companyId: identity.company.id,
@@ -80,32 +113,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "connections", (handlers) =
           return HttpServerResponse.jsonUnsafe(
             encodeConnections({
               connections: rows.map((row) => {
-                // A usable role's hint says how a patch declares it; no page changes one yet. A
-                // role whose provider is paused, or of an integration this release doesn't know,
-                // reaches nothing, so it reads as paused.
-                const role =
-                  row.integration !== "models"
-                    ? undefined
-                    : row.status !== "connected"
-                      ? {
-                          reason: "not_connected" as const,
-                          hint: "It's paused, so patches can't use it until an administrator resumes it."
-                        }
-                      : row.role.provider === null
-                        ? {
-                            status: "disconnected" as const,
-                            reason: "not_connected" as const,
-                            hint: "Its model provider isn't available on this server."
-                          }
-                        : !ConnectionStore.serving(row)
-                          ? {
-                              status: "disconnected" as const,
-                              reason: "not_connected" as const,
-                              hint: "Its model provider is paused, so patches can't use it until an administrator resumes the provider."
-                            }
-                          : {
-                              hint: `Declare it in patchy.config.ts as models("${row.handle}"), then run patchy refresh.`
-                            };
+                const role = row.integration === "models" ? roleListing(row) : undefined;
                 // An IMAP login its mail server refused fails every call until an admin fixes it, so it says so.
                 const paused = row.integration === "imap" && row.display.paused !== undefined;
                 // A GitHub account that suspended the App refuses every call until it's unsuspended there.
@@ -158,8 +166,8 @@ export const layer = HttpApiBuilder.group(PatchyApi, "connections", (handlers) =
         }).pipe(Effect.catchTags({ ConnectionStorageFailed: unavailable }), Effect.orDie)
       )
       .handle("getConnection", ({ params }) => detail("postgres", params.handle))
-      .handle("getIntegrationConnection", ({ params }) =>
-        detail(params.integration, params.handle)
+      .handle("getIntegrationConnection", ({ params, query }) =>
+        detail(params.integration, params.handle, query.integrations)
       );
   })
 );

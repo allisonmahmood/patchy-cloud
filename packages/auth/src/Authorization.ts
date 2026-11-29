@@ -1,9 +1,9 @@
 /**
  * The server side of the `Authorization` middleware `packages/api` declares:
- * one token lookup per request, providing the current identity to the
- * handler and naming its user and company on the request's wide event, or
- * the one 401 the wire knows. A missing credential and a bad one
- * are indistinguishable from here on.
+ * one token lookup per request, providing the current identity and the time
+ * the request arrived, read before the lookup, to the handler and naming its
+ * user and company on the request's wide event, or the one 401 the wire knows.
+ * A missing credential and a bad one are indistinguishable from here on.
  *
  * The header is read through `Bearer.parse` rather than the credential the
  * security scheme decodes: Effect's decoder takes exactly one space and keeps
@@ -12,13 +12,21 @@
  * that path on its own, for the server's guard over the requests the router
  * never matches and for Patchy MCP's door, each naming the purpose it opens for.
  */
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import type { SqlError } from "effect/sql/SqlError";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { Authorization, CurrentIdentity, type Identity, refuse, Unauthorized } from "@patchy/api";
+import {
+  ArrivedAt,
+  Authorization,
+  CurrentIdentity,
+  type Identity,
+  refuse,
+  Unauthorized
+} from "@patchy/api";
 import * as AgentConnections from "./AgentConnections.js";
 import * as Bearer from "./Bearer.js";
 import * as MachineTokens from "./MachineTokens.js";
@@ -91,11 +99,15 @@ export const make = Effect.gen(function* () {
   const tokens = yield* MachineTokens.MachineTokens;
   return Authorization.of({
     bearer: Effect.fn("Authorization.bearer")(function* (httpEffect) {
+      const arrivedAt = yield* Clock.currentTimeMillis;
       const identity = yield* identify("build").pipe(
         Effect.provideService(MachineTokens.MachineTokens, tokens)
       );
       if (Option.isNone(identity)) return unauthorized;
-      return yield* Effect.provideService(httpEffect, CurrentIdentity, identity.value);
+      return yield* httpEffect.pipe(
+        Effect.provideService(CurrentIdentity, identity.value),
+        Effect.provideService(ArrivedAt, arrivedAt)
+      );
     })
   });
 });

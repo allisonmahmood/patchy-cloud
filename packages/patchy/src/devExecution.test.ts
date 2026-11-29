@@ -604,13 +604,17 @@ export default createGuest({desk:{answer, readOnly}}, [], {}, ["support"]);`)
         assert.match(value.sent.messageId, /^dev_/);
       }
       const expected = Object.entries(runtimeOperations)
-        .filter(([op, row]) => row.kind === "integration" && !op.startsWith("models."))
+        .filter(([, row]) => row.kind === "integration")
         .map(([op]) => op)
         .sort();
       const actual = Object.entries(resources.handlers).flatMap(([op, row]) => {
         if (row.kind !== "integration") return [];
         assert.strictEqual(row.access, op === "pidgeon.write" ? "write" : "read", op);
-        assert.strictEqual(row.argsLimitId, runtimeBodyLimitId(op), op);
+        assert.strictEqual(
+          row.argsLimitId,
+          op.startsWith("models.") ? "models.ingress.bytes" : runtimeBodyLimitId(op),
+          op
+        );
         assert.strictEqual(row.tracksEffect, op === "imap.stageAttachment" ? true : undefined, op);
         return [op];
       });
