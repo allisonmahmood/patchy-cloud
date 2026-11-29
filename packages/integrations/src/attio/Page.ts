@@ -23,6 +23,8 @@ export const logged =
   "Each call keeps the object or list it read and how many rows came back; filters, ids, values and records are never logged.";
 export const actions: View.Actions = { refresh: "Refresh workspace", rotate: "Replace key" };
 export const results = {
+  "rotate-confirmed":
+    "Key replaced. To restore access, grant it to the key in Attio and choose Refresh, or replace the key again.",
   connect: "Attio connected and its workspace discovered.",
   rotate: (connection: ConnectionStore.Connection) =>
     connection.status === "connected"
@@ -287,6 +289,11 @@ const required = [
 type Submitted = Readonly<Record<string, string | undefined>>;
 
 /** Refusals about the key, shown under its field rather than atop the page. */
+export const credentialNextSteps: ReadonlyMap<string, string> = new Map([
+  ["attio_key_unknown", "Replace key…"],
+  ["attio_write_scopes", "Replace key…"]
+]);
+
 export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map([
   ["invalid_credentials", "key"],
   ["attio_key_unknown", "key"],

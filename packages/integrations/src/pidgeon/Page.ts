@@ -222,6 +222,10 @@ export const unsettled = (count: number) =>
   count === 0 ? undefined : copy.consequences.unsettled(count);
 
 /** Refusals about the key, the inbox or what patches may do, shown under the field they're about. */
+export const credentialNextSteps: ReadonlyMap<string, string> = new Map([
+  ["pidgeon_key_stopped", "Replace key…"]
+]);
+
 export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map([
   ["invalid_credentials", "key"],
   ["pidgeon_key_rejected", "key"],

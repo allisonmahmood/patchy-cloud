@@ -1106,6 +1106,34 @@ export const cutOffWarning = (patches: ReadonlyArray<string>) =>
     )
   });
 
+/** Compare the current and discovered reach before the admin chooses to replace a key. */
+export const replacementReview = (loss: {
+  readonly before: ReadonlyArray<{ readonly name: string }>;
+  readonly after: ReadonlyArray<{ readonly name: string }>;
+  readonly missing: ReadonlyArray<{ readonly name: string }>;
+  readonly patches: ReadonlyArray<string>;
+  readonly confirmation: string;
+}) => {
+  const items = (names: ReadonlyArray<string>) =>
+    names.length === 0
+      ? '<p class="meta">None.</p>'
+      : rows(
+          names.map((name) => row({ name })),
+          true
+        );
+  return `<div tabindex="-1" autofocus>${noticeBox({
+    tone: "warning",
+    title: "Access the new key would lose",
+    body: items(loss.missing.map(({ name }) => name))
+  })}</div>${table({
+    label: "Access before and after replacement",
+    columns: [{ label: "Current key" }, { label: "New key" }],
+    rows: [[items(loss.before.map(({ name }) => name)), items(loss.after.map(({ name }) => name))]]
+  })}<p class="prose"><strong>Patches that may be affected</strong></p>${items(
+    loss.patches
+  )}<input type="hidden" name="confirmation" value="${escapeAttribute(loss.confirmation)}">`;
+};
+
 export type Confirmation =
   "rotate" | "retarget" | "access" | "audience" | "description" | "disconnect" | "delete";
 

@@ -406,6 +406,10 @@ export const connectSpec = (state: ConnectState): ConnectFrame.ConnectSpec => ({
 export const connect = connectSpec({ signIn: { kind: "signed-out" }, query: "", chosen: [] });
 
 /** Refusals about the repositories read above Test and connect, where the list is. */
+export const credentialNextSteps: ReadonlyMap<string, string> = new Map([
+  ["github_installation_gone", "Reconnect…"]
+]);
+
 export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map();
 /** A refusal's bold first line, where the message reads as its explanation. */
 export const refusalTitles: ReadonlyMap<string, string> = new Map([

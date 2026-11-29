@@ -65,7 +65,7 @@ Ending a connection: Patchy forgets its credentials and frees its handle, keepin
 _Avoid_: delete, revoke, remove
 
 **Replace key**:
-Giving a connection new credentials for the same target, keeping its identity and what patches can read: Replace credentials for Postgres, Replace password for IMAP, Replace key for the rest. Stored as a rotate.
+Giving a connection new credentials for the same target, keeping its identity. For Attio, Patchy discovers the new key’s reach and asks for confirmation if it would lose access to any object or list in the current snapshot. The page names the missing items and the live patches that may be affected. The action is called Replace credentials for Postgres, Replace password for IMAP, Replace key for the rest. Stored as a rotate.
 _Avoid_: rotate, reconnect
 
 **Needs attention**:

@@ -1,7 +1,12 @@
 import { assert, it } from "@effect/vitest";
+import { DEV_SEED } from "@patchy/auth/seed";
 import { switcherRelay } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import * as Effect from "effect/Effect";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
+import * as Schema from "effect/Schema";
+import * as ConnectionStore from "../ConnectionStore.js";
 import * as AttioDouble from "../test/attio.js";
 import * as PidgeonTest from "../test/pidgeon.js";
 import { createCompany, events, follow, post, read, send, services } from "../test/pages.js";
@@ -15,6 +20,7 @@ import * as Page from "./Page.js";
 const { readKey } = AttioDouble;
 const keys = new Map<string, AttioDouble.Key>([[readKey.token, readKey]]);
 const attio = AttioDouble.make((request) => AttioDouble.workspace(...keys.values())(request));
+const encodeManifest = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const connectPath = "/settings/integrations/connect/attio";
 const fields = (key: string, handle = "crm") => ({
   handle,
@@ -159,6 +165,103 @@ it.layer(services(PidgeonTest.canned().layer, attio.layer))("Attio connection pa
         assert.include(reconnected.html, "Key checked and resumed.");
         assert.notInclude(reconnected.html, "This key can now write");
       })
+  );
+
+  it.effect("reviews lost reach and saves only after confirming the latest discovery", () =>
+    Effect.gen(function* () {
+      const owner = yield* createCompany("attio-loss");
+      const connected = yield* send(connectPath, post(owner.user, fields(readKey.token)));
+      const path = connected.headers.get("location")!.split("?")[0]!;
+      const id = path.split("/").at(-1)!;
+      const store = yield* ConnectionStore.ConnectionStore;
+      const get = () => store.get(owner.company.id, id);
+      const before = yield* get();
+      const sql = yield* SqlClient.SqlClient;
+      const patchId = `${id}-desk`;
+      const versionId = `${patchId}-v1`;
+      const manifest = encodeManifest({
+        uses: {
+          crm: { kind: "attio", handle: before.handle, id, revision: before.metadataRevision }
+        }
+      });
+      yield* sql`INSERT INTO patches (id, company_id, owner_user_id, title, name)
+        VALUES (${patchId}, ${owner.company.id}, ${owner.user.id}, 'Deal desk', 'deal-desk')`;
+      yield* sql`INSERT INTO patch_versions (id, patch_id, version_number, object_key,
+        content_hash, file_size, created_by_machine_token_id, owner_user_id, tier, release,
+        manifest_version, wire_version, schema_revision, manifest, publish_key, payload_digest,
+        publish_response, publish_status)
+        VALUES (${versionId}, ${patchId}, 1, ${versionId}, 'test', 1, ${DEV_SEED.tokenId},
+          ${owner.user.id}, 2, 'test', 1, 1, 0, ${manifest}::jsonb, ${versionId}, 'test',
+          '{}'::jsonb, 201)`;
+      yield* sql`UPDATE patches SET current_version_id = ${versionId} WHERE id = ${patchId}`;
+
+      const token = "z".repeat(64);
+      const smaller = { ...readKey, token, workspace: { ...readKey.workspace, lists: [] } };
+      keys.set(token, smaller);
+      const submit = (form: Record<string, string>) =>
+        send(`${path}/rotate`, post(owner.user, form));
+      const review = (response: Response) =>
+        Effect.gen(function* () {
+          assert.strictEqual(response.status, 409);
+          const html = yield* Effect.promise(() => response.text());
+          assert.include(html, "Pipeline (list)");
+          assert.include(html, "Current key");
+          assert.include(html, "New key");
+          assert.include(html, "deal-desk");
+          assert.include(html, "Replace anyway");
+          assert.notInclude(html, token);
+          const confirmation = html.match(/name="confirmation" value="([^"]+)"/)?.[1];
+          assert.isString(confirmation);
+          return { html, confirmation: confirmation! };
+        });
+      const first = yield* review(yield* submit({ key: token }));
+
+      // Cancel is a GET to Settings. Both persisted revisions and the stored key remain intact.
+      assert.include(first.html, `href="${path}/settings"`);
+      assert.strictEqual((yield* read(`${path}/settings`, owner.user)).status, 200);
+      assert.deepEqual(yield* get(), before);
+
+      const secondConnection = yield* send(
+        connectPath,
+        post(owner.user, fields(readKey.token, "second"))
+      );
+      const secondPath = secondConnection.headers.get("location")!.split("?")[0]!;
+      const foreign = yield* send(
+        `${secondPath}/rotate`,
+        post(owner.user, { confirmation: first.confirmation })
+      );
+      assert.strictEqual(foreign.status, 422);
+      const tampered = yield* submit({ confirmation: `${first.confirmation}x` });
+      assert.strictEqual(tampered.status, 422);
+
+      keys.set(token, {
+        ...smaller,
+        workspace: {
+          ...smaller.workspace,
+          objects: smaller.workspace.objects.filter(({ slug }) => slug !== "deals")
+        }
+      });
+      const second = yield* review(yield* submit({ confirmation: first.confirmation }));
+      assert.include(second.html, "Deals (object)");
+      assert.deepEqual(yield* get(), before);
+
+      yield* TestClock.adjust("5 minutes");
+      const expired = yield* submit({ confirmation: second.confirmation });
+      assert.strictEqual(expired.status, 422);
+      assert.include(yield* Effect.promise(() => expired.text()), "Paste the replacement key");
+      assert.deepEqual(yield* get(), before);
+
+      const fresh = yield* review(yield* submit({ key: token }));
+      const replaced = yield* submit({ confirmation: fresh.confirmation });
+      assert.strictEqual(replaced.headers.get("location"), `${path}?result=rotate-confirmed`);
+      const overview = yield* follow(replaced, owner.user);
+      assert.include(overview.html, "grant it to the key in Attio");
+      const after = yield* get();
+      assert.strictEqual(after.credentialRevision, before.credentialRevision + 1);
+      assert.strictEqual(after.metadataRevision, before.metadataRevision + 1);
+      assert(after.integration === "attio");
+      assert.strictEqual(after.display.keyHint, "…zzzz");
+    })
   );
 
   it.effect("refuses Replace key from another workspace, naming both", () =>

@@ -114,6 +114,11 @@ export const operation = <
   ) => Effect.Effect<NoInfer<Output["Type"]>, NoInfer<Errors["Type"]>, R>;
 }) => definition;
 
+export interface ReachItem {
+  readonly id: string;
+  readonly name: string;
+}
+
 /** An integration keeps its source, pure generation and local binding together. */
 export const defineIntegration = <
   const Name extends string,
@@ -149,6 +154,7 @@ export const defineIntegration = <
         credentials: NoInfer<Credentials["Type"]>
       ) => Effect.Effect<NoInfer<Metadata["Type"]>, DiscoverError, DiscoverRequirements>;
     };
+    readonly reaches?: (snapshot: NoInfer<Metadata["Type"]>) => ReadonlyArray<ReachItem>;
     readonly operations: Operations;
     readonly generate: (declaration: Declaration, metadata: NoInfer<Metadata["Type"]>) => Generated;
     /**

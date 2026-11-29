@@ -428,7 +428,39 @@ export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>
 }
 export type ResolveError =
   ConnectionAccessDenied | ConnectionNotConnected | StaleGenerated | ConnectionStorageFailed;
+const ReachItems = Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }));
+
+export class ConnectionLosesReach extends Schema.TaggedError<ConnectionLosesReach>()(
+  "ConnectionLosesReach",
+  {
+    before: ReachItems,
+    after: ReachItems,
+    missing: ReachItems,
+    patches: Schema.Array(Schema.String),
+    confirmation: Schema.String
+  }
+) {
+  readonly code = "connection_loses_reach";
+  readonly status = 409;
+  override get message() {
+    return "The replacement key would lose access. The current key is still active.";
+  }
+}
+
+export class InvalidReplacementConfirmation extends Schema.TaggedError<InvalidReplacementConfirmation>()(
+  "InvalidReplacementConfirmation",
+  {}
+) {
+  readonly code = "invalid_replacement_confirmation";
+  readonly status = 422;
+  override get message() {
+    return "This confirmation is no longer valid. Paste the replacement key to check access again.";
+  }
+}
+
 export type ConnectionError =
+  | ConnectionLosesReach
+  | InvalidReplacementConfirmation
   | ConnectionAdministrationDenied
   | InvalidConnectionAudience
   | ResolveError
@@ -503,6 +535,8 @@ export interface ConnectInput {
   readonly description: string;
   readonly credentials: Redacted.Redacted<string>;
 }
+export type RotateInput = CredentialsInput | (Identity & { readonly confirmation: string });
+
 export interface CredentialsInput extends Identity {
   readonly credentials: Redacted.Redacted<string>;
 }
@@ -644,7 +678,7 @@ export class ConnectionStore extends Context.Service<
      * New credentials for the same target. A Pidgeon connection takes a new key for the same inbox
      * (Replace key), or no key and the access patches have now (Change access).
      */
-    readonly rotate: (input: CredentialsInput) => Effect.Effect<Connection, ConnectionError>;
+    readonly rotate: (input: RotateInput) => Effect.Effect<Connection, ConnectionError>;
     readonly retarget: (input: CredentialsInput) => Effect.Effect<Connection, ConnectionError>;
     readonly refresh: (input: Identity) => Effect.Effect<Connection, ConnectionError>;
     readonly disconnect: (input: Identity) => Effect.Effect<Connection, ConnectionError>;

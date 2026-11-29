@@ -91,6 +91,7 @@ interface IntegrationPage {
     connection: ConnectionStore.Connection
   ) => { readonly href: string; readonly label: string } | undefined;
   /** Refusal codes about the credentials, by the field they are shown under. */
+  readonly credentialNextSteps?: ReadonlyMap<string, string>;
   readonly credentialRefusals: ReadonlyMap<string, View.Field>;
   /** A refusal's bold first line, by its code, where the integration gives one. */
   readonly refusalTitles?: ReadonlyMap<string, string>;
@@ -274,6 +275,7 @@ const results = {
   connect: "Database connected and schema discovered.",
   test: "Connection tested successfully.",
   rotate: "Credentials replaced. The connection keeps its identity and what patches can read.",
+  "rotate-confirmed": "Key replaced.",
   retarget:
     "Pointed elsewhere and its schema discovered. Existing patches keep the schema they were published with.",
   access: "Access changed. Existing patches keep what they were published with until refreshed.",
@@ -773,6 +775,7 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
     readonly audience?: AudienceChoice;
     /** The live patches that save would cut off, to submit again past. */
     readonly cutOff?: ReadonlyArray<string>;
+    readonly lostReach?: ConnectionStore.ConnectionLosesReach;
   } = {}
 ) {
   if (action === "description")
@@ -785,6 +788,25 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
   // Disconnect is offered only while nothing declares the connection; a stale link says why.
   if (action === "delete" && view.declared)
     return yield* connectionPage(viewer, id, "settings", inUse(view), { loaded });
+  if (action === "rotate" && form.lostReach !== undefined) {
+    const loss = form.lostReach;
+    const overlay = View.renderDialog({
+      connection: view,
+      action,
+      actions: page.actions,
+      form: {
+        title: "The new key would reach less",
+        consequence: "Your current key is still active. Patchy checks access again before saving.",
+        fields: View.replacementReview(loss),
+        submit: "Replace anyway"
+      }
+    });
+    return yield* connectionPage(viewer, id, "settings", undefined, {
+      overlay,
+      loaded,
+      status: loss.status
+    });
+  }
   if (action === "audience") {
     const teams = yield* teamsOf(viewer);
     const chosen =
@@ -1159,19 +1181,18 @@ const act = Effect.fn("ConnectionPage.act")(function* (
         case "allow-guests":
           return yield* connectionPage(viewer, id, "settings", notice);
         default: {
-          // A key that stopped working, an Attio key that can write, or a password a mail server
-          // refused, is fixed by replacing it.
-          const replace =
-            notice.code === "pidgeon_key_stopped" ||
-            notice.code === "attio_key_unknown" ||
-            notice.code === "attio_write_scopes"
-              ? { next: { href: View.connectionPath(id, "rotate"), label: "Replace key…" } }
-              : notice.code === "auth_failed"
-                ? { next: { href: View.connectionPath(id, "rotate"), label: "Replace password…" } }
-                : notice.code === "github_installation_gone"
-                  ? { next: { href: View.connectionPath(id, "rotate"), label: "Reconnect…" } }
-                  : {};
-          return yield* connectionPage(viewer, id, "overview", { ...notice, ...replace });
+          const loaded = yield* connectionView(viewer, id);
+          const label =
+            notice.code === undefined
+              ? undefined
+              : loaded.page.credentialNextSteps?.get(notice.code);
+          const next =
+            label === undefined
+              ? {}
+              : {
+                  next: { href: View.connectionPath(id, "rotate"), label }
+                };
+          return yield* connectionPage(viewer, id, "overview", { ...notice, ...next }, { loaded });
         }
       }
     });
@@ -1193,6 +1214,16 @@ const act = Effect.fn("ConnectionPage.act")(function* (
       yield* pageConnection(viewer, id);
     if (kind === "rotate" || kind === "retarget" || kind === "access") {
       const current = yield* pageConnection(viewer, id);
+      if (kind === "rotate" && form.confirmation !== undefined) {
+        if (typeof form.confirmation !== "string")
+          return yield* new ConnectionStore.InvalidReplacementConfirmation({});
+        yield* store.rotate({ ...input, confirmation: form.confirmation });
+        return {
+          title: "Integrations",
+          body: "",
+          redirect: `${View.connectionPath(id)}?result=rotate-confirmed`
+        } satisfies Page;
+      }
       // Replacing credentials keeps where they point; pointing elsewhere names it anew.
       const credentials = pages[current.integration].credentials(
         current.integration === "github" ? withTicks(submitted, form) : submitted,
@@ -1240,22 +1271,28 @@ const act = Effect.fn("ConnectionPage.act")(function* (
     return { title: "Integrations", body: "", redirect: `${settled}${done}` } satisfies Page;
   }).pipe(
     Effect.catch((error) =>
-      refused(
-        error._tag === "SchemaError"
-          ? incomplete
-          : error._tag === "ConnectionRetargetRequired"
-            ? // Credentials for another target belong to pointing elsewhere; say so where refused.
-              {
-                ...refusal(error),
-                next: {
-                  href: View.connectionPath(id, "retarget"),
-                  label: "Point it elsewhere instead"
-                }
-              }
-            : error._tag === "SqlError"
-              ? { message: "Company service unavailable.", code: "source_unavailable", status: 503 }
-              : refusal(error)
-      )
+      error._tag === "ConnectionLosesReach"
+        ? confirmationPage(viewer, id, "rotate", { lostReach: error })
+        : refused(
+            error._tag === "SchemaError"
+              ? incomplete
+              : error._tag === "ConnectionRetargetRequired"
+                ? // Credentials for another target belong to pointing elsewhere; say so where refused.
+                  {
+                    ...refusal(error),
+                    next: {
+                      href: View.connectionPath(id, "retarget"),
+                      label: "Point it elsewhere instead"
+                    }
+                  }
+                : error._tag === "SqlError"
+                  ? {
+                      message: "Company service unavailable.",
+                      code: "source_unavailable",
+                      status: 503
+                    }
+                  : refusal(error)
+          )
     )
   );
 });
