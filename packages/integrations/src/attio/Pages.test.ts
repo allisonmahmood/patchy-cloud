@@ -167,7 +167,7 @@ it.layer(services(PidgeonTest.canned().layer, attio.layer))("Attio connection pa
       })
   );
 
-  it.effect("reviews lost reach and saves only after confirming the latest discovery", () =>
+  it.effect("asks to replace anyway, and saves only after confirming the latest discovery", () =>
     Effect.gen(function* () {
       const owner = yield* createCompany("attio-loss");
       const connected = yield* send(connectPath, post(owner.user, fields(readKey.token)));
@@ -200,18 +200,20 @@ it.layer(services(PidgeonTest.canned().layer, attio.layer))("Attio connection pa
       keys.set(token, smaller);
       const submit = (form: Record<string, string>) =>
         send(`${path}/rotate`, post(owner.user, form));
+      // Replace anyway is a dialog over Settings, as Pause is: what the new key can't read, the
+      // patches that may rely on it, Cancel in focus and a danger button. The key rides sealed.
       const review = (response: Response) =>
         Effect.gen(function* () {
           assert.strictEqual(response.status, 409);
           const html = yield* Effect.promise(() => response.text());
+          assert.include(html, 'id="connection-dialog"');
+          assert.include(html, ">Replace key anyway?</h2>");
+          assert.include(html, `action="${path}/rotate"`);
           assert.include(html, "Pipeline (list)");
-          assert.include(html, "<title>Replace key");
-          assert.include(html, "Current key");
-          assert.include(html, "New key");
-          assert.include(html, 'data-pending="Checking access…"');
-          assert.notInclude(html, 'id="connection-dialog"');
-          assert.include(html, "deal-desk");
-          assert.include(html, "Replace anyway");
+          assert.include(html, 'href="/patches/deal-desk"');
+          assert.include(html, "Cancel keeps the current key.");
+          assert.include(html, `href="${path}/settings" autofocus>Cancel</a>`);
+          assert.match(html, /class="btn btn-danger"[^>]*><span>Replace anyway<\/span>/);
           assert.notInclude(html, token);
           const confirmation = html.match(/name="confirmation" value="([^"]+)"/)?.[1];
           assert.isString(confirmation);
@@ -219,7 +221,7 @@ it.layer(services(PidgeonTest.canned().layer, attio.layer))("Attio connection pa
         });
       const first = yield* review(yield* submit({ key: token }));
 
-      // Cancel is a GET to Settings. Both persisted revisions and the stored key remain intact.
+      // Cancel is a link to Settings. Both persisted revisions and the stored key remain intact.
       assert.include(first.html, `href="${path}/settings"`);
       assert.strictEqual((yield* read(`${path}/settings`, owner.user)).status, 200);
       assert.deepEqual(yield* get(), before);
@@ -250,9 +252,13 @@ it.layer(services(PidgeonTest.canned().layer, attio.layer))("Attio connection pa
       assert.deepEqual(yield* get(), before);
 
       yield* TestClock.adjust("4 minutes");
+      // An expired seal goes back to Replace key, to paste the key again.
       const expired = yield* submit({ confirmation: second.confirmation });
       assert.strictEqual(expired.status, 422);
-      assert.include(yield* Effect.promise(() => expired.text()), "Enter the replacement again");
+      const expiredHtml = yield* Effect.promise(() => expired.text());
+      assert.include(expiredHtml, "Enter the replacement again");
+      assert.include(expiredHtml, ">Replace the key for attio/crm</h2>");
+      assert.notInclude(expiredHtml, "Replace key anyway?");
       assert.deepEqual(yield* get(), before);
 
       const paused = yield* store.disconnect({

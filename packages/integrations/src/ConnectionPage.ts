@@ -92,8 +92,8 @@ interface IntegrationPage {
     connection: ConnectionStore.Connection
   ) => { readonly href: string; readonly label: string } | undefined;
   /**
-   * What an admin pastes to replace the credentials, as the review of a replacement that would
-   * reach less names it: "key", "token". Given where the definition declares `reaches`.
+   * What an admin pastes to replace the credentials, as Replace anyway names it: "key", "token".
+   * Given where the definition declares `reaches`.
    */
   readonly credentialNoun?: string;
   /** Refusal codes new credentials fix, by the label of the next step that replaces them. */
@@ -854,6 +854,8 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
     readonly audience?: AudienceChoice;
     /** The live patches that save would cut off, to submit again past. */
     readonly cutOff?: ReadonlyArray<string>;
+    /** A replacement that would lose access, drawn as Replace anyway to submit again past. */
+    readonly loss?: ConnectionStore.ConnectionLosesReach;
   } = {}
 ) {
   if (action === "description")
@@ -926,23 +928,25 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
     connection: view,
     action,
     actions: page.actions,
-    ...(credentials === undefined
-      ? {}
-      : {
-          form: {
-            title: credentials.title(name),
-            consequence:
-              typeof credentials.consequence === "string"
-                ? credentials.consequence
-                : credentials.consequence(connection),
-            fields: credentials.fields(
-              form.submitted ?? credentials.initial?.(connection) ?? {},
-              notice
-            ),
-            ...(credentials.submit === undefined ? {} : { submit: credentials.submit }),
-            ...(credentials.outside === undefined ? {} : { outside: credentials.outside })
-          }
-        }),
+    ...(form.loss !== undefined
+      ? { loss: { refused: form.loss, credential: page.credentialNoun ?? "credentials" } }
+      : credentials === undefined
+        ? {}
+        : {
+            form: {
+              title: credentials.title(name),
+              consequence:
+                typeof credentials.consequence === "string"
+                  ? credentials.consequence
+                  : credentials.consequence(connection),
+              fields: credentials.fields(
+                form.submitted ?? credentials.initial?.(connection) ?? {},
+                notice
+              ),
+              ...(credentials.submit === undefined ? {} : { submit: credentials.submit }),
+              ...(credentials.outside === undefined ? {} : { outside: credentials.outside })
+            }
+          }),
     ...(page.consequences === undefined
       ? {}
       : { consequences: yield* consequencesOf(page.consequences, connection, action) }),
@@ -954,7 +958,7 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
   });
   const page_ = yield* connectionPage(viewer, id, "settings", undefined, {
     overlay,
-    status: notice?.status,
+    status: notice?.status ?? form.loss?.status,
     loaded
   });
   // GitHub's Reconnect and Change repositories sign in there first.
@@ -1316,14 +1320,7 @@ const act = Effect.fn("ConnectionPage.act")(function* (
   }).pipe(
     Effect.catch((error) =>
       error._tag === "ConnectionLosesReach"
-        ? Effect.map(pageConnection(viewer, id), (connection): Page => {
-            const page = pages[connection.integration];
-            return {
-              ...View.replacementReview(connection, error, page.credentialNoun ?? "credentials"),
-              title: page.actions.rotate,
-              status: error.status
-            };
-          })
+        ? confirmationPage(viewer, id, "rotate", { loss: error })
         : refused(
             error._tag === "SchemaError"
               ? incomplete

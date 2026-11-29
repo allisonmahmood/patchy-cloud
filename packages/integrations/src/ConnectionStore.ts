@@ -587,13 +587,12 @@ export type Reach = typeof Reach.Type;
 
 /**
  * A replacement whose discovery misses what the current snapshot reaches. The current credentials
- * stay; `confirmation` is the sealed value Replace anyway submits (`Replacement.ts`).
+ * stay; `patches` are the live ones that declare the connection, and `confirmation` is the sealed
+ * value Replace anyway submits (`Replacement.ts`).
  */
 export class ConnectionLosesReach extends Schema.TaggedError<ConnectionLosesReach>()(
   "ConnectionLosesReach",
   {
-    before: Schema.Array(Reach),
-    after: Schema.Array(Reach),
     missing: Schema.Array(Reach),
     patches: Schema.Array(Schema.String),
     confirmation: Schema.Redacted(Schema.String, { disallowJsonEncode: true })
