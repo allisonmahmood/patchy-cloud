@@ -146,8 +146,9 @@ Done when `pnpm dev status` exits 0.
   a production host never can. `pnpm test:imap` is the live tier, on Dovecot
   and GreenMail in Docker, with no secrets.
   Model roles here call a fake provider the dev runner starts on loopback, never
-  a real one, and need no key: `pnpm dev up models` seeds an OpenAI provider, a
-  decision role and a text role, and publishes Request triage, whose page shows
+  a real one, and need no key: `pnpm dev up models` seeds an OpenAI and an
+  Anthropic provider, a decision role on the first and a text role on the
+  second, and publishes Request triage, whose page shows
   a decision, a line and a typed value, or how the call ended with its code. A
   marker in the request, such as `[fake:hang]`, `[fake:rate]` or
   `[fake:refuse]`, picks how it ends; `packages/integrations/src/models/Fake.ts`

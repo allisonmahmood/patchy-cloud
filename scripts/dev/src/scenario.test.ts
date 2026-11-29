@@ -128,28 +128,33 @@ it.layer(Platform)("scenarios", (it) => {
     }).pipe(Effect.scoped)
   );
 
-  it.effect("takes a patch's model roles from its models, and only gpt-6-luna to decide", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped();
-      const write = (name: string, model: string) =>
-        Effect.andThen(
-          fs.makeDirectory(path.join(root, "scenarios", name), { recursive: true }),
-          fs.writeFileString(
-            path.join(root, "scenarios", name, "scenario.json"),
-            `{"company":{"name":"Roles","handle":"roles"},"publisher":"a",
+  it.effect(
+    "takes a patch's model roles from its models, and only OpenAI's gpt-6-luna to decide",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped();
+        const write = (name: string, model: string, provider = "openai") =>
+          Effect.andThen(
+            fs.makeDirectory(path.join(root, "scenarios", name), { recursive: true }),
+            fs.writeFileString(
+              path.join(root, "scenarios", name, "scenario.json"),
+              `{"company":{"name":"Roles","handle":"roles"},"publisher":"a",
               "people":[{"key":"a","name":"A","email":"a@roles.example","role":"admin"}],
-              "models":[{"handle":"triage","kind":"decision","description":"Routes","model":"${model}"}],
+              "models":[{"handle":"triage","kind":"decision","description":"Routes","provider":"${provider}","model":"${model}"}],
               "patches":[{"repo":"desk","tier":2,"description":"Desk","connections":["models/triage"]}]}`
-          )
-        );
-      yield* write("deciding", "gpt-6-luna");
-      expect((yield* loadScenario(root, "deciding")).scenario.models).toHaveLength(1);
-      yield* write("writing", "gpt-5-mini");
-      const error = yield* Effect.flip(loadScenario(root, "writing"));
-      expect(error.message).toContain("only gpt-6-luna decides");
-    }).pipe(Effect.scoped)
+            )
+          );
+        yield* write("deciding", "gpt-6-luna");
+        expect((yield* loadScenario(root, "deciding")).scenario.models).toHaveLength(1);
+        yield* write("writing", "gpt-5-mini");
+        const error = yield* Effect.flip(loadScenario(root, "writing"));
+        expect(error.message).toContain("only gpt-6-luna decides");
+        yield* write("claude", "gpt-6-luna", "anthropic");
+        const unserved = yield* Effect.flip(loadScenario(root, "claude"));
+        expect(unserved.message).toContain("on anthropic, which has no decision models");
+      }).pipe(Effect.scoped)
   );
 
   it.effect(

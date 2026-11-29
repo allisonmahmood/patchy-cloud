@@ -252,7 +252,7 @@ const call = <A extends { readonly usage: ModelUsage }>(
         }).pipe(Effect.provideService(ConnectionStore.ConnectionStore, store));
         return yield* send(
           source,
-          { model: first.role.role.model },
+          { provider: provider.integration, model: first.role.role.model },
           { deadline: caller.deadline, attempt, beforeSend }
         );
       })

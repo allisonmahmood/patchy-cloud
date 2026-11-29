@@ -4,7 +4,7 @@
  * of the public `models` integration. Providers are connections the store keeps under their own
  * integrations, never offered to a builder, declared by a patch or read as a `Connection`.
  */
-import { type Integration, integrations } from "@patchy/api";
+import { type Integration, integrations, type ModelRoleKind } from "@patchy/api";
 import * as Config from "effect/Config";
 import * as Schema from "effect/Schema";
 
@@ -19,15 +19,27 @@ export const enabled = Config.Literals(["true", "false", ""], "PATCHY_MODELS").p
 );
 
 /** Every model provider this release can keep a key for; one integration literal each. */
-export const providers = ["openai"] as const;
+export const providers = ["openai", "anthropic"] as const;
 export const Provider = Schema.Literals(providers);
 export type Provider = typeof Provider.Type;
+
+/** One provider's way to serve one role kind, as its documentation gives it. */
+interface Capability {
+  readonly endpoint: string;
+  readonly credentials: string;
+  /** The model ids that can serve it, or `any` the provider serves there. */
+  readonly models: "any" | ReadonlyArray<string>;
+  /** Which models a typed output is sent to natively, where the provider says. */
+  readonly typed?: string | ReadonlyArray<string>;
+  readonly documentation: string;
+  readonly typedDocumentation?: string;
+}
 
 /**
  * What each provider can serve, by role kind, from its own documentation: the endpoint a call
  * goes to, the credentials it takes and the models that can serve it. A provider and kind missing
- * here can't serve a role, and a decision call is sent only to a listed model. Each row names the
- * page it was read from.
+ * here can't serve a role: no role of that kind is made or remapped onto it, and a decision call
+ * is sent only to a listed model. Each row names the page it was read from.
  */
 export const capabilities = {
   openai: {
@@ -53,8 +65,59 @@ export const capabilities = {
         "https://developers.openai.com/api/reference/resources/responses/methods/create/",
       typedDocumentation: "https://developers.openai.com/api/docs/guides/structured-outputs"
     }
+  },
+  /** Anthropic has no decision endpoint, so it serves text roles alone. */
+  anthropic: {
+    text: {
+      endpoint: "POST https://api.anthropic.com/v1/messages",
+      /**
+       * Sent as `Authorization: Bearer`, the one credential. A key not scoped to a workspace
+       * must also name one in `anthropic-workspace-id`, which Patchy doesn't send, so the key
+       * an admin connects is one scoped to a workspace.
+       */
+      credentials: "API key scoped to one workspace, as a bearer token",
+      /**
+       * Any model the Messages API serves. `max_tokens` is required and counts the model's
+       * thinking as well as its answer; thinking is on by default on Claude 5 models.
+       */
+      models: "any",
+      /**
+       * The models documented for structured outputs (`output_config.format`, no beta header);
+       * a typed output to any other model asks for JSON in the instructions instead, and both
+       * are checked on the host. Never a tool.
+       */
+      typed: [
+        "claude-fable-5-2",
+        "claude-mythos-5-2",
+        "claude-fable-5-1",
+        "claude-mythos-5-1",
+        "claude-fable-5",
+        "claude-mythos-5",
+        "claude-mythos-preview",
+        "claude-opus-5-5",
+        "claude-opus-5",
+        "claude-sonnet-5-5",
+        "claude-sonnet-5",
+        "claude-haiku-5-5",
+        "claude-haiku-4-5-20251001",
+        "claude-opus-4-8",
+        "claude-opus-4-7",
+        "claude-opus-4-6",
+        "claude-sonnet-4-6",
+        "claude-opus-4-5-20251101",
+        "claude-sonnet-4-5-20250929"
+      ],
+      documentation: "https://platform.claude.com/docs/en/api/messages/create",
+      typedDocumentation: "https://platform.claude.com/docs/en/build-with-claude/structured-outputs"
+    }
   }
-} as const;
+} as const satisfies {
+  readonly [P in Provider]: { readonly [K in ModelRoleKind]?: Capability };
+};
+
+/** Whether a provider can serve roles of a kind at all. */
+export const serves = (provider: Provider, kind: ModelRoleKind): boolean =>
+  Object.hasOwn(capabilities[provider], kind);
 
 /** Every kind of connection the store keeps: the public integrations and the providers. */
 export type Kind = Integration | Provider;
@@ -64,8 +127,9 @@ export const known = (on: boolean): ReadonlyArray<Kind> =>
   on ? [...integrations, ...providers] : integrations.filter((kind) => kind !== "models");
 
 /**
- * A model id as its provider names it, such as `gpt-5-mini`, `openai/gpt-5-mini` on a router or
- * an inference profile's ARN: no spaces, at most 200 characters.
+ * A model id as its provider names it, such as `gpt-5-mini`, `claude-haiku-5-5`,
+ * `openai/gpt-5-mini` on a router or an inference profile's ARN: no spaces, at most 200
+ * characters.
  */
 export const ModelId = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/)

@@ -126,8 +126,11 @@ const ordinary = scripted((path, body) =>
 );
 
 let companies = 0;
-/** A company with an OpenAI key, a decision role and a text role, and a patch declaring both. */
-const setup = Effect.fn(function* () {
+/**
+ * A company with an OpenAI key, a decision role and a text role, and a patch declaring both; with
+ * `writer` Anthropic, the text role is on an Anthropic key instead.
+ */
+const setup = Effect.fn(function* (options: { readonly writer?: "openai" | "anthropic" } = {}) {
   const owner = yield* Pages.createCompany(`models-ops-${++companies}`);
   const store = yield* ConnectionStore.ConnectionStore;
   const sql = yield* SqlClient.SqlClient;
@@ -137,14 +140,27 @@ const setup = Effect.fn(function* () {
     provider: "openai",
     credentials: Redacted.make(KEY)
   });
+  const anthropic =
+    options.writer === "anthropic"
+      ? yield* store.connectProvider({
+          ...who,
+          provider: "anthropic",
+          credentials: Redacted.make(KEY)
+        })
+      : undefined;
   const role = (handle: string, kind: "decision" | "text") =>
     store.createRole({
       ...who,
       handle,
       kind,
       description: handle,
-      providerId: provider.id,
-      model: kind === "decision" ? "gpt-6-luna" : "gpt-test"
+      providerId: kind === "text" && anthropic !== undefined ? anthropic.id : provider.id,
+      model:
+        kind === "decision"
+          ? "gpt-6-luna"
+          : anthropic === undefined
+            ? "gpt-test"
+            : "claude-haiku-5-5"
     });
   const triage = yield* role("triage", "decision");
   const writer = yield* role("writer", "text");
@@ -556,70 +572,92 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
     })
   );
 
-  it.effect("keep the key and the input out of events, logs, spans and every refusal", () =>
-    Effect.gen(function* () {
-      events.length = 0;
-      const scene = yield* setup();
-      const logs: string[] = [];
-      const spans: Tracer.NativeSpan[] = [];
-      const tracer = Tracer.make({
-        span: (options) => {
-          const span = new Tracer.NativeSpan(options);
-          spans.push(span);
-          return span;
-        }
-      });
-      const echoing = scripted((_, body) =>
-        json(
-          {
-            error: {
-              type: "invalid_request_error",
-              message: `Incorrect API key provided: ${KEY}. You sent: ${JSON.stringify(body)}`
+  /** A 401 that echoes the key and the whole request, in each provider's own error body. */
+  const echoed = {
+    openai: (body: Record<string, unknown>) => ({
+      error: {
+        type: "invalid_request_error",
+        message: `Incorrect API key provided: ${KEY}. You sent: ${JSON.stringify(body)}`
+      }
+    }),
+    anthropic: (body: Record<string, unknown>) => ({
+      type: "error",
+      error: {
+        type: "authentication_error",
+        message: `Invalid key ${KEY} for ${JSON.stringify(body)}`
+      },
+      request_id: "req_1"
+    })
+  } as const;
+  for (const writer of ["openai", "anthropic"] as const)
+    it.effect(
+      `keep the key and the input out of events, logs, spans and every refusal, on ${writer}`,
+      () =>
+        Effect.gen(function* () {
+          events.length = 0;
+          const scene = yield* setup({ writer });
+          const logs: string[] = [];
+          const spans: Tracer.NativeSpan[] = [];
+          const tracer = Tracer.make({
+            span: (options) => {
+              const span = new Tracer.NativeSpan(options);
+              spans.push(span);
+              return span;
             }
-          },
-          401
-        )
-      );
-      const made = yield* handlers(echoing);
-      const failure = refusal(
-        yield* Effect.exit(
-          call(made, "models.generate", generateArgs(), scene.binding()).pipe(
-            Effect.withTracer(tracer),
-            Effect.provide(
-              Logger.layer(
-                [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
-                {
-                  mergeWithExisting: true
-                }
+          });
+          const echoing = scripted((_, body) => json(echoed[writer](body), 401));
+          const made = yield* handlers(echoing);
+          const failure = refusal(
+            yield* Effect.exit(
+              call(made, "models.generate", generateArgs(), scene.binding()).pipe(
+                Effect.withTracer(tracer),
+                Effect.provide(
+                  Logger.layer(
+                    [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                    {
+                      mergeWithExisting: true
+                    }
+                  )
+                )
               )
             )
-          )
-        )
-      );
-      assert.strictEqual(failure.code, "source_unavailable");
-      assert.deepStrictEqual(failure.details, { sent: true, reason: "key", upstreamStatus: 401 });
-      assert.strictEqual(echoing.sent[0]?.authorization, `Bearer ${KEY}`);
-      yield* settled;
-      const said = [
-        JSON.stringify(failure),
-        ...modelEvents().map((event) => JSON.stringify(event)),
-        ...logs,
-        ...spans.map((span) =>
-          JSON.stringify({
-            name: span.name,
-            attributes: [...span.attributes],
-            events: span.events,
-            status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
-          })
-        )
-      ];
-      assert.isAbove(said.length, 1);
-      for (const line of said) {
-        assert.notInclude(line, KEY);
-        assert.notInclude(line, INPUT);
-      }
-    })
-  );
+          );
+          assert.strictEqual(failure.code, "source_unavailable");
+          assert.deepStrictEqual(failure.details, {
+            sent: true,
+            reason: "key",
+            upstreamStatus: 401
+          });
+          assert.strictEqual(echoing.sent[0]?.authorization, `Bearer ${KEY}`);
+          yield* settled;
+          // The failed attempt is recorded, on the role's provider, without what was said. Earlier
+          // cases' attempts can settle into the sink late, so this company's alone are read.
+          assert.deepStrictEqual(
+            modelEvents()
+              .filter((event) => event.companyId === scene.who.companyId)
+              .map((event) => [event.provider, event.outcome, event.sent]),
+            [[writer, "failure", true]]
+          );
+          const said = [
+            JSON.stringify(failure),
+            ...modelEvents().map((event) => JSON.stringify(event)),
+            ...logs,
+            ...spans.map((span) =>
+              JSON.stringify({
+                name: span.name,
+                attributes: [...span.attributes],
+                events: span.events,
+                status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+              })
+            )
+          ];
+          assert.isAbove(said.length, 1);
+          for (const line of said) {
+            assert.notInclude(line, KEY);
+            assert.notInclude(line, INPUT);
+          }
+        })
+    );
 
   /** A final check whose authorization lands `change` while it runs, then approves the viewer. */
   const landing = (
@@ -958,7 +996,7 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
       // The real fetch, at a port nobody listens on.
       const refused = yield* relay(scene, {
         sent: [],
-        source: Source.makeAt(`http://127.0.0.1:${port}/v1`).pipe(
+        source: Source.makeAt(`http://127.0.0.1:${port}`).pipe(
           Effect.provide(FetchHttpClient.layer)
         )
       });

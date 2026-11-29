@@ -262,7 +262,7 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("Models
         this.kind === "decision"
           ? "This is a decision role: call decide, not generate."
           : "This is a text role: call generate, not decide.",
-      output: `A typed output is an object whose fields are all required, of text, integer, number, boolean, enum, nullable, object and array, at most ${registry["models.output.depth"].default} levels deep and ${registry["models.output.nodes"].default} parts in all. ${this.path === undefined || this.path === "" ? "The output" : `\`${this.path}\``} isn't one.`,
+      output: `A typed output is an object whose fields are all required, of text, integer, number, boolean, enum, nullable, object and array, every object with at least one field, at most ${registry["models.output.depth"].default} levels deep and ${registry["models.output.nodes"].default} parts in all. ${this.path === undefined || this.path === "" ? "The output" : `\`${this.path}\``} isn't one.`,
       provider: "The model provider refused the request as invalid."
     }[this.reason];
   }
@@ -319,10 +319,18 @@ export class ShapeMismatch extends Schema.TaggedError<ShapeMismatch>()("ModelsSh
   }
 }
 
-/** The model reached the call's `maxOutputTokens` before it finished; nothing was returned. */
+/**
+ * The model reached the call's `maxOutputTokens` before it finished, or, with `stop`, filled its
+ * context window first; nothing was returned.
+ */
 export class OutputTruncated extends Schema.TaggedError<OutputTruncated>()(
   "ModelsOutputTruncated",
-  { maxOutputTokens: Schema.Int, usage: Usage }
+  {
+    maxOutputTokens: Schema.Int,
+    /** The model's context window, not `maxOutputTokens`, cut the answer off. */
+    stop: Schema.optionalKey(Schema.Literal("context_window")),
+    usage: Usage
+  }
 ) {
   readonly code = "output_truncated" as const;
   readonly status = 422;
@@ -331,7 +339,9 @@ export class OutputTruncated extends Schema.TaggedError<OutputTruncated>()(
     return { sent: true, maxOutputTokens: this.maxOutputTokens };
   }
   override get message() {
-    return `The model reached maxOutputTokens (${this.maxOutputTokens}) before it finished. Raise it, or ask for less.`;
+    return this.stop === "context_window"
+      ? "The model filled its context window before it finished. Shorten the input, or ask for less."
+      : `The model reached maxOutputTokens (${this.maxOutputTokens}) before it finished. Raise it, or ask for less.`;
   }
 }
 

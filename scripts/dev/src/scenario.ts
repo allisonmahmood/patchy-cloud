@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { acceptCurrentTerms } from "@patchy/auth/seed";
 import { Cryptography } from "@patchy/core";
+import { Models } from "@patchy/integrations";
 
 const Slug = Schema.String.check(Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/));
 const Email = Schema.String.check(Schema.isPattern(/^[^@\s]+@[^@\s]+$/));
@@ -210,14 +211,17 @@ export const OfflineConnection = Schema.Struct({
 export type OfflineConnection = typeof OfflineConnection.Type;
 
 /**
- * A model role `up` seeds, mapped to the scenario's one OpenAI provider, `openai/main`, whose key
- * is invented: the instance sends model calls to the dev runner's fake provider, which answers any
- * key and never a real one. Patches declare a role as `models/<handle>`.
+ * A model role `up` seeds, mapped to the scenario's provider of its type, `openai/main` unless it
+ * names another, whose key is invented: the instance sends model calls to the dev runner's fake
+ * provider, which answers any key and never a real one. Patches declare a role as
+ * `models/<handle>`.
  */
 export const ModelRole = Schema.Struct({
   handle: Slug,
   kind: Schema.Literals(["decision", "text"]),
   description: Schema.NonEmptyString,
+  /** The provider it's mapped to, OpenAI when left out; only OpenAI decides. */
+  provider: Schema.optionalKey(Models.Provider),
   /** The model id it's mapped to: a decision role's must be `gpt-6-luna`, the one that decides. */
   model: Schema.NonEmptyString
 });
@@ -410,6 +414,13 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
     ),
     ...(scenario.models ?? []).map((role) => `models/${role.handle}`)
   ]);
+  const unserved = (scenario.models ?? []).find(
+    (role) => !Models.serves(role.provider ?? "openai", role.kind)
+  );
+  if (unserved !== undefined)
+    return yield* invalid(
+      `models/${unserved.handle} is a ${unserved.kind} role on ${unserved.provider}, which has no ${unserved.kind} models.`
+    );
   const deciding = (scenario.models ?? []).find(
     (role) => role.kind === "decision" && role.model !== "gpt-6-luna"
   );

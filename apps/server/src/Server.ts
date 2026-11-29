@@ -144,8 +144,8 @@ export type DocumentNetwork = ClientDocumentNetwork.ClientDocumentNetwork;
  */
 export type MailNetwork = ImapNetwork.Network;
 /**
- * Where model calls go, which the launcher brings as well: OpenAI's one address from production's
- * entrypoint, or the fake only the dev runner and tests provide.
+ * Where model calls go, which the launcher brings as well: each provider's one address from
+ * production's entrypoint, or the fake only the dev runner and tests provide.
  */
 export type ModelProviders = ModelsSource.Source;
 

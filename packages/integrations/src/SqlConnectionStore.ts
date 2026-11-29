@@ -60,6 +60,7 @@ import {
   PostgresConnection,
   PostHogConnection,
   ProviderInUse,
+  RoleKindUnsupported,
   StaleGenerated,
   type ConnectInput,
   type CredentialsInput,
@@ -2555,7 +2556,12 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         return yield* reportedTransaction(
           Effect.gen(function* () {
             // Its provider's lock keeps it from being deleted while the role is made.
-            yield* providerOf({ companyId: input.companyId, id: input.providerId }, true);
+            const provider = yield* providerOf(
+              { companyId: input.companyId, id: input.providerId },
+              true
+            );
+            if (!Models.serves(provider.integration, input.kind))
+              return yield* new RoleKindUnsupported({ kind: input.kind });
             // A role holds no credential; its provider does.
             const inserted = yield* sql`INSERT INTO connections
               (id, company_id, integration, handle, description, mode, status, display, credentials,
@@ -2663,9 +2669,11 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                 // moves, and a change to either, such as a pause naming whom it stops, sees the
                 // move whole. A provider's own changes take no role's lock.
                 for (const id of [...new Set([role.role.providerId, change.providerId])].sort())
-                  if (id === change.providerId)
-                    yield* providerOf({ companyId: input.companyId, id }, true);
-                  else
+                  if (id === change.providerId) {
+                    const joined = yield* providerOf({ companyId: input.companyId, id }, true);
+                    if (!Models.serves(joined.integration, role.role.kind))
+                      return yield* new RoleKindUnsupported({ kind: role.role.kind });
+                  } else
                     yield* sql`SELECT 1 FROM connections
                       WHERE company_id = ${input.companyId} AND id = ${id} FOR UPDATE`;
                 if (role.role.providerId === change.providerId && role.role.model === change.model)
