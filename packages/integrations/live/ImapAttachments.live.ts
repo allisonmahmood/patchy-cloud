@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 // @effect-diagnostics nodeBuiltinImport:off -- A delay proxy relays real sockets to Dovecot.
 import { Teams } from "@patchy/companies";
 import { createHash, randomBytes } from "node:crypto";
@@ -15,17 +16,13 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { ImapFlow } from "imapflow";
 import { inject } from "vitest";
-import * as AttioSource from "../src/attio/Source.js";
-import * as NotionSource from "../src/notion/Source.js";
 import * as ConnectionStore from "../src/ConnectionStore.js";
 import * as CredentialKeys from "../src/CredentialKeys.js";
 import * as ImapNetwork from "../src/imap/Network.js";
 import * as Operations from "../src/imap/Operations.js";
 import * as Sessions from "../src/imap/Sessions.js";
 import * as Source from "../src/imap/Source.js";
-import * as PidgeonSource from "../src/pidgeon/Source.js";
 import * as PostgresSource from "../src/postgres/Source.js";
-import * as PostHogSource from "../src/posthog/Source.js";
 import * as SqlConnectionStore from "../src/SqlConnectionStore.js";
 import * as ImapTest from "../src/test/imap.js";
 import type { LiveServer } from "./imapHarness.js";
@@ -53,6 +50,7 @@ const route = (server: LiveServer, tls = server.tls) => ({
 });
 const network = ImapNetwork.loopback(() => servers.map(([, server]) => route(server)));
 const services = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 9).toString("base64")}`)),
   RuntimeLog.layer,
   GithubTest.unconfigured,
@@ -64,10 +62,6 @@ const services = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   Sessions.layer.pipe(Layer.provideMerge(Source.layer.pipe(Layer.provide(network))))
 ).pipe(Layer.provideMerge(Testing.layer()), Layer.provideMerge(NodeCryptography.layer));
 

@@ -362,3 +362,15 @@ export const credentials = (form: Submitted): Redacted.Redacted<string> | View.N
     };
   return Redacted.make(key);
 };
+
+/** The provider-owned content inside the shared connection page. */
+export const connectionAbout = (
+  connection: Connection,
+  people: ReadonlyMap<string, string>,
+  now: number
+) => ({
+  source: source(connection),
+  facts: facts(connection),
+  credential: credential(connection),
+  attention: attention(connection, people, now)
+});

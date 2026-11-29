@@ -6,7 +6,8 @@ import * as Schema from "effect/Schema";
 import { fileURLToPath } from "node:url";
 import {
   CURRENT_RELEASE,
-  type DeclarationMetadata,
+  isConnectionKind,
+  Integration,
   Generated,
   GenerateRequest,
   MANIFEST_VERSION,
@@ -19,17 +20,7 @@ import {
   usesRefusal
 } from "@patchy/api";
 import { Looks } from "@patchy/companies";
-import {
-  Attio,
-  ConnectionStore,
-  Github,
-  Imap,
-  ModelsGenerate,
-  Notion,
-  Pidgeon,
-  Postgres,
-  PostHog
-} from "@patchy/integrations";
+import { ConnectionStore, ModelsGenerate, SdkCatalog } from "@patchy/integrations";
 import type { CompanyDatabases } from "@patchy/company-database";
 import { Audiences, Patches } from "@patchy/patches";
 import { sdkCapabilities, sdkCapabilitiesMarkdown } from "./sdkCapabilities.js";
@@ -62,35 +53,16 @@ export class UnsafeGeneratedPath extends Schema.TaggedError<UnsafeGeneratedPath>
     return "Generation refused: an output path is outside the managed project set.";
   }
 }
-const labels = {
-  postgres: "Postgres",
-  posthog: "PostHog",
-  pidgeon: "Pidgeon",
-  attio: "Attio",
-  imap: "Email (IMAP)",
-  github: "GitHub",
-  notion: "Notion",
-  models: "Model role"
-} as const;
 export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConnected>()(
   "SdkConnectionNotConnected",
   {
-    integration: Schema.Literals([
-      "postgres",
-      "posthog",
-      "pidgeon",
-      "attio",
-      "imap",
-      "github",
-      "models",
-      "notion"
-    ]),
+    integration: Integration,
     handle: Schema.String
   }
 ) {
   readonly code = "connection_not_connected" as const;
   override get message() {
-    return `${labels[this.integration]} connection ${this.handle} is not connected. Ask an administrator at /settings/integrations.`;
+    return `${SdkCatalog.labels[this.integration]} connection ${this.handle} is not connected. Ask an administrator at /settings/integrations.`;
   }
 }
 export class PatchNotOpenable extends Schema.TaggedError<PatchNotOpenable>()(
@@ -147,20 +119,9 @@ export class GenerationUnavailable extends Schema.TaggedError<GenerationUnavaila
 }
 
 const sharedSourceErrors = (
-  declaration: Exclude<
+  declaration: Extract<
     (typeof GenerateRequest.Type)["manifest"]["uses"][string],
-    {
-      kind:
-        | "postgres"
-        | "posthog"
-        | "pidgeon"
-        | "attio"
-        | "imap"
-        | "github"
-        | "models"
-        | "notion"
-        | "members";
-    }
+    { readonly kind: "sharedTable" | "sharedStore" }
   >
 ) => {
   const source =
@@ -191,13 +152,7 @@ const knownSkills = [
   "patchy-preact",
   "patchy-hotkeys",
   "patchy-server",
-  "patchy-postgres",
-  "patchy-posthog",
-  "patchy-pidgeon",
-  "patchy-attio",
-  "patchy-imap",
-  "patchy-github",
-  "patchy-notion",
+  ...SdkCatalog.skills,
   "patchy-shared-tables",
   "patchy-shared-stores",
   "patchy-members"
@@ -339,38 +294,10 @@ export const generate = Effect.fn("Generation.generate")(function* (
     context: string;
   }> = [];
   const shared: Record<string, string> = Object.create(null);
-  const metadata: {
-    postgres: Record<string, (typeof DeclarationMetadata.Type)["postgres"][string]>;
-    posthog: Record<string, (typeof DeclarationMetadata.Type)["posthog"][string]>;
-    pidgeon: Record<string, (typeof DeclarationMetadata.Type)["pidgeon"][string]>;
-    attio: Record<string, (typeof DeclarationMetadata.Type)["attio"][string]>;
-    imap: Record<string, (typeof DeclarationMetadata.Type)["imap"][string]>;
-    github: Record<string, (typeof DeclarationMetadata.Type)["github"][string]>;
-    models: Record<string, (typeof DeclarationMetadata.Type)["models"][string]>;
-    notion: Record<string, (typeof DeclarationMetadata.Type)["notion"][string]>;
-    shared: Record<string, (typeof DeclarationMetadata.Type)["shared"][string]>;
-  } = {
-    postgres: Object.create(null),
-    posthog: Object.create(null),
-    pidgeon: Object.create(null),
-    attio: Object.create(null),
-    imap: Object.create(null),
-    github: Object.create(null),
-    models: Object.create(null),
-    notion: Object.create(null),
-    shared: Object.create(null)
-  };
+  const metadata = SdkCatalog.emptyMetadata();
   const factories: Record<string, string> = Object.create(null);
-  const available = Object.values(request.manifest.uses).some(
-    (entry) =>
-      entry.kind === "postgres" ||
-      entry.kind === "posthog" ||
-      entry.kind === "pidgeon" ||
-      entry.kind === "attio" ||
-      entry.kind === "imap" ||
-      entry.kind === "github" ||
-      entry.kind === "models" ||
-      entry.kind === "notion"
+  const available = Object.values(request.manifest.uses).some((entry) =>
+    isConnectionKind(entry.kind)
   )
     ? yield* connections.list(companyId, viewerId).pipe(
         Effect.mapError(
@@ -387,16 +314,7 @@ export const generate = Effect.fn("Generation.generate")(function* (
     if (declaration.kind === "members") continue;
     const context = `${root}/context/${alias}.md`;
     const client = `${root}/uses/${alias}.ts`;
-    if (
-      declaration.kind === "postgres" ||
-      declaration.kind === "posthog" ||
-      declaration.kind === "pidgeon" ||
-      declaration.kind === "attio" ||
-      declaration.kind === "imap" ||
-      declaration.kind === "github" ||
-      declaration.kind === "models" ||
-      declaration.kind === "notion"
-    ) {
+    if ("handle" in declaration) {
       // A role is listed only while the host's Models switch is on, so it resolves only then,
       // and only while its provider serves it too: as discovery reads it and publish checks it.
       const connection = available.find(
@@ -426,119 +344,8 @@ export const generate = Effect.fn("Generation.generate")(function* (
         )
       );
       const described = { ...resolved, description: connection.description };
-      let fixture: string | undefined;
-      if (stored.integration === "postgres") {
-        const declared = { kind: "postgres" as const, ...resolved };
-        metadata.postgres[alias] = { declaration: declared, snapshot: stored.snapshot };
-        const output = Postgres.postgres.generate(
-          { ...described, kind: "postgres" },
-          stored.snapshot
-        );
-        fixture = `fixtures/postgres-${connection.handle}.sql`;
-        files.set(client, output.client);
-        files.set(context, output.context);
-        files.set(fixture, output.fixture);
-        uses.push({
-          alias,
-          id: resolved.id,
-          revision: resolved.revision,
-          declaration: declared,
-          skill: ".agents/skills/patchy-postgres/SKILL.md",
-          context,
-          client,
-          fixture
-        });
-        skills.add("patchy-postgres");
-      } else if (stored.integration === "pidgeon") {
-        // Pidgeon has no fixture: its mail can't be invented to resemble the real address, so
-        // dev reads the real one.
-        const declared = { kind: "pidgeon" as const, ...resolved };
-        metadata.pidgeon[alias] = { declaration: declared, snapshot: stored.snapshot };
-        const output = Pidgeon.pidgeon.generate({ ...described, kind: "pidgeon" }, stored.snapshot);
-        files.set(client, output.client);
-        files.set(context, output.context);
-        uses.push({
-          alias,
-          id: resolved.id,
-          revision: resolved.revision,
-          declaration: declared,
-          skill: ".agents/skills/patchy-pidgeon/SKILL.md",
-          context,
-          client
-        });
-        skills.add("patchy-pidgeon");
-      } else if (stored.integration === "attio") {
-        // Attio has no fixture: hand-written CRM rows wouldn't resemble a company's, so dev reads
-        // the real workspace.
-        const declared = { kind: "attio" as const, ...resolved };
-        metadata.attio[alias] = { declaration: declared, snapshot: stored.snapshot };
-        const output = Attio.attio.generate({ ...described, kind: "attio" }, stored.snapshot);
-        files.set(client, output.client);
-        files.set(context, output.context);
-        uses.push({
-          alias,
-          id: resolved.id,
-          revision: resolved.revision,
-          declaration: declared,
-          skill: ".agents/skills/patchy-attio/SKILL.md",
-          context,
-          client
-        });
-        skills.add("patchy-attio");
-      } else if (stored.integration === "imap") {
-        // IMAP has no fixture: mail a builder's agent invents never resembles a company's, so dev
-        // reads the real mailbox.
-        const declared = { kind: "imap" as const, ...resolved };
-        metadata.imap[alias] = { declaration: declared, snapshot: stored.snapshot };
-        const output = Imap.imap.generate({ ...described, kind: "imap" }, stored.snapshot);
-        files.set(client, output.client);
-        files.set(context, output.context);
-        uses.push({
-          alias,
-          id: resolved.id,
-          revision: resolved.revision,
-          declaration: declared,
-          skill: ".agents/skills/patchy-imap/SKILL.md",
-          context,
-          client
-        });
-        skills.add("patchy-imap");
-      } else if (stored.integration === "notion") {
-        const declared = { kind: "notion" as const, ...resolved };
-        metadata.notion[alias] = { declaration: declared, snapshot: stored.snapshot };
-        const output = Notion.generate(declared, stored.snapshot);
-        files.set(client, output.client);
-        files.set(context, output.context);
-        uses.push({
-          alias,
-          id: resolved.id,
-          revision: resolved.revision,
-          declaration: declared,
-          skill: ".agents/skills/patchy-notion/SKILL.md",
-          context,
-          client
-        });
-        skills.add("patchy-notion");
-      } else if (stored.integration === "github") {
-        // GitHub has no fixture: invented CI runs and pull requests never resemble a company's,
-        // so dev reads the real repositories.
-        const declared = { kind: "github" as const, ...resolved };
-        metadata.github[alias] = { declaration: declared, snapshot: stored.snapshot };
-        const output = Github.github.generate({ ...described, kind: "github" }, stored.snapshot);
-        files.set(client, output.client);
-        files.set(context, output.context);
-        uses.push({
-          alias,
-          id: resolved.id,
-          revision: resolved.revision,
-          declaration: declared,
-          skill: ".agents/skills/patchy-github/SKILL.md",
-          context,
-          client
-        });
-        skills.add("patchy-github");
-      } else if (stored.integration === "models") {
-        // A role has no fixture and no builder skill yet; its kind decides the client's one call.
+      if (stored.integration === "models") {
+        // Models keeps its role kind, no fixture and no builder skill.
         const declared = { kind: "models" as const, ...resolved };
         metadata.models[alias] = { declaration: declared, snapshot: stored.snapshot };
         const output = ModelsGenerate.generate({ ...described, kind: "models" }, stored.snapshot);
@@ -553,29 +360,27 @@ export const generate = Effect.fn("Generation.generate")(function* (
           client,
           modelKind: stored.snapshot.kind
         });
-      } else if (stored.integration === "posthog") {
-        // PostHog has no fixture: dev reads the real connection.
-        const declared = { kind: "posthog" as const, ...resolved };
-        metadata.posthog[alias] = { declaration: declared, snapshot: stored.snapshot };
-        const output = PostHog.posthog.generate({ ...described, kind: "posthog" }, stored.snapshot);
-        files.set(client, output.client);
-        files.set(context, output.context);
+      } else {
+        const generated = SdkCatalog.generate(stored, described);
+        Object.assign(metadata[generated.declaration.kind], {
+          [alias]: { declaration: generated.declaration, snapshot: generated.snapshot }
+        });
+        files.set(client, generated.output.client);
+        files.set(context, generated.output.context);
+        const fixture = generated.output.fixture;
+        if (fixture !== undefined) files.set(fixture.path, fixture.contents);
         uses.push({
           alias,
           id: resolved.id,
           revision: resolved.revision,
-          declaration: declared,
-          skill: ".agents/skills/patchy-posthog/SKILL.md",
+          declaration: generated.declaration,
+          skill: `.agents/skills/${generated.skill}/SKILL.md`,
           context,
-          client
+          client,
+          ...(fixture === undefined ? {} : { fixture: fixture.path })
         });
-        skills.add("patchy-posthog");
-      } else
-        // A snapshot of another integration isn't the connection declared.
-        return yield* new ConnectionNotConnected({
-          integration: declaration.kind,
-          handle: declaration.handle
-        });
+        skills.add(generated.skill);
+      }
       factories[alias] = `./uses/${alias}.js`;
     } else if (declaration.kind === "sharedStore") {
       const source = yield* patches

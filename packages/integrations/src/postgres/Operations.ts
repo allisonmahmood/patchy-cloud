@@ -681,3 +681,6 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
+
+/** Postgres reads use local fixtures, never the live development door. */
+export const devReads = {};

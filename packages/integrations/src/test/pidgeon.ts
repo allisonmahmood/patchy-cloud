@@ -754,7 +754,7 @@ const forced = action({ args: {}, result: t.json(), handler: async (ctx) =>
 const peek = action({ readOnly: true, args: {}, result: t.json(), handler: async (ctx) =>
   ctx.connections.support.messages.reply("msg_1", { text: "Hi", idempotencyKey: "desk-peek-0001" })
 });
-export default createGuest({ desk: { answer, forced, peek } }, [], {}, ["support", "invoices"]);
+export default createGuest({ desk: { answer, forced, peek } }, [], {}, { support: "pidgeon", invoices: "pidgeon" });
 `,
   handlers: {
     "desk.answer": {

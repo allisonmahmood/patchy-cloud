@@ -1,106 +1,27 @@
+import type { ProviderConnectionError } from "./StoreCatalog.js";
 import type * as PatchVisibility from "./PatchVisibility.js";
 import {
-  AttioSnapshot,
   type ConnectionDeclaration,
   type ConnectionDetail,
-  GithubSnapshot,
-  ImapSnapshot,
   type Integration,
   ModelRoleKind,
-  ModelsSnapshot,
-  NotionSnapshot,
-  PidgeonSnapshot,
-  PostHogSnapshot
+  ModelsSnapshot
 } from "@patchy/api";
-import { Snapshot } from "@patchy/api/postgres-snapshot";
 import * as Companies from "@patchy/companies/Companies";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type * as CredentialKeys from "./CredentialKeys.js";
-import * as PostgresSource from "./postgres/Source.js";
-import * as PostHogSource from "./posthog/Source.js";
-import type * as PidgeonKeys from "./pidgeon/Keys.js";
 import type * as PidgeonLedger from "./pidgeon/Ledger.js";
-import * as PidgeonSource from "./pidgeon/Source.js";
-import * as AttioSource from "./attio/Source.js";
-import * as NotionSource from "./notion/Source.js";
 import * as ImapSource from "./imap/Source.js";
-import type * as GithubAccess from "./github/Access.js";
-import * as GithubConnection from "./github/Connection.js";
-import type * as GithubSource from "./github/Source.js";
 import * as Models from "./models/Models.js";
 
-export const Description = Schema.String.check(
-  Schema.isMaxLength(500),
-  Schema.makeFilter((value) => !/[\r\n]/.test(value))
-);
-/** Who may build patches with a connection: everyone in the company, or the people on its teams. */
-export const Audience = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("company") }),
-  Schema.Struct({
-    kind: Schema.Literal("teams"),
-    teamIds: Schema.Array(Schema.String).check(Schema.isMinLength(1))
-  })
-]);
-export type Audience = typeof Audience.Type;
+export { Description, Audience } from "./ConnectionFields.js";
+import { Audience, fields } from "./ConnectionFields.js";
+import { connectionSchemas, metadataSchemas } from "./StoreCatalog.js";
+export * from "./StoreCatalog.js";
 
-const fields = {
-  id: Schema.String,
-  companyId: Schema.String,
-  handle: Companies.Handle,
-  description: Description,
-  mode: Schema.Literal("company"),
-  status: Schema.Literals(["connected", "disconnected"]),
-  /** Patches that declare it turn their guests away while it's set; an admin's choice. */
-  blockGuests: Schema.Boolean,
-  credentialRevision: Schema.Int,
-  metadataRevision: Schema.Int,
-  lastTestedAt: Schema.NullOr(Schema.String),
-  lastDiscoveredAt: Schema.NullOr(Schema.String),
-  createdBy: Schema.String
-};
-export const PostgresConnection = Schema.Struct({
-  ...fields,
-  integration: Schema.Literal("postgres"),
-  display: PostgresSource.Display
-});
-export const PostHogConnection = Schema.Struct({
-  ...fields,
-  integration: Schema.Literal("posthog"),
-  display: PostHogSource.Display
-});
-export const PidgeonConnection = Schema.Struct({
-  ...fields,
-  integration: Schema.Literal("pidgeon"),
-  display: PidgeonSource.Display
-});
-export const AttioConnection = Schema.Struct({
-  ...fields,
-  integration: Schema.Literal("attio"),
-  display: AttioSource.Display
-});
-export const NotionConnection = Schema.Struct({
-  ...fields,
-  integration: Schema.Literal("notion"),
-  display: NotionSource.Display
-});
-export const ImapConnection = Schema.Struct({
-  ...fields,
-  integration: Schema.Literal("imap"),
-  display: ImapSource.Display
-});
-export const GithubConnectionRow = Schema.Struct({
-  ...fields,
-  integration: Schema.Literal("github"),
-  display: GithubConnection.Display,
-  /**
-   * When a mint last found the App suspended on the connection's account, from its installation's
-   * row, which every connection on it shares; null once a mint or check works again.
-   */
-  suspendedAt: Schema.NullOr(Schema.String)
-});
 const Status = Schema.Literals(["connected", "disconnected"]);
 /**
  * A model role: its fixed kind, and the provider and model an admin mapped it to, which change.
@@ -122,16 +43,7 @@ export const ModelsConnection = Schema.Struct({
 });
 export type ModelsConnection = typeof ModelsConnection.Type;
 /** A company connection; its integration decides what its display says. */
-export const Connection = Schema.Union([
-  PostgresConnection,
-  PostHogConnection,
-  PidgeonConnection,
-  AttioConnection,
-  NotionConnection,
-  ImapConnection,
-  GithubConnectionRow,
-  ModelsConnection
-]);
+export const Connection = Schema.Union([...connectionSchemas, ModelsConnection]);
 export type Connection = typeof Connection.Type;
 /**
  * Whether patches that declare it can reach it now: connected and, for a role, mapped to a
@@ -172,13 +84,7 @@ export type Target = {
 
 /** A stored snapshot, decoded by the integration its own row names. */
 export const Metadata = Schema.Union([
-  Schema.Struct({ integration: Schema.Literal("postgres"), snapshot: Snapshot }),
-  Schema.Struct({ integration: Schema.Literal("posthog"), snapshot: PostHogSnapshot }),
-  Schema.Struct({ integration: Schema.Literal("pidgeon"), snapshot: PidgeonSnapshot }),
-  Schema.Struct({ integration: Schema.Literal("attio"), snapshot: AttioSnapshot }),
-  Schema.Struct({ integration: Schema.Literal("notion"), snapshot: NotionSnapshot }),
-  Schema.Struct({ integration: Schema.Literal("imap"), snapshot: ImapSnapshot }),
-  Schema.Struct({ integration: Schema.Literal("github"), snapshot: GithubSnapshot }),
+  ...metadataSchemas,
   Schema.Struct({ integration: Schema.Literal("models"), snapshot: ModelsSnapshot })
 ]);
 export type Metadata = typeof Metadata.Type;
@@ -488,19 +394,7 @@ export type ConnectionError =
   | InvalidModelId
   | RoleKindUnsupported
   | CredentialKeys.CredentialError
-  | PostgresSource.SourceError
-  | PostHogSource.SourceError
-  | PidgeonSource.CallError
-  | PidgeonKeys.KeysError
-  | AttioSource.InspectError
-  | AttioSource.OtherWorkspace
-  | NotionSource.Refusal
-  | ImapSource.InspectError
-  | ImapSource.ConnectionPaused
-  | GithubConnection.ConnectError
-  | GithubAccess.CheckError
-  | GithubSource.UserError
-  | GithubSource.SignInFailed;
+  | ProviderConnectionError;
 
 /** Who declares a connection, by the rule that decides whether it may be deleted. */
 export interface Usage {

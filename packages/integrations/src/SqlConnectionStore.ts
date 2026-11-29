@@ -1,24 +1,22 @@
+import * as Lifecycle from "./Lifecycle.js";
+import * as StoragePolicyCatalog from "./StoragePolicyCatalog.js";
+import { deadlineIds as discoveryDeadlineIds } from "./DiscoveryCatalog.js";
+import * as LifecycleCatalog from "./LifecycleCatalog.js";
+import * as StoreCatalog from "./StoreCatalog.js";
+import { detailFields } from "./ConnectionFields.js";
 import {
-  AttioSnapshot,
   type ConnectionDeclaration,
   type ConnectionDetail,
-  type GithubAccount,
-  type GithubRepository,
-  GithubSnapshot,
-  ImapSnapshot,
   integrations,
   type Integration,
-  ModelsSnapshot,
-  NotionSnapshot,
-  PidgeonSnapshot,
-  PostHogSnapshot
+  ModelsSnapshot
 } from "@patchy/api";
-import { Snapshot } from "@patchy/api/postgres-snapshot";
+
 import * as Companies from "@patchy/companies/Companies";
 import { Cryptography } from "@patchy/core";
 import { Teams, Users } from "@patchy/companies";
 import { RuntimeLog } from "@patchy/runtime";
-import { ContractLimits } from "@patchy/limits";
+
 import { registry } from "@patchy/limits/registry";
 import { withReportedCommit } from "@patchy/sql";
 import * as Clock from "effect/Clock";
@@ -36,7 +34,6 @@ import * as SqlSchema from "effect/sql/SqlSchema";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as PatchVisibility from "./PatchVisibility.js";
 import {
-  AttioConnection,
   Connection,
   ConnectionChanged,
   ConnectionHandleTaken,
@@ -44,12 +41,8 @@ import {
   ConnectionInUse,
   ConnectionNotConnected,
   ConnectionNotFound,
-  ConnectionRetargetRequired,
-  ConnectionRetargetUnavailable,
   ConnectionStorageFailed,
   Description,
-  GithubConnectionRow,
-  ImapConnection,
   InvalidConnectionDescription,
   InvalidConnectionHandle,
   InvalidModelId,
@@ -57,10 +50,6 @@ import {
   ModelProvider,
   ModelsConnection,
   ModelsUnavailable,
-  NotionConnection,
-  PidgeonConnection,
-  PostgresConnection,
-  PostHogConnection,
   ProviderInUse,
   RoleKindUnsupported,
   StaleGenerated,
@@ -70,199 +59,46 @@ import {
   type Target
 } from "./ConnectionStore.js";
 import * as CredentialKeys from "./CredentialKeys.js";
-import * as PostgresSource from "./postgres/Source.js";
-import * as PostHogSource from "./posthog/Source.js";
-import * as PidgeonKeys from "./pidgeon/Keys.js";
+
 import * as PidgeonLedger from "./pidgeon/Ledger.js";
-import * as PidgeonSource from "./pidgeon/Source.js";
-import { reaches as notionReaches } from "./notion/index.js";
-import { reaches as attioReaches } from "./attio/index.js";
+
 import * as Replacement from "./Replacement.js";
-import * as AttioSource from "./attio/Source.js";
-import * as NotionSource from "./notion/Source.js";
-import * as ImapSource from "./imap/Source.js";
-import * as GithubAccess from "./github/Access.js";
-import * as GithubClaims from "./github/Claims.js";
-import * as GithubConnection from "./github/Connection.js";
-import * as GithubFlows from "./github/Flows.js";
+
 import * as Models from "./models/Models.js";
 
 const isDescription = Schema.is(Description);
-const decodeMetadata = Schema.decodeUnknownEffect(Metadata);
-const encodePostgresSnapshot = Schema.encodeSync(Schema.fromJsonString(Snapshot));
-const encodePostHogSnapshot = Schema.encodeSync(Schema.fromJsonString(PostHogSnapshot));
-const encodePidgeonSnapshot = Schema.encodeSync(Schema.fromJsonString(PidgeonSnapshot));
-const encodeAttioSnapshot = Schema.encodeSync(Schema.fromJsonString(AttioSnapshot));
-const encodeNotionSnapshot = Schema.encodeSync(Schema.fromJsonString(NotionSnapshot));
-const encodeImapSnapshot = Schema.encodeSync(Schema.fromJsonString(ImapSnapshot));
-const encodeGithubSnapshot = Schema.encodeSync(Schema.fromJsonString(GithubSnapshot));
+
 const encodeModelsSnapshot = Schema.encodeSync(Schema.fromJsonString(ModelsSnapshot));
-const encodePostgresDisplay = Schema.encodeSync(Schema.fromJsonString(PostgresSource.Display));
-const encodePostHogDisplay = Schema.encodeSync(Schema.fromJsonString(PostHogSource.Display));
-const encodePidgeonDisplay = Schema.encodeSync(Schema.fromJsonString(PidgeonSource.Display));
-const encodeAttioDisplay = Schema.encodeSync(Schema.fromJsonString(AttioSource.Display));
-const encodeNotionDisplay = Schema.encodeSync(Schema.fromJsonString(NotionSource.Display));
-const encodeImapDisplay = Schema.encodeSync(Schema.fromJsonString(ImapSource.Display));
-const encodeGithubDisplay = Schema.encodeSync(Schema.fromJsonString(GithubConnection.Display));
-const encodeSnapshot = (metadata: Metadata) => {
-  switch (metadata.integration) {
-    case "postgres":
-      return encodePostgresSnapshot(metadata.snapshot);
-    case "posthog":
-      return encodePostHogSnapshot(metadata.snapshot);
-    case "pidgeon":
-      return encodePidgeonSnapshot(metadata.snapshot);
-    case "attio":
-      return encodeAttioSnapshot(metadata.snapshot);
-    case "notion":
-      return encodeNotionSnapshot(metadata.snapshot);
-    case "imap":
-      return encodeImapSnapshot(metadata.snapshot);
-    case "github":
-      return encodeGithubSnapshot(metadata.snapshot);
-    case "models":
-      return encodeModelsSnapshot(metadata.snapshot);
-  }
-};
-const encodeDisplay = (target: Target) => {
-  switch (target.integration) {
-    case "postgres":
-      return encodePostgresDisplay(target.display);
-    case "posthog":
-      return encodePostHogDisplay(target.display);
-    case "pidgeon":
-      return encodePidgeonDisplay(target.display);
-    case "attio":
-      return encodeAttioDisplay(target.display);
-    case "notion":
-      return encodeNotionDisplay(target.display);
-    case "imap":
-      return encodeImapDisplay(target.display);
-    case "github":
-      return encodeGithubDisplay(target.display);
-    // A role's mapping is its `model_roles` row, never display.
-    case "models":
-      return "{}";
-  }
-};
+const encodeSnapshot = (metadata: Metadata) =>
+  metadata.integration === "models"
+    ? encodeModelsSnapshot(metadata.snapshot)
+    : StoreCatalog.encodeSnapshot(metadata);
+const encodeDisplay = (target: Target) =>
+  target.integration === "models" ? "{}" : StoreCatalog.encodeDisplay(target);
 /** One mailbox login: the same host, port, security and username. */
-const sameLogin = (
-  current: Pick<ImapSource.Display, "host" | "port" | "security" | "username">,
-  next: Pick<ImapSource.Display, "host" | "port" | "security" | "username">
-) =>
-  next.host === current.host &&
-  next.port === current.port &&
-  next.security === current.security &&
-  next.username === current.username;
+
 /**
  * Where an IMAP connection logs in after a login that worked, `logins` of them so far, with no
  * pause: what each saved success leaves.
  */
-const working = (
-  login: Pick<ImapSource.Display, "host" | "port" | "security" | "username">,
-  logins: number
-) => ({
-  integration: "imap" as const,
-  display: {
-    host: login.host,
-    port: login.port,
-    security: login.security,
-    username: login.username,
-    logins
-  } satisfies ImapSource.Display
-});
+
 /** The logins a connection has saved as working; absent is none. */
-const loginsOf = (connection: Connection) =>
-  connection.integration === "imap" ? (connection.display.logins ?? 0) : 0;
+
 /** Credentials for the same destination may replace each other; anything else is a retarget. */
-const sameTarget = (current: Target, next: Target) =>
-  current.integration === "postgres"
-    ? next.integration === "postgres" &&
-      next.display.host === current.display.host &&
-      next.display.port === current.display.port &&
-      next.display.database === current.display.database
-    : current.integration === "posthog"
-      ? next.integration === "posthog" &&
-        next.display.region === current.display.region &&
-        next.display.projectId === current.display.projectId
-      : current.integration === "pidgeon"
-        ? next.integration === "pidgeon" && next.display.inboxId === current.display.inboxId
-        : current.integration === "imap"
-          ? next.integration === "imap" && sameLogin(current.display, next.display)
-          : current.integration === "github"
-            ? next.integration === "github" &&
-              next.display.account.id === current.display.account.id
-            : current.integration === "attio" || current.integration === "notion"
-              ? next.integration === current.integration &&
-                next.display.workspace.id === current.display.workspace.id
-              : false;
+
 const secret = { credentials: Schema.String, keyId: Schema.String };
 const StoredConnection = Schema.Union([
-  Schema.Struct({ ...PostgresConnection.fields, ...secret }),
-  Schema.Struct({ ...PostHogConnection.fields, ...secret }),
-  Schema.Struct({ ...PidgeonConnection.fields, ...secret }),
-  Schema.Struct({ ...AttioConnection.fields, ...secret }),
-  Schema.Struct({ ...NotionConnection.fields, ...secret }),
-  Schema.Struct({ ...ImapConnection.fields, ...secret }),
-  Schema.Struct({ ...GithubConnectionRow.fields, ...secret }),
+  ...StoreCatalog.storedConnectionSchemas,
   Schema.Struct({ ...ModelsConnection.fields, ...secret })
 ]);
 type StoredConnection = typeof StoredConnection.Type;
-type StoredPidgeon = Extract<StoredConnection, { readonly integration: "pidgeon" }>;
-type StoredAttio = Extract<StoredConnection, { readonly integration: "attio" }>;
-type StoredNotion = Extract<StoredConnection, { readonly integration: "notion" }>;
-type StoredImap = Extract<StoredConnection, { readonly integration: "imap" }>;
-type StoredGithub = Extract<StoredConnection, { readonly integration: "github" }>;
-const detailFields = {
-  handle: Schema.String,
-  description: Schema.String,
-  status: Schema.Literals(["connected", "disconnected"]),
-  revision: Schema.Int,
-  takenAt: Schema.NullOr(Schema.String)
-};
+
 const SnapshotDetail = Schema.Union([
-  Schema.Struct({
-    ...detailFields,
-    integration: Schema.Literal("postgres"),
-    snapshot: Schema.NullOr(Snapshot)
-  }),
-  Schema.Struct({
-    ...detailFields,
-    integration: Schema.Literal("posthog"),
-    snapshot: Schema.NullOr(PostHogSnapshot)
-  }),
-  Schema.Struct({
-    ...detailFields,
-    integration: Schema.Literal("pidgeon"),
-    snapshot: Schema.NullOr(PidgeonSnapshot)
-  }),
-  Schema.Struct({
-    ...detailFields,
-    integration: Schema.Literal("attio"),
-    snapshot: Schema.NullOr(AttioSnapshot)
-  }),
-  Schema.Struct({
-    ...detailFields,
-    integration: Schema.Literal("notion"),
-    snapshot: Schema.NullOr(NotionSnapshot)
-  }),
-  Schema.Struct({
-    ...detailFields,
-    integration: Schema.Literal("imap"),
-    snapshot: Schema.NullOr(ImapSnapshot),
-    // What a member is told about a pause: only when it began.
-    display: ImapSource.Display
-  }),
-  Schema.Struct({
-    ...detailFields,
-    integration: Schema.Literal("github"),
-    snapshot: Schema.NullOr(GithubSnapshot)
-  }),
+  ...StoreCatalog.snapshotDetailSchemas,
   Schema.Struct({
     ...detailFields,
     integration: Schema.Literal("models"),
     snapshot: Schema.NullOr(ModelsSnapshot),
-    // Its provider's state, null for a provider of an integration this release doesn't know.
     providerStatus: Schema.NullOr(Schema.Literals(["connected", "disconnected"]))
   })
 ]);
@@ -302,14 +138,6 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     const cryptography = yield* Cryptography.Cryptography;
     const sql = yield* SqlClient.SqlClient;
     const keys = yield* CredentialKeys.CredentialKeys;
-    const postgres = yield* PostgresSource.Source;
-    const posthog = yield* PostHogSource.Source;
-    const pidgeonSource = yield* PidgeonSource.Source;
-    const attio = yield* AttioSource.Source;
-    const notion = yield* NotionSource.Source;
-    const imap = yield* ImapSource.Source;
-    const githubAccess = yield* GithubAccess.Access;
-    const githubFlows = yield* GithubFlows.Flows;
     const audit = yield* RuntimeLog.RuntimeLog;
     // A provider, `p`, is of an integration this release knows, or reads as none.
     const knownProvider =
@@ -327,10 +155,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     block_guests AS "blockGuests", display, credential_revision AS "credentialRevision", metadata_revision AS "metadataRevision",
     to_char(last_tested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastTestedAt",
     to_char(last_discovered_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "lastDiscoveredAt",
-    created_by AS "createdBy",
-    (SELECT to_char(i.suspended_seen_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')
-      FROM github_installations i WHERE connections.integration = 'github'
-        AND i.installation_id = (connections.display->>'installationId')::bigint) AS "suspendedAt"
+    created_by AS "createdBy" ${StoragePolicyCatalog.extraColumns(sql)}
     ${models ? sql`, ${role}` : sql``}`;
     const safe = (operation: ConnectionStorageFailed["operation"]) => ({
       SqlError: (cause: SqlError) =>
@@ -500,40 +325,6 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           return yield* new ConnectionNotFound({ companyId, lookup: { integration, handle } });
         const { revision, takenAt, ...row } = found.value;
         const stamp = takenAt === null ? null : { revision, takenAt };
-        if (row.integration === "postgres")
-          return {
-            ...row,
-            snapshot: row.snapshot === null || stamp === null ? null : { ...row.snapshot, ...stamp }
-          } satisfies ConnectionDetail;
-        if (row.integration === "posthog")
-          return {
-            ...row,
-            snapshot: row.snapshot === null || stamp === null ? null : { ...row.snapshot, ...stamp }
-          } satisfies ConnectionDetail;
-        if (row.integration === "attio")
-          return {
-            ...row,
-            snapshot: row.snapshot === null || stamp === null ? null : { ...row.snapshot, ...stamp }
-          } satisfies ConnectionDetail;
-        if (row.integration === "notion")
-          return {
-            ...row,
-            snapshot: row.snapshot === null || stamp === null ? null : { ...row.snapshot, ...stamp }
-          } satisfies ConnectionDetail;
-        if (row.integration === "github")
-          return {
-            ...row,
-            snapshot: row.snapshot === null || stamp === null ? null : { ...row.snapshot, ...stamp }
-          } satisfies ConnectionDetail;
-        if (row.integration === "imap") {
-          const { display, ...imap } = row;
-          return {
-            ...imap,
-            snapshot:
-              imap.snapshot === null || stamp === null ? null : { ...imap.snapshot, ...stamp },
-            ...(display.paused === undefined ? {} : { paused: { at: display.paused.at } })
-          } satisfies ConnectionDetail;
-        }
         // A role reads as disconnected while its provider can't serve it, as it does in the list.
         if (row.integration === "models") {
           const { providerStatus, ...role } = row;
@@ -547,10 +338,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
               role.snapshot === null || stamp === null ? null : { ...role.snapshot, ...stamp }
           } satisfies ConnectionDetail;
         }
-        return {
-          ...row,
-          snapshot: row.snapshot === null || stamp === null ? null : { ...row.snapshot, ...stamp }
-        } satisfies ConnectionDetail;
+        return StoragePolicyCatalog.describeDetail(row, stamp) satisfies ConnectionDetail;
       },
       Effect.catchTags(safe("detail"))
     );
@@ -596,35 +384,6 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         return yield* new ConnectionChanged({});
       return found.value;
     });
-    /** The integration's own check of credentials, before anything is saved. */
-    const testTarget = Effect.fn("ConnectionStore.testTarget")(function* (
-      integration: "postgres" | "posthog",
-      credentials: Redacted.Redacted<string>
-    ) {
-      const target: Target =
-        integration === "postgres"
-          ? { integration, display: yield* postgres.test(credentials) }
-          : { integration, display: yield* posthog.test(credentials) };
-      return target;
-    });
-    /** Tests and discovers; the snapshot is decoded again before it is stored. */
-    const discoverTarget = Effect.fn("ConnectionStore.discoverTarget")(function* (
-      integration: "postgres" | "posthog",
-      credentials: Redacted.Redacted<string>
-    ) {
-      if (integration === "postgres") {
-        const { display, snapshot } = yield* postgres.inspect(credentials);
-        return {
-          target: { integration, display } satisfies Target as Target,
-          metadata: { integration, snapshot } satisfies Metadata as Metadata
-        };
-      }
-      const { display, snapshot } = yield* posthog.inspect(credentials);
-      return {
-        target: { integration, display } satisfies Target as Target,
-        metadata: { integration, snapshot } satisfies Metadata as Metadata
-      };
-    });
     /** Records an admin's call to an outside source in recent calls, however it ends. */
     const audited = <A, E, R>(
       input: Identity & { readonly integration: Integration },
@@ -645,15 +404,11 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           connectionId: input.id,
           correlationId,
           deadlineMs:
-            input.integration === "pidgeon"
-              ? registry["pidgeon.connect.deadline"].default
-              : input.integration === "attio"
-                ? registry["attio.discovery.deadline"].default
-                : input.integration === "notion"
-                  ? registry["notion.discovery.deadline"].default
-                  : input.integration === "imap"
-                    ? registry["imap.test.deadline"].default
-                    : registry["integration.deadline"].default
+            registry[
+              input.integration === "models"
+                ? "integration.deadline"
+                : discoveryDeadlineIds[input.integration]
+            ].default
         });
         return yield* effect.pipe(
           Effect.onExit((exit) =>
@@ -669,21 +424,6 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           )
         );
       });
-    const inspect = (
-      input: Identity & { readonly integration: "postgres" | "posthog" },
-      credentials: Redacted.Redacted<string>
-    ) =>
-      audited(
-        input,
-        `${input.integration}.discover`,
-        discoverTarget(input.integration, credentials).pipe(
-          Effect.flatMap((result) =>
-            decodeMetadata(result.metadata).pipe(
-              Effect.map((metadata) => ({ target: result.target, metadata }))
-            )
-          )
-        )
-      );
     // A snapshot names its integration itself: it outlives its connection, and decodes by it.
     const writeSnapshot = Effect.fn("ConnectionStore.writeSnapshot")(function* (
       input: Identity,
@@ -746,259 +486,6 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       return yield* get(input.companyId, identity.id);
     });
 
-    // ---------- Pidgeon: a pasted key, kept with the one inbox it serves here ----------
-
-    const secretOf = (current: StoredPidgeon) =>
-      keys
-        .decrypt(current, current)
-        .pipe(Effect.flatMap((value) => PidgeonSource.parseCredentials(value)));
-    const sealed = (current: Identity, value: PidgeonSource.Credentials) =>
-      keys.encrypt(
-        { companyId: current.companyId, id: current.id, integration: "pidgeon" },
-        PidgeonSource.credentials(value)
-      );
-    const withPidgeon = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      effect.pipe(Effect.provideService(PidgeonSource.Source, pidgeonSource));
-
-    /** Connect: the pasted key's checks and the snapshot it read, saved with the inbox's id. */
-    const pidgeonConnect = Effect.fn("ConnectionStore.pidgeonConnect")(function* (
-      input: ConnectInput,
-      report?: (connection: Connection) => Effect.Effect<void>
-    ) {
-      const request = yield* PidgeonKeys.parseConnect(input.credentials);
-      // An interrupted connect never keeps the name.
-      return yield* claimed(
-        input,
-        Effect.gen(function* () {
-          const identity = {
-            ...input,
-            integration: "pidgeon" as const,
-            id: yield* cryptography.internalId("conn")
-          };
-          const checked = yield* audited(
-            identity,
-            "pidgeon.connect",
-            withPidgeon(PidgeonKeys.connect(request))
-          );
-          const encrypted = yield* sealed(identity, checked.credentials);
-          const now = yield* Clock.currentTimeMillis;
-          return yield* reportedTransaction(
-            insert(
-              identity,
-              input,
-              { integration: "pidgeon", display: checked.display },
-              encrypted,
-              { integration: "pidgeon", snapshot: checked.snapshot },
-              now
-            ),
-            report
-          );
-        })
-      );
-    });
-
-    /**
-     * Saves what a Pidgeon check found under the connection's lock, as a new snapshot revision:
-     * its display, and its key when it brought a new one.
-     */
-    const pidgeonSave = (
-      input: Identity,
-      current: StoredPidgeon,
-      checked: Omit<PidgeonKeys.Checked, "credentials"> & {
-        readonly credentials?: PidgeonSource.Credentials;
-      },
-      tested: boolean
-    ) =>
-      Effect.gen(function* () {
-        const encrypted =
-          checked.credentials === undefined ? undefined : yield* sealed(input, checked.credentials);
-        const now = yield* Clock.currentTimeMillis;
-        return yield* sql.withTransaction(
-          Effect.gen(function* () {
-            yield* lock(input, current);
-            const revision = current.metadataRevision + 1;
-            yield* writeSnapshot(
-              input,
-              revision,
-              { integration: "pidgeon", snapshot: checked.snapshot },
-              now
-            );
-            yield* sql`UPDATE connections SET metadata_revision = ${revision},
-              display = ${encodeDisplay({ integration: "pidgeon", display: checked.display })}
-              ${encrypted === undefined ? sql`` : sql`, credentials = ${encrypted.credentials}, key_id = ${encrypted.keyId}, credential_revision = credential_revision + 1`}
-              ${tested ? sql`, last_tested_at = to_timestamp(${now / 1_000}), last_discovered_at = to_timestamp(${now / 1_000})` : sql``}
-              WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-            return yield* get(input.companyId, input.id);
-          })
-        );
-      });
-
-    /**
-     * Replace key: a new key, checked to reach the same inbox and do what patches may, saved with a
-     * fresh snapshot. Change access: Patchy's own setting, so lowering it asks Pidgeon nothing;
-     * raising it to send checks that the stored key can send.
-     */
-    const pidgeonChange = Effect.fn("ConnectionStore.pidgeonChange")(function* (
-      input: CredentialsInput,
-      current: StoredPidgeon
-    ) {
-      const change = yield* PidgeonKeys.parseChange(input.credentials);
-      const identity = { ...input, integration: "pidgeon" as const };
-      if ("key" in change)
-        return yield* pidgeonSave(
-          input,
-          current,
-          yield* audited(
-            identity,
-            "pidgeon.replace",
-            withPidgeon(PidgeonKeys.replace(change.key, current.display))
-          ),
-          true
-        );
-      if (change.access === current.display.access) return yield* get(input.companyId, input.id);
-      if (change.access === "send")
-        return yield* pidgeonSave(
-          input,
-          current,
-          yield* audited(
-            identity,
-            "pidgeon.access",
-            withPidgeon(PidgeonKeys.inspect(yield* secretOf(current), current.display, "send"))
-          ),
-          true
-        );
-      const kept = yield* snapshot(input.companyId, input.id, current.metadataRevision);
-      if (kept.integration !== "pidgeon")
-        return yield* new ConnectionNotFound({
-          companyId: input.companyId,
-          lookup: { id: input.id }
-        });
-      return yield* pidgeonSave(
-        input,
-        current,
-        {
-          display: { ...current.display, access: "read" },
-          snapshot: { ...kept.snapshot, access: "read" }
-        },
-        false
-      );
-    });
-
-    /** Test connection: the stored key's checks at the connection's access. */
-    const pidgeonTest = Effect.fn("ConnectionStore.pidgeonTest")(function* (
-      input: Identity,
-      current: StoredPidgeon
-    ) {
-      yield* withPidgeon(PidgeonKeys.test(yield* secretOf(current), current.display));
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* lock(input, current);
-          yield* sql`UPDATE connections SET last_tested_at = to_timestamp(${now / 1_000}) WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    /** Refresh labels: the stored key's checks and a fresh snapshot, attributed to the admin. */
-    const pidgeonRefresh = Effect.fn("ConnectionStore.pidgeonRefresh")(function* (
-      input: Identity,
-      current: StoredPidgeon
-    ) {
-      if (current.status !== "connected") return yield* new ConnectionNotConnected({});
-      const credentials = yield* secretOf(current);
-      const checked = yield* audited(
-        { ...input, integration: "pidgeon" },
-        "pidgeon.discover",
-        withPidgeon(PidgeonKeys.inspect(credentials, current.display, current.display.access))
-      );
-      return yield* pidgeonSave(
-        input,
-        current,
-        { display: checked.display, snapshot: checked.snapshot },
-        true
-      );
-    });
-
-    // ---------- Attio: a read-only key, checked at every turn ----------
-
-    const attioSecret = (current: StoredAttio) =>
-      keys.decrypt(current, current).pipe(Effect.flatMap(AttioSource.parseCredentials));
-    /** What a passing check found, with no write scope left to name. */
-    const attioDisplay = (self: AttioSource.Self, keyHint: string): AttioSource.Display => ({
-      workspace: self.workspace,
-      keyHint,
-      scopes: self.scopes
-    });
-    /** The key's workspace must be the connection's: a key never moves a connection. */
-    const sameWorkspace = (current: StoredAttio, self: AttioSource.Self) =>
-      self.workspace.id === current.display.workspace.id
-        ? Effect.void
-        : Effect.fail(
-            new AttioSource.OtherWorkspace({
-              expected: current.display.workspace.name,
-              found: self.workspace.name
-            })
-          );
-    /**
-     * A check found the stored key can write: disconnect as an admin's Disconnect does, naming the
-     * scopes and the admin whose check it was, but only while the key it checked is still the
-     * connection's, so a Replace key that landed meanwhile keeps its connection. Patchy never keeps
-     * using a key it knows can write.
-     */
-    const attioWritable = (
-      input: Identity,
-      checked: StoredAttio,
-      during: "test" | "refresh" | "reconnect",
-      error: AttioSource.WriteScopes
-    ) =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        yield* sql.withTransaction(
-          Effect.gen(function* () {
-            const locked = yield* lock(input);
-            if (locked.credentialRevision !== checked.credentialRevision) return;
-            const display: AttioSource.Display = {
-              ...checked.display,
-              writable: {
-                scopes: error.scopes,
-                by: input.userId,
-                at: DateTime.formatIso(DateTime.makeUnsafe(now)),
-                during
-              }
-            };
-            yield* sql`UPDATE connections SET display = ${encodeDisplay({ integration: "attio", display })}
-              ${locked.status === "connected" ? sql`, status = 'disconnected', credential_revision = credential_revision + 1` : sql``}
-              WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          })
-        );
-        return yield* error;
-      });
-    /**
-     * The stored key's check, recorded in recent calls as the admin's. Asking Attio may be
-     * interrupted; once the check finds the key can write, the disconnect runs to its end even if
-     * the request that asked goes away, so a writable key is never left connected.
-     */
-    const attioCheck = (input: Identity, current: StoredAttio, during: "test" | "reconnect") =>
-      Effect.gen(function* () {
-        const { key } = yield* attioSecret(current);
-        const self = yield* Effect.uninterruptibleMask((restore) =>
-          restore(
-            audited(
-              { ...input, integration: "attio" },
-              "attio.check",
-              attio.check(Redacted.make(key))
-            )
-          ).pipe(
-            Effect.catchTags({
-              AttioWriteScopes: (error) => attioWritable(input, current, during, error)
-            })
-          )
-        );
-        yield* sameWorkspace(current, self);
-        return self;
-      });
-
     /**
      * Connects in progress in this process, by integration, company and handle, and when each
      * started: a second submit while the first still talks to the source is refused rather than
@@ -1022,1095 +509,31 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         () => Effect.sync(() => connecting.delete(slot))
       );
     };
-    const attioConnect = Effect.fn("ConnectionStore.attioConnect")(function* (
-      input: ConnectInput,
-      report?: (connection: Connection) => Effect.Effect<void>
-    ) {
-      // An interrupted connect never keeps the name.
-      return yield* claimed(
-        input,
-        Effect.gen(function* () {
-          const identity = {
-            ...input,
-            integration: "attio" as const,
-            id: yield* cryptography.internalId("conn")
-          };
-          const { self, snapshot } = yield* audited(
-            identity,
-            "attio.discover",
-            attio.inspect(input.credentials)
-          );
-          const encrypted = yield* keys.encrypt(
-            identity,
-            AttioSource.credentials({
-              key: Redacted.value(input.credentials),
-              workspaceId: self.workspace.id
-            })
-          );
-          const now = yield* Clock.currentTimeMillis;
-          return yield* reportedTransaction(
-            insert(
-              identity,
-              input,
-              {
-                integration: "attio",
-                display: attioDisplay(self, AttioSource.keyHint(input.credentials))
-              },
-              encrypted,
-              { integration: "attio", snapshot },
-              now
-            ),
-            report
-          );
-        })
-      );
-    });
-
-    /** Test: the check, and what it found about the workspace and the key's scopes. */
-    const attioTest = Effect.fn("ConnectionStore.attioTest")(function* (
-      input: Identity,
-      current: StoredAttio
-    ) {
-      const self = yield* attioCheck(input, current, "test");
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* lock(input, current);
-          const display = { ...current.display, workspace: self.workspace, scopes: self.scopes };
-          yield* sql`UPDATE connections SET last_tested_at = to_timestamp(${now / 1_000}),
-            display = ${encodeDisplay({ integration: "attio", display })}
-            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    /** Replace key: the new key's check and discovery, saved together or not at all. */
-    const attioReplace = Effect.fn("ConnectionStore.attioReplace")(function* (
-      input: CredentialsInput,
-      current: StoredAttio,
-      confirmed?: Replacement.Confirmation
-    ) {
-      const { self, snapshot: discovered } = yield* audited(
-        { ...input, integration: "attio" },
-        "attio.discover",
-        attio.inspect(input.credentials)
-      );
-      yield* sameWorkspace(current, self);
-      const previous = yield* snapshot(input.companyId, input.id, current.metadataRevision);
-      if (previous.integration !== "attio") return yield* new ConnectionChanged({});
-      if (confirmed !== undefined) yield* Replacement.checkExpiry(confirmed);
-      const before = attioReaches(previous.snapshot);
-      const after = attioReaches(discovered);
-      const afterIds = new Set(after.map(({ id }) => id));
-      const missing = before.filter(({ id }) => !afterIds.has(id));
-      const allowed = new Set(confirmed?.missing);
-      if (missing.some(({ id }) => !allowed.has(id))) {
-        const patches = (yield* liveOwners(input)).map(({ name }) => name);
-        const confirmation = yield* Replacement.seal(keys, current, {
-          key: Redacted.value(input.credentials),
-          missing: missing.map(({ id }) => id),
-          expires: confirmed?.expires ?? (yield* Clock.currentTimeMillis) + Replacement.lifetime,
-          credentialRevision: current.credentialRevision
-        });
-        return yield* new ConnectionStore.ConnectionLosesReach({
-          before,
-          after,
-          missing,
-          patches,
-          confirmation
-        });
-      }
-      const encrypted = yield* keys.encrypt(
-        current,
-        AttioSource.credentials({
-          key: Redacted.value(input.credentials),
-          workspaceId: self.workspace.id
-        })
-      );
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* lock(input, current);
-          if (confirmed !== undefined) yield* Replacement.checkExpiry(confirmed);
-          const revision = current.metadataRevision + 1;
-          yield* writeSnapshot(
-            input,
-            revision,
-            { integration: "attio", snapshot: discovered },
-            now
-          );
-          // A disconnected connection stays disconnected; the new key was checked read-only.
-          const display = attioDisplay(self, AttioSource.keyHint(input.credentials));
-          yield* sql`UPDATE connections SET metadata_revision = ${revision},
-            display = ${encodeDisplay({ integration: "attio", display })},
-            credentials = ${encrypted.credentials}, key_id = ${encrypted.keyId},
-            credential_revision = credential_revision + 1,
-            last_tested_at = to_timestamp(${now / 1_000}),
-            last_discovered_at = to_timestamp(${now / 1_000})
-            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    /** Refresh: the stored key's check and a fresh discovery, attributed to the admin. */
-    const attioRefresh = Effect.fn("ConnectionStore.attioRefresh")(function* (
-      input: Identity,
-      current: StoredAttio
-    ) {
-      if (current.status !== "connected") return yield* new ConnectionNotConnected({});
-      const { key } = yield* attioSecret(current);
-      // As for the check: once Refresh finds the key can write, the disconnect isn't interrupted.
-      const { self, snapshot } = yield* Effect.uninterruptibleMask((restore) =>
-        restore(
-          audited(
-            { ...input, integration: "attio" },
-            "attio.discover",
-            attio.inspect(Redacted.make(key))
-          )
-        ).pipe(
-          Effect.catchTags({
-            AttioWriteScopes: (error) => attioWritable(input, current, "refresh", error)
-          })
-        )
-      );
-      yield* sameWorkspace(current, self);
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* lock(input, current);
-          const revision = current.metadataRevision + 1;
-          yield* writeSnapshot(input, revision, { integration: "attio", snapshot }, now);
-          const display = attioDisplay(self, current.display.keyHint);
-          yield* sql`UPDATE connections SET metadata_revision = ${revision},
-            display = ${encodeDisplay({ integration: "attio", display })},
-            last_tested_at = to_timestamp(${now / 1_000}),
-            last_discovered_at = to_timestamp(${now / 1_000})
-            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    /** Reconnect runs the check; a key that still writes keeps the connection disconnected. */
-    const attioReconnect = Effect.fn("ConnectionStore.attioReconnect")(function* (
-      input: Identity,
-      current: StoredAttio
-    ) {
-      const self = yield* attioCheck(input, current, "reconnect");
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* lock(input, current);
-          const display = attioDisplay(self, current.display.keyHint);
-          yield* sql`UPDATE connections SET status = 'connected', credential_revision = credential_revision + 1,
-            display = ${encodeDisplay({ integration: "attio", display })},
-            last_tested_at = to_timestamp(${now / 1_000}) WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    // ---------- Notion: a workspace's internal connection, its access Patchy's own setting ----------
-
-    const notionSecret = (current: StoredNotion) =>
-      keys.decrypt(current, current).pipe(Effect.flatMap(NotionSource.parseCredentials));
-    /** What a snapshot says about its connection, as the connection shows it. */
-    const notionDisplay = (snapshot: NotionSnapshot, keyHint: string): NotionSource.Display => ({
-      workspace: snapshot.workspace,
-      botId: snapshot.botId,
-      access: snapshot.access,
-      keyHint
-    });
-
-    /** Connect: the token's check and discovery at the access chosen, saved together or not at all. */
-    const notionConnect = Effect.fn("ConnectionStore.notionConnect")(function* (
-      input: ConnectInput,
-      report?: (connection: Connection) => Effect.Effect<void>
-    ) {
-      const request = yield* NotionSource.parseConnect(input.credentials);
-      // An interrupted connect never keeps the name.
-      return yield* claimed(
-        input,
-        Effect.gen(function* () {
-          const identity = {
-            ...input,
-            integration: "notion" as const,
-            id: yield* cryptography.internalId("conn")
-          };
-          const key = Redacted.make(request.key);
-          const snapshot = yield* audited(
-            identity,
-            "notion.discover",
-            notion.inspect(key, request.access)
-          );
-          const encrypted = yield* keys.encrypt(
-            identity,
-            NotionSource.credentials({ key: request.key, workspaceId: snapshot.workspace.id })
-          );
-          const now = yield* Clock.currentTimeMillis;
-          return yield* reportedTransaction(
-            insert(
-              identity,
-              input,
-              {
-                integration: "notion",
-                display: notionDisplay(snapshot, NotionSource.keyHint(key))
-              },
-              encrypted,
-              { integration: "notion", snapshot },
-              now
-            ),
-            report
-          );
-        })
-      );
-    });
-
-    /**
-     * Saves a snapshot as the connection's next revision under its lock, with the display it
-     * implies and a replacement token when there is one; a discovery also stamps when it ran.
-     */
-    const notionSave = (
-      input: Identity,
-      current: StoredNotion,
-      saved: {
-        readonly snapshot: NotionSnapshot;
-        readonly keyHint: string;
-        readonly encrypted?: CredentialKeys.EncryptedCredentials | undefined;
-      },
-      discovered: boolean
-    ) =>
-      Effect.gen(function* () {
-        const { snapshot, keyHint, encrypted } = saved;
-        const now = yield* Clock.currentTimeMillis;
-        return yield* sql.withTransaction(
-          Effect.gen(function* () {
-            yield* lock(input, current);
-            const revision = current.metadataRevision + 1;
-            yield* writeSnapshot(input, revision, { integration: "notion", snapshot }, now);
-            yield* sql`UPDATE connections SET metadata_revision = ${revision},
-              display = ${encodeDisplay({ integration: "notion", display: notionDisplay(snapshot, keyHint) })}
-              ${encrypted === undefined ? sql`` : sql`, credentials = ${encrypted.credentials}, key_id = ${encrypted.keyId}, credential_revision = credential_revision + 1`}
-              ${discovered ? sql`, last_tested_at = to_timestamp(${now / 1_000}), last_discovered_at = to_timestamp(${now / 1_000})` : sql``}
-              WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-            return yield* get(input.companyId, input.id);
-          })
-        );
-      });
-
-    /**
-     * Refresh with the stored token, or Replace token with a new one from the same workspace: the
-     * check and a fresh discovery, attributed to the admin. A failed check keeps the working token.
-     */
-    const snapshotOfNotion = Effect.fnUntraced(function* (input: Identity, current: StoredNotion) {
-      const previous = yield* snapshot(input.companyId, input.id, current.metadataRevision);
-      if (previous.integration !== "notion") return yield* new ConnectionChanged({});
-      return previous.snapshot;
-    });
-    const notionDiscover = Effect.fn("ConnectionStore.notionDiscover")(function* (
-      input: Identity,
-      current: StoredNotion,
-      replacement?: string,
-      confirmed?: Replacement.Confirmation
-    ) {
-      if (replacement === undefined && current.status !== "connected")
-        return yield* new ConnectionNotConnected({});
-      const token = replacement ?? (yield* notionSecret(current)).key;
-      const key = Redacted.make(token);
-      const snapshot = yield* audited(
-        { ...input, integration: "notion" },
-        "notion.discover",
-        notion.inspect(key, current.display.access, current.display.workspace.id)
-      );
-      if (replacement !== undefined) {
-        const previous = yield* snapshotOfNotion(input, current);
-        if (confirmed !== undefined) yield* Replacement.checkExpiry(confirmed);
-        const before = notionReaches(previous);
-        const after = notionReaches(snapshot);
-        const afterIds = new Set(after.map(({ id }) => id));
-        const missing = before.filter(({ id }) => !afterIds.has(id));
-        const allowed = new Set(confirmed?.missing);
-        if (missing.some(({ id }) => !allowed.has(id))) {
-          const patches = (yield* liveOwners(input)).map(({ name }) => name);
-          const confirmation = yield* Replacement.seal(keys, current, {
-            key: replacement,
-            missing: missing.map(({ id }) => id),
-            expires: confirmed?.expires ?? (yield* Clock.currentTimeMillis) + Replacement.lifetime,
-            credentialRevision: current.credentialRevision
-          });
-          return yield* new ConnectionStore.ConnectionLosesReach({
-            before,
-            after,
-            missing,
-            patches,
-            confirmation
-          });
-        }
-      }
-      const encrypted =
-        replacement === undefined
-          ? undefined
-          : yield* keys.encrypt(
-              current,
-              NotionSource.credentials({ key: token, workspaceId: snapshot.workspace.id })
-            );
-      return yield* notionSave(
-        input,
-        current,
-        { snapshot, keyHint: NotionSource.keyHint(key), encrypted },
-        true
-      );
-    });
-
-    /**
-     * Replace token or Change access, as their dialogs submit them. Access is Patchy's own
-     * setting, so changing it asks Notion nothing; the kept schema takes a new revision either
-     * way, so generation follows the access.
-     */
-    const notionChange = Effect.fn("ConnectionStore.notionChange")(function* (
-      input: CredentialsInput,
-      current: StoredNotion
-    ) {
-      const change = yield* NotionSource.parseChange(input.credentials);
-      if ("key" in change) return yield* notionDiscover(input, current, change.key);
-      if (change.access === current.display.access) return yield* get(input.companyId, input.id);
-      const kept = yield* snapshot(input.companyId, input.id, current.metadataRevision);
-      if (kept.integration !== "notion")
-        return yield* new ConnectionNotFound({
-          companyId: input.companyId,
-          lookup: { id: input.id }
-        });
-      return yield* notionSave(
-        input,
-        current,
-        { snapshot: { ...kept.snapshot, access: change.access }, keyHint: current.display.keyHint },
-        false
-      );
-    });
-
-    /** Test and Reconnect: the stored token's check, recorded in recent calls as the admin's. */
-    const notionCheck = Effect.fn("ConnectionStore.notionCheck")(function* (
-      input: Identity,
-      current: StoredNotion
-    ) {
-      const { key, workspaceId } = yield* notionSecret(current);
-      yield* audited(
-        { ...input, integration: "notion" },
-        "notion.check",
-        notion.check(Redacted.make(key), workspaceId)
-      );
-    });
-
-    // ---------- IMAP: a mailbox login, paused when its server refuses it ----------
-
-    const imapSecret = (current: StoredImap) =>
-      keys.decrypt(current, current).pipe(Effect.flatMap(ImapSource.parseCredentials));
-    const iso = (now: number) => DateTime.formatIso(DateTime.makeUnsafe(now));
-    /**
-     * Records a refused login on the connection, so no host process logs in with it again: once,
-     * and only while what the attempt started under still stands. A refusal that arrives after
-     * other credentials were saved (`credentialRevision`), or after a login with these ones worked
-     * and was saved (`logins`), is stale and pauses nothing.
-     */
-    const imapPause = (
-      input: { readonly companyId: string; readonly id: string },
-      attempt: { readonly credentialRevision: number; readonly logins: number },
-      paused: ImapSource.Paused
-    ) =>
-      sql.withTransaction(
-        Effect.gen(function* () {
-          const locked = yield* connectionRow({ ...input, locked: true });
-          if (
-            Option.isNone(locked) ||
-            locked.value.integration !== "imap" ||
-            locked.value.credentialRevision !== attempt.credentialRevision ||
-            loginsOf(locked.value) !== attempt.logins ||
-            locked.value.display.paused !== undefined
-          )
-            return;
-          yield* sql`UPDATE connections SET display = ${encodeDisplay({
-            integration: "imap",
-            display: { ...locked.value.display, paused }
-          })} WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-        })
-      );
-    /**
-     * The stored login's Test on a fresh session, recorded in recent calls as the admin's. A login
-     * the server refuses pauses the connection, and once the refusal is known the pause is saved
-     * even if the request that asked goes away.
-     */
-    const imapCheck = (
-      input: Identity,
-      current: StoredImap,
-      during: "test" | "refresh" | "reconnect"
-    ) =>
-      Effect.gen(function* () {
-        const login = yield* imapSecret(current);
-        return yield* Effect.uninterruptibleMask((restore) =>
-          restore(
-            audited(
-              { ...input, integration: "imap" },
-              `imap.${during}`,
-              imap.inspect(ImapSource.settings(login))
-            )
-          ).pipe(
-            Effect.catchTags({
-              ImapLoginRefused: (error) =>
-                Effect.gen(function* () {
-                  const now = yield* Clock.currentTimeMillis;
-                  yield* imapPause(
-                    input,
-                    {
-                      credentialRevision: current.credentialRevision,
-                      logins: current.display.logins ?? 0
-                    },
-                    { at: iso(now), reply: error.reply, during, by: input.userId }
-                  );
-                  return yield* error;
-                })
-            })
-          )
-        );
-      });
-
-    const imapConnect = Effect.fn("ConnectionStore.imapConnect")(function* (
-      input: ConnectInput,
-      report?: (connection: Connection) => Effect.Effect<void>
-    ) {
-      const login = yield* ImapSource.parseCredentials(input.credentials);
-      return yield* claimed(
-        input,
-        Effect.gen(function* () {
-          const identity = {
-            ...input,
-            integration: "imap" as const,
-            id: yield* cryptography.internalId("conn")
-          };
-          const snapshot = yield* audited(
-            identity,
-            "imap.connect",
-            imap.inspect(ImapSource.settings(login))
-          );
-          const encrypted = yield* keys.encrypt(identity, ImapSource.credentials(login));
-          const now = yield* Clock.currentTimeMillis;
-          return yield* reportedTransaction(
-            insert(
-              identity,
-              input,
-              working(login, 1),
-              encrypted,
-              { integration: "imap", snapshot },
-              now
-            ),
-            report
-          );
-        })
-      );
-    });
-
-    /** Test: the stored login on a fresh session. Logging in is the way out of a pause. */
-    const imapTest = Effect.fn("ConnectionStore.imapTest")(function* (
-      input: Identity,
-      current: StoredImap
-    ) {
-      yield* imapCheck(input, current, "test");
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const locked = yield* lock(input, current);
-          yield* sql`UPDATE connections SET last_tested_at = to_timestamp(${now / 1_000}),
-            display = ${encodeDisplay(working(current.display, loginsOf(locked) + 1))}
-            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    /**
-     * Replace password: the new password's Test, then saved in place of the old with the pause
-     * cleared. The login stays where it was, and so does the snapshot: a new password changes
-     * nothing patches read. A disconnected connection stays disconnected.
-     */
-    const imapReplace = Effect.fn("ConnectionStore.imapReplace")(function* (
-      input: CredentialsInput,
-      current: StoredImap
-    ) {
-      const login = yield* ImapSource.parseCredentials(input.credentials);
-      if (!sameLogin(current.display, login)) return yield* new ConnectionRetargetUnavailable({});
-      yield* audited(
-        { ...input, integration: "imap" },
-        "imap.replace",
-        imap.inspect(ImapSource.settings(login))
-      );
-      const encrypted = yield* keys.encrypt(current, ImapSource.credentials(login));
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const locked = yield* lock(input, current);
-          yield* sql`UPDATE connections SET display = ${encodeDisplay(working(login, loginsOf(locked) + 1))},
-            credentials = ${encrypted.credentials}, key_id = ${encrypted.keyId},
-            credential_revision = credential_revision + 1,
-            last_tested_at = to_timestamp(${now / 1_000})
-            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    /** Refresh folders: a fresh session's folders as a new snapshot revision. Never while paused. */
-    const imapRefresh = Effect.fn("ConnectionStore.imapRefresh")(function* (
-      input: Identity,
-      current: StoredImap
-    ) {
-      if (current.status !== "connected") return yield* new ConnectionNotConnected({});
-      if (current.display.paused !== undefined)
-        return yield* new ImapSource.ConnectionPaused({ at: current.display.paused.at });
-      const snapshot = yield* imapCheck(input, current, "refresh");
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const locked = yield* lock(input, current);
-          const revision = current.metadataRevision + 1;
-          yield* writeSnapshot(input, revision, { integration: "imap", snapshot }, now);
-          yield* sql`UPDATE connections SET metadata_revision = ${revision},
-            display = ${encodeDisplay(working(current.display, loginsOf(locked) + 1))},
-            last_tested_at = to_timestamp(${now / 1_000}),
-            last_discovered_at = to_timestamp(${now / 1_000})
-            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    /** Reconnect always logs in on a fresh session; one that works clears a pause too. */
-    const imapReconnect = Effect.fn("ConnectionStore.imapReconnect")(function* (
-      input: Identity,
-      current: StoredImap
-    ) {
-      yield* imapCheck(input, current, "reconnect");
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          const locked = yield* lock(input, current);
-          yield* sql`UPDATE connections SET status = 'connected', credential_revision = credential_revision + 1,
-            display = ${encodeDisplay(working(current.display, loginsOf(locked) + 1))},
-            last_tested_at = to_timestamp(${now / 1_000})
-            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    const pauseLogin = Effect.fn("ConnectionStore.pauseLogin")(
-      function* (input: {
-        readonly companyId: string;
-        readonly id: string;
-        readonly credentialRevision: number;
-        readonly logins: number;
-        readonly reply: ImapSource.Paused["reply"];
-      }) {
-        const now = yield* Clock.currentTimeMillis;
-        yield* imapPause(input, input, {
-          at: iso(now),
-          reply: input.reply,
-          during: "call"
-        });
-      },
-      Effect.catchTags(safe("pauseLogin"))
+    const storage: Lifecycle.Persistence["Service"] = {
+      get,
+      stored,
+      lock,
+      snapshot,
+      writeSnapshot,
+      insert,
+      claimed,
+      reportedTransaction,
+      audited,
+      connectionRow,
+      liveOwners: (input) => liveOwners(input)
+    };
+    const lifecycles = yield* LifecycleCatalog.make.pipe(
+      Effect.provideService(Lifecycle.Persistence, storage)
     );
-
-    // ---------- GitHub: repositories on one account's installation of the App ----------
-
-    const githubSeal = (identity: Identity, value: GithubConnection.Credentials) =>
-      keys.encrypt(
-        { companyId: identity.companyId, id: identity.id, integration: "github" },
-        GithubConnection.credentials(value)
-      );
-    const githubSet = (repositories: ReadonlyArray<GithubRepository>) =>
-      repositories.map(({ id, name, private: hidden, left }): GithubConnection.Repository => ({
-        id,
-        name,
-        private: hidden,
-        ...(left === true ? { left } : {})
-      }));
-    const githubMetadata = (
-      account: GithubAccount,
-      repositories: ReadonlyArray<GithubRepository>
-    ): Metadata => ({ integration: "github", snapshot: { version: 1, account, repositories } });
-    /**
-     * A GitHub display as written: what's given, with the count of successes the row keeps plus
-     * `bump`, so a write never moves it back under a mint that raced it.
-     */
-    const githubDisplay = (display: Omit<GithubConnection.Display, "successes">, bump: 0 | 1) =>
-      sql`(${encodeDisplay({ integration: "github", display: { ...display, successes: 0 } })}::jsonb
-        || jsonb_build_object('successes', COALESCE((display->>'successes')::int, 0) + ${bump}))`;
-    /** A display without what Patchy paused it for: what a passing check leaves. */
-    const githubCleared = (
-      display: GithubConnection.Display
-    ): Omit<GithubConnection.Display, "successes"> => ({
-      installationId: display.installationId,
-      account: display.account,
-      repositories: display.repositories
-    });
-    /** The admin's live sign-in for this purpose and connection, or the refusal that asks again. */
-    const githubSignedIn = (
-      input: { readonly companyId: string; readonly userId: string },
-      purpose: GithubFlows.Purpose,
-      connectionId: string | null
-    ) =>
-      Effect.gen(function* () {
-        const flow = yield* githubFlows.current(input);
-        if (
-          Option.isNone(flow) ||
-          Option.isNone(flow.value.signedIn) ||
-          flow.value.purpose !== purpose ||
-          flow.value.connectionId !== connectionId
-        )
-          return yield* new GithubConnection.SignInRequired({});
-        return { flow: flow.value, who: flow.value.signedIn.value };
-      });
-    /** The admin check, which locks the company first, as every change that consumes a flow does. */
-    const githubAdmin = (input: { readonly companyId: string; readonly userId: string }) =>
-      Users.lockAdministrator({ companyId: input.companyId, actorId: input.userId }).pipe(
-        Effect.catchTags({
-          RoleForbidden: (cause) =>
-            Effect.fail(new ConnectionStore.ConnectionAdministrationDenied({ cause }))
-        })
-      );
-    /**
-     * A personal account's installation is exempt from the one-company claim only for its own
-     * user: the person signed in to GitHub, by numeric id, is the account.
-     */
-    const githubExempt = (account: GithubAccount, who: { readonly id: number }) =>
-      account.type === "User" && who.id === account.id;
-    /**
-     * A save that consumes the admin's flow, in one transaction, then the token the deleted row
-     * held revoked at GitHub. Both run to their end even when the request is interrupted, so a
-     * consumed flow never leaves its token live.
-     */
-    const githubSaved = <E>(
-      input: { readonly companyId: string },
-      save: Effect.Effect<
-        { readonly held: GithubFlows.Held; readonly saved: Connection },
-        E,
-        SqlClient.SqlClient
-      >,
-      report?: (connection: Connection) => Effect.Effect<void>
-    ) =>
-      detached(
-        reportedTransaction(save.pipe(Effect.provideService(SqlClient.SqlClient, sql)), (value) =>
-          report === undefined ? Effect.void : report(value.saved)
-        ).pipe(
-          Effect.tap((value) => githubFlows.revoke(input.companyId, value.held)),
-          Effect.map((value) => value.saved)
-        )
-      );
-
-    /**
-     * Connect: the repositories read again with the admin's GitHub sign-in, each in the one
-     * installation with `admin` exactly true; the installation checked and the set discovered with
-     * a mint for it; then one transaction in the lock order: the company's admin check, the flow
-     * record consumed, the installation's row locked and claimed, the connection saved. Nothing is
-     * saved on any refusal. The admin's token is revoked at GitHub after.
-     */
-    const githubConnect = Effect.fn("ConnectionStore.githubConnect")(function* (
-      input: ConnectInput,
-      report?: (connection: Connection) => Effect.Effect<void>
-    ) {
-      const request = yield* GithubConnection.parseRequest(input.credentials);
-      return yield* claimed(
-        input,
-        Effect.gen(function* () {
-          const identity = {
-            ...input,
-            integration: "github" as const,
-            id: yield* cryptography.internalId("conn")
-          };
-          const { flow, who } = yield* githubSignedIn(input, "connect", null);
-          const { verified, inspected } = yield* audited(
-            identity,
-            "github.connect",
-            Effect.gen(function* () {
-              const verified = yield* githubFlows.verify(who.token, request);
-              const inspected = yield* githubAccess.inspect(
-                verified.installationId,
-                verified.repositories.map((item) => item.id),
-                verified.account.login
-              );
-              return { verified, inspected };
-            })
-          );
-          const { account } = inspected;
-          const display: GithubConnection.Display = {
-            installationId: verified.installationId,
-            account,
-            repositories: githubSet(inspected.repositories),
-            // The check that saves it is its first success.
-            successes: 1
-          };
-          const encrypted = yield* githubSeal(identity, {
-            installationId: verified.installationId,
-            repositoryIds: display.repositories.map((item) => item.id)
-          });
-          const now = yield* Clock.currentTimeMillis;
-          return yield* githubSaved(
-            input,
-            Effect.gen(function* () {
-              yield* githubAdmin(input);
-              const held = yield* GithubClaims.consumeFlow({
-                id: flow.id,
-                companyId: input.companyId,
-                userId: input.userId
-              });
-              yield* GithubClaims.lock(verified.installationId);
-              yield* GithubClaims.claim({
-                installationId: verified.installationId,
-                companyId: input.companyId,
-                account: account.login,
-                exempt: githubExempt(account, who)
-              });
-              const saved = yield* insert(
-                identity,
-                input,
-                { integration: "github", display },
-                encrypted,
-                githubMetadata(account, inspected.repositories),
-                now
-              );
-              return { held, saved };
-            }),
-            report
-          );
-        })
-      );
-    });
-
-    /** Test: the check. Passing clears what Patchy paused it for; Resume connects it again. */
-    const githubTest = Effect.fn("ConnectionStore.githubTest")(function* (input: Identity) {
-      const loaded = yield* audited(
-        { ...input, integration: "github" },
-        "github.test",
-        githubAccess.check(input, "test", input.userId)
-      );
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          // The display written is what the check loaded: a Refresh that renamed a repository
-          // meanwhile is kept, and this Test refused as changed.
-          yield* lock(input, loaded);
-          yield* sql`UPDATE connections SET last_tested_at = to_timestamp(${now / 1_000}),
-            display = ${githubDisplay(githubCleared(loaded.display), 1)}
-            WHERE id = ${input.id} AND company_id = ${input.companyId}
-              AND credential_revision = ${loaded.credentialRevision}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    /**
-     * Refresh: the check, and each repository read again by id, its name now and whether it left
-     * or came back, as a new snapshot. A set whose left ones changed takes a new credential
-     * revision too, so no token for the old set is used again.
-     */
-    const githubRefresh = Effect.fn("ConnectionStore.githubRefresh")(function* (input: Identity) {
-      const { loaded, repositories } = yield* audited(
-        { ...input, integration: "github" },
-        "github.discover",
-        githubAccess.discover(input, input.userId)
-      );
-      const now = yield* Clock.currentTimeMillis;
-      const left = (items: ReadonlyArray<{ readonly id: number; readonly left?: true }>) =>
-        items
-          .filter((item) => item.left === true)
-          .map((item) => item.id)
-          .sort((a, b) => a - b)
-          .join(",");
-      const moved = left(loaded.display.repositories) !== left(repositories);
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* lock(input, loaded);
-          const revision = loaded.metadataRevision + 1;
-          yield* writeSnapshot(
-            input,
-            revision,
-            githubMetadata(loaded.display.account, repositories),
-            now
-          );
-          yield* sql`UPDATE connections SET metadata_revision = ${revision},
-            display = ${githubDisplay({ ...githubCleared(loaded.display), repositories: githubSet(repositories) }, 1)},
-            last_tested_at = to_timestamp(${now / 1_000}),
-            last_discovered_at = to_timestamp(${now / 1_000})
-            ${moved ? sql`, credential_revision = credential_revision + 1` : sql``}
-            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
-    });
-
-    /**
-     * Resume: the check, then the installation's row locked and the company's claim confirmed,
-     * then the connection connected again with what Patchy paused it for cleared.
-     */
-    const githubResume = Effect.fn("ConnectionStore.githubResume")(function* (input: Identity) {
-      const loaded = yield* audited(
-        { ...input, integration: "github" },
-        "github.reconnect",
-        githubAccess.check(input, "reconnect", input.userId)
-      );
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* GithubClaims.lock(loaded.display.installationId);
-            // Resume has no GitHub sign-in to match a personal account's user against, and needs
-            // none: a paused connection keeps its company's claim, made when a sign-in proved it, so
-            // this confirms a claim the company already holds and grants nothing new.
-            yield* GithubClaims.claim({
-              installationId: loaded.display.installationId,
-              companyId: input.companyId,
-              account: loaded.display.account.login,
-              exempt: loaded.display.account.type === "User"
-            });
-            yield* lock(input, loaded);
-            yield* sql`UPDATE connections SET status = 'connected',
-              credential_revision = credential_revision + 1,
-              display = ${githubDisplay(githubCleared(loaded.display), 1)},
-              last_tested_at = to_timestamp(${now / 1_000})
-              WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-            return yield* get(input.companyId, input.id);
-          })
-        )
-        .pipe(Effect.provideService(SqlClient.SqlClient, sql));
-    });
-
-    /** The connection's current snapshot's repositories, by id, for a change that keeps some. */
-    const githubKnown = (input: Identity, revision: number) =>
-      Effect.map(snapshot(input.companyId, input.id, revision), (metadata) =>
-        metadata.integration === "github"
-          ? new Map(metadata.snapshot.repositories.map((item) => [item.id, item] as const))
-          : new Map<number, GithubRepository>()
-      );
-
-    /**
-     * Add and Remove. Removing needs no GitHub sign-in. Adding reads the new repositories with
-     * the admin's sign-in, under the same rule as connecting, checks the installation and mints for
-     * the whole set before one transaction in the lock order saves it.
-     */
-    const githubRepositories = Effect.fn("ConnectionStore.githubRepositories")(function* (
-      input: CredentialsInput,
-      current: StoredGithub,
-      change: Extract<GithubConnection.Change, { readonly action: "repositories" }>
-    ) {
-      const max = yield* ContractLimits.get("github.connection.repositories");
-      const { display } = current;
-      const keep = display.repositories.filter((item) => change.keep.includes(item.id));
-      const known = new Set(display.repositories.map((item) => item.id));
-      const added = change.add.filter((item) => !known.has(item.id));
-      if (keep.length + added.length === 0) return yield* new GithubConnection.LastRepository({});
-      if (keep.length + added.length > max)
-        return yield* new GithubConnection.TooManyRepositories({ max });
-      const before = yield* githubKnown(input, current.metadataRevision);
-      const now = yield* Clock.currentTimeMillis;
-      const save = (repositories: ReadonlyArray<GithubRepository>, account: GithubAccount) =>
-        Effect.gen(function* () {
-          yield* lock(input, current);
-          const revision = current.metadataRevision + 1;
-          const encrypted = yield* githubSeal(input, {
-            installationId: display.installationId,
-            repositoryIds: repositories.map((item) => item.id)
-          });
-          yield* writeSnapshot(input, revision, githubMetadata(account, repositories), now);
-          yield* sql`UPDATE connections SET metadata_revision = ${revision},
-            display = ${githubDisplay({ ...display, account, repositories: githubSet(repositories) }, 0)},
-            credentials = ${encrypted.credentials}, key_id = ${encrypted.keyId},
-            credential_revision = credential_revision + 1,
-            last_discovered_at = to_timestamp(${now / 1_000})
-            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        });
-      const kept = keep.map(
-        (item): GithubRepository =>
-          before.get(item.id) ?? {
-            id: item.id,
-            name: item.name,
-            defaultBranch: "",
-            private: item.private,
-            archived: false,
-            disabled: false,
-            ...(item.left === true ? { left: true as const } : {})
-          }
-      );
-      if (added.length === 0) {
-        if (keep.length === display.repositories.length)
-          return yield* get(input.companyId, input.id);
-        return yield* sql.withTransaction(save(kept, display.account));
-      }
-      const { flow, who } = yield* githubSignedIn(input, "add", input.id);
-      const { inspected } = yield* audited(
-        { ...input, integration: "github" },
-        "github.add",
-        Effect.gen(function* () {
-          const verified = yield* githubFlows.verify(who.token, { repositories: added });
-          if (verified.installationId !== display.installationId)
-            return yield* new GithubConnection.OneAccount({});
-          const reachable = kept.filter((item) => item.left !== true).map((item) => item.id);
-          const inspected = yield* githubAccess.inspect(
-            display.installationId,
-            [...reachable, ...verified.repositories.map((item) => item.id)],
-            display.account.login
-          );
-          return { inspected };
-        })
-      );
-      const fresh = new Map(inspected.repositories.map((item) => [item.id, item] as const));
-      const repositories = [
-        ...kept.map((item) => fresh.get(item.id) ?? item),
-        ...added.flatMap((item) => fresh.get(item.id) ?? [])
-      ];
-      return yield* githubSaved(
-        input,
-        Effect.gen(function* () {
-          yield* githubAdmin(input);
-          const held = yield* GithubClaims.consumeFlow({
-            id: flow.id,
-            companyId: input.companyId,
-            userId: input.userId
-          });
-          yield* GithubClaims.lock(display.installationId);
-          yield* GithubClaims.claim({
-            installationId: display.installationId,
-            companyId: input.companyId,
-            account: inspected.account.login,
-            exempt: githubExempt(inspected.account, who)
-          });
-          return { held, saved: yield* save(repositories, inspected.account) };
-        })
-      );
-    });
-
-    /**
-     * Reconnect, after the App was reinstalled, which is a new installation: the admin's sign-in
-     * must see the App on the connection's own account, GitHub must show them administering every
-     * repository in the set there, and the check and a mint must pass. Then one transaction locks
-     * both installations' rows in ascending order, claims the new one, moves the connection to it
-     * and drops the company's claim on the old one if nothing else of its uses it.
-     */
-    const githubReconnect = Effect.fn("ConnectionStore.githubReconnect")(function* (
-      input: CredentialsInput,
-      current: StoredGithub
-    ) {
-      const { display } = current;
-      const { flow, who } = yield* githubSignedIn(input, "reconnect", input.id);
-      const { installationId, inspected } = yield* audited(
-        { ...input, integration: "github" },
-        "github.reconnect",
-        Effect.gen(function* () {
-          const found = yield* githubFlows.installationOn(who.token, display.account.id);
-          if (Option.isNone(found))
-            return yield* new GithubConnection.OtherAccount({ account: display.account.login });
-          const ids = display.repositories.map((item) => item.id);
-          yield* githubFlows.verify(who.token, {
-            repositories: ids.map((id) => ({ installationId: found.value, id }))
-          });
-          const inspected = yield* githubAccess.inspect(found.value, ids, display.account.login);
-          if (inspected.account.id !== display.account.id)
-            return yield* new GithubConnection.OtherAccount({ account: display.account.login });
-          return { installationId: found.value, inspected };
-        })
-      );
-      const now = yield* Clock.currentTimeMillis;
-      const saved = yield* githubSaved(
-        input,
-        Effect.gen(function* () {
-          yield* githubAdmin(input);
-          const held = yield* GithubClaims.consumeFlow({
-            id: flow.id,
-            companyId: input.companyId,
-            userId: input.userId
-          });
-          for (const id of [...new Set([display.installationId, installationId])].sort(
-            (a, b) => a - b
-          ))
-            yield* GithubClaims.lock(id);
-          yield* GithubClaims.claim({
-            installationId,
-            companyId: input.companyId,
-            account: inspected.account.login,
-            exempt: githubExempt(inspected.account, who)
-          });
-          yield* lock(input, current);
-          const revision = current.metadataRevision + 1;
-          const encrypted = yield* githubSeal(input, {
-            installationId,
-            repositoryIds: inspected.repositories.map((item) => item.id)
-          });
-          yield* writeSnapshot(
-            input,
-            revision,
-            githubMetadata(inspected.account, inspected.repositories),
-            now
-          );
-          yield* sql`UPDATE connections SET status = 'connected', metadata_revision = ${revision},
-              display = ${githubDisplay(
-                {
-                  installationId,
-                  account: inspected.account,
-                  repositories: githubSet(inspected.repositories)
-                },
-                1
-              )},
-              credentials = ${encrypted.credentials}, key_id = ${encrypted.keyId},
-              credential_revision = credential_revision + 1,
-              last_tested_at = to_timestamp(${now / 1_000}),
-              last_discovered_at = to_timestamp(${now / 1_000})
-              WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          if (installationId !== display.installationId)
-            yield* GithubClaims.release({
-              installationId: display.installationId,
-              companyId: input.companyId,
-              except: input.id
-            });
-          return { held, saved: yield* get(input.companyId, input.id) };
-        })
-      );
-      yield* githubAccess.forget(input.id);
-      return saved;
-    });
-
-    /** Add, Remove or Reconnect, as the connection's dialogs submit them. */
-    const githubChange = Effect.fn("ConnectionStore.githubChange")(function* (
-      input: CredentialsInput,
-      current: StoredGithub
-    ) {
-      const change = yield* GithubConnection.parseChange(input.credentials);
-      return change.action === "reconnect"
-        ? yield* githubReconnect(input, current)
-        : yield* githubRepositories(input, current, change);
-    });
-
+    const pauseLogin: ConnectionStore.ConnectionStore["Service"]["pauseLogin"] = (input) => {
+      const pause = lifecycles.imap.pauseLogin;
+      return pause === undefined ? Effect.void : pause(input);
+    };
     const connect = Effect.fn("ConnectionStore.connect")(
       function* (input: ConnectInput, report?: (connection: Connection) => Effect.Effect<void>) {
         if (!Companies.isHandle(input.handle)) return yield* new InvalidConnectionHandle({});
         if (!isDescription(input.description)) return yield* new InvalidConnectionDescription({});
-        if (input.integration === "pidgeon") return yield* pidgeonConnect(input, report);
-        if (input.integration === "attio") return yield* attioConnect(input, report);
-        if (input.integration === "notion") return yield* notionConnect(input, report);
-        if (input.integration === "imap") return yield* imapConnect(input, report);
-        if (input.integration === "github") return yield* githubConnect(input, report);
-        const identity = {
-          ...input,
-          integration: input.integration,
-          id: yield* cryptography.internalId("conn")
-        };
-        const inspected = yield* inspect(identity, input.credentials);
-        const encrypted = yield* keys.encrypt(identity, input.credentials);
-        const now = yield* Clock.currentTimeMillis;
-        return yield* reportedTransaction(
-          insert(identity, input, inspected.target, encrypted, inspected.metadata, now),
-          report
-        );
+        return yield* lifecycles[input.integration].connect(input, report);
       },
       Effect.catchTags(safe("connect"))
     );
@@ -2118,45 +541,17 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     const rotate = Effect.fn("ConnectionStore.rotate")(
       function* (input: ConnectionStore.RotateInput) {
         const current = yield* stored(input);
+        if (current.integration === "models") return yield* notFound(input);
+        const lifecycle = lifecycles[current.integration];
         if ("confirmation" in input) {
-          if (current.integration !== "attio" && current.integration !== "notion")
+          if (lifecycle.confirmed === undefined)
             return yield* new ConnectionStore.InvalidReplacementConfirmation({});
           const confirmed = yield* Replacement.open(keys, current, input.confirmation);
           if (confirmed.credentialRevision !== current.credentialRevision)
             return yield* new ConnectionStore.InvalidReplacementConfirmation({});
-          const { companyId, userId, id } = input;
-          if (current.integration === "notion")
-            return yield* notionDiscover(
-              { companyId, userId, id },
-              current,
-              confirmed.key,
-              confirmed
-            );
-          return yield* attioReplace(
-            { companyId, userId, id, credentials: Redacted.make(confirmed.key) },
-            current,
-            confirmed
-          );
+          return yield* lifecycle.confirmed(input, current, confirmed);
         }
-        if (current.integration === "models") return yield* notFound(input);
-        if (current.integration === "pidgeon") return yield* pidgeonChange(input, current);
-        if (current.integration === "attio") return yield* attioReplace(input, current);
-        if (current.integration === "notion") return yield* notionChange(input, current);
-        if (current.integration === "imap") return yield* imapReplace(input, current);
-        if (current.integration === "github") return yield* githubChange(input, current);
-        const target = yield* testTarget(current.integration, input.credentials);
-        if (!sameTarget(current, target)) return yield* new ConnectionRetargetRequired({});
-        const encrypted = yield* keys.encrypt(current, input.credentials);
-        const now = yield* Clock.currentTimeMillis;
-        return yield* sql.withTransaction(
-          Effect.gen(function* () {
-            yield* lock(input, current);
-            yield* sql`UPDATE connections SET display = ${encodeDisplay(target)}, credentials = ${encrypted.credentials},
-        key_id = ${encrypted.keyId}, credential_revision = credential_revision + 1,
-        last_tested_at = to_timestamp(${now / 1_000}) WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-            return yield* get(input.companyId, input.id);
-          })
-        );
+        return yield* lifecycle.rotate(input, current);
       },
       Effect.catchTags(safe("rotate"))
     );
@@ -2165,12 +560,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       function* (input: Identity) {
         const current = yield* stored(input);
         if (current.integration === "models") return yield* notFound(input);
-        if (current.integration === "pidgeon") return yield* pidgeonTest(input, current);
-        if (current.integration === "attio") return yield* attioTest(input, current);
-        if (current.integration === "imap") return yield* imapTest(input, current);
-        if (current.integration === "github") return yield* githubTest(input);
-        if (current.integration === "notion") yield* notionCheck(input, current);
-        else yield* testTarget(current.integration, yield* keys.decrypt(current, current));
+        const tested = yield* lifecycles[current.integration].test(input, current);
+        if (tested !== undefined) return tested;
         const now = yield* Clock.currentTimeMillis;
         return yield* sql.withTransaction(
           Effect.gen(function* () {
@@ -2188,49 +579,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     ) {
       const current = yield* stored(input);
       if (current.integration === "models") return yield* notFound(input);
-      if (current.integration === "pidgeon") {
-        if (credentials !== undefined) return yield* new ConnectionRetargetUnavailable({});
-        return yield* pidgeonRefresh(input, current);
-      }
-      if (current.integration === "attio") {
-        if (credentials !== undefined) return yield* new ConnectionRetargetUnavailable({});
-        return yield* attioRefresh(input, current);
-      }
-      if (current.integration === "notion") {
-        if (credentials !== undefined) return yield* new ConnectionRetargetUnavailable({});
-        return yield* notionDiscover(input, current);
-      }
-      // Another mailbox is another connection.
-      if (current.integration === "imap") {
-        if (credentials !== undefined) return yield* new ConnectionRetargetUnavailable({});
-        return yield* imapRefresh(input, current);
-      }
-      // Another account is another connection.
-      if (current.integration === "github") {
-        if (credentials !== undefined) return yield* new ConnectionRetargetUnavailable({});
-        if (current.status !== "connected") return yield* new ConnectionNotConnected({});
-        return yield* githubRefresh(input);
-      }
-      if (credentials === undefined && current.status !== "connected")
-        return yield* new ConnectionNotConnected({});
-      const secret = credentials ?? (yield* keys.decrypt(current, current));
-      const inspected = yield* inspect({ ...input, integration: current.integration }, secret);
-      const encrypted =
-        credentials === undefined ? undefined : yield* keys.encrypt(current, secret);
-      const now = yield* Clock.currentTimeMillis;
-      return yield* sql.withTransaction(
-        Effect.gen(function* () {
-          yield* lock(input, current);
-          const revision = current.metadataRevision + 1;
-          yield* writeSnapshot(input, revision, inspected.metadata, now);
-          yield* sql`UPDATE connections SET metadata_revision = ${revision},
-        display = ${encodeDisplay(inspected.target)}, last_tested_at = to_timestamp(${now / 1_000}),
-        last_discovered_at = to_timestamp(${now / 1_000})
-        ${encrypted === undefined ? sql`` : sql`, credentials = ${encrypted.credentials}, key_id = ${encrypted.keyId}, credential_revision = credential_revision + 1`}
-        WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-          return yield* get(input.companyId, input.id);
-        })
-      );
+      return yield* lifecycles[current.integration].discover(input, current, credentials);
     });
     const refresh = Effect.fn("ConnectionStore.refresh")(
       (input: Identity) => discover(input),
@@ -2259,14 +608,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         const current = yield* stored(input);
         if (current.integration === "models") return yield* notFound(input);
         if (current.status === "connected") return yield* get(input.companyId, input.id);
-        // The key was kept, so reconnecting needs no admin key: only a check that it still works.
-        if (current.integration === "pidgeon")
-          yield* withPidgeon(PidgeonKeys.test(yield* secretOf(current), current.display));
-        else if (current.integration === "attio") return yield* attioReconnect(input, current);
-        else if (current.integration === "notion") yield* notionCheck(input, current);
-        else if (current.integration === "imap") return yield* imapReconnect(input, current);
-        else if (current.integration === "github") return yield* githubResume(input);
-        else yield* testTarget(current.integration, yield* keys.decrypt(current, current));
+        const resumed = yield* lifecycles[current.integration].reconnect(input, current);
+        if (resumed !== undefined) return resumed;
         const now = yield* Clock.currentTimeMillis;
         return yield* sql.withTransaction(
           Effect.gen(function* () {
@@ -2488,41 +831,26 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           Effect.gen(function* () {
             const connection = yield* reportedTransaction(
               Effect.gen(function* () {
-                // A GitHub connection's installation row is locked before the connection, as
-                // every claim and release does.
                 const peek = yield* connectionRow({ ...input, locked: false });
-                const installationId =
-                  Option.isSome(peek) && peek.value.integration === "github"
-                    ? peek.value.display.installationId
-                    : undefined;
-                if (installationId !== undefined)
-                  yield* GithubClaims.lock(installationId).pipe(
-                    Effect.provideService(SqlClient.SqlClient, sql)
-                  );
+                if (Option.isNone(peek) || peek.value.integration === "models")
+                  return yield* notFound(input);
+                const lifecycle = lifecycles[peek.value.integration];
+                const deleting =
+                  lifecycle.deleting === undefined ? undefined : yield* lifecycle.deleting(input);
                 const connection = yield* lock(input);
                 if (connection.integration === "models") return yield* notFound(input);
-                // A Reconnect between the read and the lock moved it to an installation whose row
-                // this attempt never locked: refused, and a retry locks the one it names now.
-                if (
-                  connection.integration === "github" &&
-                  connection.display.installationId !== installationId
-                )
-                  return yield* new ConnectionChanged({});
+                if (deleting !== undefined) yield* deleting.check(connection);
                 const references = yield* sql`SELECT 1 FROM ${declarations(input.companyId)}
                 AND declaration.value->>'id' = ${input.id} LIMIT 1`;
                 if (references.length !== 0) return yield* new ConnectionInUse({});
                 yield* sql`DELETE FROM connections WHERE id = ${input.id} AND company_id = ${input.companyId}`;
-                if (connection.integration === "github")
-                  yield* GithubClaims.release({
-                    installationId: connection.display.installationId,
-                    companyId: input.companyId,
-                    except: input.id
-                  }).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+                if (deleting !== undefined) yield* deleting.deleted(connection);
                 return connection;
               }),
               report
             );
-            if (connection.integration === "github") yield* githubAccess.forget(input.id);
+            const afterDelete = lifecycles[connection.integration].deleted;
+            if (afterDelete !== undefined) yield* afterDelete(input);
             const deleted: ConnectionStore.Deleted = { connection };
             return deleted;
           })
@@ -2587,9 +915,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           return yield* new ConnectionNotConnected({});
         if (found.value.credentialRevision !== credentialRevision)
           return yield* new ConnectionChanged({});
-        // A refused login paused it: nothing logs in until an admin's Test or Replace password.
-        if (found.value.integration === "imap" && found.value.display.paused !== undefined)
-          return yield* new ImapSource.ConnectionPaused({ at: found.value.display.paused.at });
+        if (found.value.integration !== "models")
+          yield* StoragePolicyCatalog.credentialsReady(found.value);
         return yield* keys.decrypt(found.value, found.value);
       },
       Effect.catchTags(safe("poolCredentials"))

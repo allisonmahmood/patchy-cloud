@@ -154,3 +154,15 @@ export const retarget = {
     Fields.render(connectionString, submitted, refusal, true),
   shows: ["credentials"]
 } as const;
+
+/** The provider-owned content inside the shared connection page. */
+export const connectionAbout: (
+  connection: Connection,
+  people: ReadonlyMap<string, string>,
+  now: number
+) => import("../ConnectionPage.js").About = (connection) => ({
+  source: source(connection),
+  facts: facts(connection),
+  credential: credential(connection),
+  target: target(connection)
+});

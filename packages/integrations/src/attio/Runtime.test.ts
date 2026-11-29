@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { CURRENT_RELEASE, WIRE_VERSION } from "@patchy/api";
@@ -23,12 +24,9 @@ import * as QuerySnapshot from "../../../primitives/src/QuerySnapshot.js";
 import * as TestWakes from "../../../primitives/src/test/wakes.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
-import * as PidgeonSource from "../pidgeon/Source.js";
-import * as NotionSource from "../notion/Source.js";
 import * as ImapTest from "../test/imap.js";
 import * as GithubTest from "../test/github.js";
 import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import * as Reads from "../test/attioReads.js";
 import * as RuntimeTest from "../test/runtime.js";
@@ -119,6 +117,7 @@ const everything = Effect.fn("AttioJourney.everything")(function* (logs: Readonl
 });
 
 const credentials = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 7).toString("base64")}`)),
   // Never called: these connections reach no database, PostHog project or Pidgeon address.
   Layer.succeed(
@@ -128,9 +127,6 @@ const credentials = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  NotionSource.layer,
   ImapTest.offline,
   GithubTest.unconfigured
 );
@@ -333,7 +329,7 @@ const journey = action({
   }
 });
 const peek = action({ readOnly: true, args: {}, result: t.json(), handler: async (ctx) => (await ctx.connections.crm.members.list()).length });
-export default createGuest({ desk: { journey, peek } }, [], {}, [], ["crm"]);
+export default createGuest({ desk: { journey, peek } }, [], {}, { crm: "attio" });
 `;
 
 it.layer(tier2, { excludeTestServices: true, timeout: 60_000 })(

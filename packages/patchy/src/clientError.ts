@@ -1,3 +1,4 @@
+import type { IntegrationName } from "./integrationNames.generated.js";
 import type { IntegrationAccessReason, IntegrationWireRow } from "@patchy/api";
 
 /** Lightweight runtime-code contract; the browser acceptance test checks it against packages/api. */
@@ -321,7 +322,7 @@ export type Errors<C extends ErrorCode, O extends string = string> = {
   [K in C]: PatchyError<K, O>;
 }[C];
 /** The integrations whose refusals carry their own details. */
-type Integration = "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github";
+type Integration = IntegrationName;
 /**
  * An integration or one of its operations. Each names exactly one integration, so the details
  * it narrows to are never a guess.

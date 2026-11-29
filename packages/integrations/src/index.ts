@@ -8,35 +8,8 @@ export * as ConnectionPages from "./ConnectionPages.js";
 export * as ConnectionAttention from "./ConnectionAttention.js";
 export * as ConnectionsApi from "./ConnectionsApi.js";
 export * as DevReads from "./DevReads.js";
-export * as PostgresSource from "./postgres/Source.js";
-export * as Postgres from "./postgres/index.js";
-export * as PostgresExecution from "./postgres/Execution.js";
-export * as PostgresOperations from "./postgres/Operations.js";
-export * as PostHog from "./posthog/index.js";
-export * as PostHogSource from "./posthog/Source.js";
-export * as PostHogOperations from "./posthog/Operations.js";
-export * as Pidgeon from "./pidgeon/index.js";
-export * as PidgeonSource from "./pidgeon/Source.js";
 export * as Call from "./Call.js";
 export * as IntegrationAccess from "./Access.js";
-export * as PidgeonOperations from "./pidgeon/Operations.js";
-export * as Attio from "./attio/index.js";
-export * as AttioSource from "./attio/Source.js";
-export * as NotionSource from "./notion/Source.js";
-export * as NotionOperations from "./notion/Operations.js";
-export * as Notion from "./notion/index.js";
-export * as AttioOperations from "./attio/Operations.js";
-export * as Imap from "./imap/index.js";
-export * as ImapSource from "./imap/Source.js";
-export * as ImapNetwork from "./imap/Network.js";
-export * as ImapOperations from "./imap/Operations.js";
-export * as ImapSessions from "./imap/Sessions.js";
-export * as Github from "./github/index.js";
-export * as GithubSource from "./github/Source.js";
-export * as GithubAccess from "./github/Access.js";
-export * as GithubFlows from "./github/Flows.js";
-export * as GithubConnection from "./github/Connection.js";
-export * as GithubOperations from "./github/Operations.js";
 export * as Models from "./models/Models.js";
 export * as ModelsSource from "./models/Source.js";
 export * as ModelsAdmission from "./models/Admission.js";
@@ -47,3 +20,11 @@ export * as PatchVisibility from "./PatchVisibility.js";
 
 export { integrationCapabilities } from "./Capabilities.js";
 export type { SdkCapability } from "./Capability.js";
+
+export * as SdkCatalog from "./SdkCatalog.js";
+export * as IntegrationRuntime from "./RuntimeCatalog.js";
+export * as IntegrationStoreSchemas from "./StoreCatalog.js";
+
+export * as StoreCatalog from "./StoreCatalog.js";
+
+export * from "./ProviderExports.js";

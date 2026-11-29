@@ -1,6 +1,4 @@
-import { attioWire, posthogWire, githubWire } from "@patchy/api";
-import { postgresWire } from "@patchy/api";
-import { readHandlers } from "@patchy/integrations/dev";
+import { integrationDevHandlers, prepareIntegrationResources } from "./integrationDev.generated.js";
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import { WIRE_VERSION } from "@patchy/api";
 import type { PatchInventory } from "@patchy/api";
@@ -12,50 +10,27 @@ import {
 } from "@patchy/company-database/dev";
 import { FilesystemContentStore } from "@patchy/content-store";
 import { Cryptography } from "@patchy/core";
-import {
-  ConnectionStore,
-  ConnectionStoreDev,
-  DevDoor,
-  AttioOperations,
-  NotionOperations,
-  PostHogOperations,
-  GithubOperations,
-  ImapDev,
-  PidgeonDev,
-  PostgresDev,
-  PostgresExecution,
-  PostgresOperations
-} from "@patchy/integrations/dev";
+import { ConnectionStoreDev, DevDoor, type PidgeonDev } from "@patchy/integrations/dev";
 import { Files, Members, TableOperations, Tables, SubscriptionReads } from "@patchy/primitives";
 import { Binding, LoadedVersions, Wakes, me } from "@patchy/runtime/core";
 import { Runtime, StreamLimits, Subscriptions } from "@patchy/runtime/dev";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
-import * as LayerMap from "effect/LayerMap";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { FixtureMissing, type Prepared } from "./devPreparation.js";
-import { safePath } from "./ManagedProject.js";
 import * as DevExecution from "./devExecution.js";
 import * as DevLog from "./devLog.js";
 import * as DevMembers from "./devMembers.js";
 
-export class StateUnavailable extends Schema.TaggedError<StateUnavailable>()(
-  "DevStateUnavailable",
-  {
-    path: Schema.String,
-    cause: Schema.Defect()
-  }
-) {
-  override get message() {
-    return `Could not prepare local dev state at ${this.path}.`;
-  }
-}
+export { StateUnavailable } from "./devPaths.js";
+import { checkedPath } from "./devPaths.js";
+
 export class SharedFixtureInvalid extends Schema.TaggedError<SharedFixtureInvalid>()(
   "SharedFixtureInvalid",
   {
@@ -95,11 +70,6 @@ const SchemaState = Schema.Struct({
   shared: Schema.Record(Schema.String, Schema.String)
 });
 const decodeState = Schema.decodeUnknownOption(Schema.fromJsonString(SchemaState));
-const checkedPath = (root: string, relative: string) =>
-  Effect.tryPromise({
-    try: () => safePath(root, relative),
-    catch: (cause) => new StateUnavailable({ path: relative, cause })
-  });
 
 /** Translate the published cumulative metadata into the exact input to Tables.diff. */
 const baselineSnapshot = (
@@ -303,35 +273,13 @@ const make = Effect.fn("DevResources.make")(function* (
         );
     }
   }
-  const postgres = yield* PostgresOperations.makeHandlers;
   const simulated = options.simulated ?? ((write) => DevLog.simulated(write, false));
   const handlers = {
     me,
     ...(yield* TableOperations.make),
     ...(yield* Members.make),
     ...fileHandlers,
-    ...(yield* readHandlers(postgresWire, { fixture: postgres })),
-    // PostHog, Pidgeon, Attio, IMAP and GitHub have no fixture: their reads go to the real connection,
-    // through the instance, and Pidgeon's writes are simulated here, reaching neither.
-    ...(yield* readHandlers(posthogWire, {
-      instance: options.instance,
-      notDeclared: () => new PostHogOperations.ConnectionNotDeclared({})
-    })),
-    ...(yield* readHandlers(attioWire, {
-      instance: options.instance,
-      notDeclared: () => new AttioOperations.ConnectionNotDeclared({})
-    })),
-    ...(yield* ImapDev.handlers(options.instance, yield* Files.makeStagingLocal)),
-    ...(yield* readHandlers(githubWire, {
-      instance: options.instance,
-      notDeclared: () => new GithubOperations.ConnectionNotDeclared({})
-    })),
-    ...(yield* NotionOperations.devHandlers(options.instance, prepared.metadata.notion, simulated)),
-    ...(yield* PidgeonDev.handlers(
-      options.instance,
-      prepared.metadata.pidgeon,
-      options.simulated ?? ((write) => DevLog.simulated(write, false))
-    ))
+    ...(yield* integrationDevHandlers(options.instance, prepared.metadata, simulated))
   };
   if (state.changed || state.initialize) yield* fs.writeFileString(state.stampPath, state.stamp);
   return { handlers, version: state.version };
@@ -421,14 +369,12 @@ export const prepare = Effect.fn("DevResources.prepare")(function* (
       }
     });
   }
-  // Check every declared path before opening a database, including declarations sharing a connection.
-  for (const { declaration } of Object.values(prepared.metadata.postgres)) {
-    const relative = `fixtures/postgres-${declaration.handle}.sql`;
-    const fixturePath = yield* checkedPath(root, relative);
-    if (!(yield* fs.exists(fixturePath))) return yield* new FixtureMissing({ path: relative });
-    yield* checkedPath(local, `postgres-${declaration.id}`);
-    yield* checkedPath(local, `postgres-${declaration.id}.json`);
-  }
+  const integrationResources = yield* prepareIntegrationResources(prepared.metadata, {
+    companyId: version.companyId,
+    userId: prepared.identity.user.id,
+    root,
+    stateDir: local
+  });
   const shared: Record<string, string> = Object.create(null);
   for (const { declaration } of Object.values(prepared.metadata.shared)) {
     if (Object.hasOwn(shared, declaration.patchId)) continue;
@@ -527,67 +473,13 @@ export const prepare = Effect.fn("DevResources.prepare")(function* (
       find
     })
   );
-  const connections = new Map<string, ConnectionStoreDev.DevConnection>();
-  const workerInputs = new Map<string, Prepared["metadata"]["postgres"][string]>();
-  for (const { declaration, snapshot } of Object.values(prepared.metadata.postgres)) {
-    if (connections.has(declaration.id)) continue;
-    connections.set(declaration.id, {
-      connection: {
-        id: declaration.id,
-        companyId: version.companyId,
-        integration: "postgres",
-        handle: declaration.handle,
-        description: "Local fixture",
-        mode: "company",
-        status: "connected",
-        blockGuests: false,
-        display: { host: "local", port: 5432, database: declaration.handle, role: "fixture" },
-        credentialRevision: 1,
-        metadataRevision: declaration.revision,
-        lastTestedAt: null,
-        lastDiscoveredAt: null,
-        createdBy: prepared.identity.user.id
-      } satisfies ConnectionStore.Connection,
-      snapshots: [
-        { revision: declaration.revision, metadata: { integration: "postgres", snapshot } }
-      ]
-    });
-    workerInputs.set(declaration.id, { declaration, snapshot });
-  }
-  const postgres = Layer.effect(
-    PostgresExecution.Execution,
-    Effect.gen(function* () {
-      const workers = yield* LayerMap.make((id: string) => {
-        const { declaration, snapshot } = workerInputs.get(id)!;
-        return PostgresDev.dev(snapshot, {
-          connectionId: declaration.id,
-          handle: declaration.handle,
-          root,
-          stateDir: local
-        });
-      });
-      const executions = new Map<string, PostgresExecution.Execution["Service"]>();
-      for (const id of workerInputs.keys()) {
-        const context = yield* workers.contextEffect(id);
-        executions.set(id, Context.get(context, PostgresExecution.Execution));
-      }
-      return PostgresExecution.Execution.of({
-        hold: (first, deadline, admit, use) => {
-          const execution = executions.get(first.id);
-          return execution === undefined
-            ? Effect.fail(new PostgresExecution.AccessDenied({}))
-            : execution.hold(first, deadline, admit, use);
-        }
-      });
-    })
-  );
   const resources = Layer.mergeAll(
     PgliteCompanyDatabases.layer({ companyId: version.companyId, dataDir: companyDir }),
     Inventory.layer,
     loaded,
     DevMembers.layer(prepared.identity),
-    ConnectionStoreDev.layer([...connections.values()]),
-    postgres,
+    ConnectionStoreDev.layer(integrationResources.connections),
+    integrationResources.layer,
     FilesystemContentStore.layer.pipe(
       Layer.provide(
         ConfigProvider.layer(ConfigProvider.fromUnknown({ PATCHY_STORAGE_DIR: contentDir }))

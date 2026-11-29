@@ -1,3 +1,11 @@
+import { devSharedAccess } from "./DiscoveryCatalog.js";
+import * as ImapSessions from "./imap/Sessions.js";
+import * as ImapOperations from "./imap/Operations.js";
+import {
+  devReads as integrationDevReads,
+  captureDevReads,
+  type DevReadRequirements
+} from "./RuntimeCatalog.js";
 /**
  * The instance's door for `patchy dev` reads of integrations that read the real connection in
  * development (ADR-0013): PostHog's queries, Pidgeon's reads, Attio's, IMAP's and GitHub's. A machine token is the only
@@ -21,7 +29,6 @@ import {
   liveDevOperations,
   integrationLabels,
   integrationRows,
-  type DevRead as DevReadRequest,
   PatchyApi,
   RuntimeSuccess,
   runtimeBodyLimitId
@@ -45,19 +52,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as Access from "./Access.js";
-import * as NotionOperations from "./notion/Operations.js";
-import * as NotionSource from "./notion/Source.js";
-import * as AttioOperations from "./attio/Operations.js";
-import * as AttioSource from "./attio/Source.js";
-import * as ImapOperations from "./imap/Operations.js";
-import * as ImapSessions from "./imap/Sessions.js";
-import type { DevRead, Target } from "./definition.js";
-import * as GithubAccess from "./github/Access.js";
-import * as GithubOperations from "./github/Operations.js";
-import * as PidgeonOperations from "./pidgeon/Operations.js";
-import * as PidgeonSource from "./pidgeon/Source.js";
-import * as PostHogOperations from "./posthog/Operations.js";
-import * as PostHogSource from "./posthog/Source.js";
+import type { Target } from "./definition.js";
 
 /** The token stopped authenticating while the read waited for a slot; nothing was sent. */
 export class KeyRefused extends Schema.TaggedError<KeyRefused>()("DevReadKeyRefused", {}) {
@@ -96,24 +91,7 @@ export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConn
  * Pidgeon write is refused.
  */
 const live = new Set<string>(liveDevOperations);
-const runners: {
-  readonly [Op in DevReadRequest["op"]]: DevRead<
-    | NotionSource.Source
-    | PostHogSource.Source
-    | PidgeonSource.Source
-    | AttioSource.Source
-    | ImapSessions.Sessions
-    | GithubAccess.Access
-    | Cryptography.Cryptography
-  >;
-} = {
-  ...NotionOperations.devReads,
-  ...PostHogOperations.devReads,
-  ...PidgeonOperations.devReads,
-  ...AttioOperations.devReads,
-  ...ImapOperations.devReads,
-  ...GithubOperations.devReads
-};
+const runners = integrationDevReads;
 const isLive = (op: string): op is keyof typeof runners =>
   live.has(op) && Object.hasOwn(runners, op);
 /** Each live operation's own argument bound, as the published runtime holds it. */
@@ -140,12 +118,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
     const tokens = yield* MachineTokens.MachineTokens;
     const connections = yield* ConnectionStore.ConnectionStore;
     const wide = yield* Effect.serviceOption(WideEvents.WideEvents);
-    const notionSource = yield* NotionSource.Source;
-    const posthogSource = yield* PostHogSource.Source;
-    const pidgeonSource = yield* PidgeonSource.Source;
-    const attioSource = yield* AttioSource.Source;
-    const imapSessions = yield* ImapSessions.Sessions;
-    const githubAccess = yield* GithubAccess.Access;
+    const integrationContext = yield* captureDevReads;
     const settings = yield* Effect.all({
       callsPerMinute: ContractLimits.get("runtime.calls.perMinute"),
       deadlineMs: ContractLimits.get("integration.deadline"),
@@ -186,14 +159,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             | KeyRefused
             | ConnectionStore.ConnectionNotFound
             | ConnectionStore.ConnectionNotConnected,
-            | NotionSource.Source
-            | PostHogSource.Source
-            | PidgeonSource.Source
-            | AttioSource.Source
-            | ImapSessions.Sessions
-            | GithubAccess.Access
-            | Cryptography.Cryptography
-            | ConnectionStore.ConnectionStore
+            DevReadRequirements
           >)
         | undefined;
       readonly rowCount: (value: A) => number | null;
@@ -211,7 +177,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
         alias: call.connection.handle,
         door: "dev" as const
       };
-      const sharedAccess = ["pidgeon", "attio", "posthog", "github", "imap"].includes(integration);
+      const sharedAccess = devSharedAccess[integration] ?? false;
       const access = integrationRows.find((row) => row.op === call.op)?.access ?? "read";
       const wait = { milliseconds: 0 };
       // Attribute the call only to a connection of the token's company: another company's id is
@@ -327,14 +293,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             recheck
           })
           .pipe(
-            Effect.provideService(NotionSource.Source, notionSource),
-            Effect.provideService(PostHogSource.Source, posthogSource),
-            Effect.provideService(PidgeonSource.Source, pidgeonSource),
-            Effect.provideService(AttioSource.Source, attioSource),
-            Effect.provideService(ImapSessions.Sessions, imapSessions),
-            Effect.provideService(GithubAccess.Access, githubAccess),
-            Effect.provideService(Cryptography.Cryptography, cryptography),
-            Effect.provideService(ConnectionStore.ConnectionStore, connections),
+            Effect.provide(integrationContext),
             Effect.catchTags({
               ConnectionNotFound: (cause) =>
                 Effect.fail(
@@ -450,9 +409,12 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
         connection: input.connection,
         resource: null,
         run: (target) =>
-          imapSessions
-            .placeIn(target.deadline, request)
-            .pipe(Effect.andThen(ImapOperations.downloadAttachment(target, input.args))),
+          Effect.gen(function* () {
+            const sessions = yield* ImapSessions.Sessions;
+            return yield* sessions
+              .placeIn(target.deadline, request)
+              .pipe(Effect.andThen(ImapOperations.downloadAttachment(target, input.args)));
+          }),
         rowCount: () => null,
         bytes: (found) => found.bytes.byteLength,
         respond: (found) =>

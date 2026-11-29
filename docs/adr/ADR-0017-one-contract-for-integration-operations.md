@@ -42,6 +42,20 @@ Notion and Attio replacements must point at the same workspace. Compare discover
 - A request without the caller's deadline could outlast its action. Keep the gateway deadline and pass the remaining deadline to the send.
 - A successful replacement advances the credential revision, which prevents another submit from saving the same confirmation again. Refresh can advance the metadata revision while a confirmation is open. Rediscovery compares with the latest snapshot before saving.
 
+## One integration membership list
+
+`scripts/integration-manifest.mjs` is the ordered membership list. The registration generator emits separate concrete catalogs for API schemas and wires, provider storage and lifecycle adapters, handlers, pages, SDK generation, CLI/config, guest clients and development. It emits imports, exports and dispatch composition; provider algorithms stay in provider files. `pnpm integrations:generate` refreshes the catalogs; `pnpm integrations:check` rejects stale output. Build, typecheck, test preparation and dev use the same generator.
+
+The API schema and wire catalogs are separate: wire rows already depend on shared API schemas, while provider definitions depend on API. API, shell, config and guest imports never reach provider services. A runtime registry importing every provider would violate that boundary. Concrete catalog types avoid requiring callers to understand one deeply inferred registry. Compatibility ranks on manifest entries retain the different historical orders of released schema unions and metadata fields.
+
+Each provider owns its display and snapshot schemas, target equality, discovery limit, connection lifecycle, page descriptions, generation, client and dev behavior. Shared persistence keeps transactions, locks, encryption storage and revisions. Provider lifecycles keep their existing draft, mailbox, workspace and installation rules. Models remains separately composed: role kinds, provider availability, admission and settlement stay its own, and `patchy add` still excludes model roles.
+
+A generated test-layer catalog supplies each provider’s own baseline Source layer to shared fixtures, so a new Source dependency does not add another shared registration list. Scripted overrides remain local to their tests.
+
+A new integration adds its own API/provider/client/CLI/test facets, one manifest entry and its Source layer in the server. Its limits, skills, scenario data and product documentation remain provider work as decided in #1556. There is no wire, CLI or migration change. Guest construction uses a keyed alias map; toolchain messages retain the legacy alias-array projection so different CLI/release versions can communicate.
+
+The registration proof defines a provider only in a test, generates alternate catalogs and exercises the production declaration, generation, publication, call, dev and page consumers. Removing Notion's manifest entry removes it from every generated catalog. Browser bundle dependency checks enforce the service-free boundary, while wire goldens retain the released schema shapes.
+
 ## Rollout
 
 - [#1564](https://github.com/allisonmahmood/patchy-cloud/issues/1564) records the contract, adds handler metadata and changes read settlement.

@@ -1,3 +1,4 @@
+import { decodeGuestAliases } from "./guestAliases.js";
 // @effect-diagnostics nodeBuiltinImport:off -- This is the isolated builder-toolchain process entrypoint.
 import { readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
@@ -13,19 +14,7 @@ import { withWorkerdBuildDeclined } from "./workerdBuild.js";
 
 const decodeToolchain = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseToolchain));
 const decodeModules = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-const decodeAliases = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      sharedStores: Schema.Array(Schema.String),
-      pidgeon: Schema.Array(Schema.String),
-      attio: Schema.Array(Schema.String),
-      imap: Schema.Array(Schema.String),
-      github: Schema.Array(Schema.String),
-      models: Schema.Record(Schema.String, Schema.Literals(["decision", "text"])),
-      notion: Schema.Array(Schema.String)
-    })
-  )
-);
+const decodeAliases = decodeGuestAliases;
 const isLocalError = Schema.is(LocalError);
 const isBuildFailure = Schema.is(Schema.Struct({ errors: Schema.Array(Schema.Unknown) }));
 const isUnresolvedImport = Schema.is(

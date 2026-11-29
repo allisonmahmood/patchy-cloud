@@ -1,3 +1,4 @@
+import { integrationDetailLines } from "./integrationCli.generated.js";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -107,162 +108,18 @@ const primitiveLines = (primitive: PrimitiveDetail) => [
 
 const connectionDetailLines = (connection: typeof ConnectionDetail.Type) => {
   const lines = [
-    `${connection.integration}/${connection.handle}  ${connection.description}  ${connection.status}`,
-    // A mailbox whose server refused its password fails every call; say so before anything is declared against it.
-    ...(connection.integration === "imap" && connection.paused !== undefined
-      ? [
-          `Needs attention since ${connection.paused.at}: its mail server refused the password, so every call fails auth_failed. Ask an administrator to replace the password or test it at /settings/integrations.`
-        ]
-      : [])
+    `${connection.integration}/${connection.handle}  ${connection.description}  ${connection.status}`
   ];
-  if (connection.snapshot === null) return [...lines, "Snapshot: unavailable"];
   if (connection.integration === "models")
-    return [
-      ...lines,
-      `Kind: ${connection.snapshot.kind}`,
-      `Snapshot revision: ${connection.snapshot.revision}`,
-      `Taken at: ${connection.snapshot.takenAt}`
-    ];
-  if (connection.integration === "pidgeon") {
-    const snapshot = connection.snapshot;
-    return [
-      ...lines,
-      `Address: ${snapshot.address.email}${snapshot.address.displayName === null ? "" : ` (${snapshot.address.displayName})`}`,
-      `Access: ${snapshot.access === "send" ? "read and send" : "read"}`,
-      ...(snapshot.test ? ["Mode: test · mail stays in Pidgeon"] : []),
-      `Labels: ${snapshot.labels.length === 0 ? "none" : snapshot.labels.map((label) => label.name).join(", ")}`,
-      `Snapshot revision: ${snapshot.revision}`,
-      `Taken at: ${snapshot.takenAt}`
-    ];
-  }
-  if (connection.integration === "github") {
-    const snapshot = connection.snapshot;
-    return [
-      ...lines,
-      `Account: ${snapshot.account.login} (${snapshot.account.type === "User" ? "personal account" : "organization"})`,
-      `Snapshot revision: ${snapshot.revision}`,
-      `Taken at: ${snapshot.takenAt}`,
-      "Repositories:",
-      ...snapshot.repositories.map(
-        (repository) =>
-          `  ${repository.name}  ${repository.private ? "private" : "public"}, default branch ${repository.defaultBranch || "unknown"}${repository.archived ? ", archived" : ""}${repository.left === true ? ", left the installation" : ""}`
-      )
-    ];
-  }
-  if (connection.integration === "imap") {
-    const snapshot = connection.snapshot;
-    return [
-      ...lines,
-      `Mailbox: ${snapshot.username} at ${snapshot.host}, port ${snapshot.port} (${snapshot.security === "tls" ? "TLS" : "STARTTLS"})`,
-      `Snapshot revision: ${snapshot.revision}`,
-      `Taken at: ${snapshot.takenAt}`,
-      `Capabilities: ${snapshot.capabilities.join(" ") || "none"}`,
-      "Folders:",
-      ...snapshot.folders.map(
-        (folder) =>
-          `  ${Output.toJson(folder.path)}${folder.specialUse.length === 0 ? "" : ` ${folder.specialUse.join(" ")}`}${folder.selectable ? "" : " holds folders only"}`
-      ),
-      ...(snapshot.truncated ? ["  …and more the snapshot doesn't keep"] : [])
-    ];
-  }
-  if (connection.integration === "attio") {
-    const snapshot = connection.snapshot;
-    const attributes = (items: (typeof snapshot.objects)[number]["attributes"]) =>
-      items.map(
-        (item) =>
-          `    ${item.slug}: ${item.type}${item.multiselect ? " multiselect" : ""}${item.targets === undefined ? "" : ` to ${item.targets.map((target) => target.slug).join(", ") || "nothing Patchy reads"}`}${item.optionsSkipped === true ? " options not read" : item.options === undefined ? "" : ` options ${item.options.map((option) => Output.toJson(option)).join(", ")}`}`
-      );
-    return [
-      ...lines,
-      `Workspace: ${snapshot.workspace.name} (${snapshot.workspace.slug})`,
-      `Snapshot revision: ${snapshot.revision}`,
-      `Taken at: ${snapshot.takenAt}`,
-      "Objects:",
-      ...snapshot.objects.flatMap((object) => [
-        `  ${object.slug} (${object.name})`,
-        ...attributes(object.attributes)
-      ]),
-      "Lists:",
-      ...snapshot.lists.flatMap((list) => [
-        `  ${list.slug} (${list.name}) of ${list.parents.map((parent) => parent.slug).join(", ")}`,
-        ...attributes(list.attributes)
-      ]),
-      ...snapshot.excluded.map(
-        (item) =>
-          `Excluded ${item.kind} ${item.name}${item.in === undefined ? "" : ` on ${item.in.kind} ${item.in.slug}`}: ${item.reason}`
-      )
-    ];
-  }
-  if (connection.integration === "posthog") {
-    const snapshot = connection.snapshot;
-    const described = (description: string | undefined) =>
-      description === undefined ? "" : `  ${description.split(/\r?\n/, 1)[0]}`;
-    const properties = (title: string, items: typeof snapshot.eventProperties) => [
-      `${title}:`,
-      ...items.map(
-        (item) =>
-          `  ${item.name}${item.type === null ? "" : ` (${item.type})`}${described(item.description)}`
-      )
-    ];
-    return [
-      ...lines,
-      `Events revision: ${snapshot.revision}`,
-      `Taken at: ${snapshot.takenAt}`,
-      "Events:",
-      ...snapshot.events.map((event) => `  ${event.name}${described(event.description)}`),
-      ...properties("Event properties", snapshot.eventProperties),
-      ...properties("Person properties", snapshot.personProperties)
-    ];
-  }
-  if (connection.integration === "notion") {
-    const snapshot = connection.snapshot;
-    return [
-      ...lines,
-      `Workspace: ${snapshot.workspace.name}`,
-      `Access: ${snapshot.access === "write" ? "read and write" : "read"}`,
-      `Snapshot revision: ${snapshot.revision}`,
-      `Taken at: ${snapshot.takenAt}`,
-      snapshot.dataSources.length === 0 ? "Data sources: none shared" : "Data sources:",
-      ...snapshot.dataSources.flatMap((source) => [
-        `  ${source.key} — ${source.title}`,
-        ...source.properties.map((property) => `    ${property.name}: ${property.type}`)
-      ])
-    ];
-  }
-  const snapshot = connection.snapshot;
-  lines.push(
-    `Schema revision: ${snapshot.revision}`,
-    `Taken at: ${snapshot.takenAt}`,
-    "Relations:"
-  );
-  for (const relation of snapshot.relations) {
-    lines.push(`  ${relation.schema}.${relation.name} (${relation.kind})`);
-    for (const column of relation.columns) {
-      lines.push(
-        `    ${column.name}: ${column.type.sql}${column.nullable ? " optional" : " required"}`
-      );
-    }
-    if (relation.primaryKey !== null) {
-      lines.push(
-        `    Primary key: ${relation.primaryKey.name} (${relation.primaryKey.columns.join(", ")})`
-      );
-    }
-    for (const key of relation.foreignKeys) {
-      lines.push(
-        `    ${key.name} (${key.columns.join(", ")}) ref ${key.target.schema}.${key.target.relation} (${key.target.columns.join(", ")})`
-      );
-    }
-  }
-  for (const value of snapshot.enums)
-    lines.push(
-      `Enum ${value.schema}.${value.name}: ${value.labels.map((label) => Output.toJson(label)).join(", ")}`
-    );
-  for (const exclusion of snapshot.exclusions) {
-    lines.push(
-      `Excluded ${exclusion.schema}.${exclusion.relation}${exclusion.column === undefined ? "" : `.${exclusion.column}`}: ${exclusion.reason}`
-    );
-  }
-  return lines;
+    return connection.snapshot === null
+      ? [...lines, "Snapshot: unavailable"]
+      : [
+          ...lines,
+          `Kind: ${connection.snapshot.kind}`,
+          `Snapshot revision: ${connection.snapshot.revision}`,
+          `Taken at: ${connection.snapshot.takenAt}`
+        ];
+  return integrationDetailLines(connection, lines);
 };
 
 /**

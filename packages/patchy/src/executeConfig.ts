@@ -8,20 +8,16 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   MANIFEST_CAPABILITIES,
+  connectionDeclarations,
+  integrationNames,
+  PostgresDeclaration,
   DefinitionName,
   GenerationManifest,
   Manifest,
   PatchName,
   MembersDeclaration,
-  PostgresDeclaration,
-  PostHogDeclaration,
-  PidgeonDeclaration,
-  AttioDeclaration,
-  ImapDeclaration,
-  GithubDeclaration,
   ModelRoleKind,
   ModelsDeclaration,
-  NotionDeclaration,
   SharedTableDeclaration,
   SharedStoreDeclaration,
   sharedStoreId,
@@ -106,37 +102,15 @@ const configSchema = Schema.Struct({
     Schema.String,
     Schema.Union([
       MembersDeclaration,
-      Schema.Struct({
-        kind: PostgresDeclaration.fields.kind,
-        handle: PostgresDeclaration.fields.handle
-      }),
-      Schema.Struct({
-        kind: PostHogDeclaration.fields.kind,
-        handle: PostHogDeclaration.fields.handle
-      }),
-      Schema.Struct({
-        kind: PidgeonDeclaration.fields.kind,
-        handle: PidgeonDeclaration.fields.handle
-      }),
-      Schema.Struct({
-        kind: AttioDeclaration.fields.kind,
-        handle: AttioDeclaration.fields.handle
-      }),
-      Schema.Struct({
-        kind: ImapDeclaration.fields.kind,
-        handle: ImapDeclaration.fields.handle
-      }),
-      Schema.Struct({
-        kind: GithubDeclaration.fields.kind,
-        handle: GithubDeclaration.fields.handle
-      }),
+      ...connectionDeclarations.map((declaration) =>
+        Schema.Struct({
+          kind: declaration.fields.kind,
+          handle: declaration.fields.handle
+        })
+      ),
       Schema.Struct({
         kind: ModelsDeclaration.fields.kind,
         handle: ModelsDeclaration.fields.handle
-      }),
-      Schema.Struct({
-        kind: NotionDeclaration.fields.kind,
-        handle: NotionDeclaration.fields.handle
       }),
       Schema.Struct({
         kind: SharedStoreDeclaration.fields.kind,
@@ -159,14 +133,8 @@ const generatedIndexSchema = Schema.Struct({
       alias: Schema.String,
       id: PostgresDeclaration.fields.id,
       declaration: Schema.Union([
-        PostgresDeclaration,
-        PostHogDeclaration,
-        PidgeonDeclaration,
-        AttioDeclaration,
-        ImapDeclaration,
-        GithubDeclaration,
+        ...connectionDeclarations,
         ModelsDeclaration,
-        NotionDeclaration,
         SharedTableDeclaration,
         SharedStoreDeclaration
       ]),
@@ -176,6 +144,10 @@ const generatedIndexSchema = Schema.Struct({
     })
   )
 });
+const isIntegrationDeclaration = <D extends { readonly kind: string }>(
+  value: D
+): value is Extract<D, { readonly kind: (typeof integrationNames)[number] }> =>
+  integrationNames.some((kind) => kind === value.kind);
 const decodeConfig = Schema.decodeUnknownSync(configSchema, { onExcessProperty: "error" });
 const decodeIndex = Schema.decodeUnknownSync(Schema.fromJsonString(generatedIndexSchema));
 const decodeManifest = Schema.decodeUnknownSync(Manifest, { onExcessProperty: "error" });
@@ -444,24 +416,12 @@ export const resolveStamps = (config: UnresolvedManifest, source: string): Execu
     const generated = stamp.declaration;
     if (
       declaration.kind !== generated.kind ||
-      (declaration.kind === "postgres" &&
-        (generated.kind !== "postgres" || declaration.handle !== generated.handle)) ||
-      (declaration.kind === "posthog" &&
-        (generated.kind !== "posthog" || declaration.handle !== generated.handle)) ||
-      (declaration.kind === "pidgeon" &&
-        (generated.kind !== "pidgeon" || declaration.handle !== generated.handle)) ||
-      (declaration.kind === "attio" &&
-        (generated.kind !== "attio" || declaration.handle !== generated.handle)) ||
-      (declaration.kind === "imap" &&
-        (generated.kind !== "imap" || declaration.handle !== generated.handle)) ||
-      (declaration.kind === "github" &&
-        (generated.kind !== "github" || declaration.handle !== generated.handle)) ||
+      (isIntegrationDeclaration(declaration) &&
+        (!isIntegrationDeclaration(generated) || declaration.handle !== generated.handle)) ||
       (declaration.kind === "models" &&
         (generated.kind !== "models" ||
           declaration.handle !== generated.handle ||
           stamp.modelKind === undefined)) ||
-      (declaration.kind === "notion" &&
-        (generated.kind !== "notion" || declaration.handle !== generated.handle)) ||
       (declaration.kind === "sharedStore" &&
         (generated.kind !== "sharedStore" ||
           declaration.patchId !== generated.patchId ||

@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { assert, it } from "@effect/vitest";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Companies, Teams, Users } from "@patchy/companies";
@@ -11,11 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
-import * as AttioSource from "../attio/Source.js";
-import * as NotionSource from "../notion/Source.js";
-import * as PidgeonSource from "../pidgeon/Source.js";
 import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import * as GithubDouble from "../test/github.js";
 import * as ImapTest from "../test/imap.js";
@@ -33,6 +30,7 @@ import * as Operations from "./Operations.js";
 const admin = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId };
 
 const services = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 6).toString("base64")}`)),
   RuntimeLog.layer,
   Companies.layer,
@@ -45,10 +43,6 @@ const services = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   ImapTest.offline
 ).pipe(
   Layer.provideMerge(PatchVisibilityTest.layer),

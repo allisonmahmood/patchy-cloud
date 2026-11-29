@@ -1,3 +1,4 @@
+export * from "./integrationClient.generated.js";
 import type {
   Config,
   FileHandle,
@@ -21,11 +22,6 @@ import { canonicalArgs } from "@patchy/api/canonical-args";
 import { createQueryRegistry, type QueryCallable, type QueryRegistry } from "./queryRegistry.js";
 import { createDownload, type Download } from "./download.js";
 export * from "./clientError.js";
-export * from "./pidgeon.js";
-export * from "./attio.js";
-export * from "./imap.js";
-export * from "./notion.js";
-export * from "./github.js";
 export type {
   DecisionClient,
   ModelAnswer,

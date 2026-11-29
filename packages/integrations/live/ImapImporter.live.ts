@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 // @effect-diagnostics nodeBuiltinImport:off -- The mailbox owner's client and digests compare real bytes.
 import { Teams } from "@patchy/companies";
 import { createHash, randomBytes } from "node:crypto";
@@ -36,17 +37,13 @@ import * as TableOperations from "../../primitives/src/TableOperations.js";
 import * as Tables from "../../primitives/src/Tables.js";
 import * as TestMemberDirectory from "../../primitives/src/test/memberDirectory.js";
 import * as TestWakes from "../../primitives/src/test/wakes.js";
-import * as AttioSource from "../src/attio/Source.js";
-import * as NotionSource from "../src/notion/Source.js";
 import * as ConnectionStore from "../src/ConnectionStore.js";
 import * as CredentialKeys from "../src/CredentialKeys.js";
 import * as ImapNetwork from "../src/imap/Network.js";
 import * as ImapOperations from "../src/imap/Operations.js";
 import * as Sessions from "../src/imap/Sessions.js";
 import * as Source from "../src/imap/Source.js";
-import * as PidgeonSource from "../src/pidgeon/Source.js";
 import * as PostgresSource from "../src/postgres/Source.js";
-import * as PostHogSource from "../src/posthog/Source.js";
 import * as SqlConnectionStore from "../src/SqlConnectionStore.js";
 import * as ImapTest from "../src/test/imap.js";
 import * as GithubTest from "../src/test/github.js";
@@ -87,6 +84,7 @@ const storage = Layer.unwrap(
   })
 );
 const services = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   RuntimeLog.layer,
   GithubTest.unconfigured,
   InvocationLog.layer,
@@ -104,10 +102,6 @@ const services = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   Sessions.layer.pipe(Layer.provideMerge(Source.layer.pipe(Layer.provide(network)))),
   // The patch reads only its own tables and store: no other version to find.
   Layer.succeed(LoadedVersions.LoadedVersions, {
@@ -407,7 +401,7 @@ const source = () =>
     '"patchy/server"'
   )}
 import { createGuest } from "patchy/server";
-export default createGuest({ importer: { importFolder } }, [], {}, [], [], ["mail"]);
+export default createGuest({ importer: { importFolder } }, [], {}, { mail: "imap" });
 `;
 
 /** A handler that runs `before` ahead of each JSON call, for a fault a test injects. */

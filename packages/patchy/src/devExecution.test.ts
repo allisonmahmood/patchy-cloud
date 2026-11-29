@@ -577,7 +577,7 @@ const readOnly = action({ readOnly: true, args: {}, result: t.json(), handler: a
   await inbox.threads.list({ status: "open" });
   return inbox.messages.reply("msg_1", { text: "Must not be sent", idempotencyKey: "read-only-draft" });
 }});
-export default createGuest({desk:{answer, readOnly}}, [], {}, ["support"]);`)
+export default createGuest({desk:{answer, readOnly}}, [], {}, { support: "pidgeon" });`)
         }
       );
       const invocation = Context.getUnsafe(resources.context, Invocation.Invocation);
@@ -763,7 +763,7 @@ const deals = action({args:{},result:t.json(),handler:async (ctx) => {
   const page = await ctx.connections.crm.objects.deals.list({ eq: { stage: "Lead" }, limit: 5 });
   return { viewer: ctx.viewer.user.id, names: page.rows.map((row) => row.values.name), cursor: page.cursor };
 }});
-export default createGuest({desk:{deals}}, [], {}, [], ["crm"]);`)
+export default createGuest({desk:{deals}}, [], {}, { crm: "attio" });`)
         }
       );
       const invocation = Context.getUnsafe(resources.context, Invocation.Invocation);

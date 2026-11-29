@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { readFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { assert, it } from "@effect/vitest";
@@ -33,9 +34,6 @@ import * as TestWakes from "../../../primitives/src/test/wakes.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
 import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
-import * as AttioSource from "../attio/Source.js";
-import * as NotionSource from "../notion/Source.js";
 import * as ImapTest from "../test/imap.js";
 import * as GithubTest from "../test/github.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
@@ -120,6 +118,7 @@ const everything = Effect.fn("PidgeonJourney.everything")(function* (logs: Reado
 });
 
 const credentials = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 7).toString("base64")}`)),
   // Never called: these connections reach no database or PostHog project.
   Layer.succeed(
@@ -129,9 +128,6 @@ const credentials = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   ImapTest.offline,
   GithubTest.unconfigured
 );
@@ -457,7 +453,7 @@ const sendSource = `import { action, createGuest, t } from "patchy/server";
 const send = action({ args: { draft: t.text() }, result: t.json(), handler: async (ctx, { draft }) =>
   ctx.connections.support.messages.send({ to: "ana@customer.example", subject: "Confirmation", text: "Received.", idempotencyKey: draft })
 });
-export default createGuest({ mail: { send } }, [], {}, ["support"]);`;
+export default createGuest({ mail: { send } }, [], {}, { support: "pidgeon" });`;
 const sendBinding = () => {
   const viewer = {
     user: { id: who.userId, name: "Dev", email: "dev@patchy.local" },

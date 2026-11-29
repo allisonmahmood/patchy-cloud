@@ -1,3 +1,4 @@
+import { isConnectionDeclaration } from "@patchy/api";
 /**
  * Patches and their versions: every row the capability keeps, read and
  * written here and nowhere else. Rows are decoded through `SqlSchema` in this
@@ -2186,16 +2187,7 @@ export const make = Effect.gen(function* () {
       .filter((declaration) => declaration.kind !== "members")
       .sort((a, b) => a.id.localeCompare(b.id));
     for (const declaration of declarations) {
-      if (
-        declaration.kind === "postgres" ||
-        declaration.kind === "posthog" ||
-        declaration.kind === "pidgeon" ||
-        declaration.kind === "attio" ||
-        declaration.kind === "notion" ||
-        declaration.kind === "imap" ||
-        declaration.kind === "github" ||
-        declaration.kind === "models"
-      ) {
+      if (isConnectionDeclaration(declaration)) {
         if (declaration.kind === "models") roles.push(declaration.id);
         // Resolving refuses a connection that isn't there; one gone since can't be built with.
         yield* connections.resolve(companyId, declaration);

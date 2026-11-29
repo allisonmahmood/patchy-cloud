@@ -1,4 +1,11 @@
-import { DeclarationMetadata, Identity, Manifest, PatchInventory } from "@patchy/api";
+import { integrationFixturePaths } from "./integrationDev.generated.js";
+import {
+  integrationWires,
+  DeclarationMetadata,
+  Identity,
+  Manifest,
+  PatchInventory
+} from "@patchy/api";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -36,21 +43,14 @@ export type Prepared = typeof Prepared.Type;
  * (ADR-0013): PostHog's, Pidgeon's, Attio's, IMAP's, GitHub's and Notion's have no fixture.
  */
 export const readsLive = (metadata: Prepared["metadata"]) =>
-  Object.keys(metadata.posthog).length +
-    Object.keys(metadata.pidgeon).length +
-    Object.keys(metadata.attio).length +
-    Object.keys(metadata.imap).length +
-    Object.keys(metadata.github).length +
-    Object.keys(metadata.notion).length >
-  0;
+  integrationWires.some(
+    (wire) =>
+      Object.values(wire.operations).some((row) => "liveDev" in row && row.liveDev === true) &&
+      Object.keys(metadata[wire.name]).length > 0
+  );
 
-export class FixtureMissing extends Schema.TaggedError<FixtureMissing>()("DevFixtureMissing", {
-  path: Schema.String
-}) {
-  override get message() {
-    return `Write the required fixture at ${this.path}.`;
-  }
-}
+export { FixtureMissing } from "./devFixture.js";
+import { FixtureMissing } from "./devFixture.js";
 
 const io = <A>(operation: string, run: () => Promise<A>) =>
   Effect.tryPromise({
@@ -104,24 +104,21 @@ export const prepare = Effect.fn("DevPreparation.prepare")(function* (
               code: "invalid_manifest",
               message: `patchy dev can't call model roles yet, so it can't run "${alias}". Publish the patch to try its role.`
             });
-          // PostHog, Pidgeon, Attio, IMAP and GitHub have no fixture: dev reads the real connection.
-          if (
-            declaration.kind !== "postgres" &&
-            declaration.kind !== "sharedTable" &&
-            declaration.kind !== "sharedStore"
-          )
-            continue;
-          const relative =
-            declaration.kind === "postgres"
-              ? `fixtures/postgres-${declaration.handle}.sql`
+          const fixtures =
+            "handle" in declaration
+              ? integrationFixturePaths(declaration.kind, declaration.handle)
               : declaration.kind === "sharedStore"
-                ? `fixtures/shared-${alias}`
-                : `fixtures/shared-${alias}.sql`;
-          const fixture = yield* io("Read fixture path", () => safePath(root, relative));
-          if (!(yield* fs.exists(fixture))) return yield* new FixtureMissing({ path: relative });
-          const info = yield* fs.stat(fixture);
-          if (info.type !== (declaration.kind === "sharedStore" ? "Directory" : "File"))
-            return yield* new FixtureMissing({ path: relative });
+                ? [`fixtures/shared-${alias}`]
+                : declaration.kind === "sharedTable"
+                  ? [`fixtures/shared-${alias}.sql`]
+                  : [];
+          for (const relative of fixtures) {
+            const fixture = yield* io("Read fixture path", () => safePath(root, relative));
+            if (!(yield* fs.exists(fixture))) return yield* new FixtureMissing({ path: relative });
+            const info = yield* fs.stat(fixture);
+            if (info.type !== (declaration.kind === "sharedStore" ? "Directory" : "File"))
+              return yield* new FixtureMissing({ path: relative });
+          }
         }
         const skills = yield* io("Read project skills", () => presentSkills(root));
         const serverModules = unresolved.tier === 2 ? yield* discoverServerModules(root) : [];

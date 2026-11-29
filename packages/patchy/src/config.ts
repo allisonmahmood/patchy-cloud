@@ -273,45 +273,13 @@ export const files = <const Description extends string>(
   validateDescription(description);
   return { description, ...(options.shared === undefined ? {} : { shared: options.shared }) };
 };
-export const postgres = <const Handle extends string>(handle: Handle) => ({
-  kind: "postgres" as const,
-  handle
-});
-export const posthog = <const Handle extends string>(handle: Handle) => ({
-  kind: "posthog" as const,
-  handle
-});
-/** One company email address on Pidgeon, by its connection's handle. */
-export const pidgeon = <const Handle extends string>(handle: Handle) => ({
-  kind: "pidgeon" as const,
-  handle
-});
-/** One company's Attio workspace, read-only, by its connection's handle. */
-export const attio = <const Handle extends string>(handle: Handle) => ({
-  kind: "attio" as const,
-  handle
-});
-/** One company mailbox over IMAP, read-only, by its connection's handle. */
-export const imap = <const Handle extends string>(handle: Handle) => ({
-  kind: "imap" as const,
-  handle
-});
-/** One company's GitHub repositories on one account, read-only, by its connection's handle. */
-export const github = <const Handle extends string>(handle: Handle) => ({
-  kind: "github" as const,
-  handle
-});
+export * from "./integrationConfig.generated.js";
 /**
  * One of the company's model roles, by its handle: a decision role, whose client has `decide`, or
  * a text role, whose client has `generate`. An admin maps it to a provider and a model.
  */
 export const models = <const Handle extends string>(handle: Handle) => ({
   kind: "models" as const,
-  handle
-});
-/** One company's Notion connection, by handle. */
-export const notion = <const Handle extends string>(handle: Handle) => ({
-  kind: "notion" as const,
   handle
 });
 export const sharedTable = <const Patch extends string, const Table extends string>(
@@ -332,14 +300,8 @@ export const sharedStore = <const Patch extends string, const Store extends stri
 });
 export const members = () => ({ kind: "members" as const });
 export type Declaration =
-  | { readonly kind: "postgres"; readonly handle: string }
-  | { readonly kind: "posthog"; readonly handle: string }
-  | { readonly kind: "pidgeon"; readonly handle: string }
-  | { readonly kind: "attio"; readonly handle: string }
-  | { readonly kind: "imap"; readonly handle: string }
-  | { readonly kind: "github"; readonly handle: string }
+  | import("./integrationConfig.generated.js").IntegrationDeclaration
   | { readonly kind: "models"; readonly handle: string }
-  | { readonly kind: "notion"; readonly handle: string }
   | { readonly kind: "sharedTable"; readonly patchId: string; readonly table: string }
   | { readonly kind: "sharedStore"; readonly patchId: string; readonly store: string }
   | { readonly kind: "members" };

@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import * as NotionSource from "./notion/Source.js";
 import { readHandlers } from "./DevReadHandlers.js";
 import { attioWire, posthogWire, githubWire } from "@patchy/api";
@@ -48,7 +49,6 @@ import * as DevDoor from "./DevDoor.js";
 import * as DevReads from "./DevReads.js";
 import * as PidgeonDev from "./pidgeon/Dev.js";
 import * as PidgeonOperations from "./pidgeon/Operations.js";
-import * as PostgresSource from "./postgres/Source.js";
 import * as ImapDev from "./imap/Dev.js";
 import * as ImapSessions from "./imap/Sessions.js";
 import * as ImapSource from "./imap/Source.js";
@@ -301,13 +301,13 @@ const serve = (
     Layer.provideMerge(events),
     Layer.provideMerge(
       SqlConnectionStore.layer.pipe(
-        Layer.provide(PostgresSource.layer),
         Layer.provideMerge(double.layer),
         Layer.provideMerge(mail.layer),
         Layer.provideMerge(workspace.layer),
         Layer.provideMerge(NotionSource.layer),
         Layer.provideMerge(imap),
-        Layer.provideMerge(github)
+        Layer.provideMerge(github),
+        Layer.provideMerge(IntegrationTesting.defaultLayer)
       )
     ),
     Layer.provideMerge(Layer.mergeAll(MachineTokens.layer, log, Limits.layer)),

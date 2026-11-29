@@ -1,7 +1,10 @@
-import { integrations } from "@patchy/api";
+import { integrations, ConnectionDetail } from "@patchy/api";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import * as ConnectionStore from "./ConnectionStore.js";
+
+const decodeDetail = Schema.decodeUnknownEffect(ConnectionDetail);
 
 export interface DevConnection {
   readonly connection: ConnectionStore.Connection;
@@ -50,56 +53,11 @@ export const layer = (metadata: ReadonlyArray<DevConnection> = []) => {
       return Effect.succeed({ ...base, integration, snapshot: null });
     const stamp = { revision, takenAt: found.takenAt };
     const kept = found.metadata;
-    switch (kept.integration) {
-      case "postgres":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "posthog":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "pidgeon":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "attio":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "imap":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "notion":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "github":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "models":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-    }
+    return decodeDetail({
+      ...base,
+      integration: kept.integration,
+      snapshot: { ...kept.snapshot, ...stamp }
+    }).pipe(Effect.orDie);
   };
   return Layer.succeed(
     ConnectionStore.ConnectionStore,

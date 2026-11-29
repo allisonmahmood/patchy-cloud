@@ -10,7 +10,7 @@ import { ReleaseToolchain } from "@patchy/api";
 import { LocalError } from "./CliError.js";
 import { processResult } from "./processResult.js";
 import { typescriptManifest, typescriptNotice } from "./typescriptNotice.js";
-import type { GuestAliases } from "./serverBuild.js";
+import { type GuestAliases, encodeGuestAliases } from "./guestAliases.js";
 
 const decodeResult = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -31,19 +31,7 @@ const decodeResult = Schema.decodeUnknownSync(
 );
 const encodeToolchain = Schema.encodeSync(Schema.fromJsonString(ReleaseToolchain));
 const encodeModules = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-const encodeAliases = Schema.encodeSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      sharedStores: Schema.Array(Schema.String),
-      pidgeon: Schema.Array(Schema.String),
-      attio: Schema.Array(Schema.String),
-      imap: Schema.Array(Schema.String),
-      github: Schema.Array(Schema.String),
-      models: Schema.Record(Schema.String, Schema.Literals(["decision", "text"])),
-      notion: Schema.Array(Schema.String)
-    })
-  )
-);
+const encodeAliases = encodeGuestAliases;
 
 /** Why this release won't publish the repo's TypeScript, or nothing when it will. */
 export const typescriptRefusal = Effect.fn("typescriptRefusal")(function* (

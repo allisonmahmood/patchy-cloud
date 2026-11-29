@@ -36,10 +36,7 @@ const action = async (handler: Handler, answer: (callback: Callback) => Promise<
     },
     [],
     {},
-    [],
-    [],
-    [],
-    [],
+    {},
     { triage: "decision", writer: "text" }
   );
   const response = await guest.fetch(

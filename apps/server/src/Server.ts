@@ -69,19 +69,15 @@ import {
   connectionPath,
   DevReads,
   SqlConnectionStore,
+  IntegrationRuntime,
   CredentialKeys,
   PostgresSource,
   PostgresExecution,
-  PostgresOperations,
   PostHogSource,
-  PostHogOperations,
   PidgeonSource,
   AttioSource,
   Github,
   GithubFlows,
-  GithubOperations,
-  AttioOperations,
-  ImapOperations,
   ImapSessions,
   ImapSource,
   type ImapNetwork,
@@ -90,9 +86,7 @@ import {
   ModelsOperations,
   ModelsSource,
   NotionSource,
-  NotionOperations,
-  PatchVisibility,
-  PidgeonOperations
+  PatchVisibility
 } from "@patchy/integrations";
 import { Limits, OperatingLimits } from "@patchy/limits";
 import { ChangeKeys, Door } from "@patchy/mcp";
@@ -382,32 +376,19 @@ const services = Layer.mergeAll(
       const tables = yield* TableOperations.make;
       const files = yield* Files.make;
       const members = yield* Members.make;
-      const postgres = yield* PostgresOperations.makeHandlers;
-      const posthog = yield* PostHogOperations.makeHandlers;
-      const pidgeon = yield* PidgeonOperations.makeHandlers;
-      const attio = yield* AttioOperations.makeHandlers;
       const staging = yield* Files.makeStaging;
-      const imap = yield* ImapOperations.makeHandlers.pipe(
+      const integrations = yield* IntegrationRuntime.makeHandlers.pipe(
         Effect.provideService(FileStaging.FileStaging, staging)
       );
-      const github = yield* GithubOperations.makeHandlers;
-      // Model calls are served only while the Models switch is on; off, no model operation is
-      // a handler here, so nothing reaches them.
+      // Models retain their own admission and settlement, and are never ordinary providers.
       const models = (yield* Models.enabled) ? yield* ModelsOperations.makeHandlers : {};
-      const notion = yield* NotionOperations.makeHandlers;
       const handlers = {
         me,
         ...tables,
         ...files,
         ...members,
-        ...postgres,
-        ...posthog,
-        ...pidgeon,
-        ...attio,
-        ...imap,
-        ...github,
-        ...models,
-        ...notion
+        ...integrations,
+        ...models
       };
       // Runtime tells the streams of each admitted call, which keeps its viewer's documents active.
       const runtime = RuntimeProduction.layer(handlers).pipe(

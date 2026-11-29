@@ -1,4 +1,4 @@
-import * as NotionSource from "../../integrations/src/notion/Source.js";
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { readFileSync } from "node:fs";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -28,8 +28,6 @@ import * as CredentialKeys from "../../integrations/src/CredentialKeys.js";
 import * as SqlConnectionStore from "../../integrations/src/SqlConnectionStore.js";
 import * as Operations from "../../integrations/src/pidgeon/Operations.js";
 import * as PostgresSource from "../../integrations/src/postgres/Source.js";
-import * as PostHogSource from "../../integrations/src/posthog/Source.js";
-import * as AttioSource from "../../integrations/src/attio/Source.js";
 import * as ImapTest from "../../integrations/src/test/imap.js";
 import * as GithubTest from "../../integrations/src/test/github.js";
 import * as PidgeonTest from "../../integrations/src/test/pidgeon.js";
@@ -84,6 +82,7 @@ const keys = CredentialKeys.layerFromKeys(
   Redacted.make(`test:${Buffer.alloc(32, 7).toString("base64")}`)
 );
 const sources = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   Layer.succeed(
     PostgresSource.Source,
     PostgresSource.Source.of({
@@ -91,9 +90,6 @@ const sources = Layer.mergeAll(
       inspect: () => Effect.die("No Postgres")
     })
   ),
-  PostHogSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   ImapTest.offline,
   GithubTest.unconfigured
 ).pipe(Layer.provideMerge(keys));

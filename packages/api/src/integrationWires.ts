@@ -1,24 +1,8 @@
 import * as Schema from "effect/Schema";
 import { registry } from "@patchy/limits/registry";
-import { postgresWire } from "./postgres.js";
-import { posthogWire } from "./posthog.js";
-import { pidgeonWire } from "./pidgeon.js";
-import { attioWire } from "./attio.js";
-import { imapWire } from "./imap.js";
-import { notionWire } from "./notion.js";
-import { githubWire } from "./github.js";
 import { wireRuntimeOperations, type IntegrationWire } from "./integrationWire.js";
-
-/** Ordered to preserve the released runtime and dev-read unions. */
-export const integrationWires = [
-  postgresWire,
-  posthogWire,
-  pidgeonWire,
-  attioWire,
-  imapWire,
-  githubWire,
-  notionWire
-] as const;
+import { integrationWires } from "./integrationWireCatalog.generated.js";
+export { integrationWires };
 type Rows<T> = T extends IntegrationWire ? T["operations"][keyof T["operations"]] : never;
 export type IntegrationWireRow = Rows<(typeof integrationWires)[number]>;
 export const integrationRows: ReadonlyArray<IntegrationWireRow> = integrationWires.flatMap(

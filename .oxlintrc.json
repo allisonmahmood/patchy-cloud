@@ -212,6 +212,98 @@
       }
     },
     {
+      // Nested client facets stay wire-only and may reach their own package leaves.
+      "files": ["packages/patchy/src/integrations/**/*.ts"],
+      "excludeFiles": ["packages/patchy/src/integrations/**/Dev.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:crypto",
+                "message": "Take Cryptography from @patchy/core (or SecureRandom or Digest from effect/crypto) from the environment."
+              },
+              {
+                "name": "crypto",
+                "message": "Take Cryptography from @patchy/core (or SecureRandom or Digest from effect/crypto) from the environment."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "@patchy/**",
+                  "!@patchy/api",
+                  "!@patchy/api/handlers",
+                  "!@patchy/api/guest",
+                  "!@patchy/api/canonical-args",
+                  "!@patchy/api/query-config",
+                  "!@patchy/api/file-config",
+                  "!@patchy/api/csv-config",
+                  "!@patchy/core",
+                  "!@patchy/core/look",
+                  "!@patchy/core/whatsNew",
+                  "!@patchy/execution/inspection"
+                ],
+                "message": "The CLI may depend only on @patchy/api, engine-neutral contract modules, @patchy/core and isolated execution/inspection."
+              },
+              {
+                "group": ["**/../**", "**/..", "!../package.json", "!../../*.js"],
+                "message": "CLI imports may not traverse parent directories except for their own package metadata."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/patchy/src/integrations/**/Dev.ts",
+        "packages/patchy/src/integrationDev*.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:crypto",
+                "message": "Take Cryptography from @patchy/core (or SecureRandom or Digest from effect/crypto) from the environment."
+              },
+              {
+                "name": "crypto",
+                "message": "Take Cryptography from @patchy/core (or SecureRandom or Digest from effect/crypto) from the environment."
+              }
+            ],
+            "patterns": [
+              {
+                "group": [
+                  "@patchy/**",
+                  "!@patchy/api",
+                  "!@patchy/core",
+                  "!@patchy/analytics/wide-events",
+                  "!@patchy/company-database/dev",
+                  "!@patchy/content-store",
+                  "!@patchy/execution/local",
+                  "!@patchy/integrations/dev",
+                  "!@patchy/primitives",
+                  "!@patchy/runtime/core",
+                  "!@patchy/runtime/dev",
+                  "!@patchy/limits",
+                  "!@patchy/serving/shell"
+                ],
+                "message": "The local runtime may compose only explicit local capability surfaces, never production auth or credential wiring."
+              },
+              {
+                "group": ["**/../**", "**/..", "!../package.json", "!../../*.js"],
+                "message": "Local runtime imports may not traverse parent directories."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       // Tests and scripts may compute Patchy's formats with node:crypto, as an independent check.
       "files": [
         "**/*.test.ts",

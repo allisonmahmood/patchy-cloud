@@ -6,7 +6,7 @@ import { HandlerError, decodeHandlerError } from "./handlerError.js";
 import { WIRE_VERSION } from "./release.js";
 import type { QueryDriver, QueryFrame } from "./queryRegistry.js";
 import { serverReplyTimeoutMs as serverReplyTimeout } from "@patchy/api/query-config";
-import type { NotionOperation } from "./notion.js";
+import type { IntegrationWireRow } from "@patchy/api";
 import type { HandlerKindName } from "./server.js";
 
 export type Operation =
@@ -28,13 +28,7 @@ export type Operation =
   | "shared.download"
   | `shared.files.${"get" | "list" | "stat"}`
   | `files.${"get" | "put" | "list" | "stat" | "delete"}`
-  | `postgres.${"get" | "getMany" | "list" | "query"}`
-  | "posthog.query"
-  | `pidgeon.${"read" | "write"}`
-  | NotionOperation
-  | `attio.${"listRecords" | "getRecord" | "getManyRecords" | "listEntries" | "getEntry" | "listMembers"}`
-  | `imap.${"listFolders" | "folderStatus" | "scanMessages" | "listMessages" | "searchMessages" | "getMessages" | "stageAttachment"}`
-  | `github.${"listRepos" | "getRepo" | "listWorkflows" | "listRuns" | "getRun" | "listJobs" | "getJobLog" | "listChecks" | "listPulls" | "getPull" | "listPullFiles" | "listPullReviews"}`;
+  | IntegrationWireRow["op"];
 export type Call = (op: Operation, args: unknown, bytes?: Uint8Array) => Promise<unknown>;
 export interface Route {
   get(): Promise<string>;

@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { assert, it } from "@effect/vitest";
 import {
   CURRENT_RELEASE,
@@ -25,10 +26,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
-import * as AttioSource from "../attio/Source.js";
-import * as PidgeonSource from "../pidgeon/Source.js";
 import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
 import * as GithubTest from "../test/github.js";
 import * as ImapTest from "../test/imap.js";
 import * as NotionDouble from "../test/notion.js";
@@ -44,6 +42,7 @@ const who = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId };
 const fixture = SqlConnectionStore.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
+      IntegrationTesting.defaultLayer,
       CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 7).toString("base64")}`)),
       RuntimeLog.layer,
       // Never called: these tests connect only Notion.
@@ -54,9 +53,6 @@ const fixture = SqlConnectionStore.layer.pipe(
           inspect: () => Effect.die("no Postgres here")
         })
       ),
-      PostHogSource.layer,
-      PidgeonSource.layer,
-      AttioSource.layer,
       // Connect discovers through the offline workspace.
       NotionDouble.layer,
       ImapTest.offline,

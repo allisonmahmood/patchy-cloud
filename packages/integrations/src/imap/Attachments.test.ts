@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { Teams } from "@patchy/companies";
 import { createHash, randomBytes } from "node:crypto";
 import { assert, it } from "@effect/vitest";
@@ -18,13 +19,9 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import * as AttioSource from "../attio/Source.js";
-import * as NotionSource from "../notion/Source.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
-import * as PidgeonSource from "../pidgeon/Source.js";
 import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import * as ImapTest from "../test/imap.js";
 import * as Operations from "./Operations.js";
@@ -43,6 +40,7 @@ const host = "mail.example.test";
 const who = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId };
 class Certs extends Context.Service<Certs, ImapTest.Certificates>()("test/imap/AttachmentCerts") {}
 const fixture = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 5).toString("base64")}`)),
   RuntimeLog.layer,
   GithubTest.unconfigured,
@@ -54,10 +52,6 @@ const fixture = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   Layer.effect(Certs, ImapTest.certificates([host]))
 ).pipe(Layer.provideMerge(Testing.layer()), Layer.provideMerge(NodeCryptography.layer));
 
