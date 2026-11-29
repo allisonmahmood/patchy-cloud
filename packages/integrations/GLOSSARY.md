@@ -65,7 +65,7 @@ Ending a connection: Patchy forgets its credentials and frees its handle, keepin
 _Avoid_: delete, revoke, remove
 
 **Replace key**:
-Giving a connection new credentials for the same target, keeping its identity. For Attio and Notion, Patchy discovers the new credentials’ reach and asks for confirmation if they would lose access to any object, list or data source in the current snapshot. The page names the missing items and the live patches that may be affected. The action is called Replace credentials for Postgres, Replace password for IMAP, Replace token for Notion, Replace key for the rest. Stored as a rotate.
+Giving a connection new credentials for the same target, keeping its identity. For Attio and Notion, Patchy discovers the new credentials’ reach and asks for confirmation if they would lose access to any object, list or data source in the current snapshot. Replace anyway names the missing items and the live patches that may be affected. The action is called Replace credentials for Postgres, Replace password for IMAP, Replace token for Notion, Replace key for the rest. Stored as a rotate.
 _Avoid_: rotate, reconnect
 
 **Needs attention**:
