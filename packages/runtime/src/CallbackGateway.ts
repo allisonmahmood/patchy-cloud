@@ -858,92 +858,90 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     const handler = Object.hasOwn(handlers, input.op) ? handlers[input.op] : undefined;
     const integration =
       handler?.kind === "integration" && !isModelCall(input.op) ? handler : undefined;
-    const reply = yield* respond(token, attempt, input, wire, call).pipe(
+    let prepared: GuestProtocol.CallbackReply | undefined;
+    return yield* Effect.gen(function* () {
+      const reply = yield* respond(token, attempt, input, wire, call);
+      prepared = reply;
+      const capability = call.capability;
+      // Store the exact final refusal, including its outcome, for handler relay.
+      if (integration?.access === "write" && capability !== undefined) {
+        const bytes =
+          reply.ok && "body" in reply
+            ? reply.body.bytes.byteLength
+            : Buffer.byteLength(encodeJson(reply));
+        capabilities.chargeBytes(capability, bytes, { counted: true, stored: false });
+      }
+      if (
+        (isModelCall(input.op) || integration?.access === "write") &&
+        capability !== undefined &&
+        !reply.ok &&
+        reply.source === "patchy"
+      )
+        capabilities.rememberRefusal(capability, reply, call.status ?? 503, call.operation);
+      if (integration !== undefined && capability !== undefined) {
+        if (!call.journaled && !reply.ok) {
+          const binding = capability.binding;
+          const connectionId = integration.connectionId?.(input.args, binding) ?? null;
+          if (connectionId !== null) {
+            const correlationId = yield* cryptography.internalId("call");
+            yield* log
+              .begin({
+                companyId: binding.companyId,
+                patchId: binding.patchId,
+                versionId: binding.versionId,
+                userId: binding.identity?.user.id ?? null,
+                effectivePrincipal: binding.identity?.user.id ?? "patch",
+                invocationId: attempt.invocationId,
+                ...(binding.agent === undefined
+                  ? { credentialKind: "session" as const }
+                  : { credentialKind: "agent" as const, agent: binding.agent }),
+                op: input.op,
+                resource: integration.resource?.(input.args) ?? null,
+                connectionId,
+                correlationId,
+                deadlineMs: 0
+              })
+              .pipe(
+                Effect.andThen(
+                  log.finish({
+                    correlationId,
+                    outcome: "failure",
+                    outcomeCode: reply.source === "patchy" ? reply.code : "source_unavailable",
+                    durationMs: (yield* Clock.currentTimeMillis) - startedAt,
+                    rowCount: null
+                  })
+                ),
+                Effect.timeoutOption(limits.cleanup),
+                Effect.catchCause(() => Effect.void)
+              );
+          }
+        }
+      }
+      // A model call refused before its handler ran is still an attempt the host saw: one record.
+      if (!isModelCall(input.op) || reply.ok || call.started || capability === undefined)
+        return reply;
+      yield* recordUnsent(capability, input.op, input.args?.connection, reply);
+      return reply;
+    }).pipe(
       Effect.onExit((exit) => {
-        if (Exit.isSuccess(exit) || integration === undefined || call.capability === undefined)
-          return Effect.void;
+        if (integration === undefined || call.capability === undefined) return Effect.void;
         const failure = refused("source_unavailable", "The callback could not complete.");
         return recordIntegration(
           call.capability,
           input.op,
           integration.access,
           call.settled ??
-            (integration.access === "write"
-              ? WriteDispatch.stamp(failure, call.dispatch)
-              : failure),
+            prepared ??
+            (Exit.isSuccess(exit)
+              ? exit.value
+              : integration.access === "write"
+                ? WriteDispatch.stamp(failure, call.dispatch)
+                : failure),
           startedAt,
           call.wait.milliseconds
         );
       })
     );
-    const capability = call.capability;
-    // Store the exact final refusal, including its outcome, for handler relay.
-    if (integration?.access === "write" && capability !== undefined) {
-      const bytes =
-        reply.ok && "body" in reply
-          ? reply.body.bytes.byteLength
-          : Buffer.byteLength(encodeJson(reply));
-      capabilities.chargeBytes(capability, bytes, { counted: true, stored: false });
-    }
-    if (
-      (isModelCall(input.op) || integration?.access === "write") &&
-      capability !== undefined &&
-      !reply.ok &&
-      reply.source === "patchy"
-    )
-      capabilities.rememberRefusal(capability, reply, call.status ?? 503, call.operation);
-    if (integration !== undefined && capability !== undefined) {
-      if (!call.journaled && !reply.ok) {
-        const binding = capability.binding;
-        const connectionId = integration.connectionId?.(input.args, binding) ?? null;
-        if (connectionId !== null) {
-          const correlationId = yield* cryptography.internalId("call");
-          yield* log
-            .begin({
-              companyId: binding.companyId,
-              patchId: binding.patchId,
-              versionId: binding.versionId,
-              userId: binding.identity?.user.id ?? null,
-              effectivePrincipal: binding.identity?.user.id ?? "patch",
-              invocationId: attempt.invocationId,
-              ...(binding.agent === undefined
-                ? { credentialKind: "session" as const }
-                : { credentialKind: "agent" as const, agent: binding.agent }),
-              op: input.op,
-              resource: integration.resource?.(input.args) ?? null,
-              connectionId,
-              correlationId,
-              deadlineMs: 0
-            })
-            .pipe(
-              Effect.andThen(
-                log.finish({
-                  correlationId,
-                  outcome: "failure",
-                  outcomeCode: reply.source === "patchy" ? reply.code : "source_unavailable",
-                  durationMs: (yield* Clock.currentTimeMillis) - startedAt,
-                  rowCount: null
-                })
-              ),
-              Effect.timeoutOption(limits.cleanup),
-              Effect.catchCause(() => Effect.void)
-            );
-        }
-      }
-      yield* recordIntegration(
-        capability,
-        input.op,
-        integration.access,
-        call.settled ?? reply,
-        startedAt,
-        call.wait.milliseconds
-      );
-    }
-    // A model call refused before its handler ran is still an attempt the host saw: one record.
-    if (!isModelCall(input.op) || reply.ok || call.started || capability === undefined)
-      return reply;
-    yield* recordUnsent(capability, input.op, input.args?.connection, reply);
-    return reply;
   });
   /** The record of a model call refused before its handler ran: nothing was sent. */
   const recordUnsent = (

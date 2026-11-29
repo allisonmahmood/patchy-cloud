@@ -837,6 +837,45 @@ it.layer(
     }).pipe(Effect.scoped)
   );
 
+  it.effect("an early write refusal emits once when its journal is interrupted", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* InvocationCapabilities.make;
+      const log = yield* RuntimeLog.RuntimeLog;
+      const started = yield* Deferred.make<void>();
+      const events: WideEvents.EventSeed[] = [];
+      const gateway = yield* CallbackGateway.make({
+        "example.write": {
+          kind: "integration",
+          access: "write",
+          argsLimitId: "runtime.pidgeon.bytes",
+          connectionId: () => "conn_early",
+          run: () => Effect.die("A read-only action must not run a write.")
+        }
+      }).pipe(
+        Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+        Effect.provideService(RuntimeLog.RuntimeLog, {
+          ...log,
+          begin: () => Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+        }),
+        Effect.provideService(WideEvents.WideEvents, {
+          withEvent: (seed, work) =>
+            Effect.sync(() => {
+              events.push(seed);
+            }).pipe(Effect.andThen(work)),
+          emit: () => Effect.void
+        })
+      );
+      const capability = yield* Fixtures.issue(capabilities, { kind: "action", readOnly: true });
+      const fiber = yield* gateway
+        .callback(capability.token, capability.attempt, { op: "example.write", args: {} })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(fiber);
+      assert.strictEqual(events.length, 1);
+      assert.deepInclude(events[0], { type: "integration", access: "write", applied: false });
+    })
+  );
+
   it.effect("a prepared write reply survives journal failure and response byte accounting", () =>
     Effect.gen(function* () {
       const capabilities = yield* InvocationCapabilities.make;
