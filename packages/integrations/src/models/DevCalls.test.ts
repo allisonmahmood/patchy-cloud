@@ -55,6 +55,7 @@ import * as Admission from "./Admission.js";
 import * as Dev from "./Dev.js";
 import * as DevCalls from "./DevCalls.js";
 import * as Fake from "./Fake.js";
+import * as Models from "./Models.js";
 import * as Source from "./Source.js";
 
 /**
@@ -70,6 +71,7 @@ import * as Source from "./Source.js";
  */
 
 const KEY = "sk-dev-calls-key-marker";
+const AZURE_KEY = "azure-dev-calls-key-marker";
 const INPUT = "INPUT-MARKER-dev-4f1c";
 /**
  * The suite's `models.dev.calls.perMinute` and `tier2.action.deadline`. A layer's references
@@ -100,6 +102,7 @@ const now = () => clock.currentTimeMillisUnsafe();
 interface Arrival {
   readonly path: string;
   readonly authorization: string | undefined;
+  readonly apiKey: string | undefined;
   readonly model: unknown;
   readonly body: string;
 }
@@ -237,7 +240,8 @@ const admission = Layer.effect(
 class Provider extends Context.Service<Provider, Fake.Fake>()("test/DevCalls/Provider") {}
 /**
  * The provider's transport: each final request recorded as sent, then handed to the fake, except
- * one whose body asks for `[echo]`, refused as a provider can, quoting the key and the request.
+ * one whose body asks for `[echo]`, refused as a provider can, quoting the key and the request,
+ * and one asking for `[slow]`, limited as Azure OpenAI limits, for a second and a half.
  */
 const transport = Layer.effect(
   HttpClient.HttpClient,
@@ -251,6 +255,7 @@ const transport = Layer.effect(
         const arrival: Arrival = {
           path: url.pathname,
           authorization: request.headers["authorization"],
+          apiKey: request.headers["api-key"],
           model: (JSON.parse(body) as { readonly model?: unknown }).model,
           body
         };
@@ -267,6 +272,19 @@ const transport = Layer.effect(
                 }
               }),
               { status: 400, headers: { "content-type": "application/json" } }
+            )
+          );
+        if (body.includes("[slow]"))
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(
+              JSON.stringify({
+                error: { code: "429", message: "Rate limit is exceeded. Try again in 2 seconds." }
+              }),
+              {
+                status: 429,
+                headers: { "content-type": "application/json", "retry-after-ms": "1500" }
+              }
             )
           );
         return yield* fetch.execute(request);
@@ -732,6 +750,82 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
               ["models.decide", scene.triage.id, "success"],
               ["models.generate", scene.writer.id, "success"]
             ]
+          );
+        })
+    );
+
+    it.effect(
+      "reach Azure OpenAI's two paths with its key in api-key, and relay its limit as it said",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const resource = yield* scene.connections.connectProvider({
+            ...scene.who,
+            provider: "azure-openai",
+            credentials: Models.azureCredentials({ resource: "dev-calls-ai", key: AZURE_KEY })
+          });
+          const role = (handle: string, kind: "decision" | "text") =>
+            scene.connections.createRole({
+              ...scene.who,
+              handle,
+              kind,
+              description: handle,
+              providerId: resource.id,
+              model: `${handle}-deployment`
+            });
+          const deciding = yield* role("azure-triage", "decision");
+          const writing = yield* role("azure-writer", "text");
+          // The repo's two roles, mapped to the company's Azure OpenAI deployments.
+          const uses: Scene["uses"] = {
+            triage: {
+              kind: "models",
+              handle: "azure-triage",
+              id: deciding.id,
+              revision: deciding.metadataRevision
+            },
+            writer: {
+              kind: "models",
+              handle: "azure-writer",
+              id: writing.id,
+              revision: writing.metadataRevision
+            }
+          };
+          const azure = { ...scene, uses };
+          const decided = yield* ask(azure, scene.keys.owner, "models.decide", {
+            connection: "triage",
+            input: "Charged twice through Azure",
+            questions
+          });
+          assert.deepInclude((decided as ModelsDecided).answers.team, { choice: "billing" });
+          const written = yield* write(azure, scene.keys.owner, "Refund it through Azure");
+          assert.include(
+            (written as { readonly text: string }).text,
+            'starting "refund it through azure"'
+          );
+          // Each went to its own path on the deployment, with the company's key in `api-key`.
+          assert.deepStrictEqual(
+            [
+              ...sentWith("Charged twice through Azure"),
+              ...sentWith("Refund it through Azure")
+            ].map((request) => [
+              request.path,
+              request.model,
+              request.apiKey,
+              request.authorization
+            ]),
+            [
+              ["/openai/v1/decisions", "azure-triage-deployment", AZURE_KEY, undefined],
+              ["/openai/v1/responses", "azure-writer-deployment", AZURE_KEY, undefined]
+            ]
+          );
+          // Azure's limit, waited out by `retry-after-ms`, reaches the caller in whole seconds,
+          // the call sent.
+          const limited = refusal(
+            yield* Effect.exit(write(azure, scene.keys.owner, "[slow] Too many through Azure"))
+          );
+          assert.deepStrictEqual(
+            [limited.code, limited.retryAfter, limited.details],
+            ["source_rate_limited", 2, { sent: true, limit: "requests" }]
           );
         })
     );
