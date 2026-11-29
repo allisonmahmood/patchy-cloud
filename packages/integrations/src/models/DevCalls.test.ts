@@ -1577,6 +1577,14 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             ["source_unavailable", { sent: true }, "models.decide"]
           );
           assert.isDefined(failure.correlationId);
+          // The row it names says the call failed, as its answer did; its model attempt says the
+          // provider answered.
+          assert.deepStrictEqual(
+            (yield* calls(scene.who.userId)).map((row) => [row.op, row.outcome, row.outcomeCode]),
+            [["models.decide", "failure", "source_unavailable"]]
+          );
+          const attempted = yield* attempt(scene.who.userId);
+          assert.deepStrictEqual([attempted.outcome, attempted.sent], ["success", true]);
         })
     );
 

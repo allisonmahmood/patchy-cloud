@@ -7,19 +7,22 @@
  * one snapshot. The repo's manifest only routed the call to the role, which must be one the person
  * may build with in the token's company; one they may not reads as a missing one.
  *
- * In order: when the call arrived, which `Authorization` notes before it looks up the token and
- * the call's ceiling counts from; the token; a draining host refuses it;
- * `models.dev.calls.perMinute` per person, both closing the connection rather than wait for an
- * unread body; the body, read only up to `models.ingress.bytes` and only within the call's time
- * from arrival; then the call's row in recent calls and its model attempt, which says for itself
- * whether anything was sent. Within
- * the attempt, after the first check, a call with less than `models.send.floor` left takes
- * nothing, and the rest are counted against `models.dev.calls.daily` per company, person and UTC
- * day by the database's clock, kept in the platform database so it holds across replicas and
- * restarts, before they wait in the host's one admission queue with published calls. A call has
- * until the earlier of an action's deadline from its arrival and the client's `expiresAt`, the
- * local action's own deadline. A client that disconnects ends its call: before dispatch nothing
- * is sent, and after it the provider's connection is closed and the provider may still charge.
+ * In order: when the call arrived, which `Authorization` notes before it looks up the token; the
+ * token; a draining host refuses it; `models.dev.calls.perMinute` per person, both closing the
+ * connection rather than wait for an unread body; the body, read only up to
+ * `models.ingress.bytes`; then the call's row in recent calls and its model attempt, which says
+ * for itself whether anything was sent. Within the attempt, after the first check, a call with
+ * less than `models.send.floor` left takes nothing, and the rest are counted against
+ * `models.dev.calls.daily` per company, person and UTC day by the database's clock, kept in the
+ * platform database so it holds across replicas and restarts, before they wait in the host's one
+ * admission queue with published calls. The row says `success` only for an answer that goes out.
+ *
+ * A call has until the earlier of an action's deadline from its arrival and the client's
+ * `expiresAt`, the local action's own deadline. The body's read and the model attempt are cut off
+ * at it; the token's lookup and the two database steps between them, the connection's lookup and
+ * the row's first write, aren't timed on their own, and the attempt checks the deadline before it
+ * sends. A client that disconnects ends its call: before dispatch nothing is sent, and after it
+ * the provider's connection is closed and the provider may still charge.
  *
  * With the Models switch off the door answers exactly as the API's fallback answers a host that
  * has no such route, and records nothing.
@@ -253,14 +256,32 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
       );
       if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
         return yield* Effect.failCause(result.cause);
-      const failure = Exit.isFailure(result)
-        ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
-        : undefined;
+      // The answer is encoded before the row settles, so the row says `success` only for an
+      // answer that goes out. One that can't be encoded was sent all the same: the provider
+      // answered it, as the attempt's own record says.
+      const answer = Exit.isSuccess(result)
+        ? yield* Effect.exit(
+            encodeSuccess({ ok: true, value: result.value }).pipe(
+              Effect.mapError((cause) =>
+                Errors.withSent(new Runtime.SourceUnavailable({ cause }), true)
+              )
+            )
+          )
+        : result;
+      const settled = Exit.isSuccess(answer)
+        ? { body: answer.value }
+        : {
+            // A defect, with no refusal of its own, leaves it unknown whether anything was sent.
+            failure: Option.getOrElse(
+              Cause.findErrorOption(answer.cause),
+              () => new Runtime.SourceUnavailable({ cause: answer.cause })
+            )
+          };
       const finished = yield* Effect.exit(
         log.finish({
           correlationId,
-          outcome: Exit.isSuccess(result) ? "success" : "failure",
-          outcomeCode: Exit.isSuccess(result) ? null : (failure?.code ?? "source_unavailable"),
+          outcome: "body" in settled ? "success" : "failure",
+          outcomeCode: "body" in settled ? null : settled.failure.code,
           durationMs: (yield* Clock.currentTimeMillis) - receivedAt,
           rowCount: null
         })
@@ -271,22 +292,9 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
           new Runtime.UnknownOutcome({ cause: finished.cause, correlationId }),
           named
         );
-      if (Exit.isFailure(result))
-        // A defect, with no refusal of its own, leaves it unknown whether anything was sent.
-        return yield* RuntimeApi.recordFailure(
-          failure ?? new Runtime.SourceUnavailable({ cause: result.cause }),
-          named
-        );
-      return yield* encodeSuccess({ ok: true, value: result.value }).pipe(
-        Effect.map((body) => HttpServerResponse.jsonUnsafe(body, { headers: noStore })),
-        // The provider answered, so this went wrong after the call was sent.
-        Effect.catch((cause) =>
-          RuntimeApi.recordFailure(
-            Errors.withSent(new Runtime.SourceUnavailable({ cause }), true),
-            named
-          )
-        )
-      );
+      return "body" in settled
+        ? HttpServerResponse.jsonUnsafe(settled.body, { headers: noStore })
+        : yield* RuntimeApi.recordFailure(settled.failure, named);
     });
 
     return handlers.handleRaw("devModel", () =>
