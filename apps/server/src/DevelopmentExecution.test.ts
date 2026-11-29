@@ -311,7 +311,8 @@ it.layer(testServer({ NODE_ENV: "development" }), { excludeTestServices: true })
             if (op === "pidgeon.write") {
               assert.deepStrictEqual(body.value.replies[op], {
                 code: "access_denied",
-                error: "A read-only action cannot write."
+                error:
+                  "This action only reads, so it can't change anything. The patch's builder can make it a write action."
               });
             } else {
               assert.strictEqual(body.value.replies[op]?.code, "invalid_request", op);

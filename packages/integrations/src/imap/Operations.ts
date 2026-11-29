@@ -555,6 +555,7 @@ export const atMailbox = <K extends ImapRead, E>(target: Target<E>, name: K, inp
     companyId: target.companyId,
     patchId: null,
     door: "dev",
+    alias: target.alias ?? target.connection.handle,
     deadline: target.deadline
   });
 
@@ -613,6 +614,7 @@ export const downloadAttachment = <E>(
       companyId: target.companyId,
       patchId: null,
       door: "dev",
+      alias: target.alias ?? target.connection.handle,
       deadline: target.deadline
     }
   ).pipe(

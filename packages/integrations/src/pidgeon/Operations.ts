@@ -1217,7 +1217,8 @@ export const devReads: {
             companyId: target.companyId,
             patchId: null,
             deadline: target.deadline,
-            door: "dev"
+            door: "dev",
+            alias: target.alias ?? target.connection.handle
           })
         )
       )

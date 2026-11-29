@@ -1,5 +1,6 @@
 import { githubWire } from "@patchy/api";
 import * as Call from "../Call.js";
+import * as SharedAccess from "../Access.js";
 /**
  * The twelve reads patch code calls on a GitHub connection: repositories, CI and pull requests,
  * and a job's log, read and never written. Each call holds one of its installation's slots, has
@@ -44,6 +45,8 @@ type Inputs = { readonly [K in GithubRead]: (typeof githubReads)[K]["input"]["Ty
 type Outputs = { readonly [K in GithubRead]: (typeof githubReads)[K]["output"]["Type"] };
 
 export const Errors = Schema.Union([
+  SharedAccess.ConnectionRemoved,
+  SharedAccess.ConnectionPaused,
   ConnectionNotDeclared,
   NotFound,
   InvalidCursor,
@@ -532,7 +535,7 @@ const row = <N extends GithubRead>(
     Cryptography.Cryptography
   >({
     output: Schema.Json,
-    run: (held, input) =>
+    run: (held, input, context) =>
       Effect.gen(function* () {
         const cryptography = yield* Cryptography.Cryptography;
         const repository = "repo" in input && typeof input.repo === "string" ? input.repo : null;
@@ -543,6 +546,24 @@ const row = <N extends GithubRead>(
             )
           )
           .pipe(
+            Effect.catchTags({
+              GithubConnectionMissing: () =>
+                Effect.fail(
+                  new SharedAccess.ConnectionRemoved({
+                    label: githubWire.label,
+                    alias: context.alias,
+                    door: context.door
+                  })
+                ),
+              GithubNotConnected: () =>
+                Effect.fail(
+                  new SharedAccess.ConnectionPaused({
+                    label: githubWire.label,
+                    alias: context.alias,
+                    door: context.door
+                  })
+                )
+            }),
             Effect.flatMap((value) => result(name, value)),
             Effect.catchIf(
               (error) => repository === null && isRepositoryNotFound(error),
