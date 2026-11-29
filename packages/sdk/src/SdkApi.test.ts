@@ -1130,12 +1130,22 @@ it.layer(layer)("SDK company generation", (it) => {
         snapshot: { version: 1, kind: "decision" }
       });
       // A role whose provider is paused reaches nothing, so it doesn't generate, as discovery
-      // calls it unavailable and publish refuses it.
+      // calls it unavailable and publish refuses it; the refusal says why, naming no provider.
       yield* store.changeModels({ ...who, id: provider.id, change: { kind: "pause" } });
-      assert.include(yield* Effect.flip(api.generate({ payload: request })), {
-        code: "connection_not_connected"
+      const stopped = yield* Effect.flip(api.generate({ payload: request }));
+      assert.include(stopped, {
+        code: "connection_not_connected",
+        error:
+          "Model role triage's model provider is paused. Ask an administrator to resume the provider at /settings/integrations/models."
       });
       yield* store.changeModels({ ...who, id: provider.id, change: { kind: "resume" } });
+      yield* store.changeModels({ ...who, id: roles[1]!.id, change: { kind: "pause" } });
+      assert.include(yield* Effect.flip(api.generate({ payload: request })), {
+        code: "connection_not_connected",
+        error:
+          "Model role writer is paused. Ask an administrator to resume it at /settings/integrations/models."
+      });
+      yield* store.changeModels({ ...who, id: roles[1]!.id, change: { kind: "resume" } });
       // With the switch off, the role isn't there to resolve.
       const off = yield* sdkOver(
         Layer.succeed(ConnectionStore.ConnectionStore, yield* switched(false))
