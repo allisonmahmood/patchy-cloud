@@ -606,6 +606,16 @@ builds, two judges review what each run published.
   it, so runs share the instance without seeing each other's patches or
   colliding on names. Its people all start past the terms prompt, `termsPending`
   or not, and are deactivated once it is graded.
+- **A run's model roles.** A task scenario's `models` are seeded into each
+  run's company as `up` seeds them: its providers with invented keys, sealed
+  with the side's own keys from its state, and each role on its provider. A side
+  answers whether it has Models on through its own discovery, asked once as the
+  eval's boot identity; one without it, such as a base from before Models, seeds
+  none, and each of its runs says so in the scorecard's notes. The keys stay in
+  the runner's process, and the side's instance sends every model call to its
+  loopback fake, which a builder reaches only through its side's instance, as any
+  caller does. A task that needs a role runs `--only-head` until a base has
+  `patchy add models` and the `patchy-models` skill.
 - **The unattended line.** Every task ends with the same sentence telling the
   builder nobody will answer questions. A run that ends on a question without
   publishing is `asked`.

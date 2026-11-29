@@ -9,7 +9,10 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 import {
   FetchHttpClient,
   HttpRouter,
@@ -21,12 +24,22 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { describe, expect } from "vitest";
 import { Terms, Users } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
+import { CredentialKeys } from "@patchy/integrations";
 import * as Testing from "@patchy/sql/testing";
 import { claudeEnv } from "../claudeSignIn.js";
 import { realNode } from "../runtimes.js";
+import { computePlan } from "../plan.js";
 import { loadScenario } from "../scenario.js";
+import { writePlan } from "../state.js";
 import { BUILDERS, makeClaudeTally, makeCodexTally, refusalsIn, unwrapShell } from "./builders.js";
-import { namespaceScenario, retireRun, runHandle, seedRun } from "./fixtures.js";
+import {
+  namespaceScenario,
+  retireRun,
+  runHandle,
+  seedRun,
+  seedRunModels,
+  sideKeys
+} from "./fixtures.js";
 import { pickTarget } from "./grade.js";
 import { codexConfig, readSignIns } from "./home.js";
 import { metricsOf } from "./metrics.js";
@@ -37,7 +50,7 @@ import { closed, copySource, masksIn, meanScores, splits, taskBrief } from "./ju
 import { classify, judging, shift } from "./scorecard.js";
 import cheers from "./tasks/cheers.js";
 import { incidentRefs, resolvedIn } from "./tasks/warRoom.js";
-import { checkDoor, pinnedTo } from "./suite.js";
+import { checkDoor, modelsOn, pinnedTo } from "./suite.js";
 import { countFollows, countsBeside, wordsFor } from "./task.js";
 
 const repo = new URL("../../../..", import.meta.url).pathname;
@@ -455,6 +468,81 @@ describe("a side's personas door", () => {
     check([{ email: "ada@older.example" }]).pipe(
       Effect.provide(door("ada@older.example", HttpServerResponse.empty({ status: 403 })))
     )
+  );
+});
+
+describe("a side's Models switch", () => {
+  /** An instance on a free port whose connections listing answers `listing`, or `status`. */
+  const instance = (status: number, listing: unknown) =>
+    HttpRouter.serve(
+      HttpRouter.use((router) =>
+        router.add(
+          "GET",
+          "/api/connections",
+          Effect.map(HttpServerRequest.HttpServerRequest, (request) =>
+            request.headers.authorization === "Bearer patchy-env-juniper-allison" &&
+            request.url.includes("integrations=models") &&
+            request.url.includes("all=true")
+              ? HttpServerResponse.jsonUnsafe(listing, { status })
+              : HttpServerResponse.empty({ status: 400 })
+          )
+        )
+      ),
+      { disableLogger: true, disableListenLog: true }
+    ).pipe(Layer.provideMerge(NodeHttpServer.layerTest));
+
+  /** Asks this test's instance, through a plain fetch client, as the suite does. */
+  const ask = Effect.gen(function* () {
+    const server = yield* HttpServer.HttpServer;
+    if (server.address._tag === "UnixPathAddress") throw new Error("Expected a TCP listener");
+    return yield* modelsOn(
+      `http://127.0.0.1:${server.address.port}`,
+      "patchy-env-juniper-allison"
+    ).pipe(Effect.provide(FetchHttpClient.layer));
+  });
+
+  it.effect("is on when the instance offers models", () =>
+    Effect.gen(function* () {
+      expect(yield* ask).toBe(true);
+    }).pipe(
+      Effect.provide(
+        instance(200, {
+          connections: [],
+          offered: [
+            { integration: "postgres", connected: false },
+            { integration: "models", connected: false }
+          ]
+        })
+      )
+    )
+  );
+
+  it.effect(
+    "is off when it offers models nowhere, as one with the switch off or from before it",
+    () =>
+      Effect.gen(function* () {
+        expect(yield* ask).toBe(false);
+      }).pipe(
+        Effect.provide(
+          instance(200, {
+            connections: [],
+            offered: [{ integration: "postgres", connected: false }]
+          })
+        )
+      )
+  );
+
+  it.effect("is off for an instance whose listing offers nothing at all", () =>
+    Effect.gen(function* () {
+      expect(yield* ask).toBe(false);
+    }).pipe(Effect.provide(instance(200, { connections: [] })))
+  );
+
+  it.effect("is unknown, never off, when the instance refuses the listing", () =>
+    Effect.gen(function* () {
+      const refused = yield* Effect.flip(ask);
+      expect(refused._tag).toBe("ModelsUnknown");
+    }).pipe(Effect.provide(instance(401, { ok: false, error: "Missing or invalid API token." })))
   );
 });
 
@@ -1120,14 +1208,99 @@ describe("what a run is", () => {
 });
 
 const database = Testing.layer().pipe(Layer.provideMerge(NodeCryptography.layer));
+/** A side's keyring, as its runner keeps one: a fresh 32-byte key under the name `dev`. */
+const keyring = () =>
+  Redacted.make(
+    `dev:${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}`
+  );
 
 it.layer(
   Layer.mergeAll(
     NodeFileSystem.layer,
     NodePath.layer,
-    Users.layer.pipe(Layer.provideMerge(database))
+    Users.layer.pipe(Layer.provideMerge(database)),
+    CredentialKeys.layerFromKeys(keyring()).pipe(Layer.provide(NodeCryptography.layer))
   )
 )("a run's identities", (it) => {
+  /** A run's company's model roles, each with its provider and the provider's sealed key. */
+  const rolesOf = (run: string) =>
+    Effect.flatMap(
+      SqlClient.SqlClient,
+      (sql) => sql<{
+        readonly handle: string;
+        readonly kind: string;
+        readonly model: string;
+        readonly companyId: string;
+        readonly providerId: string;
+        readonly provider: CredentialKeys.Identity["integration"];
+        readonly credentials: string;
+        readonly keyId: string;
+      }>`SELECT role.handle, mapped.kind, mapped.model, provider.company_id AS "companyId",
+          provider.id AS "providerId", provider.integration AS provider, provider.credentials,
+          provider.key_id AS "keyId"
+        FROM connections role
+        JOIN model_roles mapped ON mapped.connection_id = role.id
+        JOIN connections provider ON provider.id = mapped.provider_id
+        WHERE role.company_id = ${`cmp_env_${runHandle("juniper", run)}`}
+          AND role.integration = 'models'
+        ORDER BY role.handle`
+    );
+
+  it.effect(
+    "gives each run's company the scenario's model roles, on providers with invented keys sealed by its side's keys",
+    () =>
+      Effect.gen(function* () {
+        const { scenario } = yield* loadScenario(repo, "models");
+        const keys = yield* CredentialKeys.CredentialKeys;
+        const side = {
+          name: "head",
+          keys: Option.some(yield* Effect.context<CredentialKeys.CredentialKeys>())
+        };
+        for (const run of ["mdls01", "mdls02"]) {
+          yield* seedRun(scenario, run);
+          expect(yield* seedRunModels(scenario, run, side)).toEqual([]);
+        }
+        const first = yield* rolesOf("mdls01");
+        expect(
+          first.map(({ handle, kind, model, provider }) => [handle, kind, model, provider])
+        ).toEqual([
+          ["triage", "decision", "gpt-6-luna", "openai"],
+          ["writer", "text", "claude-haiku-5-5", "anthropic"]
+        ]);
+        // Each run's providers are its company's own, never another run's.
+        const second = yield* rolesOf("mdls02");
+        expect(
+          first.every((role) => role.companyId === `cmp_env_${runHandle("juniper", "mdls01")}`)
+        ).toBe(true);
+        expect(second.map((role) => role.providerId)).not.toContain(first[0]!.providerId);
+        // A side's own keys open each provider's key, an invented one no provider would take: the
+        // side's instance sends every model call to its loopback fake (`devModels.test.ts`).
+        for (const role of first) {
+          const key = yield* keys.decrypt(
+            { companyId: role.companyId, id: role.providerId, integration: role.provider },
+            { credentials: role.credentials, keyId: role.keyId }
+          );
+          expect(Redacted.value(key)).toMatch(/^sk-dev-/);
+        }
+      })
+  );
+
+  it.effect("seeds no roles where the side has Models off, and the run's notes say so", () =>
+    Effect.gen(function* () {
+      const { scenario } = yield* loadScenario(repo, "models");
+      yield* seedRun(scenario, "mdls03");
+      expect(
+        yield* seedRunModels(scenario, "mdls03", { name: "base", keys: Option.none() })
+      ).toEqual(["The base side has Models off, so this run's company has no model roles."]);
+      expect(yield* rolesOf("mdls03")).toEqual([]);
+      // A scenario without roles has nothing to say on either side.
+      const { scenario: team } = yield* loadScenario(repo, "team");
+      expect(yield* seedRunModels(team, "mdls04", { name: "base", keys: Option.none() })).toEqual(
+        []
+      );
+    })
+  );
+
   it.effect(
     "namespaces every company and email, so two runs of one scenario seed side by side",
     () =>
@@ -1182,3 +1355,37 @@ it.layer(
     })
   );
 });
+
+it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, NodeCryptography.layer))(
+  "a side's credential keys",
+  (it) => {
+    it.effect("are read from the side's state, and never made where it has none", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const clone = yield* fs.makeTempDirectoryScoped();
+        const plan = yield* computePlan(clone, () => Effect.succeed(true));
+        yield* writePlan(plan);
+        const file = path.join(plan.stateDir, "dev.env");
+        const missing = yield* Effect.flip(Layer.build(sideKeys(clone)));
+        expect(missing._tag).toBe("SideKeysMissing");
+        expect(yield* fs.exists(file)).toBe(false);
+        const ring = keyring();
+        yield* fs.writeFileString(file, `PATCHY_CREDENTIAL_KEYS=${Redacted.value(ring)}\n`);
+        const identity = {
+          companyId: "cmp_env_juniper",
+          id: "conn_env_juniper_openai_main",
+          integration: "openai"
+        } as const;
+        const sealed = yield* Effect.flatMap(CredentialKeys.CredentialKeys, (keys) =>
+          keys.encrypt(identity, Redacted.make("sk-dev-check"))
+        ).pipe(Effect.provide(sideKeys(clone)));
+        // The side's instance, holding the same keyring, opens what the eval sealed.
+        const opened = yield* Effect.flatMap(CredentialKeys.CredentialKeys, (keys) =>
+          keys.decrypt(identity, sealed)
+        ).pipe(Effect.provide(CredentialKeys.layerFromKeys(ring)));
+        expect(Redacted.value(opened)).toBe("sk-dev-check");
+      }).pipe(Effect.scoped)
+    );
+  }
+);

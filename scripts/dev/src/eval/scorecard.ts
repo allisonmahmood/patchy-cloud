@@ -40,7 +40,9 @@ export const RunRecord = Schema.Struct({
   source: Schema.NullOr(Schema.String),
   screenshots: Schema.Array(Schema.String),
   /** Each judge's scores; empty until judged, and for a run with nothing to judge. */
-  judges: Schema.Array(JudgeRecord)
+  judges: Schema.Array(JudgeRecord),
+  /** What the harness set up differently for this run, such as no model roles on a side without Models. */
+  notes: Schema.optionalKey(Schema.Array(Schema.String))
 });
 export type RunRecord = typeof RunRecord.Type;
 
@@ -293,6 +295,7 @@ export const scorecardMarkdown = (card: Scorecard) => {
     const failedChecks = run.checks.filter((check) => check.status === "fail");
     const notes = [
       ...(run.detail === null ? [] : [run.detail]),
+      ...(run.notes ?? []),
       ...failedChecks.map((check) => `${check.name}: ${check.detail ?? ""}`),
       ...run.judges.flatMap((each) => [
         ...(each.infra === null ? [] : [`${each.judge}: no verdict, ${each.infra}`]),

@@ -23,12 +23,21 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import type * as SqlClient from "effect/sql/SqlClient";
+import type { CredentialKeys } from "@patchy/integrations";
 import { evidence, type Commit, type Side } from "../evidence.js";
 import { realNode } from "../runtimes.js";
 import { makeSanitizer } from "../sanitize.js";
 import { loadScenario, type Scenario } from "../scenario.js";
 import { type Builder, BUILDERS, type BuilderId, runBuilder, type Step } from "./builders.js";
-import { randomId, retireRun, seedRun, sideDatabase, sideSql } from "./fixtures.js";
+import {
+  randomId,
+  retireRun,
+  seedRun,
+  seedRunModels,
+  sideDatabase,
+  sideKeys,
+  sideSql
+} from "./fixtures.js";
 import { checkBrowser, grade } from "./grade.js";
 import {
   fileSecrets,
@@ -78,6 +87,8 @@ interface SideContext {
   readonly apiUrl: string;
   /** The side's database, where runs are seeded and retired. */
   readonly database: Context.Context<SqlClient.SqlClient>;
+  /** The keys the side's instance seals credentials with, read only while it has Models on. */
+  readonly modelKeys: Option.Option<Context.Context<CredentialKeys.CredentialKeys>>;
   /** The side's template HOME: its release's CLI and global skill. */
   readonly template: string;
   readonly network: Network;
@@ -133,6 +144,10 @@ const runOne = Effect.fn("Eval.runOne")(function* (
   const { scenario, dir: scenarioDir } = yield* loadScenario(suite.root, task.scenario);
   const setUp = yield* Effect.gen(function* () {
     const identities = yield* seedRun(scenario, run).pipe(Effect.provideContext(side.database));
+    const notes = yield* seedRunModels(scenario, run, {
+      name: side.name,
+      keys: side.modelKeys
+    }).pipe(Effect.provideContext(side.database));
     const spec = yield* prepareHome({
       template: side.template,
       home,
@@ -144,7 +159,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     });
     const door = { apiUrl: side.apiUrl, key: suite.doorKey };
     const staged = yield* stage({ task, scenario, scenarioDir, spec, identities, door });
-    return { identities, spec, staged };
+    return { identities, spec, staged, notes };
   }).pipe(Effect.result);
   if (setUp._tag === "Failure") {
     yield* Console.error(`  ${label.padEnd(24)}  setup failed: ${setUp.failure.message}`);
@@ -161,7 +176,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
       screenshots: []
     } satisfies RunRecord;
   }
-  const { identities, spec, staged } = setUp.success;
+  const { identities, spec, staged, notes } = setUp.success;
   // The run's own credential files, read after every tool call and at the end, as the trial
   // reads CLI state: a token a harness refreshes, logs and replaces is still redacted.
   const collect = Effect.gen(function* () {
@@ -209,7 +224,8 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     metrics: metricsOf(log),
     log,
     source: graded.source,
-    screenshots: graded.screenshots
+    screenshots: graded.screenshots,
+    ...(notes.length === 0 ? {} : { notes })
   } satisfies RunRecord;
   yield* fs.writeFileString(path.join(runDir, "run.json"), encodeRecord(record));
   yield* Console.error(
@@ -274,6 +290,36 @@ export const checkDoor = Effect.fn("Eval.checkDoor")(function* (
   }
 });
 
+/**
+ * Whether a side's instance has Models on, asked of the instance itself as the boot identity:
+ * its discovery offers `models` only then, and an instance from before Models doesn't know the
+ * name, so it offers it nowhere. Reads nothing but the listing.
+ */
+export const modelsOn = Effect.fn("Eval.modelsOn")(function* (apiUrl: string, token: string) {
+  const response = yield* HttpClient.get(`${apiUrl}/api/connections`, {
+    urlParams: { integrations: "models", all: "true" },
+    headers: { authorization: `Bearer ${token}` }
+  }).pipe(Effect.timeout("10 seconds"));
+  if (response.status !== 200) return yield* new ModelsUnknown({ apiUrl, status: response.status });
+  const listing = yield* decodeOffered(yield* response.json);
+  return (listing.offered ?? []).some((offer) => offer.integration === "models");
+});
+
+export class ModelsUnknown extends Schema.TaggedError<ModelsUnknown>()("ModelsUnknown", {
+  apiUrl: Schema.String,
+  status: Schema.Int
+}) {
+  override get message() {
+    return `The instance at ${this.apiUrl} answered its connections listing ${this.status}, so whether it has Models on is unknown.`;
+  }
+}
+
+const decodeOffered = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    offered: Schema.optionalKey(Schema.Array(Schema.Struct({ integration: Schema.String })))
+  })
+);
+
 export class WarmUpFailed extends Schema.TaggedError<WarmUpFailed>()("WarmUpFailed", {
   side: Schema.String,
   detail: Schema.NullOr(Schema.String)
@@ -333,6 +379,13 @@ const setUpSide = Effect.fn("Eval.setUpSide")(function* (input: {
   // scenario, so a side whose own scenario differs still accepts it; retired afterwards.
   const bootRun = randomId(6);
   const boot = yield* seedRun(input.scenario, bootRun).pipe(Effect.provideContext(database));
+  // A side with Models on gets its runs' model roles, sealed with its own keys; one without, none.
+  const modelKeys = (yield* modelsOn(input.side.served.apiUrl, boot.token))
+    ? Option.some(yield* Layer.build(sideKeys(input.side.clone)))
+    : Option.none();
+  yield* Console.error(
+    `  ${input.name.padEnd(6)}  Models ${Option.isSome(modelKeys) ? "on: runs get their scenario's model roles" : "off: runs get no model roles"}`
+  );
   const network = yield* openNetwork({
     node: (yield* realNode()).execPath,
     instancePort: Number(new URL(input.side.served.apiUrl).port),
@@ -355,6 +408,7 @@ const setUpSide = Effect.fn("Eval.setUpSide")(function* (input: {
     commit: input.side.commit,
     apiUrl: input.side.served.apiUrl,
     database,
+    modelKeys,
     template,
     network
   };
