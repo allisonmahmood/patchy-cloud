@@ -16,15 +16,16 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
 import * as Admission from "./Admission.js";
+import * as ModelsCounts from "./Counts.js";
 import * as Fake from "./Fake.js";
 
 /**
  * A role's test call on the Models page: what its dialog says it sends and confirms, a receipt
  * drawn from the call's own row that shows the model, time and tokens and nothing of the answer,
  * refusals in the test call's own words with their way out, a role that can't run told why
- * without spending, the company's minute, a draining host, and the admin and the target read
- * again in the final check while the call waits in the host's one admission queue, against the
- * dev runner's fake provider.
+ * without spending, the company's minute, a draining host, each settled attempt offered to the
+ * count lane once, and the admin and the target read again in the final check while the call
+ * waits in the host's one admission queue, against the dev runner's fake provider.
  */
 
 /** A call entering the queue, past its first check and the company's minute, resolves it. */
@@ -79,6 +80,15 @@ const runtime = Layer.effect(
     })
   )
 );
+
+/** The counts the test door offered the host's lane, oldest first. */
+const counted: Array<ModelsCounts.Count> = [];
+const counts = Layer.succeed(
+  ModelsCounts.Counts,
+  ModelsCounts.Counts.of({ count: (count) => Effect.sync(() => void counted.push(count)) })
+);
+/** The counts offered for a role. */
+const countsOf = (roleId: string) => counted.filter((count) => count.roleId === roleId);
 
 const models = "/settings/integrations/models";
 const dialog = (id: string, action: string) => `${models}?${action}=${encodeURIComponent(id)}`;
@@ -144,8 +154,30 @@ const rows = (roleId: string) =>
 const landing = (owner: Owner, location: string | null) =>
   Pages.read(location ?? models, owner.user);
 
+/**
+ * A test call on `id` whose provider request the fake holds until `meanwhile` has landed, then
+ * answers as `mode` says, or as usual.
+ */
+const whileRunning = Effect.fn(function* <E, R>(
+  setup: { readonly owner: Owner; readonly fake: Fake.Fake },
+  shown: Effect.Effect<Record<string, string>, E, R>,
+  id: string,
+  meanwhile: Effect.Effect<unknown, unknown>,
+  mode?: string
+) {
+  const fields = yield* shown;
+  const hold = setup.fake.hold("POST");
+  const posting = yield* Effect.forkChild(post(record(id, "test"), setup.owner, fields));
+  yield* Effect.promise(() => hold.arrived);
+  yield* meanwhile;
+  hold.release(mode);
+  return yield* Fiber.join(posting);
+});
+
 it.layer(
-  Layer.mergeAll(admission, runtime).pipe(Layer.provideMerge(Pages.services(PidgeonSource.layer)))
+  Layer.mergeAll(admission, runtime, counts).pipe(
+    Layer.provideMerge(Pages.services(PidgeonSource.layer))
+  )
 )("a role's test call", (it) => {
   it.effect("says exactly what it sends and carries it, to which model on which provider", () =>
     Effect.gen(function* () {
@@ -188,6 +220,7 @@ it.layer(
         [triage, "/v1/decisions"]
       ] as const) {
         const before = fake.entries.length;
+        const offered = countsOf(role.id).length;
         const ran = yield* run(role.id);
         assert.strictEqual(ran.status, 303, role.handle);
         // One request, to the role's model at its path; the address names only the call.
@@ -201,7 +234,7 @@ it.layer(
         assert.match(
           landed.html,
           new RegExp(
-            `Test call answered: models/${role.handle} on ${role.role.model} in 0 ms, \\d+ tokens in and \\d+ out\\.`
+            `Test call answered: models/${role.handle} on ${role.role.model} in 0 ms, tokens \\d+ in · \\d+ out\\.`
           )
         );
         assert.notInclude(landed.html, "Read 7 words");
@@ -223,6 +256,16 @@ it.layer(
           model: role.role.model
         });
         assert.isNumber(row?.inputTokens);
+        // Offered to the count lane once, as its row has it.
+        assert.deepStrictEqual(countsOf(role.id).slice(offered), [
+          {
+            companyId: who.companyId,
+            roleId: role.id,
+            failed: false,
+            inputTokens: row?.inputTokens ?? null,
+            outputTokens: row?.outputTokens ?? null
+          }
+        ]);
       }
       const receipt = (owner: Owner, call: string) =>
         Effect.map(
@@ -279,6 +322,54 @@ it.layer(
       assert.isTrue(yield* receipt(owner, ran));
       yield* store.changeModels({ ...who, id: gone.id, change: { kind: "delete" } });
       assert.isFalse(yield* receipt(owner, ran));
+      // Tokens a provider reported for one side only read the same on the receipt, on the role's
+      // week and on its row in the calls dialog: the other side unknown.
+      for (const [handle, inputTokens, outputTokens, words] of [
+        ["out-only", null, 7, "unknown in · 7 out"],
+        ["in-only", 9, null, "9 in · unknown out"]
+      ] as const) {
+        const side = yield* store.createRole({
+          ...who,
+          handle,
+          kind: "text",
+          description: "",
+          providerId: openai.id,
+          model: "gpt-5-mini"
+        });
+        const correlationId = `call_${handle}`;
+        yield* log.begin({
+          companyId: who.companyId,
+          userId: who.userId,
+          credentialKind: "admin",
+          patchId: null,
+          versionId: null,
+          op: "models.generate",
+          resource: null,
+          connectionId: side.id,
+          correlationId
+        });
+        yield* log.finish({
+          correlationId,
+          outcome: "success",
+          durationMs: 12,
+          rowCount: null,
+          model: "gpt-5-mini",
+          inputTokens,
+          outputTokens
+        });
+        yield* store.countModelCall({
+          companyId: who.companyId,
+          roleId: side.id,
+          failed: false,
+          inputTokens,
+          outputTokens
+        });
+        const page = (yield* Pages.read(`${models}?result=test&call=${correlationId}`, owner.user))
+          .html;
+        assert.include(page, `models/${handle} on gpt-5-mini in 12 ms, tokens ${words}.`);
+        assert.include(page, `Tokens ${words}`);
+        assert.include((yield* Pages.read(dialog(side.id, "calls"), owner.user)).html, words);
+      }
     })
   );
 
@@ -286,8 +377,10 @@ it.layer(
     "a refusal reads in the test call's words, with Edit, saying it may have been charged",
     () =>
       Effect.gen(function* () {
-        const { notes, triage, run } = yield* setup("test-refused", "sk-[fake:refuse]");
+        const made = yield* setup("test-refused", "sk-[fake:refuse]");
+        const { store, who, notes, triage, shown, run } = made;
         for (const role of [notes, triage]) {
+          const offered = countsOf(role.id).length;
           const refused = yield* run(role.id);
           assert.strictEqual(refused.status, 422, role.handle);
           assert.include(refused.html, "The test call failed");
@@ -309,22 +402,167 @@ it.layer(
             last !== undefined && "inputTokens" in last && typeof last.inputTokens === "number"
           );
           assert.deepInclude((yield* rows(role.id)).at(-1), { outcome: "failure" });
+          assert.deepStrictEqual(
+            countsOf(role.id)
+              .slice(offered)
+              .map((count) => count.failed),
+            [true]
+          );
         }
+        // One whose role was deleted while it ran is offered nothing for the role.
+        const gone = yield* whileRunning(
+          made,
+          shown(triage.id),
+          triage.id,
+          store.changeModels({ ...who, id: triage.id, change: { kind: "delete" } })
+        );
+        assert.include(
+          gone.html,
+          "The model declined to answer the test call. It may have been charged."
+        );
+        assert.notInclude(gone.html, ">Edit role</a>");
       })
   );
 
-  it.effect("a cut-off at the test's fixed cap says what that means here", () =>
+  it.effect(
+    "a refused key names the key the call was sent with, and offers Replace key only for it",
+    () =>
+      Effect.gen(function* () {
+        const made = yield* setup("test-key");
+        const { store, who, openai, notes, shown } = made;
+        const sql = yield* SqlClient.SqlClient;
+        const anthropic = yield* store.connectProvider({
+          ...who,
+          provider: "anthropic",
+          credentials: Redacted.make("sk-ant-other"),
+          checked: true
+        });
+        const refused = (meanwhile: Effect.Effect<unknown, unknown>) =>
+          whileRunning(made, shown(notes.id), notes.id, meanwhile, "key");
+        // Still its provider's key, and still its role's provider: Replace key fixes it.
+        const kept = yield* refused(Effect.void);
+        assert.include(
+          kept.html,
+          "OpenAI doesn't accept the company's key. Replace key fixes it. It may have been charged."
+        );
+        assert.include(kept.html, "<code>source_unavailable</code>");
+        assert.include(kept.html, `href="${dialog(openai.id, "rotate")}">Replace key</a>`);
+        // The key replaced while it ran: the refusal is of a key that's gone.
+        const replaced = yield* refused(
+          store.changeModels({
+            ...who,
+            id: openai.id,
+            change: { kind: "replaceKey", credentials: Redacted.make("sk-newer"), checked: true }
+          })
+        );
+        assert.include(
+          replaced.html,
+          "OpenAI didn't accept the key the call was sent with, and the role or its key changed while the call ran."
+        );
+        assert.notInclude(replaced.html, ">Replace key</a>");
+        // The role moved to another provider while it ran: named by the one it was sent to.
+        const moved = yield* refused(
+          sql`UPDATE model_roles SET provider_id = ${anthropic.id}, model = 'claude-haiku-5-5'
+            WHERE connection_id = ${notes.id}`
+        );
+        assert.include(moved.html, "OpenAI didn't accept the key the call was sent with");
+        assert.notInclude(moved.html, ">Replace key</a>");
+        // Whatever a provider is named, a request that may have gone says it may have been charged.
+        const recharge = yield* store.connectProvider({
+          ...who,
+          provider: "openai",
+          handle: "recharge",
+          credentials: Redacted.make("sk-[fake:rate]"),
+          checked: true
+        });
+        const limited = yield* store.createRole({
+          ...who,
+          handle: "limited",
+          kind: "text",
+          description: "",
+          providerId: recharge.id,
+          model: "gpt-5-mini"
+        });
+        assert.include(
+          (yield* made.run(limited.id)).html,
+          "OpenAI · recharge is limiting this key's requests for now. Try again shortly. It may have been charged."
+        );
+      })
+  );
+
+  it.effect("a model its provider can't take for the role's kind says so, with Edit", () =>
     Effect.gen(function* () {
-      const { notes, run } = yield* setup("test-truncated", "sk-[fake:truncate]");
+      const { triage, run, fake } = yield* setup("test-unfit");
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`UPDATE model_roles SET model = 'gpt-5-mini' WHERE connection_id = ${triage.id}`;
+      const read = fake.entries.length;
+      const unfit = yield* run(triage.id);
+      assert.include(
+        unfit.html,
+        "gpt-5-mini can't take a decision call on OpenAI, so nothing was sent. Edit the role to map it to a model that can."
+      );
+      assert.include(unfit.html, `href="${dialog(triage.id, "edit")}">Edit role</a>`);
+      assert.notInclude(unfit.html, "may have been charged");
+      assert.lengthOf(fake.entries, read);
+    })
+  );
+
+  it.effect("an answer whose record can't be saved says what is known, with no receipt", () =>
+    Effect.gen(function* () {
+      const made = yield* setup("test-unsaved");
+      const sql = yield* SqlClient.SqlClient;
+      const answered = yield* whileRunning(
+        made,
+        made.shown(made.notes.id),
+        made.notes.id,
+        sql`ALTER TABLE runtime_calls RENAME TO runtime_calls_away`
+      ).pipe(
+        Effect.ensuring(Effect.orDie(sql`ALTER TABLE runtime_calls_away RENAME TO runtime_calls`))
+      );
+      assert.strictEqual(answered.status, 500);
+      assert.isNull(answered.location);
+      assert.include(
+        answered.html,
+        "The model answered, so the call may have been charged, but Patchy couldn't save its record, so there is no receipt to show."
+      );
+      assert.notInclude(answered.html, "Test call answered:");
+    })
+  );
+
+  it.effect("a cut-off says where the model stopped, as its provider told it", () =>
+    Effect.gen(function* () {
+      const { store, who, notes, run } = yield* setup("test-truncated", "sk-[fake:truncate]");
+      // OpenAI's `max_output_tokens`, which a context window can end too.
       const truncated = yield* run(notes.id);
       assert.include(
         truncated.html,
-        "The model reached the test call's fixed cap of 256 tokens before it finished answering"
+        "The model stopped at the test call's cap of 256 tokens, or at its context window, before it finished answering"
       );
       assert.include(truncated.html, "The role may still serve calls with a larger cap.");
       assert.include(truncated.html, "It may have been charged.");
       assert.include(truncated.html, "<code>output_truncated</code>");
       assert.notInclude(truncated.html, "Raise it");
+      // Anthropic's own word for its context window.
+      const anthropic = yield* store.connectProvider({
+        ...who,
+        provider: "anthropic",
+        credentials: Redacted.make("sk-ant-[fake:window]"),
+        checked: true
+      });
+      const long = yield* store.createRole({
+        ...who,
+        handle: "long",
+        kind: "text",
+        description: "",
+        providerId: anthropic.id,
+        model: "claude-haiku-5-5"
+      });
+      const windowed = yield* run(long.id);
+      assert.include(
+        windowed.html,
+        "The model filled its context window before it finished answering, which a model that thinks at length can do. It may have been charged."
+      );
+      assert.notInclude(windowed.html, "256 tokens,");
     })
   );
 
@@ -422,7 +660,7 @@ it.layer(
         assert.strictEqual(second.status, 429);
         assert.include(
           second.html,
-          "This company made the 1 test calls it may in a minute, so nothing was sent."
+          "This company made the one test call it may in a minute, so nothing was sent."
         );
         assert.include(second.html, "<code>rate_limited</code>");
         assert.notInclude(second.html, "may have been charged");
@@ -460,6 +698,9 @@ it.layer(
           assert.include(stale.html, "<code>connection_changed</code>");
           assert.include(stale.html, "<dt>Model</dt><dd><code>gpt-5</code></dd>");
           assert.notDeepEqual(Pages.hidden(stale.html), fields);
+          // The refusal alone takes the focus, so Enter can't send what changed unread.
+          assert.lengthOf(stale.html.match(/\bautofocus\b/g) ?? [], 1);
+          assert.match(stale.html, /class="refusal" tabindex="-1" autofocus>/);
         }
         // A form without a confirmation confirms nothing.
         assert.include((yield* post(record(notes.id, "test"), owner)).html, "connection_changed");
@@ -576,18 +817,40 @@ it.layer(
       )
   );
 
-  it.effect("a draining host takes no test call, before anything is spent", () =>
-    Effect.gen(function* () {
-      const { notes, run, fake } = yield* setup("test-drain");
-      const read = fake.entries.length;
-      drain.on = true;
-      const drained = yield* run(notes.id).pipe(
-        Effect.ensuring(Effect.sync(() => void (drain.on = false)))
-      );
-      assert.strictEqual(drained.status, 503);
-      assert.include(drained.html, "This server is shutting down, so nothing was sent.");
-      assert.lengthOf(fake.entries, read);
-      assert.lengthOf(yield* rows(notes.id), 0);
-    })
+  it.effect(
+    "a draining host takes no test call, before its form or anything of the company's is read",
+    () =>
+      Effect.gen(function* () {
+        const { owner, notes, fake } = yield* setup("test-drain");
+        const sql = yield* SqlClient.SqlClient;
+        const read = fake.entries.length;
+        drain.on = true;
+        // A form that never finishes arriving, and the company's connections unreadable: it
+        // answers without waiting on the one or reading the other.
+        yield* sql`ALTER TABLE connections RENAME TO connections_away`;
+        const drained = yield* Effect.gen(function* () {
+          // Node's fetch takes a streamed body only half duplex, which `RequestInit` doesn't name.
+          const never: RequestInit & { readonly duplex: "half" } = {
+            ...Pages.post(owner.user),
+            body: new ReadableStream<Uint8Array>(),
+            duplex: "half"
+          };
+          const response = yield* Pages.send(record(notes.id, "test"), never);
+          return { status: response.status, html: yield* Effect.promise(() => response.text()) };
+        }).pipe(
+          Effect.ensuring(
+            Effect.andThen(
+              Effect.sync(() => void (drain.on = false)),
+              Effect.orDie(sql`ALTER TABLE connections_away RENAME TO connections`)
+            )
+          )
+        );
+        assert.strictEqual(drained.status, 503);
+        assert.include(drained.html, "This server is shutting down, so nothing was sent.");
+        assert.include(drained.html, "<code>busy</code>");
+        assert.lengthOf(fake.entries, read);
+        assert.lengthOf(yield* rows(notes.id), 0);
+        assert.lengthOf(countsOf(notes.id), 0);
+      })
   );
 });

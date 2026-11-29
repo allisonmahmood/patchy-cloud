@@ -286,7 +286,9 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
             yield* sql.unsafe(`ALTER TABLE ${table} RENAME TO ${table}_away`);
             yield* waiting.release();
             const answered = yield* waiting.done.pipe(
-              Effect.ensuring(Effect.orDie(sql.unsafe(`ALTER TABLE ${table}_away RENAME TO ${table}`)))
+              Effect.ensuring(
+                Effect.orDie(sql.unsafe(`ALTER TABLE ${table}_away RENAME TO ${table}`))
+              )
             );
             assert.strictEqual(answered.status, 503, table);
             assert.include(answered.html, "Company service unavailable", table);
@@ -305,16 +307,22 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
           post("/settings/integrations/connect/anthropic", owner, { key: "sk-ant-locked" }),
           "companies"
         );
-        yield* unreadable(post(record(openai.id, "rotate"), owner, { key: "sk-locked" }), "companies");
+        yield* unreadable(
+          post(record(openai.id, "rotate"), owner, { key: "sk-locked" }),
+          "companies"
+        );
         yield* store.changeModels({ ...who, id: openai.id, change: { kind: "pause" } });
         yield* unreadable(post(record(openai.id, "reconnect"), owner), "companies");
         assert.deepStrictEqual(yield* lastCheck, checkBefore);
         const providers = yield* store.providers(who.companyId);
-        assert.deepStrictEqual(
-          providers.map((provider) => provider.integration).sort(),
-          ["openai", "openrouter"]
+        assert.deepStrictEqual(providers.map((provider) => provider.integration).sort(), [
+          "openai",
+          "openrouter"
+        ]);
+        assert.strictEqual(
+          providers.find((provider) => provider.id === openai.id)?.status,
+          "disconnected"
         );
-        assert.strictEqual(providers.find((provider) => provider.id === openai.id)?.status, "disconnected");
         const key = yield* store.providerKey(who.companyId, openai.id);
         assert.strictEqual(Redacted.value(key.credentials), "sk-checked");
       })

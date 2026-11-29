@@ -660,7 +660,8 @@ export const testCall = (input: {
     body: `${hiddenField("providerId", provider.id)}${hiddenField("model", role.role.model)}${hiddenField("credentialRevision", String(provider.credentialRevision))}<p class="prose">A real call to its model, which spends a little on the company's ${escapeHtml(providerName(provider))} key. Check key is the free one.</p>${facts(
       [["Model", code(role.role.model)], ["Provider", escapeHtml(providerName(provider))], ...sends]
     )}${refusalBlock(input.notice)}`,
-    foot: `${cancel(false)}${button("Run test call", { kind: "primary", pendingLabel: "Calling…", autofocus: true })}`
+    // A refusal over the form takes the focus, so Enter can't send what changed unread.
+    foot: `${cancel(false)}${button("Run test call", { kind: "primary", pendingLabel: "Calling…", autofocus: input.notice === undefined })}`
   });
 };
 

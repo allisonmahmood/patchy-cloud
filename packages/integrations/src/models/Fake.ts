@@ -74,7 +74,8 @@
  *   under another code; `[fake:vague]`: words of permissions naming no scope, under no code;
  *   `[fake:member]`: a 401 for an account in no organization.
  * - On Anthropic, `[fake:billing]`: a 402 `billing_error`; `[fake:hold]`: a 400 for an
- *   organization on hold, `organization_on_hold`.
+ *   organization on hold, `organization_on_hold`; `[fake:window]`: a text call stopped at the
+ *   model's context window, `model_context_window_exceeded`.
  *
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
  * the caller closed it before the answer, and its header names and body keys.
@@ -118,13 +119,13 @@ export interface Fake {
   /** Requests the fake has read and not yet answered or dropped. */
   readonly open: () => number;
   /**
-   * Holds the next GET it reads, a key's check or a list, until released: `arrived` settles when
-   * it is read, and `release` answers it, as another marker's answer when given one.
-   * Holds are taken in order, one per GET.
+   * Holds the next request of `method` it reads, a key's check or a list by default, a call's
+   * POST when asked, until released: `arrived` settles when it is read, and `release` answers it,
+   * as another marker's answer when given one. Holds are taken in order, one per request.
    */
-  readonly hold: () => Hold;
+  readonly hold: (method?: "GET" | "POST") => Hold;
 }
-/** A GET the fake holds unanswered; see `Fake.hold`. */
+/** A request the fake holds unanswered; see `Fake.hold`. */
 export interface Hold {
   readonly arrived: Promise<void>;
   readonly release: (mode?: string) => void;
@@ -406,10 +407,13 @@ const respondMessages = (body: MessagesBody, mode: string) => {
       ? "refusal"
       : mode === "stop"
         ? "pause_turn"
-        : mode === "truncate" || mode === "short" || (mode !== "huge" && tokens(text) > cap)
-          ? "max_tokens"
-          : "end_turn";
-  if (stop === "max_tokens") text = text.slice(0, Math.max(1, Math.min(text.length - 1, cap * 4)));
+        : mode === "window"
+          ? "model_context_window_exceeded"
+          : mode === "truncate" || mode === "short" || (mode !== "huge" && tokens(text) > cap)
+            ? "max_tokens"
+            : "end_turn";
+  if (stop === "max_tokens" || stop === "model_context_window_exceeded")
+    text = text.slice(0, Math.max(1, Math.min(text.length - 1, cap * 4)));
   if (mode === "filter") text = text.slice(0, Math.max(1, Math.floor(text.length / 2)));
   const used =
     mode === "refuse"
@@ -1080,10 +1084,11 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
         return opened;
       };
       const holds: Array<{
+        readonly method: string;
         readonly arrive: () => void;
         readonly released: Promise<string | undefined>;
       }> = [];
-      const hold = (): Hold => {
+      const hold = (method: "GET" | "POST" = "GET"): Hold => {
         let arrive = () => {};
         let release: (mode?: string) => void = () => {};
         const arrived = new Promise<void>((settle) => {
@@ -1092,7 +1097,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
         const released = new Promise<string | undefined>((settle) => {
           release = settle;
         });
-        holds.push({ arrive, released });
+        holds.push({ method, arrive, released });
         return { arrived, release };
       };
       let open = 0;
@@ -1417,8 +1422,9 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             else if (mode === "at") setTimeout(answer, Math.max(0, argument - Date.now()));
             else answer();
           };
-          // A GET a test holds waits for its release, answered then as it says.
-          const held = req.method === "GET" ? holds.shift() : undefined;
+          // A request a test holds waits for its release, answered then as it says.
+          const index = holds.findIndex((item) => item.method === req.method);
+          const held = index === -1 ? undefined : holds.splice(index, 1)[0];
           if (held === undefined) go();
           else {
             held.arrive();

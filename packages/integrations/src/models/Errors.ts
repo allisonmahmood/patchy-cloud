@@ -168,7 +168,7 @@ export class TestCallsSpent extends Schema.TaggedError<TestCallsSpent>()("Models
     return { sent: false };
   }
   override get message() {
-    return `This company made the ${this.value} test calls it may in a minute, so nothing was sent. Try again in ${wait(this.retryAfterSeconds)}.`;
+    return `This company made the ${this.value === 1 ? "one test call" : `${this.value} test calls`} it may in a minute, so nothing was sent. Try again in ${wait(this.retryAfterSeconds)}.`;
   }
 }
 

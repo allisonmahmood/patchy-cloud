@@ -666,16 +666,13 @@ const testReceipt = (
     return undefined;
   const role = records.roles.find((item) => item.id === row.connectionId);
   if (role === undefined) return undefined;
-  const into = row.inputTokens ?? null;
-  const out = row.outputTokens ?? null;
-  const tokens =
-    into === null && out === null
-      ? "its provider didn't count the tokens"
-      : into === null
-        ? `${out} tokens out, the tokens in not counted`
-        : out === null
-          ? `${into} tokens in, the tokens out not counted`
-          : `${into} tokens in and ${out} out`;
+  // In the words the role's week and its calls use: a side its provider didn't report, unknown.
+  const counted = [row.inputTokens, row.outputTokens].some(
+    (count) => count !== null && count !== undefined
+  );
+  const tokens = counted
+    ? `tokens ${View.tokenCount(row.inputTokens)} in · ${View.tokenCount(row.outputTokens)} out`
+    : "tokens unknown";
   return {
     message: `Test call answered: models/${role.handle} on ${row.model} in ${took(row.durationMs)}, ${tokens}.`
   };
@@ -687,6 +684,27 @@ const testLanded = (id: string, correlationId: string): ConnectionPage.Page => (
   body: "",
   redirect: `${ModelsView.path}?${new URLSearchParams({ result: "test", call: correlationId }).toString()}#${idFor("role", id)}`
 });
+
+/** A test call a draining host turns away, drawn from nothing of the company's. */
+const drainingTest: ConnectionPage.Page = {
+  title: "Models",
+  body: View.feedback({
+    title: "The test call failed",
+    message: "This server is shutting down, so nothing was sent. Try again in a moment.",
+    code: new Runtime.Draining().code,
+    status: 503,
+    next: { href: ModelsView.path, label: "Back to Models" }
+  }),
+  status: 503
+};
+
+/** A test call that answered, whose row in recent calls, and so its receipt, couldn't be saved. */
+const unrecorded: View.Notice = {
+  title: "The test call answered",
+  message:
+    "The model answered, so the call may have been charged, but Patchy couldn't save its record, so there is no receipt to show.",
+  status: 500
+};
 
 /** A test call whose role's model or provider's key changed since its dialog was shown. */
 const changedNotice: View.Notice = {
@@ -715,29 +733,27 @@ const editRole = (id: string) => ({ href: View.modelsDialogPath(id, "edit"), lab
 
 /**
  * A test call's refusal in its own words, for the admin looking at the role: what happened, and
- * what on this page fixes it, read against the role as it now stands, so a role deleted while
- * the call waited says so and offers nothing for it. Any refusal whose request may have gone,
- * `details.sent` anything but `false`, says it may have been charged. `Errors.ts`'s words are a
- * patch viewer's; these are the test call's.
+ * what on this page fixes it. A provider's failure names the provider the call was confirmed for,
+ * which its first check held it to, and offers Replace key only while that provider still holds
+ * the key that was refused; the rest is read against the role as it now stands, so a role
+ * deleted while the call ran says so and is offered nothing. Any refusal whose request may have
+ * gone, `details.sent` anything but `false`, says it may have been charged, which no message says
+ * itself. `Errors.ts`'s words are a patch viewer's; these are the test call's.
  */
 const testRefusal = (
   error: Runtime.RuntimeError,
   records: ModelsView.Records,
-  id: string
+  id: string,
+  confirmed: NonNullable<ReturnType<typeof confirmationOf>>
 ): View.Notice => {
   const role = records.roles.find((item) => item.id === id);
-  const provider =
-    role === undefined
-      ? undefined
-      : records.providers.find((item) => item.id === role.role.providerId);
+  const provider = records.providers.find((item) => item.id === confirmed.providerId);
   const named = provider === undefined ? "The provider" : ModelsView.providerName(provider);
   const details = "details" in error ? error.details : undefined;
   const sent = details !== undefined && "sent" in details ? details.sent : undefined;
   const reason = "reason" in error && typeof error.reason === "string" ? error.reason : undefined;
-  const replaceKey =
-    provider === undefined
-      ? undefined
-      : { href: View.modelsDialogPath(provider.id, "rotate"), label: "Replace key" };
+  // Edit, only for a role that is still there.
+  const edit = role === undefined ? {} : { next: editRole(id) };
   const words = ((): { readonly message: string; readonly next?: View.Notice["next"] } => {
     switch (error.code) {
       case "access_denied":
@@ -770,10 +786,21 @@ const testRefusal = (
                   : `${named} couldn't be reached. Try again shortly.`
             };
           case "key":
-            return {
-              message: `${named} doesn't accept the company's key. Replace key fixes it.`,
-              ...(replaceKey === undefined ? {} : { next: replaceKey })
-            };
+            // The key the call was sent with, still the provider's and still the role's: Replace
+            // key fixes it. Otherwise the refusal is of a key or a mapping that's gone.
+            return provider !== undefined &&
+              provider.credentialRevision === confirmed.credentialRevision &&
+              role?.role.providerId === provider.id
+              ? {
+                  message: `${named} doesn't accept the company's key. Replace key fixes it.`,
+                  next: {
+                    href: View.modelsDialogPath(provider.id, "rotate"),
+                    label: "Replace key"
+                  }
+                }
+              : {
+                  message: `${named} didn't accept the key the call was sent with, and the role or its key changed while the call ran. Run a test call again to try them as they are now.`
+                };
           case "access":
             return {
               message: `${named} refused access, which a new key won't change: check the provider's network rules and that its account is active.`
@@ -783,18 +810,37 @@ const testRefusal = (
               message: `${named} refused the request under rules set on it for the key or its workspace, such as an allowlist of models or a guardrail. Check the provider's own settings.`
             };
           case "provider":
-            return { message: `${named} failed to answer. Try again shortly.` };
+            return sent === false
+              ? {
+                  message:
+                    "The role's provider isn't available on this server, so nothing was sent.",
+                  ...edit
+                }
+              : { message: `${named} failed to answer. Try again shortly.` };
           case "stopped":
             return {
-              message:
-                "The model stopped before it finished, for a reason Patchy doesn't report. Try again, or Edit the role to use another model.",
-              next: editRole(id)
+              message: `The model stopped before it finished, for a reason Patchy doesn't report. Try again${role === undefined ? "" : ", or Edit the role to use another model"}.`,
+              ...edit
             };
           case "answer":
             return { message: `${named} answered in a shape Patchy doesn't read.` };
+          case "model":
+            return {
+              message: `${confirmed.model} can't take ${role === undefined ? "this kind of call" : `a ${role.role.kind} call`} on ${named}, so nothing was sent.${role === undefined ? "" : " Edit the role to map it to a model that can."}`,
+              ...edit
+            };
           default:
             return { message: "The company service is unavailable. Try again." };
         }
+      case "rate_limited":
+        // The company's minute says so in its own words; the host's limiter full of others' keys
+        // is no fault of the company's.
+        return "limitId" in error && error.limitId === "models.test.calls.perMinute"
+          ? { message: error.message }
+          : {
+              message:
+                "This server is handling too many requests to count this one, so nothing was sent. Try again shortly."
+            };
       case "source_rate_limited":
         return {
           message:
@@ -804,14 +850,15 @@ const testRefusal = (
         };
       case "model_refused":
         return {
-          message:
-            "The model declined to answer the test call. Edit the role to use another model.",
-          ...(role === undefined ? {} : { next: editRole(id) })
+          message: `The model declined to answer the test call.${role === undefined ? "" : " Edit the role to use another model."}`,
+          ...edit
         };
       case "output_truncated":
         return {
           message:
-            "The model reached the test call's fixed cap of 256 tokens before it finished answering, which a model that thinks at length can do. The role may still serve calls with a larger cap."
+            "stop" in error && error.stop === "context_window"
+              ? "The model filled its context window before it finished answering, which a model that thinks at length can do."
+              : "The model stopped at the test call's cap of 256 tokens, or at its context window, before it finished answering, which a model that thinks at length can do. The role may still serve calls with a larger cap."
         };
       case "timeout":
         return {
@@ -827,8 +874,8 @@ const testRefusal = (
         };
       case "invalid_request":
         return {
-          message: `${named} refused the request as invalid, which can mean its model doesn't take it. Edit the role to check its model.`,
-          ...(role === undefined ? {} : { next: editRole(id) })
+          message: `${named} refused the request as invalid, which can mean its model doesn't take it.${role === undefined ? "" : " Edit the role to check its model."}`,
+          ...edit
         };
       case "too_large":
         return { message: `${named}'s answer was larger than Patchy reads.` };
@@ -838,10 +885,7 @@ const testRefusal = (
   })();
   return {
     title: "The test call failed",
-    message:
-      sent !== false && !/charg/i.test(words.message)
-        ? `${words.message} It may have been charged.`
-        : words.message,
+    message: sent === false ? words.message : `${words.message} It may have been charged.`,
     code: error.code,
     status: error.status,
     ...(words.next === undefined ? {} : { next: words.next })
@@ -911,6 +955,11 @@ const act = Effect.fn("ModelsPage.act")(function* (
   id: string,
   kind: ModelsView.Action
 ) {
+  // A draining host takes no new test call, before its form or anything of the company's is read.
+  if (kind === "test") {
+    const runtime = yield* Effect.serviceOption(Runtime.Runtime);
+    if (Option.isSome(runtime) && (yield* runtime.value.draining)) return drainingTest;
+  }
   const form = yield* ConnectionPage.formBody;
   const submitted = ConnectionPage.submittedOf(form);
   const audience = ConnectionPage.audienceChoice(form);
@@ -1043,15 +1092,6 @@ const act = Effect.fn("ModelsPage.act")(function* (
         const deadline =
           (arrived ?? (yield* Clock.currentTimeMillis)) +
           (yield* ContractLimits.get("tier2.action.deadline"));
-        // A draining host takes no new call, before anything is read or spent.
-        const runtime = yield* Effect.serviceOption(Runtime.Runtime);
-        if (Option.isSome(runtime) && (yield* runtime.value.draining))
-          return yield* refused({
-            title: "The test call failed",
-            message: "This server is shutting down, so nothing was sent. Try again in a moment.",
-            code: new Runtime.Draining().code,
-            status: 503
-          });
         const records = yield* load(viewer);
         const role = records.roles.find((item) => item.id === id);
         if (role === undefined) return yield* absent(viewer, id);
@@ -1073,7 +1113,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
         // minute admits it, so a refusal before then is no call; finished however it ends.
         const log = yield* RuntimeLog.RuntimeLog;
         const correlationId = yield* (yield* Cryptography.Cryptography).internalId("call");
-        const row: { begun?: number } = {};
+        const row: { begun?: number; unsaved?: true } = {};
         const attempt: ModelsSource.Attempt = { sent: false };
         const begin = Effect.gen(function* () {
           yield* log
@@ -1100,7 +1140,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
             Effect.tap((ended) =>
               Effect.gen(function* () {
                 if (row.begun === undefined) return;
-                yield* log
+                const saved = yield* log
                   .finish({
                     correlationId,
                     outcome: Result.isSuccess(ended) ? "success" : "failure",
@@ -1112,14 +1152,20 @@ const act = Effect.fn("ModelsPage.act")(function* (
                     inputTokens: attempt.usage?.inputTokens ?? null,
                     outputTokens: attempt.usage?.outputTokens ?? null
                   })
-                  .pipe(Effect.ignore);
+                  .pipe(
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false)
+                  );
+                if (!saved) row.unsaved = true;
               })
             )
           )
         );
-        if (Result.isSuccess(outcome)) return testLanded(id, correlationId);
+        // An answer whose row couldn't be finished has no receipt to land on: what is known.
+        if (Result.isSuccess(outcome))
+          return row.unsaved ? yield* refused(unrecorded) : testLanded(id, correlationId);
         if (changed(outcome.failure)) return yield* redraw;
-        return yield* refused(testRefusal(outcome.failure, yield* load(viewer), id));
+        return yield* refused(testRefusal(outcome.failure, yield* load(viewer), id, confirmed));
       }
       case "rotate": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
