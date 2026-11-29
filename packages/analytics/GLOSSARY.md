@@ -17,7 +17,7 @@ Who an event belongs to: the user who acted, or the instance itself when no user
 _Avoid_: machine (the credential is provenance, not the actor), distinct id (PostHog's word for the same slot)
 
 **Integration event**:
-The `integration` wide event emitted once when a connection call settles: its integration, operation, read or write access, published or dev door, wait for a place, outcome and `applied`. The callback gateway emits published calls; the instance dev door emits live dev reads. Names, subjects, SQL and payloads stay out of this event.
+The `integration` wide event emitted once per connection call, refusals included, by the side that settles it: its integration, operation, read or write access, published or dev door, wait for a place, outcome and `applied`. The callback gateway emits published calls; the instance dev door emits live dev reads. Names, subjects, SQL and payloads stay out of this event.
 _Avoid_: call log (Runtime's persisted Recent calls), provider telemetry
 
 **Wide event**:
