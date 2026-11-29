@@ -881,7 +881,8 @@ it.live(
   () =>
     Effect.gen(function* () {
       const host = yield* listener(idleHost);
-      const limit = 384 * 1024 ** 2;
+      // The smallest limit, a 64 MiB heap, so V8 gives up long before a stall kill could land.
+      const limit = 256 * 1024 ** 2;
       const supervisor = yield* Supervisor.make({
         callbackUrls: [host.url],
         operatingLimits: {
@@ -920,7 +921,7 @@ it.live(
           ...largeAggregate,
           // The bind's own failure reads the abort; no watchdog tick lands first.
           "execution.probe.interval": 2_000,
-          "execution.process.rss": 384 * 1024 ** 2
+          "execution.process.rss": 256 * 1024 ** 2
         }
       });
       const code = `const held = [];
@@ -1049,7 +1050,7 @@ it.live(
         operatingLimits: {
           ...largeAggregate,
           "execution.probe.interval": 2_000,
-          "execution.process.rss": 384 * 1024 ** 2
+          "execution.process.rss": 256 * 1024 ** 2
         }
       }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
       const loaded = yield* bind(supervisor, "ver_heap_truncated");
