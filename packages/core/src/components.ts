@@ -39,15 +39,20 @@ const itemName = (label: string, target?: string) =>
 export const menuLink = (path: string, label: string, danger = false, target?: string) =>
   `<a class="menu-item${danger ? " menu-item-danger" : ""}" href="${escapeAttribute(path)}"${itemName(label, target)}>${escapeHtml(label)}</a>`;
 
-/** A menu item that posts its own form; `fields` is trusted HTML, usually hidden inputs. */
+/**
+ * A menu item that posts its own form; `fields` is trusted HTML, usually hidden inputs. A
+ * `pendingLabel` is what it says once pressed while its answer is awaited, as a `button`'s does:
+ * the enhancer shows it and turns away another submit of its form.
+ */
 export const menuPost = (
   path: string,
   label: string,
   fields = "",
   danger = false,
-  target?: string
+  target?: string,
+  pendingLabel?: string
 ) =>
-  `<form method="post" action="${escapeAttribute(path)}">${fields}<button class="menu-item${danger ? " menu-item-danger" : ""}" type="submit"${itemName(label, target)}>${escapeHtml(label)}</button></form>`;
+  `<form method="post" action="${escapeAttribute(path)}">${fields}<button class="menu-item${danger ? " menu-item-danger" : ""}" type="submit"${itemName(label, target)}${pendingLabel === undefined ? "" : ` data-pending="${escapeAttribute(pendingLabel)}"`}>${escapeHtml(label)}</button></form>`;
 
 /** A menu item that copies `text`, hidden until the page's copy script reveals it. */
 export const menuCopy = (text: string, label: string, target?: string) =>

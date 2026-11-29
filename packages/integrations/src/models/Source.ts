@@ -18,6 +18,7 @@ import {
   type ModelsDecided,
   type ModelsGenerateArgs,
   type ModelsGenerated,
+  type ModelRoleKind,
   type ModelUsage
 } from "@patchy/api";
 import * as Context from "effect/Context";
@@ -32,6 +33,7 @@ import { registry } from "@patchy/limits/registry";
 import * as Anthropic from "./Anthropic.js";
 import * as AzureOpenAi from "./AzureOpenAi.js";
 import * as Bedrock from "./Bedrock.js";
+import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import type * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
@@ -83,6 +85,24 @@ export class Source extends Context.Service<
       args: typeof ModelsGenerateArgs.Type,
       dispatch: Dispatch<E>
     ) => Effect.Effect<ModelsGenerated, Errors.CallError | E>;
+    /**
+     * A provider's free check of a key, which spends nothing, at the provider's own address: a
+     * key as connect seals it. Refused with why, in Patchy's words; nothing more when it works.
+     */
+    readonly check: (
+      provider: Models.Provider,
+      key: Redacted.Redacted<string>
+    ) => Effect.Effect<void, Check.KeyCheckRefused>;
+    /**
+     * A role's suggestions: the models a provider lists to a key for a kind of role, within
+     * `Check.SUGGEST_MS`; none on any refusal or none listed. Only for the kinds
+     * `Check.suggested` names; for any other nothing is sent.
+     */
+    readonly models: (
+      provider: Models.Provider,
+      key: Redacted.Redacted<string>,
+      kind: ModelRoleKind
+    ) => Effect.Effect<ReadonlyArray<string>>;
   }
 >()("@patchy/integrations/models/Source") {}
 
@@ -163,6 +183,13 @@ export const outputSchema = (output: HandlerSchema): Output | Errors.InvalidRequ
  * typed output already checked.
  */
 export interface Adapter {
+  /** The provider's free check of a key, which spends nothing: refused with why, or accepted. */
+  readonly check: (key: Redacted.Redacted<string>) => Effect.Effect<void, Check.KeyCheckRefused>;
+  /** A role's suggestions for a kind; none on any refusal. */
+  readonly models: (
+    key: Redacted.Redacted<string>,
+    kind: ModelRoleKind
+  ) => Effect.Effect<ReadonlyArray<string>>;
   readonly decide: <E>(
     target: Target,
     args: typeof ModelsDecideArgs.Type,
@@ -206,6 +233,11 @@ const makeWith = Effect.fn("ModelsSource.make")(function* (
     openrouter: yield* OpenRouter.make(at("openrouter"))
   };
   return Source.of({
+    check: (provider, key) => adapters[provider].check(key),
+    models: (provider, key, kind) =>
+      Check.suggested[provider].includes(kind)
+        ? adapters[provider].models(key, kind)
+        : Effect.succeed([]),
     decide: (target, args, dispatch) => adapters[target.provider].decide(target, args, dispatch),
     generate: (target, args, dispatch) => {
       const output = args.output === undefined ? undefined : outputSchema(args.output);
@@ -229,13 +261,16 @@ export const makeAt = (origin: string) => makeWith(() => origin);
 export const layer = Layer.effect(Source, make).pipe(Layer.provide(FetchHttpClient.layer));
 
 /**
- * No provider at all: every call refuses at once, `source_unavailable` with nothing sent. What an
- * entrypoint that isn't production's brings when it has no fake to send to, so no misconfiguration
- * there can reach a real provider.
+ * No provider at all: every call refuses at once, `source_unavailable` with nothing sent, and
+ * every check as a provider unreachable. What an entrypoint that isn't production's brings when it
+ * has no fake to send to, so no misconfiguration there can reach a real provider.
  */
 export const refusing = Layer.succeed(
   Source,
   Source.of({
+    check: (provider) =>
+      Effect.fail(new Check.KeyCheckRefused({ provider, reason: "unavailable" })),
+    models: () => Effect.succeed([]),
     decide: () => Effect.fail(new Errors.Unavailable({ reason: "unreachable", sent: false })),
     generate: () => Effect.fail(new Errors.Unavailable({ reason: "unreachable", sent: false }))
   })
