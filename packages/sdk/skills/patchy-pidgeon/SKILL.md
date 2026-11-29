@@ -57,7 +57,7 @@ if (sent.status === "sent")
 - A send answers `status`, `messageId` and `threadId`. `sent`: Pidgeon handed it to the mail service. `held`: Pidgeon was keeping it for a member of the Pidgeon account to approve when Patchy last looked, which happens when the account is flagged; nothing has gone yet. No answer says which recipients a mail provider refused: delivery is Pidgeon's to report.
 - A message read back carries `test: true` when it was test mail, which never left Pidgeon.
 
-On a failed write, read `details.applied`: `false` means nothing changed; `"unknown"` means this email or triage may have applied. An `in_progress` or `unconfirmed` draft key is `"unknown"`, including an earlier send. Keep the same draft key and follow the refusal's retry instructions; a new key can send a second email. Recent calls shows these ambiguous failures as Unknown.
+On a failed write, read `details.applied`: `false` means this call changed nothing; `"unknown"` means this email or triage may have applied. An `in_progress` or `unconfirmed` draft key is `"unknown"`, including an earlier send. Once Patchy has taken the call to the connection, `false` also rules out an earlier send under the same draft key, a paused connection included. A refusal before that, such as a read-only action, an undeclared connection or a patch owner who lost access, speaks for this call only. Keep the same draft key and follow the refusal's retry instructions; a new key can send a second email. Recent calls shows these ambiguous failures as Unknown.
 
 **One draft key is one email.** `idempotencyKey`, 8 to 128 of `A–Z a–z 0–9 _ -`, names that email, and Patchy sends each key's email at most once:
 

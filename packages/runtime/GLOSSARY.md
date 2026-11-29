@@ -9,7 +9,7 @@ One named request a patch makes through Patchy, with its own input and result co
 _Avoid_: endpoint (the transport, not the operation), arbitrary request
 
 **Integration dispatch**:
-Runtime's per-callback write state on the binding: `undispatched`, `pending` or `refused`, beside a sticky earlier-attempt uncertainty mark. Integrations mark the consequential request with `once`; the gateway stamps every failed write with `details.applied` and settles its call row from that stamped result. A prepared reply survives journal cleanup and response-byte charging. A loader or supervisor losing it later may tell its caller `"unknown"` without changing the settled row.
+Runtime's per-callback write state on the binding: `undispatched`, `pending` or `refused`, beside a sticky earlier-attempt uncertainty mark and an unresolved mark held while an integration looks an earlier attempt up. Integrations mark the consequential request with `once`; the gateway stamps every failed write with `details.applied` and settles its call row from that stamped result. A prepared reply survives journal cleanup and response-byte charging. A loader or supervisor losing it later may tell its caller `"unknown"` without changing the settled row.
 _Avoid_: model dispatch (models keep `details.sent`), handler started (too early to prove dispatch)
 
 **Handler**:
