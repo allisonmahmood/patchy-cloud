@@ -263,9 +263,10 @@ export const readAzureCredentials = (sealed: Redacted.Redacted<string>) =>
 /**
  * An AWS region code, such as `us-east-1` or `us-gov-west-1`: the form of every region Bedrock's
  * endpoints page lists, each served at `bedrock-runtime.<region>.amazonaws.com`. An admin picks
- * a region, never a host.
+ * a region, never a host. China's `cn-` regions are served at `amazonaws.com.cn`, so they aren't
+ * one; the European Sovereign Cloud's and the ISO partitions' codes aren't in this form at all.
  */
-export const Region = Schema.String.check(Schema.isPattern(/^[a-z]{2}(-gov)?-[a-z]+-\d+$/));
+export const Region = Schema.String.check(Schema.isPattern(/^(?!cn-)[a-z]{2}(-gov)?-[a-z]+-\d+$/));
 
 /**
  * What an admin connects Amazon Bedrock with, sealed together as one provider's credentials: the
@@ -310,21 +311,36 @@ const decodeAzureFields = Schema.decodeUnknownOption(
 );
 const decodeBedrockFields = Schema.decodeUnknownOption(Schema.fromJsonString(BedrockFields));
 
+/** Where a provider's calls go besides its key: an Azure OpenAI resource or a Bedrock region. */
+export interface Destination {
+  readonly value: "resource" | "region";
+  readonly name: string;
+}
+
 /**
- * The company resource an Azure OpenAI key belongs to, which Replace key keeps: a role's input
- * would otherwise go to another resource without anyone choosing that. Bedrock's Replace key
- * replaces its region with its key, as it was built.
+ * Where a provider's credentials send its roles' input, which Replace key keeps: a new key would
+ * otherwise move it to another resource or region without anyone choosing that. None for a
+ * provider whose key alone decides, and for credentials not in its form.
  */
 export const destinationOf = (
   provider: Provider,
   credentials: Redacted.Redacted<string>
-): { readonly value: "resource"; readonly name: string } | undefined =>
-  provider !== "azure-openai"
-    ? undefined
-    : Option.match(readAzureCredentials(credentials), {
+): Destination | undefined => {
+  switch (provider) {
+    case "azure-openai":
+      return Option.match(readAzureCredentials(credentials), {
         onNone: () => undefined,
-        onSome: (read) => ({ value: "resource" as const, name: read.resource })
+        onSome: (read) => ({ value: "resource", name: read.resource })
       });
+    case "bedrock":
+      return Option.match(readBedrockCredentials(credentials), {
+        onNone: () => undefined,
+        onSome: (read) => ({ value: "region", name: read.region })
+      });
+    default:
+      return undefined;
+  }
+};
 
 /** Which of a provider's values a refusal is about, so the form says it under that field. */
 export type CredentialsValue = "key" | "resource" | "region" | "accessKeyId" | "secretAccessKey";
@@ -359,9 +375,11 @@ export const credentialsProblem = (
     case "bedrock": {
       if (Option.isSome(readBedrockCredentials(credentials))) return undefined;
       const typed = Option.getOrUndefined(decodeBedrockFields(Redacted.value(credentials)));
-      if (typed === undefined || !isRegion(typed.region)) return form("region");
+      if (typed === undefined) return form("region");
+      // A temporary key is named as one first: no other value would make it work.
       if (typed.accessKeyId.startsWith("ASIA"))
         return { reason: "temporary", value: "accessKeyId" };
+      if (!isRegion(typed.region)) return form("region");
       if (!/^\w{16,128}$/.test(typed.accessKeyId)) return form("accessKeyId");
       // Each value in form, the three together aren't: something beside them, read with the region.
       return /\S/.test(typed.secretAccessKey) ? form("region") : form("secretAccessKey");

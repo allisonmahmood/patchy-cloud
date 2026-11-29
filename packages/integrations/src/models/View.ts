@@ -414,21 +414,27 @@ export const deleteRole = (
 };
 
 /**
- * Replace key: the provider's own connect fields, for the same account or resource; a paused one
- * stays paused.
+ * Replace key: the provider's own connect fields, but for where its calls go, its resource or
+ * region, which it shows and keeps; a paused one stays paused.
  */
-export const replaceKey = (provider: ConnectionStore.ModelProvider, form: Form) => {
+export const replaceKey = (
+  provider: ConnectionStore.ModelProvider,
+  destination: Models.Destination | undefined,
+  form: Form
+) => {
   const page = ProviderPage.pages[provider.integration];
-  const fields = page.connect.paste.fields;
+  const all = Fields.flat(page.connect.paste.fields);
+  const kept = all.find((spec) => spec.field === destination?.value);
+  const fields = all.filter((spec) => spec !== kept);
   const notice = placed(
     form.notice,
-    Fields.flat(fields).map((spec) => spec.field)
+    fields.map((spec) => spec.field)
   );
   return shell({
     action: "rotate",
     id: provider.id,
     title: `Replace the key for ${providerName(provider)}`,
-    body: `<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
+    body: `<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${kept === undefined || destination === undefined ? "" : facts([[kept.label, `<code>${escapeHtml(destination.name)}</code>`]])}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
     foot: `${cancel(false)}${button("Replace key", { kind: "primary", pendingLabel: "Replacing…" })}`
   });
 };

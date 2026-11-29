@@ -1433,13 +1433,39 @@ it.layer(layer)("Models", (it) => {
         );
         assert.strictEqual(temporary._tag, "InvalidProviderCredentials");
         assert.include(temporary.message, "long-term access key");
+        // A temporary key is named as one, whatever else is wrong beside it.
+        const temporaryElsewhere = yield* Effect.flip(
+          store.connectProvider({
+            ...who,
+            provider: "bedrock",
+            credentials: Redacted.make(
+              JSON.stringify({
+                ...values,
+                region: "US-EAST-1",
+                accessKeyId: "ASIAIOSFODNN7EXAMPLE"
+              })
+            )
+          })
+        );
+        assert.deepInclude(temporaryElsewhere, { reason: "temporary", value: "accessKeyId" });
         assert.deepStrictEqual(
           (yield* store.providers(who.companyId)).map((item) => item.integration),
           ["openai"]
         );
         // A region's last part may be more than one digit.
-        for (const region of ["us-gov-west-1", "ap-southeast-10"])
+        for (const region of ["us-gov-west-1", "ap-southeast-10", "eu-west-1"])
           assert.isTrue(Option.isSome(Models.readBedrockCredentials(bedrockKey(region))), region);
+        // Partitions served outside amazonaws.com: China's, the European Sovereign Cloud's, ISO's.
+        for (const region of [
+          "cn-north-1",
+          "cn-northwest-1",
+          "eusc-de-east-1",
+          "us-iso-east-1",
+          "us-isob-east-1",
+          "us-isof-south-1",
+          "eu-isoe-west-1"
+        ])
+          assert.isTrue(Option.isNone(Models.readBedrockCredentials(bedrockKey(region))), region);
         // GovCloud's regions are in the same form.
         const bedrock = yield* store.connectProvider({
           ...who,
@@ -1472,19 +1498,49 @@ it.layer(layer)("Models", (it) => {
         assert.include(rekeyedTemporary.message, "long-term access key");
         const kept = (yield* store.providers(who.companyId)).find((item) => item.id === bedrock.id);
         assert.strictEqual(kept?.credentialRevision, bedrock.credentialRevision);
-        // A new key in another region replaces the old one, the region with it.
+        // A key in another region would send its roles' input there: refused, the key kept.
+        const elsewhere = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: bedrock.id,
+            change: { kind: "replaceKey", credentials: bedrockKey("ap-south-1") }
+          })
+        );
+        assert.deepInclude(elsewhere, {
+          _tag: "ProviderDestinationFixed",
+          value: "region",
+          name: "us-gov-west-1"
+        });
+        assert.strictEqual(
+          (yield* store.providers(who.companyId)).find((item) => item.id === bedrock.id)
+            ?.credentialRevision,
+          bedrock.credentialRevision
+        );
+        // A new key in its own region replaces the old one, which the dialog shows it keeps.
         assert.deepInclude(
           yield* store.changeModels({
             ...who,
             id: bedrock.id,
-            change: { kind: "replaceKey", credentials: bedrockKey("ap-south-1") }
+            change: {
+              kind: "replaceKey",
+              credentials: Models.bedrockCredentials({
+                region: "us-gov-west-1",
+                accessKeyId: "AKIAI44QH8DHBEXAMPLE",
+                secretAccessKey: "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"
+              })
+            }
           }),
           { change: "key_replaced" }
         );
-        const moved = (yield* store.providers(who.companyId)).find(
+        const rekeyed = (yield* store.providers(who.companyId)).find(
           (item) => item.id === bedrock.id
         );
-        assert.strictEqual(moved?.credentialRevision, bedrock.credentialRevision + 1);
+        assert.strictEqual(rekeyed?.credentialRevision, bedrock.credentialRevision + 1);
+        assert.deepStrictEqual(yield* store.providerDestination(who.companyId, bedrock.id), {
+          value: "region",
+          name: "us-gov-west-1"
+        });
+        assert.isUndefined(yield* store.providerDestination(who.companyId, provider.id));
         // OpenAI's key is still any key.
         assert.deepInclude(
           yield* store.changeModels({

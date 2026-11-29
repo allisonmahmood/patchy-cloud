@@ -207,7 +207,11 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
             form
           });
         case "rotate":
-          return ModelsView.replaceKey(provider, form);
+          return ModelsView.replaceKey(
+            provider,
+            yield* store.providerDestination(viewer.company.id, provider.id),
+            form
+          );
         case "disconnect":
           return ModelsView.pauseProvider(
             provider,
@@ -455,12 +459,18 @@ const act = Effect.fn("ModelsPage.act")(function* (
       case "rotate": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
         if (provider === undefined) return yield* absent(viewer, id);
+        // Where its calls go isn't asked again: the new key is sealed with the one it has.
+        const destination = yield* store.providerDestination(viewer.company.id, id);
         yield* store.changeModels(
           {
             ...input,
             change: {
               kind: "replaceKey",
-              credentials: ProviderPage.pages[provider.integration].credentials(submitted)
+              credentials: ProviderPage.pages[provider.integration].credentials(
+                destination === undefined
+                  ? submitted
+                  : { ...submitted, [destination.value]: destination.name }
+              )
             }
           },
           report

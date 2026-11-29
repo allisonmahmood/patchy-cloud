@@ -89,26 +89,48 @@ const errorAt = (html: string, id: string) =>
 
 it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) => {
   it.effect(
-    "Replace key puts its refusal under the value at fault, and keeps a resource its own",
+    "Replace key puts its refusal under the value at fault, and shows and keeps where calls go",
     () =>
       Effect.gen(function* () {
         const { owner, store, who, openai, azure } = yield* setup("dialogs-keys");
+        const bedrock = yield* store.connectProvider({
+          ...who,
+          provider: "bedrock",
+          credentials: Models.bedrockCredentials({
+            region: "eu-west-1",
+            accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+          })
+        });
         const spaced = yield* submit(record(openai.id, "rotate"), owner, { key: "sk two" });
         assert.strictEqual(spaced.status, 400);
         assert.include(errorAt(spaced.html, "connection-key") ?? "", "no spaces");
-        const badName = yield* submit(record(azure.id, "rotate"), owner, {
+        // Azure's resource and Bedrock's region are shown, not asked for again.
+        for (const [provider, label, name, asked] of [
+          [azure, "Resource name", "juniper-ai", ["key"]],
+          [bedrock, "Region", "eu-west-1", ["accessKeyId", "secretAccessKey"]]
+        ] as const) {
+          const drawn = dialogOf(
+            (yield* Pages.read(dialog(provider.id, "rotate"), owner.user)).html
+          );
+          assert.include(drawn, `<dt>${label}</dt><dd><code>${name}</code></dd>`);
+          assert.notInclude(
+            drawn,
+            `name="${provider.integration === "bedrock" ? "region" : "resource"}"`
+          );
+          for (const field of asked) assert.include(drawn, `name="${field}"`);
+        }
+        const badKey = yield* submit(record(azure.id, "rotate"), owner, { key: "azure next" });
+        assert.isDefined(errorAt(badKey.html, "connection-key"));
+        assert.include(dialogOf(badKey.html), "<code>juniper-ai</code>");
+        // On Connect, a name that is a host reads under the name, and a missing key under the key.
+        const badName = yield* submit("/settings/integrations/connect/azure-openai", owner, {
           resource: "juniper-ai.openai.azure.com",
-          key: "azure-next"
+          key: "azure-next",
+          handle: "other"
         });
         assert.include(errorAt(badName.html, "connection-resource") ?? "", "never a host");
         assert.isUndefined(errorAt(badName.html, "connection-key"));
-        const badKey = yield* submit(record(azure.id, "rotate"), owner, {
-          resource: "juniper-ai",
-          key: "azure next"
-        });
-        assert.isDefined(errorAt(badKey.html, "connection-key"));
-        assert.isUndefined(errorAt(badKey.html, "connection-resource"));
-        // On Connect too, a missing key reads under the key, never under a name that was fine.
         const keyless = yield* submit("/settings/integrations/connect/azure-openai", owner, {
           resource: "juniper-other",
           key: "",
@@ -116,32 +138,39 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         });
         assert.isDefined(errorAt(keyless.html, "connection-key"));
         assert.isUndefined(errorAt(keyless.html, "connection-resource"));
-        // Another resource is another provider: its roles would send their input elsewhere.
-        const moved = yield* submit(record(azure.id, "rotate"), owner, {
-          resource: "juniper-elsewhere",
-          key: "azure-next"
-        });
-        assert.strictEqual(moved.status, 409);
-        assert.include(
-          errorAt(moved.html, "connection-resource") ?? "",
-          "connect it as a new provider"
-        );
+        // A new key keeps where calls go, whatever a post says beside it.
+        for (const [provider, fields, kept] of [
+          [azure, { resource: "juniper-elsewhere", key: "azure-next" }, "juniper-ai"],
+          [
+            bedrock,
+            {
+              region: "ap-south-1",
+              accessKeyId: "AKIAI44QH8DHBEXAMPLE",
+              secretAccessKey: "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"
+            },
+            "eu-west-1"
+          ]
+        ] as const) {
+          const replaced = yield* Pages.send(
+            record(provider.id, "rotate"),
+            Pages.post(owner.user, fields)
+          );
+          assert.strictEqual(replaced.status, 303, provider.integration);
+          assert.deepInclude(yield* store.providerDestination(who.companyId, provider.id), {
+            name: kept
+          });
+        }
         assert.deepStrictEqual(
           (yield* store.providers(who.companyId)).map(
             (item) => `${item.integration} ${item.credentialRevision}`
           ),
           [
-            `anthropic 1`,
-            `azure-openai ${azure.credentialRevision}`,
+            "anthropic 1",
+            `azure-openai ${azure.credentialRevision + 1}`,
+            `bedrock ${bedrock.credentialRevision + 1}`,
             `openai ${openai.credentialRevision}`
           ]
         );
-        // The same resource with a new key is kept.
-        const kept = yield* Pages.send(
-          record(azure.id, "rotate"),
-          Pages.post(owner.user, { resource: "juniper-ai", key: "azure-next" })
-        );
-        assert.strictEqual(kept.status, 303);
       })
   );
 

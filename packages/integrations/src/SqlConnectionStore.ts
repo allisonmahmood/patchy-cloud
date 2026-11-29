@@ -2754,8 +2754,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   record.integration === "models"
                 )
                   return yield* notFound(input);
-                // Its roles' input keeps going where it went: a key for another resource or
-                // region is another provider.
+                // Its roles' input keeps going where it went, compared under its lock: a key
+                // for another resource or region is another provider.
                 const stored = Option.getOrUndefined(yield* providerSecret(input));
                 const was =
                   stored === undefined
@@ -2833,6 +2833,19 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           connected: role === undefined
         });
         return rows.map((row) => row.name);
+      },
+      Effect.catchTags(safe("models"))
+    );
+    const providerDestination = Effect.fn("ConnectionStore.providerDestination")(
+      function* (companyId: string, id: string) {
+        if (!models) return yield* new ModelsUnavailable({});
+        const stored = yield* providerSecret({ companyId, id });
+        if (Option.isNone(stored)) return yield* notFound({ companyId, id });
+        // Only where its calls go leaves the store, never the key beside it.
+        return Models.destinationOf(
+          stored.value.integration,
+          yield* keys.decrypt(stored.value, stored.value)
+        );
       },
       Effect.catchTags(safe("models"))
     );
@@ -2999,6 +3012,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       createRole,
       changeModels,
       pauseReaches,
+      providerDestination,
       roleForEdit,
       editRole
     });

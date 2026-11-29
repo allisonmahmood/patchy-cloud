@@ -481,12 +481,12 @@ export class ModelNotServed extends Schema.TaggedError<ModelNotServed>()("ModelN
   }
 }
 /**
- * A new Azure OpenAI key for another resource than the provider's own: its roles would send their
- * input to a new resource without anyone choosing that, so another resource is another provider.
+ * A new key for another Azure OpenAI resource or Bedrock region than the provider's own: its roles
+ * would send their input somewhere new without anyone choosing that, so it is another provider.
  */
 export class ProviderDestinationFixed extends Schema.TaggedError<ProviderDestinationFixed>()(
   "ProviderDestinationFixed",
-  { value: Schema.Literal("resource"), name: Schema.String }
+  { value: Schema.Literals(["resource", "region"]), name: Schema.String }
 ) {
   readonly code = "provider_destination_fixed";
   readonly status = 409;
@@ -624,7 +624,8 @@ export type ModelsChange =
   | { readonly kind: "pause" | "resume" | "delete" }
   /**
    * A provider's new key, in the same form as on connect (Azure OpenAI's resource name or
-   * Bedrock's region with it); a paused provider stays paused.
+   * Bedrock's region with it), refused for another resource or region than its own; a paused
+   * provider stays paused.
    */
   | { readonly kind: "replaceKey"; readonly credentials: Redacted.Redacted<string> }
   /**
@@ -924,6 +925,14 @@ export class ConnectionStore extends Context.Service<
       companyId: string,
       id: string
     ) => Effect.Effect<ReadonlyArray<string>, ConnectionError>;
+    /**
+     * Where a provider's calls go that Replace key keeps, its Azure OpenAI resource or Bedrock
+     * region, for its dialog to show; none for one whose key alone decides. Never its key.
+     */
+    readonly providerDestination: (
+      companyId: string,
+      id: string
+    ) => Effect.Effect<Models.Destination | undefined, ConnectionError>;
     /** A role as its Edit is drawn, with the revision a save of that form names. */
     readonly roleForEdit: (
       companyId: string,
