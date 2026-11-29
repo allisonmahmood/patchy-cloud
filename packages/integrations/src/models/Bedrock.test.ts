@@ -8,12 +8,14 @@ import { assert, describe, it } from "@effect/vitest";
 import type { ModelsGenerateArgs } from "@patchy/api";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Digest from "effect/crypto/Digest";
 import * as Mac from "effect/crypto/Mac";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -1273,6 +1275,66 @@ describe("Bedrock's check on connect", () => {
         )
       );
       assert.strictEqual(unreachable.reason, "unavailable");
+    })
+  );
+});
+
+describe("Bedrock's check on connect, when it can't finish", () => {
+  it.effect("ends when it is interrupted, rather than answering a refusal", () =>
+    Effect.gen(function* () {
+      const reached = yield* Deferred.make<void>();
+      const hanging = HttpClient.make(() =>
+        Effect.andThen(Deferred.succeed(reached, undefined), Effect.never)
+      );
+      const fiber = yield* Bedrock.check(sealed).pipe(
+        Effect.provideService(HttpClient.HttpClient, hanging),
+        Effect.provide(NodeCryptography.layer),
+        Effect.forkChild
+      );
+      yield* Deferred.await(reached);
+      yield* Fiber.interrupt(fiber);
+      const exit = yield* Fiber.await(fiber);
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) {
+        assert.isTrue(Cause.hasInterrupts(exit.cause));
+        assert.isFalse(Cause.hasFails(exit.cause));
+      }
+      // An interruption from inside, such as its client's own, ends it the same way.
+      const interrupting = HttpClient.make(() => Effect.interrupt);
+      const inside = yield* Effect.exit(
+        Bedrock.check(sealed).pipe(
+          Effect.provideService(HttpClient.HttpClient, interrupting),
+          Effect.provide(NodeCryptography.layer)
+        )
+      );
+      assert.isTrue(Exit.isFailure(inside));
+      if (Exit.isFailure(inside)) {
+        assert.isTrue(Cause.hasInterrupts(inside.cause));
+        assert.isFalse(Cause.hasFails(inside.cause));
+      }
+    })
+  );
+
+  it.effect("lets a defect in its signer through, rather than saying AWS couldn't be reached", () =>
+    Effect.gen(function* () {
+      const fake = provider(() => json({ modelSummaries: [] }));
+      const broken = Digest.Digest.of({
+        digest: () => Effect.die(new Error("no SHA-256")),
+        digestHex: () => Effect.die(new Error("no SHA-256"))
+      });
+      const exit = yield* Effect.exit(
+        Bedrock.check(sealed).pipe(
+          Effect.provideService(HttpClient.HttpClient, fake.client),
+          Effect.provideService(Digest.Digest, broken),
+          Effect.provide(NodeCryptography.layer)
+        )
+      );
+      assert.isTrue(Exit.isFailure(exit));
+      if (Exit.isFailure(exit)) {
+        assert.isTrue(Cause.hasDies(exit.cause));
+        assert.isFalse(Cause.hasFails(exit.cause));
+      }
+      assert.strictEqual(fake.sent.length, 0);
     })
   );
 });

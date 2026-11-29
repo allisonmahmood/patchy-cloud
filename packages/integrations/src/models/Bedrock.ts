@@ -453,7 +453,7 @@ export const check = Effect.fn("ModelsBedrock.check")(function* (
     beforeSend: Effect.succeed(Redacted.make(""))
   };
   const wire: Wire.Wire<never, Listed> = {};
-  yield* Effect.exit(
+  const exit = yield* Effect.exit(
     Wire.sending(
       Effect.flatMap(
         AmazonBedrockClient.make({
@@ -468,6 +468,9 @@ export const check = Effect.fn("ModelsBedrock.check")(function* (
       dispatch
     )
   );
+  // Interrupted or a defect, the check ends as it did: only a typed failure is read below.
+  if (Exit.isFailure(exit) && !Cause.hasFails(exit.cause))
+    return yield* Effect.failCause(exit.cause).pipe(Effect.orDie);
   const status = wire.status;
   if (status === undefined) return yield* new CheckRefused({ reason: "unavailable" });
   const upstream = { upstreamStatus: status };
