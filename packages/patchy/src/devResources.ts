@@ -10,7 +10,7 @@ import {
 } from "@patchy/company-database/dev";
 import { FilesystemContentStore } from "@patchy/content-store";
 import { Cryptography } from "@patchy/core";
-import { ConnectionStoreDev, DevDoor, type PidgeonDev } from "@patchy/integrations/dev";
+import { ConnectionStoreDev, DevDoor, ModelsDev, type PidgeonDev } from "@patchy/integrations/dev";
 import { Files, Members, TableOperations, Tables, SubscriptionReads } from "@patchy/primitives";
 import { Binding, LoadedVersions, Wakes, me } from "@patchy/runtime/core";
 import { Runtime, StreamLimits, Subscriptions } from "@patchy/runtime/dev";
@@ -279,6 +279,8 @@ const make = Effect.fn("DevResources.make")(function* (
     ...(yield* TableOperations.make),
     ...(yield* Members.make),
     ...fileHandlers,
+    // A model role's calls go to the instance, and are made for real.
+    ...(yield* ModelsDev.handlers(options.instance)),
     ...(yield* integrationDevHandlers(options.instance, prepared.metadata, simulated))
   };
   if (state.changed || state.initialize) yield* fs.writeFileString(state.stampPath, state.stamp);

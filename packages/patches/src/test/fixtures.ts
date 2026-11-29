@@ -16,6 +16,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import {
+  ArrivedAt,
   Authorization,
   CurrentIdentity,
   Identity,
@@ -275,7 +276,10 @@ export const authorization = Layer.succeed(
             error: "Missing or invalid API token."
           });
         }
-        return yield* Effect.provideService(httpEffect, CurrentIdentity, identity);
+        return yield* httpEffect.pipe(
+          Effect.provideService(CurrentIdentity, identity),
+          Effect.provideService(ArrivedAt, Date.now())
+        );
       })
   })
 );

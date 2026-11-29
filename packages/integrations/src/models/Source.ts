@@ -1,9 +1,11 @@
 // @effect-diagnostics schemaInFunctionBody:off -- A typed output's shape is the call's own, so its schema is built per call.
 /**
  * Model providers behind one Patchy service: decisions on Effect's `DecisionModel.decideSettled`,
- * text on `LanguageModel`, one adapter per provider (`OpenAi.ts`, `Anthropic.ts`), each at its
- * provider's one fixed address with the company's key and nothing else of Patchy's. A call goes
- * to the adapter of the provider its role is mapped to.
+ * text on `LanguageModel`, one adapter per provider (`OpenAi.ts`, `Anthropic.ts`,
+ * `AzureOpenAi.ts`, `Bedrock.ts`, `OpenRouter.ts`), each at its provider's own address: one fixed
+ * address, the company's resource there, or the region an admin chose, with the company's
+ * credentials and nothing else of Patchy's. A call goes to the adapter of the provider its role is
+ * mapped to.
  *
  * Patchy owns how a call finishes, on the one wire every adapter sends over (`Wire.ts`): one
  * request per call, never retried or redirected, sent only after the caller's last check, and
@@ -19,6 +21,8 @@ import {
   type ModelUsage
 } from "@patchy/api";
 import * as Context from "effect/Context";
+import type * as Digest from "effect/crypto/Digest";
+import type * as Mac from "effect/crypto/Mac";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Redacted from "effect/Redacted";
@@ -26,9 +30,13 @@ import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { registry } from "@patchy/limits/registry";
 import * as Anthropic from "./Anthropic.js";
+import * as AzureOpenAi from "./AzureOpenAi.js";
+import * as Bedrock from "./Bedrock.js";
 import * as Errors from "./Errors.js";
 import type * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
+import * as OpenRouter from "./OpenRouter.js";
+import * as Wire from "./Wire.js";
 
 const OUTPUT_DEPTH = registry["models.output.depth"].default;
 const OUTPUT_NODES = registry["models.output.nodes"].default;
@@ -168,11 +176,23 @@ export interface Adapter {
   ) => Effect.Effect<ModelsGenerated, Errors.CallError | E>;
 }
 
-/** Each provider's one origin, where production reaches it; no admin types a host. */
+/**
+ * Each provider's origin, where production reaches it: one address, or a pattern its credentials
+ * fill, the company's resource for Azure OpenAI and the region for Bedrock. No admin types a host.
+ */
 const origins: { readonly [P in Models.Provider]: string } = {
   openai: OpenAi.ORIGIN,
-  anthropic: Anthropic.ORIGIN
+  anthropic: Anthropic.ORIGIN,
+  "azure-openai": AzureOpenAi.ORIGIN,
+  bedrock: Bedrock.ORIGIN,
+  openrouter: OpenRouter.ORIGIN
 };
+
+/**
+ * What signing a provider's request takes from the environment: SHA-256 and HMAC for Bedrock's
+ * Signature Version 4, which `NodeCryptography.layer` provides at every entrypoint.
+ */
+export type Signing = Digest.Digest | Mac.Mac;
 
 /** Every provider's adapter over the process's HTTP client, each at the origin `at` gives it. */
 const makeWith = Effect.fn("ModelsSource.make")(function* (
@@ -180,7 +200,10 @@ const makeWith = Effect.fn("ModelsSource.make")(function* (
 ) {
   const adapters: { readonly [P in Models.Provider]: Adapter } = {
     openai: yield* OpenAi.make(at("openai")),
-    anthropic: yield* Anthropic.make(at("anthropic"))
+    anthropic: yield* Anthropic.make(at("anthropic")),
+    "azure-openai": yield* AzureOpenAi.make(at("azure-openai")),
+    bedrock: yield* Bedrock.make(at("bedrock")),
+    openrouter: yield* OpenRouter.make(at("openrouter"))
   };
   return Source.of({
     decide: (target, args, dispatch) => adapters[target.provider].decide(target, args, dispatch),
@@ -197,12 +220,12 @@ const makeWith = Effect.fn("ModelsSource.make")(function* (
 export const make = makeWith((provider) => origins[provider]);
 
 /**
- * Every provider at one local origin instead, each at its own documented path there: the dev
- * runner's fake, or a test's server.
+ * Every provider at one local origin instead, each at its own documented path there, Bedrock's in
+ * every region: the dev runner's fake, or a test's server.
  */
 export const makeAt = (origin: string) => makeWith(() => origin);
 
-/** Every provider over the process's fetch, at its own address. */
+/** Every provider over the process's fetch, at its own address, with `Signing` from its host. */
 export const layer = Layer.effect(Source, make).pipe(Layer.provide(FetchHttpClient.layer));
 
 /**
@@ -226,12 +249,9 @@ export const refusing = Layer.succeed(
 export const layerAt = (origin: string) =>
   Layer.effect(
     Source,
-    Effect.suspend(() => {
-      const url = URL.parse(origin);
-      return url !== null &&
-        url.protocol === "http:" &&
-        ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
+    Effect.suspend(() =>
+      Wire.loopback(origin)
         ? makeAt(origin)
-        : Effect.die(new Error("A model provider not at its own address must be on loopback."));
-    })
+        : Effect.die(new Error("A model provider not at its own address must be on loopback."))
+    )
   ).pipe(Layer.provide(FetchHttpClient.layer));

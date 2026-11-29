@@ -36,7 +36,7 @@ export const server = (
   env: Record<string, string | undefined> = {},
   network: Layer.Layer<Server.DocumentNetwork> = ClientDocumentNetwork.layer,
   mail: Layer.Layer<Server.MailNetwork> = ImapNetwork.layer,
-  models: Layer.Layer<Server.ModelProviders> = ModelsSource.refusing
+  models: Layer.Layer<Server.ModelProviders, never, ModelsSource.Signing> = ModelsSource.refusing
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {

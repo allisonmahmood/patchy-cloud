@@ -1011,6 +1011,7 @@ test("broker refuses each integration at its wire row's argument limit before fo
 }) => {
   const patch = await instance.publish();
   const frame = await open(page, patch);
+  await streamAdmitted(frame);
   const before = instance.runtimeRequests.length;
   const rows = [...new Map(integrationRows.map((row) => [row.argsLimitId, row])).values()];
   for (const row of rows) {
@@ -1037,5 +1038,13 @@ test("broker refuses each integration at its wire row's argument limit before fo
       )
       .toMatchObject({ code: "too_large", limitId: row.argsLimitId });
   }
-  expect(instance.runtimeRequests.length).toBe(before);
+  const operations = new Set<string>(rows.map(({ op }) => op));
+  expect(
+    instance.runtimeRequests
+      .slice(before)
+      .filter(
+        ({ method, path, body }) =>
+          method === "POST" && path === "/api/runtime/call" && operations.has(JSON.parse(body).op)
+      )
+  ).toEqual([]);
 });

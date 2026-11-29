@@ -743,7 +743,10 @@ connection through the cloud's dev read door, as the CLI's machine key
 exist on this instance. Pidgeon's sends, replies and triage and Notion's writes
 are simulated in the dev process, never sent: `patchy dev logs` names each one,
 a send with its recipients and subject, a Notion write with its data source, row
-and property names.
+and property names. A model role's `decide` and `generate` go through the
+cloud's dev model door and are made for real, as the machine key's person, on
+the role's provider, which on this instance is the dev runner's fake; each
+person has `models.dev.calls.daily` of them a UTC day.
 With the cloud healthy, initialize beneath this checkout so discovery finds it:
 
 ```sh
@@ -987,11 +990,15 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   `scripts/dev/src/server.ts` as `PATCHY_DEV_MODELS_URL`, so no dev instance
   reaches a real provider, and exempts loopback from any proxy in the server's
   environment, since Bun's fetch would otherwise send even a loopback call
-  through one; production's `start.ts` brings each provider's one address and
-  has no way to another. The fake answers OpenAI's Responses and Decisions
-  calls and Anthropic's Messages calls in their documented shapes, each at its
-  own path under one origin, from the input, and a marker in the input, such as
-  `[fake:hang]` or `[fake:rate]`, asks for each other way a call ends;
+  through one; production's `start.ts` brings each provider at its own
+  address, Azure OpenAI's made from each company's resource and Bedrock's in
+  the region its admin chose, and has no way to another. The fake answers
+  OpenAI's and Azure OpenAI's Responses and Decisions calls, Anthropic's
+  Messages calls, Bedrock's Converse calls, in every region and checking only
+  the signature's shape, and OpenRouter's Chat Completions and Decisions calls,
+  in their documented shapes, each at its own path under one origin, from the
+  input, and a marker in the input, such as `[fake:hang]` or `[fake:rate]`,
+  asks for each other way a call ends;
   the module's header lists them. Each request is a `[models]` line in
   `dev.log`, without its content. The offline suites use the same fake: the
   test server sends model calls to a loopback port nothing listens on unless a
@@ -1031,8 +1038,18 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
 - **Models.** On in the dev instance and in tests: the dev runner starts the
   instance's server with `PATCHY_MODELS=true`, as the vitest server and page
   harnesses do, so the store keeps model providers and the roles mapped to them.
-  Production leaves the [switch](OPERATIONS.md#models) off. Nothing in the
-  instance's pages or the CLI makes either yet; `pnpm exec vitest run
+  Production leaves the [switch](OPERATIONS.md#models) off. `patchy dev` in the
+  `models` scenario's workspace calls its roles through the dev model door, which
+  sends them to the fake; `packages/integrations/src/models/DevCalls.test.ts` runs
+  a repo's dev binding against that door, ordered by barriers on the host's queue,
+  the provider transport and the event sink, and timed by a clock the suite moves:
+  answers and what the final request carried, the daily and per-minute limits and
+  the day's rollover, a builder without access, changes while a call waits, a call
+  that expires waiting or arrives too late, the ingress cap, a client that goes,
+  and refusals from before the door. With the switch off,
+  `apps/server/src/DevModelDoor.test.ts` shows the door answering as a host without it.
+  Nothing in the instance's pages or the CLI makes a provider or role yet;
+  `pnpm exec vitest run
 packages/integrations/src/models` is the store's suite. It covers the switch
   off, a CLI from before Models decoding a host's answers with that release's
   frozen codecs, and the store limited to that release's integrations, which

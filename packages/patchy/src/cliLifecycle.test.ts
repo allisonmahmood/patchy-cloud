@@ -24,7 +24,8 @@ import {
   validHtml
 } from "./test/cli.js";
 
-const connectionsListPath = `/api/connections?${new URLSearchParams({ integrations: integrations.join(",") })}`;
+const integrationsQuery = new URLSearchParams({ integrations: integrations.join(",") });
+const connectionsListPath = `/api/connections?${integrationsQuery}`;
 
 describe("patch lifecycle commands", () => {
   const patchId = "abcdefghijkl";
@@ -955,7 +956,7 @@ describe("patchy list", () => {
     const instance = await stubInstance((request, respond) => {
       // A bare handle only one connection has finds its integration first.
       if (request.url === connectionsListPath) return respond(200, projectConnections);
-      expect(request.url).toBe("/api/connections/posthog/product");
+      expect(request.url).toBe(`/api/connections/posthog/product?${integrationsQuery}`);
       respond(200, detail);
     });
     for (const name of ["posthog/product", "product"]) {
@@ -1015,6 +1016,47 @@ describe("patchy list", () => {
     expect(JSON.parse(json.stdout)).toEqual(listed);
   });
 
+  it("lists a model role with its kind, and asks for its detail naming what it decodes", async () => {
+    const detail = {
+      integration: "models",
+      handle: "triage",
+      description: "Routes requests",
+      status: "connected",
+      snapshot: { version: 1, kind: "decision", revision: 1, takenAt: "2026-11-01T00:00:00.000Z" }
+    };
+    const instance = await stubInstance((request, respond) => {
+      if (request.url?.startsWith("/api/connections?") === true)
+        return respond(200, projectConnections);
+      // A role's detail is answered only to a caller that says it decodes one.
+      expect(request.url).toBe(`/api/connections/models/triage?${integrationsQuery}`);
+      respond(200, detail);
+    });
+    const listed = await runCli(["list", "connections", "--api-url", instance.url], { env });
+    expect(listed).toMatchObject({ status: 0, stderr: "" });
+    expect(listed.stdout).toContain(
+      "models/triage  Routes requests  connected · decision role\n  patchy add models/triage\n"
+    );
+    expect(listed.stdout).toContain(
+      "models/writer  Writes replies  disconnected · text role\n  Its model provider is paused. Ask an administrator to resume the provider at /settings/integrations/models.\n"
+    );
+    const shown = await runCli(
+      ["list", "connections", "models/triage", "--api-url", instance.url],
+      {
+        env
+      }
+    );
+    expect(shown).toMatchObject({ status: 0, stderr: "" });
+    expect(shown.stdout).toBe(
+      [
+        "models/triage  Routes requests  connected",
+        "Kind: decision",
+        "Snapshot revision: 1",
+        "Taken at: 2026-11-01T00:00:00.000Z",
+        ""
+      ].join("\n")
+    );
+  });
+
   it("prints a Pidgeon connection's address, access, mode and labels", async () => {
     const detail = {
       integration: "pidgeon",
@@ -1039,7 +1081,7 @@ describe("patchy list", () => {
     };
     const instance = await stubInstance((request, respond) => {
       if (request.url === connectionsListPath) return respond(200, projectConnections);
-      expect(request.url).toBe("/api/connections/pidgeon/support");
+      expect(request.url).toBe(`/api/connections/pidgeon/support?${integrationsQuery}`);
       respond(200, detail);
     });
     for (const name of ["pidgeon/support", "support"]) {
@@ -1111,7 +1153,7 @@ describe("patchy list", () => {
     };
     const instance = await stubInstance((request, respond) => {
       if (request.url?.startsWith("/api/connections?")) return respond(200, summary);
-      expect(request.url).toBe("/api/connections/imap/invoices");
+      expect(request.url).toBe(`/api/connections/imap/invoices?${integrationsQuery}`);
       respond(200, detail);
     });
     const listed = await runCli(["list", "connections", "--api-url", instance.url], { env });
@@ -1196,7 +1238,7 @@ describe("patchy list", () => {
       const instance = await stubInstance((request, respond) => {
         // A bare handle is looked up among every integration's connections first.
         if (request.url === connectionsListPath) return respond(200, projectConnections);
-        expect(request.url).toBe("/api/connections/postgres/sales-db");
+        expect(request.url).toBe(`/api/connections/postgres/sales-db?${integrationsQuery}`);
         respond(200, detail);
       });
       const args = ["list", "connections", name, "--api-url", instance.url];

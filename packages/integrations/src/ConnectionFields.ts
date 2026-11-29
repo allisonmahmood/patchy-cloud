@@ -1,9 +1,10 @@
 import * as Schema from "effect/Schema";
 import * as Companies from "@patchy/companies/Companies";
 
+/** One line of at most 500 characters, with no NUL, which Postgres text can't hold. */
 export const Description = Schema.String.check(
   Schema.isMaxLength(500),
-  Schema.makeFilter((value) => !/[\r\n]/.test(value))
+  Schema.makeFilter((value) => !/[\r\n\0]/.test(value))
 );
 /** Who may build patches with a connection: everyone in the company, or the people on its teams. */
 export const Audience = Schema.Union([

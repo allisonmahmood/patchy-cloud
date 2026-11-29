@@ -25,7 +25,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import { ClientDocumentNetwork, DemoLink, DevPersonas, Session } from "@patchy/auth";
 import { PgCompanyDatabases } from "@patchy/company-database";
 import { S3ContentStore } from "@patchy/content-store";
-import { CredentialKeys, Models } from "@patchy/integrations";
+import { CredentialKeys, Models, ModelsSource } from "@patchy/integrations";
 import * as Sql from "@patchy/sql";
 import { Runtime, RuntimeStream } from "@patchy/runtime";
 import * as Server from "./Server.js";
@@ -44,7 +44,7 @@ const httpServer = Layer.unwrap(
 
 const server = <E, F>(
   mail: Layer.Layer<Server.MailNetwork, E>,
-  models: Layer.Layer<Server.ModelProviders, F>
+  models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -71,7 +71,9 @@ const server = <E, F>(
     })
   ).pipe(
     Layer.provideMerge(Server.layer),
-    Layer.provide([Sql.layer, ClientDocumentNetwork.layer, mail, models, NodeCryptography.layer]),
+    Layer.provide([Sql.layer, ClientDocumentNetwork.layer, mail, models]),
+    // The one crypto layer, for the server and for signing a model provider's requests.
+    Layer.provide(NodeCryptography.layer),
     Layer.provide(httpServer)
   );
 
@@ -82,7 +84,7 @@ const server = <E, F>(
  */
 export const launch = <E, F>(
   mail: Layer.Layer<Server.MailNetwork, E>,
-  models: Layer.Layer<Server.ModelProviders, F>
+  models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>
 ) =>
   NodeRuntime.runMain(
     Effect.gen(function* () {

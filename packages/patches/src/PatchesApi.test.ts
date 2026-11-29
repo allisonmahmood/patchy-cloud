@@ -39,6 +39,7 @@ import {
   DescriptionRequest,
   RollbackRequest,
   AudienceRefused,
+  BadRequest,
   PublishCreated,
   PublishRequest,
   PublishUpdated,
@@ -48,6 +49,7 @@ import {
   CURRENT_RELEASE,
   WIRE_VERSION,
   Manifest,
+  integrations,
   sharedTableId,
   sharedStoreId,
   repoLimits
@@ -61,6 +63,8 @@ import * as Testing from "@patchy/sql/testing";
 import { ConnectionStore, SqlConnectionStore, PostgresSource } from "@patchy/integrations";
 import * as PostHogDouble from "../../integrations/src/test/posthog.js";
 import * as PidgeonTest from "../../integrations/src/test/pidgeon.js";
+import * as IntegrationsQuery from "../../integrations/src/test/integrationsQuery.js";
+import * as Release45 from "../../integrations/src/test/release45Connections.js";
 import * as Content from "./Content.js";
 import * as GuestGrants from "./GuestGrants.js";
 import * as Patches from "./Patches.js";
@@ -76,6 +80,9 @@ const memoryStore = Layer.sync(ContentStore.ContentStore, () => Fixtures.memoryS
 const looks = Looks.layer.pipe(Layer.provide([NodeFileSystem.layer, NodePath.layer]));
 
 const client = Fixtures.ownRouter(HttpApiTest.groups(PatchyApi, ["patches"]));
+/** The patches API as `identity` calls it, with `integrations` set raw on every request. */
+const rawClient = (identity: Identity, integrations: ReadonlyArray<string>) =>
+  client.pipe(Effect.provide(IntegrationsQuery.rawIntegrations(identity.machine.id, integrations)));
 const decodeNotAdditive = Schema.decodeUnknownEffect(NotAdditive);
 const decodeAudienceRefused = Schema.decodeUnknownSync(AudienceRefused);
 const decodeCreated = Schema.decodeUnknownSync(PublishCreated);
@@ -734,6 +741,7 @@ it.layer(Layer.fresh(publishLayer))("owner lifecycle over machine tokens", (it) 
       const add = (email: string, api = owner) =>
         api.addGuest({
           params,
+          query: {},
           payload: new GuestRequest({ email }),
           responseMode: "response-only"
         });
@@ -755,6 +763,7 @@ it.layer(Layer.fresh(publishLayer))("owner lifecycle over machine tokens", (it) 
 
       const shared = yield* owner.addGuest({
         params,
+        query: {},
         payload: new GuestRequest({ email: "Jo@Guest-Share.example" })
       });
       assert.strictEqual(shared.address, created.publicUrl);
@@ -767,8 +776,11 @@ it.layer(Layer.fresh(publishLayer))("owner lifecycle over machine tokens", (it) 
       // Sharing again keeps the grant as it was.
       yield* TestClock.adjust("1 hour");
       assert.deepStrictEqual(
-        (yield* owner.addGuest({ params, payload: new GuestRequest({ email: jo.user.email }) }))
-          .guest,
+        (yield* owner.addGuest({
+          params,
+          query: {},
+          payload: new GuestRequest({ email: jo.user.email })
+        })).guest,
         shared.guest
       );
       assert.deepStrictEqual((yield* owner.listGuests({ params })).guests, [shared.guest]);
@@ -783,6 +795,7 @@ it.layer(Layer.fresh(publishLayer))("owner lifecycle over machine tokens", (it) 
       yield* TestClock.adjust("1 hour");
       const back = yield* owner.addGuest({
         params,
+        query: {},
         payload: new GuestRequest({ email: jo.user.email })
       });
       assert.notStrictEqual(back.guest.grantedAt, shared.guest.grantedAt);
@@ -2992,15 +3005,29 @@ it.layer(Layer.fresh(publishLayer))("Postgres declaration publishing", (it) => {
       // Share refuses with the reason's code and source, which the caller words.
       const refused = yield* api.addGuest({
         params: { patchId: created.patchId },
+        query: {},
         payload: new GuestRequest({ email: guest.user.email }),
         responseMode: "response-only"
       });
       assert.strictEqual(refused.status, 422);
-      expect(yield* refused.json).toMatchObject({
+      const refusedBody = yield* refused.json;
+      expect(refusedBody).toMatchObject({
         ok: false,
         code: "guests_unavailable",
         reason: { code: "connection_blocked", integration: "postgres", handle: "guest-warehouse" }
       });
+      // A value that isn't one valid list names nothing and refuses nothing: the same answer.
+      for (const values of IntegrationsQuery.malformed) {
+        const raw = yield* rawClient(uploader, values);
+        const again = yield* raw.addGuest({
+          params: { patchId: created.patchId },
+          query: {},
+          payload: new GuestRequest({ email: guest.user.email }),
+          responseMode: "response-only"
+        });
+        assert.strictEqual(again.status, 422, values.join("&"));
+        assert.deepStrictEqual(yield* again.json, refusedBody);
+      }
       yield* (yield* GuestGrants.GuestGrants).grant({
         patchId: created.patchId,
         userId: guest.user.id,
@@ -3426,6 +3453,137 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
     })
   );
 
+  it.effect(
+    "refuses to share a patch whose role blocks guests, as words alone to a CLI from before Models",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, role, declaration } = yield* modelRole("guest-blocked");
+        const api = yield* client.pipe(Effect.provide(Fixtures.as(uploader)));
+        const created = yield* api.publish({
+          payload: yield* consumingRequest({
+            html: html("Guest sorter"),
+            manifest: { ...Fixtures.manifest, name: "guest-sorter", uses: { triage: declaration } }
+          })
+        });
+        yield* store.blockGuests({ ...who, id: role.id, block: true });
+        const guest = yield* (yield* Companies.Companies).create({
+          handle: "guest-blocked-role",
+          name: "Guest Blocked Role",
+          clerkUserId: "user_guest_blocked_role",
+          email: "gil@guest-blocked-role.example",
+          userName: "Gil"
+        });
+        const share = (decodes?: string) =>
+          api.addGuest({
+            params: { patchId: created.patchId },
+            query: decodes === undefined ? {} : { integrations: decodes },
+            payload: new GuestRequest({ email: guest.user.email }),
+            responseMode: "response-only"
+          });
+        const words =
+          "Guests can't open this patch. It uses models/guest-blocked, which blocks guests.";
+
+        // A CLI that decodes roles gets the reason, as for any connection.
+        const named = yield* share(integrations.join(","));
+        assert.strictEqual(named.status, 422);
+        const reasoned = yield* named.json;
+        expect(reasoned).toMatchObject({
+          ok: false,
+          code: "guests_unavailable",
+          reason: { code: "connection_blocked", integration: "models", handle: "guest-blocked" }
+        });
+        // Which release 45's CLI can't read, so it never gets that: it names nothing, and a newer
+        // CLI that leaves out models is the same. Each reads the words as any 400.
+        assert.isTrue(
+          Exit.isFailure(Schema.decodeUnknownExit(Release45.GuestsUnavailable)(reasoned))
+        );
+        for (const decodes of [undefined, Release45.integrations.join(",")]) {
+          const older = yield* share(decodes);
+          assert.strictEqual(older.status, 400, String(decodes));
+          const body = Schema.decodeUnknownSync(BadRequest)(yield* older.json);
+          assert.include(body.error, words);
+        }
+        // A value that isn't one valid list names nothing, so it reads as an older CLI's request,
+        // and a patch with no connection is shared whatever the value.
+        const plain = yield* api.publish({
+          payload: yield* consumingRequest({
+            html: html("Plain sorter"),
+            manifest: { ...Fixtures.manifest, name: "plain-sorter" }
+          })
+        });
+        for (const values of IntegrationsQuery.malformed) {
+          const raw = yield* rawClient(uploader, values);
+          const blocked = yield* raw.addGuest({
+            params: { patchId: created.patchId },
+            query: {},
+            payload: new GuestRequest({ email: guest.user.email }),
+            responseMode: "response-only"
+          });
+          assert.strictEqual(blocked.status, 400, values.join("&"));
+          assert.include(Schema.decodeUnknownSync(BadRequest)(yield* blocked.json).error, words);
+          const shared = yield* raw.addGuest({
+            params: { patchId: plain.patchId },
+            query: {},
+            payload: new GuestRequest({ email: guest.user.email }),
+            responseMode: "response-only"
+          });
+          assert.strictEqual(shared.status, 200, values.join("&"));
+        }
+        assert.deepStrictEqual(
+          (yield* api.listGuests({ params: { patchId: created.patchId } })).guests,
+          []
+        );
+
+        // An owner the role's audience no longer admits is still refused, and told no role's
+        // name, even naming models.
+        const unnamed = `Guests can't open this patch. ${GuestGrants.unnamedBlock}`;
+        const team = yield* (yield* Teams.Teams).create({
+          companyId: admin.company.id,
+          actorId: admin.user.id,
+          name: "Blocked role builders"
+        });
+        yield* store.setAudience({
+          ...who,
+          id: role.id,
+          audience: { kind: "teams", teamIds: [team.id] },
+          acknowledged: true
+        });
+        for (const decodes of [integrations.join(","), undefined]) {
+          const outside = yield* share(decodes);
+          assert.strictEqual(outside.status, 400, String(decodes));
+          const said = yield* outside.json;
+          assert.deepStrictEqual(Schema.decodeUnknownSync(BadRequest)(said), {
+            ok: false,
+            error: unnamed
+          });
+          assert.notInclude(JSON.stringify(said), "guest-blocked");
+          assert.notInclude(JSON.stringify(said), "models");
+        }
+        // With Models off the role still blocks guests, and nobody, an admin included, is told
+        // its name.
+        const off = yield* SqlConnectionStore.make.pipe(
+          Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({})))
+        );
+        const grants = yield* GuestGrants.make.pipe(
+          Effect.provideService(ConnectionStore.ConnectionStore, off)
+        );
+        for (const actor of [
+          { userId: uploader.user.id, admin: false },
+          { userId: admin.user.id, admin: true }
+        ]) {
+          const refused = yield* Effect.flip(
+            grants.share({ patchId: created.patchId, actor, email: guest.user.email })
+          );
+          assert.strictEqual(refused._tag, "GuestsUnavailable");
+          assert.strictEqual(refused.message, unnamed);
+        }
+        assert.deepStrictEqual(
+          (yield* api.listGuests({ params: { patchId: created.patchId } })).guests,
+          []
+        );
+      })
+  );
+
   it.effect("refuses a role that is paused, on a paused provider, stale or not the owner's", () =>
     Effect.gen(function* () {
       const { store, who, provider, role, declaration } = yield* modelRole("refusals");
@@ -3440,22 +3598,48 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
         );
       const refused = Effect.fnUntraced(function* (
         uses: Record<string, typeof declaration>,
-        code: string
+        code: string,
+        error?: string
       ) {
         const response = yield* publish(uses);
         assert.strictEqual(response.status, code === "connection_access_denied" ? 400 : 422);
-        assert.include(yield* response.json, { code });
+        assert.include(yield* response.json, { code, ...(error === undefined ? {} : { error }) });
       });
+      // Each says which it is, as discovery does, never naming the provider.
       yield* store.changeModels({ ...who, id: role.id, change: { kind: "pause" } });
-      yield* refused({ triage: declaration }, "connection_not_connected");
+      yield* refused(
+        { triage: declaration },
+        "connection_not_connected",
+        "A model role it declares is paused. Ask a company administrator to resume it at /settings/integrations/models."
+      );
       yield* store.changeModels({ ...who, id: role.id, change: { kind: "resume" } });
       const resumed = {
         ...declaration,
         revision: (yield* store.get(who.companyId, role.id)).metadataRevision
       };
+      // A role whose own state is fine says its provider is paused, and where it's resumed.
       yield* store.changeModels({ ...who, id: provider.id, change: { kind: "pause" } });
-      yield* refused({ triage: resumed }, "connection_not_connected");
+      yield* refused(
+        { triage: resumed },
+        "connection_not_connected",
+        "A model role it declares is on a paused model provider. Ask a company administrator to resume the provider at /settings/integrations/models."
+      );
       yield* store.changeModels({ ...who, id: provider.id, change: { kind: "resume" } });
+      // A release that doesn't know the provider's integration can't reach it.
+      const earlier = yield* SqlConnectionStore.knowing([
+        "postgres",
+        "posthog",
+        "pidgeon",
+        "attio",
+        "imap",
+        "github",
+        "models"
+      ]);
+      const unknown = yield* Effect.flip(earlier.resolveProviders(who.companyId, [role.id]));
+      assert.strictEqual(
+        unknown.message,
+        "A model role it declares has a model provider that isn't available on this server."
+      );
       yield* refused({ triage: { ...resumed, revision: resumed.revision + 1 } }, "stale_generated");
       const team = yield* (yield* Teams.Teams).create({
         companyId: admin.company.id,
@@ -3468,6 +3652,36 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
         audience: { kind: "teams", teamIds: [team.id] }
       });
       yield* refused({ triage: resumed }, "connection_access_denied");
+
+      // To an owner outside its audience a paused role reads exactly as a missing one, in the
+      // words every paused or missing connection gets.
+      const answered = Effect.fnUntraced(function* (uses: Record<string, typeof declaration>) {
+        const response = yield* publish(uses);
+        return { status: response.status, body: yield* response.json };
+      });
+      yield* store.changeModels({ ...who, id: role.id, change: { kind: "pause" } });
+      const pausedOutside = yield* answered({ triage: resumed });
+      assert.deepStrictEqual(
+        pausedOutside,
+        yield* answered({ triage: { ...resumed, id: "conn_gone" } })
+      );
+      assert.strictEqual(pausedOutside.status, 422);
+      assert.include(pausedOutside.body, {
+        code: "connection_not_connected",
+        error: "This connection is paused. Ask a company administrator to resume it."
+      });
+      // An owner its audience admits is told the role is paused.
+      yield* (yield* Teams.Teams).setMemberships({
+        companyId: admin.company.id,
+        actorId: admin.user.id,
+        teamId: team.id,
+        add: [uploader.user.id]
+      });
+      yield* refused(
+        { triage: resumed },
+        "connection_not_connected",
+        "A model role it declares is paused. Ask a company administrator to resume it at /settings/integrations/models."
+      );
     })
   );
 

@@ -2190,7 +2190,24 @@ export const make = Effect.gen(function* () {
       if (isConnectionDeclaration(declaration)) {
         if (declaration.kind === "models") roles.push(declaration.id);
         // Resolving refuses a connection that isn't there; one gone since can't be built with.
-        yield* connections.resolve(companyId, declaration);
+        // That a role is paused is said only to an owner its audience admits; anyone else is told
+        // what a paused or missing connection always says.
+        yield* connections.resolve(companyId, declaration).pipe(
+          Effect.catchTags({
+            ConnectionNotConnected: (refused) =>
+              refused.role !== "paused"
+                ? Effect.fail(refused)
+                : Effect.flatMap(
+                    connections
+                      .canUse(companyId, declaration.id, ownerUserId)
+                      .pipe(Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(false) })),
+                    (admitted) =>
+                      Effect.fail(
+                        admitted ? refused : new ConnectionStore.ConnectionNotConnected({})
+                      )
+                  )
+          })
+        );
         if (
           !(yield* connections
             .canUse(companyId, declaration.id, ownerUserId)

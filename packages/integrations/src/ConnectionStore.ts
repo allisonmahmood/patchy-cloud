@@ -12,6 +12,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import type { SqlError } from "effect/sql/SqlError";
 import type * as CredentialKeys from "./CredentialKeys.js";
 import type * as PidgeonLedger from "./pidgeon/Ledger.js";
 import * as ImapSource from "./imap/Source.js";
@@ -70,13 +71,29 @@ export const ModelProvider = Schema.Struct({
   createdBy: Schema.String
 });
 export type ModelProvider = typeof ModelProvider.Type;
-/** A model call's role, provider and owner authority, as `modelCall` read them together. */
-export interface ModelCall {
+/** A model call's role, provider and builder authority, as `modelCall` read them together. */
+export interface ModelRead {
   readonly role: ModelsConnection;
   readonly provider: ModelProvider | undefined;
-  readonly ownerCanUse: boolean;
+  /** Whether the call's builder may build with the role: the patch's owner, or dev's person. */
+  readonly builderCanUse: boolean;
+  /** A `patchy dev` call's machine key still authenticates its person. */
+  readonly credential?: true;
   readonly key?: Redacted.Redacted<string>;
 }
+/**
+ * What `modelCall` read: the role and the rest, or, for a `patchy dev` call whose machine key no
+ * longer authenticates its person, only that, whatever became of the role or its key.
+ */
+export type ModelCall = ModelRead | { readonly credential: false };
+/**
+ * Whose authority a model call rests on: a published call's patch, by its current owner, or a
+ * `patchy dev` call's person, the one its machine token identifies, with the read of whether that
+ * token still authenticates them, run inside the same snapshot as everything else.
+ */
+export type ModelBuilder =
+  | { readonly patchId: string }
+  | { readonly userId: string; readonly credential: Effect.Effect<boolean, SqlError> };
 /** Where a connection reads, in its integration's terms; credentials of one target share it. */
 export type Target = {
   readonly [C in Connection as C["integration"]]: Pick<C, "integration" | "display">;
@@ -108,12 +125,27 @@ export class ConnectionNotFound extends Schema.TaggedError<ConnectionNotFound>()
 }
 export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConnected>()(
   "ConnectionNotConnected",
-  {}
+  {
+    /**
+     * Why a model role can't serve, as discovery says: paused itself, its provider paused, or its
+     * provider of an integration this release doesn't know. The provider is never named.
+     */
+    role: Schema.optionalKey(Schema.Literals(["paused", "provider paused", "provider unavailable"]))
+  }
 ) {
   readonly code = "connection_not_connected";
   readonly status = 409;
   override get message() {
-    return "This connection is paused. Ask a company administrator to resume it.";
+    switch (this.role) {
+      case "paused":
+        return "A model role it declares is paused. Ask a company administrator to resume it at /settings/integrations/models.";
+      case "provider paused":
+        return "A model role it declares is on a paused model provider. Ask a company administrator to resume the provider at /settings/integrations/models.";
+      case "provider unavailable":
+        return "A model role it declares has a model provider that isn't available on this server.";
+      case undefined:
+        return "This connection is paused. Ask a company administrator to resume it.";
+    }
   }
 }
 export class StaleGenerated extends Schema.TaggedError<StaleGenerated>()("StaleGenerated", {}) {
@@ -285,7 +317,7 @@ export class ConnectionAdministrationDenied extends Schema.TaggedError<Connectio
   readonly code = "access_denied";
   readonly status = 403;
   override get message() {
-    return "Only an admin can change connection audiences.";
+    return "Only an admin can make this change.";
   }
 }
 /**
@@ -294,7 +326,12 @@ export class ConnectionAdministrationDenied extends Schema.TaggedError<Connectio
  */
 export class ConnectionCutsOff extends Schema.TaggedError<ConnectionCutsOff>()(
   "ConnectionCutsOff",
-  { patches: Schema.Array(Schema.String) }
+  {
+    /** By name, as the warning shows them. */
+    patches: Schema.Array(Schema.String),
+    /** By id, as a confirmation names them: a name can pass to another patch. */
+    ids: Schema.Array(Schema.String)
+  }
 ) {
   readonly code = "connection_cuts_off";
   readonly status = 409;
@@ -320,14 +357,97 @@ export class ProviderInUse extends Schema.TaggedError<ProviderInUse>()("Provider
   readonly code = "provider_in_use";
   readonly status = 409;
   override get message() {
-    return `${this.roles.map((role) => `models/${role}`).join(", ")} use this provider, so it can't be deleted. Map them to another provider or delete them first, or pause it instead.`;
+    const one = this.roles.length === 1;
+    return `${this.roles.map((role) => `models/${role}`).join(", ")} ${one ? "uses" : "use"} this provider, so it can't be deleted. Map ${one ? "it" : "them"} to another provider or delete ${one ? "it" : "them"} first, or pause the provider instead.`;
   }
 }
-export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("InvalidModelId", {}) {
+/** A model id no provider names a model by, or not as the role's provider does. */
+export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("InvalidModelId", {
+  provider: Schema.optionalKey(Models.Provider),
+  /** Why, on a provider whose rule says more than an id's form (`Models.ineligible`). */
+  reason: Schema.optionalKey(Schema.Literals(["form", "search", "openrouter", "router"]))
+}) {
   readonly code = "invalid_model_id";
   readonly status = 400;
   override get message() {
-    return "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
+    if (this.provider !== "openrouter")
+      return "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
+    if (this.reason === "openrouter")
+      return "Names under openrouter/ are OpenRouter's own routers and tools, and a role needs a provider's model. Map it by the model's author and slug, as in openai/gpt-5-mini.";
+    if (this.reason === "router")
+      return "A role needs one model, not a router: a router such as openai/auto picks a different model for each call. Map the role to the model itself, by its author and slug, as in openai/gpt-5-mini.";
+    if (this.reason === "search")
+      return "Use the model without :online, the variant that adds a web search to every call.";
+    return "Use the model's id as OpenRouter names it, its author and slug, as in openai/gpt-5-mini.";
+  }
+}
+/**
+ * Credentials a provider doesn't take, refused before anything is kept or sent (`form`): a key no
+ * request header can carry, such as none or one with a space; an Azure OpenAI resource named other
+ * than Azure names one, or a host typed in its place; for Amazon Bedrock, anything but a region in
+ * AWS's form, an access key id and a secret access key. Or, for Bedrock, a temporary key from AWS
+ * STS rather than a long-term one (`temporary`). `value` is the one at fault, for its field.
+ */
+export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProviderCredentials>()(
+  "InvalidProviderCredentials",
+  {
+    provider: Models.Provider,
+    reason: Schema.Literals(["form", "temporary"]),
+    value: Schema.Literals(["key", "resource", "region", "accessKeyId", "secretAccessKey"])
+  }
+) {
+  readonly code = "invalid_credentials";
+  readonly status = 400;
+  override get message() {
+    if (this.provider === "azure-openai")
+      return "Give the Azure OpenAI resource's name, as in https://<name>.openai.azure.com: 2 to 64 letters, digits and hyphens, starting and ending with a letter or digit, never a host. Then one of the resource's keys, with no spaces.";
+    if (this.provider !== "bedrock")
+      return "Paste the key as the provider shows it: up to 512 characters, with no spaces.";
+    return this.reason === "temporary"
+      ? "Amazon Bedrock needs an IAM user's long-term access key, whose id starts with AKIA. This one starts with ASIA, a temporary key from AWS STS, which needs a session token Patchy doesn't take."
+      : "Amazon Bedrock takes an AWS region code such as us-east-1, never a host, and an IAM user's access key id and secret access key.";
+  }
+}
+/**
+ * A model its provider doesn't document for the role's kind, where it lists them, such as a
+ * decision role on OpenAI with anything but the model its decisions take.
+ */
+export class ModelNotServed extends Schema.TaggedError<ModelNotServed>()("ModelNotServed", {
+  kind: ModelRoleKind,
+  models: Schema.Array(Schema.String)
+}) {
+  readonly code = "model_not_served";
+  readonly status = 400;
+  override get message() {
+    return `A ${this.kind} role on this provider takes ${this.models.join(" or ")}.`;
+  }
+}
+/**
+ * A new key for another Azure OpenAI resource or Bedrock region than the provider's own: its roles
+ * would send their input somewhere new without anyone choosing that, so it is another provider.
+ */
+export class ProviderDestinationFixed extends Schema.TaggedError<ProviderDestinationFixed>()(
+  "ProviderDestinationFixed",
+  { value: Schema.Literals(["resource", "region"]), name: Schema.String }
+) {
+  readonly code = "provider_destination_fixed";
+  readonly status = 409;
+  override get message() {
+    return `Replace key keeps this provider on its ${this.value}, ${this.name}. To use another ${this.value}, connect it as a new provider and move its roles there.`;
+  }
+}
+/**
+ * A provider whose stored credentials don't say which Azure OpenAI resource or Bedrock region it
+ * calls, as an older form's might not: Replace key can't keep what it can't read, so it refuses.
+ */
+export class ProviderDestinationUnreadable extends Schema.TaggedError<ProviderDestinationUnreadable>()(
+  "ProviderDestinationUnreadable",
+  { value: Schema.Literals(["resource", "region"]) }
+) {
+  readonly code = "provider_destination_unreadable";
+  readonly status = 409;
+  override get message() {
+    return `Patchy can't read which ${this.value} this provider calls, so Replace key can't keep it. Connect it as a new provider and move its roles there.`;
   }
 }
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
@@ -393,6 +513,10 @@ export type ConnectionError =
   | ProviderInUse
   | InvalidModelId
   | RoleKindUnsupported
+  | ModelNotServed
+  | ProviderDestinationFixed
+  | ProviderDestinationUnreadable
+  | InvalidProviderCredentials
   | CredentialKeys.CredentialError
   | ProviderConnectionError;
 
@@ -455,6 +579,10 @@ export interface ProviderInput {
   readonly userId: string;
   readonly provider: Models.Provider;
   readonly handle?: string;
+  /**
+   * Its key; for Azure OpenAI, its resource's name and key as `Models.azureCredentials` seals
+   * them, and for Bedrock, its three values as `Models.bedrockCredentials` does.
+   */
   readonly credentials: Redacted.Redacted<string>;
 }
 /** A role an admin makes from its provider: its handle and kind never change. */
@@ -466,24 +594,60 @@ export interface RoleInput {
   readonly description: string;
   readonly providerId: string;
   readonly model: string;
+  /** Who may build with it, the company unless given; set with the role, so none is ever wider. */
+  readonly audience?: Audience;
+  readonly blockGuests?: boolean;
 }
 /** One change to a provider or a role. */
 export type ModelsChange =
   /** Either; pausing a provider stops every role on it, and resuming starts them again. */
   | { readonly kind: "pause" | "resume" | "delete" }
-  /** A provider's new key; a paused provider stays paused. */
+  /**
+   * A provider's new key, in the same form as on connect (Azure OpenAI's resource name or
+   * Bedrock's region with it), refused for another resource or region than its own; a paused
+   * provider stays paused.
+   */
   | { readonly kind: "replaceKey"; readonly credentials: Redacted.Redacted<string> }
   /**
    * A role's provider and model; patches that declare it follow from their next call. Refused
    * onto a provider that serves no role of its kind.
    */
   | { readonly kind: "remap"; readonly providerId: string; readonly model: string };
+/**
+ * An admin's Edit of a role, all of it saved together or none: `revision` is the role as the
+ * form was drawn from it (`roleForEdit`), so a save after another admin's is refused. A Save anyway
+ * names the audience and the live patches its warning showed, and confirms only those.
+ */
+export interface RoleEdit extends Identity {
+  readonly revision: string;
+  readonly providerId: string;
+  readonly model: string;
+  readonly description: string;
+  readonly audience: Audience;
+  readonly blockGuests: boolean;
+  /** What the warning it answers showed: the audience, and the live patches it stops, by id. */
+  readonly acknowledged?: { readonly audience: Audience; readonly ids: ReadonlyArray<string> };
+}
+/** A role as its Edit is drawn: its audience, and the revision a save names. */
+export interface RoleForEdit {
+  readonly role: ModelsConnection;
+  readonly audience: Audience;
+  readonly revision: string;
+}
 /** A provider's or role's change, as its commit reports it. */
 export interface ModelsChanged {
   readonly id: string;
   readonly integration: Models.Provider | "models";
+  /** `edited` is a role's Edit that kept its mapping: its description, audience or guests. */
   readonly change:
-    "connected" | "created" | "paused" | "resumed" | "deleted" | "key_replaced" | "remapped";
+    | "connected"
+    | "created"
+    | "paused"
+    | "resumed"
+    | "deleted"
+    | "key_replaced"
+    | "remapped"
+    | "edited";
   /**
    * The live patches whose next call the change reaches, by name. A pause or resume names those
    * whose role it makes unavailable or available again: a provider's, those of its roles that
@@ -500,7 +664,8 @@ export type ModelsReport = (changed: ModelsChanged) => Effect.Effect<void>;
  * Callers authorize company membership and admin actions before entering this service. Its
  * connection reads and changes reach only the public integrations it knows, never a provider. A
  * role, while Models is on, is read, described, given an audience and blocked to guests as any
- * connection is; it is made, remapped, paused, resumed and deleted only by the Models methods.
+ * connection is; it is made, edited, remapped, paused, resumed and deleted only by the Models
+ * methods, each of which also rechecks its actor as an active admin under the company's lock.
  */
 export class ConnectionStore extends Context.Service<
   ConnectionStore,
@@ -703,28 +868,67 @@ export class ConnectionStore extends Context.Service<
     /**
      * What a model call is checked against, read together from one snapshot: the role, its
      * provider as this release reads it (none when it doesn't know its integration), whether the
-     * patch's current owner may build with the role, and, with `key`, the provider's key from
-     * that same read, decrypted for the one call about to be sent and never kept past it.
+     * call's builder may build with the role, and, with `key` for a builder who may, the
+     * provider's key from that same read, decrypted for the one call about to be sent and never
+     * kept past it.
      */
-    readonly modelCall: (input: {
-      readonly companyId: string;
-      readonly patchId: string;
-      readonly roleId: string;
-      readonly key: boolean;
-    }) => Effect.Effect<ModelCall, ConnectionError>;
-    /** Keeps a provider's key, sealed as every connection's credentials are. Nothing is called. */
+    readonly modelCall: (
+      input: {
+        readonly companyId: string;
+        readonly roleId: string;
+        readonly key: boolean;
+      } & ModelBuilder
+    ) => Effect.Effect<ModelCall, ConnectionError>;
+    /**
+     * Keeps a provider's key, sealed as every connection's credentials are, once they are in its
+     * provider's form (`Models.credentialsProblem`). Nothing is called.
+     */
     readonly connectProvider: (
       input: ProviderInput,
       report?: ModelsReport
     ) => Effect.Effect<ModelProvider, ConnectionError>;
     /**
-     * A role on one of the company's providers, connected, for the company's builders; refused
-     * on a provider that serves no role of its kind.
+     * A role on one of the company's providers, connected, with its audience and guest block from
+     * the start; refused on a provider that serves no role of its kind, and for teams that aren't
+     * the company's.
      */
     readonly createRole: (
       input: RoleInput,
       report?: ModelsReport
     ) => Effect.Effect<ModelsConnection, ConnectionError>;
+    /**
+     * The live patches a Pause of this provider or role would stop, by the rule its change
+     * reports: none for one paused already; a provider's, those of its roles not paused
+     * themselves; a role's, its own while its provider serves it.
+     */
+    readonly pauseReaches: (
+      companyId: string,
+      id: string
+    ) => Effect.Effect<ReadonlyArray<string>, ConnectionError>;
+    /**
+     * Where a provider's calls go that Replace key keeps, its Azure OpenAI resource or Bedrock
+     * region, for its dialog to show; none for one whose key alone decides. Never its key.
+     */
+    readonly providerDestination: (
+      companyId: string,
+      id: string
+    ) => Effect.Effect<Models.Destination | undefined, ConnectionError>;
+    /** A role as its Edit is drawn, with the revision a save of that form names. */
+    readonly roleForEdit: (
+      companyId: string,
+      id: string
+    ) => Effect.Effect<RoleForEdit, ConnectionError>;
+    /**
+     * An admin's Edit of a role, in one transaction under the company's, the role's and both
+     * providers' locks, refused whole for anything it would refuse: a stale form, a provider
+     * gone or of another kind, a team that isn't the company's, an audience that cuts off live
+     * patches unless confirmed for exactly those. Reported once, as `remapped` when its mapping
+     * moved and `edited` otherwise; a save that changes nothing reports nothing.
+     */
+    readonly editRole: (
+      input: RoleEdit,
+      report?: ModelsReport
+    ) => Effect.Effect<ModelsConnection, ConnectionError | ConnectionCutsOff>;
     /**
      * Changes a provider or a role under its lock and answers what it reaches. Deleting a provider
      * is refused while a role points at it, and a role while a stored version declares it, as for

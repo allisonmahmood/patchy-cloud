@@ -320,8 +320,9 @@ const prewarmMetrics = {
 /**
  * One model call as the host saw it: the role, its provider record and type, the model, the
  * call's kind and door, whether a request was dispatched (absent when that's unknown), how long it
- * waited for admission, and what the provider counted. Never the instructions, the input, the
- * questions or the answer.
+ * waited for admission, what the provider counted, and, for a refusal whose provider tells its
+ * stops apart, which one it was (`outcomeDetail`, such as Bedrock's `guardrail_intervened`).
+ * Never the instructions, the input, the questions or the answer.
  */
 const modelFields = {
   roleId: Schema.optionalKey(Schema.String),
@@ -333,7 +334,8 @@ const modelFields = {
   sent: Schema.optionalKey(Schema.Boolean),
   admissionWaitMs: Schema.optionalKey(Schema.Number),
   inputTokens: Schema.optionalKey(Schema.NullOr(Schema.Number)),
-  outputTokens: Schema.optionalKey(Schema.NullOr(Schema.Number))
+  outputTokens: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  outcomeDetail: Schema.optionalKey(Schema.Literals(["guardrail_intervened", "content_filtered"]))
 };
 
 const integrationFields = {

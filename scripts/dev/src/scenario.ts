@@ -221,9 +221,13 @@ export const ModelRole = Schema.Struct({
   handle: Slug,
   kind: Schema.Literals(["decision", "text"]),
   description: Schema.NonEmptyString,
-  /** The provider it's mapped to, OpenAI when left out; only OpenAI decides. */
+  /** The provider it's mapped to, OpenAI when left out; Anthropic and Bedrock don't decide. */
   provider: Schema.optionalKey(Models.Provider),
-  /** The model id it's mapped to: a decision role's must be `gpt-6-luna`, the one that decides. */
+  /**
+   * The model id it's mapped to: on OpenAI a decision role's must be `gpt-6-luna`, the one that
+   * decides; on Azure OpenAI it is a deployment's name, any the admin chose; on OpenRouter its
+   * author and slug, as the store takes it.
+   */
   model: Schema.NonEmptyString
 });
 export type ModelRole = typeof ModelRole.Type;
@@ -423,8 +427,29 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
     return yield* invalid(
       `models/${unserved.handle} is a ${unserved.kind} role on ${unserved.provider}, which has no ${unserved.kind} models.`
     );
+  // `up` writes roles straight into the database, so the store's rule for an OpenRouter model is
+  // checked here; other providers' ids load as they always have.
+  for (const role of scenario.models ?? []) {
+    if (role.provider !== "openrouter") continue;
+    const unmapped = Models.ineligible(role.provider, role.model);
+    if (unmapped !== undefined)
+      return yield* invalid(
+        `models/${role.handle} names ${role.model}, ${
+          {
+            form: `which isn't how ${role.provider} names a model.`,
+            search: "with :online, the variant that adds a web search to every call.",
+            openrouter:
+              "one of OpenRouter's own routers and tools under openrouter/: a role needs a provider's model.",
+            router: "a router: a role needs one model, not a router."
+          }[unmapped]
+        }`
+      );
+  }
   const deciding = (scenario.models ?? []).find(
-    (role) => role.kind === "decision" && role.model !== "gpt-6-luna"
+    (role) =>
+      role.kind === "decision" &&
+      (role.provider ?? "openai") === "openai" &&
+      role.model !== "gpt-6-luna"
   );
   if (deciding !== undefined)
     return yield* invalid(
