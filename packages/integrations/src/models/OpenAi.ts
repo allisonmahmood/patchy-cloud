@@ -365,10 +365,16 @@ export const deciding =
  * OpenAI's adapter over the process's HTTP client, at `origin`. A published call passes the
  * host's admission queue before it gets here.
  */
-// ---------- the key's check, its models, and a model by id ----------
+// ---------- the key's check and its models ----------
 
-/** `GET /v1/models` as read: the ids of the models the key can use. */
-const ModelList = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
+/**
+ * `GET /v1/models` as read: its list envelope and the ids of the models the key can use; an
+ * answer without the envelope isn't one it documents.
+ */
+const ModelList = Schema.Struct({
+  object: Schema.Literal("list"),
+  data: Schema.Array(Schema.Struct({ id: Schema.String }))
+});
 const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
 /** The scope listing models needs, as OpenAI's roles and permissions guide names it. */
 const MODEL_READ = "api.model.read";

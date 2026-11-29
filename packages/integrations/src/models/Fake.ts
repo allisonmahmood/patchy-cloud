@@ -65,8 +65,9 @@
  * - `[fake:forbidden]`: a 403: OpenAI's unsupported country, Anthropic's `permission_error`,
  *   Azure's network rules, and OpenRouter's key read refused at the global address.
  * - `[fake:management]` and `[fake:regional]`: an OpenRouter management key, and one whose
- *   guardrails leave out the global region; `[fake:paged]`: its list of models in pages.
- * - `[fake:bare]`: Azure's list and OpenRouter's key read without their documented fields.
+ *   guardrails leave out the global region.
+ * - `[fake:bare]`: OpenAI's and Azure's lists and OpenRouter's key read without their documented
+ *   fields.
  * - On OpenAI, `[fake:scope]` and `[fake:unscoped]`: a 401 for a key without a scope, with the
  *   code `missing_scope` and with none, its words naming the scope; `[fake:coded]`: those words
  *   under another code; `[fake:vague]`: words of permissions naming no scope, under no code;
@@ -1300,7 +1301,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                   }
                 });
               }
-              // The models the key may reach, by output modality, whole or by page.
+              // The models the key may reach, by output modality.
               if (req.method === "GET" && url.startsWith("/api/v1/models/user")) {
                 const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
                 const listed =
@@ -1315,10 +1316,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                     endpoints
                   })),
                   total_count: listed.length,
-                  links: {
-                    next:
-                      mode === "paged" ? "https://openrouter.ai/api/v1/models/user?offset=2" : null
-                  }
+                  links: { next: null }
                 });
               }
               if (req.method === "POST" && req.url === "/api/v1/chat/completions")
@@ -1357,7 +1355,14 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                   ? decided()
                   : reply(404, { error: { code: "404", message: "Resource not found" } });
             if (req.method === "GET" && url === "/v1/models")
-              return reply(200, mode === "mismatch" ? { data: "none" } : listOf(openaiModels));
+              return reply(
+                200,
+                mode === "mismatch"
+                  ? { data: "none" }
+                  : mode === "bare"
+                    ? { data: listOf(openaiModels).data }
+                    : listOf(openaiModels)
+              );
             if (req.method === "POST" && req.url === "/v1/decisions") {
               if (body.model !== "gpt-6-luna")
                 return reply(400, {

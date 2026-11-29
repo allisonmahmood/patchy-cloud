@@ -134,6 +134,7 @@ describe("a provider key's check and suggestions", () => {
           "couldn't be reached"
         ],
         ["openai", Redacted.make("sk-[fake:mismatch]"), "unavailable", 200, "didn't answer as"],
+        ["openai", Redacted.make("sk-[fake:bare]"), "unavailable", 200, "didn't answer as"],
         ["anthropic", Redacted.make("sk-ant-[fake:key]"), "key", 401, "Anthropic doesn't accept"],
         ["anthropic", Redacted.make("sk-ant-[fake:forbidden]"), "permission", 403, "may not list"],
         ["anthropic", Redacted.make("sk-ant-[fake:overloaded]"), "unavailable", 529, "reached"],

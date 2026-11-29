@@ -303,16 +303,12 @@ const versioned: Wire.Credential = (request, key) =>
   );
 
 /**
- * Anthropic's codes, from its errors page: a 402 is billing, a 403 the key's permission, and an
- * organization Anthropic has put on hold answers 400 with its own code. Its spend cap on a 429 is
- * the reading's own.
+ * Anthropic's codes, from its errors page: a 403 is the key's permission, and an organization
+ * Anthropic has put on hold answers 400 with its own code. Its billing (a 402) and its spend cap
+ * on a 429 are the reading's own, read before these.
  */
 const reads: Check.Reads = (status, error) =>
-  status === 402
-    ? "quota"
-    : status === 400 && error?.code === "organization_on_hold"
-      ? "access"
-      : undefined;
+  status === 400 && error?.code === "organization_on_hold" ? "access" : undefined;
 
 /**
  * The check, which spends nothing: List Models (`GET /v1/models`, as many as one page holds),

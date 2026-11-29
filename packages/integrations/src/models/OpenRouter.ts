@@ -544,7 +544,7 @@ const providerAnswer = (
  * OpenRouter's adapter over the process's HTTP client, at `origin`. A published call passes the
  * host's admission queue before it gets here.
  */
-// ---------- the key's check, its models, and a model by id ----------
+// ---------- the key's check and its models ----------
 
 const unused = () => ({ inputTokens: null, outputTokens: null });
 /**
@@ -575,20 +575,10 @@ const keyRead: Wire.Reading<typeof KeyData.Type> = {
   envelope: (body) => Option.getOrUndefined(decodeKeyData(body)),
   usage: unused
 };
-/**
- * `GET /api/v1/models/user` as read: each model's id, canonical slug and the paths that serve it,
- * and the next page's link, null on the last.
- */
+/** `GET /api/v1/models/user` as read: each model's id and the paths that serve it. */
 const UserModels = Schema.Struct({
   data: Schema.Array(
-    Schema.Struct({
-      id: Schema.String,
-      canonical_slug: Schema.optionalKey(Schema.NullOr(Schema.String)),
-      endpoints: Schema.optionalKey(Schema.Unknown)
-    })
-  ),
-  links: Schema.optionalKey(
-    Schema.NullOr(Schema.Struct({ next: Schema.optionalKey(Schema.NullOr(Schema.String)) }))
+    Schema.Struct({ id: Schema.String, endpoints: Schema.optionalKey(Schema.Unknown) })
   )
 });
 const decodeUserModels = Schema.decodeUnknownOption(Schema.fromJsonString(UserModels));
