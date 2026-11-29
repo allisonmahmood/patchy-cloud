@@ -4,7 +4,7 @@ import { readHandlers } from "./DevReadHandlers.js";
 import { attioWire, posthogWire, githubWire } from "@patchy/api";
 import * as GithubOperations from "./github/Operations.js";
 import * as AttioOperations from "./attio/Operations.js";
-import { liveDevRows, encodeRecent } from "@patchy/api";
+import { liveDevRows, encodeRecent, pidgeonWire } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
 // @effect-diagnostics nodeBuiltinImport:off -- A stub answers on a real socket, as a proxy would.
 import { createHash } from "node:crypto";
@@ -46,10 +46,12 @@ import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as CredentialKeys from "./CredentialKeys.js";
 import * as DevDoor from "./DevDoor.js";
+import * as Call from "./Call.js";
 import * as DevHandlers from "./DevHandlers.js";
 import * as DevReads from "./DevReads.js";
 import * as PidgeonDev from "./pidgeon/Dev.js";
 import * as PidgeonOperations from "./pidgeon/Operations.js";
+import type * as PidgeonSource from "./pidgeon/Source.js";
 import * as PostgresSource from "./postgres/Source.js";
 import * as ImapDev from "./imap/Dev.js";
 import * as ImapSessions from "./imap/Sessions.js";
@@ -1127,18 +1129,57 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           args: { padding: "x".repeat(registry["runtime.github.bytes"].default + 1) }
         });
         assert.strictEqual(oversized.status, 413);
+        // An operation no wire table has: its name is the caller's, so it is never a dimension.
+        const unknown = yield* door({
+          op: "acmepayroll.EmployeeName",
+          connection: { id: desks.support.id, handle: desks.support.handle },
+          args: {}
+        });
+        assert.strictEqual(unknown.status, 400);
+        // The attachment route serves only staging, so its oversized body is still that call.
+        const url = `${yield* origin}/api/connections/dev-attachment`;
+        const attachment = yield* Effect.promise(async (signal) => {
+          const response = await fetch(url, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${DEV_SEED.token}`,
+              "content-type": "application/json"
+            },
+            body: JSON.stringify({
+              op: "imap.stageAttachment",
+              connection: { id: desks.support.id, handle: desks.support.handle },
+              args: { padding: "x".repeat(registry["runtime.imap.bytes"].default + 1) }
+            }),
+            signal
+          });
+          return response.status;
+        });
+        assert.strictEqual(attachment, 413);
         const recorded = yield* Effect.gen(function* () {
           while (true) {
             const found = integrationEvents
               .slice(before)
               .filter((event) => event.type === "integration" && event.door === "dev");
-            if (found.length >= 3) return found;
+            if (found.length >= 5) return found;
             yield* Effect.sleep("10 millis");
           }
         }).pipe(Effect.timeout("1 second"));
-        assert.lengthOf(recorded, 3);
+        assert.lengthOf(recorded, 5);
         assert.deepInclude(recorded[2], {
           operation: "github.listRepos",
+          outcome: "failure",
+          code: "too_large"
+        });
+        assert.deepInclude(recorded[3], {
+          integration: "unknown",
+          operation: "unknown",
+          outcome: "failure",
+          code: "invalid_request"
+        });
+        assert.notInclude(JSON.stringify(recorded[3]), "acmepayroll");
+        assert.deepInclude(recorded[4], {
+          integration: "imap",
+          operation: "imap.stageAttachment",
           outcome: "failure",
           code: "too_large"
         });
@@ -1486,6 +1527,68 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             Effect.provideService(Binding.Binding, local(desks, yield* Clock.currentTimeMillis))
           );
         assert.deepStrictEqual(seen, [{ operation: "threads.update", input }]);
+      })
+    );
+
+    it.effect("a simulated write decodes a transforming input codec exactly once", () =>
+      Effect.gen(function* () {
+        const seen: unknown[] = [];
+        const definition = PidgeonOperations.callDefinition;
+        const input = Schema.Struct({
+          operation: Schema.Literal("threads.update"),
+          input: Schema.Struct({ id: Schema.String, status: Schema.Literal("waiting") }),
+          attempt: Schema.NumberFromString
+        });
+        const wire = {
+          ...pidgeonWire,
+          operations: {
+            ...pidgeonWire.operations,
+            write: {
+              ...pidgeonWire.operations.write,
+              input,
+              guest: Schema.Struct({ connection: Schema.String, ...input.fields })
+            }
+          }
+        };
+        const transforming: Call.Integration<
+          typeof wire,
+          PidgeonOperations.Connection,
+          PidgeonSource.Credentials,
+          PidgeonOperations.Sender,
+          PidgeonOperations.Failure,
+          PidgeonOperations.Needs,
+          PidgeonSource.Source,
+          PidgeonSnapshot
+        > = {
+          ...definition,
+          wire,
+          operations: {
+            ...definition.operations,
+            write: Call.write({
+              output: Schema.Json,
+              run: () => Effect.die("A dev write is only simulated."),
+              failure: definition.operations.write.failure,
+              recent: definition.operations.write.recent,
+              simulate: (_snapshot, args) => Effect.sync(() => seen.push(args)).pipe(Effect.as({}))
+            })
+          }
+        };
+        const handlers = yield* DevHandlers.handlers(transforming, {
+          instance: { apiUrl: yield* origin, token: Option.none() },
+          connections: {
+            support: { declaration: desks.support, snapshot: snapshot(support.email, "send") }
+          },
+          writable: (found) => found.access === "send",
+          notDeclared: () => new PidgeonOperations.ConnectionNotDeclared({}),
+          simulated: () => Effect.void
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+        const update = { id: "thr_1", status: "waiting" };
+        yield* handlers["pidgeon.write"]
+          .run({ connection: "support", operation: "threads.update", input: update, attempt: "2" })
+          .pipe(
+            Effect.provideService(Binding.Binding, local(desks, yield* Clock.currentTimeMillis))
+          );
+        assert.deepStrictEqual(seen, [{ operation: "threads.update", input: update, attempt: 2 }]);
       })
     );
 

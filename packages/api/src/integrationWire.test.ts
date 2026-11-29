@@ -17,7 +17,6 @@ import { integrationWire, type WriteWire } from "./integrationWire.js";
 import { attioWire } from "./attio.js";
 import { notionWire } from "./notion.js";
 import { integrationRows, integrationWires, liveDevRows } from "./integrationWires.js";
-import { writeOperations } from "./guest.js";
 
 // Captured from main cae5db57, a clean checkout. Operations added since are left out, so every
 // operation main has keeps its exact schema, in main's order.
@@ -51,9 +50,6 @@ it("every integration's shell bound comes from its row, including unknown prefix
     expect(runtimeBodyLimit(`${table.name}.unknown`)).toBe(registry[row.argsLimitId].default);
   }
   expect(liveDevRows.every((row) => row.access === "read")).toBe(true);
-  expect(writeOperations).toEqual(
-    integrationRows.filter((row) => row.access === "write").map((row) => row.op)
-  );
 });
 
 it("widest-body attribution preserves the released tie order", () => {

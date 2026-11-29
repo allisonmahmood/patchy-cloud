@@ -311,5 +311,9 @@ template or CLI messages helps builders. `--calibrate` checks the judges
 against labelled builds after a change to their prompts or rubrics. It needs bubblewrap, both harnesses signed
 in on this machine and Playwright's Chromium; DEVELOPMENT's **Measuring how agents build** has
 the rest. Results land in `.local/evals/<suite>/`, `scorecard.md` first.
+A model-role task names `model-roles` and gets its roles in each run's company
+where its side has Models on and sends model calls to its loopback fake; a side
+without either seeds none and says why in the run's notes, so such a task runs
+`--only-head` until a base has `patchy add models` and the `patchy-models` skill.
 
 Brightline has two admins, Allison and Robin, and seeded Design and Engineering teams. Its `design-review` page is owned by Allison and shared only with Design: Priya can open it, Marcus (Engineering only) cannot. Patch entries may name existing scenario team keys in `teams`; publication sets that audience with the first version.
