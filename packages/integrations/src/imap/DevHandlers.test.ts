@@ -6,13 +6,13 @@ import { CURRENT_RELEASE, DEV_ATTACHMENT_HEADER, WIRE_VERSION } from "@patchy/ap
 import { NodeCryptography } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
-import { Binding, Runtime } from "@patchy/runtime/core";
+import { Binding, FileStaging, Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ImapTest from "../test/imap.js";
-import * as ImapDev from "./Dev.js";
+import * as ImapOperations from "./Operations.js";
 
 /**
  * The dev daemon's side of an attachment: what a stub instance answers over the door's byte
@@ -99,10 +99,10 @@ const stage = (
 ) =>
   Effect.gen(function* () {
     const staging = ImapTest.recordingStaging(refuse);
-    const handlers = yield* ImapDev.handlers(
-      { apiUrl, token: Option.some(Redacted.make("pat_machine_key")) },
-      staging.service
-    );
+    const handlers = yield* ImapOperations.devHandlers({
+      apiUrl,
+      token: Option.some(Redacted.make("pat_machine_key"))
+    }).pipe(Effect.provideService(FileStaging.FileStaging, staging.service));
     const result = yield* handlers["imap.stageAttachment"]
       .run({ connection: "mail", ref, part: "2" })
       .pipe(
