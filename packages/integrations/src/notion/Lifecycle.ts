@@ -131,7 +131,8 @@ export const make: Effect.Effect<
       readonly keyHint: string;
       readonly encrypted?: CredentialKeys.EncryptedCredentials | undefined;
     },
-    discovered: boolean
+    discovered: boolean,
+    confirmed?: Replacement.Confirmation
   ) =>
     Effect.gen(function* () {
       const { snapshot, keyHint, encrypted } = saved;
@@ -139,6 +140,7 @@ export const make: Effect.Effect<
       return yield* sql.withTransaction(
         Effect.gen(function* () {
           yield* lock(input, current);
+          if (confirmed !== undefined) yield* Replacement.checkExpiry(confirmed);
           const revision = current.metadataRevision + 1;
           yield* writeSnapshot(input, revision, { integration: "notion", snapshot }, now);
           yield* sql`UPDATE connections SET metadata_revision = ${revision},
@@ -211,7 +213,8 @@ export const make: Effect.Effect<
       input,
       current,
       { snapshot, keyHint: NotionSource.keyHint(key), encrypted },
-      true
+      true,
+      confirmed
     );
   });
 

@@ -41,4 +41,4 @@ export const describeDetail = (
 export const columns: (sql: SqlClient.SqlClient) => Statement.Fragment = (sql) => sql``;
 
 /** Preserve this provider's released dev-door refusal wording. */
-export const devSharedAccess = false;
+export const devSharedAccess = true;
