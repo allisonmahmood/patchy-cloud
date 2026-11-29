@@ -270,12 +270,16 @@ const blockFits = (name: string, value: unknown) => {
 };
 
 /**
- * A finished answer's text, once the whole answer is what Converse's API model requires of one,
- * or undefined when it isn't: `output` set to its one member, `message`, from the assistant,
- * with a `content` list; `usage` with its three counts and any cache count it gives a count;
- * `metrics` with its latency. Each block is a union set to one member that a finished answer may
- * hold (`memberOf`, `blockFits`); `text` is read and every other member passed over. An empty
- * list is an answer with no text: the API model gives the list no minimum.
+ * A finished answer's text, or undefined when the answer isn't read as one. It checks the response
+ * envelope, each block's container and the kinds of the members the API model names: `output` set
+ * to its one member, `message`, from the assistant, with a `content` list; `usage` with its three
+ * counts and any cache count it gives a count; `metrics` with its latency; each block a union set
+ * to one member that a finished answer may hold (`memberOf`, `blockFits`). `text` is read and
+ * every other member passed over. It does not validate the insides of blocks it passes over (an
+ * image, a document, citations and the like) nor fields it doesn't read (`cacheDetails`, `trace`,
+ * `performanceConfig`, `serviceTier`), and it accepts counts up to the safe-integer limit rather
+ * than the API model's 32-bit range. An empty list is an answer with no text: the API model gives
+ * the list no minimum.
  */
 const completed = (envelope: Envelope | undefined): string | undefined => {
   const output = memberOf(envelope?.output);
