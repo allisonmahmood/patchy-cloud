@@ -8,7 +8,7 @@ The published door resolves the declared alias, checks the viewer is the princip
 
 Once the door admits a call, `Call.run` follows this order:
 
-1. Load the connection without secrets and plan against the declaration's revision when the operation requires it.
+1. Load the connection without secrets and plan against the declaration's revision when the operation requires it; checks that need no snapshot read none.
 2. Hold a place keyed by the current connection. Request APIs share a slot helper. IMAP and Postgres use their existing session pools and may repeat admission where the pools already recheck.
 3. After the wait, recheck the caller and reload the connection. Verify the integration, handle, target, place and connected status.
 4. For a write, check that the current connection allows writes.

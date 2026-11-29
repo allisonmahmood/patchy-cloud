@@ -13,7 +13,7 @@ One integration operation's service-free contract in `@patchy/api`: its input, g
 _Avoid_: handler (the runtime adapter), endpoint (the transport)
 
 **Runnable row**:
-The implementation paired with a wire row: planning, provider execution, result encoding and Recent calls parts. Every write row also supplies its offline `simulate(snapshot, input)` result. A wire row without an implementation, or a write without simulation, fails to compile.
+The implementation paired with a wire row: planning against the declaration's snapshot, or a check that needs none, provider execution, result encoding and Recent calls parts. Every write row also supplies its offline `simulate(snapshot, input)` result. A wire row without an implementation, or a write without simulation, fails to compile.
 _Avoid_: hook, callback registry
 
 **Call envelope**:
