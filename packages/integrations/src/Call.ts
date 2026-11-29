@@ -18,8 +18,6 @@ import * as ConnectionStore from "./ConnectionStore.js";
 import { viewerRecheck, type Target, type DevRead } from "./definition.js";
 
 const isRemoved = Schema.is(Access.ConnectionRemoved);
-const isPaused = Schema.is(Access.ConnectionPaused);
-const isChanged = Schema.is(Access.ConnectionChanged);
 export interface CallContext {
   readonly companyId: string;
   readonly patchId: string | null;
@@ -291,15 +289,6 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
         )
     )
     .pipe(
-      Effect.mapError((error) =>
-        isRemoved(error)
-          ? new Access.ConnectionRemoved(fields)
-          : isPaused(error)
-            ? new Access.ConnectionPaused(fields)
-            : isChanged(error)
-              ? new Access.ConnectionChanged(fields)
-              : error
-      ),
       Effect.ensuring(
         Effect.gen(function* () {
           if (!admitted && target.wait !== undefined)

@@ -183,11 +183,13 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
   );
   return {
     execution: {
-      query: (input: Execution.QueryInput) =>
+      /** One call, with `remainingMs` of its own deadline left. */
+      query: (
+        input: Execution.QueryInput,
+        remainingMs = limits.deadlineMs ?? Execution.specLimits.deadlineMs
+      ) =>
         Effect.gen(function* () {
-          const deadline =
-            (yield* Clock.currentTimeMillis) +
-            (limits.deadlineMs ?? Execution.specLimits.deadlineMs);
+          const deadline = (yield* Clock.currentTimeMillis) + remainingMs;
           return yield* execution.hold(
             current,
             deadline,
@@ -322,6 +324,43 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
       }
       assert.equal(clients.length, 0);
     })
+  );
+
+  it.effect(
+    "leaves every refusal to admission, and keeps a refused caller's untouched backend",
+    () =>
+      Effect.gen(function* () {
+        const state = yield* setup();
+        const first = yield* state.execution.query(input("SELECT pg_backend_pid()"));
+        const keys = state.decryptions();
+        // A caller refused once it holds a warm backend gives it back unused.
+        const refused = yield* state.execution
+          .query({ ...input("SELECT 1"), recheck: Effect.fail(new Runtime.SessionExpired({})) })
+          .pipe(Effect.flip);
+        assert.propertyVal(refused, "code", "session_expired");
+        const again = yield* state.execution.query(input("SELECT pg_backend_pid()"));
+        assert.strictEqual(again.rows[0]![0], first.rows[0]![0]);
+        assert.strictEqual(state.clients.length, 1);
+        assert.strictEqual(state.decryptions(), keys);
+        // Paused while it was admitted: the backend goes with the connection.
+        const paused = yield* state.execution
+          .query({
+            ...input("SELECT 1"),
+            recheck: Effect.sync(() => state.change({ status: "disconnected" }))
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(paused, Execution.AccessDenied);
+        assert.isTrue(state.clients[0]!.connection.stream.destroyed);
+        // Paused before it waited: admission, not the pool, says why.
+        const admission = new Runtime.SourceUnavailable({ cause: new Error("admission") });
+        assert.strictEqual(
+          yield* state.execution
+            .query({ ...input("SELECT 1"), recheck: Effect.fail(admission) })
+            .pipe(Effect.flip),
+          admission
+        );
+        assert.strictEqual(state.clients.length, 1);
+      })
   );
 
   it.effect(

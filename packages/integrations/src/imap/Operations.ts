@@ -1,6 +1,5 @@
 import { imapWire, encodeRecent } from "@patchy/api";
 import * as Call from "../Call.js";
-import * as Access from "../Access.js";
 /**
  * The operations patch code calls on one IMAP mailbox: its folders, a folder's status, the
  * ascending import, newest-first lists and searches, and whole messages. Every command is built
@@ -493,11 +492,10 @@ const hold: Call.Integration<
         }),
         opened: Effect.gen(function* () {
           const now = yield* admission;
+          // Rotated while it logged in: discarded, refused as a rotation is everywhere.
           if (now.connection.credentialRevision !== opened?.credentialRevision)
-            return yield* new Access.ConnectionChanged({
-              label: "Email",
-              alias: first.handle,
-              door: "published"
+            return yield* new Runtime.SourceUnavailable({
+              cause: new ConnectionStore.ConnectionChanged({})
             });
         }),
         reusable: isReusable,

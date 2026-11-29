@@ -1,11 +1,13 @@
 import type { PostgresDeclaration, PostgresParameter } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -348,6 +350,15 @@ export const runStatement = Effect.fn("Postgres.runStatement")(
 );
 
 const isRotation = Schema.is(ConnectionStore.ConnectionChanged);
+/** Admission's refusals that say the connection itself went away, so its backend goes too. */
+const isGone = Schema.is(
+  Schema.Union([
+    Access.ConnectionPaused,
+    Access.ConnectionRemoved,
+    Access.ConnectionChanged,
+    AccessDenied
+  ])
+);
 
 interface Entry {
   readonly companyId: string;
@@ -420,33 +431,37 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
   yield* Effect.addFinalizer(() =>
     Effect.forEach(entries, (entry) => close(entry), { discard: true })
   );
-  const live = Effect.fn("Postgres.liveConnection")(function* (
-    first: typeof ConnectionStore.PostgresConnection.Type
-  ) {
-    const connection = yield* store.get(first.companyId, first.id).pipe(
-      Effect.mapError((cause) =>
-        cause._tag === "ConnectionNotFound"
-          ? new Access.ConnectionRemoved({
-              label: "Postgres",
-              alias: first.handle,
-              door: "published"
-            })
-          : new SourceUnavailable({ stage: "access", cause: Redacted.make(cause) })
-      )
+  /**
+   * The connection as the store has it now, for revision bookkeeping only: none once it's gone,
+   * moved or paused. Refusing is admission's, which names the caller's door and alias.
+   */
+  const latest = (first: typeof ConnectionStore.PostgresConnection.Type) =>
+    store
+      .get(first.companyId, first.id)
+      .pipe(
+        Effect.option,
+        Effect.map(
+          Option.filter(
+            (connection) =>
+              connection.integration === "postgres" &&
+              connection.handle === first.handle &&
+              connection.status === "connected"
+          )
+        )
+      );
+  /** Lends a backend no statement is using to the next call, and closes it once idle too long. */
+  const rest = Effect.fn("Postgres.restBackend")(function* (entry: Entry) {
+    entry.idle = true;
+    entry.timer = yield* Effect.sleep(limits.idleMs).pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          entry.timer = undefined;
+          return close(entry, true);
+        })
+      ),
+      Effect.forkIn(poolScope)
     );
-    if (connection.integration !== "postgres" || connection.handle !== first.handle)
-      return yield* new Access.ConnectionRemoved({
-        label: "Postgres",
-        alias: first.handle,
-        door: "published"
-      });
-    if (connection.status !== "connected")
-      return yield* new Access.ConnectionPaused({
-        label: "Postgres",
-        alias: first.handle,
-        door: "published"
-      });
-    return connection;
+    notify();
   });
   const acquire = <DE>(
     first: typeof ConnectionStore.PostgresConnection.Type,
@@ -462,7 +477,13 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
       Effect.gen(function* () {
         while (true) {
           const version = changed;
-          const current = yield* restore(live(first));
+          const found = yield* restore(latest(first));
+          if (Option.isNone(found)) {
+            // Admission refuses it; a connection back meanwhile is looked up again.
+            yield* restore(admit);
+            continue;
+          }
+          const current = found.value;
           for (const entry of entries) {
             if (
               entry.companyId === first.companyId &&
@@ -584,9 +605,20 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
               return { reserved, admitted };
             })
           ).pipe(
-            Effect.onExit((exit) =>
-              Exit.isFailure(exit) || exit.value === undefined ? close(reserved) : Effect.void
-            )
+            Effect.onExit((exit) => {
+              if (Exit.isSuccess(exit))
+                return exit.value === undefined ? close(reserved) : Effect.void;
+              // A refused caller gives back a backend it never used; a disconnect, retarget or
+              // interrupt closes it.
+              const refused = Cause.findErrorOption(exit.cause);
+              return reserved.client !== undefined &&
+                Option.isSome(refused) &&
+                !isGone(refused.value) &&
+                !Cause.hasInterrupts(exit.cause) &&
+                !Cause.hasDies(exit.cause)
+                ? rest(reserved)
+                : close(reserved);
+            })
           );
           if (ready !== undefined) return ready;
         }
@@ -605,22 +637,7 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
                 runStatement(nativeTransport(reserved.client!), text, parameters, limits)
             }
           }),
-        ({ reserved: entry }, exit) =>
-          Exit.isFailure(exit)
-            ? close(entry)
-            : Effect.gen(function* () {
-                entry.idle = true;
-                entry.timer = yield* Effect.sleep(limits.idleMs).pipe(
-                  Effect.andThen(
-                    Effect.suspend(() => {
-                      entry.timer = undefined;
-                      return close(entry, true);
-                    })
-                  ),
-                  Effect.forkIn(poolScope)
-                );
-                notify();
-              })
+        ({ reserved: entry }, exit) => (Exit.isFailure(exit) ? close(entry) : rest(entry))
       ).pipe(
         Effect.timeoutOrElse({
           duration: Math.max(1, Math.min(limits.deadlineMs, deadline - now)),
