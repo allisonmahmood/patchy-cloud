@@ -668,6 +668,24 @@ describe("patch-repo commands", () => {
     expect(existsSync(path.join(dir, "patchy/_generated/uses/router.ts"))).toBe(false);
   });
 
+  it("drops the models skill on refresh once the last role is edited out by hand", async () => {
+    const instance = await stubInstance(projectHandler);
+    const dir = tier2ProjectTree(instance.url);
+    const config = path.join(dir, "patchy.config.ts");
+    const without = readFileSync(config, "utf8");
+    const added = await runCli(["add", "models/triage", "--json"], { cwd: dir, env });
+    expect(added).toMatchObject({ status: 0, stderr: "" });
+    expect(existsSync(path.join(dir, ".agents/skills/patchy-models/SKILL.md"))).toBe(true);
+    writeFileSync(config, without);
+    const refreshed = await runCli(["refresh", "--json"], { cwd: dir, env });
+    expect(refreshed).toMatchObject({ status: 0, stderr: "" });
+    expect(JSON.parse(refreshed.stdout)).toMatchObject({
+      ok: true,
+      warnings: ["Removed the patchy-models skill."]
+    });
+    expect(existsSync(path.join(dir, ".agents/skills/patchy-models"))).toBe(false);
+  });
+
   it("adds the one connected role for a bare patchy add models, and says why it can't otherwise", async () => {
     const role = (handle: string, status: "connected" | "disconnected", hint: string) => ({
       id: `conn-${handle}`,

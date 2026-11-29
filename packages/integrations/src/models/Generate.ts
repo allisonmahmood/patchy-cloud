@@ -43,16 +43,16 @@ Snapshot revision: ${declaration.revision}
 
 Kind: ${snapshot.kind}
 
-An admin maps the role to a provider and a model, and can change either at any time; a patch follows from its next call. Patch code never sees the provider, the model or the company's key. Each call sends what the handler passes to that provider.
+An admin maps the role to a provider and a model, and can change either at any time: new calls resolve the current mapping, and a call already past its final check may still go to the previous one. Patch code never sees the provider, the model or the company's key. Each call sends what the handler passes to that provider.
 
 ## Call
 
 Use the declared alias in an action: \`ctx.connections.<alias>\`. Pages, queries and mutations can't call a role.
 
 - ${calls[snapshot.kind]}
-- Each call makes one provider request and is never retried. A refusal says in \`details.sent\` whether a request went out; with no \`sent\`, its reply was lost and whether it was charged is unknown.
+- Each call makes at most one provider request and is never retried. A refusal says in \`details.sent\` whether Patchy withheld it (\`false\`) or it reached the transport and may be charged (\`true\`); with no \`sent\`, as with \`unknown_outcome\`, the outcome is unknown, and a retry can charge again.
 - An action runs ${registry["models.calls.inFlight"].default} model calls at a time and makes ${registry["models.calls.perAction"].default} in all, across every role it declares; the rest wait in the action. A call stops ${registry["models.cutoff"].default / 1000} second before the action's deadline.
-- \`patchy dev\` makes these calls for real, on the company's key, as the person signed in on this machine: at most ${registry["models.dev.calls.daily"].default} a UTC day and ${registry["models.dev.calls.perMinute"].default} a minute, refused \`rate_limited\` with the \`limitId\` that refused.
+- \`patchy dev\` makes these calls for real, on the company's key, as the person signed in on this machine: at most ${registry["models.dev.calls.daily"].default} a UTC day, counting each that passes its first checks, and ${registry["models.dev.calls.perMinute"].default} a minute on each host replica, counted before the request is checked; past either, \`rate_limited\` with the \`limitId\` that refused.
 
 Read \`.agents/skills/patchy-models/SKILL.md\` before building with it.
 `

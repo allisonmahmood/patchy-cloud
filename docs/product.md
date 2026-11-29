@@ -532,9 +532,11 @@ its client holds the rest unsent, and the host refuses a fifth in flight. On its
 first model call the action moves from its action slots into the model pool, 4
 actions per person and 24 per company on each host replica, 64 per replica, and
 stays there until it ends, so actions waiting on a model leave the slots quick
-actions use. A call needs 2 seconds of the action left to be sent, and a sent one
-is closed a second before the action's deadline. [Calling models](#calling-models)
-has the rest.
+actions use. A call can wait for capacity before it is sent; `busy` refuses it for
+capacity, nothing sent. With under 2 seconds of the action left it is refused
+`timeout` with `sent: false`, and a sent call's provider request is cut off a
+second before the action's deadline. [Calling models](#calling-models) has the
+rest.
 
 The ECS fleet binds one Fargate task to one company from a pool of spares.
 A released task stops and is never reused. One workerd process runs each loaded
@@ -2011,8 +2013,8 @@ state, base, head, orderBy, limit, cursor })`, `pulls.get`, `pulls.files` and
 ### Connecting Models
 
 Models is built behind one host setting, the Models switch (`PATCHY_MODELS`),
-which is off in production; off, the server keeps and reads no model provider or
-role, as a release before Models would. On, a company connects **model
+which is off in production; off, the server hides any model provider or role it
+holds and none is made or used, as a release before Models would. On, a company connects **model
 providers**, its own key for OpenAI, Anthropic, Azure OpenAI, Amazon Bedrock or
 OpenRouter, and makes **model roles** on them, the connections patches declare.
 Patchy has no key of its own and sets no spend ceiling: every call spends on the
@@ -2025,16 +2027,17 @@ role or Resume, and Replace key, Pause and Delete, over a table of its roles wit
 Edit, Pause or Resume and Delete. An Azure OpenAI provider is the company's own
 resource there, by name, never a typed host; a Bedrock one is an AWS region and an
 IAM user's access key id and secret access key; Replace key keeps the resource or
-region. Pausing a provider stops every role on it at once, and Resume starts them
-again; a role's own Pause stops it alone. A role a stored version declares can't
+region. Pausing a provider stops every role on it at once, and Resume brings back
+those that aren't paused themselves; a role's own Pause stops it alone. A role a stored version declares can't
 be deleted, nor a provider a role points at, so pausing is how to stop one.
 Members and signed-out people get what a host without Models gives.
 
 **A role** has a fixed handle and kind, `decision` or `text`, a description, an
 audience and a block-guests setting, as any connection has, and is mapped to one
 of the company's providers and a model there. An admin can remap it or change its
-model at any time, and patches follow from their next call, since a role's
-snapshot holds only its kind. A decision role goes only where a model decides:
+model at any time: new calls resolve the current mapping, since a role's snapshot
+holds only its kind, and a call already past its final check may still go to the
+previous one. A decision role goes only where a model decides:
 OpenAI's `gpt-6-luna`, an Azure OpenAI deployment or an OpenRouter model;
 Anthropic and Bedrock hold text roles only. On OpenRouter a role names a model by
 its author and slug, never a router, OpenRouter's own `openrouter/` routers and
@@ -2055,44 +2058,52 @@ its one call: `decide` on a decision role, `generate` on a text role. Pages,
 queries and mutations can't call one. A **decision call** asks 1 to 20 fixed
 questions about one input, each a `choice` among described options, a `scale` of
 ordered levels or a `yesNo` statement, and answers each with probabilities, never
-text, or `null` for a question the model refused. A **text call** sends
-instructions and input apart, with a required `maxOutputTokens` the provider
-enforces as its output cap, a model's thinking included, and answers text or, with
-a typed `output`, a value of its shape, checked on the host.
+free text, or `null` for a question the model refused. A **text call** sends
+instructions and input apart, with a required integer `maxOutputTokens` the
+provider enforces as its output cap, which a provider can count a model's thinking
+toward, and answers text or, with a typed `output`, a value of its shape, checked
+on the host.
 
-**One request, never retried.** Each call is one provider request on the company's
-key, which never leaves the host. It is checked before it takes capacity and again
+**At most one request, never retried.** Each call makes at most one provider
+request on the company's key, which never leaves the host. It is checked before it takes capacity and again
 just before it is sent, from one read of the role, its provider, the patch owner's
 authority and the key; a remap or a replaced key while it waited sends nothing.
-Every refusal says in `details.sent` whether a request went out, and a reply lost
-on its way back has no `sent`; a retry after a sent call, or a lost reply, can
-charge again. A role has no tools, runs no code and keeps nothing between calls,
+A refusal's `details.sent` is `false` when Patchy withheld the request and `true`
+when it reached the transport and may be charged; with no `sent` the outcome is
+unknown, as with `unknown_outcome` when Patchy couldn't record a call the provider
+answered. A retry after a sent call or an unknown outcome can charge again. A role has no tools, runs no code and keeps nothing between calls,
 and a typed or fixed answer limits its form, not what an action does with it.
 
 **Bounds.** Four calls at a time and 200 per action, across every role it
-declares, with the rest held in the action unsent; a call needs 2 seconds of the
-action left to be sent, and a sent one is closed a second before the action's
+declares, with the rest held in the action unsent. Each also spends the
+invocation's callbacks and its call tree's callback bytes, so large calls can run
+out well before 200. A call can wait for capacity, needs 2 seconds of the action
+left to be sent, and a sent one's request is cut off a second before the action's
 60-second deadline. A call's arguments, its request and its answer are each at
 most 1 MiB, `maxOutputTokens` is 16 to 4,000, and a typed output is at most 5
-levels deep and 500 fields, elements and enum values. Tier 2's model pool is under
-[Tier 2](#tier-2--hosted).
+levels deep and 500 parts, the root, nullables and enum values included. Tier 2's
+model pool is under [Tier 2](#tier-2--hosted).
 
 **Who calls, and who can.** The patch's owner must be able to build with the role
 at publish and on every call, as with any connection. Anyone who can open the
 patch calls it through its actions, a guest through one marked `guest: true`, on
-the company's key, unless an admin blocked the role's guests, which closes patches
-that declare it to them. A model call is no Patchy write, so a read-only action may
-make one.
+the company's key, sending what the handler passes. An admin can block a role's
+guests, which keeps them from opening a version that declares it. An action
+declared `readOnly: true` is a read and may call a model role; every other action
+is a change, even if all it returns is model output.
 
-**What Patchy keeps.** Each attempt the host sees is one `model` event: the role,
-its provider record and type, the model, the kind, the outcome, whether a request
-was sent, timing and tokens. Never the instructions, the input or the answer; what
-a handler logs, throws or stores is the patch's own.
+**What Patchy keeps.** Each attempt that reaches the host is one `model` event: the
+role, its provider record and type, the model, the kind, the outcome, whether a
+request was sent, timing, and tokens where known; a call the client refuses past
+200 never reaches it. Never the instructions, the input or the answer; what a
+handler logs, throws or stores is the patch's own.
 
 **In `patchy dev`.** Calls are real: `patchy dev` sends each through the instance's
 dev door, as the machine token's person, on the role's provider with the company's
-key, counted per company, person and UTC day (200) and per person per minute (60)
-before the provider hears it ([ADR-0013](adr/ADR-0013-dev-bindings-per-integration.md)).
+key. Each that passes its first checks counts toward 200 per company, person and
+UTC day, so one can count without reaching the provider, and each counts toward 60
+a minute per person on each host replica before its request is checked
+([ADR-0013](adr/ADR-0013-dev-bindings-per-integration.md)).
 The project skill `patchy-models`, installed with a role's declaration, says the
 rest to a builder's agent.
 
@@ -2297,7 +2308,7 @@ Agent tools are for agents only. They are reached through Patchy MCP and `patchy
 
 To give agents a handler the page already uses, re-export it: `export { listDeals } from "../server/deals.js"` makes it `deals.listDeals` for the page and the tool `listDeals` for agents, with one contract; as a tool it must be described, and its `ctx.agent` is null when the page calls it. A tool of its own can hold agents to rules the page doesn't have, such as requiring fields the page leaves optional, with the shared logic in a helper both call; its schema then tells the agent the fields are required, and a call missing one is refused before the handler runs. Calls an agent's action makes through `ctx.run` see the same `ctx.agent`.
 
-**Reads and changes.** An agent tool is a **read** when it is a query or a **read-only action**, and a **change** otherwise. `action({ readOnly: true, description, args, result, handler })` declares a read-only action. The literal flag gives its handler a `ReadOnlyActionContext`: `viewer`, `log`, `agent`, declared member reads, table `get`, `getMany` and `list`, shared reads, file `list`, `stat` and `get`, connections, and `ctx.run` for queries only, so a table or file write is a type error; connections keep their full types. Patchy enforces it too: the descriptor carries `readOnly: true` (its wire `kind` stays `action`), the host-issued invocation capability carries the flag, the callback gate refuses table inserts, updates and deletes, file puts and deletes and Pidgeon writes, nested-call admission refuses mutations and actions, and Postgres runs inside `BEGIN READ ONLY`. A read therefore never runs a Patchy write, because Patchy enforces it rather than taking the builder's word; its Postgres reads keep the connection's own promise, constrained reads through the role the admin supplied. The flag means the same on page calls, and is refused on queries and mutations. Postgres, PostHog, Pidgeon and Attio reads count as reads only from a read-only action, which can't reply, send or triage. A model call is no Patchy write, so a read-only action may call a model role, and one that only returns what the model answered is a read.
+**Reads and changes.** An agent tool is a **read** when it is a query or a **read-only action**, and a **change** otherwise. `action({ readOnly: true, description, args, result, handler })` declares a read-only action. The literal flag gives its handler a `ReadOnlyActionContext`: `viewer`, `log`, `agent`, declared member reads, table `get`, `getMany` and `list`, shared reads, file `list`, `stat` and `get`, connections, and `ctx.run` for queries only, so a table or file write is a type error; connections keep their full types. Patchy enforces it too: the descriptor carries `readOnly: true` (its wire `kind` stays `action`), the host-issued invocation capability carries the flag, the callback gate refuses table inserts, updates and deletes, file puts and deletes and Pidgeon writes, nested-call admission refuses mutations and actions, and Postgres runs inside `BEGIN READ ONLY`. A read therefore never runs a Patchy write, because Patchy enforces it rather than taking the builder's word; its Postgres reads keep the connection's own promise, constrained reads through the role the admin supplied. The flag means the same on page calls, and is refused on queries and mutations. Postgres, PostHog, Pidgeon and Attio reads count as reads only from a read-only action, which can't reply, send or triage. An action declared `readOnly: true` is a read and may call a model role; every other action is a change, even if all it returns is model output.
 
 **Descriptions.** A tool's `description` is required. Any handler value takes `.describe(text)`. Every description is nonblank and at most 2,000 characters. Undescribed top-level arguments warn at publish; nested and result descriptions are optional. When a nullable wrapper and its value are both described, the outer description wins. Table columns take no `.describe()`: the types and the config check refuse it, and a row's schema carries its table's description instead.
 

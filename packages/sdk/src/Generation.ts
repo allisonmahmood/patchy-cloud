@@ -305,6 +305,8 @@ export const generate = Effect.fn("Generation.generate")(function* (
   else skills.delete("patchy-server");
   if (request.manifest.uses.members?.kind === "members") skills.add("patchy-members");
   else skills.delete("patchy-members");
+  // A model role's skill comes only with a role that resolves below, never from the request.
+  skills.delete("patchy-models");
   // Whether everyone in the company can open a source the viewer just could, so `patchy dev`'s
   // colleague, on none of their teams, reads it too.
   const companyWide = (patchId: string) =>
@@ -327,7 +329,7 @@ export const generate = Effect.fn("Generation.generate")(function* (
   const uses: Array<
     (typeof Generated.Type)["uses"][number] & {
       declaration: (typeof GenerateRequest.Type)["manifest"]["uses"][string];
-      /** None yet for a model role; its builder skill is still to come. */
+      /** The declaration's builder skill, such as `patchy-models` for a model role. */
       skill?: string;
       context: string;
       client: string;

@@ -1045,11 +1045,11 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   in a new tier 2 repo, `patchy list connections` and `patchy add models/triage`,
   which writes the role's client, its context and `.agents/skills/patchy-models/`;
   `patchy dev` there, calling the role through the dev door to the fake; and
-  Request triage's page, whose fake markers reach each way a call ends. Each call
-  is a `[models]` line in `dev.log`. The skill's Bounds section comes from the
-  registry: after a change to a `models.*` or `tier2.models.*` limit,
-  `pnpm --filter @patchy/limits render-docs` rewrites it, and the limits suite
-  fails until it does. `pnpm exec vitest run packages/integrations/src/models`
+  Request triage's page, whose fake markers exercise the providers' outcomes, not
+  every way a call ends. Each request that reached the fake is a `[models]` line
+  in `dev.log`. The skill's Bounds section comes from the registry: after a
+  change to any limit it uses, `pnpm --filter @patchy/limits render-docs`
+  rewrites it, and the limits suite fails until it does. `pnpm exec vitest run packages/integrations/src/models`
   is the store's, the Models page's and the providers' suite. It covers the
   switch off, a CLI from before Models decoding a host's answers with that
   release's frozen codecs, and the store limited to that release's integrations,

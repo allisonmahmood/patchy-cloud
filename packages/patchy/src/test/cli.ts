@@ -514,6 +514,7 @@ export const generateProjectResponse = (
   if (manifest.tier === 2) skills.add("patchy-server");
   else skills.delete("patchy-server");
   if (manifest.uses.members?.kind !== "members") skills.delete("patchy-members");
+  skills.delete("patchy-models");
   for (const [alias, declaration] of Object.entries(manifest.uses)) {
     if (declaration.kind === "members") {
       skills.add("patchy-members");

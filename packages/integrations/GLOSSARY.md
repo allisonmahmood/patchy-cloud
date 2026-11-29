@@ -77,7 +77,7 @@ What each provider can serve per role kind, from its own documentation: endpoint
 _Avoid_: support table, compatibility list
 
 **Models switch**:
-The host setting `PATCHY_MODELS`, off unless set and off in production, on in the dev runner and in tests. Off, the server keeps and reads no model provider or role, as a release before Models would: discovery neither lists, offers nor answers a role, neither is made, and the Models page and its providers' connect pages have no route.
+The host setting `PATCHY_MODELS`, off unless set and off in production, on in the dev runner and in tests. Off, the server hides any model provider or role it holds and none is made or used, as a release before Models would: discovery neither lists, offers nor answers a role, neither is made, and the Models page and its providers' connect pages have no route.
 _Avoid_: feature flag, Models toggle
 
 **Personal connection**:

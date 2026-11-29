@@ -151,8 +151,9 @@ Done when `pnpm dev status` exits 0.
   second, and publishes Request triage, whose page shows
   a decision, a line and a typed value, or how the call ended with its code. A
   marker in the request, such as `[fake:hang]`, `[fake:rate]` or
-  `[fake:refuse]`, picks how it ends; `packages/integrations/src/models/Fake.ts`
-  lists them. Each call is a `[models]` line in `dev.log`. `patchy dev` calls
+  `[fake:refuse]`, picks the provider's answer, not every way a call ends;
+  `packages/integrations/src/models/Fake.ts` lists them. Each request that
+  reached the fake is a `[models]` line in `dev.log`. `patchy dev` calls
   a role for real through the instance's dev model door, here the fake, as the
   machine's person: `models.dev.calls.daily` a UTC day and
   `models.dev.calls.perMinute` a minute each, refused `rate_limited` past them.
@@ -173,7 +174,8 @@ Done when `pnpm dev status` exits 0.
   in `models`. From the environment's CLI, `patchy add models/<handle>` in a
   tier 2 repo writes the role's client, its context and
   `.agents/skills/patchy-models/`, whose Bounds section
-  `pnpm --filter @patchy/limits render-docs` generates from the registry.
+  `pnpm --filter @patchy/limits render-docs` generates from the registry, again
+  whenever a limit it uses changes.
 - **Clerk sign-in, its handshake or real invitation mail.** These need
   `pnpm dev --clerk`, the person's Clerk keys and their browser; follow
   DEVELOPMENT's **Signing in with Clerk** and ask the person for each sign-in.
