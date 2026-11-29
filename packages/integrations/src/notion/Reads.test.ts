@@ -221,6 +221,61 @@ it.effect("reads people, mentions and relations at Notion's cut whole, page afte
   })
 );
 
+it.effect("lists a page with nothing cut in one request, at its full limit", () =>
+  Effect.gen(function* () {
+    const sent = notion((request) =>
+      page(
+        Array.from({ length: body(request).page_size }, (_, i) => ({ ...task, id: id(100 + i) })),
+        "next"
+      )
+    );
+    const { rows, cursor } = yield* (yield* list({}))(sent.send);
+    assert.lengthOf(sent.requests, 1);
+    assert.equal(body(sent.requests[0]!).page_size, 100);
+    assert.lengthOf(rows, 100);
+    assert.equal(cursor, "next");
+  })
+);
+
+it.effect("ends a page at the last row whose cut values fit, asking Notion again for it", () =>
+  Effect.gen(function* () {
+    const relation = { id: "proj", name: "Project", type: "relation", relationTarget: otherId };
+    let queries = 0;
+    const sent = notion((request) => {
+      if (request.url.endsWith("/properties/proj"))
+        return page([{ type: "relation", relation: { id: otherId } }]);
+      queries++;
+      // The first answer cuts every other row's relation, 50 in all; by the second, rows have
+      // changed and every one is cut.
+      return page(
+        Array.from({ length: body(request).page_size }, (_, i) =>
+          row({
+            ...rowFields,
+            Project:
+              queries === 2 || i % 2 === 1
+                ? { ...property("proj", "relation", []), has_more: true }
+                : property("proj", "relation", [{ id: rowId }])
+          })
+        ),
+        `after ${queries}`
+      );
+    });
+    const read = yield* list(
+      { orderBy: { property: "createdTime", direction: "asc" }, cursor: "start" },
+      snapshot([...fields, relation])
+    );
+    const { rows, cursor } = yield* read(sent.send);
+    const [first, second, ...completions] = sent.requests;
+    // 97 rows hold 48 cut relations, the most one page reads whole.
+    assert.deepEqual(body(second!), { ...body(first!), page_size: 97 });
+    assert.equal(body(first!).page_size, 100);
+    assert.equal(cursor, "after 2");
+    assert.lengthOf(rows, 97);
+    assert.lengthOf(completions, 97);
+    for (const { properties } of rows) assert.deepEqual(properties.Project, [otherId]);
+  })
+);
+
 it.effect("sizes a page of cut relations to finish inside the call's deadline, cursor kept", () =>
   Effect.gen(function* () {
     const relation = { id: "proj", name: "Project", type: "relation", relationTarget: otherId };

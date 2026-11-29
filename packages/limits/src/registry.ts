@@ -435,10 +435,10 @@ export const registry = {
   "notion.list.completions": {
     kind: "contract",
     default: 48,
-    unit: "requests",
+    unit: "values",
     scope: "viewer",
     measure:
-      "Requests a Notion list page is sized for, to read whole the people, relations, titles and text Notion cuts at 25: a page selecting any of those types holds at most this many rows divided by how many it selects, read three at a time",
+      "People, relations, titles and text Notion cuts at 25 that one list page reads whole, a request or more each, three at a time: a page whose rows hold more ends at the last row that fits, at least one, and its cursor continues after it",
     refusal: null,
     overridable: false
   },

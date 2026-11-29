@@ -1498,7 +1498,8 @@ fails `shape_mismatch` naming it when the rows come back without it, or Notion's
 `invalid_request` when a filter, order or selection names it; a data source no longer shared
 fails `not_found` naming it, and a list past Notion's 10,000th row fails `offset_exhausted`.
 People, relations and mentions Notion cuts at 25 are read whole, within the call's
-`notion.response.bytes`. Notion hides a relation's rows once its target database is no longer
+`notion.response.bytes` and at most `notion.list.completions` a page: a page whose rows hold
+more ends early, and its cursor continues after its last row. Notion hides a relation's rows once its target database is no longer
 shared with the connection: where it says the relation holds rows and shows none, the row
 fails `not_found` naming the target's data source, never an empty list a patch could write
 back.

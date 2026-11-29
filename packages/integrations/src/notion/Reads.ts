@@ -200,9 +200,6 @@ export const sourceOf = (snapshot: NotionSnapshot, key: string) => {
  * Notion's page object holds at most 25 people, relation references and mentions in one value;
  * one at that cut is read whole through the property endpoint.
  */
-const cutTypes: ReadonlySet<string> = new Set(["people", "relation", "title", "rich_text"]);
-/** How many rows complete their cut values at once, inside the call's one slot. */
-const completing = 3;
 const isCut = (value: typeof RawProperty.Type) => {
   if (value.type === "relation") return value.has_more === true;
   if (value.type === "people")
@@ -362,54 +359,67 @@ export const planList = Effect.fnUntraced(function* (
     };
   }
 
-  // Each cut value costs a request of its own, so a page selecting types Notion cuts is sized
-  // for its worst case to finish inside the call's deadline; the caller pages on by its cursor.
-  const cuttable = selected.filter(({ type }) => cutTypes.has(type)).length;
-  const pageSize = Math.min(
-    input.limit ?? 100,
-    cuttable === 0
-      ? 100
-      : Math.max(1, Math.floor(registry["notion.list.completions"].default / cuttable))
-  );
-  const request = HttpClientRequest.post(
-    `/data_sources/${encodeURIComponent(source.id)}/query`
-  ).pipe(
-    HttpClientRequest.appendUrlParams(
-      input.select === undefined ? [] : selected.map(({ id }) => ["filter_properties", id] as const)
-    ),
-    HttpClientRequest.bodyJsonUnsafe({
-      result_type: "page",
-      page_size: pageSize,
-      ...(filters.length === 0
-        ? {}
-        : { filter: filters.length === 1 ? filters[0] : { and: filters } }),
-      ...(sort === undefined ? {} : { sorts: [sort] }),
-      ...(input.cursor === undefined ? {} : { start_cursor: input.cursor })
-    })
-  );
+  const query = (pageSize: number) =>
+    HttpClientRequest.post(`/data_sources/${encodeURIComponent(source.id)}/query`).pipe(
+      HttpClientRequest.appendUrlParams(
+        input.select === undefined
+          ? []
+          : selected.map(({ id }) => ["filter_properties", id] as const)
+      ),
+      HttpClientRequest.bodyJsonUnsafe({
+        result_type: "page",
+        page_size: pageSize,
+        ...(filters.length === 0
+          ? {}
+          : { filter: filters.length === 1 ? filters[0] : { and: filters } }),
+        ...(sort === undefined ? {} : { sorts: [sort] }),
+        ...(input.cursor === undefined ? {} : { start_cursor: input.cursor })
+      })
+    );
+  const selectedIds = new Set(selected.map(({ id }) => id));
+  const cutsOf = (raw: typeof RawRow.Type) =>
+    Object.values(raw.properties).filter((value) => selectedIds.has(value.id) && isCut(value))
+      .length;
+
   return Effect.fnUntraced(function* (send: Send): Effect.fn.Return<NotionListOutput, Refusal> {
-    const answer = yield* readRows(
-      yield* send(request).pipe(
-        Effect.mapError((error) =>
-          error.code === "not_found"
-            ? new Refusal({
-                code: "not_found",
-                dataSource: source.key,
-                cause: Redacted.make(error)
-              })
-            : error
+    const rowsOf = Effect.fnUntraced(function* (pageSize: number) {
+      const answer = yield* readRows(
+        yield* send(query(pageSize)).pipe(
+          Effect.mapError((error) =>
+            error.code === "not_found"
+              ? new Refusal({
+                  code: "not_found",
+                  dataSource: source.key,
+                  cause: Redacted.make(error)
+                })
+              : error
+          )
         )
-      )
-    );
-    // Notion marks every page of a query past its 10,000th row, and pages no further.
-    if (answer.request_status?.type === "incomplete")
-      return yield* new Refusal({ code: "offset_exhausted" });
-    const rows = yield* Effect.forEach(
-      answer.results,
-      (result) => Effect.flatMap(readRow(result), (raw) => row(send, snapshot, raw, selected)),
-      { concurrency: completing }
-    );
-    return { rows, cursor: nextCursor(answer) };
+      );
+      // Notion marks every page of a query past its 10,000th row, and pages no further.
+      if (answer.request_status?.type === "incomplete")
+        return yield* new Refusal({ code: "offset_exhausted" });
+      return { raws: yield* Effect.forEach(answer.results, readRow), cursor: nextCursor(answer) };
+    });
+
+    let page = yield* rowsOf(input.limit ?? 100);
+    // Each cut value is read whole by requests of its own. A page holding more than the call's
+    // deadline fits ends at the last row that fits, at least one: Notion is asked again for just
+    // those rows, so its cursor continues right after them. Rows may change in between, so that
+    // second answer is the one completed and returned, whatever it cuts: it holds no more rows.
+    let fits = 0;
+    let cuts = 0;
+    for (const raw of page.raws) {
+      cuts += cutsOf(raw);
+      if (cuts > registry["notion.list.completions"].default) break;
+      fits++;
+    }
+    if (fits < page.raws.length) page = yield* rowsOf(Math.max(1, fits));
+    const rows = yield* Effect.forEach(page.raws, (raw) => row(send, snapshot, raw, selected), {
+      // Rows complete a few at a time, inside the call's one slot.
+      concurrency: 3
+    });
+    return { rows, cursor: page.cursor };
   });
 });
 
