@@ -24,10 +24,13 @@ jobs:
       - uses: pnpm/action-setup@v6
         with:
           package_json_file: package.json
+      # The Node Deploy builds this commit on, read as Deploy reads it, so a change
+      # to the recipe's Node line that Deploy can't read fails here first.
+      - name: Read the image-builder Node
+        run: bash scripts/image-builder-node.sh >> "$GITHUB_ENV"
       - uses: actions/setup-node@v7
         with:
-          # Builds the image, as the Dockerfile's node:24-slim builder and the local recipe do.
-          node-version: 24.20.0
+          node-version: ${{ env.IMAGE_NODE }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Install pinned crane
