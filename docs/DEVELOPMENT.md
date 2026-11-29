@@ -983,8 +983,9 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   environment, since Bun's fetch would otherwise send even a loopback call
   through one; production's `start.ts` brings each provider's one address, Azure
   OpenAI's made from each company's resource, and has no way to another. The fake
-  answers OpenAI's and Azure OpenAI's Responses and Decisions calls and
-  Anthropic's Messages calls in their documented shapes, each at its own path under one origin, from the input,
+  answers OpenAI's and Azure OpenAI's Responses and Decisions calls,
+  Anthropic's Messages calls and OpenRouter's Chat Completions and Decisions
+  calls in their documented shapes, each at its own path under one origin, from the input,
   and a marker in the input, such as `[fake:hang]` or `[fake:rate]`, asks for
   each other way a call ends;
   the module's header lists them. Each request is a `[models]` line in
