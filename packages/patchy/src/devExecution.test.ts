@@ -27,7 +27,7 @@ import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import type { PidgeonDev } from "@patchy/integrations/dev";
+import type { Simulated } from "@patchy/integrations/dev";
 import type { Prepared } from "./devPreparation.js";
 import * as DevResources from "./devResources.js";
 import type { ServerBinding } from "./devExecution.js";
@@ -526,7 +526,7 @@ it.live(
         handle: "support",
         revision: 1
       };
-      const simulated: Array<PidgeonDev.Simulated> = [];
+      const simulated: Array<Simulated> = [];
       const resources = yield* DevResources.prepare(
         {
           ...prepared,

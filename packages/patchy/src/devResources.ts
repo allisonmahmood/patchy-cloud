@@ -10,7 +10,7 @@ import {
 } from "@patchy/company-database/dev";
 import { FilesystemContentStore } from "@patchy/content-store";
 import { Cryptography } from "@patchy/core";
-import { ConnectionStoreDev, DevDoor, ModelsDev, type PidgeonDev } from "@patchy/integrations/dev";
+import { ConnectionStoreDev, DevDoor, ModelsDev, type Simulated } from "@patchy/integrations/dev";
 import { Files, Members, TableOperations, Tables, SubscriptionReads } from "@patchy/primitives";
 import { Binding, LoadedVersions, Wakes, me } from "@patchy/runtime/core";
 import { Runtime, StreamLimits, Subscriptions } from "@patchy/runtime/dev";
@@ -161,7 +161,7 @@ export interface Options extends DevExecution.Options {
   /** How dev reaches integrations that read the real connection: the instance, with this key. */
   readonly instance: DevDoor.Instance;
   /** Shows a write dev simulated instead of sending, such as a Pidgeon reply; text by default. */
-  readonly simulated?: (write: PidgeonDev.Simulated) => Effect.Effect<void>;
+  readonly simulated?: (write: Simulated) => Effect.Effect<void>;
 }
 
 const make = Effect.fn("DevResources.make")(function* (

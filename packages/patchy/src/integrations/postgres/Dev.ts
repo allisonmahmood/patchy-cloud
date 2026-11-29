@@ -16,13 +16,13 @@ import {
   readHandlers,
   PostgresOperations,
   type DevDoor,
-  type PidgeonDev
+  type Simulated
 } from "@patchy/integrations/dev";
 import * as Effect from "effect/Effect";
 export const handlers = Effect.fn("PostgresDev.handlers")(function* (
   _instance: DevDoor.Instance,
   _connections: (typeof DeclarationMetadata.Type)["postgres"],
-  _simulated: (write: PidgeonDev.Simulated) => Effect.Effect<void>
+  _simulated: (write: Simulated) => Effect.Effect<void>
 ) {
   void _simulated;
   void _connections;

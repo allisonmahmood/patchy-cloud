@@ -3,13 +3,13 @@ import {
   readHandlers,
   GithubOperations,
   type DevDoor,
-  type PidgeonDev
+  type Simulated
 } from "@patchy/integrations/dev";
 import type * as Effect from "effect/Effect";
 export const handlers = (
   instance: DevDoor.Instance,
   connections: (typeof DeclarationMetadata.Type)["github"],
-  simulated: (write: PidgeonDev.Simulated) => Effect.Effect<void>
+  simulated: (write: Simulated) => Effect.Effect<void>
 ) => {
   void connections;
   void simulated;

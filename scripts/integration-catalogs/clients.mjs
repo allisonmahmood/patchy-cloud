@@ -58,6 +58,16 @@ export const renderClients = (entries, wires) => {
       `\nexport type IntegrationDeclaration = ${entries.map(({ name }) => `Readonly<ReturnType<typeof ${name}>>`).join(" | ")};\n`
   );
   files.set(
+    target + "integrationConfig.generated.types.ts",
+    banner +
+      "// Compile-only, like config.types.ts: each integration's helper keeps its kind and handle through defineConfig.\n" +
+      `import { defineConfig${entries.map(({ name }) => `, ${name}`).join("")} } from "./config.js";\n` +
+      "type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;\n" +
+      "type Assert<T extends true> = T;\n" +
+      `const config = defineConfig({ name: "integrations", tier: 1, uses: { ${entries.map(({ name }) => `${name}: ${name}("probe")`).join(", ")} } });\n` +
+      `export type IntegrationConfigAssertions = [${entries.flatMap(({ name }) => [`Assert<Equal<typeof config.uses.${name}.kind, ${JSON.stringify(name)}>>`, `Assert<Equal<typeof config.uses.${name}.handle, "probe">>`]).join(", ")}];\nvoid config;\n`
+  );
+  files.set(
     target + "integrationCli.generated.ts",
     banner +
       entries
@@ -107,8 +117,8 @@ export const renderClients = (entries, wires) => {
             `import * as ${symbol} from ${JSON.stringify(dev ?? "./integrations/" + name + "/Dev.js")};`
         )
         .join("\n") +
-      '\nimport * as Effect from "effect/Effect";\nimport type { DeclarationMetadata } from "@patchy/api";\nimport type { DevDoor } from "@patchy/integrations/dev";\nimport type { PidgeonDev } from "@patchy/integrations/dev";\n' +
-      'export const integrationDevHandlers = Effect.fn("IntegrationDev.handlers")(function* (instance: DevDoor.Instance, metadata: typeof DeclarationMetadata.Type, simulated: (write: PidgeonDev.Simulated) => Effect.Effect<void>) {\n return {\n' +
+      '\nimport * as Effect from "effect/Effect";\nimport type { DeclarationMetadata } from "@patchy/api";\nimport type { DevDoor, Simulated } from "@patchy/integrations/dev";\n' +
+      'export const integrationDevHandlers = Effect.fn("IntegrationDev.handlers")(function* (instance: DevDoor.Instance, metadata: typeof DeclarationMetadata.Type, simulated: (write: Simulated) => Effect.Effect<void>) {\n return {\n' +
       entries
         .map(
           ({ name, symbol }) =>

@@ -8,12 +8,11 @@ import * as Github from "./integrations/github/Dev.js";
 import * as Notion from "./integrations/notion/Dev.js";
 import * as Effect from "effect/Effect";
 import type { DeclarationMetadata } from "@patchy/api";
-import type { DevDoor } from "@patchy/integrations/dev";
-import type { PidgeonDev } from "@patchy/integrations/dev";
+import type { DevDoor, Simulated } from "@patchy/integrations/dev";
 export const integrationDevHandlers = Effect.fn("IntegrationDev.handlers")(function* (
   instance: DevDoor.Instance,
   metadata: typeof DeclarationMetadata.Type,
-  simulated: (write: PidgeonDev.Simulated) => Effect.Effect<void>
+  simulated: (write: Simulated) => Effect.Effect<void>
 ) {
   return {
     ...(yield* Postgres.handlers(instance, metadata.postgres, simulated)),

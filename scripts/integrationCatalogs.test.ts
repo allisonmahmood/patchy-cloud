@@ -39,6 +39,7 @@ const sources: Record<string, string> = {
   "scripts/fakeAction.ts": `import { bindServer } from "../packages/patchy/src/server.js";import { t } from "../packages/patchy/src/config.js";export const modules={demo:{write:bindServer().action({description:"Write a test value through Fake.",args:{},result:t.json(),handler:ctx=>ctx.connections.probe.write("guest")})}};`,
   "packages/api/src/fakeExports.ts": `export * from "./fake.js";`,
   "packages/integrations/src/fake/Exports.ts": `export {};`,
+  "packages/integrations/src/fake/DevExports.ts": `export {};`,
   "packages/integrations/src/fake/Lifecycle.ts": `import * as Effect from "effect/Effect";import {Source} from "./Source.js";export const make=Effect.gen(function*(){yield* Source;return {};});`,
   "packages/integrations/src/fake/Testing.ts": `export {layer as defaultLayer} from "./Source.js";`,
   "packages/integrations/src/fake/Source.ts": `
