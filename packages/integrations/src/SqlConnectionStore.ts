@@ -115,17 +115,6 @@ const encodeSnapshot = (metadata: Metadata) =>
     : StoreCatalog.encodeSnapshot(metadata);
 const encodeDisplay = (target: Target) =>
   target.integration === "models" ? "{}" : StoreCatalog.encodeDisplay(target);
-/** One mailbox login: the same host, port, security and username. */
-
-/**
- * Where an IMAP connection logs in after a login that worked, `logins` of them so far, with no
- * pause: what each saved success leaves.
- */
-
-/** The logins a connection has saved as working; absent is none. */
-
-/** Credentials for the same destination may replace each other; anything else is a retarget. */
-
 const secret = { credentials: Schema.String, keyId: Schema.String };
 const StoredConnection = Schema.Union([
   ...StoreCatalog.storedConnectionSchemas,

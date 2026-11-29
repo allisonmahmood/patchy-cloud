@@ -25,8 +25,6 @@ export type { SdkCapability } from "./Capability.js";
 
 export * as SdkCatalog from "./SdkCatalog.js";
 export * as IntegrationRuntime from "./RuntimeCatalog.js";
-export * as IntegrationStoreSchemas from "./StoreCatalog.js";
-
 export * as StoreCatalog from "./StoreCatalog.js";
 
 export * from "./ProviderExports.js";
