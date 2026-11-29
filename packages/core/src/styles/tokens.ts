@@ -116,6 +116,7 @@ export const tokens = `
       --w-flow: 640px;
       --w-dialog: 480px;
       --w-dialog-md: 560px;
+      --w-dialog-wide: 960px;
       --w-door: 440px;
       --w-prose: 34em;
     }

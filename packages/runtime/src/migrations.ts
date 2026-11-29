@@ -149,5 +149,28 @@ export const migrations: Migrations = {
     `ALTER TABLE runtime_calls
       ADD COLUMN bytes INTEGER CONSTRAINT runtime_calls_bytes_nonnegative CHECK (bytes >= 0),
       ADD CONSTRAINT runtime_calls_bytes_settled CHECK (outcome <> 'pending' OR bytes IS NULL)`
+  ),
+  // A model call's model and the tokens its provider counted, where it said: what the Models
+  // page's calls dialog shows beside the call. Never what was sent or what came back. Null for
+  // every other call, for counts a provider didn't give, and while a call is pending. The
+  // release before this one never reads them, so a rollback leaves them unread.
+  //
+  // Nullable columns with no default change only the catalog, and the checks are added
+  // `NOT VALID`: they bind every row written from here on, and Postgres doesn't scan the journal
+  // to check rows that predate the columns, which are all null. So the step holds
+  // `runtime_calls`' exclusive lock only for the catalog change and, since the batch is one
+  // transaction and this is its last step today, until the batch commits. Behind a long
+  // transaction its wait would queue every callback's write, so, as `0045_model_roles` does for
+  // `connections`, it gives up after three seconds and the batch rolls back.
+  "0051_runtime_calls_model": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `ALTER TABLE runtime_calls
+      ADD COLUMN model TEXT,
+      ADD COLUMN input_tokens INTEGER,
+      ADD COLUMN output_tokens INTEGER,
+      ADD CONSTRAINT runtime_calls_model_length CHECK (length(model) BETWEEN 1 AND 200) NOT VALID,
+      ADD CONSTRAINT runtime_calls_input_tokens_nonnegative CHECK (input_tokens >= 0) NOT VALID,
+      ADD CONSTRAINT runtime_calls_output_tokens_nonnegative CHECK (output_tokens >= 0) NOT VALID`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };

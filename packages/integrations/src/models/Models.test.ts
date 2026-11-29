@@ -3,6 +3,7 @@ import { PatchyApi, authorizationClient } from "@patchy/api";
 import { Authorization as BearerAuthorization, MachineTokens } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Teams } from "@patchy/companies";
+import { idFor } from "@patchy/core";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -608,7 +609,7 @@ it.layer(layer)("Models", (it) => {
   );
 
   it.effect(
-    "never shows a provider where a builder looks: lists, details, offers, forms or attention",
+    "never shows a provider where a builder looks: lists, details, offers or forms, only on an admin's Home while paused",
     () =>
       Effect.gen(function* () {
         const { owner, store, who, provider, role } = yield* setup("models-hidden");
@@ -755,10 +756,23 @@ it.layer(layer)("Models", (it) => {
         assert.notInclude(catalogue.html, "/settings/integrations/connect/models");
         assert.notInclude(catalogue.html, "/settings/integrations/connect/openai");
 
-        // Attention names neither, even with the provider paused under a live patch's role: no
-        // page fixes a role yet, and a provider is never a connection.
+        // Paused under a live patch's role, the provider is named once on an admin's Home, with
+        // its Resume on the Models page; the role it stops isn't named beside it.
         yield* store.changeModels({ ...who, id: provider.id, change: { kind: "pause" } });
-        assert.deepStrictEqual(yield* ConnectionAttention.needingAttention(who.companyId), []);
+        assert.deepStrictEqual(
+          (yield* ConnectionAttention.needingAttention(who.companyId)).map((item) => [
+            item.name,
+            item.problem,
+            item.fix.href
+          ]),
+          [
+            [
+              "OpenAI",
+              "Paused: its roles have stopped",
+              `/settings/integrations/models#${idFor("provider", provider.id)}`
+            ]
+          ]
+        );
         yield* api(owner, (client) =>
           Effect.gen(function* () {
             const [row] = (yield* client.listConnections({ query: { integrations: "models" } }))

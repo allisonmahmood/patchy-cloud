@@ -53,8 +53,12 @@ export interface Target {
 export interface Attempt {
   /** The request reached the transport, past every check, where its bytes can leave. */
   sent: boolean;
-  /** What the provider counted, once an answer said. */
+  /** What the provider counted, once an answer or a refusal said. */
   usage?: ModelUsage;
+  /** The role the call named, once its alias resolved to one: what the call is counted against. */
+  roleId?: string;
+  /** The model the role was mapped to when the call read it. */
+  model?: string;
 }
 
 /** How one call is sent: the action's deadline, its record, and the caller's last check. */
