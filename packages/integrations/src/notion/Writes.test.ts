@@ -90,6 +90,7 @@ const createThrough = (
 ) =>
   Effect.gen(function* () {
     let requests = 0;
+    let dispatch: WriteDispatch.State["state"] | undefined;
     const source = yield* Source.make.pipe(
       Effect.provideService(
         HttpClient.HttpClient,
@@ -105,9 +106,10 @@ const createThrough = (
       "create",
       snapshot,
       { source: "Tasks", properties: { Name: "Review signage" } },
-      source
+      source,
+      { onDispatch: (state) => (dispatch = state.state) }
     ).pipe(Effect.flip);
-    return { error, requests };
+    return { error, requests, dispatch };
   });
 
 it.effect("creates a row by property and option ids, sending only the write", () =>
@@ -272,6 +274,21 @@ it.effect("a 503 naming the row Notion committed carries it as rowId", () =>
     assert.equal(error.code, "unknown_outcome");
     assert.equal(error.details?.applied, "unknown");
     assert.deepEqual(error.details, { rowId, applied: "unknown" });
+  })
+);
+
+it.effect("a 529 is unknown_outcome: Notion may have saved the write before shedding load", () =>
+  Effect.gen(function* () {
+    const { error, requests, dispatch } = yield* createThrough(() =>
+      Effect.succeed(
+        Response.json({ object: "error", code: "service_overloaded" }, { status: 529 })
+      )
+    );
+    assert.equal(error.code, "unknown_outcome");
+    assert.equal(error.details?.applied, "unknown");
+    // The gateway journals Unknown from this state, as it does for every write.
+    assert.equal(dispatch, "pending");
+    assert.equal(requests, 1);
   })
 );
 

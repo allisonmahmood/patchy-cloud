@@ -205,6 +205,7 @@ it.layer(services(PidgeonTest.canned().layer, attio.layer))("Attio connection pa
           assert.strictEqual(response.status, 409);
           const html = yield* Effect.promise(() => response.text());
           assert.include(html, "Pipeline (list)");
+          assert.include(html, "<title>Replace key");
           assert.include(html, "Current key");
           assert.include(html, "New key");
           assert.include(html, 'data-pending="Checking access…"');
@@ -251,7 +252,7 @@ it.layer(services(PidgeonTest.canned().layer, attio.layer))("Attio connection pa
       yield* TestClock.adjust("4 minutes");
       const expired = yield* submit({ confirmation: second.confirmation });
       assert.strictEqual(expired.status, 422);
-      assert.include(yield* Effect.promise(() => expired.text()), "Paste the replacement key");
+      assert.include(yield* Effect.promise(() => expired.text()), "Enter the replacement again");
       assert.deepEqual(yield* get(), before);
 
       const paused = yield* store.disconnect({

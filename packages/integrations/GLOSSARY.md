@@ -9,11 +9,11 @@ A capability Patchy ships for reaching an outside system, the same capability fo
 _Avoid_: connector, app (Zapier's word), resource (Retool and Windmill's word), toolkit
 
 **Wire row**:
-One integration operation's service-free contract in `@patchy/api`: its input, guest input, public output, read or write access and argument limit id. Read rows may opt into live dev reads and snapshot revisions.
+One integration operation's service-free contract in `@patchy/api`: its name, alias-free input, guest arguments, public output, read or write access and argument limit id. Read rows may opt into live dev reads and snapshot revisions. Runtime and dev inventories derive from the integration's wire table; execution stays in the integration.
 _Avoid_: handler (the runtime adapter), endpoint (the transport)
 
 **Runnable row**:
-The implementation paired with a wire row: planning, provider execution, result encoding and Recent calls parts. Every write row also supplies its offline `simulate(snapshot, input)` result. A wire row without an implementation, or a write without simulation, fails to compile.
+The implementation paired with a wire row: planning against the declaration's snapshot, or a check that needs none, provider execution, result encoding and Recent calls parts. Every write row also supplies its offline `simulate(snapshot, input)` result. A wire row without an implementation, or a write without simulation, fails to compile.
 _Avoid_: hook, callback registry
 
 **Call envelope**:
@@ -25,7 +25,7 @@ The non-secret identity whose capacity a call holds, derived from the current co
 _Avoid_: credential, snapshot key
 
 **Hold**:
-The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`, keyed from the current non-secret display: Attio workspace, PostHog region and project together, or GitHub installation. GitHub checks its cooldown before and after the slot wait; token recovery stays inside its runnable rows. IMAP and Postgres retain their own pools behind the same interface, lending only the current credential revision and decrypting only when a new session is needed. IMAP admits again after login; Postgres checks again after connect and retries acquisition after a rotation. Local Postgres holds its PGlite fixture without credentials. `Held` carries the admitted connection, memoized credentials and sender or session. IMAP attachment staging releases the mailbox before creating its temporary Upload, keeps the attachment buffer until staging finishes, and declares `tracksEffect` despite its read access.
+The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`, which makes the integration's place and hold from one key, so the slot and the check after the wait never disagree: Attio workspace, PostHog region and project together, or GitHub installation. GitHub checks its cooldown before the slot wait and again once admitted, so a call whose connection changed meanwhile hears that first; token recovery stays inside its runnable rows and opens the key only once the reloaded connection is still connected to the same installation. IMAP and Postgres retain their own pools behind the same interface, lending only the current credential revision and decrypting only when a new session is needed. IMAP admits again after login; Postgres checks again after connect and retries acquisition after a rotation. Local Postgres holds its PGlite fixture without credentials. `Held` carries the admitted connection, memoized credentials and sender or session. IMAP attachment staging releases the mailbox before creating its temporary Upload, keeps the attachment buffer until staging finishes, and declares `tracksEffect` despite its read access.
 _Avoid_: shared pool, lease (a database connection's lifetime)
 
 **Once**:
@@ -65,7 +65,7 @@ Ending a connection: Patchy forgets its credentials and frees its handle, keepin
 _Avoid_: delete, revoke, remove
 
 **Replace key**:
-Giving a connection new credentials for the same target, keeping its identity. For Attio, Patchy discovers the new key’s reach and asks for confirmation if it would lose access to any object or list in the current snapshot. The page names the missing items and the live patches that may be affected. The action is called Replace credentials for Postgres, Replace password for IMAP, Replace key for the rest. Stored as a rotate.
+Giving a connection new credentials for the same target, keeping its identity. For Attio and Notion, Patchy discovers the new credentials’ reach and asks for confirmation if they would lose access to any object, list or data source in the current snapshot. The page names the missing items and the live patches that may be affected. The action is called Replace credentials for Postgres, Replace password for IMAP, Replace token for Notion, Replace key for the rest. Stored as a rotate.
 _Avoid_: rotate, reconnect
 
 **Needs attention**:
@@ -354,7 +354,3 @@ _Avoid_: paused (an admin's), disabled
 **Cooldown**:
 An installation refused GitHub calls on every host until a time a limit answer set: GitHub's own, or a minute. Written in its own statement, only ever later; a limit on a person's own token while they connect refuses them and cools nothing.
 _Avoid_: rate limit (GitHub's), backoff
-
-**Wire row**:
-One integration operation's service-free contract in `@patchy/api`: its name, alias-free input, guest arguments, public output, read or write access, argument limit id, and read-only live-dev and revision flags. Runtime and dev inventories derive from the integration's wire table; execution remains in the integration.
-_Avoid_: call envelope (a separate execution concern)

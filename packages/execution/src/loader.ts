@@ -434,11 +434,16 @@ export class Callbacks extends WorkerEntrypoint<Environment, AttemptReference> {
       // The host may finish or supersede the attempt while its body is arriving.
       if (liveAttempt(this.ctx.props) !== live)
         return recorded(live, writeOp, applied(write, endedCallback(this.ctx.props), "unknown"));
-      if (write && !reply.ok && reply.source === "patchy") {
-        if (reply.details?.applied !== false && reply.details?.applied !== "unknown")
-          reply = applied(true, reply, "unknown");
-        return recorded(live, writeOp, reply);
-      }
+      // The host remembers the write refusals it stamped, and the proxy its own; one this loader
+      // stamps is the loader's to keep, so the host's never crowd it out of its bound.
+      if (
+        write &&
+        !reply.ok &&
+        reply.source === "patchy" &&
+        reply.details?.applied !== false &&
+        reply.details?.applied !== "unknown"
+      )
+        return recorded(live, writeOp, applied(true, reply, "unknown"));
       return reply;
     } catch {
       // A lost reply says nothing about commit. Settlement and safe retry belong to the host. A

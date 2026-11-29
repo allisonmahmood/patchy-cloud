@@ -589,7 +589,7 @@ The **app stack** is one release, pinned to an image digest:
   size of its own. Replaced revisions stay registered so hosts still on the
   previous release can launch from theirs. The hosts set a fleet budget of 24
   vCPU, sized to the account's Fargate vCPU quota, and a floor of three full
-  spares; small boxes are off.
+  spares; small boxes are on, with a floor of two small spares.
 - **Uptime.** A Route 53 HTTPS check on `/healthz/deep` through the public name
   raises a CloudWatch alarm that emails through SNS.
 

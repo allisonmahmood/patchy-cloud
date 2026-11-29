@@ -17,13 +17,17 @@ export const actions: View.Actions = {
   rotate: "Replace token",
   access: "Change access"
 };
+/** What an admin pastes to replace its credentials. */
+export const credentialNoun = "token";
 export const logged =
-  "Each call keeps the data source, property names and page id it named, and how many rows came back; filter values, search text, row values and page text are never logged.";
+  "Each call keeps its operation, the data source, property names and page id it named, and how many rows came back; filter values, search text, row values and page text are never logged.";
 export const results = {
   connect: "Notion connected and its data sources discovered.",
   rotate: "Token replaced and the workspace discovered again.",
-  "rotate-confirmed":
-    "Token replaced. Share missing pages with the new bot in Notion and Refresh to restore access, or replace the token again.",
+  "rotate-confirmed": (connection: ConnectionStore.Connection) =>
+    connection.status === "connected"
+      ? "Token replaced. To restore access, share the missing pages with the new bot in Notion and choose Refresh, or replace the token again."
+      : "Token replaced. The connection is still paused. To restore access, share the missing pages with the new bot in Notion, then resume the connection and choose Refresh. You can also replace the token again.",
   refresh: "Workspace refreshed. Run patchy refresh to get its new schema.",
   access: "Access changed. Run patchy refresh to get the new connection revision."
 };
@@ -191,12 +195,14 @@ export const reads = (snapshot: NotionSnapshot) =>
           ]
   }) satisfies Omit<View.Reads, "revision" | "foundAt">;
 
+/** Refusals about the token, shown under its field rather than atop the page. */
 export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map([
   ["invalid_credentials", "key"],
   ["notion_key_refused", "key"],
   ["notion_not_workspace_key", "key"],
   ["notion_other_workspace", "key"]
 ]);
+/** Refusals a new token fixes, with the next step that offers one. */
 export const credentialNextSteps: ReadonlyMap<string, string> = new Map([
   ["notion_key_refused", "Replace token…"]
 ]);

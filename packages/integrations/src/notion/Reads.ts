@@ -15,6 +15,7 @@ import {
   type NotionSearchOutput,
   type NotionSnapshot
 } from "@patchy/api";
+import { registry } from "@patchy/limits/registry";
 import { Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -358,43 +359,67 @@ export const planList = Effect.fnUntraced(function* (
     };
   }
 
-  const request = HttpClientRequest.post(
-    `/data_sources/${encodeURIComponent(source.id)}/query`
-  ).pipe(
-    HttpClientRequest.appendUrlParams(
-      input.select === undefined ? [] : selected.map(({ id }) => ["filter_properties", id] as const)
-    ),
-    HttpClientRequest.bodyJsonUnsafe({
-      result_type: "page",
-      page_size: input.limit ?? 100,
-      ...(filters.length === 0
-        ? {}
-        : { filter: filters.length === 1 ? filters[0] : { and: filters } }),
-      ...(sort === undefined ? {} : { sorts: [sort] }),
-      ...(input.cursor === undefined ? {} : { start_cursor: input.cursor })
-    })
-  );
-  return Effect.fnUntraced(function* (send: Send): Effect.fn.Return<NotionListOutput, Refusal> {
-    const answer = yield* readRows(
-      yield* send(request).pipe(
-        Effect.mapError((error) =>
-          error.code === "not_found"
-            ? new Refusal({
-                code: "not_found",
-                dataSource: source.key,
-                cause: Redacted.make(error)
-              })
-            : error
-        )
-      )
+  const query = (pageSize: number) =>
+    HttpClientRequest.post(`/data_sources/${encodeURIComponent(source.id)}/query`).pipe(
+      HttpClientRequest.appendUrlParams(
+        input.select === undefined
+          ? []
+          : selected.map(({ id }) => ["filter_properties", id] as const)
+      ),
+      HttpClientRequest.bodyJsonUnsafe({
+        result_type: "page",
+        page_size: pageSize,
+        ...(filters.length === 0
+          ? {}
+          : { filter: filters.length === 1 ? filters[0] : { and: filters } }),
+        ...(sort === undefined ? {} : { sorts: [sort] }),
+        ...(input.cursor === undefined ? {} : { start_cursor: input.cursor })
+      })
     );
-    // Notion marks every page of a query past its 10,000th row, and pages no further.
-    if (answer.request_status?.type === "incomplete")
-      return yield* new Refusal({ code: "offset_exhausted" });
-    const rows: Row[] = [];
-    for (const result of answer.results)
-      rows.push(yield* row(send, snapshot, yield* readRow(result), selected));
-    return { rows, cursor: nextCursor(answer) };
+  const selectedIds = new Set(selected.map(({ id }) => id));
+  const cutsOf = (raw: typeof RawRow.Type) =>
+    Object.values(raw.properties).filter((value) => selectedIds.has(value.id) && isCut(value))
+      .length;
+
+  return Effect.fnUntraced(function* (send: Send): Effect.fn.Return<NotionListOutput, Refusal> {
+    const rowsOf = Effect.fnUntraced(function* (pageSize: number) {
+      const answer = yield* readRows(
+        yield* send(query(pageSize)).pipe(
+          Effect.mapError((error) =>
+            error.code === "not_found"
+              ? new Refusal({
+                  code: "not_found",
+                  dataSource: source.key,
+                  cause: Redacted.make(error)
+                })
+              : error
+          )
+        )
+      );
+      // Notion marks every page of a query past its 10,000th row, and pages no further.
+      if (answer.request_status?.type === "incomplete")
+        return yield* new Refusal({ code: "offset_exhausted" });
+      return { raws: yield* Effect.forEach(answer.results, readRow), cursor: nextCursor(answer) };
+    });
+
+    let page = yield* rowsOf(input.limit ?? 100);
+    // Each cut value is read whole by requests of its own. A page holding more than the call's
+    // deadline fits ends at the last row that fits, at least one: Notion is asked again for just
+    // those rows, so its cursor continues right after them. Rows may change in between, so that
+    // second answer is the one completed and returned, whatever it cuts: it holds no more rows.
+    let fits = 0;
+    let cuts = 0;
+    for (const raw of page.raws) {
+      cuts += cutsOf(raw);
+      if (cuts > registry["notion.list.completions"].default) break;
+      fits++;
+    }
+    if (fits < page.raws.length) page = yield* rowsOf(Math.max(1, fits));
+    const rows = yield* Effect.forEach(page.raws, (raw) => row(send, snapshot, raw, selected), {
+      // Rows complete a few at a time, inside the call's one slot.
+      concurrency: 3
+    });
+    return { rows, cursor: page.cursor };
   });
 });
 

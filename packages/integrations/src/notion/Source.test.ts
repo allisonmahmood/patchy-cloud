@@ -82,6 +82,34 @@ it.effect("draws a call's budget down across its requests and refuses the one pa
   }).pipe(Effect.provide(NotionDouble.layer))
 );
 
+it.effect("keeps a call's budget across answers read at once", () =>
+  Effect.gen(function* () {
+    const answer = JSON.stringify({ object: "list", results: [], padding: "x".repeat(80) });
+    const notion = yield* Source.make.pipe(
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          // Every request is under way before any answer is counted.
+          Effect.yieldNow.pipe(
+            Effect.as(HttpClientResponse.fromWeb(request, new Response(answer, { status: 200 })))
+          )
+        )
+      )
+    );
+    const budget = { remaining: answer.length * 2.5 };
+    const sent = yield* Effect.all(
+      Array.from({ length: 3 }, () =>
+        notion.send(internal, HttpClientRequest.get("/users"), { budget }).pipe(Effect.result)
+      ),
+      { concurrency: 3 }
+    );
+    assert.deepStrictEqual(
+      sent.map((result) => (result._tag === "Success" ? "read" : result.failure.code)),
+      ["read", "read", "too_large"]
+    );
+  })
+);
+
 /** A Notion that answers every request with `status` and an error body in its own words. */
 const answering = (status: number, body: Record<string, unknown> = {}) =>
   Layer.effect(Source.Source, Source.make).pipe(

@@ -273,7 +273,7 @@ it.layer(fixture)("Notion operations", (it) => {
           })
         )
       ),
-      "Tasks 20000000-0000-4000-8000-000000000001 Name Status"
+      "update Tasks 20000000-0000-4000-8000-000000000001 Name Status"
     );
   });
 
@@ -291,9 +291,9 @@ it.layer(fixture)("Notion operations", (it) => {
           })
         )
       ),
-      "Tasks Status Name Due createdTime"
+      "listRows Tasks Status Name Due createdTime"
     );
-    assert.deepEqual(Operations.recent("search").parts({ text: "secret" }), []);
+    assert.deepEqual(Operations.recent("search").parts({ text: "secret" }), ["search"]);
   });
 });
 
@@ -308,6 +308,21 @@ it("keeps a row id and property names when a source label is omitted", () => {
         })
       )
     ),
-    "20000000-0000-4000-8000-000000000001 Name"
+    "update 20000000-0000-4000-8000-000000000001 Name"
+  );
+});
+
+it("names the operation first, so a read, a trash and a restore of one row read apart", () => {
+  const id = "20000000-0000-4000-8000-000000000001";
+  const line = (name: "getRow" | "trash" | "restore" | "markdown", args: object) =>
+    decodeRecent(encodeRecent(Operations.recent(name).parts(args)));
+  assert.deepEqual(
+    [
+      line("getRow", { source: "Tasks", id }),
+      line("trash", { source: "Tasks", id }),
+      line("restore", { source: "Tasks", id }),
+      line("markdown", { id })
+    ],
+    [`getRow Tasks ${id}`, `trash Tasks ${id}`, `restore Tasks ${id}`, `markdown ${id}`]
   );
 });

@@ -42,12 +42,12 @@ export const invocation = Effect.fn("DevLog.invocation")(function* (
   yield* Console.log(lines.join("\n"));
 });
 
+const integrationLabel = (name: string) =>
+  integrationWires.find((wire) => wire.name === name)?.label ?? name;
 /**
  * A write dev answered itself instead of sending, such as a Pidgeon send: who made it, on which
  * connection, and its recipients and subject as recent calls name them.
  */
-const integrationLabel = (name: string) =>
-  integrationWires.find((wire) => wire.name === name)?.label ?? name;
 export const simulated = Effect.fn("DevLog.simulated")(function* (write: Simulated, json: boolean) {
   yield* Console.log(
     json

@@ -331,18 +331,26 @@ const complete = (source: typeof SourceBody.Type) =>
   Object.values(source.properties).every((property) => settingsOf(property) !== undefined);
 
 /**
+ * Whether a refusal proves Notion saved nothing: Notion's own 3xx or 4xx, 429 included, or a
+ * refusal Patchy made before anything was sent. Any 5xx, 529 included, a 2xx Patchy can't read,
+ * a lost answer or a timeout may hide a saved write. A write's `once` reads it.
+ */
+export const decided = (refusal: Refusal) =>
+  refusal.upstreamStatus === undefined
+    ? !["source_unavailable", "timeout", "too_large", "shape_mismatch", "unknown_outcome"].includes(
+        refusal.code
+      )
+    : refusal.upstreamStatus >= 300 && refusal.upstreamStatus < 500;
+
+/**
  * A write's refusal once its request may have reached Notion, which keeps no idempotency keys, so
- * Patchy never sends a write twice. An answer that was lost, a 5xx other than 529, or a 2xx
- * Patchy can't read may hide a saved write: `unknown_outcome`, naming the row when Notion's 503
- * did. Every other refusal is Notion's no, and nothing was saved.
+ * Patchy never sends a write twice. An answer that was lost, any 5xx, or a 2xx Patchy can't read
+ * may hide a saved write: `unknown_outcome`, naming the row when Notion's 503 did. A timeout keeps
+ * its code. Every other refusal is Notion's no, and nothing was saved.
  */
 export const afterWrite = (refusal: Refusal): Refusal => {
-  const status = refusal.upstreamStatus;
   const uncertain =
-    (refusal.code === "source_unavailable" &&
-      (status === undefined || status < 300 || status >= 500)) ||
-    refusal.code === "too_large" ||
-    refusal.code === "shape_mismatch";
+    !decided(refusal) && refusal.code !== "timeout" && refusal.code !== "unknown_outcome";
   return uncertain
     ? new Refusal({
         code: "unknown_outcome",
@@ -427,7 +435,12 @@ export const make = Effect.gen(function* () {
         }
       )
     );
-    if (options.budget !== undefined) options.budget.remaining -= chunks.length;
+    if (options.budget !== undefined) {
+      options.budget.remaining -= chunks.length;
+      // Answers read at once each start from the same remaining budget; together they keep it.
+      if (options.budget.remaining < 0)
+        return yield* new Refusal({ code: oversized, upstreamStatus: status });
+    }
     const body = new Uint8Array(chunks.length);
     let offset = 0;
     for (const chunk of chunks.values) {
@@ -464,6 +477,7 @@ export const make = Effect.gen(function* () {
         Number(response.headers["retry-after"]);
       return yield* new Refusal({
         code: "source_rate_limited",
+        upstreamStatus: status,
         ...(Number.isFinite(seconds) && seconds >= 0
           ? { retryAfterSeconds: Math.ceil(seconds) }
           : {})

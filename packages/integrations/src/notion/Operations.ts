@@ -55,18 +55,16 @@ export const failure = (error: Failure): Runtime.RuntimeError => {
     ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds })
   };
 };
-const decided = (error: Source.Refusal) =>
-  !["source_unavailable", "timeout", "too_large", "shape_mismatch", "unknown_outcome"].includes(
-    error.code
-  ) ||
-  (error.upstreamStatus !== undefined && error.upstreamStatus >= 300 && error.upstreamStatus < 500);
 const label = (value: unknown): string | null =>
   typeof value === "string" && /^[\p{L}\p{N}_ -]{1,80}$/u.test(value) ? value : null;
 const isId = Schema.is(NotionWriteId);
+/**
+ * A call's Recent calls line: its operation, then the data source, row id and property names it
+ * named, each checked on its own; never a value, filter value or search text.
+ */
 export const recent = (name: NotionRead | NotionWrite): Call.Recent => ({
   parts: (args) => {
-    if (!Predicate.isObject(args)) return [];
-    if (name === "search" || name === "listPeople") return [];
+    if (!Predicate.isObject(args) || name === "search" || name === "listPeople") return [name];
     const properties = new Set<string>();
     for (const values of [args.properties, args.eq, args.contains])
       if (Predicate.isObject(values)) for (const key of Object.keys(values)) properties.add(key);
@@ -76,6 +74,7 @@ export const recent = (name: NotionRead | NotionWrite): Call.Recent => ({
     if (Array.isArray(args.select))
       for (const key of args.select) if (typeof key === "string") properties.add(key);
     return [
+      name,
       label(args.source),
       isId(args.id) ? args.id : null,
       ...[...properties].slice(0, 8).map(label)
@@ -188,47 +187,50 @@ export const callDefinition: Call.Integration<
   wire,
   operations,
   target,
-  place: (display) => display.botId,
   writable: (connection) => connection.display.access === "write",
   parseCredentials: (secret) => Source.parseCredentials(secret).pipe(Effect.mapError(failure)),
-  hold: Effect.fnUntraced(function* (first, deadline, admit, use) {
-    const source = yield* Source.Source;
-    const binding = yield* Effect.serviceOption(Binding.Binding);
-    const budget = { remaining: yield* ContractLimits.get("notion.response.bytes") };
-    const hold = Call.slotted<Connection, Credentials, Send, Runtime.RuntimeError>(
-      (place, until) => (effect) =>
-        source
-          .withSlot(
-            place,
-            until
-          )(effect)
-          .pipe(Effect.mapError((error) => (isRefusal(error) ? failure(error) : error))),
-      (connection) => connection.display.botId,
-      (admitted) => (request, mutation) =>
-        Effect.gen(function* () {
-          const credentials = yield* admitted.credentials;
-          return yield* source.send(Redacted.make(credentials.key), request, {
-            deadline,
-            budget,
-            ...(mutation === true
-              ? {
-                  dispatch: (attempt: Effect.Effect<unknown, Source.Refusal>) =>
-                    WriteDispatch.once(attempt, { decided }).pipe(
-                      Effect.provideService(Binding.Binding, Option.getOrThrow(binding))
-                    )
-                }
-              : {})
-          });
-        }).pipe(
-          Effect.mapError((error) =>
-            isRefusal(error)
-              ? error
-              : new Source.Refusal({ code: "source_unavailable", cause: Redacted.make(error) })
+  // The slot is the bot's, since Notion rate-limits each bot.
+  ...Call.slotted<Connection, Credentials, Send, Runtime.RuntimeError, Source.Source>(
+    (display) => display.botId,
+    Effect.gen(function* () {
+      const source = yield* Source.Source;
+      // Live dev reads carry no Binding. Only a published write marks its dispatch, and only
+      // published calls write.
+      const binding = yield* Effect.serviceOption(Binding.Binding);
+      const budget = { remaining: yield* ContractLimits.get("notion.response.bytes") };
+      return {
+        withSlot: (place, until) => (effect) =>
+          source
+            .withSlot(
+              place,
+              until
+            )(effect)
+            .pipe(Effect.mapError((error) => (isRefusal(error) ? failure(error) : error))),
+        session: (admitted, deadline) => (request, mutation) =>
+          Effect.gen(function* () {
+            const credentials = yield* admitted.credentials;
+            return yield* source.send(Redacted.make(credentials.key), request, {
+              deadline,
+              budget,
+              ...(mutation === true && Option.isSome(binding)
+                ? {
+                    dispatch: (attempt: Effect.Effect<unknown, Source.Refusal>) =>
+                      WriteDispatch.once(attempt, { decided: Source.decided }).pipe(
+                        Effect.provideService(Binding.Binding, binding.value)
+                      )
+                  }
+                : {})
+            });
+          }).pipe(
+            Effect.mapError((error) =>
+              isRefusal(error)
+                ? error
+                : new Source.Refusal({ code: "source_unavailable", cause: Redacted.make(error) })
+            )
           )
-        )
-    );
-    return yield* hold(first, deadline, admit, use);
-  })
+      };
+    })
+  )
 };
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(

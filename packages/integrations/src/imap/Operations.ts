@@ -1,6 +1,5 @@
 import { imapWire, encodeRecent } from "@patchy/api";
 import * as Call from "../Call.js";
-import * as Access from "../Access.js";
 /**
  * The operations patch code calls on one IMAP mailbox: its folders, a folder's status, the
  * ascending import, newest-first lists and searches, and whole messages. Every command is built
@@ -495,11 +494,10 @@ const hold: Call.Integration<
         }),
         opened: Effect.gen(function* () {
           const now = yield* admission;
+          // Rotated while it logged in: discarded, refused as a rotation is everywhere.
           if (now.connection.credentialRevision !== opened?.credentialRevision)
-            return yield* new Access.ConnectionChanged({
-              label: "Email",
-              alias: first.handle,
-              door: "published"
+            return yield* new Runtime.SourceUnavailable({
+              cause: new ConnectionStore.ConnectionChanged({})
             });
         }),
         reusable: isReusable,
@@ -628,6 +626,7 @@ export const downloadAttachment = <E>(
   );
 
 const encodeStaged = Schema.encodeEffect(imapStageAttachment.output);
+const decodeStage = Schema.decodeUnknownEffect(imapStageAttachment.input);
 const isStagingRefusal = Schema.is(
   Schema.Union([
     Runtime.TooLarge,
@@ -717,13 +716,10 @@ const recent = (name: keyof typeof imapWire.operations): Call.Recent => ({
 const readRow = <K extends ImapRead>(name: K) =>
   Call.read<Connection, Credentials, Sessions.Session, Inputs[K], typeof Errors.Type, Needs>({
     output: imapReads[name].output,
+    // Refs of another connection, or of one folder under two values, are refused before a session.
     ...(name === "getMessages"
       ? {
-          plan: (
-            _snapshot: ConnectionStore.Metadata,
-            input: Inputs[K],
-            context: Call.PlanContext
-          ) =>
+          check: (input: Inputs[K], context: Call.PlanContext) =>
             Effect.fromResult(
               Results.planGetMessages((input as Inputs["getMessages"]).refs, context.connectionId)
             ).pipe(Effect.asVoid)
@@ -751,7 +747,7 @@ export const operations = {
     // The handler stages after hold releases the mailbox; the dev byte door consumes this download.
     output: Downloaded,
     tracksEffect: true,
-    plan: (_snapshot, input, context) =>
+    check: (input, context) =>
       input.ref.connection === context.connectionId ? Effect.void : Effect.fail(new ForeignRef({})),
     run: (held, input) => downloadOn(held.session, held.connection.id, input),
     failure: (error) => error,
@@ -818,7 +814,12 @@ export const makeHandlers = Effect.gen(function* () {
         rowCount: download.recent.rows,
         bytes: download.recent.bytes,
         connectionId: (args, binding) => {
-          if (!Predicate.isObject(args) || typeof args.connection !== "string") return null;
+          if (
+            !Predicate.isObject(args) ||
+            typeof args.connection !== "string" ||
+            !Object.hasOwn(binding.manifest.uses, args.connection)
+          )
+            return null;
           const declaration = binding.manifest.uses[args.connection];
           return declaration?.kind === "imap" ? declaration.id : null;
         },
@@ -832,9 +833,10 @@ export const makeHandlers = Effect.gen(function* () {
             const { target, context, input } = yield* Call.publishedTarget(
               imapWire,
               args,
+              decodeStage,
               () => new ConnectionNotDeclared({})
             );
-            return yield* stageAttachmentAt(target, input as StageInput, context);
+            return yield* stageAttachmentAt(target, input, context);
           })
         )
     )

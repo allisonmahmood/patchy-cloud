@@ -45,12 +45,13 @@ const fixtureConnection: typeof ConnectionStore.PostgresConnection.Type = {
 const queries = Effect.gen(function* () {
   const execution = yield* Execution.Execution;
   return {
-    query: (input: Execution.QueryInput) =>
+    /** One call, with `remainingMs` of its own deadline left. */
+    query: (input: Execution.QueryInput, remainingMs = 15_000) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         return yield* execution.hold(
           { ...fixtureConnection, id: input.declaration.id, handle: input.declaration.handle },
-          now + 15_000,
+          now + remainingMs,
           Effect.succeed({
             connection: fixtureConnection,
             credentials: Effect.die("PGlite must never decrypt a key")
@@ -241,6 +242,19 @@ it.layer(
             assert.strictEqual(unsupported.details.sqlstate, "0A000");
             assert.include(unsupported.details.message, "COPY");
           }
+          // The call's own deadline bounds it when sooner; one already past runs nothing.
+          const expired = yield* execution
+            .query({ ...input, text: "SELECT 1" }, 0)
+            .pipe(Effect.flip);
+          assert.instanceOf(expired, Execution.Timeout);
+          const sooner = yield* execution
+            .query({ ...input, text: "SELECT pg_sleep(60)" }, 5_000)
+            .pipe(Effect.flip, Effect.forkChild);
+          yield* TestClock.adjust("5 seconds");
+          assert.include(yield* Fiber.join(sooner), {
+            limitId: "integration.deadline",
+            value: 5_000
+          });
         }).pipe(
           Effect.provide(
             Dev.dev(snapshot, { connectionId: declaration.id, handle: declaration.handle, root })

@@ -12,8 +12,6 @@ import * as Redacted from "effect/Redacted";
 
 import * as SqlClient from "effect/sql/SqlClient";
 
-import * as ConnectionStore from "../ConnectionStore.js";
-
 import {
   Connection,
   ConnectionChanged,
@@ -26,7 +24,7 @@ import {
 } from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
 
-import { reaches as notionReaches } from "../notion/index.js";
+import { notion as notionDefinition } from "../notion/index.js";
 
 import * as Replacement from "../Replacement.js";
 
@@ -178,31 +176,15 @@ export const make: Effect.Effect<
       "notion.discover",
       notion.inspect(key, current.display.access, current.display.workspace.id)
     );
-    if (replacement !== undefined) {
-      const previous = yield* snapshotOfNotion(input, current);
-      if (confirmed !== undefined) yield* Replacement.checkExpiry(confirmed);
-      const before = notionReaches(previous);
-      const after = notionReaches(snapshot);
-      const afterIds = new Set(after.map(({ id }) => id));
-      const missing = before.filter(({ id }) => !afterIds.has(id));
-      const allowed = new Set(confirmed?.missing);
-      if (missing.some(({ id }) => !allowed.has(id))) {
-        const patches = (yield* liveOwners(input)).map(({ name }) => name);
-        const confirmation = yield* Replacement.seal(keys, current, {
-          key: replacement,
-          missing: missing.map(({ id }) => id),
-          expires: confirmed?.expires ?? (yield* Clock.currentTimeMillis) + Replacement.lifetime,
-          credentialRevision: current.credentialRevision
-        });
-        return yield* new ConnectionStore.ConnectionLosesReach({
-          before,
-          after,
-          missing,
-          patches,
-          confirmation
-        });
-      }
-    }
+    if (replacement !== undefined)
+      yield* Replacement.check({
+        connection: current,
+        key: replacement,
+        before: notionDefinition.reaches(yield* snapshotOfNotion(input, current)),
+        after: notionDefinition.reaches(snapshot),
+        confirmed,
+        patches: liveOwners(input)
+      }).pipe(Effect.provideService(CredentialKeys.CredentialKeys, keys));
     const encrypted =
       replacement === undefined
         ? undefined

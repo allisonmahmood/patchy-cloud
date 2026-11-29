@@ -656,6 +656,77 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
     })
   );
 
+  it.effect("a replay of a sent draft marks its call: an earlier attempt sent the email", () =>
+    Effect.gen(function* () {
+      const { call, pidgeon, ours, send } = yield* setup();
+      const mail = pidgeon.deliver(ours, { from: "a@x.example", subject: "Hi", text: "Hi" });
+      const input = { id: mail.messageId, text: "On its way.", idempotencyKey: "draft-replay-001" };
+      assert.deepInclude(yield* call("pidgeon.write", "messages.reply", input), {
+        replayed: false
+      });
+      // The gateway reads this after a replay fails, however it fails: the email left before.
+      const dispatch = { state: "undispatched" as const, uncertain: false };
+      assert.deepInclude(
+        yield* call("pidgeon.write", "messages.reply", input, {
+          binding: binding(send, { integrationDispatch: dispatch })
+        }),
+        { replayed: true }
+      );
+      assert.isTrue(dispatch.uncertain);
+    })
+  );
+
+  it.effect("a key that won't open on a replay leaves its draft `drafted`, to send next time", () =>
+    Effect.gen(function* () {
+      let refuseSending = true;
+      let refuseKey = false;
+      const { reply, refused, pidgeon, ours, issued, row } = yield* setup((store) =>
+        ConnectionStore.ConnectionStore.of({
+          ...store,
+          // The first attempt stops after writing its draft, before it records `sending`.
+          recordDraft: (change) =>
+            change.state === "sending" && refuseSending
+              ? Effect.fail(new ConnectionStore.ConnectionMutationUnavailable({}))
+              : store.recordDraft(change),
+          poolCredentials: (...args) =>
+            refuseKey ? Effect.fail(lostAck()) : store.poolCredentials(...args)
+        })
+      );
+      const mail = pidgeon.deliver(ours, { from: "a@x.example", subject: "Hi", text: "Hi" });
+      yield* refused(reply(mail.messageId, "draft-keyfail-01"));
+      assert.deepInclude(yield* row("draft-keyfail-01"), { state: "drafted" });
+      refuseSending = false;
+      refuseKey = true;
+      assert.include(yield* refused(reply(mail.messageId, "draft-keyfail-01")), {
+        code: "source_unavailable"
+      });
+      assert.deepInclude(yield* row("draft-keyfail-01"), { state: "drafted" });
+      refuseKey = false;
+      assert.deepInclude(yield* reply(mail.messageId, "draft-keyfail-01"), {
+        status: "sent",
+        replayed: false
+      });
+      assert.strictEqual(issued(), 1);
+    })
+  );
+
+  it.effect("a connection gone when its draft is claimed is a removed connection", () =>
+    Effect.gen(function* () {
+      const { reply, refused, pidgeon, ours, written } = yield* setup((store) =>
+        ConnectionStore.ConnectionStore.of({
+          ...store,
+          claimDraft: () => Effect.succeed({ _tag: "Gone" })
+        })
+      );
+      const mail = pidgeon.deliver(ours, { from: "a@x.example", subject: "Hi", text: "Hi" });
+      assert.deepInclude(yield* refused(reply(mail.messageId, "draft-gone-0001")), {
+        code: "access_denied",
+        details: { reason: "connection_removed" }
+      });
+      assert.strictEqual(written(), 0);
+    })
+  );
+
   it.effect("starts a conversation, and refuses the same key with a different email", () =>
     Effect.gen(function* () {
       const { call, refused, pidgeon, ours, issued } = yield* setup();
@@ -1473,6 +1544,23 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
         "messages.reply msg_valid cc valid@customer.example"
       );
       assert.isNull(resource("not an object"));
+      // Only declared operations, Pidgeon ids, statuses and addresses are shown, each on its own.
+      assert.isNull(resource({ operation: "messages.delete", input: { id: "msg_1" } }));
+      assert.strictEqual(
+        resource({ operation: "threads.update", input: { id: "thr 1; DROP", status: "waiting" } }),
+        "threads.update waiting"
+      );
+      assert.strictEqual(
+        resource({ operation: "threads.update", input: { id: "thr_1", status: "<b>gone</b>" } }),
+        "threads.update thr_1"
+      );
+      assert.strictEqual(
+        resource({
+          operation: "messages.send",
+          input: { to: ["not an address", "sam@customer.example"], subject: "Hi" }
+        }),
+        "messages.send “Hi” to sam@customer.example"
+      );
     })
   );
 

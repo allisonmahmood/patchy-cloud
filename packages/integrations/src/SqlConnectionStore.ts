@@ -587,9 +587,9 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         if ("confirmation" in input) {
           if (lifecycle.confirmed === undefined)
             return yield* new ConnectionStore.InvalidReplacementConfirmation({});
-          const confirmed = yield* Replacement.open(keys, current, input.confirmation);
-          if (confirmed.credentialRevision !== current.credentialRevision)
-            return yield* new ConnectionStore.InvalidReplacementConfirmation({});
+          const confirmed = yield* Replacement.open(current, input.confirmation).pipe(
+            Effect.provideService(CredentialKeys.CredentialKeys, keys)
+          );
           return yield* lifecycle.confirmed(input, current, confirmed);
         }
         return yield* lifecycle.rotate(input, current);

@@ -1,6 +1,10 @@
 import * as Schema from "effect/Schema";
 import { registry } from "@patchy/limits/registry";
-import { wireRuntimeOperations, type IntegrationWire } from "./integrationWire.js";
+import {
+  wireRuntimeOperations,
+  type IntegrationArgsLimitId,
+  type IntegrationWire
+} from "./integrationWire.js";
 import { integrationWires } from "./integrationWireCatalog.generated.js";
 export { integrationWires };
 type Rows<T> = T extends IntegrationWire ? T["operations"][keyof T["operations"]] : never;
@@ -17,10 +21,12 @@ export const writeOperations = integrationRows
   .filter((row) => row.access === "write")
   .map((row) => row.op);
 export const integrationArgsLimitIds = [...new Set(integrationRows.map((row) => row.argsLimitId))];
-export type IntegrationArgsLimitId = IntegrationWireRow["argsLimitId"];
-type IntegrationByteKey<Id extends IntegrationArgsLimitId> =
-  Id extends `runtime.${infer Name}.bytes` ? `${Name}Bytes` : never;
-const byteKey = <Id extends IntegrationArgsLimitId>(id: Id) =>
+/** The argument limits the tables use, one byte setting each. */
+type UsedArgsLimitId = IntegrationWireRow["argsLimitId"];
+type IntegrationByteKey<Id extends UsedArgsLimitId> = Id extends `runtime.${infer Name}.bytes`
+  ? `${Name}Bytes`
+  : never;
+const byteKey = <Id extends UsedArgsLimitId>(id: Id) =>
   `${id.slice("runtime.".length, -".bytes".length)}Bytes` as IntegrationByteKey<Id>;
 export const integrationLimitGroups = integrationArgsLimitIds.map((limitId) => ({
   key: byteKey(limitId),
@@ -28,7 +34,7 @@ export const integrationLimitGroups = integrationArgsLimitIds.map((limitId) => (
 }));
 export const integrationByteLimitIds = Object.fromEntries(
   integrationLimitGroups.map(({ key, limitId }) => [key, limitId])
-) as { readonly [Id in IntegrationArgsLimitId as IntegrationByteKey<Id>]: Id };
+) as { readonly [Id in UsedArgsLimitId as IntegrationByteKey<Id>]: Id };
 export const integrationByteLimits = Object.fromEntries(
   integrationLimitGroups.map(({ key, limitId }) => [key, registry[limitId].default])
 ) as {
@@ -52,10 +58,14 @@ export const integrationLabels = Object.fromEntries(
     Object.values(table.operations).map((row) => [row.op, table.label])
   )
 );
-const rowsByOp = new Map(integrationRows.map((row) => [row.op, row]));
-/** Unknown prefixed names retain the released family's argument bound. */
+const rowsByOp = new Map<string, IntegrationWireRow>(integrationRows.map((row) => [row.op, row]));
+/**
+ * The limit on an operation's arguments, if it is an integration's. The shell bounds a call before
+ * it checks the operation exists, and released shells bounded by prefix, so an unknown name under
+ * an integration's prefix keeps that integration's limit and is refused exactly as before.
+ */
 export const integrationBodyLimitId = (op: string): IntegrationArgsLimitId | undefined => {
-  const exact = rowsByOp.get(op as IntegrationWireRow["op"]);
+  const exact = rowsByOp.get(op);
   if (exact !== undefined) return exact.argsLimitId;
   const table = integrationWires.find((table) => op.startsWith(`${table.name}.`));
   return table === undefined

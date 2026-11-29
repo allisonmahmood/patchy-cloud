@@ -1,9 +1,4 @@
-import {
-  mapWireRows,
-  type IntegrationWire,
-  type WireCodec,
-  type RuntimeBodyLimitId
-} from "@patchy/api";
+import { mapWireRows, type IntegrationWire, type WireCodec } from "@patchy/api";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import type * as Effect from "effect/Effect";
 
@@ -35,7 +30,7 @@ export const wireHandlers = <const W extends IntegrationWire, R>(
       {
         kind: "integration",
         access: row.access,
-        argsLimitId: row.argsLimitId as RuntimeBodyLimitId,
+        argsLimitId: row.argsLimitId,
         input: row.guest,
         output: definition.output,
         ...metadata(name)

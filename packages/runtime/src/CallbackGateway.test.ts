@@ -9,6 +9,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as Binding from "./Binding.js";
 import * as CallbackGateway from "./CallbackGateway.js";
 import * as InvocationCapabilities from "./InvocationCapabilities.js";
@@ -750,6 +751,7 @@ it.layer(
           ["imap.stageAttachment", "runtime.imap.bytes", true]
         ] as const) {
           const started = yield* Deferred.make<string>();
+          const journaled = yield* Deferred.make<void>();
           const gateway = yield* CallbackGateway.make({
             [op]: {
               kind: "integration",
@@ -764,7 +766,12 @@ it.layer(
                 })
             }
           }).pipe(
-            Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities)
+            Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+            Effect.provideService(RuntimeLog.RuntimeLog, {
+              ...log,
+              finish: (input) =>
+                log.finish(input).pipe(Effect.ensuring(Deferred.succeed(journaled, undefined)))
+            })
           );
           const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
           const callback = yield* gateway
@@ -779,6 +786,8 @@ it.layer(
             !tracksEffect
           );
           assert.include(yield* Fiber.join(callback), { ok: false, code: "access_denied" });
+          // Settling awaits only the tracked read, so wait for the other's journal.
+          yield* Deferred.await(journaled);
           assert.include(
             yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }),
             {
@@ -794,7 +803,7 @@ it.layer(
     Effect.gen(function* () {
       const capabilities = yield* InvocationCapabilities.make;
       const log = yield* RuntimeLog.RuntimeLog;
-      for (const scenario of ["before", "lost", "decided", "encoded", "recovery"] as const) {
+      for (const scenario of ["before", "lost", "decided", "recovery"] as const) {
         let correlationId = "";
         const failure = new Runtime.SourceUnavailable({ cause: "test failure" });
         const gateway = yield* CallbackGateway.make({
@@ -807,10 +816,6 @@ it.layer(
                 correlationId = (yield* Binding.Binding).correlationId;
                 if (scenario === "before") return yield* failure;
                 if (scenario === "recovery") yield* WriteDispatch.uncertain;
-                if (scenario === "encoded") {
-                  yield* WriteDispatch.once(Effect.succeed(null), { decided: () => true });
-                  return yield* failure;
-                }
                 return yield* WriteDispatch.once(Effect.fail(failure), {
                   decided: () => scenario === "decided" || scenario === "recovery"
                 });
@@ -834,6 +839,140 @@ it.layer(
         assert.strictEqual(capability.refusals[0]?.failure, reply);
         assert.strictEqual(capability.refusals[0]?.operation, "example.write");
       }
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a confirmed write whose output codec rejects its value is unknown, sent once", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* InvocationCapabilities.make;
+      const log = yield* RuntimeLog.RuntimeLog;
+      let sends = 0;
+      let correlationId = "";
+      const gateway = yield* CallbackGateway.make({
+        "example.write": Runtime.handler(
+          {
+            kind: "integration",
+            access: "write",
+            argsLimitId: "runtime.pidgeon.bytes",
+            input: Schema.Unknown,
+            output: Schema.Number.check(Schema.isGreaterThan(0))
+          },
+          () =>
+            Effect.gen(function* () {
+              correlationId = (yield* Binding.Binding).correlationId;
+              // The provider said yes; the answer it gave can't be put on the wire.
+              return yield* WriteDispatch.once(
+                Effect.sync(() => {
+                  sends++;
+                  return -1;
+                }),
+                { decided: () => true }
+              );
+            })
+        )
+      }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
+      const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+      const reply = yield* gateway.callback(capability.token, capability.attempt, {
+        op: "example.write",
+        args: {}
+      });
+      assert.deepInclude(reply, {
+        ok: false,
+        code: "source_unavailable",
+        details: { applied: "unknown" }
+      });
+      assert.deepInclude(
+        yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }),
+        { outcome: "unknown" }
+      );
+      assert.strictEqual(sends, 1);
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a write fenced before it sent anything is told its action ended", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* InvocationCapabilities.make;
+      const log = yield* RuntimeLog.RuntimeLog;
+      const waiting = yield* Deferred.make<string>();
+      const gateway = yield* CallbackGateway.make({
+        "example.write": {
+          kind: "integration",
+          access: "write",
+          argsLimitId: "runtime.pidgeon.bytes",
+          // Waits for a place, as a write does before its request goes out.
+          run: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(waiting, (yield* Binding.Binding).correlationId);
+              return yield* Effect.never;
+            })
+        }
+      }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
+      const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+      const callback = yield* gateway
+        .callback(capability.token, capability.attempt, { op: "example.write", args: {} })
+        .pipe(Effect.forkChild);
+      const correlationId = yield* Deferred.await(waiting);
+      yield* capabilities.settle(capability.token, "deadline");
+      assert.deepInclude(yield* Fiber.join(callback), {
+        ok: false,
+        code: "access_denied",
+        error: "Invocation capability refused: deadline.",
+        details: { applied: false }
+      });
+      assert.deepInclude(
+        yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }),
+        { outcome: "failure", outcomeCode: "access_denied" }
+      );
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a call's own fiber records its event after its caller stops waiting", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* InvocationCapabilities.make;
+      const log = yield* RuntimeLog.RuntimeLog;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const journaled = yield* Deferred.make<void>();
+      const events: WideEvents.EventSeed[] = [];
+      const gateway = yield* CallbackGateway.make({
+        "example.read": {
+          kind: "integration",
+          access: "read",
+          argsLimitId: "runtime.postgres.bytes",
+          run: () =>
+            Deferred.succeed(started, undefined).pipe(
+              Effect.andThen(Deferred.await(release)),
+              Effect.as("answered")
+            )
+        }
+      }).pipe(
+        Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+        Effect.provideService(RuntimeLog.RuntimeLog, {
+          ...log,
+          finish: (input) =>
+            log.finish(input).pipe(Effect.ensuring(Deferred.succeed(journaled, undefined)))
+        }),
+        Effect.provideService(WideEvents.WideEvents, {
+          withEvent: (seed, work) =>
+            Effect.sync(() => {
+              events.push(seed);
+            }).pipe(Effect.andThen(work)),
+          emit: () => Effect.void
+        })
+      );
+      const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+      const waiter = yield* gateway
+        .callback(capability.token, capability.attempt, { op: "example.read", args: {} })
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      // The listener goes away; the call it handed off carries on and is answered.
+      yield* Fiber.interrupt(waiter);
+      yield* Deferred.succeed(release, undefined);
+      yield* Deferred.await(journaled);
+      assert.deepStrictEqual(
+        events.filter((event) => event.type === "integration").map((event) => event.outcome),
+        ["success"]
+      );
     }).pipe(Effect.scoped)
   );
 
@@ -912,31 +1051,77 @@ it.layer(
     )
   );
 
-  it.effect("an observed integration read timeout keeps its reply and records failure", () =>
+  it.effect(
+    "a failed integration read keeps its reply and records failure, however it failed",
+    () =>
+      Effect.gen(function* () {
+        const capabilities = yield* InvocationCapabilities.make;
+        const log = yield* RuntimeLog.RuntimeLog;
+        const timeout = new Runtime.Timeout({ deadlineMs: 1, limitId: "integration.deadline" });
+        for (const [failure, outcomeCode] of [
+          [Effect.fail(timeout), "timeout"],
+          [
+            Effect.fail(new Runtime.UnknownOutcome({ cause: "lost", correlationId: "read" })),
+            "unknown_outcome"
+          ],
+          [Effect.die("The read broke."), "source_unavailable"]
+        ] as const) {
+          let correlationId = "";
+          const gateway = yield* CallbackGateway.make({
+            "example.read": {
+              kind: "integration",
+              access: "read",
+              argsLimitId: "runtime.postgres.bytes",
+              run: () =>
+                Effect.gen(function* () {
+                  correlationId = (yield* Binding.Binding).correlationId;
+                  return yield* failure;
+                })
+            }
+          }).pipe(
+            Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities)
+          );
+          const { token, attempt } = yield* Fixtures.issue(capabilities, { kind: "action" });
+          const reply = yield* gateway.callback(token, attempt, { op: "example.read", args: {} });
+          if (outcomeCode === "timeout") assert.deepInclude(reply, Runtime.toFailure(timeout));
+          assert.deepInclude(
+            yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }),
+            { outcome: "failure", outcomeCode },
+            outcomeCode
+          );
+        }
+      }).pipe(Effect.scoped)
+  );
+
+  it.effect("a stalled read journal leaves its action settled; a write's does not", () =>
     Effect.gen(function* () {
       const capabilities = yield* InvocationCapabilities.make;
       const log = yield* RuntimeLog.RuntimeLog;
-      const timeout = new Runtime.Timeout({ deadlineMs: 1, limitId: "integration.deadline" });
-      const gateway = yield* CallbackGateway.make({
-        "example.read": {
-          kind: "integration",
-          access: "read",
-          argsLimitId: "runtime.postgres.bytes",
-          run: () => Effect.fail(timeout)
-        }
-      }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
-      const { token, attempt } = yield* Fixtures.issue(capabilities, { kind: "action" });
-      const reply = yield* gateway.callback(token, attempt, { op: "example.read", args: {} });
-      assert.deepInclude(reply, Runtime.toFailure(timeout));
-      if (reply.ok || reply.source !== "patchy" || reply.correlationId === undefined)
-        return assert.fail("Expected the timeout's call ID");
-      assert.deepInclude(
-        yield* log.find({
-          companyId: Fixtures.identity.company.id,
-          correlationId: reply.correlationId
-        }),
-        { outcome: "failure", outcomeCode: "timeout" }
-      );
+      for (const access of ["read", "write"] as const) {
+        const ran = yield* Deferred.make<void>();
+        const gateway = yield* CallbackGateway.make({
+          "example.call": {
+            kind: "integration",
+            access,
+            argsLimitId: "runtime.postgres.bytes",
+            run: () => Deferred.succeed(ran, undefined)
+          }
+        }).pipe(
+          Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+          Effect.provideService(RuntimeLog.RuntimeLog, { ...log, finish: () => Effect.never })
+        );
+        const { token, attempt } = yield* Fixtures.issue(capabilities, { kind: "action" });
+        const callback = yield* gateway
+          .callback(token, attempt, { op: "example.call", args: {} })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(ran);
+        const settling = yield* capabilities.settle(token, "returned", 5).pipe(Effect.forkChild);
+        yield* TestClock.adjust(5);
+        assert.strictEqual(yield* Fiber.join(settling), access === "read", access);
+        yield* Fiber.join(callback);
+        // The callback's own cleanup bound ends its wait for the journal.
+        yield* TestClock.adjust(60_000);
+      }
     }).pipe(Effect.scoped)
   );
 

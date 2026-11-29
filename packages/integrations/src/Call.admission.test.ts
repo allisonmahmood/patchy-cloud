@@ -4,13 +4,17 @@ import { assert, it } from "@effect/vitest";
 import { Cryptography, NodeCryptography } from "@patchy/core";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import { CURRENT_RELEASE, WIRE_VERSION } from "@patchy/api";
+import { registry } from "@patchy/limits/registry";
 import * as Testing from "@patchy/sql/testing";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
+import * as TestClock from "effect/testing/TestClock";
 import * as Access from "./Access.js";
 import * as Call from "./Call.js";
 import * as ConnectionStore from "./ConnectionStore.js";
@@ -97,6 +101,14 @@ const attio = {
     scopes: []
   }
 } satisfies ConnectionStore.Connection;
+const attioSnapshot = {
+  version: 1,
+  workspace: attio.display.workspace,
+  objects: [],
+  lists: [],
+  scopes: [],
+  excluded: []
+} as const;
 const posthog = {
   ...fields,
   integration: "posthog",
@@ -131,6 +143,7 @@ const cases: ReadonlyArray<Case> = [
       Notion.callDefinition,
       "listPeople",
       { connection: "connection" },
+      Schema.decodeUnknownEffect(Notion.callDefinition.wire.operations.listPeople.input),
       () => new Runtime.InvalidRequest({})
     ),
     slots: 3,
@@ -160,6 +173,7 @@ const cases: ReadonlyArray<Case> = [
       Attio.callDefinition,
       "listMembers",
       { connection: "connection" },
+      Schema.decodeUnknownEffect(Attio.callDefinition.wire.operations.listMembers.input),
       () => new Runtime.InvalidRequest({})
     ),
     connection: attio,
@@ -189,7 +203,13 @@ const cases: ReadonlyArray<Case> = [
     published: Call.published(
       PostHog.callDefinition,
       "query",
-      { connection: "connection", name: "count", query: "SELECT 1", shape: {} },
+      {
+        connection: "connection",
+        name: "count",
+        query: "SELECT 1",
+        shape: { count: { kind: "integer" } }
+      },
+      Schema.decodeUnknownEffect(PostHog.callDefinition.wire.operations.query.input),
       () => new Runtime.InvalidRequest({})
     ),
     connection: posthog,
@@ -200,7 +220,7 @@ const cases: ReadonlyArray<Case> = [
         PostHog.callDefinition,
         "query",
         target,
-        { name: "count", query: "SELECT 1", shape: {} },
+        { name: "count", query: "SELECT 1", shape: { count: { kind: "integer" } } },
         {
           companyId: fields.companyId,
           patchId: null,
@@ -217,6 +237,7 @@ const cases: ReadonlyArray<Case> = [
       Github.callDefinition,
       "listRepos",
       { connection: "connection" },
+      Schema.decodeUnknownEffect(Github.callDefinition.wire.operations.listRepos.input),
       () => new Runtime.InvalidRequest({})
     ),
     connection: github,
@@ -240,12 +261,11 @@ const cases: ReadonlyArray<Case> = [
   }
 ];
 it.layer(services)("shared read admission", (it) => {
-  it.effect("GitHub checks cooldown before taking a slot and again after waiting", () =>
+  it.effect("GitHub refuses a cooldown before the wait, and again once the call is admitted", () =>
     Effect.gen(function* () {
       const source = yield* GithubSource.Source;
-      const queued = yield* Deferred.make<void>();
       let slotAttempts = 0;
-      let bodies = 0;
+      let queued = yield* Deferred.make<void>();
       const access = yield* GithubAccess.make.pipe(
         Effect.provideService(
           GithubSource.Source,
@@ -262,44 +282,193 @@ it.layer(services)("shared read admission", (it) => {
           })
         )
       );
-      const body = Effect.sync(() => {
-        bodies++;
-      });
-      yield* access.cooldown(991, 60_000);
-      assert.instanceOf(
-        yield* access.withSlot("991", 60_000)(body).pipe(Effect.flip),
-        GithubSource.RateLimited
+      const base = yield* ConnectionStore.ConnectionStore.pipe(
+        Effect.provide(ConnectionStoreDev.layer())
       );
-      assert.strictEqual(slotAttempts, 0);
-      const release = yield* Deferred.make<void>();
-      const holding = [];
-      for (let index = 0; index < 4; index++) {
-        const entered = yield* Deferred.make<void>();
-        holding.push(
-          yield* source
-            .withSlot(
-              "992",
-              60_000
-            )(Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))))
-            .pipe(Effect.forkChild)
-        );
-        yield* Deferred.await(entered);
-      }
-      const waiting = yield* access
-        .withSlot(
-          "992",
-          60_000
-        )(body)
-        .pipe(Effect.result, Effect.forkChild);
-      yield* Deferred.await(queued);
-      yield* access.cooldown(992, 60_000);
-      yield* Deferred.succeed(release, undefined);
-      yield* Effect.forEach(holding, Fiber.join);
-      const result = yield* Fiber.join(waiting);
-      assert.strictEqual(result._tag, "Failure");
-      if (result._tag === "Failure") assert.instanceOf(result.failure, GithubSource.RateLimited);
-      assert.strictEqual(bodies, 0);
-      assert.strictEqual(slotAttempts, 1);
+      let paused = false;
+      let decrypts = 0;
+      const sent = sends;
+      /** A call to its own installation, with `whileQueued` run once it waits behind a full gate. */
+      const call = (installationId: number, whileQueued?: Effect.Effect<void>) =>
+        Effect.gen(function* () {
+          paused = false;
+          decrypts = 0;
+          const connection = {
+            ...github,
+            display: { ...github.display, installationId }
+          } satisfies ConnectionStore.Connection;
+          const store = ConnectionStore.ConnectionStore.of({
+            ...base,
+            get: () =>
+              Effect.sync(() => ({
+                ...connection,
+                status: paused ? ("disconnected" as const) : ("connected" as const)
+              })),
+            poolCredentials: () =>
+              Effect.suspend(() => {
+                decrypts++;
+                return Effect.fail(new ConnectionStore.ConnectionNotConnected({}));
+              })
+          });
+          const run = Call.run(
+            Github.callDefinition,
+            "listRepos",
+            {
+              companyId: fields.companyId,
+              connection: { id: fields.id, handle: fields.handle },
+              deadline: 60_000,
+              recheck: Effect.void
+            },
+            {},
+            {
+              companyId: fields.companyId,
+              patchId: null,
+              deadline: 60_000,
+              door: "dev",
+              alias: fields.handle
+            }
+          ).pipe(
+            Effect.provideService(ConnectionStore.ConnectionStore, store),
+            Effect.provideService(GithubAccess.Access, access),
+            Effect.flip,
+            Effect.map(Runtime.toFailure)
+          );
+          if (whileQueued === undefined) return yield* run;
+          queued = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const holding = [];
+          for (let index = 0; index < registry["github.calls.concurrent"].default; index++) {
+            const entered = yield* Deferred.make<void>();
+            holding.push(
+              yield* source
+                .withSlot(
+                  String(installationId),
+                  60_000
+                )(
+                  Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release)))
+                )
+                .pipe(Effect.forkChild)
+            );
+            yield* Deferred.await(entered);
+          }
+          const waiting = yield* Effect.forkChild(run);
+          yield* Deferred.await(queued);
+          yield* whileQueued;
+          yield* Deferred.succeed(release, undefined);
+          yield* Effect.forEach(holding, Fiber.join);
+          return yield* Fiber.join(waiting);
+        });
+
+      // Written before the call: refused before it waits for a slot.
+      yield* access.cooldown(991, 60_000);
+      const attempts = slotAttempts;
+      assert.strictEqual((yield* call(991)).code, "source_rate_limited");
+      assert.strictEqual(slotAttempts, attempts);
+
+      // Written while the call waited: refused once it is admitted, before its key is opened.
+      assert.strictEqual(
+        (yield* call(992, access.cooldown(992, 60_000))).code,
+        "source_rate_limited"
+      );
+      assert.strictEqual(decrypts, 0);
+
+      // Paused while it waited, under a cooldown written meanwhile: the pause is what it hears.
+      const refused = yield* call(
+        993,
+        access.cooldown(993, 60_000).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              paused = true;
+            })
+          )
+        )
+      );
+      assert.strictEqual(refused.code, "access_denied");
+      assert.deepInclude(refused.details, { reason: "connection_paused" });
+      assert.strictEqual(decrypts, 0);
+      assert.strictEqual(sends, sent);
+    })
+  );
+
+  it.effect("an Attio call whose deadline passed while it was admitted opens no key", () =>
+    Effect.gen(function* () {
+      const base = yield* ConnectionStore.ConnectionStore.pipe(
+        Effect.provide(ConnectionStoreDev.layer())
+      );
+      let decrypts = 0;
+      const sent = sends;
+      const store = ConnectionStore.ConnectionStore.of({
+        ...base,
+        get: () => Effect.succeed(attio),
+        snapshot: () => Effect.succeed({ integration: "attio", snapshot: attioSnapshot }),
+        poolCredentials: () =>
+          Effect.suspend(() => {
+            decrypts++;
+            return Effect.fail(new ConnectionStore.ConnectionNotConnected({}));
+          })
+      });
+      const deadline = (yield* Clock.currentTimeMillis) + 10_000;
+      const failure = yield* Call.run(
+        Attio.callDefinition,
+        "listMembers",
+        {
+          companyId: fields.companyId,
+          connection: { id: fields.id, handle: fields.handle, revision: 1 },
+          deadline,
+          // The caller's check outlasts what was left of the deadline.
+          recheck: TestClock.adjust("11 seconds")
+        },
+        {},
+        { companyId: fields.companyId, patchId: null, deadline, door: "dev", alias: fields.handle }
+      ).pipe(
+        Effect.provideService(ConnectionStore.ConnectionStore, store),
+        Effect.flip,
+        Effect.map(Runtime.toFailure)
+      );
+      assert.strictEqual(failure.code, "timeout");
+      assert.strictEqual(decrypts, 0);
+      assert.strictEqual(sends, sent);
+    })
+  );
+
+  it.effect("a snapshot revision the connection never had isn't a removed connection", () =>
+    Effect.gen(function* () {
+      const base = yield* ConnectionStore.ConnectionStore.pipe(
+        Effect.provide(ConnectionStoreDev.layer())
+      );
+      const store = ConnectionStore.ConnectionStore.of({
+        ...base,
+        get: () => Effect.succeed(attio),
+        snapshot: (companyId, id, revision) =>
+          Effect.fail(
+            new ConnectionStore.ConnectionNotFound({ companyId, lookup: { id, revision } })
+          )
+      });
+      const failure = yield* Call.run(
+        Attio.callDefinition,
+        "listMembers",
+        {
+          companyId: fields.companyId,
+          connection: { id: fields.id, handle: fields.handle, revision: 7 },
+          deadline: 60_000,
+          recheck: Effect.void
+        },
+        {},
+        {
+          companyId: fields.companyId,
+          patchId: null,
+          deadline: 60_000,
+          door: "dev",
+          alias: fields.handle
+        }
+      ).pipe(
+        Effect.provideService(ConnectionStore.ConnectionStore, store),
+        Effect.flip,
+        Effect.map(Runtime.toFailure)
+      );
+      assert.strictEqual(failure.code, "access_denied");
+      assert.isUndefined(failure.details?.reason);
+      assert.include(failure.error, "has no snapshot at the revision this repo was generated from");
     })
   );
 
@@ -353,17 +522,7 @@ it.layer(services)("shared read admission", (it) => {
                           exclusions: []
                         }
                       })
-                    : Effect.succeed({
-                        integration: "attio",
-                        snapshot: {
-                          version: 1,
-                          workspace: { id: "workspace", name: "Workspace", slug: "workspace" },
-                          objects: [],
-                          lists: [],
-                          scopes: [],
-                          excluded: []
-                        }
-                      }),
+                    : Effect.succeed({ integration: "attio", snapshot: attioSnapshot }),
                 poolCredentials: () =>
                   Effect.suspend(() => {
                     decrypts++;
