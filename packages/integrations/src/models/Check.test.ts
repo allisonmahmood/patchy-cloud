@@ -21,10 +21,10 @@ import * as Source from "./Source.js";
 import * as Wire from "./Wire.js";
 
 /**
- * Each provider's free key check, its suggestions and its lookup of one model, through the fake
- * over the real fetch: what each reads, what a refusal says in Patchy's words by the provider's
- * documented codes, and that suggestions and lookups only advise, never failing, with nothing of
- * the key in what Patchy answers, logs or traces.
+ * Each provider's free key check and its suggestions, through the fake over the real fetch: what
+ * each reads, what a refusal says in Patchy's words by the provider's documented codes, and that
+ * suggestions only advise, never failing, with nothing of the key in what Patchy answers, logs or
+ * traces.
  */
 
 const sourceAt = (origin: string) =>
@@ -45,7 +45,7 @@ const bedrockKey = (accessKeyId = "AKIAIOSFODNN7EXAMPLE") =>
   });
 const azureKey = (key: string) => Models.azureCredentials({ resource: "juniper-ai", key });
 
-describe("a provider key's check, suggestions and lookup", () => {
+describe("a provider key's check and suggestions", () => {
   it.live("checks each provider's key with one free read of its own", () =>
     Effect.gen(function* () {
       const fake = yield* Fake.start();
@@ -112,33 +112,6 @@ describe("a provider key's check, suggestions and lookup", () => {
     }).pipe(Effect.scoped)
   );
 
-  it.live("looks a model up only where a missing one has a documented answer of its own", () =>
-    Effect.gen(function* () {
-      const fake = yield* Fake.start();
-      const source = yield* sourceAt(fake.url);
-      const look = (provider: Models.Provider, key: string, model: string) =>
-        source.lookup(provider, Redacted.make(key), "text", model);
-      // Anthropic's Get a Model, which resolves an alias; missing only as `not_found_error`.
-      assert.strictEqual(yield* look("anthropic", "sk-ant", "claude-haiku-4-5"), "found");
-      assert.strictEqual(yield* look("anthropic", "sk-ant", "claude-imagined"), "missing");
-      assert.deepInclude(fake.entries.at(-1), { path: "/v1/models/claude-imagined", status: 404 });
-      // A gateway's 404 for the route, or a 404 whose body never comes, says nothing of the model.
-      for (const key of ["sk-ant-[fake:route]", "sk-ant-[fake:stall]", "sk-ant-[fake:overloaded]"])
-        assert.strictEqual(yield* look("anthropic", key, "claude-imagined"), "unknown", key);
-      // OpenAI's codes give no answer for a model it hasn't; OpenRouter's single-model lookup
-      // reads the public catalog: neither is asked, nor are Bedrock's or Azure's.
-      const read = fake.entries.length;
-      for (const [provider, model] of [
-        ["openai", "gpt-9-imagined"],
-        ["openrouter", "anthropic/claude-sonnet-4-5"],
-        ["bedrock", "us.anthropic.claude-sonnet-5-5"],
-        ["azure-openai", "juniper-notes"]
-      ] as const)
-        assert.strictEqual(yield* look(provider, "sk", model), "unknown", provider);
-      assert.lengthOf(fake.entries, read);
-    }).pipe(Effect.scoped)
-  );
-
   it.live("refuses a key by its provider's documented codes, in Patchy's words", () =>
     Effect.gen(function* () {
       const fake = yield* Fake.start();
@@ -149,6 +122,8 @@ describe("a provider key's check, suggestions and lookup", () => {
         ["openai", Redacted.make("sk-[fake:member]"), "access", 401, "keep Patchy out"],
         ["openai", Redacted.make("sk-[fake:scope]"), "permission", 401, "(api.model.read)"],
         ["openai", Redacted.make("sk-[fake:unscoped]"), "permission", 401, "(api.model.read)"],
+        ["openai", Redacted.make("sk-[fake:coded]"), "access", 401, "keep Patchy out"],
+        ["openai", Redacted.make("sk-[fake:vague]"), "access", 401, "keep Patchy out"],
         ["openai", Redacted.make("sk-[fake:quota]"), "quota", 429, "billing, credit or spend"],
         ["openai", Redacted.make("sk-[fake:rate]"), "rate", 429, "refusing this key's"],
         [
@@ -328,10 +303,6 @@ describe("a provider key's check, suggestions and lookup", () => {
         );
         assert.deepInclude(error, { provider: "openai", reason: "unavailable" });
         assert.deepStrictEqual(yield* source.models("openai", Redacted.make("sk"), "text"), []);
-        assert.strictEqual(
-          yield* source.lookup("openai", Redacted.make("sk"), "text", "gpt-5-mini"),
-          "unknown"
-        );
       }).pipe(Effect.provide(Source.refusing))
   );
 });

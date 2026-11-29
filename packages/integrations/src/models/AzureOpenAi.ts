@@ -361,7 +361,7 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
   // models it serves and makes no generation; a 401 is the key, a 403 the resource's network
   // rules, and a name that doesn't resolve has no resource. Only the documented list envelope
   // passes, never another JSON value. It lists models, not the deployments a role's model names,
-  // so it suggests and looks up nothing.
+  // so it suggests nothing.
   const check = (key: Redacted.Redacted<string>) =>
     redacted(Check.read(http, `${api}/models`, key, credential, listed)).pipe(
       Effect.flatMap((answer) => {
@@ -373,7 +373,6 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
   return {
     check,
     models: () => Effect.succeed([]),
-    lookup: () => Effect.succeed("unknown" as const),
     decide: (target, args, dispatch) => redacted(decide(target, args, dispatch)),
     // A schema past the documented object properties isn't one structured outputs take.
     generate: (target, args, schema, dispatch) =>

@@ -1,13 +1,11 @@
 /**
- * A provider key's free check, the models a provider lists to it, and whether it has one model:
- * reads at the provider's own address that spend nothing, through the wire every call takes (no
- * redirect followed, no trace headers, no spans, an answer read under `models.answer.bytes`). The
- * key goes on the request alone; a refusal keeps the status and Patchy's words for it, never the
- * provider's text.
+ * A provider key's free check and the models a provider lists to it: reads at the provider's own
+ * address that spend nothing, through the wire every call takes (no redirect followed, no trace
+ * headers, no spans, an answer read under `models.answer.bytes`). The key goes on the request
+ * alone; a refusal keeps the status and Patchy's words for it, never the provider's text.
  *
  * A check is what an admin asks of a key, within `integration.deadline`. A list fills a role's
- * suggestions and a lookup catches a mistyped model when a role is saved; both are advisory,
- * within `SUGGEST_MS`, and neither ever refuses anything but a model the provider says it hasn't.
+ * suggestions, advisory, within `SUGGEST_MS`: it never refuses anything.
  */
 import type { ModelRoleKind } from "@patchy/api";
 import * as Cause from "effect/Cause";
@@ -27,35 +25,28 @@ import * as Wire from "./Wire.js";
 /** How long an admin's check of a key may take. */
 export const CHECK_MS = registry["integration.deadline"].default;
 /**
- * How long a role's suggestions or the lookup of its model may take before the field is left
- * free: an admin waits on it with a dialog open or a save pending.
+ * How long a role's suggestions may take before the field is left free: an admin waits on them
+ * with a dialog opening.
  */
 export const SUGGEST_MS = 3_000;
 /** The most model ids a role's suggestions show. */
 export const LISTED = 1000;
 
 /**
- * Which reads a role's dialog and its save ask of a provider, by kind: none where the provider
- * gives no list for it (Azure OpenAI's deployments are the admin's own names) or the capability
- * table holds the list (OpenAI's decisions), so nothing is sent, counted or unsealed for it. A
- * save looks a model up only where the provider documents a definite answer for a model it hasn't,
- * told apart from a path it hasn't: Anthropic's `not_found_error`. OpenAI's error codes give none
- * for an unknown model; OpenRouter's single-model lookup leaves its 404's body undocumented and
- * reads the public catalog rather than the key's list. Neither is looked up.
+ * The kinds a role's dialog reads a provider's list for: none where the provider gives no list
+ * (Azure OpenAI's deployments are the admin's own names) or the capability table holds it
+ * (OpenAI's decisions), so nothing is sent, counted or unsealed for them. No provider is asked
+ * about a model when a role is saved: none documents an answer that tells a model it hasn't from
+ * a path it hasn't, or resolves an alias as its calls do.
  */
-export const reads: {
-  readonly [P in Models.Provider]: {
-    readonly suggest: ReadonlyArray<ModelRoleKind>;
-    readonly lookup: ReadonlyArray<ModelRoleKind>;
-  };
-} = {
-  openai: { suggest: ["text"], lookup: [] },
-  anthropic: { suggest: ["text"], lookup: ["text"] },
-  "azure-openai": { suggest: [], lookup: [] },
+export const suggested: { readonly [P in Models.Provider]: ReadonlyArray<ModelRoleKind> } = {
+  openai: ["text"],
+  anthropic: ["text"],
+  "azure-openai": [],
   // Its foundation models are suggestions alone: a newer model is called by an inference
-  // profile's id, which the list doesn't hold, so no model is looked up.
-  bedrock: { suggest: ["text"], lookup: [] },
-  openrouter: { suggest: ["text", "decision"], lookup: [] }
+  // profile's id, which the list doesn't hold.
+  bedrock: ["text"],
+  openrouter: ["text", "decision"]
 };
 
 /**
@@ -100,7 +91,7 @@ export class KeyCheckRefused extends Schema.TaggedError<KeyCheckRefused>()(
         return this.provider === "bedrock"
           ? "This access key may not list Bedrock's foundation models: give its IAM user bedrock:ListFoundationModels, and bedrock:InvokeModel for calls."
           : this.provider === "openai"
-            ? "This key may not list OpenAI's models, which Patchy reads to check it. Give it Read on Models (api.model.read), or connect a key that has it."
+            ? "This key may not list OpenAI's models, which Patchy reads to check it. Give Read on Models (api.model.read) to the key and to its owner's role in the project, or connect a key that has it."
             : `This key may not list ${label}'s models, which Patchy reads to check it. Give it permission to read models, or connect a key that has it.`;
       case "access":
         return this.provider === "bedrock"
@@ -125,12 +116,6 @@ export class KeyCheckRefused extends Schema.TaggedError<KeyCheckRefused>()(
     }
   }
 }
-
-/**
- * Whether a provider has a model for a key: `found`, `missing` when it says it hasn't, or
- * `unknown` whenever it can't say, refused, limited, unreachable or too slow.
- */
-export type Lookup = "found" | "missing" | "unknown";
 
 /** What one read answered: its status, its refusal's fields and a 2xx answer as read. */
 export interface Answer<A> {
@@ -245,17 +230,3 @@ export const listReading = <A, L>(
   envelope,
   usage: () => ({ inputTokens: null, outputTokens: null })
 });
-
-/**
- * A lookup by id's answer: `found` for a model it reads, `missing` only for a completed answer
- * that is the provider's documented refusal of a model it hasn't, `unknown` for anything else: a
- * status whose body never came whole, or a path's refusal, is no answer about the model.
- */
-export const lookupOf = <A>(answer: Answer<A>, missing: (answer: Answer<A>) => boolean): Lookup =>
-  answer.status !== undefined && answer.status >= 200 && answer.status < 300
-    ? answer.envelope === undefined
-      ? "unknown"
-      : "found"
-    : missing(answer)
-      ? "missing"
-      : "unknown";

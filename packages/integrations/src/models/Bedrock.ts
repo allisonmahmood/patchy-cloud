@@ -492,13 +492,12 @@ export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
         })
       ),
     // Foundation models with text output are suggestions alone: a newer model is called by the
-    // inference profile its card gives, which this list doesn't hold, so none is looked up.
+    // inference profile its card gives, which this list doesn't hold.
     models: (key) =>
       listed(key, Check.SUGGEST_MS).pipe(
         Effect.map((found) => Check.listed(found.models)),
         Effect.catchTags({ ModelsBedrockCheckRefused: () => Effect.succeed([]) })
-      ),
-    lookup: () => Effect.succeed("unknown" as const)
+      )
   } satisfies Source.Adapter;
 });
 

@@ -10,7 +10,6 @@ import * as TestClock from "effect/testing/TestClock";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
-import * as Check from "./Check.js";
 import * as Fake from "./Fake.js";
 import * as Models from "./Models.js";
 
@@ -18,9 +17,9 @@ import * as Models from "./Models.js";
  * A provider's key on the Models page: Check key, Resume checking the key first, connect and
  * Replace key checking the new one, each kept as the key's last check beside the provider, in the
  * order the checks began; the viewer's authority read again after every wait; the company's two
- * buckets; and the models a provider lists, suggested in a role's dialog, with the one model a
- * save names looked up as a typo guard. The dev runner's fake answers every provider; a marker in
- * a key asks it for a refusal, and a hold keeps its answer open.
+ * buckets; and the models a provider lists, suggested in a role's dialog, never asked of when a
+ * role is saved. The dev runner's fake answers every provider; a marker in a key asks it for a
+ * refusal, and a hold keeps its answer open.
  */
 
 const models = "/settings/integrations/models";
@@ -330,25 +329,6 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
       assert.notInclude(second.html, '<option value="gpt-5-mini"></option>');
       assert.notInclude(second.html, "couldn&#39;t");
       assert.notInclude(second.html, "couldn't");
-      // A save with that bucket spent, on a provider that would be asked, saves unchecked and
-      // says so.
-      const anthropic = yield* (yield* ConnectionStore.ConnectionStore).connectProvider({
-        companyId: owner.company.id,
-        userId: owner.user.id,
-        provider: "anthropic",
-        credentials: Redacted.make("sk-ant-bound")
-      });
-      const saved = yield* limited(
-        post(record(anthropic.id, "add-role"), owner, {
-          handle: "unchecked",
-          kind: "text",
-          description: "",
-          model: "claude-imagined",
-          audience: "company"
-        })
-      );
-      assert.strictEqual(saved.status, 303);
-      assert.include(saved.location, "result=add-role-unchecked");
       assert.lengthOf(fake.entries, read);
     })
   );
@@ -389,191 +369,43 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
   );
 
   it.effect(
-    "a save looks its model up once, refusing only a model its provider says it hasn't",
+    "a save asks no provider about its model, nor does a refused one's redraw suggest any",
     () =>
       Effect.gen(function* () {
-        const { owner, store, who, openai, fake } = yield* setup("key-models");
-        const opened = yield* Pages.read(dialog(openai.id, "add-role"), owner.user);
-        assert.match(opened.html, /id="role-model"[^>]*list="role-model-suggestions"/);
-        for (const model of ["gpt-5-mini", "gpt-6-luna"])
-          assert.include(opened.html, `<option value="${model}"></option>`);
+        const { owner, store, who, fake } = yield* setup("key-saves");
         const anthropic = yield* store.connectProvider({
           ...who,
           provider: "anthropic",
-          credentials: Redacted.make("sk-ant-models")
-        });
-        const role = (providerId: string, fields: Record<string, string>) =>
-          post(record(providerId, "add-role"), owner, {
-            kind: "text",
-            description: "",
-            audience: "company",
-            ...fields
-          });
-        // Anthropic's documented answer for a model it hasn't refuses, under Model.
-        const missing = yield* role(anthropic.id, { handle: "imagined", model: "claude-imagined" });
-        assert.strictEqual(missing.status, 400);
-        assert.match(missing.html, /id="role-model"[^>]*aria-invalid="true"/);
-        assert.include(
-          missing.html,
-          "Anthropic has no model claude-imagined for this key. Check its name. (model_not_found)"
-        );
-        // Its redraw asks the provider nothing more, and suggests nothing.
-        assert.notInclude(missing.html, "<datalist");
-        let read = fake.entries.length;
-        // Refused unsent: a name taken, a description it can't keep, a model not in an id's form,
-        // or one Decisions doesn't take.
-        yield* store.createRole({
-          ...who,
-          handle: "notes",
-          kind: "text",
-          description: "",
-          providerId: anthropic.id,
-          model: "claude-haiku-5-5"
-        });
-        for (const [fields, code] of [
-          [{ handle: "notes", model: "claude-imagined" }, "connection_handle_taken"],
-          [
-            { handle: "nul", model: "claude-imagined", description: "Notes\u0000here" },
-            "invalid_connection_description"
-          ],
-          [{ handle: "spaced", model: "claude haiku" }, "invalid_model_id"]
-        ] as const)
-          assert.include((yield* role(anthropic.id, fields)).html, code);
-        assert.include(
-          (yield* role(openai.id, { handle: "sorter", kind: "decision", model: "gpt-5-mini" }))
-            .html,
-          "model_not_served"
-        );
-        assert.lengthOf(fake.entries, read);
-        // An alias resolves and saves; OpenAI is never asked, so its unknown model saves too,
-        // with no word of checking.
-        const alias = yield* role(anthropic.id, { handle: "aliased", model: "claude-haiku-4-5" });
-        assert.include(alias.location, "result=add-role#");
-        read = fake.entries.length;
-        const unasked = yield* role(openai.id, { handle: "unasked", model: "gpt-9-imagined" });
-        assert.include(unasked.location, "result=add-role#");
-        assert.lengthOf(fake.entries, read);
-        // Edit asks only of a model chosen anew, and refuses unsent a description it can't keep.
-        const legacy = yield* store.createRole({
-          ...who,
-          handle: "legacy",
-          kind: "text",
-          description: "",
-          providerId: anthropic.id,
-          model: "claude-retired"
-        });
-        const drawn = yield* Pages.read(dialog(legacy.id, "edit"), owner.user);
-        const save = (model: string, description = "Kept on its old model") =>
-          post(record(legacy.id, "edit"), owner, {
-            ...Pages.hidden(drawn.html),
-            providerId: anthropic.id,
-            model,
-            description,
-            audience: "company"
-          });
-        read = fake.entries.length;
-        assert.include(
-          (yield* save("claude-imagined", "Kept\u0000here")).html,
-          "invalid_connection_description"
-        );
-        assert.lengthOf(fake.entries, read);
-        assert.include((yield* save("claude-imagined")).html, "model_not_found");
-        read = fake.entries.length;
-        assert.strictEqual((yield* save("claude-retired")).status, 303);
-        assert.lengthOf(fake.entries, read);
-      })
-  );
-
-  it.effect(
-    "a 404 that isn't the provider's answer about the model saves, saying it couldn't be checked",
-    () =>
-      Effect.gen(function* () {
-        const owner = yield* Pages.createCompany("key-not-definite");
-        const store = yield* ConnectionStore.ConnectionStore;
-        const who = { companyId: owner.company.id, userId: owner.user.id };
-        // A gateway's 404 for the route, and a 404 whose body never comes: the clock moves on
-        // until its deadline passes.
-        for (const marker of ["route", "stall"]) {
-          const provider = yield* store.connectProvider({
-            ...who,
-            provider: "anthropic",
-            handle: marker,
-            credentials: Redacted.make(`sk-ant-[fake:${marker}]`)
-          });
-          const saving = yield* Effect.forkChild(
-            post(record(provider.id, "add-role"), owner, {
-              handle: `on-${marker}`,
-              kind: "text",
-              description: "",
-              model: "claude-imagined",
-              audience: "company"
-            })
-          );
-          while (saving.pollUnsafe() === undefined) {
-            yield* TestClock.withLive(Effect.sleep("10 millis"));
-            yield* TestClock.adjust(Check.SUGGEST_MS);
-          }
-          const saved = yield* Fiber.join(saving);
-          assert.strictEqual(saved.status, 303, marker);
-          assert.include(saved.location, "result=add-role-unchecked", marker);
-        }
-      })
-  );
-
-  it.effect(
-    "a provider that can't say saves the model with a receipt; one never asked, without",
-    () =>
-      Effect.gen(function* () {
-        const { owner, store, who, fake } = yield* setup("key-free");
-        const unreachable = yield* store.connectProvider({
-          ...who,
-          provider: "anthropic",
-          credentials: Redacted.make("sk-ant-[fake:overloaded]")
-        });
-        const bedrock = yield* store.connectProvider({
-          ...who,
-          provider: "bedrock",
-          credentials: Models.bedrockCredentials({
-            region: "eu-west-1",
-            accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-          })
+          credentials: Redacted.make("sk-ant-saves")
         });
         const azure = yield* store.connectProvider({
           ...who,
           provider: "azure-openai",
-          credentials: Models.azureCredentials({ resource: "juniper-ai", key: "azure-free" })
+          credentials: Models.azureCredentials({ resource: "juniper-ai", key: "azure-saves" })
         });
-        const add = (provider: ConnectionStore.ModelProvider, model: string) =>
-          post(record(provider.id, "add-role"), owner, {
-            handle: `on-${provider.integration}`,
+        const read = fake.entries.length;
+        const add = (providerId: string, handle: string, model: string) =>
+          post(record(providerId, "add-role"), owner, {
+            handle,
             kind: "text",
             description: "",
             model,
             audience: "company"
           });
-        const unchecked = yield* add(unreachable, "claude-imagined");
-        assert.strictEqual(unchecked.status, 303);
-        const landed = yield* Pages.read(unchecked.location!, owner.user);
-        assert.include(
-          landed.html,
-          "Role added. Its model couldn't be checked with its provider just now."
+        // Any model in an id's form saves as it is, with the plain receipt.
+        const saved = yield* add(anthropic.id, "imagined", "claude-imagined");
+        assert.strictEqual(saved.status, 303);
+        assert.include(saved.location, "result=add-role#");
+        // One not in that form is refused under Model, its redraw suggesting nothing.
+        const refused = yield* add(anthropic.id, "spaced", "claude haiku");
+        assert.strictEqual(refused.status, 400);
+        assert.match(refused.html, /id="role-model"[^>]*aria-invalid="true"/);
+        assert.notInclude(refused.html, "<datalist");
+        // Azure's dialog suggests nothing, its deployments being the admin's own names.
+        assert.notInclude(
+          (yield* Pages.read(dialog(azure.id, "add-role"), owner.user)).html,
+          "<datalist"
         );
-        // Bedrock's profiles and Azure's deployments are never looked up: no receipt says so.
-        const read = fake.entries.length;
-        for (const [provider, model] of [
-          [bedrock, "us.anthropic.claude-sonnet-5-5-v1:0"],
-          [azure, "juniper-notes"]
-        ] as const) {
-          const saved = yield* add(provider, model);
-          assert.strictEqual(saved.status, 303, provider.integration);
-          assert.include(saved.location, "result=add-role#", provider.integration);
-        }
-        assert.lengthOf(fake.entries, read);
-        // Nor does Azure's dialog say anything of checking, or suggest anything.
-        const onAzure = yield* Pages.read(dialog(azure.id, "add-role"), owner.user);
-        assert.notInclude(onAzure.html, "<datalist");
-        assert.notInclude(onAzure.html, "be checked");
         assert.lengthOf(fake.entries, read);
       })
   );

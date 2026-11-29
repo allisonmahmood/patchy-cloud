@@ -261,14 +261,12 @@ Production's entrypoint reaches only `https://api.openai.com/v1`,
 Bedrock provider, `https://bedrock-runtime.<region>.amazonaws.com/model/<model>/converse` in the
 region its admin chose, and `https://openrouter.ai` (`/api/v1/chat/completions` and
 `/api/alpha/decisions`), so a host's egress needs those addresses, Azure's for any resource under
-`openai.azure.com`. The Models page's key checks, a role's suggestions and its model's lookup
-add free reads at the same hosts: OpenAI's `GET /v1/models`,
-Anthropic's `GET /v1/models` and `GET /v1/models/<model>`, a resource's
-`GET /openai/v1/models`, Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`
+`openai.azure.com`. The Models page's key checks and a role's suggestions add free reads at the
+same hosts: OpenAI's and Anthropic's `GET /v1/models`, a resource's `GET /openai/v1/models`, Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`
 at the region's control plane, and OpenRouter's `GET /api/v1/key` and
 `GET /api/v1/models/user`. Each is bounded per company per host replica,
 `models.checks.perMinute` for an admin's key checks and `models.suggestions.perMinute` for
-suggestions and lookups. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
+suggestions. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
 test server to a loopback port nothing listens on (DEVELOPMENT's fake provider).
 Three process settings bound them on the host, read from `PATCHY_LIMITS_JSON`
 like every operating limit and left at their registry values in production:

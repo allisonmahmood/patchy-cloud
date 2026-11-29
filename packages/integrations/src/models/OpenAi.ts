@@ -370,19 +370,20 @@ export const deciding =
 /** `GET /v1/models` as read: the ids of the models the key can use. */
 const ModelList = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
 const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
-/** The words OpenAI's refusal of a key without a scope a read needs uses, whatever its code. */
-const UNSCOPED = /insufficient permissions|missing scopes/i;
+/** The scope listing models needs, as OpenAI's roles and permissions guide names it. */
+const MODEL_READ = "api.model.read";
 /**
- * The model list as read. A key without the scope it needs (`api.model.read`) is answered
- * `missing_scope`, or with no code and words that say so; either is marked `missing_scope`. The
- * words are read for that alone, never kept.
+ * The model list as read. A key without the scope it needs is answered `missing_scope`, or with
+ * no code and words naming the scope, which are marked `missing_scope` too; a refusal with a code
+ * keeps it, whatever its words. The words are read for that alone, never kept.
  */
 const listed: Wire.Reading<typeof ModelList.Type> = {
   ...Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body))),
   refusal: (body, headers) => {
     const read = reading.refusal(body, headers);
+    if (read.code !== undefined) return read;
     const message = Option.getOrUndefined(decodeErrorBody(body))?.error.message;
-    return typeof message === "string" && UNSCOPED.test(message)
+    return typeof message === "string" && message.includes(MODEL_READ)
       ? { ...read, code: "missing_scope" }
       : read;
   }
@@ -422,11 +423,8 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
     models: (key) =>
       Effect.map(list(key, Check.SUGGEST_MS), (answer) =>
         Check.listed((answer.envelope?.data ?? []).map((model) => model.id))
-      ),
-    // Its error codes give no answer for a model it hasn't, told apart from a path it hasn't,
-    // so a save never asks.
-    lookup: () => Effect.succeed("unknown" as const)
-  } satisfies Pick<Source.Adapter, "check" | "models" | "lookup">;
+      )
+  } satisfies Pick<Source.Adapter, "check" | "models">;
 };
 
 export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {

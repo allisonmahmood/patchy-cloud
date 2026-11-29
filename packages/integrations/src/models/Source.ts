@@ -95,24 +95,14 @@ export class Source extends Context.Service<
     ) => Effect.Effect<void, Check.KeyCheckRefused>;
     /**
      * A role's suggestions: the models a provider lists to a key for a kind of role, within
-     * `Check.SUGGEST_MS`; none on any refusal or none listed. Only for the kinds `Check.reads`
-     * names; for any other nothing is sent.
+     * `Check.SUGGEST_MS`; none on any refusal or none listed. Only for the kinds
+     * `Check.suggested` names; for any other nothing is sent.
      */
     readonly models: (
       provider: Models.Provider,
       key: Redacted.Redacted<string>,
       kind: ModelRoleKind
     ) => Effect.Effect<ReadonlyArray<string>>;
-    /**
-     * Whether a provider has `model` for a key, for a kind of role, within `Check.SUGGEST_MS`:
-     * `unknown` whenever it can't say. Only for the kinds `Check.reads` names.
-     */
-    readonly lookup: (
-      provider: Models.Provider,
-      key: Redacted.Redacted<string>,
-      kind: ModelRoleKind,
-      model: string
-    ) => Effect.Effect<Check.Lookup>;
   }
 >()("@patchy/integrations/models/Source") {}
 
@@ -200,12 +190,6 @@ export interface Adapter {
     key: Redacted.Redacted<string>,
     kind: ModelRoleKind
   ) => Effect.Effect<ReadonlyArray<string>>;
-  /** Whether the provider has `model` for a key; `unknown` whenever it can't say. */
-  readonly lookup: (
-    key: Redacted.Redacted<string>,
-    kind: ModelRoleKind,
-    model: string
-  ) => Effect.Effect<Check.Lookup>;
   readonly decide: <E>(
     target: Target,
     args: typeof ModelsDecideArgs.Type,
@@ -251,13 +235,9 @@ const makeWith = Effect.fn("ModelsSource.make")(function* (
   return Source.of({
     check: (provider, key) => adapters[provider].check(key),
     models: (provider, key, kind) =>
-      Check.reads[provider].suggest.includes(kind)
+      Check.suggested[provider].includes(kind)
         ? adapters[provider].models(key, kind)
         : Effect.succeed([]),
-    lookup: (provider, key, kind, model) =>
-      Check.reads[provider].lookup.includes(kind)
-        ? adapters[provider].lookup(key, kind, model)
-        : Effect.succeed("unknown" as const),
     decide: (target, args, dispatch) => adapters[target.provider].decide(target, args, dispatch),
     generate: (target, args, dispatch) => {
       const output = args.output === undefined ? undefined : outputSchema(args.output);
@@ -291,7 +271,6 @@ export const refusing = Layer.succeed(
     check: (provider) =>
       Effect.fail(new Check.KeyCheckRefused({ provider, reason: "unavailable" })),
     models: () => Effect.succeed([]),
-    lookup: () => Effect.succeed("unknown" as const),
     decide: () => Effect.fail(new Errors.Unavailable({ reason: "unreachable", sent: false })),
     generate: () => Effect.fail(new Errors.Unavailable({ reason: "unreachable", sent: false }))
   })

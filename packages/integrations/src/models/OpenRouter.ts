@@ -620,7 +620,7 @@ const reads: Check.Reads = (status, error) =>
  * The check, which spends nothing: `GET /api/v1/key`, refusing a management key and one whose
  * guardrails leave out the global region, the one Patchy calls; an answer without both fields
  * isn't one it documents. Suggestions are a page of the models the key may reach
- * (`GET /api/v1/models/user`, by output modality). No model is looked up when a role is saved.
+ * (`GET /api/v1/models/user`, by output modality).
  */
 const checking = (http: HttpClient.HttpClient, origin: string) => {
   const listing = (key: Redacted.Redacted<string>, kind: ModelRoleKind) =>
@@ -663,11 +663,8 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
         Check.listed(
           answer.envelope === undefined ? [] : nameable(answer.envelope, kind).map((m) => m.id)
         )
-      ),
-    // No answer it documents tells a model it hasn't from a path it hasn't, and its single-model
-    // lookup reads the public catalog, not what the key may reach: a save never asks.
-    lookup: () => Effect.succeed("unknown" as const)
-  } satisfies Pick<Source.Adapter, "check" | "models" | "lookup">;
+      )
+  } satisfies Pick<Source.Adapter, "check" | "models">;
 };
 
 export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string) {

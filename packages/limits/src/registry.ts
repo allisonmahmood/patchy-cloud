@@ -1416,7 +1416,7 @@ export const registry = {
     unit: "reads/minute",
     scope: "company",
     measure:
-      "A role's model suggestions and its model's lookup on the Models page per company per host replica; once spent, a dialog suggests nothing and a save isn't checked, never refused",
+      "A role's model suggestions on the Models page per company per host replica; once spent, a dialog suggests nothing, never refused",
     refusal: null,
     overridable: false
   },

@@ -290,16 +290,12 @@ const sendable = (jsonSchema: unknown) => {
   );
 };
 
-// ---------- the key's check, its models, and a model by id ----------
+// ---------- the key's check and its models ----------
 
 /** `GET /v1/models` as read: the ids of the models the key's workspace can use. */
 const ModelPage = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
 const decodeModelPage = Schema.decodeUnknownOption(Schema.fromJsonString(ModelPage));
 const listed = Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelPage(body)));
-/** `GET /v1/models/{model_id}` as read: the model, an alias resolved to its id. */
-const OneModel = Schema.Struct({ id: Schema.String });
-const decodeOneModel = Schema.decodeUnknownOption(Schema.fromJsonString(OneModel));
-const retrieved = Check.listReading(reading, (body) => Option.getOrUndefined(decodeOneModel(body)));
 /** The key as a bearer token with the API's version, as a call carries them. */
 const versioned: Wire.Credential = (request, key) =>
   Result.map(Wire.bearer(request, key), (keyed) =>
@@ -320,10 +316,8 @@ const reads: Check.Reads = (status, error) =>
 
 /**
  * The check, which spends nothing: List Models (`GET /v1/models`, as many as one page holds),
- * which generates no tokens and fills a text role's suggestions. A text role's model is looked up
- * by Get a Model (`GET /v1/models/{model_id}`), which takes an alias as well as an id: missing
- * only when its whole answer is `not_found_error`, a 404, and never on a status alone, which a
- * gateway's route or a body that never came could give. Anthropic serves no decision role.
+ * which generates no tokens and fills a text role's suggestions. Anthropic serves no decision
+ * role.
  */
 const checking = (http: HttpClient.HttpClient, origin: string) => {
   const list = (key: Redacted.Redacted<string>, ms: number) =>
@@ -337,24 +331,8 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
     models: (key) =>
       Effect.map(list(key, Check.SUGGEST_MS), (answer) =>
         Check.listed((answer.envelope?.data ?? []).map((model) => model.id))
-      ),
-    lookup: (key, _kind, model) =>
-      Effect.map(
-        Check.read(
-          http,
-          `${origin}/v1/models/${encodeURIComponent(model)}`,
-          key,
-          versioned,
-          retrieved,
-          Check.SUGGEST_MS
-        ),
-        (answer) =>
-          Check.lookupOf(
-            answer,
-            (read) => read.status === 404 && read.error?.type === "not_found_error"
-          )
       )
-  } satisfies Pick<Source.Adapter, "check" | "models" | "lookup">;
+  } satisfies Pick<Source.Adapter, "check" | "models">;
 };
 
 /**

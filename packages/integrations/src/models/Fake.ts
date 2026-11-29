@@ -24,9 +24,8 @@
  * answer, and `POST /api/alpha/decisions` for any slug, its answers keyed by question;
  * `{ error: { code, message, metadata } }` bodies with their typed codes and limit sources. The
  * free reads the Models page asks, in their documented shapes: OpenAI's and Anthropic's (with
- * `anthropic-version`) `GET /v1/models` and a model by id, an Anthropic alias resolved, Azure's
- * `GET /openai/v1/models`, and OpenRouter's `GET /api/v1/key` and `GET /api/v1/models/user`. A test
- * can hold any of them open (`hold`). Only the dev runner's entrypoint and tests point a Source at
+ * `anthropic-version`) `GET /v1/models`, Azure's `GET /openai/v1/models`, and OpenRouter's
+ * `GET /api/v1/key` and `GET /api/v1/models/user`. A test can hold any of them open (`hold`). Only the dev runner's entrypoint and tests point a Source at
  * it; production's entrypoint has no way to.
  *
  * It answers from its input, enough to show a model at work: a text call gets a line naming the
@@ -69,12 +68,11 @@
  *   guardrails leave out the global region; `[fake:paged]`: its list of models in pages.
  * - `[fake:bare]`: Azure's list and OpenRouter's key read without their documented fields.
  * - On OpenAI, `[fake:scope]` and `[fake:unscoped]`: a 401 for a key without a scope, with the
- *   code `missing_scope` and with none, its words naming the scope; `[fake:member]`: a 401 for an
- *   account in no organization.
+ *   code `missing_scope` and with none, its words naming the scope; `[fake:coded]`: those words
+ *   under another code; `[fake:vague]`: words of permissions naming no scope, under no code;
+ *   `[fake:member]`: a 401 for an account in no organization.
  * - On Anthropic, `[fake:billing]`: a 402 `billing_error`; `[fake:hold]`: a 400 for an
  *   organization on hold, `organization_on_hold`.
- * - `[fake:route]` and `[fake:stall]`: Anthropic's Get a Model answered by a gateway's 404 for the
- *   route, and by a 404 whose body never comes.
  *
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
  * the caller closed it before the answer, and its header names and body keys.
@@ -116,8 +114,8 @@ export interface Fake {
   /** Requests the fake has read and not yet answered or dropped. */
   readonly open: () => number;
   /**
-   * Holds the next GET it reads, a key's check, a list or a lookup, until released: `arrived`
-   * settles when it is read, and `release` answers it, as another marker's answer when given one.
+   * Holds the next GET it reads, a key's check or a list, until released: `arrived` settles when
+   * it is read, and `release` answers it, as another marker's answer when given one.
    * Holds are taken in order, one per GET.
    */
   readonly hold: () => Hold;
@@ -834,6 +832,31 @@ const failures = {
         }
       }
     },
+    // Words naming the scope under a code, standing for any but the two the check reads, which
+    // decides; and words of permissions naming no scope, under none.
+    coded: {
+      status: 401,
+      body: {
+        error: {
+          message:
+            "You have insufficient permissions for this operation. Missing scopes: api.model.read.",
+          type: "invalid_request_error",
+          param: null,
+          code: "another_code"
+        }
+      }
+    },
+    vague: {
+      status: 401,
+      body: {
+        error: {
+          message: "You have insufficient permissions for this operation.",
+          type: "invalid_request_error",
+          param: null,
+          code: null
+        }
+      }
+    },
     // An account in no organization, which the error codes guide gives as a 401 without a code.
     member: {
       status: 401,
@@ -1008,22 +1031,13 @@ const failureOf = (provider: Provider, mode: string): Failure | undefined =>
 
 /** The models OpenAI lists to a key, and Anthropic to a workspace's key. */
 const openaiModels = ["gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-6-luna", "text-embedding-3-small"];
-const anthropicModels = [
-  "claude-opus-5-5",
-  "claude-sonnet-5-5",
-  "claude-haiku-5-5",
-  "claude-haiku-4-5-20251001"
-];
+const anthropicModels = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
 /** A list of models as OpenAI's and Azure's `GET /models` give it. */
 const listOf = (ids: ReadonlyArray<string>) => ({
   object: "list",
   data: ids.map((id) => ({ id, object: "model", created: 1_767_225_600, owned_by: "system" }))
 });
 
-/** Anthropic's aliases, each to the dated id it names. */
-const anthropicAliases: Readonly<Record<string, string>> = {
-  "claude-haiku-4-5": "claude-haiku-4-5-20251001"
-};
 /** The models OpenRouter lists to a key: text by the paths that serve it, and decision models. */
 const openRouterTextModels: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
   ["openai/gpt-5-mini", ["/api/v1/chat/completions", "/api/v1/responses"]],
@@ -1198,31 +1212,6 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                 );
               return reply(200, respondMessages(body as MessagesBody, mode));
             }
-            // Get a Model: an id, or an alias resolved to the id it names; a missing one is 404.
-            if (req.method === "GET" && url.startsWith("/v1/models/") && provider === "anthropic") {
-              const asked = decodeURIComponent(url.slice("/v1/models/".length));
-              const id = anthropicAliases[asked] ?? asked;
-              if (mode === "mismatch") return reply(200, "none");
-              // A gateway's 404 for the route, not Anthropic's; and a 404 whose body never comes.
-              if (mode === "route") {
-                entry.status = 404;
-                res.writeHead(404, { "content-type": "text/html" });
-                return res.end("<html><body>Not Found</body></html>");
-              }
-              if (mode === "stall") {
-                entry.status = 404;
-                res.writeHead(404, { "content-type": "application/json" });
-                return res.write('{"type":"error",');
-              }
-              return anthropicModels.includes(id)
-                ? reply(200, {
-                    type: "model",
-                    id,
-                    display_name: id,
-                    created_at: "2026-01-01T00:00:00Z"
-                  })
-                : reply(404, anthropicError("not_found_error", `model: ${asked}`));
-            }
             if (req.method === "GET" && url.startsWith("/v1/models") && provider === "anthropic")
               return reply(
                 200,
@@ -1369,25 +1358,6 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                   : reply(404, { error: { code: "404", message: "Resource not found" } });
             if (req.method === "GET" && url === "/v1/models")
               return reply(200, mode === "mismatch" ? { data: "none" } : listOf(openaiModels));
-            // Retrieve a model; one the key can't use is OpenAI's `model_not_found`, a 404.
-            if (req.method === "GET" && url.startsWith("/v1/models/")) {
-              const asked = decodeURIComponent(url.slice("/v1/models/".length));
-              return openaiModels.includes(asked)
-                ? reply(200, {
-                    id: asked,
-                    object: "model",
-                    created: 1_767_225_600,
-                    owned_by: "system"
-                  })
-                : reply(404, {
-                    error: {
-                      message: `The model '${asked}' does not exist`,
-                      type: "invalid_request_error",
-                      param: "model",
-                      code: "model_not_found"
-                    }
-                  });
-            }
             if (req.method === "POST" && req.url === "/v1/decisions") {
               if (body.model !== "gpt-6-luna")
                 return reply(400, {

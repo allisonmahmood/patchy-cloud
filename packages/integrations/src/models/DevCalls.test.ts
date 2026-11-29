@@ -304,7 +304,6 @@ const source = Layer.effect(
     return Source.Source.of({
       check: real.check,
       models: real.models,
-      lookup: real.lookup,
       generate: real.generate,
       decide: (target, args, dispatch) =>
         JSON.stringify(args.input).includes("[nan]")
