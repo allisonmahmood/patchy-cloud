@@ -509,7 +509,9 @@ export const check = Effect.fn("ModelsBedrock.check")(function* (
       dispatch
     )
   );
-  // Interrupted or a defect, the check ends as it did: only a typed failure is read below.
+  // Interrupted or a defect, the check ends as it did: only a typed failure is read below. A
+  // failure that came with an interruption reaches here as the failure alone, since the wire
+  // catches a request's failure by its tag.
   if (Exit.isFailure(exit) && !Cause.hasFails(exit.cause))
     return yield* Effect.failCause(exit.cause).pipe(Effect.orDie);
   const status = wire.status;
