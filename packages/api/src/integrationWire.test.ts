@@ -87,11 +87,18 @@ integrationWire({
 });
 
 it("preserves every Notion input, guest input and result from #1517", () => {
-  for (const [name, row] of Object.entries(notionWire.operations))
+  // Each operation the baseline names still exists unchanged; an operation added since isn't in it.
+  const rows = new Map(Object.entries(notionWire.operations));
+  for (const [name, hashes] of Object.entries(notionBaseline)) {
+    const row = rows.get(name);
+    expect(row, name).toBeDefined();
+    if (row === undefined) continue;
     for (const field of ["input", "guest", "output"] as const)
       expect(
         createHash("sha256")
           .update(JSON.stringify(Schema.toJsonSchemaDocument(row[field])))
-          .digest("hex")
-      ).toBe(notionBaseline[name as keyof typeof notionBaseline][field]);
+          .digest("hex"),
+        `${name}.${field}`
+      ).toBe(hashes[field]);
+  }
 });
