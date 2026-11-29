@@ -61,7 +61,7 @@ _Avoid_: classification call, prompt
 _Avoid_: completion, chat, agent
 
 **Model call**:
-A decision call or a text call. One provider request, never retried and never following a redirect, made by the host on the role's provider with the company's key, only from an action. It is checked before it takes capacity, and again once the request is prepared: the viewer's door is asked, then the role, its provider, the owner's authority and the key are read from one snapshot, and that key is sent; a change that lands after that read may still see it sent. Every refusal the host gives says in `details.sent` whether the request reached the transport; a reply lost on its way back has no `sent`. Patchy records each attempt the host sees as one `model` event, refusals before the handler included, never what was sent or answered.
+A decision call or a text call. One provider request, never retried and never following a redirect, made by the host on the role's provider with the company's key, only from an action. It is checked before it takes capacity, and again once the request is prepared: the viewer's door is asked, then the role, its provider, the owner's authority and the key are read from one snapshot, and that key is sent; a change that lands after that read may still see it sent. Every refusal the host gives says in `details.sent` whether the request reached the transport; a reply lost on its way back has no `sent`. Patchy records each attempt the host sees as one `model` event, refusals before the handler included, never what was sent or answered. `patchy dev` makes real ones too, through a **dev model call**.
 _Avoid_: AI request, inference
 
 **Admission queue**:
@@ -257,8 +257,12 @@ See **Runtime log** in [Runtime](../runtime/GLOSSARY.md); connection calls and a
 _Avoid_: audit trail, analytics event (a business moment, not a call)
 
 **Dev binding**:
-How `patchy dev` runs an integration's operations, chosen per integration ([ADR-0013](../../docs/adr/ADR-0013-dev-bindings-per-integration.md)). By default it is local, over fixtures or a fake, with no production credentials or business rows. An integration whose fixtures wouldn't resemble production reads the real connection instead, through a dev read, and simulates its writes; PostHog, Pidgeon and Attio do, Postgres keeps fixtures. Writes never run live in dev.
+How `patchy dev` runs an integration's operations, chosen per integration ([ADR-0013](../../docs/adr/ADR-0013-dev-bindings-per-integration.md)). By default it is local, over fixtures or a fake, with no production credentials or business rows. An integration whose fixtures wouldn't resemble production reads the real connection instead, through a dev read, and simulates its writes; PostHog, Pidgeon, Attio, IMAP and GitHub do, Postgres keeps fixtures. A model role's is the real role, through a dev model call. Writes never run live in dev.
 _Avoid_: Mock integration, production proxy
+
+**Dev model call**:
+A model call `patchy dev` makes through the instance's dev door, for real, on the role's provider with the company's key, as the machine token's person, who stands where a published call's patch owner does in both checks; the final check reads the token with the role and key in one snapshot. It has an action's deadline from when it arrived, which the client's expiry can only shorten, and a client that goes ends it. Limited per person per minute before its body is read, then, once its first check passes with enough time left to be sent, counted against `models.dev.calls.daily` per company, person and UTC day by the database's clock, before the provider hears it; recorded as a `dev` model attempt and a machine call.
+_Avoid_: dev read (a model call isn't one), test call (an admin's)
 
 **Dev read**:
 One live dev binding call: the instance runs a read the integration opts into on a connected connection of the machine token's company, as that token's person, and logs it as a machine call with no patch. Both local viewers read as the token's person. An Attio dev read carries the revision the repo was generated from, and the instance decodes by that snapshot of that connection. An IMAP dev read borrows from the same session pool and mailbox gate as published patches. A GitHub dev read reaches the connection's current set, with no revision, through the installation's slots and token cache that published patches use.

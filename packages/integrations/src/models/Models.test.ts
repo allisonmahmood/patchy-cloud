@@ -1207,6 +1207,8 @@ it.layer(layer)("Models", (it) => {
           roleId: writer.id,
           key: true
         });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
         assert.isUndefined(call.provider);
         assert.isUndefined(call.key);
         const refusals = yield* Effect.all([
@@ -1304,6 +1306,8 @@ it.layer(layer)("Models", (it) => {
           roleId: writer.id,
           key: true
         });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
         assert.deepStrictEqual(Option.getOrUndefined(Models.readAzureCredentials(call.key!)), {
           resource: "juniper-ai",
           key: "azure-resource-key"
@@ -1559,6 +1563,8 @@ it.layer(layer)("Models", (it) => {
           roleId: writer.id,
           key: true
         });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
         assert.isUndefined(call.provider);
         assert.isUndefined(call.key);
         const refusals = yield* Effect.all([

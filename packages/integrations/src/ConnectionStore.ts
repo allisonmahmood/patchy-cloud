@@ -17,6 +17,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import type { SqlError } from "effect/sql/SqlError";
 import type * as CredentialKeys from "./CredentialKeys.js";
 import * as PostgresSource from "./postgres/Source.js";
 import * as PostHogSource from "./posthog/Source.js";
@@ -150,13 +151,29 @@ export const ModelProvider = Schema.Struct({
   createdBy: Schema.String
 });
 export type ModelProvider = typeof ModelProvider.Type;
-/** A model call's role, provider and owner authority, as `modelCall` read them together. */
-export interface ModelCall {
+/** A model call's role, provider and builder authority, as `modelCall` read them together. */
+export interface ModelRead {
   readonly role: ModelsConnection;
   readonly provider: ModelProvider | undefined;
-  readonly ownerCanUse: boolean;
+  /** Whether the call's builder may build with the role: the patch's owner, or dev's person. */
+  readonly builderCanUse: boolean;
+  /** A `patchy dev` call's machine key still authenticates its person. */
+  readonly credential?: true;
   readonly key?: Redacted.Redacted<string>;
 }
+/**
+ * What `modelCall` read: the role and the rest, or, for a `patchy dev` call whose machine key no
+ * longer authenticates its person, only that, whatever became of the role or its key.
+ */
+export type ModelCall = ModelRead | { readonly credential: false };
+/**
+ * Whose authority a model call rests on: a published call's patch, by its current owner, or a
+ * `patchy dev` call's person, the one its machine token identifies, with the read of whether that
+ * token still authenticates them, run inside the same snapshot as everything else.
+ */
+export type ModelBuilder =
+  | { readonly patchId: string }
+  | { readonly userId: string; readonly credential: Effect.Effect<boolean, SqlError> };
 /** Where a connection reads, in its integration's terms; credentials of one target share it. */
 export type Target = {
   readonly [C in Connection as C["integration"]]: Pick<C, "integration" | "display">;
@@ -782,15 +799,17 @@ export class ConnectionStore extends Context.Service<
     /**
      * What a model call is checked against, read together from one snapshot: the role, its
      * provider as this release reads it (none when it doesn't know its integration), whether the
-     * patch's current owner may build with the role, and, with `key`, the provider's key from
-     * that same read, decrypted for the one call about to be sent and never kept past it.
+     * call's builder may build with the role, and, with `key` for a builder who may, the
+     * provider's key from that same read, decrypted for the one call about to be sent and never
+     * kept past it.
      */
-    readonly modelCall: (input: {
-      readonly companyId: string;
-      readonly patchId: string;
-      readonly roleId: string;
-      readonly key: boolean;
-    }) => Effect.Effect<ModelCall, ConnectionError>;
+    readonly modelCall: (
+      input: {
+        readonly companyId: string;
+        readonly roleId: string;
+        readonly key: boolean;
+      } & ModelBuilder
+    ) => Effect.Effect<ModelCall, ConnectionError>;
     /** Keeps a provider's key, sealed as every connection's credentials are. Nothing is called. */
     readonly connectProvider: (
       input: ProviderInput,

@@ -583,9 +583,10 @@ authenticates `/api/me`; pulls published inventory and declaration metadata;
 regenerates; provisions local PGlite; and starts Vite build-watch with the
 production shell, CSP, sandbox, broker and dispatcher. It uses fixtures and local
 files, never production rows/bytes, Clerk, a connection keyring or the production
-runtime log store. The exception is an integration whose dev binding reads the
+runtime log store. The exception is an integration whose dev binding reaches the
 real connection ([ADR-0013](ADR-0013-dev-bindings-per-integration.md)), today
-PostHog, Pidgeon, Attio, IMAP and GitHub: the daemon sends their reads to the instance's dev read door
+PostHog, Pidgeon, Attio, IMAP and GitHub reads and model roles' calls: the daemon sends the reads to
+the instance's dev read door and the model calls to its dev model door, which makes them for real,
 with the key, which it receives on stdin only when such a declaration exists and
 keeps out of argv, the environment, state files, `dev.log` and workerd. Both
 mounts read as the key's person; the instance logs each read as a machine call. A

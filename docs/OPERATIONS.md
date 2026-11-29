@@ -220,7 +220,9 @@ in parts behind one host setting, `PATCHY_MODELS`: `true` turns it on, and
 one of the host secret's keys. Off, the
 server keeps and reads no model provider or role, as a release before Models
 would: discovery neither lists nor offers a role, a role's detail is not found
-before any lookup, and making either is refused. The dev runner and the test
+before any lookup, making either is refused, and `patchy dev`'s model door
+answers exactly as a host without it: 401 without a valid token, else 404. The
+dev runner and the test
 servers turn it on. Any other value, `1` or `yes` included, stops the server at
 launch. Turned off again after roles were made, it hides them but keeps their
 team grants: a team a role names can't be deleted, and its delete says so.
@@ -235,6 +237,11 @@ behind a long transaction it fails, the host stops before it listens and ECS
 starts it again, rather than every connection read queueing behind it. A release
 reads only the provider integrations it knows: a role mapped to one it doesn't
 know is unavailable there, and nothing is made or remapped to that provider.
+`patchy dev`'s model calls are counted per company, person and UTC day, by the
+database's clock, in `model_dev_calls`, before the provider hears one; a person's
+days before yesterday are forgotten as their next call is counted, and their rows
+go with them. Its migration waits at most three seconds for `users`' lock, as
+`0045_model_roles` does for `connections`'.
 
 With the switch on, a published action's model calls run on the host (ADR-0016).
 Production's entrypoint reaches only `https://api.openai.com/v1`,
@@ -249,8 +256,8 @@ like every operating limit and left at their registry values in production:
 `models.outbound.provider` (per provider record in one process, 16) and
 `models.queue.waiting` (calls waiting for both, 256). Every model call in a
 process passes the one admission queue they bound; today that is published
-actions' calls, and `patchy dev`'s door and an admin's test call will join them
-when those land. An execution task holds its model calls to
+actions' calls and `patchy dev`'s, and an admin's test call will join them when
+it lands. An execution task holds its model calls to
 `models.execution.inFlight` (32, its registry value) at its callback proxy. Its
 loader refuses a call framed with a file, or whose arguments pass
 `models.ingress.bytes`, before sending it; its proxy refuses a declared length
