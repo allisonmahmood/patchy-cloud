@@ -100,6 +100,23 @@ export class Call extends Schema.Class<Call>("RuntimeLog.Call")({
   deadlineMs: Schema.Int
 }) {}
 
+/** The most tokens a model call's row keeps, as its `INTEGER` columns hold. */
+export const TOKENS_MAX = 2_147_483_647;
+// A model call's model and token counts as its row keeps them: what the columns' checks would
+// refuse is kept as unknown instead, so a call's record never fails over a count and leaves its
+// outcome unknown. The model comes from a role, and the counts from adapters that bound them, so
+// neither arrives out of range.
+const keptTokens = (count: number | null | undefined) =>
+  count !== null &&
+  count !== undefined &&
+  Number.isSafeInteger(count) &&
+  count >= 0 &&
+  count <= TOKENS_MAX
+    ? count
+    : null;
+const keptModel = (model: string | null | undefined) =>
+  model !== null && model !== undefined && model.length >= 1 && model.length <= 200 ? model : null;
+
 export class RuntimeLog extends Context.Service<
   RuntimeLog,
   {
@@ -252,8 +269,9 @@ export const make = Effect.gen(function* () {
     yield* sql`
       UPDATE runtime_calls SET outcome = ${input.outcome}, duration_ms = ${input.durationMs},
         row_count = ${input.rowCount}, bytes = ${input.bytes ?? null},
-        outcome_code = ${input.outcomeCode ?? null}, model = ${input.model ?? null},
-        input_tokens = ${input.inputTokens ?? null}, output_tokens = ${input.outputTokens ?? null}
+        outcome_code = ${input.outcomeCode ?? null}, model = ${keptModel(input.model)},
+        input_tokens = ${keptTokens(input.inputTokens)},
+        output_tokens = ${keptTokens(input.outputTokens)}
       WHERE correlation_id = ${input.correlationId} AND outcome = 'pending'`;
   });
 

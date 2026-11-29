@@ -52,6 +52,7 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
 import * as Admission from "./Admission.js";
+import * as Counts from "./Counts.js";
 import * as Dev from "./Dev.js";
 import * as DevCalls from "./DevCalls.js";
 import * as Fake from "./Fake.js";
@@ -119,6 +120,8 @@ class Probes extends Context.Service<
     readonly settled: Queue.Queue<Fake.Entry>;
     /** Each wide event as the sink writes it. */
     readonly written: Queue.Queue<WideEvents.WideEvent>;
+    /** Each role's day count as the host's lane lands it. */
+    readonly counted: Queue.Queue<Counts.Count>;
   }
 >()("test/DevCalls/Probes") {}
 const probes = Layer.effect(
@@ -127,7 +130,8 @@ const probes = Layer.effect(
     asked: Queue.unbounded<string>(),
     arrivals: Queue.unbounded<Arrival>(),
     settled: Queue.unbounded<Fake.Entry>(),
-    written: Queue.unbounded<WideEvents.WideEvent>()
+    written: Queue.unbounded<WideEvents.WideEvent>(),
+    counted: Queue.unbounded<Counts.Count>()
   })
 );
 const events: WideEvents.WideEvent[] = [];
@@ -186,13 +190,19 @@ const config = ConfigProvider.layer(
     })
   })
 );
-/** The store as the door reads it, with the final read's fault and count. */
+/**
+ * The store as the door and the host's count lane read it, with the final read's fault and
+ * count, saying as each role's day count lands.
+ */
 const store = Layer.effect(
   ConnectionStore.ConnectionStore,
   Effect.gen(function* () {
     const real = yield* ConnectionStore.ConnectionStore;
+    const { counted } = yield* Probes;
     return ConnectionStore.ConnectionStore.of({
       ...real,
+      countModelCall: (count) =>
+        real.countModelCall(count).pipe(Effect.andThen(Queue.offer(counted, count))),
       modelCall: (input) =>
         input.key
           ? Effect.suspend(() => {
@@ -242,7 +252,8 @@ class Provider extends Context.Service<Provider, Fake.Fake>()("test/DevCalls/Pro
 /**
  * The provider's transport: each final request recorded as sent, then handed to the fake, except
  * one whose body asks for `[echo]`, refused as a provider can, quoting the key and the request,
- * and one asking for `[slow]`, limited as Azure OpenAI limits, for a second and a half.
+ * one asking for `[tokens]`, answered with an input count past what a call's row holds, and one
+ * asking for `[slow]`, limited as Azure OpenAI limits, for a second and a half.
  */
 const transport = Layer.effect(
   HttpClient.HttpClient,
@@ -273,6 +284,34 @@ const transport = Layer.effect(
                 }
               }),
               { status: 400, headers: { "content-type": "application/json" } }
+            )
+          );
+        if (body.includes("[tokens]"))
+          return HttpClientResponse.fromWeb(
+            request,
+            new Response(
+              JSON.stringify({
+                id: "resp_tokens",
+                object: "response",
+                created_at: 1,
+                model: "gpt-5-mini",
+                status: "completed",
+                output: [
+                  {
+                    type: "message",
+                    id: "msg_tokens",
+                    role: "assistant",
+                    status: "completed",
+                    content: [{ type: "output_text", text: "A short answer.", annotations: [] }]
+                  }
+                ],
+                usage: {
+                  input_tokens: 3_000_000_000,
+                  output_tokens: 3,
+                  total_tokens: 3_000_000_003
+                }
+              }),
+              { status: 200, headers: { "content-type": "application/json" } }
             )
           );
         if (body.includes("[slow]"))
@@ -376,7 +415,12 @@ const runtime = Layer.effect(
 
 const layer = HttpRouter.serve(
   HttpApiBuilder.layer(HttpApi.make("patchy").add(DevModelsGroup)).pipe(
-    Layer.provide(DevCalls.layer.pipe(Layer.provide(config), Layer.provide([store, tokens]))),
+    Layer.provide(
+      DevCalls.layer.pipe(
+        Layer.provide(config),
+        Layer.provide([store, tokens, Counts.layer.pipe(Layer.provide([store, config]))])
+      )
+    ),
     Layer.provide(Authorization.layer.pipe(Layer.provide(tokens)))
   ),
   { disableLogger: true, disableListenLog: true }
@@ -617,6 +661,9 @@ const attempt = (userId: string) =>
       (event) => event.type === "model" && event.door === "dev" && event.viewerId === userId
     ).pipe(Effect.map((event) => event as WideEvents.ModelEvent))
   );
+/** The next count the host's lane lands for `roleId`. */
+const counted = (roleId: string) =>
+  Probes.use(({ counted }) => next(counted, (count) => count.roleId === roleId));
 /** Requests whose body carries `marker`, so far. */
 const sentWith = (marker: string) => requests.filter((request) => request.body.includes(marker));
 /** A person's day rows, newest first. */
@@ -1105,28 +1152,31 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             },
             { outcome: "failure", model: "gpt-5-mini", inputTokens: null, outputTokens: null }
           ]);
-          // The role's day counts both, apart from the calls, so it lands a moment later.
-          const day = yield* Effect.gen(function* () {
-            for (let look = 0; look < 500; look++) {
-              const [row] = yield* sql<{
-                readonly calls: number;
-                readonly failures: number;
-                readonly inputTokens: string | null;
-                readonly outputTokens: string | null;
-              }>`SELECT calls, failures, input_tokens::text AS "inputTokens",
-                  output_tokens::text AS "outputTokens"
-                FROM model_role_days WHERE role_id = ${scene.writer.id}`;
-              if (row !== undefined && row.calls === 2) return row;
-              yield* Effect.sleep("10 millis");
-            }
-            return assert.fail("The role's day never counted both calls.");
-          });
+          // The role's day counts both, through the host's lane, once each has landed.
+          yield* counted(scene.writer.id);
+          yield* counted(scene.writer.id);
+          const [day] = yield* sql<{
+            readonly calls: number;
+            readonly failures: number;
+            readonly inputTokens: string;
+            readonly outputTokens: string;
+            readonly unreported: number;
+          }>`SELECT calls, failures, input_tokens::text AS "inputTokens",
+              output_tokens::text AS "outputTokens", unreported
+            FROM model_role_days WHERE role_id = ${scene.writer.id}`;
           assert.deepStrictEqual(day, {
             calls: 2,
             failures: 1,
             inputTokens: String(written.usage.inputTokens),
-            outputTokens: String(written.usage.outputTokens)
+            outputTokens: String(written.usage.outputTokens),
+            unreported: 1
           });
+          // The role's calls as its admin opens them, both there.
+          const dialog = yield* Pages.read(
+            `/settings/integrations/models?calls=${encodeURIComponent(scene.writer.id)}`,
+            scene.owner.user
+          );
+          assert.include(dialog.html, "invalid_request");
           const said = [
             ...(yield* sql<{ readonly row: unknown }>`SELECT to_jsonb(r) AS row
               FROM runtime_calls r WHERE r.user_id = ${scene.owner.user.id}`),
@@ -1135,6 +1185,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
           ]
             .map((row) => JSON.stringify(row.row))
             .concat(
+              dialog.html,
               events.slice(from).map((event) => JSON.stringify(event)),
               logs,
               spans.map((span) =>
@@ -1150,6 +1201,53 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             assert.notInclude(line, "input marker dev 4f1c");
             assert.notInclude(line, written.text);
           }
+        })
+    );
+
+    it.effect(
+      "answer a call whose provider reports a count past what a row holds, keeping it unknown, and count nothing for a call naming no role",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const sql = yield* SqlClient.SqlClient;
+          const written = yield* write(scene, scene.keys.owner, "[tokens] Count these");
+          assert.deepStrictEqual(written, {
+            text: "A short answer.",
+            usage: { inputTokens: null, outputTokens: 3 }
+          });
+          yield* counted(scene.writer.id);
+          assert.deepStrictEqual(
+            yield* sql`SELECT outcome, input_tokens AS "inputTokens",
+                output_tokens AS "outputTokens"
+              FROM runtime_calls WHERE user_id = ${scene.owner.user.id}`,
+            [{ outcome: "success", inputTokens: null, outputTokens: 3 }]
+          );
+          assert.deepStrictEqual(
+            (yield* scene.connections.modelRoleWeek(scene.who.companyId)).get(scene.writer.id),
+            { calls: 1, failures: 0, inputTokens: 0, outputTokens: 3, unreported: 1 }
+          );
+          // A request naming the company's provider, or the role under another handle, is
+          // refused as a missing role, and no day row names either.
+          for (const connection of [
+            { id: scene.provider.id, handle: "writer" },
+            { id: scene.writer.id, handle: "triage" }
+          ]) {
+            const answer = yield* door(scene.keys.owner, {
+              ...writer(scene, "Misnamed"),
+              connection
+            });
+            assert.deepStrictEqual(
+              [answer.status, decodeFailure(JSON.parse(answer.text)).code],
+              [403, "access_denied"],
+              connection.handle
+            );
+            yield* attempt(scene.owner.user.id);
+          }
+          assert.deepStrictEqual(
+            yield* sql`SELECT role_id AS "roleId", calls FROM model_role_days
+              WHERE company_id = ${scene.who.companyId}`,
+            [{ roleId: scene.writer.id, calls: 1 }]
+          );
         })
     );
 

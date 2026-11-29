@@ -717,18 +717,20 @@ const tokens = (call: RuntimeLog.Call) =>
  * Every column stays on a phone, where the table scrolls in its wrapper. A log that can't be read
  * says so in the table's place, so the page's one notice stays the connection's own. `logged` is
  * what the integration's calls keep, and what they never do, in its own words. A model role's
- * calls show their tokens beside them, and their model in Details.
+ * calls show their tokens beside them, and their model in Details; `empty` names an empty list
+ * when "No calls yet" wouldn't be true, such as a role whose calls are all from patches its
+ * reader can't open.
  */
 export const callsTable = (
   calls: ReadonlyArray<RuntimeLog.Call> | "unavailable",
   names: CallNames,
   logged: string,
-  options: { readonly tokens?: true } = {}
+  options: { readonly tokens?: true; readonly empty?: string } = {}
 ) => {
   if (calls === "unavailable")
     return `<div class="box">${emptyState({ title: "Calls could not be loaded", body: "Reload the page to try again." })}</div>`;
   if (calls.length === 0)
-    return `<div class="box">${emptyState({ title: "No calls yet", body: logged })}</div>`;
+    return `<div class="box">${emptyState({ title: options.empty ?? "No calls yet", body: logged })}</div>`;
   const latest = calls.length >= RECENT_CALLS ? `The latest ${RECENT_CALLS} calls` : "Calls";
   return `${expandingTable({
     label: "Calls",

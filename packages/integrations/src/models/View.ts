@@ -121,29 +121,33 @@ const roleStatus = (role: ConnectionStore.ModelsConnection) =>
 /** Where a role's calls open, over the page at its own address. */
 export const callsPath = (id: string) => `${path}?calls=${encodeURIComponent(id)}`;
 
-/** A role's last seven days in words: its calls, those that failed, and its tokens. */
+/**
+ * A role's last seven days in words: its calls, those that failed, and the tokens providers
+ * reported, saying for how many calls none was, so a part never reads as the whole.
+ */
 const weekWords = (week: ConnectionStore.RoleWeek) => ({
   calls: [
     plural(week.calls, "call"),
     ...(week.failures === 0 ? [] : [`${week.failures.toLocaleString("en-US")} failed`])
   ].join(" · "),
   tokens:
-    week.inputTokens === null && week.outputTokens === null
+    week.unreported === week.calls
       ? "Tokens unknown"
-      : `Tokens ${View.tokenCount(week.inputTokens)} in · ${View.tokenCount(week.outputTokens)} out`
+      : `Tokens ${View.tokenCount(week.inputTokens)} in · ${View.tokenCount(week.outputTokens)} out${week.unreported === 0 ? "" : `, unknown for ${plural(week.unreported, "call")}`}`
 });
 
 /**
  * A role's last seven days, in the column that held Used by, opening its calls; a role no call
- * reached in them says so, and counts that couldn't be read say that instead.
+ * reached in them says so, and counts that couldn't be read say that instead, still opening the
+ * calls, which are read apart from them.
  */
 const weekCell = (records: Records, role: ConnectionStore.ModelsConnection) => {
-  if (records.week === "unavailable") return `<span class="muted">Couldn't be read</span>`;
+  const href = escapeAttribute(callsPath(role.id));
+  if (records.week === "unavailable") return `<a href="${href}">Couldn't be read</a>`;
   const week = records.week.get(role.id);
-  if (week === undefined)
-    return `<a href="${escapeAttribute(callsPath(role.id))}">No calls in 7 days</a>`;
+  if (week === undefined) return `<a href="${href}">No calls in 7 days</a>`;
   const words = weekWords(week);
-  return `<div class="row-main"><a href="${escapeAttribute(callsPath(role.id))}">${escapeHtml(words.calls)}</a><span class="row-desc">${escapeHtml(words.tokens)}</span></div>`;
+  return `<div class="row-main"><a href="${href}">${escapeHtml(words.calls)}</a><span class="row-desc">${escapeHtml(words.tokens)}</span></div>`;
 };
 
 const roleMenu = (role: ConnectionStore.ModelsConnection) =>
@@ -153,6 +157,7 @@ const roleMenu = (role: ConnectionStore.ModelsConnection) =>
     items: [
       { kind: "link", label: "Edit…", href: dialogPath(role.id, "edit") },
       { kind: "link", label: "Test call…", href: dialogPath(role.id, "test") },
+      { kind: "link", label: "Calls", href: callsPath(role.id) },
       role.status === "connected"
         ? { kind: "link", label: "Pause…", href: dialogPath(role.id, "disconnect") }
         : { kind: "post", label: "Resume", action: recordPath(role.id, "reconnect") },
@@ -174,7 +179,7 @@ const rolesTable = (
           { label: "Role" },
           { label: "Kind", nowrap: true },
           { label: "Model", nowrap: true },
-          { label: "Last 7 days", hideOnPhone: true },
+          { label: "Last 7 days" },
           { label: "Status", nowrap: true },
           { label: "Actions", hidden: true, align: "end" }
         ],
@@ -271,9 +276,10 @@ const weekTotal = (records: Records, week: ReadonlyMap<string, ConnectionStore.R
   records.roles.reduce((total, role) => total + (week.get(role.id)?.calls ?? 0), 0);
 
 /**
- * A role's calls over the page: its last seven days, then its latest calls as every connection's
- * Calls tab lists them, with each call's tokens beside it. Test and dev calls are among them,
- * marked so; a role no call has reached says so.
+ * A role's calls over the page: its last seven days, then its latest calls, from any day, as
+ * every connection's Calls tab lists them, only those its reader may see, with each call's tokens
+ * beside it. Test and dev calls are among them, marked so. A list left empty while the week
+ * counted calls says none are visible to its reader, not that there were none.
  */
 export const callsDialog = (
   role: ConnectionStore.ModelsConnection,
@@ -299,7 +305,14 @@ export const callsDialog = (
     title: `Calls to ${roleName(role)}`,
     closeHref: path,
     size: "wide",
-    body: `<p class="prose">${escapeHtml(summary)}</p>${View.callsTable(calls.list, calls.names, calls.logged, { tokens: true })}`,
+    body: `<p class="prose">${escapeHtml(summary)}</p><h3 class="section-title">Latest calls</h3>${View.callsTable(
+      calls.list,
+      calls.names,
+      calls.logged,
+      week === undefined
+        ? { tokens: true }
+        : { tokens: true, empty: "None of its calls are visible to you" }
+    )}`,
     // Nothing here to fill in: focus starts at the top, with the latest calls in sight.
     foot: linkButton("Close", path)
   });
