@@ -66,7 +66,7 @@ const setup = Effect.fn(function* (handle: string) {
     model: "gpt-5",
     audience: { kind: "teams", teamIds: [team.id] }
   });
-  return { owner, member, store, who, provider, triage, writer };
+  return { owner, member, store, who, provider, triage, writer, team };
 });
 
 const connectionsClient = (token: string) =>
@@ -254,16 +254,56 @@ it.layer(layer)("model roles in discovery", (it) => {
         }
         assert.include(admin.html, "Writes replies · Text role");
 
-        // A paused provider stops its roles, and each reads Paused without naming it.
+        // A paused provider stops its roles, and each reads Paused without naming it; the
+        // catalogue counts only connections that serve, so it counts none of them.
         yield* store.changeModels({ ...who, id: provider.id, change: { kind: "pause" } });
         const stopped = yield* Pages.read("/settings/integrations", member);
         assert.include(stopped.html, "Paused");
+        for (const user of [member, owner.user]) {
+          const counted = yield* Pages.read("/settings/integrations/connect", user);
+          assert.include(counted.html, "own keys");
+          assert.notInclude(counted.html, "own keys · ");
+        }
         for (const page of [
           stopped.html,
           (yield* Pages.read("/settings/integrations", owner.user)).html
         ])
           for (const secret of [provider.id, "OpenAI", "openai", "gpt-6-luna", "gpt-5"])
             assert.notInclude(page, secret);
+      })
+  );
+
+  it.effect(
+    "show a member no role outside their audience, and a role with no description by its kind alone",
+    () =>
+      Effect.gen(function* () {
+        const { owner, member, store, who, provider, triage, team } = yield* setup("roles-none");
+        yield* store.setAudience({
+          ...who,
+          id: triage.id,
+          audience: { kind: "teams", teamIds: [team.id] }
+        });
+        // With none to build with, the member's Integrations is the catalogue, which counts none.
+        for (const path of ["/settings/integrations", "/settings/integrations/connect"]) {
+          const page = yield* Pages.read(path, member);
+          assert.strictEqual(page.status, 200, path);
+          assert.notInclude(page.html, "models/", path);
+          assert.include(page.html, "own keys", path);
+          assert.notInclude(page.html, "own keys · ", path);
+        }
+        // A role with no description reads its kind, once.
+        yield* store.createRole({
+          ...who,
+          handle: "blank",
+          kind: "decision",
+          description: "",
+          providerId: provider.id,
+          model: "gpt-6-luna"
+        });
+        const admin = yield* Pages.read("/settings/integrations", owner.user);
+        assert.include(admin.html, "models/blank");
+        assert.notInclude(admin.html, "Decision role · Decision role");
+        assert.match(admin.html, /models\/blank<\/a><span class="row-desc">Decision role<\/span>/);
       })
   );
 

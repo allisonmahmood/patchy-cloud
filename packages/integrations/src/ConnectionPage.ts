@@ -476,7 +476,10 @@ const catalogue = Effect.fn("ConnectionPage.catalogue")(function* (
     ...View.renderCatalogue({
       admin,
       admins,
-      rows: rowsOf(connections, new Map(), new Map(), now, admin),
+      // Its counts say connected, so a role stopped by its own pause or its provider's isn't one.
+      rows: rowsOf(connections, new Map(), new Map(), now, admin).filter(
+        (row) => row.integration.key !== "models" || row.status === "connected"
+      ),
       offers: yield* catalogueOffers
     })
   } satisfies Page;
