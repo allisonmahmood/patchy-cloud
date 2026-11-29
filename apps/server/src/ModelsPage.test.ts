@@ -155,12 +155,12 @@ const unauthorized = Effect.fn(function* (prefix: string) {
     ...[records.provider, records.role, "conn_never_made"].flatMap((id) => [
       ...nested.flatMap((action) => [
         ...asPage(`/settings/integrations/models?${action}=${id}`),
-        ...[asMember, signedOut, browser, crossSite].map(
+        ...[asMember, signedOut, crossSite].map(
           (asker) =>
             [asker, "POST", `/settings/integrations/models/${id}/${action}`, "public 404"] as const
         )
       ]),
-      ...[asMember, signedOut, browser, crossSite].map(
+      ...[asMember, signedOut, crossSite].map(
         (asker) =>
           [asker, "POST", `/settings/integrations/models/${id}/reconnect`, "public 404"] as const
       )
@@ -198,8 +198,8 @@ const unauthorized = Effect.fn(function* (prefix: string) {
     const label = `${who} ${method} ${path}`;
     assert.strictEqual(got.answer, expected, label);
     assert.strictEqual(got.status, statuses[expected], label);
-    // The public 404 is one fixed page: no redirect and no cookie, as the fallback answers. A
-    // browser Clerk would set up gets it too, so a signed-out post can't tell the switch is on.
+    // The public 404 is one fixed page: no redirect and no cookie, as the fallback answers. Clerk
+    // never sets a browser up on a post, so `withViewerOr`'s own test holds its handshakes.
     if (expected === "public 404") {
       assert.isUndefined(got.location, label);
       assert.isUndefined(got.cookies, label);
