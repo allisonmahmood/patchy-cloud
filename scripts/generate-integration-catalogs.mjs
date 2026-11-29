@@ -11,13 +11,16 @@ const header =
 
 const wiresProgram = `
 const rows = [];
+const labels = {};
 for (const name of JSON.parse(process.argv[1])) {
   const table = (await import(\`./packages/api/src/\${name}.ts\`))[\`\${name}Wire\`];
+  labels[name] = table.label;
   for (const { op, access } of Object.values(table.operations)) rows.push({ op, access });
 }
 const access = await import("./packages/api/src/integrationAccess.ts");
 process.stdout.write(JSON.stringify({
   rows,
+  labels,
   accessReasons: access.integrationAccessReasons,
   connectionChanged: access.connectionChangedReason
 }));
@@ -25,11 +28,12 @@ process.stdout.write(JSON.stringify({
 
 /**
  * @typedef {{ readonly rows: ReadonlyArray<{ readonly op: string, readonly access: "read" | "write" }>,
- *   readonly accessReasons: ReadonlyArray<string>, readonly connectionChanged: string }} Wires
+ *   readonly labels: Readonly<Record<string, string>>, readonly accessReasons: ReadonlyArray<string>,
+ *   readonly connectionChanged: string }} Wires
  */
 
 /**
- * What the wire tables in `@patchy/api` say about each integration's operations, and Patchy's
+ * What the wire tables in `@patchy/api` say about each integration's label and operations, and Patchy's
  * shared access reasons, for catalogs that must list them as plain literals: the packed SDK can't
  * import `@patchy/api`. Each table is `<name>Wire` in `packages/api/src/<name>.ts`, as the wire
  * catalog imports it. The tables are TypeScript, so a child process loads them through tsx.
@@ -98,18 +102,28 @@ export const integrationWires = [${each(({ name }) => `${name}Wire`, entries, ",
   ];
 };
 
-const renderIntegrations = (entries) => {
-  const schemas = [...entries].sort(
-    (a, b) => (a.schemaOrder ?? entries.indexOf(a)) - (b.schemaOrder ?? entries.indexOf(b))
-  );
+/** What people and the CLI call an integration: its manifest label, or its wire table's. */
+const labelOf = (entry, wires) => entry.label ?? wires.labels[entry.name];
+
+const renderIntegrations = (entries, wires) => {
+  const schemas = ranked(entries, "schemaOrder");
   const each = (format, list = entries, separator = "\n") => list.map(format).join(separator);
   const imports = (module) =>
     each(({ name, symbol }) => `import * as ${symbol} from "./${name}/${module}.js";`);
-  const reexports = (module) => each(({ name }) => `export * from "./${name}/${module}.js";`);
   const metadataEntries = ranked([...entries, { name: "models", kindOrder: 6 }], "kindOrder");
   return [
-    ["packages/integrations/src/ProviderExports.ts", reexports("Exports")],
-    ["packages/integrations/src/ProviderDevExports.ts", reexports("DevExports")],
+    [
+      "packages/integrations/src/ProviderExports.ts",
+      each(
+        ({ name, symbol }) => `export * as ${symbol} from "./${name}/index.js";
+export * as ${symbol}Source from "./${name}/Source.js";
+export * as ${symbol}Operations from "./${name}/Operations.js";`
+      )
+    ],
+    [
+      "packages/integrations/src/ProviderDevExports.ts",
+      each(({ name, symbol }) => `export * as ${symbol}Operations from "./${name}/Operations.js";`)
+    ],
     [
       "packages/integrations/src/StoreCatalog.ts",
       `import * as Schema from "effect/Schema";
@@ -224,40 +238,43 @@ export const integrationCapabilities = [${each((e) => e.name, entries, ", ")}] a
       "packages/integrations/src/SdkCatalog.ts",
       `import type { DeclarationMetadata, ConnectionDeclaration } from "@patchy/api";
 import type { Metadata } from "./ConnectionStore.js";
-${imports("Sdk")}
-
-export const labels = {
-${each(({ name, symbol }) => `  ${name}: ${symbol}.label,`)}
-  models: "Model role"
-} as const;
-export const skills = [${each(({ symbol }) => `${symbol}.skill`, entries, ", ")}] as const;
-
+${imports("Generate")}
+export const labels = {${each((entry) => `${entry.name}: ${literal(labelOf(entry, wires))}`, entries, ", ")}, models: "Model role"} as const;
+export const skills = [${each(({ name }) => literal(`patchy-${name}`), entries, ", ")}] as const;
 export const emptyMetadata = (): { -readonly [K in keyof typeof DeclarationMetadata.Type]: Record<string, (typeof DeclarationMetadata.Type)[K][string]> } => ({
 ${each(({ name }) => `  ${name}: Object.create(null),`, metadataEntries)}
   shared: Object.create(null)
 });
-
-/** The switch retains each snapshot's concrete type at its provider boundary. */
-export const generate = (
-  stored: Exclude<Metadata, { readonly integration: "models" }>,
-  resolved: Omit<typeof ConnectionDeclaration.Type, "kind"> & { readonly description?: string }
-) => {
+type Resolved = Omit<typeof ConnectionDeclaration.Type, "kind"> & { readonly description?: string };
+/** What generation writes for a connection of \`kind\`, by that integration's \`generate\`. */
+const generated = <const Kind extends string, Snapshot>(
+  kind: Kind,
+  resolved: Resolved,
+  snapshot: Snapshot,
+  generate: (declaration: Resolved & { readonly kind: Kind }, snapshot: Snapshot) => {
+    readonly client: string;
+    readonly context: string;
+    readonly fixture?: { readonly path: string; readonly contents: string };
+  }
+) => ({
+  declaration: { kind, handle: resolved.handle, id: resolved.id, revision: resolved.revision },
+  snapshot,
+  skill: \`patchy-\${kind}\`,
+  output: generate({ ...resolved, kind }, snapshot)
+});
+/** The switch keeps each snapshot's concrete type at its integration's boundary. */
+export const generate = (stored: Exclude<Metadata, { readonly integration: "models" }>, resolved: Resolved) => {
   switch (stored.integration) {
-${each(
-  ({ name, symbol }) => `    case "${name}": {
-      const declaration = { kind: "${name}" as const, handle: resolved.handle, id: resolved.id, revision: resolved.revision };
-      return { declaration, snapshot: stored.snapshot, skill: ${symbol}.skill, output: ${symbol}.generate({ ...resolved, kind: "${name}" }, stored.snapshot) };
-    }`
-)}
+${each(({ name, symbol }) => `    case "${name}": return generated("${name}", resolved, stored.snapshot, ${symbol}.generate);`)}
   }
 };`
     ],
     [
       "packages/integrations/src/TestingCatalog.ts",
       `import * as Layer from "effect/Layer";
-${imports("Testing")}
-/** Inert baseline transports. Test-specific layers override these at the composition root. */
-export const defaultLayer = ${entries.length ? `Layer.fresh(Layer.mergeAll(${each(({ symbol }) => `${symbol}.defaultLayer`, entries, ",")}))` : "Layer.empty"};`
+${each(({ name, symbol, testing }) => `import * as ${symbol} from "./${name}/${testing ? "Testing" : "Source"}.js";`)}
+/** Inert baseline transports: each Source's layer, or its own Testing.ts's. Tests override these at the composition root. */
+export const defaultLayer = ${entries.length ? `Layer.fresh(Layer.mergeAll(${each(({ symbol }) => `${symbol}.layer`, entries, ",")}))` : "Layer.empty"};`
     ]
   ];
 };
@@ -390,7 +407,7 @@ export const renderCatalogs = (entries = integrations, wires = loadWires(entries
   new Map(
     [
       ...renderApi(entries),
-      ...renderIntegrations(entries),
+      ...renderIntegrations(entries, wires),
       ...renderPatchy(entries, wires),
       ...renderDev(entries)
     ].map(([file, source]) => [file, `${header}${source}\n`])

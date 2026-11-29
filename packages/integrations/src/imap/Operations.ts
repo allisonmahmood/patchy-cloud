@@ -47,7 +47,6 @@ import * as Attachments from "./Attachments.js";
 import * as Sessions from "./Sessions.js";
 import * as ImapSource from "./Source.js";
 import { target } from "./Registration.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "ImapConnectionNotDeclared",
@@ -843,5 +842,3 @@ export const makeHandlers = Effect.gen(function* () {
     )
   };
 });
-
-export type Facet = Facets.Satisfies<Facets.Operations, typeof import("./Operations.js")>;

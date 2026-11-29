@@ -63,8 +63,6 @@ const sources: Record<string, string> = {
       }
     });
   `,
-  "packages/integrations/src/fake/Exports.ts": `export {};`,
-  "packages/integrations/src/fake/DevExports.ts": `export * as FakeOperations from "./Operations.js";`,
   "packages/integrations/src/fake/Source.ts": `
     import * as Context from "effect/Context";
     import * as Effect from "effect/Effect";
@@ -89,7 +87,6 @@ const sources: Record<string, string> = {
   "packages/integrations/src/fake/Lifecycle.ts": `
     import * as Effect from "effect/Effect";
     import * as Simple from "../SimpleLifecycle.js";
-    import type * as Facets from "../IntegrationFacets.js";
     import { Source } from "./Source.js";
     const display = { label: "Fake workspace", access: "write" as const };
     export const make = Effect.gen(function* () {
@@ -102,12 +99,6 @@ const sources: Record<string, string> = {
         })
       });
     });
-    export type Facet = Facets.Satisfies<Facets.Lifecycle, typeof import("./Lifecycle.js")>;
-  `,
-  "packages/integrations/src/fake/Testing.ts": `
-    import type * as Facets from "../IntegrationFacets.js";
-    export { layer as defaultLayer } from "./Source.js";
-    export type Facet = Facets.Satisfies<Facets.Testing, typeof import("./Testing.js")>;
   `,
   "packages/integrations/src/fake/Operations.ts": `
     import * as Effect from "effect/Effect";
@@ -118,7 +109,6 @@ const sources: Record<string, string> = {
     import * as ConnectionStore from "../ConnectionStore.js";
     import type * as DevDoor from "../DevDoor.js";
     import * as DevHandlers from "../DevHandlers.js";
-    import type * as Facets from "../IntegrationFacets.js";
     import { target } from "./Registration.js";
     import { Source } from "./Source.js";
     export { state } from "./Source.js";
@@ -184,28 +174,20 @@ const sources: Record<string, string> = {
         writable: (snapshot) => snapshot.access === "write",
         notDeclared: () => new Runtime.InvalidRequest({})
       });
-    export type Facet = Facets.Satisfies<Facets.Operations, typeof import("./Operations.js")>;
   `,
-  "packages/integrations/src/fake/Sdk.ts": `
+  "packages/integrations/src/fake/Generate.ts": `
     import type { FakeDeclaration, FakeSnapshot } from "@patchy/api";
-    import type * as Facets from "../IntegrationFacets.js";
-    export const label = "Fake";
-    export const skill = "patchy-fake";
     export const generate = (declaration: typeof FakeDeclaration.Type, snapshot: FakeSnapshot) => ({
       client: "export const fake = " + JSON.stringify(declaration.handle) + ";\\n",
-      context: "Fake context: " + snapshot.label + "\\n",
-      fixture: undefined
+      context: "Fake context: " + snapshot.label + "\\n"
     });
-    export type Facet = Facets.Satisfies<Facets.Sdk, typeof import("./Sdk.js")>;
   `,
   "packages/integrations/src/fake/Capability.ts": `
     import type { SdkCapability } from "../Capability.js";
-    import type * as Facets from "../IntegrationFacets.js";
     export const capability: SdkCapability = {
       id: "integrations.fake", group: "Integrations", name: "Fake",
       entrypoints: ["patchy/_generated/server.ts"], runs: "Tier 2", limits: "Test"
     };
-    export type Facet = Facets.Satisfies<Facets.Capability, typeof import("./Capability.js")>;
   `,
   "packages/integrations/src/fake/Page.ts": `
     import * as Redacted from "effect/Redacted";
@@ -214,7 +196,6 @@ const sources: Record<string, string> = {
     import type * as ConnectionStore from "../ConnectionStore.js";
     import type * as ConnectFrame from "../ConnectFrame.js";
     import type * as View from "../ConnectionsView.js";
-    import type * as Facets from "../IntegrationFacets.js";
     type Connection = Extract<ConnectionStore.Connection, { readonly integration: "fake" }>;
     export const integration = { key: "fake", label: "Fake", mark: "F" } as const;
     export const offer = { integration, line: "Test provider" };
@@ -237,7 +218,6 @@ const sources: Record<string, string> = {
       credential: { label: "Fake credential", detail: "Stored" }
     });
     export const reads = (snapshot: FakeSnapshot) => ({ heading: "Fake records", summary: snapshot.label, items: [], more: 0 });
-    export type Facet = Facets.Satisfies<Facets.Page, typeof import("./Page.js")>;
   `,
   "packages/patchy/src/integrations/fake/Cli.ts": `
     import type { ConnectionDetail } from "@patchy/api";

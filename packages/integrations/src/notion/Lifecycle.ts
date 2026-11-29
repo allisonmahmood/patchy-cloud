@@ -31,7 +31,6 @@ import * as Replacement from "../Replacement.js";
 import * as NotionSource from "../notion/Source.js";
 
 import * as Lifecycle from "../Lifecycle.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 type StoredNotion = Extract<Lifecycle.StoredConnection, { readonly integration: "notion" }>;
 
@@ -260,5 +259,3 @@ export const make: Effect.Effect<
       )
   };
 });
-
-export type Facet = Facets.Satisfies<Facets.Lifecycle, typeof import("./Lifecycle.js")>;

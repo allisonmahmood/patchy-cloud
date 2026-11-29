@@ -32,7 +32,6 @@ import * as Log from "./Log.js";
 import { answers, summary } from "./Records.js";
 import * as Source from "./Source.js";
 import { target } from "./Registration.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 export { ConnectionNotDeclared } from "./Errors.js";
 
@@ -639,5 +638,3 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
-
-export type Facet = Facets.Satisfies<Facets.Operations, typeof import("./Operations.js")>;

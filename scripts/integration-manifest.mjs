@@ -9,6 +9,8 @@
  * @property {true} [fallback] Code narrowing on a refusal's code alone gets its `Fallback` details.
  * @property {true} [requiredMetadata] Stored declaration metadata always has its key, as it did first.
  * @property {true} [paused] Its connection detail says since when its server refused the credentials.
+ * @property {string} [label] What people and the CLI call it, when not its wire table's label.
+ * @property {true} [testing] Shared test fixtures start from its own `Testing.ts` layer, not its Source's.
  */
 /** Membership lives here. Ranks retain the order of released wire schemas. */
 /** @type {ReadonlyArray<IntegrationRegistration>} */
@@ -41,7 +43,15 @@ export const integrations = [
     schemaOrder: 3,
     kindOrder: 3
   },
-  { name: "imap", symbol: "Imap", paused: true, schemaOrder: 5, kindOrder: 4 },
-  { name: "github", symbol: "Github", schemaOrder: 6, kindOrder: 5 },
+  {
+    name: "imap",
+    symbol: "Imap",
+    label: "Email (IMAP)",
+    paused: true,
+    testing: true,
+    schemaOrder: 5,
+    kindOrder: 4
+  },
+  { name: "github", symbol: "Github", testing: true, schemaOrder: 6, kindOrder: 5 },
   { name: "notion", symbol: "Notion", schemaOrder: 4, kindOrder: 7 }
 ];

@@ -687,7 +687,7 @@ export const generateProjectResponse = (
     files.push(
       { path: `patchy/_generated/uses/${alias}.ts`, contents: generated.client },
       { path: `patchy/_generated/context/${alias}.md`, contents: generated.context },
-      { path: `fixtures/postgres-${declaration.handle}.sql`, contents: generated.fixture }
+      generated.fixture
     );
     connections[alias] = `./uses/${alias}.js`;
     uses.push({ alias, id: stamp.id, revision: stamp.revision, declaration: stamp });

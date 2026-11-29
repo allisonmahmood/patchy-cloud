@@ -27,7 +27,6 @@ import * as ImapSource from "../imap/Source.js";
 import { target } from "./Registration.js";
 
 import * as Lifecycle from "../Lifecycle.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 type StoredImap = Extract<Lifecycle.StoredConnection, { readonly integration: "imap" }>;
 
@@ -310,5 +309,3 @@ export const make: Effect.Effect<
     pauseLogin
   };
 });
-
-export type Facet = Facets.Satisfies<Facets.Lifecycle, typeof import("./Lifecycle.js")>;

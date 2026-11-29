@@ -16,7 +16,6 @@ import type * as ConnectionStore from "../ConnectionStore.js";
 import * as View from "../ConnectionsView.js";
 import * as Connection from "./Connection.js";
 import type * as Flows from "./Flows.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 /**
  * What the connections pages say about GitHub, and its connect page in the shared frame: sign in
@@ -538,5 +537,3 @@ export const connectionAbout = (
   access: allowed(connection),
   attention: attention(connection, people, now)
 });
-
-export type Facet = Facets.Satisfies<Facets.Page, typeof import("./Page.js")>;

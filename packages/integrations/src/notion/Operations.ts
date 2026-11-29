@@ -24,7 +24,6 @@ import { type DeclarationMetadata } from "@patchy/api";
 import * as Source from "./Source.js";
 import * as Writes from "./Writes.js";
 import { target } from "./Registration.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 export const wire = notionWire;
 type Connection = typeof ConnectionStore.NotionConnection.Type;
@@ -275,5 +274,3 @@ export const devHandlers = Effect.fn("Notion.devHandlers")(function* (
     notDeclared: () => new ConnectionNotDeclared({})
   });
 });
-
-export type Facet = Facets.Satisfies<Facets.Operations, typeof import("./Operations.js")>;

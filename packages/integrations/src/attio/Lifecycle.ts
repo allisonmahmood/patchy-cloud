@@ -27,7 +27,6 @@ import * as AttioSource from "../attio/Source.js";
 import { target } from "./Registration.js";
 
 import * as Lifecycle from "../Lifecycle.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 type StoredAttio = Extract<Lifecycle.StoredConnection, { readonly integration: "attio" }>;
 
@@ -327,5 +326,3 @@ export const make: Effect.Effect<
       )
   };
 });
-
-export type Facet = Facets.Satisfies<Facets.Lifecycle, typeof import("./Lifecycle.js")>;

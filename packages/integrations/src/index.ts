@@ -29,3 +29,9 @@ export * as IntegrationRuntime from "./RuntimeCatalog.js";
 export * as StoreCatalog from "./StoreCatalog.js";
 
 export * from "./ProviderExports.js";
+export * as GithubAccess from "./github/Access.js";
+export * as GithubFlows from "./github/Flows.js";
+export * as GithubConnection from "./github/Connection.js";
+export * as ImapNetwork from "./imap/Network.js";
+export * as ImapSessions from "./imap/Sessions.js";
+export * as PostgresExecution from "./postgres/Execution.js";

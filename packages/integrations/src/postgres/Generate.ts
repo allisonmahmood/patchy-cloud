@@ -6,7 +6,8 @@ import { shapeTypes, wireShape } from "../shapeClient.js";
 export interface Generated {
   readonly client: string;
   readonly context: string;
-  readonly fixture: string;
+  /** The fixture an agent writes rows into, which `patchy dev` reads instead of the source. */
+  readonly fixture: { readonly path: string; readonly contents: string };
 }
 
 const literal = (value: string): string =>
@@ -147,5 +148,12 @@ export const generate = (
       `-- Excluded ${JSON.stringify(`${item.schema}.${item.relation}${item.column ? `.${item.column}` : ""}`)}: ${item.reason}`
     );
   const context = `# Postgres connection\n\nHandle: ${markdown(declaration.handle)}\n\nDescription: ${markdown(declaration.description ?? "")}\n\nSnapshot revision: ${declaration.revision}\n\nUse the declared alias when constructing the client. Public relations are top-level; other schemas are namespaces. Names are preserved exactly; use brackets when not dottable. The query member is reserved.\n\nint8 and numeric are strings. Finite floating-point values are numbers. Dates are YYYY-MM-DD; timestamps without zone are YYYY-MM-DDTHH:MM:SS.ffffff; timestamps with zone are UTC with six fractional digits and Z. JSON and arrays are unknown.\n\nlist accepts typed eq, range, orderBy, select, limit and cursor. Keyed cursors bind filters, order and this snapshot revision. Unkeyed pagination stops at 10,000 rows. Calls are read-only, at most 1,000 rows and 8 MB, with 10-second statement and 15-second service deadlines.\n\nquery(sql, params, shape) uses strict text/integer/number/boolean/timestamp/json descriptors with optional: true for nullability. Missing or duplicate columns and nonoptional null fail with shape_mismatch; extra columns are dropped. Defaults and references are not query shape kinds. Catch unknown errors and narrow with isPatchyError; method error unions document known refusals, not exhaustive throws.\n\n## Relations\n\n${listing.join("\n")}\n## Exclusions\n\n${exclusions}\n\n## Fixture\n\nWrite ${markdown(`fixtures/postgres-${declaration.handle}.sql`)}. Views are synthetic tables. The fixture never contacts the source; unsupported PGlite SQL fails locally with the reason.\n`;
-  return { client, context, fixture: `${fixture.join("\n")}\n` };
+  return {
+    client,
+    context,
+    fixture: {
+      path: `fixtures/postgres-${declaration.handle}.sql`,
+      contents: `${fixture.join("\n")}\n`
+    }
+  };
 };

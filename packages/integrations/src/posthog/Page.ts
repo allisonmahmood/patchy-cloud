@@ -5,7 +5,6 @@ import type * as ConnectFrame from "../ConnectFrame.js";
 import type * as View from "../ConnectionsView.js";
 import * as Fields from "../Fields.js";
 import * as Source from "./Source.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 /** What the connections pages say about PostHog; the layout around it is every integration's. */
 
@@ -200,5 +199,3 @@ export const connectionAbout: (
   credential: credential(connection),
   target: target(connection)
 });
-
-export type Facet = Facets.Satisfies<Facets.Page, typeof import("./Page.js")>;

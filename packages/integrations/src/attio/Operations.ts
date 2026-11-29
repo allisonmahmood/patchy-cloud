@@ -44,7 +44,6 @@ import * as Source from "./Source.js";
 import * as Values from "./Values.js";
 import { Cryptography } from "@patchy/core";
 import { target } from "./Registration.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "AttioConnectionNotDeclared",
@@ -695,5 +694,3 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
-
-export type Facet = Facets.Satisfies<Facets.Operations, typeof import("./Operations.js")>;

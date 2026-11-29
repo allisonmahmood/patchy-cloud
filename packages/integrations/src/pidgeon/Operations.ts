@@ -55,7 +55,6 @@ import * as Access from "../Access.js";
 import type * as Ledger from "./Ledger.js";
 import * as Source from "./Source.js";
 import { target } from "./Registration.js";
-import type * as Facets from "../IntegrationFacets.js";
 
 /** Marks the call's write dispatch; a call with no binding has none to mark. */
 const mark = (marking: Effect.Effect<void, never, Binding.Binding>) =>
@@ -1324,5 +1323,3 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
-
-export type Facet = Facets.Satisfies<Facets.Operations, typeof import("./Operations.js")>;

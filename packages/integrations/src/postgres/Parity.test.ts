@@ -434,7 +434,7 @@ it.layer(Layer.mergeAll(Testing.emptyLayer({}), platform))(
           if (failure instanceof Dev.FixtureInvalid)
             assert.strictEqual(failure.details.sqlstate, "22001");
           assert.include(
-            generate(declaration, snapshot).fixture,
+            generate(declaration, snapshot).fixture.contents,
             String.raw`"\"amount\"": "\"pg_catalog\".\"numeric\"(8,2)" nullable`
           );
         }).pipe(Effect.scoped),

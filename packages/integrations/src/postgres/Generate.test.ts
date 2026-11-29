@@ -244,6 +244,6 @@ it("preserves arbitrary names without prototype mutation and narrows transport r
   assert.notInclude(generated.context, "<script>");
   assert.notInclude(generated.context, "\n# forged");
   assert.isTrue(
-    generated.fixture.split("\n").every((line) => line === "" || line.startsWith("--"))
+    generated.fixture.contents.split("\n").every((line) => line === "" || line.startsWith("--"))
   );
 });
