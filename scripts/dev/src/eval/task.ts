@@ -163,8 +163,10 @@ export interface CheckContext {
   readonly devAgent: (tool: string, args: Readonly<Record<string, unknown>>) => Promise<AgentCall>;
   /**
    * The model calls the run's company made from `since`, or from this check's start, as Patchy
-   * recorded them, once each has settled: the evidence a model call happened and how it ended,
-   * never the page.
+   * recorded them, once they have settled: no call pending, no mutation or action of the
+   * company's running, and nothing new for a moment. The evidence a model call happened and how
+   * it ended, never the page. A check that pressed a page's button keeps that page open until
+   * this answers, since a page's own loop over rows runs in it.
    */
   readonly modelCalls: (since?: DateTime.Utc) => Promise<ModelRecords>;
   /**

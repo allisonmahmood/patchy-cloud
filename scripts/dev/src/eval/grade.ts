@@ -31,7 +31,7 @@ import type { Browser, Page } from "@playwright/test";
 import { ChildProcessSpawner } from "effect/process";
 import { doorAgent, GRADER_AGENT, mintAgents } from "./agent.js";
 import { type Barrier, noBarrier, raiseBarrier, watchErrors } from "./barrier.js";
-import { modelRecords, runCompany } from "./fixtures.js";
+import { handlerCallsRunning, modelRecords, runCompany } from "./fixtures.js";
 import { HOME, runSandboxed, type SandboxSpec } from "./sandbox.js";
 import type { StagedPatch } from "./stage.js";
 import {
@@ -457,12 +457,16 @@ export const devAnswer = (outcome: {
 /** How long a check waits for its model calls to settle in the journal and the attempt records. */
 const SETTLED_MS = 30_000;
 const SETTLE_POLL_MS = 500;
+/** How long settled records must stay the same: a page's loop starts its next call within it. */
+const QUIET_MS = 2_000;
 
 /**
- * Whether model records have settled: no journaled call still pending, and an attempt record
- * for each journaled call, which is written once the call settles, apart from it.
+ * Whether model records have settled: no journaled call still pending, an attempt record for
+ * each journaled call, which is written once the call settles, apart from it, and no mutation or
+ * action of the company's still running.
  */
-export const settledRecords = (records: ModelRecords) =>
+export const settledRecords = (records: ModelRecords, running: number) =>
+  running === 0 &&
   records.journal.every((call) => call.outcome !== "pending") &&
   records.attempts.length >= records.journal.length;
 
@@ -827,28 +831,39 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
   const read = (since: DateTime.Utc) =>
     company === undefined
       ? Effect.fail(new GraderTrouble({ what: "The run's company couldn't be found." }))
-      : modelRecords(input.clone, company, since).pipe(
+      : Effect.all({
+          records: modelRecords(input.clone, company, since),
+          running: handlerCallsRunning(company, since)
+        }).pipe(
           Effect.mapError(
             (cause) =>
               new GraderTrouble({ what: "The side's model call records couldn't be read.", cause })
           )
         );
-  /** Reads again until the records have settled, or `SETTLED_MS` has passed. */
+  /**
+   * Reads again until the records have settled and stayed the same for `QUIET_MS`, or
+   * `SETTLED_MS` has passed. `same` is when the records last changed, and what they were.
+   */
   const settled = (
     since: DateTime.Utc,
-    waited = 0
+    waited = 0,
+    same?: { readonly from: number; readonly records: string }
   ): Effect.Effect<
     ModelRecords,
     GraderTrouble,
     SqlClient.SqlClient | FileSystem.FileSystem | Path.Path
   > =>
-    Effect.flatMap(read(since), (records) =>
-      settledRecords(records) || waited >= SETTLED_MS
+    Effect.flatMap(read(since), ({ records, running }) => {
+      const now = JSON.stringify(records);
+      const from = same?.records === now ? same.from : waited;
+      return (settledRecords(records, running) && waited - from >= QUIET_MS) || waited >= SETTLED_MS
         ? Effect.succeed(records)
         : Effect.sleep(SETTLE_POLL_MS).pipe(
-            Effect.andThen(Effect.suspend(() => settled(since, waited + SETTLE_POLL_MS)))
-          )
-    );
+            Effect.andThen(
+              Effect.suspend(() => settled(since, waited + SETTLE_POLL_MS, { from, records: now }))
+            )
+          );
+    });
   const modelCalls = (since: DateTime.Utc) => onGrading(settled(since));
   const browsed = yield* inBrowser({
     task: input.task,

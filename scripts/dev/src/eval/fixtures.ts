@@ -404,6 +404,22 @@ export const modelRecords = Effect.fn("Eval.modelRecords")(function* (
   return { journal, attempts } satisfies ModelRecords;
 });
 
+/**
+ * How many of `companyId`'s mutations and actions started from `since` on are still running: a
+ * page's own loop over rows makes its calls in handler calls of their own, one after another.
+ */
+export const handlerCallsRunning = Effect.fn("Eval.handlerCallsRunning")(function* (
+  companyId: string,
+  since: DateTime.Utc
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const [row] = yield* sql<{ readonly running: number }>`SELECT count(*)::int AS running
+    FROM runtime_invocations
+    WHERE company_id = ${companyId} AND started_at >= ${DateTime.toDateUtc(since)}
+      AND kind IN ('mutation', 'action') AND outcome = 'pending'`;
+  return row?.running ?? 0;
+});
+
 /** Deactivates a graded run's people and revokes its publisher's token. */
 export const retireRun = Effect.fn("Eval.retireRun")(function* (scenario: Scenario, run: string) {
   const sql = yield* SqlClient.SqlClient;

@@ -445,7 +445,7 @@ holding the scenario's supplier mail; `models` is Juniper Works with an OpenAI
 and an Anthropic provider, a decision role on the first and a text role on the
 second, seeded offline, and a tier 2 Request triage whose one action calls both,
 against the dev runner's fake provider; `model-roles` is the same two roles with
-no patches, for eval tasks that call a role;
+no patches and agent access on, for eval tasks that call a role;
 `guests` is Harbor Works
 with a tier 1 and a tier 2 patch, both shared with Jo at a second company, Pine
 Studio, and brightline shares Kudos with Taylor at Cedar Works. `up` shares a
@@ -638,8 +638,9 @@ builds, two judges review what each run published.
   and phone screenshots are kept. A check can also run an agent tool through
   `patchy dev agent` in the published source, as its builder would, in one
   sandboxed command that starts `patchy dev` and stops it after, and read the
-  model calls Patchy recorded for the run's company since the check started:
-  the journal's calls with the handler call each was made in, and the attempt
+  model calls Patchy recorded for the run's company since the check started,
+  once none is pending, no mutation or action is running and nothing new has
+  come for two seconds: the journal's calls with the handler call each was made in, and the attempt
   records the server logged, each with its role, whether it came from
   `patchy dev` or the published patch, and how it ended. Model-role checks pass
   on those and the tool's own answer, never on what a page shows.
@@ -695,7 +696,9 @@ decision role, driven with `patchy dev agent` and then through Ben's agent on
 the published patch, each passing on one recorded decision on `models/triage`
 that succeeded. `triage-rows` is a call per row: a page that collects requests
 and triages every waiting one with a button. Ben adds three, one carrying the
-fake's rate marker, and presses it in the browser: it passes when Patchy
+fake's rate marker, and presses it in the browser, staying on the page until
+the calls have settled, since a page can run its loop over the rows itself: it
+passes when Patchy
 recorded one decision per request, only the marked one refused
 `source_rate_limited`, without that refusal failing the others' handler call,
 and a second press triages at most the refused one again.

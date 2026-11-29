@@ -449,10 +449,10 @@ export const formAround = async (frame: FrameLocator, names: ReadonlyArray<RegEx
 /**
  * Fills whatever else a form holds and is still empty, with plain values, as
  * a person in a hurry would: a choice's first option, a date, a number, some
- * words, and the first of any choices nothing is picked from. Search boxes
- * and filters are left be.
+ * words (`words`), and the first of any choices nothing is picked from. Search
+ * boxes and filters are left be.
  */
-export const fillRest = async (scope: Locator) => {
+export const fillRest = async (scope: Locator, words = "For the team, as we agreed this week") => {
   for (const field of await scope
     .locator(
       "input:not([type=file]):not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select"
@@ -489,7 +489,7 @@ export const fillRest = async (scope: Locator) => {
             ? "1"
             : kind === "email"
               ? "someone@example.com"
-              : "For the team, as we agreed this week"
+              : words
       );
   }
   for (const group of await scope.getByRole("radiogroup").all()) {

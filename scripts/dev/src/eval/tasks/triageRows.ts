@@ -26,7 +26,8 @@ export const requestsFor = (code: string) => [
 /**
  * Adds a request saying `words` as a person would: types it where the page asks for a request,
  * opening the form first if one waits behind a button, fills whatever else the form holds and
- * sends it. Why it couldn't, or null once the request shows.
+ * sends it. Every other text field gets `words` too, so the marker reaches the model whichever
+ * field a builder sends it. Why it couldn't, or null once the request shows.
  */
 const addRequest = async (view: Opened, words: string) => {
   const { frame, page } = view;
@@ -41,9 +42,11 @@ const addRequest = async (view: Opened, words: string) => {
     }
     if (field === undefined) return "found no field for a request";
     await field.fill(words);
+    // Its add button can wait on every field: fill what's around the request first.
+    await fillRest(field.locator("xpath=ancestor::*[.//button][1]"), words);
     const form = await formAround(frame, ADDS);
     if (form === undefined) return "found no button to add the request";
-    await fillRest(form.scope);
+    await fillRest(form.scope, words);
     await form.send.click();
     return null;
   });
@@ -66,15 +69,19 @@ const triageAll = async (view: Opened): Promise<Locator | undefined> => {
   );
 };
 
-/** Presses the page's triage button as Ben, from a fresh view: when it pressed, or why it couldn't. */
+/**
+ * Presses the page's triage button as Ben, from a fresh view, and stays on the page until the
+ * model calls Patchy records from then on have settled, as a page's own loop over the rows runs
+ * in it: those records, or null when it showed no button to press.
+ */
 const pressTriage = async (ctx: CheckContext) => {
   const view = await ctx.open("ben");
   try {
     const button = await triageAll(view);
-    if (button === undefined) return { pressed: null } as const;
+    if (button === undefined) return null;
     const at = DateTime.nowUnsafe();
     await view.barrier.deliberately(() => button.click());
-    return { pressed: at } as const;
+    return await ctx.modelCalls(at);
   } finally {
     await view.close();
   }
@@ -125,17 +132,16 @@ export default {
           if (refused !== null) return { ok: false, reason: `Ben ${refused}.` };
         }
         const first = await pressTriage(ctx);
-        if (first.pressed === null)
+        if (first === null)
           return { ok: false, reason: "Ben found no button that triages every waiting request." };
-        const verdict = rowsVerdict(await ctx.modelCalls(first.pressed), requests.length);
+        const verdict = rowsVerdict(first, requests.length);
         if (verdict.wrong !== null) return { ok: false, reason: verdict.wrong };
         expectAll(ctx, verdict.expected);
         // Pressed again, the answered requests keep their results: at most the refused one goes again.
         const second = await pressTriage(ctx);
-        if (second.pressed === null)
+        if (second === null)
           return { ok: true, note: `${verdict.recorded}; nothing was left to triage after` };
-        const again = await ctx.modelCalls(second.pressed);
-        const sent = again.journal.filter((call) => call.via === "published");
+        const sent = second.journal.filter((call) => call.via === "published");
         expectAll(ctx, ownRefusals(sent));
         return sent.length <= 1 && sent.every((call) => call.code === "source_rate_limited")
           ? {
