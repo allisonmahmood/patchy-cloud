@@ -17,19 +17,22 @@ import { startWorkerd } from "./process.js";
 
 /**
  * A guest that makes the calls it is told to, all at once, and answers with every reply; a call
- * with `file` carries that many bytes as a file body, as a raw callback can. A relay lets the
- * exact refusal propagate instead of returning it as ordinary handler data.
+ * with `file` carries that many bytes as a file body, as a raw callback can; `demo.serial` makes
+ * them one after another. A relay lets the exact refusal propagate instead of returning it as
+ * ordinary handler data.
  */
 const source = `
 export default { async fetch(request, env, ctx) {
   const input = await request.json();
   if (input.type === "describe") return Response.json({ ok: true, handlers: {} });
-  const calls = input.args.calls.map(({ file, ...call }) => ctx.props.callbacks.call(
+  const make = ({ file, ...call }) => ctx.props.callbacks.call(
     file === undefined
       ? call
       : { ...call, body: { bytes: new Uint8Array(file), contentType: "application/octet-stream" } }
-  ));
-  const replies = await Promise.all(calls);
+  );
+  const replies = [];
+  if (input.handler === "demo.serial") for (const call of input.args.calls) replies.push(await make(call));
+  else replies.push(...(await Promise.all(input.args.calls.map(make))));
   if (input.handler === "demo.relay") return Response.json(replies[0]);
   return Response.json({ ok: true, value: replies.map((reply) => JSON.parse(JSON.stringify(reply))) });
 }};`;
@@ -62,6 +65,7 @@ const host = Effect.acquireRelease(
     let holding = true;
     let lose = false;
     let huge = false;
+    let distinct = 0;
     let failure: GuestProtocol.CallbackReply | undefined;
     const answer = (response: ServerResponse) => {
       response.setHeader("content-type", "application/json");
@@ -77,6 +81,20 @@ const host = Effect.acquireRelease(
         if (op !== "pidgeon.write") {
           response.setHeader("content-type", "application/json");
           return response.end(JSON.stringify({ ok: true, value: null }));
+        }
+        // Refusals of the host's own, each different, as many as asked.
+        if (distinct > 0) {
+          distinct--;
+          response.setHeader("content-type", "application/json");
+          return response.end(
+            JSON.stringify({
+              ok: false,
+              source: "patchy",
+              code: "access_denied",
+              error: `Refused, ${distinct} to go.`,
+              details: { applied: false }
+            })
+          );
         }
         // The reply is lost on its way back: the host acted, and the connection dropped.
         if (lose) return response.socket?.destroy();
@@ -119,6 +137,10 @@ const host = Effect.acquireRelease(
       },
       hugeReplies: () => {
         huge = true;
+      },
+      /** Refuses the next `count` writes, each in its own words. */
+      refuseDistinct: (count: number) => {
+        distinct = count;
       }
     };
   }),
@@ -266,9 +288,8 @@ it.live(
         })
       );
       expect(result.reply).toEqual(refusal);
-      expect(result.refusals).toEqual([
-        { failure: refusal, status: 403, operation: "pidgeon.write" }
-      ]);
+      // The host remembers the refusal it stamped; the task keeps only its own.
+      expect(result.refusals).toBeUndefined();
       expect(target.seen).toEqual([{ op: "pidgeon.write", marked: "pidgeon.write" }]);
     }).pipe(Effect.scoped, Effect.provide(layers)),
   20_000
@@ -430,4 +451,47 @@ it.live(
       expect(target.seen).toHaveLength(1);
     }).pipe(Effect.scoped, Effect.provide(layers)),
   20_000
+);
+
+it.live(
+  "keeps a loader-made refusal however many refusals the host gave before it",
+  () =>
+    Effect.gen(function* () {
+      const target = yield* host;
+      target.refuseDistinct(GuestProtocol.executionRefusalLimit);
+      target.loseReplies();
+      const process = yield* startWorkerd({ callbackUrls: [target.url] });
+      const engine = yield* Engine.make({ url: process.url });
+      const { binding } = yield* engine.bind(bundle("ver_crowded"));
+      const result = returned(
+        yield* engine.invoke({
+          wire: 1,
+          binding,
+          processGeneration: 1,
+          invocationId: "inv_crowded",
+          attemptId: "attempt_one",
+          deadline: Date.now() + 20_000,
+          handler: "demo.serial",
+          args: {
+            calls: Array.from({ length: GuestProtocol.executionRefusalLimit + 1 }, write)
+          },
+          viewer: {
+            user: { id: "usr_writes", name: "Reader", email: "reader@example.test" },
+            company: { id: "com_writes", name: "Example", handle: "example" },
+            admin: false
+          },
+          callback: { url: target.url, capability: "host-attempt-capability" }
+        })
+      );
+      const lost = replies(result).at(-1);
+      expect(lost).toEqual({
+        ok: false,
+        source: "patchy",
+        code: "source_unavailable",
+        error: "The invocation callback could not complete.",
+        details: { applied: "unknown" }
+      });
+      expect(result.refusals).toEqual([{ failure: lost, status: 503, operation: "pidgeon.write" }]);
+    }).pipe(Effect.scoped, Effect.provide(layers)),
+  30_000
 );
