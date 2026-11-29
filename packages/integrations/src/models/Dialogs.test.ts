@@ -243,6 +243,8 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
           );
           assert.include(asked, `can't read which ${value} this provider calls`);
           assert.include(asked, "Connect it as a new provider and move its roles there.");
+          // Its refusal takes the focus, and nothing else does.
+          assert.lengthOf(asked.match(/\sautofocus[\s>=]/g) ?? [], 1);
           assert.notInclude(asked, 'name="key"');
           assert.notInclude(asked, 'name="secretAccessKey"');
           const posted = yield* submit(record(provider.id, "rotate"), owner, fields);

@@ -437,7 +437,8 @@ export const replaceKey = (
       title: `Replace the key for ${providerName(provider)}`,
       form: false,
       body: refusal(View.feedback({ message: unread.message, code: unread.code, status: 409 })),
-      foot: linkButton("Close", path, { autofocus: true })
+      // The refusal takes the focus, as a refused dialog's does.
+      foot: linkButton("Close", path, { kind: "quiet" })
     });
   }
   const page = ProviderPage.pages[provider.integration];

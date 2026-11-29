@@ -181,6 +181,14 @@ const audienceOf = (choice: ConnectionPage.AudienceChoice): ConnectionStore.Audi
       ? { kind: "teams", teamIds: choice.teamIds }
       : undefined;
 
+/** Whether two audiences are the same, whatever order their teams came in. */
+const sameAudience = (one: ConnectionStore.Audience, other: ConnectionStore.Audience | undefined) =>
+  other !== undefined &&
+  (one.kind === "company"
+    ? other.kind === "company"
+    : other.kind === "teams" &&
+      [...one.teamIds].sort().join() === [...other.teamIds].sort().join());
+
 /**
  * A provider's or role's dialog over the page: what `action` asks of it, drawn from what was sent
  * where a submit was refused or warned, else from what it holds.
@@ -250,7 +258,8 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
             company: viewer.company.name,
             teams: yield* teams(),
             form: {
-              ...form,
+              ...(form.notice === undefined ? {} : { notice: form.notice }),
+              ...(form.cutOff === undefined ? {} : { cutOff: form.cutOff }),
               audience:
                 form.audience ??
                 (drawn.audience.kind === "company"
@@ -264,8 +273,20 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
               },
               // A refused save keeps the revision it was drawn from, so it stays refused if stale.
               revision: form.submitted?.revision ?? drawn.revision,
-              ...(form.acknowledged === undefined ? {} : { acknowledged: form.acknowledged }),
-              ...(form.modelFor === undefined ? {} : { modelFor: form.modelFor })
+              // A confirmation holds only while the form still asks what it confirmed: the
+              // audience a warning was about, the provider and unchanged model a question was.
+              ...(form.acknowledged !== undefined &&
+              form.audience !== undefined &&
+              Option.exists(decodeAcknowledged(form.acknowledged), (given) =>
+                sameAudience(given.audience, audienceOf(form.audience!))
+              )
+                ? { acknowledged: form.acknowledged }
+                : {}),
+              ...(form.modelFor !== undefined &&
+              form.submitted?.providerId === form.modelFor &&
+              (form.submitted.model ?? "").trim() === current.role.model
+                ? { modelFor: form.modelFor }
+                : {})
             }
           });
         }
@@ -715,9 +736,9 @@ export const submit = Effect.fn("ModelsPage.submit")(function* (
     return yield* change.kind === "connect" ? unshipped(viewer, change.provider) : absent(viewer);
   return yield* change.kind === "connect"
     ? connect(viewer, change.provider).pipe(
-        Effect.catchTag("ConnectionAdministrationDenied", () =>
-          Effect.fail(unshipped(viewer, change.provider))
-        )
+        Effect.catchTags({
+          ConnectionAdministrationDenied: () => Effect.fail(unshipped(viewer, change.provider))
+        })
       )
     : act(viewer, change.id, change.kind);
 });

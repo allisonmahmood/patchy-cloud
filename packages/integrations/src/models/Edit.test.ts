@@ -598,6 +598,86 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
       })
   );
 
+  it.effect("a confirmation lapses once the form stops asking what it confirmed", () =>
+    Effect.gen(function* () {
+      const { owner, store, who, main, role } = yield* setup("edit-withdrawn");
+      const anthropic = yield* store.connectProvider({
+        ...who,
+        provider: "anthropic",
+        credentials: Redacted.make("sk-ant-withdrawn")
+      });
+      const team = yield* (yield* Teams.Teams).create({
+        companyId: who.companyId,
+        actorId: who.userId,
+        name: "Elsewhere"
+      });
+      const replier = yield* store.createRole({
+        ...who,
+        handle: "replier",
+        kind: "text",
+        description: "Writes notes",
+        providerId: main.id,
+        model: "gpt-5-mini"
+      });
+      yield* declare(owner, "notes-desk", role);
+      /** Sends `fields` with the hidden fields of the form `html` drew: status and page. */
+      const save = Effect.fn(function* (id: string, html: string, fields: Record<string, string>) {
+        const response = yield* Pages.send(
+          record(id, "edit"),
+          Pages.post(owner.user, { ...hidden(html), description: "Writes notes", ...fields })
+        );
+        return { status: response.status, html: yield* Effect.promise(() => response.text()) };
+      });
+      const toTeam = { audience: "teams", teamIds: team.id };
+      const toCompany = { audience: "company" };
+      // Warned about the team, then back to the company on another provider: the question
+      // that follows no longer carries the warning's confirmation, so the team warns again.
+      const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user);
+      const warned = yield* save(role.id, drawn.html, {
+        providerId: main.id,
+        model: "gpt-5-mini",
+        ...toTeam
+      });
+      assert.strictEqual(warned.status, 409);
+      const asked = yield* save(role.id, warned.html, {
+        providerId: anthropic.id,
+        model: "gpt-5-mini",
+        ...toCompany
+      });
+      assert.strictEqual(asked.status, 422);
+      assert.notProperty(hidden(asked.html), "acknowledged");
+      const again = yield* save(role.id, asked.html, {
+        providerId: anthropic.id,
+        model: "gpt-5-mini",
+        ...toTeam
+      });
+      assert.strictEqual(again.status, 409);
+      assert.deepStrictEqual(yield* store.audience(who.companyId, role.id), { kind: "company" });
+      // Asked about a provider, then another provider or model: the answer lapses, and the
+      // question is asked again when the form asks it again.
+      const first = yield* Pages.read(dialog(replier.id, "edit"), owner.user);
+      const onAnthropic = { providerId: anthropic.id, model: "gpt-5-mini", ...toCompany };
+      const question = yield* save(replier.id, first.html, onAnthropic);
+      assert.strictEqual(question.status, 422);
+      for (const elsewhere of [
+        { providerId: main.id, model: "gpt-5-mini" },
+        { providerId: anthropic.id, model: "claude-haiku-5-5" }
+      ]) {
+        const refused = yield* save(replier.id, question.html, {
+          ...elsewhere,
+          ...toCompany,
+          description: "Writes\u0000notes"
+        });
+        assert.strictEqual(refused.status, 400, elsewhere.model);
+        assert.notProperty(hidden(refused.html), "modelFor", elsewhere.model);
+        const reasked = yield* save(replier.id, refused.html, onAnthropic);
+        assert.strictEqual(reasked.status, 422, elsewhere.model);
+      }
+      const now = yield* store.get(who.companyId, replier.id);
+      assert.deepInclude(now.integration === "models" ? now.role : {}, { providerId: main.id });
+    })
+  );
+
   it.effect(
     "asking for the model never hides a stale form or a provider that can't serve the role",
     () =>
