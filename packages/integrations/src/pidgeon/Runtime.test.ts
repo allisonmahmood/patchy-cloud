@@ -2,7 +2,13 @@ import { readFileSync } from "node:fs";
 import { createServer, request as httpRequest } from "node:http";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CURRENT_RELEASE, WIRE_VERSION, decodeRecent } from "@patchy/api";
+import {
+  CURRENT_RELEASE,
+  RuntimeFailure,
+  WIRE_VERSION,
+  decodeRecent,
+  type Manifest
+} from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Session } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
@@ -20,11 +26,15 @@ import {
 } from "@patchy/runtime";
 import * as Testing from "@patchy/sql/testing";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as CompanyTesting from "../../../company-database/src/testing.js";
 import * as MutationTransaction from "../../../primitives/src/MutationTransaction.js";
@@ -136,22 +146,25 @@ const credentials = Layer.mergeAll(
 
 const patchId = "pidgeoncallb";
 const versionId = "ver_aaaaaaaaaaaaaaaaaaaaaaaa";
-const tier1 = Layer.mergeAll(
-  Session.layer,
-  WideEvents.layerNoop,
-  Companies.layer,
-  Users.layer,
-  Limits.layer,
-  OperatingLimits.layer,
-  RuntimeLog.layer,
-  credentials,
-  RuntimeTest.versions(patchId, versionId, () => uses)
-)
-  .pipe(
-    Layer.provideMerge(Testing.layer()),
-    Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(clerkEnv())))
+/** The gateway's services over a migrated database, with `versions` as what is loaded. */
+const callbacks = (versions: ReturnType<typeof RuntimeTest.versions>) =>
+  Layer.mergeAll(
+    Session.layer,
+    WideEvents.layerNoop,
+    Companies.layer,
+    Users.layer,
+    Limits.layer,
+    OperatingLimits.layer,
+    RuntimeLog.layer,
+    credentials,
+    versions
   )
-  .pipe(Layer.provideMerge(NodeServices.layer), Layer.provideMerge(NodeCryptography.layer));
+    .pipe(
+      Layer.provideMerge(Testing.layer()),
+      Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(clerkEnv())))
+    )
+    .pipe(Layer.provideMerge(NodeServices.layer), Layer.provideMerge(NodeCryptography.layer));
+const tier1 = callbacks(RuntimeTest.versions(patchId, versionId, () => uses));
 
 it.layer(tier1)("Pidgeon from a tier 2 action's callbacks", (it) => {
   it.effect(
@@ -699,3 +712,386 @@ it.layer(tier1)("malformed Pidgeon triage confirmations", (it) => {
     }).pipe(Effect.scoped)
   );
 });
+
+/** Each case declares its own connection as `support`, so one database holds them all. */
+const outcomePatch = "pidgeonwrites";
+let outcomeCase = 0;
+let outcomeUses: (typeof Manifest.Type)["uses"] = {};
+const decodeFailure = Schema.decodeUnknownSync(RuntimeFailure);
+const lostAck = () =>
+  new ConnectionStore.ConnectionStorageFailed({
+    operation: "drafts",
+    cause: Redacted.make("ack lost")
+  });
+/** Waits in real time until `ready`: requests reach the double from fibers doing real I/O. */
+const until = (ready: () => boolean) =>
+  Effect.promise(async () => {
+    for (let waited = 0; !ready(); waited += 5) {
+      if (waited > 10_000) throw new Error("It never happened.");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+  });
+
+/**
+ * One send connection over its own inbox, its writes made through the gateway as the page's
+ * viewer, over a store `wrap` may make faulty. `refusal` answers a write's refusal as the guest
+ * reads it, with the outcome the gateway journaled for it.
+ */
+const outcomes = Effect.fn("PidgeonOutcomes.desk")(function* (
+  wrap: (
+    store: ConnectionStore.ConnectionStore["Service"]
+  ) => ConnectionStore.ConnectionStore["Service"] = (store) => store
+) {
+  const n = ++outcomeCase;
+  const connection = { id: `conn_outcome_${n}`, handle: `outcome-${n}` };
+  const address = `${connection.handle}@acme.example`;
+  outcomeUses = { support: { kind: "pidgeon", ...connection, revision: 1 } };
+  const pidgeon = PidgeonTest.double();
+  const inbox = pidgeon.inbox(address);
+  const mail = pidgeon.deliver(inbox, {
+    from: "ana@customer.example",
+    subject: "Order",
+    text: "Where is it?"
+  });
+  const key = pidgeon.key("send");
+  const store = yield* SqlConnectionStore.make.pipe(Effect.provide([pidgeon.layer, Teams.layer]));
+  yield* PidgeonTest.seed({
+    ...who,
+    ...connection,
+    inboxId: inbox,
+    email: address,
+    key,
+    test: true
+  });
+  const built = yield* Operations.makeHandlers.pipe(
+    Effect.provide(Layer.merge(pidgeon.layer, Directory.layer)),
+    Effect.provideService(ConnectionStore.ConnectionStore, wrap(store))
+  );
+  const call = yield* RuntimeTest.page(built, outcomePatch, versionId);
+  const log = yield* RuntimeLog.RuntimeLog;
+  const write = (operation: string, input: unknown) =>
+    Effect.promise(() => call("pidgeon.write", { connection: "support", operation, input }));
+  const read = (operation: string, input: unknown) =>
+    Effect.promise(() => call("pidgeon.read", { connection: "support", operation, input }));
+  const refusal = (operation: string, input: unknown) =>
+    Effect.gen(function* () {
+      const reply = decodeFailure(yield* write(operation, input));
+      if (reply.correlationId === undefined)
+        return yield* Effect.die("A write's refusal names its call.");
+      const row = yield* log.find({ companyId: who.companyId, correlationId: reply.correlationId });
+      if (row === null) return yield* Effect.die("The gateway journaled no call.");
+      return { reply, outcome: row.outcome };
+    });
+  const email = (draft: string, text = "Received.") => ({
+    to: ["ana@customer.example"],
+    subject: "Confirmation",
+    text,
+    idempotencyKey: draft
+  });
+  const sends = () => pidgeon.requests.filter(PidgeonTest.route("POST", /\/send$/));
+  /** The draft id of the one send Pidgeon was asked to issue. */
+  const sentDraft = () => sends()[0]!.path.split("/")[3]!;
+  return { pidgeon, inbox, mail, read, write, refusal, email, sends, sentDraft };
+});
+
+it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUses)))(
+  "Pidgeon write outcomes through the gateway",
+  (it) => {
+    it.effect("a send Pidgeon answered 404 or 409 may have left: unknown, sent once", () =>
+      Effect.gen(function* () {
+        for (const [status, code] of [
+          [409, "conflict"],
+          [404, "not_found"]
+        ] as const) {
+          const desk = yield* outcomes();
+          desk.pidgeon.fault(PidgeonTest.route("POST", /\/send$/), {
+            status,
+            body: { error: { code, message: "No." } }
+          });
+          const { reply, outcome } = yield* desk.refusal(
+            "messages.send",
+            desk.email(`refused-send-${status}`)
+          );
+          assert.deepInclude(
+            reply,
+            {
+              code: "idempotency_conflict",
+              details: { reason: "unconfirmed", applied: "unknown" }
+            },
+            String(status)
+          );
+          assert.strictEqual(outcome, "unknown", String(status));
+          assert.lengthOf(desk.sends(), 1);
+        }
+      })
+    );
+
+    it.effect("a draft whose ledger row can't be read may follow an earlier send: unknown", () =>
+      Effect.gen(function* () {
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            claimDraft: () => Effect.fail(lostAck()),
+            readDraft: () => Effect.fail(lostAck())
+          })
+        );
+        const { reply, outcome } = yield* desk.refusal(
+          "messages.send",
+          desk.email("ledger-down-0001")
+        );
+        assert.deepInclude(reply, { code: "source_unavailable", details: { applied: "unknown" } });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 0);
+      })
+    );
+
+    it.effect("a draft whose claim is read back as another attempt's row is unknown", () =>
+      Effect.gen(function* () {
+        let lose = false;
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            claimDraft: (input) => (lose ? Effect.fail(lostAck()) : store.claimDraft(input))
+          })
+        );
+        assert.deepInclude(yield* desk.write("messages.send", desk.email("earlier-row-01")), {
+          status: "sent"
+        });
+        // The claim's answer is lost, and the row it reads back is the earlier, sent attempt's.
+        lose = true;
+        const { reply, outcome } = yield* desk.refusal(
+          "messages.send",
+          desk.email("earlier-row-01")
+        );
+        assert.deepInclude(reply, { code: "source_unavailable", details: { applied: "unknown" } });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 1);
+      })
+    );
+
+    it.effect("a worker that loses its claim before sending is in progress: unknown", () =>
+      Effect.gen(function* () {
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            // Another worker took the row over just as this one went to record `sending`.
+            recordDraft: (change) =>
+              change.state === "sending" ? Effect.succeed(false) : store.recordDraft(change)
+          })
+        );
+        const { reply, outcome } = yield* desk.refusal(
+          "messages.send",
+          desk.email("lost-claim-001")
+        );
+        assert.deepInclude(reply, {
+          code: "idempotency_conflict",
+          details: { reason: "in_progress", applied: "unknown" }
+        });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 0);
+      })
+    );
+
+    it.effect("a row recorded sent without its message is unconfirmed: unknown", () =>
+      Effect.gen(function* () {
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            claimDraft: (input) =>
+              Effect.succeed({
+                _tag: "Claimed",
+                row: {
+                  state: "sent",
+                  digest: input.digest,
+                  draftId: "msg_recorded",
+                  messageId: null,
+                  threadId: null,
+                  owner: input.owner
+                },
+                discard: null
+              })
+          })
+        );
+        const { reply, outcome } = yield* desk.refusal(
+          "messages.send",
+          desk.email("sent-no-msg-01")
+        );
+        assert.deepInclude(reply, {
+          code: "idempotency_conflict",
+          details: { reason: "unconfirmed", applied: "unknown" }
+        });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 0);
+      })
+    );
+
+    it.effect("a deadline while the write waits for a place is false and failed", () =>
+      Effect.gen(function* () {
+        let loaded: Deferred.Deferred<void> | undefined;
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            get: (companyId, id) =>
+              store
+                .get(companyId, id)
+                .pipe(
+                  Effect.tap(() =>
+                    loaded === undefined ? Effect.void : Deferred.succeed(loaded, undefined)
+                  )
+                )
+          })
+        );
+        // Four reads take every place the inbox has, and Pidgeon holds them there.
+        const release = yield* Deferred.make<void>();
+        const threads = PidgeonTest.route("GET", "/email/threads");
+        desk.pidgeon.hold(threads, release, 4);
+        const reads = yield* Effect.forEach(Array.from({ length: 4 }), () =>
+          desk.read("threads.list", {}).pipe(Effect.forkChild)
+        );
+        yield* until(() => desk.pidgeon.requests.filter(threads).length === 4);
+        loaded = yield* Deferred.make<void>();
+        const waiting = yield* desk
+          .refusal("threads.update", { id: desk.mail.threadId, status: "waiting" })
+          .pipe(Effect.forkChild);
+        // The write has loaded its connection and set its deadline; now it waits for a place.
+        yield* Deferred.await(loaded);
+        yield* TestClock.adjust(20_000);
+        const { reply, outcome } = yield* Fiber.join(waiting);
+        assert.deepInclude(reply, { details: { applied: false } });
+        assert.strictEqual(outcome, "failure");
+        assert.isFalse(desk.pidgeon.requests.some(PidgeonTest.route("PATCH", /^\/email\/threads/)));
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.joinAll(reads);
+      })
+    );
+
+    it.effect("a deadline after the change reached Pidgeon is unknown", () =>
+      Effect.gen(function* () {
+        const desk = yield* outcomes();
+        const release = yield* Deferred.make<void>();
+        const change = PidgeonTest.route("PATCH", `/email/threads/${desk.mail.threadId}`);
+        desk.pidgeon.hold(change, release);
+        const waiting = yield* desk
+          .refusal("threads.update", { id: desk.mail.threadId, status: "waiting" })
+          .pipe(Effect.forkChild);
+        yield* until(() => desk.pidgeon.requests.some(change));
+        yield* TestClock.adjust(20_000);
+        const { reply, outcome } = yield* Fiber.join(waiting);
+        assert.deepInclude(reply, { details: { applied: "unknown" } });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.pidgeon.requests.filter(change), 1);
+        yield* Deferred.succeed(release, undefined);
+      })
+    );
+
+    it.effect("a change Pidgeon confirmed whose answer can't be put on the wire is unknown", () =>
+      Effect.gen(function* () {
+        const desk = yield* outcomes();
+        const id = desk.mail.threadId;
+        const change = PidgeonTest.route("PATCH", `/email/threads/${id}`);
+        // Pidgeon's thread reads back, but its label's colour is longer than the wire allows.
+        desk.pidgeon.fault(change, {
+          status: 200,
+          body: {
+            id,
+            inbox_id: desk.inbox,
+            subject: "Order",
+            folder: "inbox",
+            status: "waiting",
+            labels: [{ id: "lbl_long", name: "Billing", colour: "c".repeat(40) }],
+            message_count: 1,
+            unread_count: 0,
+            last_message_at: null,
+            created_at: "2026-11-29T00:00:00.000Z"
+          }
+        });
+        const { reply, outcome } = yield* desk.refusal("threads.update", { id, status: "waiting" });
+        assert.deepInclude(reply, { code: "source_unavailable", details: { applied: "unknown" } });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.pidgeon.requests.filter(change), 1);
+      })
+    );
+
+    it.effect("a replay that finds its draft `sending` and can't confirm it is unknown", () =>
+      Effect.gen(function* () {
+        const desk = yield* outcomes();
+        desk.pidgeon.fault(PidgeonTest.route("POST", /\/send$/), { lost: true });
+        assert.deepInclude(
+          (yield* desk.refusal("messages.send", desk.email("sending-0001"))).reply,
+          {
+            details: { reason: "unconfirmed", applied: "unknown" }
+          }
+        );
+        const draft = desk.sentDraft();
+        // Neither the draft nor a message by its id says what became of it.
+        for (const path of [`/email/drafts/${draft}`, `/email/messages/${draft}`])
+          desk.pidgeon.fault(PidgeonTest.route("GET", path), {
+            status: 404,
+            body: { error: { code: "not_found", message: "No such thing." } }
+          });
+        const { reply, outcome } = yield* desk.refusal("messages.send", desk.email("sending-0001"));
+        assert.deepInclude(reply, {
+          code: "idempotency_conflict",
+          details: { reason: "unconfirmed", applied: "unknown" }
+        });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 1);
+      })
+    );
+
+    it.effect("a replay of a `sending` draft whose lookup times out is unknown", () =>
+      Effect.gen(function* () {
+        const desk = yield* outcomes();
+        desk.pidgeon.fault(PidgeonTest.route("POST", /\/send$/), { lost: true });
+        yield* desk.refusal("messages.send", desk.email("sending-0002"));
+        const lookup = PidgeonTest.route("GET", `/email/drafts/${desk.sentDraft()}`);
+        const release = yield* Deferred.make<void>();
+        desk.pidgeon.hold(lookup, release);
+        const waiting = yield* desk
+          .refusal("messages.send", desk.email("sending-0002"))
+          .pipe(Effect.forkChild);
+        yield* until(() => desk.pidgeon.requests.some(lookup));
+        yield* TestClock.adjust(20_000);
+        const { reply, outcome } = yield* Fiber.join(waiting);
+        assert.deepInclude(reply, { details: { applied: "unknown" } });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 1);
+        yield* Deferred.succeed(release, undefined);
+      })
+    );
+
+    it.effect(
+      "a draft key another call is sending is unknown; one that went with another email is false",
+      () =>
+        Effect.gen(function* () {
+          const desk = yield* outcomes();
+          const release = yield* Deferred.make<void>();
+          const send = PidgeonTest.route("POST", /\/send$/);
+          desk.pidgeon.hold(send, release);
+          const first = yield* desk
+            .write("messages.send", desk.email("in-progress-01"))
+            .pipe(Effect.forkChild);
+          yield* until(() => desk.pidgeon.requests.some(send));
+          const busy = yield* desk.refusal("messages.send", desk.email("in-progress-01"));
+          assert.deepInclude(busy.reply, {
+            code: "idempotency_conflict",
+            details: { reason: "in_progress", applied: "unknown" }
+          });
+          assert.strictEqual(busy.outcome, "unknown");
+          yield* Deferred.succeed(release, undefined);
+          assert.deepInclude(yield* Fiber.join(first), { status: "sent", replayed: false });
+
+          const mismatch = yield* desk.refusal(
+            "messages.send",
+            desk.email("in-progress-01", "A different email.")
+          );
+          assert.deepInclude(mismatch.reply, {
+            code: "idempotency_conflict",
+            details: { reason: "mismatch", applied: false }
+          });
+          assert.strictEqual(mismatch.outcome, "failure");
+          assert.lengthOf(desk.sends(), 1);
+        })
+    );
+  }
+);

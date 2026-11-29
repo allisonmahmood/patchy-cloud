@@ -803,7 +803,7 @@ it.layer(
     Effect.gen(function* () {
       const capabilities = yield* InvocationCapabilities.make;
       const log = yield* RuntimeLog.RuntimeLog;
-      for (const scenario of ["before", "lost", "decided", "encoded", "recovery"] as const) {
+      for (const scenario of ["before", "lost", "decided", "recovery"] as const) {
         let correlationId = "";
         const failure = new Runtime.SourceUnavailable({ cause: "test failure" });
         const gateway = yield* CallbackGateway.make({
@@ -816,10 +816,6 @@ it.layer(
                 correlationId = (yield* Binding.Binding).correlationId;
                 if (scenario === "before") return yield* failure;
                 if (scenario === "recovery") yield* WriteDispatch.uncertain;
-                if (scenario === "encoded") {
-                  yield* WriteDispatch.once(Effect.succeed(null), { decided: () => true });
-                  return yield* failure;
-                }
                 return yield* WriteDispatch.once(Effect.fail(failure), {
                   decided: () => scenario === "decided" || scenario === "recovery"
                 });
@@ -843,6 +839,53 @@ it.layer(
         assert.strictEqual(capability.refusals[0]?.failure, reply);
         assert.strictEqual(capability.refusals[0]?.operation, "example.write");
       }
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a confirmed write whose output codec rejects its value is unknown, sent once", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* InvocationCapabilities.make;
+      const log = yield* RuntimeLog.RuntimeLog;
+      let sends = 0;
+      let correlationId = "";
+      const gateway = yield* CallbackGateway.make({
+        "example.write": Runtime.handler(
+          {
+            kind: "integration",
+            access: "write",
+            argsLimitId: "runtime.pidgeon.bytes",
+            input: Schema.Unknown,
+            output: Schema.Number.check(Schema.isGreaterThan(0))
+          },
+          () =>
+            Effect.gen(function* () {
+              correlationId = (yield* Binding.Binding).correlationId;
+              // The provider said yes; the answer it gave can't be put on the wire.
+              return yield* WriteDispatch.once(
+                Effect.sync(() => {
+                  sends++;
+                  return -1;
+                }),
+                { decided: () => true }
+              );
+            })
+        )
+      }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
+      const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+      const reply = yield* gateway.callback(capability.token, capability.attempt, {
+        op: "example.write",
+        args: {}
+      });
+      assert.deepInclude(reply, {
+        ok: false,
+        code: "source_unavailable",
+        details: { applied: "unknown" }
+      });
+      assert.deepInclude(
+        yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }),
+        { outcome: "unknown" }
+      );
+      assert.strictEqual(sends, 1);
     }).pipe(Effect.scoped)
   );
 

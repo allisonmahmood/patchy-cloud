@@ -12,6 +12,10 @@ import * as ConnectionStore from "./ConnectionStore.js";
 import { viewerRecheck, type Target } from "./definition.js";
 
 const isRemoved = Schema.is(Access.ConnectionRemoved);
+const isNotFound = Schema.is(ConnectionStore.ConnectionNotFound);
+/** The connection itself was gone when a row looked it up, not one of its snapshot revisions. */
+const connectionGone = (error: unknown) =>
+  isNotFound(error) && "id" in error.lookup && error.lookup.revision === undefined;
 export interface CallContext {
   readonly companyId: string;
   readonly patchId: string | null;
@@ -179,6 +183,8 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   const row = integration.operations[op];
   let planned: Plan | undefined;
   if (row.plan !== undefined) {
+    // Snapshots are immutable and outlive their connection, so a missing one is a missing
+    // revision, never a removed connection: the load after the wait says that.
     const snapshot = yield* store
       .snapshot(target.companyId, first.id, target.connection.revision ?? first.metadataRevision)
       .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
@@ -223,7 +229,9 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   return yield* integration
     .hold(first, target.deadline, admit, (held) =>
       row.run(held, input, context, planned as Plan).pipe(
-        Effect.mapError(row.failure),
+        Effect.mapError((error) =>
+          connectionGone(error) ? new Access.ConnectionRemoved(fields) : row.failure(error)
+        ),
         Effect.flatMap((value) =>
           row
             .encode(value)

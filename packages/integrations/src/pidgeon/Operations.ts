@@ -536,6 +536,13 @@ const nothingLeft = (error: Source.CallError | Runtime.SourceUnavailable) =>
   error._tag === "PidgeonForbidden" ||
   error._tag === "PidgeonExfiltrationBlocked" ||
   error._tag === "PidgeonMailRefused";
+/**
+ * The send's refusals that left nothing, exactly those that free its draft key: Pidgeon's own
+ * "nothing left", and a 401, refused before anything ran. Any other failure of the send may have
+ * sent the email, a 404 or 409 included, so its answer is `Unconfirmed`.
+ */
+const sendRefused = (error: Source.CallError) =>
+  nothingLeft(error) || error._tag === "PidgeonKeyRejected";
 
 /** One email as a patch asked for it: the operation and its validated input, never its key. */
 type Email =
@@ -631,15 +638,18 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
     })
     .pipe(
       // A claim whose answer was lost is read back: the row with this attempt's token and email
-      // is this attempt's to carry on with. Anything else is the storage's failure.
+      // is this attempt's to carry on with. Anything else is the storage's failure, and unless
+      // the ledger shows no row, an earlier attempt under this key may have sent the email.
       Effect.catchTags({
         ConnectionStorageFailed: (failed) =>
           store.readDraft(key).pipe(
-            Effect.catch(() => Effect.fail(failed)),
+            Effect.catch(() => uncertain.pipe(Effect.andThen(Effect.fail(failed)))),
             Effect.flatMap((found) =>
               found !== undefined && found.owner === owner && found.digest === digest
                 ? Effect.succeed<Ledger.Claim>({ _tag: "Claimed", row: found, discard: null })
-                : Effect.fail(failed)
+                : found === undefined
+                  ? Effect.fail(failed)
+                  : uncertain.pipe(Effect.andThen(Effect.fail(failed)))
             )
           )
       })
@@ -759,9 +769,14 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
 
   /** `drafted`: record `sending`, then issue the draft's one send. */
   const issue = Effect.fnUntraced(function* (draftId: string) {
+    // The key is opened before `sending` is recorded: one that won't open leaves the draft
+    // `drafted`, never `sending` with nothing sent, so the next attempt can still send it.
+    yield* context.inbox.credentials.pipe(
+      Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+    );
     if (!(yield* commit({ state: "sending" }))) return yield* lost;
     const answer = yield* context.inbox.session
-      .call({ method: "POST", path: `/email/drafts/${segment(draftId)}/send` }, true)
+      .call({ method: "POST", path: `/email/drafts/${segment(draftId)}/send` }, sendRefused)
       .pipe(
         Effect.catch((error) =>
           Effect.gen(function* () {
@@ -884,7 +899,7 @@ const writes: { readonly [K in PidgeonWriteOperation]: Step<WriteInputs[K], Draf
             path: `/email/threads/${segment(input.id)}`,
             body: { status: input.status }
           },
-          true
+          Source.isDecided
         )
         .pipe(
           Effect.flatMap(read.thread),
@@ -908,7 +923,7 @@ const writes: { readonly [K in PidgeonWriteOperation]: Step<WriteInputs[K], Draf
             path: `/email/threads/${segment(input.id)}/labels`,
             body: { label_id: input.labelId }
           },
-          true
+          Source.isDecided
         )
         .pipe(
           Effect.flatMap(read.thread),
@@ -931,7 +946,7 @@ const writes: { readonly [K in PidgeonWriteOperation]: Step<WriteInputs[K], Draf
             method: "DELETE",
             path: `/email/threads/${segment(input.id)}/labels/${segment(input.labelId)}`
           },
-          true
+          Source.isDecided
         )
         .pipe(
           Effect.flatMap(read.thread),
@@ -960,9 +975,13 @@ const addresses = (value: unknown): ReadonlyArray<string> =>
   Array.isArray(value) ? value.filter(Predicate.isString).map((item) => item.slice(0, 320)) : [];
 export type Connection = Extract<ConnectionStore.Connection, { readonly integration: "pidgeon" }>;
 export interface Sender {
+  /**
+   * One request to Pidgeon. `decided` marks the request that changes something, as it reaches the
+   * transport, and names Pidgeon's refusals of it that leave nothing changed.
+   */
   readonly call: (
     request: Source.Request,
-    write?: true
+    decided?: (error: Source.CallError) => boolean
   ) => Effect.Effect<Source.Answer, Source.CallError | Runtime.SourceUnavailable>;
 }
 const project = (error: Failure): Runtime.RuntimeError => {
@@ -1183,7 +1202,7 @@ export const callDefinition: Call.Integration<
         source.withSlot,
         (connection) => connection.display.inboxId,
         (held, until) => ({
-          call: (request, write) =>
+          call: (request, decided) =>
             Effect.gen(function* () {
               const credentials = yield* held.credentials.pipe(
                 Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
@@ -1192,9 +1211,9 @@ export const callDefinition: Call.Integration<
                 Redacted.make(credentials.key),
                 request,
                 until,
-                write === true && Option.isSome(binding)
+                decided !== undefined && Option.isSome(binding)
                   ? (attempt) =>
-                      WriteDispatch.once(attempt, { decided: Source.isDecided }).pipe(
+                      WriteDispatch.once(attempt, { decided }).pipe(
                         Effect.provideService(Binding.Binding, binding.value)
                       )
                   : undefined
