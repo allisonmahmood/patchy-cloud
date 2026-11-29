@@ -115,8 +115,10 @@ A repo's **tier** is where its code runs, set by `tier` in `patchy.config.ts`:
   repositories' CI runs, job logs and pull requests, each read-only, and
   Notion, which reads shared rows and pages and, when its connection allows, writes database rows, and
   Pidgeon, which reads one inbox's email and, when its connection allows, sends
-  it). Tools in `agent/` are what people's own agents call, as them, through
-  Patchy MCP; tier 1 has no agent tools. It cannot be shared public.
+  it). An action can also call a model through a company model role, when
+  `patchy list connections` lists one. Tools in `agent/` are what people's own
+  agents call, as them, through Patchy MCP; tier 1 has no agent tools. It cannot
+  be shared public.
 
 Neither tier starts work with nobody there: schedules, webhooks and inbound
 routes are not built, and handlers reach outside systems only through company

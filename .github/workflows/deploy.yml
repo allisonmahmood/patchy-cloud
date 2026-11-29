@@ -69,6 +69,15 @@ jobs:
             *) echo "Unknown rotation step $ROTATION"; exit 1 ;;
           esac
           echo "DEPLOYMENT_REVISION=$revision" >> "$GITHUB_ENV"
+      # The image records the Node that built it, so each commit builds on the
+      # one its own recipe requires, and a rollback rebuilds what ECR holds. The
+      # reader is this workflow's, from its own commit, since an older release
+      # has none. It runs before anything is recorded, so a recipe it can't read
+      # stops the run with nothing to undo.
+      - name: Read the commit's image-builder Node
+        run: |
+          git show "$GITHUB_SHA:scripts/image-builder-node.sh" > "$RUNNER_TEMP/image-builder-node.sh"
+          bash "$RUNNER_TEMP/image-builder-node.sh" >> "$GITHUB_ENV"
 
       # 1. The deploy role trusts only this repository's `production` environment.
       - uses: aws-actions/configure-aws-credentials@v6
@@ -181,8 +190,7 @@ jobs:
       # request's workflow, and this job's files hold the display font.
       - uses: actions/setup-node@v7
         with:
-          # Builds the image, as the Dockerfile's node:24-slim builder and the local recipe do.
-          node-version: 24.20.0
+          node-version: ${{ env.IMAGE_NODE }}
           package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - name: Install pinned crane

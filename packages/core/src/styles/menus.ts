@@ -26,7 +26,9 @@ export const menus = `
       text-align: left; text-decoration: none; cursor: pointer;
     }
     .menu-item svg { width: 16px; height: 16px; color: var(--muted); }
-    @media (hover: hover) { .menu-item:hover { background: var(--hover); } }
+    @media (hover: hover) { .menu-item:not([aria-disabled="true"]):hover { background: var(--hover); } }
+    /* Pressed with a pending label, it shows progress and no longer offers itself, as a button does. */
+    .menu-item[aria-disabled="true"] { cursor: progress; }
     .menu-item-danger, .menu-item-danger svg { color: var(--danger); }
     /* A setting's item is the switch: role="switch" on the item, its drawing at the end. */
     .menu-item > .switch { margin-left: auto; }

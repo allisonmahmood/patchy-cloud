@@ -215,6 +215,7 @@ const knownSkills = [
   "patchy-imap",
   "patchy-github",
   "patchy-notion",
+  "patchy-models",
   "patchy-shared-tables",
   "patchy-shared-stores",
   "patchy-members"
@@ -317,6 +318,8 @@ export const generate = Effect.fn("Generation.generate")(function* (
   else skills.delete("patchy-server");
   if (request.manifest.uses.members?.kind === "members") skills.add("patchy-members");
   else skills.delete("patchy-members");
+  // A model role's skill comes only with a role that resolves below, never from the request.
+  skills.delete("patchy-models");
   // Whether everyone in the company can open a source the viewer just could, so `patchy dev`'s
   // colleague, on none of their teams, reads it too.
   const companyWide = (patchId: string) =>
@@ -339,7 +342,7 @@ export const generate = Effect.fn("Generation.generate")(function* (
   const uses: Array<
     (typeof Generated.Type)["uses"][number] & {
       declaration: (typeof GenerateRequest.Type)["manifest"]["uses"][string];
-      /** None yet for a model role; its builder skill is still to come. */
+      /** The declaration's builder skill, such as `patchy-models` for a model role. */
       skill?: string;
       context: string;
       client: string;
@@ -564,7 +567,7 @@ export const generate = Effect.fn("Generation.generate")(function* (
         });
         skills.add("patchy-github");
       } else if (stored.integration === "models") {
-        // A role has no fixture and no builder skill yet; its kind decides the client's one call.
+        // A role has no fixture: dev calls the real one. Its kind decides the client's one call.
         const declared = { kind: "models" as const, ...resolved };
         metadata.models[alias] = { declaration: declared, snapshot: stored.snapshot };
         const output = ModelsGenerate.generate({ ...described, kind: "models" }, stored.snapshot);
@@ -575,10 +578,12 @@ export const generate = Effect.fn("Generation.generate")(function* (
           id: resolved.id,
           revision: resolved.revision,
           declaration: declared,
+          skill: ".agents/skills/patchy-models/SKILL.md",
           context,
           client,
           modelKind: stored.snapshot.kind
         });
+        skills.add("patchy-models");
       } else if (stored.integration === "posthog") {
         // PostHog has no fixture: dev reads the real connection.
         const declared = { kind: "posthog" as const, ...resolved };
