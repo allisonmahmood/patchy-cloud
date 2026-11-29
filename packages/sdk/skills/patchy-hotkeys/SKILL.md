@@ -53,26 +53,42 @@ useHotkey("Enter", saveTitle, { within: titleField });
   matches the character the viewer's layout types, so `"?"` fires wherever they type `?`,
   `"+"` fires from the numpad and a German keyboard's `+` key, and each displays as they see
   it.
-- On a Mac, ⌘ with Shift reports the key's own character on the digit row, `,` and `.`, so
-  `"Mod+!"`, `"Mod+@"`, `"Mod+<"` and the other symbols those keys type with Shift never fire
-  there, and a Mac's console warns as each registers. Write the key with Shift instead:
-  `"Mod+Shift+1"` fires on every platform.
+- On a Mac with a US keyboard, ⌘ reports a key's unshifted character while Shift is held:
+  - ⌘⇧ on a punctuation key other than `,` and `.` fires the symbol that key types with
+    Shift, so ⌘⇧= fires `"Mod++"` and ⌘⇧/ fires `"Mod+?"`. It never fires the chord without
+    Shift: `"Mod+="` and `"Mod+/"` take ⌘= and ⌘/ alone, as with Ctrl elsewhere.
+  - ⌘⇧ on the digit row, `,` or `.` fires no Mod chord on a symbol those keys type with
+    Shift: `"Mod+!"`, `"Mod+@"`, `"Mod+<"` and `"Mod+>"` don't fire there. Write the key with
+    Shift instead, as in `"Mod+Shift+1"`. On a Mac, the console warns the first time each
+    hotkey registers with a Mod chord on `!`, `@`, `#`, `$`, `%`, `^`, `&`, `*`, `(`, `)`,
+    `<` or `>` and no Alt.
 - A key falls back to its US position when what it typed can't name a shortcut:
   - a non-Latin letter or symbol: the Russian key in J's place fires `"J"`, and ⌥- on a Mac,
     which types `–`, fires `"Alt+-"`;
-  - a dead key on a letter key or the US `'` and `` ` `` keys, or with Mod or Alt. Alone on
-    another key it fires nothing: Swiss German `^` on the US `=` key doesn't fire `"="`;
-  - anything on the digit row, but `-`, `+` or `=` typed with Mod alone, the browser's zoom:
-    AZERTY's `&` key fires `"1"` and `"Mod+1"`, and its Ctrl+- on the 6 key fires `"Mod+-"`,
-    never `"Mod+6"`;
-  - an ASCII symbol typed with Shift. One a US keyboard types with Shift falls back to that US
-    key, wherever the layout puts it: Ctrl+Shift+/ on a US keyboard and Ctrl+Shift+, on AZERTY
-    both type `?` and fire `"Mod+Shift+/"`. Another, such as UK `@` on the US `'` key, falls
-    back to its position;
+  - anything on the digit row, a dead key included, but `-`, `+` or `=` typed with Mod alone,
+    which the browser keeps for zoom, and an invisible format character, such as the
+    zero-width non-joiner Persian types: AZERTY's `&` key fires `"1"` and `"Mod+1"`, and its
+    Ctrl+- on the 6 key fires `"Mod+-"`, never `"Mod+6"`;
+  - a dead key on a letter key or the US `'` and `` ` `` keys, or with Mod or Alt held. Alone
+    on any other key off the digit row it fires nothing: Swiss German `^` on the US `=` key
+    doesn't fire `"="`;
+  - an ASCII symbol typed with Shift on a key that isn't a letter, such as UK `@` on the US `'`
+    key, which fires `"Mod+Shift+'"` with Ctrl;
+  - an ASCII symbol on a letter key whose legacy keyCode names that letter, as on Greek
+    layouts in Windows, so Ctrl on the Q key, which types `;`, fires `"Mod+Q"`; and one typed
+    with ⌥ on a Mac letter key, so ⌘⌥N, which types `~`, fires `"Mod+Alt+N"`;
   - a non-ASCII Latin letter typed with Alt, or with Mod on a punctuation key: ⌥A on a Mac
-    types `å` and fires `"Alt+A"`, and German ⌘Ü fires `"Mod+["`.
+    types `å` and fires `"Alt+A"`, and German ⌘Ü fires `"Mod+["`;
+  - a key the browser reports as `Unidentified` with its code, except a letter or the
+    numpad, as Chrome on Linux Wayland reports Ctrl+`` ` ``.
+- A symbol a US keyboard types with Shift, `~ _ + { } | : " < > ?`, typed with Shift and
+  without Alt off the digit row and numpad, falls back to the US key that types it rather than
+  to its position, on a letter key too: Ctrl+Shift+/ on a US keyboard and Ctrl+Shift+, on
+  AZERTY both type `?` and fire `"Mod+Shift+/"`, and German Shift+ß fires `"Shift+/"`. On a
+  letter key whose legacy keyCode names that letter, the letter's position wins.
 - Anything else matches only what it typed: a named key, a letter A–Z, an ASCII symbol
-  typed without Shift, or German `ü` on its own. So an unshifted symbol with Mod fires only
+  typed without Shift, or German `ü` on its own. Turkish `ı` fires `"I"` too. So an unshifted
+  symbol with Mod fires only
   on layouts that type it on that key: AZERTY's ⌘= fires `"Mod+="`, never `"Mod+/"` from
   the key in `/`'s US position.
 

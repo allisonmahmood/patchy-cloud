@@ -126,98 +126,106 @@ it.each<[HotkeyChord, Partial<KeyboardEvent>]>([
   }
 );
 
-// The hotkeys skill's Keyboard layouts rules, as TanStack's matching applies them: each press with
-// the key and code its layout reports, the hotkeys it fires and those it doesn't.
-it.each<[string, Partial<KeyboardEvent>, "mac" | "windows", string[], string[]]>([
-  ["Russian о on J's key", { key: "о", code: "KeyJ", keyCode: 74 }, "windows", ["J"], []],
+// The hotkeys skill's Keyboard layouts rules, as TanStack's matching applies them. Each press is
+// the key, code and legacy keyCode its layout reports, with the modifiers held named in `held`.
+type Press = [
+  press: string,
+  fires: string[],
+  doesnt: string[],
+  platform: "mac" | "windows" | "linux",
+  key: string,
+  code: string,
+  keyCode: number,
+  held: string
+];
+it.each<Press>([
+  ["Russian о on J's key", ["J"], [], "windows", "о", "KeyJ", 74, ""],
+  ["Mac ⌥- typing –", ["Alt+-"], [], "mac", "–", "Minus", 189, "Alt"],
+  ["US Mac ⌘⇧=", ["Mod++", "Mod+Shift+="], ["Mod+="], "mac", "=", "Equal", 187, "Cmd Shift"],
+  ["US Mac ⌘⇧/", ["Mod+?", "Mod+Shift+/"], ["Mod+/"], "mac", "/", "Slash", 191, "Cmd Shift"],
+  ["US Mac ⌘=", ["Mod+="], ["Mod++"], "mac", "=", "Equal", 187, "Cmd"],
+  ["US Mac ⌘/", ["Mod+/"], ["Mod+?"], "mac", "/", "Slash", 191, "Cmd"],
+  ["US Mac ⌘⇧,", ["Mod+Shift+,"], ["Mod+<", "Mod+,"], "mac", ",", "Comma", 188, "Cmd Shift"],
+  ["US Mac ⌘⇧1", ["Mod+Shift+1"], ["Mod+!"], "mac", "1", "Digit1", 49, "Cmd Shift"],
+  ["German Mac ⌘<, on its own key", ["Mod+<"], [], "mac", "<", "IntlBackslash", 226, "Cmd"],
+  ["Ctrl+Shift+1", ["Mod+Shift+1", "Mod+!"], [], "windows", "!", "Digit1", 49, "Ctrl Shift"],
+  ["AZERTY Ctrl+& on 1's key", ["Mod+1"], [], "windows", "&", "Digit1", 49, "Ctrl"],
+  ["AZERTY Ctrl+- on 6's key", ["Mod+-"], ["Mod+6"], "windows", "-", "Digit6", 54, "Ctrl"],
+  ["a dead key alone on 6's key", ["6"], [], "windows", "Dead", "Digit6", 54, ""],
   [
-    "Mac ⌥- typing –",
-    { key: "–", code: "Minus", keyCode: 189, altKey: true },
-    "mac",
-    ["Alt+-"],
-    []
-  ],
-  [
-    "a dead key alone on = (Swiss German ^)",
-    { key: "Dead", code: "Equal", keyCode: 221 },
-    "windows",
+    "Persian's zero-width non-joiner",
     [],
-    ["="]
-  ],
-  ["a dead key alone on '", { key: "Dead", code: "Quote", keyCode: 222 }, "windows", ["'"], []],
-  [
-    "AZERTY Ctrl+& on 1's key",
-    { key: "&", code: "Digit1", keyCode: 49, ctrlKey: true },
+    ["Mod+Shift+2"],
     "windows",
-    ["Mod+1"],
-    []
+    "\u{200C}",
+    "Digit2",
+    50,
+    "Ctrl Shift"
   ],
-  [
-    "AZERTY Ctrl+- on 6's key",
-    { key: "-", code: "Digit6", keyCode: 54, ctrlKey: true },
-    "windows",
-    ["Mod+-"],
-    ["Mod+6"]
-  ],
-  [
-    "US Ctrl+Shift+/",
-    { key: "?", code: "Slash", keyCode: 191, ctrlKey: true, shiftKey: true },
-    "windows",
-    ["Mod+Shift+/"],
-    []
-  ],
-  [
-    "AZERTY Ctrl+Shift+, typing ?",
-    { key: "?", code: "KeyM", keyCode: 188, ctrlKey: true, shiftKey: true },
-    "windows",
-    ["Mod+Shift+/"],
-    ["Mod+Shift+M"]
-  ],
+  ["Swiss German dead ^ alone on ='s key", [], ["="], "windows", "Dead", "Equal", 221, ""],
+  ["French dead ^ alone on ['s key", [], ["["], "windows", "Dead", "BracketLeft", 221, ""],
+  ["a dead key alone on '", ["'"], [], "windows", "Dead", "Quote", 222, ""],
+  ["a dead key with Ctrl on ['s key", ["Mod+["], [], "windows", "Dead", "BracketLeft", 221, "Ctrl"],
   [
     "UK Ctrl+Shift+' typing @",
-    { key: "@", code: "Quote", keyCode: 192, ctrlKey: true, shiftKey: true },
-    "windows",
     ["Mod+Shift+'"],
-    ["Mod+Shift+2"]
-  ],
-  ["Mac ⌥A typing å", { key: "å", code: "KeyA", keyCode: 65, altKey: true }, "mac", ["Alt+A"], []],
-  [
-    "German ⌘Ü",
-    { key: "ü", code: "BracketLeft", keyCode: 186, metaKey: true },
-    "mac",
-    ["Mod+["],
-    []
-  ],
-  [
-    "AZERTY Ctrl+= on /'s key",
-    { key: "=", code: "Slash", keyCode: 187, ctrlKey: true },
+    ["Mod+Shift+2"],
     "windows",
-    ["Mod+="],
-    ["Mod+/"]
+    "@",
+    "Quote",
+    192,
+    "Ctrl Shift"
   ],
+  ["Greek Ctrl on Q typing ;", ["Mod+Q"], [], "windows", ";", "KeyQ", 81, "Ctrl"],
   [
-    "Mac ⌘⇧=",
-    { key: "=", code: "Equal", keyCode: 187, metaKey: true, shiftKey: true },
-    "mac",
-    ["Mod++"],
-    []
-  ],
-  [
-    "Mac ⌘⇧1",
-    { key: "1", code: "Digit1", keyCode: 49, metaKey: true, shiftKey: true },
-    "mac",
-    ["Mod+Shift+1"],
-    ["Mod+!"]
-  ],
-  [
-    "Ctrl+Shift+1",
-    { key: "!", code: "Digit1", keyCode: 49, ctrlKey: true, shiftKey: true },
+    "Greek Ctrl+Shift on Q typing :",
+    ["Mod+Shift+Q"],
+    ["Mod+Shift+;"],
     "windows",
-    ["Mod+Shift+1", "Mod+!"],
-    []
-  ]
-])("%s fires %j and not %j", (_, fields, platform, fires, doesnt) => {
-  const event = { isComposing: false, getModifierState: () => false, ...fields } as KeyboardEvent;
+    ":",
+    "KeyQ",
+    81,
+    "Ctrl Shift"
+  ],
+  ["Mac ⌘⌥N typing ~", ["Mod+Alt+N"], [], "mac", "~", "KeyN", 78, "Cmd Alt"],
+  ["Mac ⌥A typing å", ["Alt+A"], [], "mac", "å", "KeyA", 65, "Alt"],
+  ["German ⌘Ü", ["Mod+["], [], "mac", "ü", "BracketLeft", 186, "Cmd"],
+  [
+    "Wayland's Unidentified Ctrl+`",
+    ["Mod+`"],
+    [],
+    "linux",
+    "Unidentified",
+    "Backquote",
+    192,
+    "Ctrl"
+  ],
+  ["US Ctrl+Shift+/", ["Mod+Shift+/"], [], "windows", "?", "Slash", 191, "Ctrl Shift"],
+  [
+    "AZERTY Ctrl+Shift+, typing ?",
+    ["Mod+Shift+/"],
+    ["Mod+Shift+M"],
+    "windows",
+    "?",
+    "KeyM",
+    188,
+    "Ctrl Shift"
+  ],
+  ["German Shift+ß typing ?", ["?", "Shift+/"], ["Shift+-"], "windows", "?", "Minus", 219, "Shift"],
+  ["AZERTY Ctrl+= on /'s key", ["Mod+="], ["Mod+/"], "windows", "=", "Slash", 187, "Ctrl"],
+  ["Turkish ı", ["I"], [], "windows", "ı", "KeyI", 73, ""]
+])("%s fires %j and not %j", (_, fires, doesnt, platform, key, code, keyCode, held) => {
+  const event = {
+    key,
+    code,
+    keyCode,
+    ctrlKey: held.includes("Ctrl"),
+    metaKey: held.includes("Cmd"),
+    altKey: held.includes("Alt"),
+    shiftKey: held.includes("Shift"),
+    isComposing: false,
+    getModifierState: () => false
+  } as unknown as KeyboardEvent;
   const matches = (hotkey: string) => matchesKeyboardEvent(event, hotkey as HotkeyChord, platform);
   expect([fires.filter(matches), doesnt.filter(matches)]).toEqual([fires, []]);
 });
