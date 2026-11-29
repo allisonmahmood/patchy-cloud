@@ -322,7 +322,8 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
           if (Exit.isFailure(recorded)) journal.interruptUnsafe();
           if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
             return yield* Effect.failCause(result.cause);
-          if (Exit.isFailure(recorded) && failure?.code !== "timeout")
+          // A call whose outcome couldn't be journaled answers unknown_outcome, however it ended.
+          if (Exit.isFailure(recorded))
             return yield* new Runtime.UnknownOutcome({
               cause: Option.getOrElse(Cause.findErrorOption(recorded.cause), () => recorded.cause),
               correlationId
