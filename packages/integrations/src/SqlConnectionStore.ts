@@ -61,6 +61,7 @@ import {
   ModelNotServed,
   PidgeonConnection,
   ProviderDestinationFixed,
+  ProviderDestinationUnreadable,
   PostgresConnection,
   PostHogConnection,
   ProviderInUse,
@@ -2761,9 +2762,17 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                   stored === undefined
                     ? undefined
                     : Models.destinationOf(record.integration, yield* keys.decrypt(stored, stored));
-                const next = Models.destinationOf(record.integration, change.credentials);
-                if (was !== undefined && next !== undefined && was.name !== next.name)
-                  return yield* new ProviderDestinationFixed(was);
+                if (was !== undefined) {
+                  if (was.name === undefined)
+                    return yield* new ProviderDestinationUnreadable({ value: was.value });
+                  if (
+                    Models.destinationOf(record.integration, change.credentials)?.name !== was.name
+                  )
+                    return yield* new ProviderDestinationFixed({
+                      value: was.value,
+                      name: was.name
+                    });
+                }
                 yield* sql`UPDATE connections SET credentials = ${encrypted.credentials},
                   key_id = ${encrypted.keyId}, credential_revision = credential_revision + 1 ${where}`;
                 break;

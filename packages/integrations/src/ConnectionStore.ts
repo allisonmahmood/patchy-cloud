@@ -494,6 +494,20 @@ export class ProviderDestinationFixed extends Schema.TaggedError<ProviderDestina
     return `Replace key keeps this provider on its ${this.value}, ${this.name}. To use another ${this.value}, connect it as a new provider and move its roles there.`;
   }
 }
+/**
+ * A provider whose stored credentials don't say which Azure OpenAI resource or Bedrock region it
+ * calls, as an older form's might not: Replace key can't keep what it can't read, so it refuses.
+ */
+export class ProviderDestinationUnreadable extends Schema.TaggedError<ProviderDestinationUnreadable>()(
+  "ProviderDestinationUnreadable",
+  { value: Schema.Literals(["resource", "region"]) }
+) {
+  readonly code = "provider_destination_unreadable";
+  readonly status = 409;
+  override get message() {
+    return `Patchy can't read which ${this.value} this provider calls, so Replace key can't keep it. Connect it as a new provider and move its roles there.`;
+  }
+}
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
 export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>()(
   "RoleKindUnsupported",
@@ -527,6 +541,7 @@ export type ConnectionError =
   | RoleKindUnsupported
   | ModelNotServed
   | ProviderDestinationFixed
+  | ProviderDestinationUnreadable
   | InvalidProviderCredentials
   | CredentialKeys.CredentialError
   | PostgresSource.SourceError

@@ -314,29 +314,40 @@ const decodeBedrockFields = Schema.decodeUnknownOption(Schema.fromJsonString(Bed
 /** Where a provider's calls go besides its key: an Azure OpenAI resource or a Bedrock region. */
 export interface Destination {
   readonly value: "resource" | "region";
-  readonly name: string;
+  /** Its name; undefined where the stored credentials don't say, which Replace key refuses. */
+  readonly name: string | undefined;
 }
+
+// Read as stored, by no rule of today's form: a name an older release took is still the one kept.
+const readResource = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ resource: Schema.NonEmptyString }))
+);
+const readRegion = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ region: Schema.NonEmptyString }))
+);
 
 /**
  * Where a provider's credentials send its roles' input, which Replace key keeps: a new key would
  * otherwise move it to another resource or region without anyone choosing that. None for a
- * provider whose key alone decides, and for credentials not in its form.
+ * provider whose key alone decides; for one whose credentials don't say, a destination without
+ * a name, never none.
  */
 export const destinationOf = (
   provider: Provider,
   credentials: Redacted.Redacted<string>
 ): Destination | undefined => {
+  const stored = Redacted.value(credentials);
   switch (provider) {
     case "azure-openai":
-      return Option.match(readAzureCredentials(credentials), {
-        onNone: () => undefined,
-        onSome: (read) => ({ value: "resource", name: read.resource })
-      });
+      return {
+        value: "resource",
+        name: Option.getOrUndefined(Option.map(readResource(stored), (read) => read.resource))
+      };
     case "bedrock":
-      return Option.match(readBedrockCredentials(credentials), {
-        onNone: () => undefined,
-        onSome: (read) => ({ value: "region", name: read.region })
-      });
+      return {
+        value: "region",
+        name: Option.getOrUndefined(Option.map(readRegion(stored), (read) => read.region))
+      };
     default:
       return undefined;
   }

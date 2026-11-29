@@ -22,8 +22,9 @@ import * as ModelsView from "./View.js";
  */
 
 /**
- * A page to read: the Models page, where `?connect` or `?<action>=<id>` opens a dialog over it, so
- * a host without Models answers those as it answers the page; or a provider's connect page.
+ * A page to read: the Models page, where `?<action>=<id>` opens a dialog over it and `?connect`
+ * shows the providers to connect instead, so a host without Models answers those as it answers
+ * the page; or a provider's connect page.
  */
 export type Target =
   { readonly kind: "index" } | { readonly kind: "connect"; readonly provider: Models.Provider };
@@ -463,15 +464,20 @@ const act = Effect.fn("ModelsPage.act")(function* (
       case "rotate": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
         if (provider === undefined) return yield* absent(viewer, id);
-        // Where its calls go isn't asked again: the new key is sealed with the one it has.
+        // Where its calls go isn't asked again: the new key is sealed with the one it has, and
+        // one whose stored credentials don't say can't be kept, so nothing is sealed.
         const destination = yield* store.providerDestination(viewer.company.id, id);
+        if (destination !== undefined && destination.name === undefined)
+          return yield* new ConnectionStore.ProviderDestinationUnreadable({
+            value: destination.value
+          });
         yield* store.changeModels(
           {
             ...input,
             change: {
               kind: "replaceKey",
               credentials: ProviderPage.pages[provider.integration].credentials(
-                destination === undefined
+                destination?.name === undefined
                   ? submitted
                   : { ...submitted, [destination.value]: destination.name }
               )

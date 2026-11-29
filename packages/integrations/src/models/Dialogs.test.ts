@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ConnectionStore from "../ConnectionStore.js";
+import * as CredentialKeys from "../CredentialKeys.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
 import * as Models from "./Models.js";
@@ -170,6 +171,98 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
             `bedrock ${bedrock.credentialRevision + 1}`,
             `openai ${openai.credentialRevision}`
           ]
+        );
+      })
+  );
+
+  it.effect(
+    "Replace key keeps a destination stored in an older form, and refuses one it can't read",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, azure } = yield* setup("dialogs-older");
+        const sql = yield* SqlClient.SqlClient;
+        const keys = yield* CredentialKeys.CredentialKeys;
+        const key = {
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        };
+        const bedrock = (handle?: string) =>
+          store.connectProvider({
+            ...who,
+            provider: "bedrock",
+            ...(handle === undefined ? {} : { handle }),
+            credentials: Models.bedrockCredentials({ region: "eu-west-1", ...key })
+          });
+        /** Seals `credentials` as a provider's, as a release before this one may have. */
+        const reseal = Effect.fn(function* (
+          provider: ConnectionStore.ModelProvider,
+          credentials: string
+        ) {
+          const sealed = yield* keys.encrypt(
+            { companyId: who.companyId, id: provider.id, integration: provider.integration },
+            Redacted.make(credentials)
+          );
+          yield* sql`UPDATE connections SET credentials = ${sealed.credentials},
+            key_id = ${sealed.keyId} WHERE id = ${provider.id}`;
+        });
+        const older = yield* bedrock();
+        const unread = yield* bedrock("unread");
+        yield* reseal(older, JSON.stringify({ region: "cn-north-1", ...key }));
+        yield* reseal(unread, JSON.stringify(key));
+        yield* reseal(azure, "azure-key-alone");
+        // A region today's form doesn't take is still the one it keeps.
+        const drawn = dialogOf((yield* Pages.read(dialog(older.id, "rotate"), owner.user)).html);
+        assert.include(drawn, "<dt>Region</dt><dd><code>cn-north-1</code></dd>");
+        const moved = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: older.id,
+            change: {
+              kind: "replaceKey",
+              credentials: Models.bedrockCredentials({ region: "eu-west-1", ...key })
+            }
+          })
+        );
+        assert.deepInclude(moved, {
+          _tag: "ProviderDestinationFixed",
+          value: "region",
+          name: "cn-north-1"
+        });
+        // Where calls go can't be read: Replace key refuses, and says to connect a new provider.
+        for (const [provider, value, fields, credentials] of [
+          [
+            unread,
+            "region",
+            key,
+            Models.bedrockCredentials({ region: "eu-west-1", ...key })
+          ],
+          [
+            azure,
+            "resource",
+            { key: "azure-next" },
+            Models.azureCredentials({ resource: "juniper-ai", key: "azure-next" })
+          ]
+        ] as const) {
+          const asked = dialogOf(
+            (yield* Pages.read(dialog(provider.id, "rotate"), owner.user)).html
+          );
+          assert.include(asked, `can't read which ${value} this provider calls`);
+          assert.include(asked, "Connect it as a new provider and move its roles there.");
+          assert.notInclude(asked, 'name="key"');
+          assert.notInclude(asked, 'name="secretAccessKey"');
+          const posted = yield* submit(record(provider.id, "rotate"), owner, fields);
+          assert.strictEqual(posted.status, 409, provider.integration);
+          assert.include(posted.html, "provider_destination_unreadable");
+          const refused = yield* Effect.flip(
+            store.changeModels({ ...who, id: provider.id, change: { kind: "replaceKey", credentials } })
+          );
+          assert.deepInclude(refused, { _tag: "ProviderDestinationUnreadable", value });
+        }
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId))
+            .filter((item) => [older.id, unread.id, azure.id].includes(item.id))
+            .map((item) => item.credentialRevision),
+          [azure.credentialRevision, older.credentialRevision, unread.credentialRevision]
         );
       })
   );
