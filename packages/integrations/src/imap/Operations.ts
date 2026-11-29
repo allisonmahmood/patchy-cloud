@@ -811,7 +811,12 @@ export const makeHandlers = Effect.gen(function* () {
         rowCount: download.recent.rows,
         bytes: download.recent.bytes,
         connectionId: (args, binding) => {
-          if (!Predicate.isObject(args) || typeof args.connection !== "string") return null;
+          if (
+            !Predicate.isObject(args) ||
+            typeof args.connection !== "string" ||
+            !Object.hasOwn(binding.manifest.uses, args.connection)
+          )
+            return null;
           const declaration = binding.manifest.uses[args.connection];
           return declaration?.kind === "imap" ? declaration.id : null;
         },
