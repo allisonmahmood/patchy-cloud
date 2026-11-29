@@ -8,7 +8,8 @@
  * answer that looks complete is never returned as a success.
  *
  * Each adapter brings its provider's client and a `Reading`: how its 2xx answers are read, what
- * they say was counted, and which refusals are a spending limit. The rest is the same for all.
+ * they say was counted, which refusals are a spending limit, and, where the provider's own fields
+ * say otherwise than a refusal's status, what it is. The rest is the same for all.
  */
 import type { ModelUsage } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
@@ -63,10 +64,21 @@ export interface Reading<A> {
   readonly envelope: (body: string) => A | undefined;
   /** What the provider counted, from that reading; unknown counts are null. */
   readonly usage: (envelope: A | undefined) => ModelUsage;
-  /** A refusal's body as the provider documents it, read leniently from its own fields. */
-  readonly refusal: (body: string) => Refusal;
+  /**
+   * A refusal as the provider documents it, read leniently from its own fields: its body, and
+   * its headers for a provider that names the refusal there.
+   */
+  readonly refusal: (body: string, headers: Readonly<Record<string, string>>) => Refusal;
   /** Whether a refusal is the account's credit, spend or usage limit, which waiting doesn't clear. */
   readonly quota: (status: number, error: Wire<unknown, A>["error"]) => boolean;
+  /**
+   * What a refusal is where the provider's own fields say otherwise than its status would: its
+   * key or permissions, its rate, or its own failure. Undefined, or left out, goes by the status.
+   */
+  readonly reads?: (
+    status: number,
+    error: Wire<unknown, A>["error"]
+  ) => "key" | "requests" | "provider" | undefined;
 }
 
 /** A token count as the provider said it, or null when it didn't say one Patchy can read. */
@@ -199,7 +211,7 @@ const collect = <E, A>(
     else {
       const retry = retryAfter(response.headers["retry-after"], yield* Clock.currentTimeMillis);
       if (retry !== undefined) wire.retryAfter = retry;
-      wire.error = reading.refusal(decoded);
+      wire.error = reading.refusal(decoded, response.headers);
     }
     return HttpClientResponse.fromWeb(
       response.request,
@@ -211,16 +223,38 @@ const collect = <E, A>(
   });
 
 /**
+ * The caller's final check, answering the credentials it approved, which are the ones sent, or
+ * none when it refused, its refusal kept in the wire for the call's outcome. Interrupted or a
+ * defect, the call ends with no refusal to keep, and nothing was sent.
+ */
+export const check = <E, A>(wire: Wire<E, A>, dispatch: Source.Dispatch<E>) =>
+  Effect.gen(function* () {
+    const checked = yield* Effect.exit(dispatch.beforeSend);
+    if (Exit.isSuccess(checked)) return Option.some(checked.value);
+    const error = Cause.findErrorOption(checked.cause);
+    if (Option.isNone(error)) return yield* Effect.orDie(Effect.failCause(checked.cause));
+    wire.refused = error.value;
+    return Option.none<Redacted.Redacted<string>>();
+  });
+
+/**
  * The provider client's `transformClient`. Before dispatch: the bound on the request, the
  * caller's final check, which answers the key to send, then the floor on what is left of the
  * action, so a check that takes long can't send late. The key goes as a bearer token, the one
- * credential. Each request is owned by a scope that spans its answer's reading and aborts it on
- * the way out, so a stalled or oversized body never outlives the call or its permits. The
- * answer, a refusal's body included, which arrives as a failure holding an unread body after the
- * client's status filter, is read under its bound.
+ * credential. With `signed`, the provider's client has already signed the request with what the
+ * final check answered (`check`, run by the adapter once the request is prepared), so only the
+ * bound and the floor are checked here, after the signing. Each request is owned by a scope that
+ * spans its answer's reading and aborts it on the way out, so a stalled or oversized body never
+ * outlives the call or its permits. The answer, a refusal's body included, which arrives as a
+ * failure holding an unread body after the client's status filter, is read under its bound.
  */
 export const guarded =
-  <E, A>(wire: Wire<E, A>, dispatch: Source.Dispatch<E>, reading: Reading<A>) =>
+  <E, A>(
+    wire: Wire<E, A>,
+    dispatch: Source.Dispatch<E>,
+    reading: Reading<A>,
+    credential: "bearer" | "signed" = "bearer"
+  ) =>
   (client: HttpClient.HttpClient): HttpClient.HttpClient =>
     client.pipe(
       HttpClient.mapRequestEffect((request) =>
@@ -230,20 +264,20 @@ export const guarded =
             wire.refused = new Errors.TooLarge({ limitId: "models.request.bytes" });
             return yield* Effect.fail(withheld(request));
           }
-          const checked = yield* Effect.exit(dispatch.beforeSend);
-          if (Exit.isFailure(checked)) {
-            const error = Cause.findErrorOption(checked.cause);
-            // Interrupted or a defect: no refusal to keep, and nothing was sent.
-            if (Option.isNone(error)) return yield* Effect.orDie(Effect.failCause(checked.cause));
-            wire.refused = error.value;
-            return yield* Effect.fail(withheld(request));
+          let key: Redacted.Redacted<string> | undefined;
+          if (credential === "bearer") {
+            const checked = yield* check(wire, dispatch);
+            if (Option.isNone(checked)) return yield* Effect.fail(withheld(request));
+            key = checked.value;
           }
           const left = dispatch.deadline - (yield* Clock.currentTimeMillis);
           if (left < FLOOR_MS) {
             wire.refused = new Errors.Timeout({ sent: false, milliseconds: Math.max(0, left) });
             return yield* Effect.fail(withheld(request));
           }
-          return HttpClientRequest.bearerToken(request, Redacted.value(checked.value));
+          return key === undefined
+            ? request
+            : HttpClientRequest.bearerToken(request, Redacted.value(key));
         })
       ),
       HttpClient.withScope,
@@ -336,21 +370,23 @@ const byStatus = <A>(
   const upstream = { upstreamStatus: status };
   const redacted = Redacted.make(cause);
   if (reading.quota(status, wire.error)) return new Errors.RateLimited({ limit: "quota" });
-  if (status === 401 || status === 403)
+  const read = reading.reads?.(status, wire.error);
+  if (read === "key" || (read === undefined && (status === 401 || status === 403)))
     return new Errors.Unavailable({ reason: "key", sent: true, ...upstream, cause: redacted });
-  if (status === 429)
+  if (read === "requests" || (read === undefined && status === 429))
     return new Errors.RateLimited({
       limit: "requests",
       ...(wire.retryAfter === undefined ? {} : { retryAfterSeconds: wire.retryAfter })
     });
-  if (status >= 400 && status < 500)
+  if (read === undefined && status >= 400 && status < 500)
     return new Errors.InvalidRequest({
       reason: "provider",
       sent: true,
       ...upstream,
       cause: redacted
     });
-  // A redirect, never followed, and every server failure.
+  // A redirect, never followed, every server failure, and a refusal the provider's own fields
+  // say is its failure.
   return new Errors.Unavailable({
     reason: "provider",
     sent: true,
@@ -423,3 +459,11 @@ const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
  */
 export const inputText = (input: typeof Schema.Json.Type) =>
   typeof input === "string" ? input : encodeJson(input);
+
+const encodeSchema = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+/**
+ * What a model is asked, as instructions of its own, when a typed output doesn't go as the
+ * provider's own structured output: one JSON object matching the output's JSON Schema.
+ */
+export const askForJson = (jsonSchema: unknown) =>
+  `Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ${encodeSchema(jsonSchema)}`;
