@@ -179,8 +179,9 @@ const Inbox = Schema.Struct({
   created_at: Schema.String
 });
 const decodeInbox = Schema.decodeUnknownOption(Inbox);
-/** The address before its `@`, lowercased, on any domain. */
-const localPart = (address: string) => address.slice(0, address.lastIndexOf("@")).toLowerCase();
+/** The address before its `@`, lowercased, on any domain; empty, so never run-tagged, without one. */
+const localPart = (address: string) =>
+  address.slice(0, Math.max(0, address.lastIndexOf("@"))).toLowerCase();
 const domain = (address: string) => address.slice(address.lastIndexOf("@") + 1);
 const Inboxes = Schema.Struct({
   data: Schema.Array(Schema.Unknown),
