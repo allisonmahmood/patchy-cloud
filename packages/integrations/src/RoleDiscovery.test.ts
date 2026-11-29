@@ -15,6 +15,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ConnectionsApi from "./ConnectionsApi.js";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as PidgeonSource from "./pidgeon/Source.js";
+import * as IntegrationsQuery from "./test/integrationsQuery.js";
 import * as Pages from "./test/pages.js";
 import * as Release45 from "./test/release45Connections.js";
 import * as SqlConnectionStore from "./SqlConnectionStore.js";
@@ -145,7 +146,7 @@ it.layer(layer)("model roles in discovery", (it) => {
   );
 
   it.effect(
-    "answer a role's detail only to a caller that decodes models, as a CLI from before Models gets a 404",
+    "answer a role's detail only to a caller that decodes models, so any other gets an unknown handle's 404",
     () =>
       Effect.gen(function* () {
         const { owner, member, writer } = yield* setup("roles-detail");
@@ -157,45 +158,70 @@ it.layer(layer)("model roles in discovery", (it) => {
             'warehouse', 'The warehouse', 'company', 'connected',
             ${JSON.stringify({ host: "db.example", port: 5432, database: "sales", role: "reader" })},
             'sealed', 'key', 1, 1, ${owner.user.id})`;
+        /** A detail lookup's status and body, by `client`, naming `decodes` or nothing. */
+        const detail = (client: Client, integration: string, handle: string, decodes?: string) =>
+          Effect.gen(function* () {
+            const response = yield* client.getIntegrationConnection({
+              params: { integration, handle },
+              query: decodes === undefined ? {} : { integrations: decodes },
+              responseMode: "response-only"
+            });
+            return { status: response.status, body: yield* response.json };
+          });
+        // The 404 a role that isn't there gets, to a caller that decodes roles.
+        const unknown = yield* api(owner.user, (client) =>
+          detail(client, "models", "nobody", decodable)
+        );
+        assert.strictEqual(unknown.status, 404);
         yield* api(owner.user, (client) =>
           Effect.gen(function* () {
-            const detail = (integration: string, handle: string, decodes?: string) =>
-              client.getIntegrationConnection({
-                params: { integration, handle },
-                query: decodes === undefined ? {} : { integrations: decodes },
-                responseMode: "response-only"
-              });
-            const named = yield* detail("models", "triage", decodable);
+            const named = yield* detail(client, "models", "triage", decodable);
             assert.strictEqual(named.status, 200);
-            assert.deepInclude(yield* named.json, {
+            assert.deepInclude(named.body, {
               integration: "models",
               handle: "triage",
               status: "connected"
             });
             // Release 45's CLI names nothing here, and decodes no role; a newer one that leaves
-            // out models is the same. Each gets the 404 an unknown handle gets.
-            const unknown = yield* detail("models", "nobody");
-            const unknownBody = yield* unknown.json;
-            for (const decodes of [undefined, Release45.integrations.join(",")]) {
-              const older = yield* detail("models", "triage", decodes);
-              assert.strictEqual(older.status, 404, String(decodes));
-              assert.deepStrictEqual(yield* older.json, unknownBody);
-            }
+            // out models is the same. Each gets the 404 a role that isn't there gets.
+            for (const decodes of [undefined, Release45.integrations.join(",")])
+              assert.deepStrictEqual(
+                yield* detail(client, "models", "triage", decodes),
+                unknown,
+                String(decodes)
+              );
             // Every other integration answers as before, whatever the caller names.
-            const warehouse = yield* detail("postgres", "warehouse");
+            const warehouse = yield* detail(client, "postgres", "warehouse");
             assert.strictEqual(warehouse.status, 200);
-            yield* decodeOlderDetail(yield* warehouse.json);
+            yield* decodeOlderDetail(warehouse.body);
           })
         );
-        // A role outside the caller's audience is as unknown as one that isn't there.
+        // A value that isn't one valid list names nothing and refuses nothing: the role is
+        // unknown to it, and every other integration answers as it does when nothing is named.
+        const minted = yield* (yield* MachineTokens.MachineTokens).mint({
+          userId: owner.user.id,
+          name: "Raw"
+        });
+        const plain = yield* api(owner.user, (client) => detail(client, "postgres", "warehouse"));
+        for (const values of IntegrationsQuery.malformed) {
+          const raw = yield* HttpApiTest.groups(PatchyApi, ["connections"]).pipe(
+            Effect.provide(IntegrationsQuery.rawIntegrations(minted.token, values))
+          );
+          assert.deepStrictEqual(yield* detail(raw, "models", "triage"), unknown, values.join("&"));
+          assert.deepStrictEqual(
+            yield* detail(raw, "postgres", "warehouse"),
+            plain,
+            values.join("&")
+          );
+        }
+        // To a caller who decodes roles, one outside their audience is as unknown as one that
+        // isn't there.
         yield* api(member, (client) =>
           Effect.gen(function* () {
-            const outside = yield* client.getIntegrationConnection({
-              params: { integration: "models", handle: writer.handle },
-              query: { integrations: decodable },
-              responseMode: "response-only"
-            });
+            const outside = yield* detail(client, "models", writer.handle, decodable);
+            const missing = yield* detail(client, "models", "nobody", decodable);
             assert.strictEqual(outside.status, 404);
+            assert.deepStrictEqual(outside, missing);
           })
         );
       })

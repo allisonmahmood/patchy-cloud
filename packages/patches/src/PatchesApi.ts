@@ -21,6 +21,7 @@ import {
   Conflict,
   CurrentIdentity,
   decodeBody,
+  decodesIntegration,
   DescriptionRequest,
   ForceRequest,
   type MalformedBody,
@@ -299,10 +300,13 @@ const shareFailures = {
  * can read, so any other, such as a CLI from before Models, gets its words in a 400 every CLI
  * reads.
  */
-const guestsUnavailable = (error: GuestGrants.GuestsUnavailable, decodes: string | undefined) =>
+const guestsUnavailable = (
+  error: GuestGrants.GuestsUnavailable,
+  decodes: string | ReadonlyArray<string> | undefined
+) =>
   error.reason.code === "connection_blocked" &&
   error.reason.integration === "models" &&
-  !(decodes?.split(",").includes("models") ?? false)
+  !decodesIntegration(decodes, "models")
     ? Effect.succeed(refuse(BadRequest, { ok: false, error: error.message }))
     : shareFailures.GuestsUnavailable(error);
 

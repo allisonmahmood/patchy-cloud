@@ -3,6 +3,7 @@ import {
   Connections,
   ConnectionUnavailable,
   CurrentIdentity,
+  decodesIntegration,
   NotFound,
   PatchyApi,
   refuse
@@ -61,15 +62,18 @@ export const layer = HttpApiBuilder.group(PatchyApi, "connections", (handlers) =
     const connections = yield* ConnectionStore.ConnectionStore;
     // GitHub is offered only while its App is configured.
     const github = Option.isSome((yield* GithubSource.Source).app);
-    const detail = (integration: string, handle: string, decodes?: string) =>
+    const detail = (
+      integration: string,
+      handle: string,
+      decodes?: string | ReadonlyArray<string>
+    ) =>
       Effect.gen(function* () {
         const identity = yield* CurrentIdentity;
         // An integration it doesn't serve answers like an unknown handle, before any lookup, and
         // so does a role to a caller that can't read one, as a CLI from before Models.
         const known = connections.integrations.find(
           (name) =>
-            name === integration &&
-            (name !== "models" || (decodes?.split(",").includes("models") ?? false))
+            name === integration && (name !== "models" || decodesIntegration(decodes, "models"))
         );
         if (known === undefined)
           return yield* new ConnectionStore.ConnectionNotFound({

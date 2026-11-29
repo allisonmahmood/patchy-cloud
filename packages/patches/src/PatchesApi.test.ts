@@ -63,6 +63,7 @@ import * as Testing from "@patchy/sql/testing";
 import { ConnectionStore, SqlConnectionStore, PostgresSource } from "@patchy/integrations";
 import * as PostHogDouble from "../../integrations/src/test/posthog.js";
 import * as PidgeonTest from "../../integrations/src/test/pidgeon.js";
+import * as IntegrationsQuery from "../../integrations/src/test/integrationsQuery.js";
 import * as Release45 from "../../integrations/src/test/release45Connections.js";
 import * as Content from "./Content.js";
 import * as GuestGrants from "./GuestGrants.js";
@@ -79,6 +80,9 @@ const memoryStore = Layer.sync(ContentStore.ContentStore, () => Fixtures.memoryS
 const looks = Looks.layer.pipe(Layer.provide([NodeFileSystem.layer, NodePath.layer]));
 
 const client = Fixtures.ownRouter(HttpApiTest.groups(PatchyApi, ["patches"]));
+/** The patches API as `identity` calls it, with `integrations` set raw on every request. */
+const rawClient = (identity: Identity, integrations: ReadonlyArray<string>) =>
+  client.pipe(Effect.provide(IntegrationsQuery.rawIntegrations(identity.machine.id, integrations)));
 const decodeNotAdditive = Schema.decodeUnknownEffect(NotAdditive);
 const decodeAudienceRefused = Schema.decodeUnknownSync(AudienceRefused);
 const decodeCreated = Schema.decodeUnknownSync(PublishCreated);
@@ -3006,11 +3010,24 @@ it.layer(Layer.fresh(publishLayer))("Postgres declaration publishing", (it) => {
         responseMode: "response-only"
       });
       assert.strictEqual(refused.status, 422);
-      expect(yield* refused.json).toMatchObject({
+      const refusedBody = yield* refused.json;
+      expect(refusedBody).toMatchObject({
         ok: false,
         code: "guests_unavailable",
         reason: { code: "connection_blocked", integration: "postgres", handle: "guest-warehouse" }
       });
+      // A value that isn't one valid list names nothing and refuses nothing: the same answer.
+      for (const values of IntegrationsQuery.malformed) {
+        const raw = yield* rawClient(uploader, values);
+        const again = yield* raw.addGuest({
+          params: { patchId: created.patchId },
+          query: {},
+          payload: new GuestRequest({ email: guest.user.email }),
+          responseMode: "response-only"
+        });
+        assert.strictEqual(again.status, 422, values.join("&"));
+        assert.deepStrictEqual(yield* again.json, refusedBody);
+      }
       yield* (yield* GuestGrants.GuestGrants).grant({
         patchId: created.patchId,
         userId: guest.user.id,
@@ -3485,6 +3502,32 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
           assert.strictEqual(older.status, 400, String(decodes));
           const body = Schema.decodeUnknownSync(BadRequest)(yield* older.json);
           assert.include(body.error, words);
+        }
+        // A value that isn't one valid list names nothing, so it reads as an older CLI's request,
+        // and a patch with no connection is shared whatever the value.
+        const plain = yield* api.publish({
+          payload: yield* consumingRequest({
+            html: html("Plain sorter"),
+            manifest: { ...Fixtures.manifest, name: "plain-sorter" }
+          })
+        });
+        for (const values of IntegrationsQuery.malformed) {
+          const raw = yield* rawClient(uploader, values);
+          const blocked = yield* raw.addGuest({
+            params: { patchId: created.patchId },
+            query: {},
+            payload: new GuestRequest({ email: guest.user.email }),
+            responseMode: "response-only"
+          });
+          assert.strictEqual(blocked.status, 400, values.join("&"));
+          assert.include(Schema.decodeUnknownSync(BadRequest)(yield* blocked.json).error, words);
+          const shared = yield* raw.addGuest({
+            params: { patchId: plain.patchId },
+            query: {},
+            payload: new GuestRequest({ email: guest.user.email }),
+            responseMode: "response-only"
+          });
+          assert.strictEqual(shared.status, 200, values.join("&"));
         }
         assert.deepStrictEqual(
           (yield* api.listGuests({ params: { patchId: created.patchId } })).guests,

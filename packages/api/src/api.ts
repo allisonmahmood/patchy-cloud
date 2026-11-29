@@ -24,6 +24,7 @@ import {
   DeviceLoginPoll,
   DeviceLoginStarted,
   Identity,
+  IntegrationList,
   LoggedOut,
   NotFound,
   NameTaken,
@@ -182,13 +183,13 @@ const queryFlag = Schema.Literals(["", "true", "false"]).pipe(
   })
 );
 
+/** The integrations a caller decodes: the listing refuses a value that isn't one list. */
+const integrationsQuery = Schema.optionalKey(IntegrationList);
 /**
- * The integrations a caller decodes, comma-separated, such as `postgres,posthog`: what a route
- * answers about a connection is limited to them, so an older CLI never gets one it can't read.
+ * The same, on a route that answered before callers named any: any value, so no existing request
+ * is refused for it, of which only a valid list opts a caller in (`decodesIntegration`).
  */
-const integrationsQuery = Schema.optionalKey(
-  Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:,[a-z0-9]+)*$/), Schema.isMaxLength(200))
-);
+const decodesQuery = Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)]));
 
 /** The route's paragraph in `docs/API.md`. */
 const describe = (description: string) => OpenApi.annotations({ description });
@@ -584,7 +585,7 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
     ),
     HttpApiEndpoint.post("addGuest", "/patches/:patchId/guests", {
       params: patchParams,
-      query: { integrations: integrationsQuery },
+      query: { integrations: decodesQuery },
       payload: GuestRequest,
       success: GuestShared,
       error: [...ownerRouteErrors, NotOnPatchy, AlreadyMember, GuestsUnavailable, PayloadTooLarge]
@@ -598,8 +599,9 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
           '422 `guests_unavailable` with `reason`: `{ code: "tier", tier }`, ' +
           '`{ code: "shared_source", kind, alias }` or `{ code: "connection_blocked", integration, handle }`. ' +
           "A model role's `connection_blocked` goes only to a caller whose integrations, named as " +
-          "on the connections listing, include `models`; any other, such as a CLI from before " +
-          "Models, which names none, gets the same words as a 400 every CLI reads. " +
+          "on the connections listing, include `models`; any other, such as a CLI that doesn't " +
+          "name `models`, gets the same words as a 400 every CLI reads. Any other integrations " +
+          "value, a repeated key or one past 200 characters included, names none and refuses nothing. " +
           "A retired or deleted patch answers `wrong_state`; a same-company non-owner answers 403 `not_owner`. " +
           "The JSON body is bounded at 1.5 MiB; an oversized declared body answers 413."
       )
@@ -732,7 +734,7 @@ export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLeve
     ),
     HttpApiEndpoint.get("getIntegrationConnection", "/connections/:integration/:handle", {
       params: { integration: Schema.String, handle: Schema.String },
-      query: { integrations: integrationsQuery },
+      query: { integrations: decodesQuery },
       success: ConnectionDetail,
       error: [ConnectionUnavailable, ...protectedErrors]
     }).annotateMerge(
@@ -743,7 +745,9 @@ export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLeve
           "empty database. Unknown integrations, unknown handles and another company's connections " +
           "answer the same 404, and so does a model role while the host's Models switch is off, " +
           "outside the caller's audience, or to a caller whose integrations, named as on the " +
-          "listing, leave out `models`, such as a CLI from before Models, which names none. " +
+          "listing, leave out `models`, such as a CLI that doesn't name `models`. Any other " +
+          "integrations value, a repeated key or one past 200 characters included, names none " +
+          "and refuses nothing. " +
           "A model role reads disconnected while it or its provider is paused. Never returns " +
           "credentials or business rows. Responses are private, no-store."
       )
