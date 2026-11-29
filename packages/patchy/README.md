@@ -1558,7 +1558,9 @@ guests can't open the patch's current version, and `wrong_state` for a retired
 or deleted patch. `reason.code` is `tier` (with `tier`), `shared_source` (with
 `kind` and `alias`, another patch's shared table or store) or
 `connection_blocked` (with `integration` and `handle`, a connection an admin
-blocked guests from), and the text says how to let them in.
+blocked guests from), and the text says how to let them in. `--add` names the
+integrations the CLI decodes, so an instance names a model role in `reason` only to a
+CLI that decodes one; to an older one it answers the same words as a 400.
 
 Only the current version of a public patch is public; older versions stay behind the company door. Read company pages through the user's signed-in browser. The current public version has `Cache-Control: public, max-age=60` at both `/<company>/<name>` and `/<company>/<name>/~v/<current n>`. Older versions, and all versions after changing to company, have origin responses of `private, no-store` and answer 401 to a cookie-free fetch. A previously cached public copy may remain reachable for up to 60 seconds; already downloaded copies cannot be recalled.
 

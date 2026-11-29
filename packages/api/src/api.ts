@@ -182,6 +182,14 @@ const queryFlag = Schema.Literals(["", "true", "false"]).pipe(
   })
 );
 
+/**
+ * The integrations a caller decodes, comma-separated, such as `postgres,posthog`: what a route
+ * answers about a connection is limited to them, so an older CLI never gets one it can't read.
+ */
+const integrationsQuery = Schema.optionalKey(
+  Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:,[a-z0-9]+)*$/), Schema.isMaxLength(200))
+);
+
 /** The route's paragraph in `docs/API.md`. */
 const describe = (description: string) => OpenApi.annotations({ description });
 
@@ -576,6 +584,7 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
     ),
     HttpApiEndpoint.post("addGuest", "/patches/:patchId/guests", {
       params: patchParams,
+      query: { integrations: integrationsQuery },
       payload: GuestRequest,
       success: GuestShared,
       error: [...ownerRouteErrors, NotOnPatchy, AlreadyMember, GuestsUnavailable, PayloadTooLarge]
@@ -588,6 +597,9 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
           "the patch's own company answers 409 `already_member`. A version guests can't open answers " +
           '422 `guests_unavailable` with `reason`: `{ code: "tier", tier }`, ' +
           '`{ code: "shared_source", kind, alias }` or `{ code: "connection_blocked", integration, handle }`. ' +
+          "A model role's `connection_blocked` goes only to a caller whose integrations, named as " +
+          "on the connections listing, include `models`; any other, such as a CLI from before " +
+          "Models, which names none, gets the same words as a 400 every CLI reads. " +
           "A retired or deleted patch answers `wrong_state`; a same-company non-owner answers 403 `not_owner`. " +
           "The JSON body is bounded at 1.5 MiB; an oversized declared body answers 413."
       )
@@ -683,11 +695,6 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
   )
   .middleware(Authorization)
   .prefix("/api") {}
-
-/** The integrations a caller decodes, comma-separated, such as `postgres,posthog`. */
-const integrationsQuery = Schema.optionalKey(
-  Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:,[a-z0-9]+)*$/), Schema.isMaxLength(200))
-);
 
 export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLevel: true })
   .add(

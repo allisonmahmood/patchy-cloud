@@ -718,7 +718,9 @@ account (a deactivated one answers the same), `already_member` for someone in th
 patch's company and `guests_unavailable` with `reason` (`tier`, `shared_source`
 or `connection_blocked`, with its source) when guests can't open the current
 version; a retired or deleted patch is `wrong_state`, never 404. Each is
-`rejected`, exit 2. The portal's Share dialog makes the same checks for the
+`rejected`, exit 2. `--add` names the integrations the CLI decodes, so a
+`connection_blocked` naming a model role reaches only a CLI that decodes one; a
+CLI from before Models gets its words as a 400, still `rejected`. The portal's Share dialog makes the same checks for the
 owner or an admin; the CLI's machine tokens are the owner's alone.
 
 Inside a published repo, untargeted share, retire, delete, restore, rollback and

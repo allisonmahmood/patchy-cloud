@@ -293,6 +293,19 @@ const shareFailures = {
   ConnectionStorageFailed: Effect.die
 };
 
+/**
+ * Guests can't open the patch, as the wire names the reason, to a caller that decodes it. A model
+ * role's `connection_blocked` names an integration only a caller that says it decodes `models`
+ * can read, so any other, such as a CLI from before Models, gets its words in a 400 every CLI
+ * reads.
+ */
+const guestsUnavailable = (error: GuestGrants.GuestsUnavailable, decodes: string | undefined) =>
+  error.reason.code === "connection_blocked" &&
+  error.reason.integration === "models" &&
+  !(decodes?.split(",").includes("models") ?? false)
+    ? Effect.succeed(refuse(BadRequest, { ok: false, error: error.message }))
+    : shareFailures.GuestsUnavailable(error);
+
 /** A log page stops before passing this many bytes, so one noisy patch can't flood an agent. */
 const LOG_PAGE_BYTES = 2 * 1024 * 1024;
 
@@ -1295,7 +1308,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
           });
         })
       )
-      .handleRaw("addGuest", ({ params }) =>
+      .handleRaw("addGuest", ({ params, query }) =>
         Effect.gen(function* () {
           const identity = yield* CurrentIdentity;
           const payload = yield* readBody(maxShareBodyBytes).pipe(
@@ -1309,7 +1322,13 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
               actor: { userId: identity.user.id, admin: false },
               email: payload.email
             })
-            .pipe(Effect.catchTags({ ...managerFailures, ...shareFailures }));
+            .pipe(
+              Effect.catchTags({
+                ...managerFailures,
+                ...shareFailures,
+                GuestsUnavailable: (error) => guestsUnavailable(error, query.integrations)
+              })
+            );
           if (HttpServerResponse.isHttpServerResponse(shared)) return shared;
           yield* WideEvents.enrich(Patches.eventFields(shared.patch));
           return new GuestShared({
