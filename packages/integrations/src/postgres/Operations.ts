@@ -1,14 +1,20 @@
 import { Buffer } from "node:buffer";
 import {
+  PostgresDelete,
+  PostgresExecute,
   PostgresGet,
   PostgresGetMany,
+  PostgresInsert,
   PostgresKeyRows,
   PostgresList,
   PostgresPage,
   PostgresParameter,
   PostgresQuery,
   PostgresRelation,
-  PostgresRows
+  PostgresRows,
+  PostgresUpdate,
+  PostgresWritten,
+  type PostgresShape
 } from "@patchy/api";
 import type { PostgresDeclaration } from "@patchy/api";
 import { Binding, Runtime } from "@patchy/runtime/core";
@@ -28,7 +34,13 @@ import {
   surface,
   typeMapping
 } from "./Mapping.js";
-import type { Column, Relation, Snapshot } from "@patchy/api/postgres-snapshot";
+import {
+  accessOf,
+  allows,
+  type Column,
+  type Relation,
+  type Snapshot
+} from "@patchy/api/postgres-snapshot";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "PostgresConnectionNotDeclared",
@@ -573,6 +585,56 @@ const getMany = operation({
   })
 });
 
+/** A query's rows read through the shape its caller declared, as `query` and `execute` return them. */
+const shapedRows = Effect.fn("PostgresOperations.shapedRows")(function* (
+  result: Execution.QueryResult,
+  declared: typeof PostgresShape.Type
+) {
+  const indices = yield* checkFields(result, Object.keys(declared));
+  for (const [name, shape] of Object.entries(declared)) {
+    const oid = result.fields[indices.get(name)!]!.dataTypeID;
+    if (!queryTypeCompatible(shape.kind, oid))
+      return yield* new ShapeMismatch({ column: name, reason: "type" });
+  }
+  const rows: Row[] = [];
+  for (const source of result.rows) {
+    if (source.length !== result.fields.length)
+      return yield* new ShapeMismatch({ column: "", reason: "row_width" });
+    const row: Row = {};
+    for (const [name, shape] of Object.entries(declared)) {
+      const index = indices.get(name)!;
+      const raw = source[index];
+      if (raw === null) {
+        if (shape.optional !== true)
+          return yield* new ShapeMismatch({ column: name, reason: "null" });
+        Object.defineProperty(row, name, { value: null, enumerable: true });
+        continue;
+      }
+      const value =
+        shape.kind === "timestamp"
+          ? normalizeTimestamp(raw, result.fields[index]!.dataTypeID === 1184)
+          : raw;
+      const valid =
+        shape.kind === "text"
+          ? typeof value === "string"
+          : shape.kind === "integer"
+            ? typeof value === "number" && Number.isSafeInteger(value)
+            : shape.kind === "number"
+              ? typeof value === "number" && Number.isFinite(value)
+              : shape.kind === "boolean"
+                ? typeof value === "boolean"
+                : shape.kind === "timestamp"
+                  ? value !== undefined
+                  : isJson(value);
+      if (!valid || !isJson(value))
+        return yield* new ShapeMismatch({ column: name, reason: "value" });
+      Object.defineProperty(row, name, { value, enumerable: true });
+    }
+    rows.push(row);
+  }
+  return rows;
+});
+
 const query = operation({
   input: PostgresQuery,
   output: PostgresRows,
@@ -580,53 +642,280 @@ const query = operation({
   run: Effect.fn("PostgresOperations.query")(function* (args: typeof PostgresQuery.Type) {
     const resolved = yield* resolve(args.connection);
     const result = yield* execute(resolved, args.sql, args.params);
-    const indices = yield* checkFields(result, Object.keys(args.shape));
-    for (const [name, shape] of Object.entries(args.shape)) {
-      const oid = result.fields[indices.get(name)!]!.dataTypeID;
-      if (!queryTypeCompatible(shape.kind, oid))
-        return yield* new ShapeMismatch({ column: name, reason: "type" });
-    }
-    const rows: Row[] = [];
-    for (const source of result.rows) {
-      if (source.length !== result.fields.length)
-        return yield* new ShapeMismatch({ column: "", reason: "row_width" });
-      const row: Row = {};
-      for (const [name, shape] of Object.entries(args.shape)) {
-        const index = indices.get(name)!;
-        const raw = source[index];
-        if (raw === null) {
-          if (shape.optional !== true)
-            return yield* new ShapeMismatch({ column: name, reason: "null" });
-          Object.defineProperty(row, name, { value: null, enumerable: true });
-          continue;
-        }
-        const value =
-          shape.kind === "timestamp"
-            ? normalizeTimestamp(raw, result.fields[index]!.dataTypeID === 1184)
-            : raw;
-        const valid =
-          shape.kind === "text"
-            ? typeof value === "string"
-            : shape.kind === "integer"
-              ? typeof value === "number" && Number.isSafeInteger(value)
-              : shape.kind === "number"
-                ? typeof value === "number" && Number.isFinite(value)
-                : shape.kind === "boolean"
-                  ? typeof value === "boolean"
-                  : shape.kind === "timestamp"
-                    ? value !== undefined
-                    : isJson(value);
-        if (!valid || !isJson(value))
-          return yield* new ShapeMismatch({ column: name, reason: "value" });
-        Object.defineProperty(row, name, { value, enumerable: true });
-      }
-      rows.push(row);
-    }
-    return yield* checkedBytes({ ok: true as const, rows });
+    return yield* checkedBytes({ ok: true as const, rows: yield* shapedRows(result, args.shape) });
   })
 });
 
-export const operations = { list, get, getMany, query };
+// ---------- writes ----------
+
+const WriteErrors = Schema.Union([Errors, Execution.WriteFailed]);
+
+/**
+ * The connection's current setting, once the call holds its backend: a write runs only while it
+ * still allows what the write needs, whatever the snapshot allowed when the patch was published.
+ */
+const accessRecheck = Effect.fn("PostgresOperations.accessRecheck")(function* (
+  resolved: Resolved,
+  needs: "write" | "sql"
+) {
+  const connection = yield* (yield* ConnectionStore.ConnectionStore)
+    .get(resolved.binding.companyId, resolved.declaration.id)
+    .pipe(
+      Effect.mapError((cause) =>
+        cause._tag === "ConnectionNotFound"
+          ? new Runtime.AccessDenied({ cause })
+          : new Runtime.SourceUnavailable({ cause })
+      )
+    );
+  if (connection.integration !== "postgres" || !allows(connection.display.access ?? "read", needs))
+    return yield* new Execution.ReadOnlyConnection({ handle: resolved.declaration.handle, needs });
+});
+
+/** Who a typed write is for, as audit triggers read it: the viewer's email, else their id. */
+const actorOf = (binding: Binding.Binding["Service"]) =>
+  binding.identity === null ? undefined : binding.identity.user.email || binding.identity.user.id;
+
+/** A write through the declared connection, rechecked as reads are and against its access now. */
+const write = Effect.fn("PostgresOperations.write")(function* <A, E extends Runtime.RuntimeError>(
+  resolved: Resolved,
+  needs: "write" | "sql",
+  statement: Pick<
+    Execution.WriteInput,
+    "text" | "parameters" | "actor" | "maxAffected" | "summary"
+  >,
+  check: (result: Execution.WriteResult) => Effect.Effect<A, E>
+) {
+  const execution = yield* Execution.Execution;
+  const connections = yield* ConnectionStore.ConnectionStore;
+  return yield* execution.write(
+    {
+      ...statement,
+      companyId: resolved.binding.companyId,
+      declaration: resolved.declaration,
+      viewerId: resolved.binding.identity?.user.id ?? "",
+      recheck: connectionRecheck(resolved.binding, resolved.declaration.id).pipe(
+        Effect.andThen(accessRecheck(resolved, needs)),
+        Effect.provideService(ConnectionStore.ConnectionStore, connections)
+      )
+    },
+    check
+  );
+});
+
+/**
+ * A relation a typed write may change: keyed, in a snapshot at `write` access or more, whose role
+ * discovery saw holding the privilege the write needs.
+ */
+const writable = Effect.fn("PostgresOperations.writable")(function* (
+  alias: string,
+  requested: typeof PostgresRelation.Type,
+  privilege: "insert" | "update" | "delete"
+) {
+  const resolved = yield* resolveRelation(alias, requested, true);
+  if (!allows(accessOf(resolved.snapshot), "write"))
+    return yield* new Execution.ReadOnlyConnection({
+      handle: resolved.declaration.handle,
+      needs: "write"
+    });
+  if (resolved.relation.privileges?.[privilege] !== true)
+    return yield* new RelationUnknown({ relation: requested });
+  return resolved;
+});
+
+const isJsonColumn = (column: typeof Column.Type) =>
+  column.type.kind === "base" &&
+  column.type.baseSchema === "pg_catalog" &&
+  (column.type.baseName === "json" || column.type.baseName === "jsonb");
+/** A value as the column takes it: JSON travels as its text, arrays as arrays of scalars. */
+const parameterOf = (
+  column: typeof Column.Type,
+  value: typeof Schema.Json.Type
+): Parameter | undefined => {
+  if (value === null) return column.nullable ? null : undefined;
+  if (!validValue(column, value)) return undefined;
+  if (isJsonColumn(column)) return encodeJson(value);
+  if (column.type.kind === "array")
+    return Array.isArray(value) && value.every(isScalar) ? value : undefined;
+  return isScalar(value) ? value : undefined;
+};
+/** The WHERE of a write by key: every key column, by its own parameter. */
+const keyCondition = Effect.fn("PostgresOperations.keyCondition")(function* (
+  relation: typeof Relation.Type,
+  key: (typeof PostgresGet.Type)["key"],
+  parameters: Parameter[]
+) {
+  const names = relation.primaryKey!.columns;
+  if (Object.keys(key).length !== names.length || names.some((name) => !Object.hasOwn(key, name)))
+    return yield* new Runtime.InvalidRequest({});
+  const terms: string[] = [];
+  for (const name of names) {
+    const value = key[name]!;
+    const column = relation.columns.find((item) => item.name === name)!;
+    if (value === null || !validValue(column, value)) return yield* new Runtime.InvalidRequest({});
+    parameters.push(value);
+    terms.push(`${stored(name)} = $${parameters.length}`);
+  }
+  return terms.join(" AND ");
+});
+const tableOf = (relation: typeof Relation.Type) =>
+  `${quoteIdentifier(relation.schema)}.${quoteIdentifier(relation.name)}`;
+/** The row a typed write returns, read through the same projections as reads, before COMMIT. */
+const writtenRows = (relation: typeof Relation.Type) =>
+  Effect.fn("PostgresOperations.writtenRows")(function* (result: Execution.WriteResult) {
+    const rows = yield* mappedRows(result, relation.columns);
+    return yield* checkedBytes({
+      ok: true as const,
+      affected: result.affected,
+      rows: rows.filter((row) => row !== null)
+    });
+  });
+
+const insert = operation({
+  input: PostgresInsert,
+  output: PostgresWritten,
+  errors: WriteErrors,
+  run: Effect.fn("PostgresOperations.insert")(function* (args: typeof PostgresInsert.Type) {
+    const resolved = yield* writable(args.connection, args.relation, "insert");
+    const { relation } = resolved;
+    const columns = new Map(relation.columns.map((column) => [column.name, column]));
+    const names = Object.keys(args.row).sort();
+    const parameters: Parameter[] = [];
+    for (const name of names) {
+      const column = columns.get(name);
+      const value = column?.insertable === true ? parameterOf(column, args.row[name]!) : undefined;
+      if (value === undefined) return yield* new Runtime.InvalidRequest({});
+      parameters.push(value);
+    }
+    // A column the database won't fill must be given, as the generated insert type requires.
+    for (const column of relation.columns)
+      if (
+        column.insertable === true &&
+        !column.nullable &&
+        column.hasDefault !== true &&
+        column.identity === undefined &&
+        !Object.hasOwn(args.row, column.name)
+      )
+        return yield* new Runtime.InvalidRequest({});
+    const values =
+      names.length === 0
+        ? "DEFAULT VALUES"
+        : `(${names.map(quoteIdentifier).join(", ")}) VALUES (${names.map((_, index) => `$${index + 1}`).join(", ")})`;
+    return yield* write(
+      resolved,
+      "write",
+      {
+        text: `INSERT INTO ${tableOf(relation)} AS stored ${values} RETURNING ${projection(relation.columns)}`,
+        parameters,
+        actor: actorOf(resolved.binding),
+        maxAffected: 1,
+        summary: `insert ${tableOf(relation)}`
+      },
+      writtenRows(relation)
+    );
+  })
+});
+
+const update = operation({
+  input: PostgresUpdate,
+  output: PostgresWritten,
+  errors: WriteErrors,
+  run: Effect.fn("PostgresOperations.update")(function* (args: typeof PostgresUpdate.Type) {
+    const resolved = yield* writable(args.connection, args.relation, "update");
+    const { relation } = resolved;
+    const columns = new Map(relation.columns.map((column) => [column.name, column]));
+    const names = Object.keys(args.changes).sort();
+    if (names.length === 0) return yield* new Runtime.InvalidRequest({});
+    const parameters: Parameter[] = [];
+    const assignments: string[] = [];
+    for (const name of names) {
+      const column = columns.get(name);
+      const value =
+        column?.updatable === true ? parameterOf(column, args.changes[name]!) : undefined;
+      if (value === undefined) return yield* new Runtime.InvalidRequest({});
+      parameters.push(value);
+      assignments.push(`${quoteIdentifier(name)} = $${parameters.length}`);
+    }
+    const where = yield* keyCondition(relation, args.key, parameters);
+    return yield* write(
+      resolved,
+      "write",
+      {
+        text: `UPDATE ${tableOf(relation)} AS stored SET ${assignments.join(", ")} WHERE ${where} RETURNING ${projection(relation.columns)}`,
+        parameters,
+        actor: actorOf(resolved.binding),
+        maxAffected: 1,
+        summary: `update ${tableOf(relation)}`
+      },
+      writtenRows(relation)
+    );
+  })
+});
+
+const remove = operation({
+  input: PostgresDelete,
+  output: PostgresWritten,
+  errors: WriteErrors,
+  run: Effect.fn("PostgresOperations.delete")(function* (args: typeof PostgresDelete.Type) {
+    const resolved = yield* writable(args.connection, args.relation, "delete");
+    const { relation } = resolved;
+    const parameters: Parameter[] = [];
+    const where = yield* keyCondition(relation, args.key, parameters);
+    return yield* write(
+      resolved,
+      "write",
+      {
+        text: `DELETE FROM ${tableOf(relation)} AS stored WHERE ${where}`,
+        parameters,
+        actor: actorOf(resolved.binding),
+        maxAffected: 1,
+        summary: `delete ${tableOf(relation)}`
+      },
+      (result) => Effect.succeed({ ok: true as const, affected: result.affected, rows: [] })
+    );
+  })
+});
+
+/**
+ * A patch's own SQL that changes data, at `sql` access: one statement, refused before COMMIT past
+ * 1,000 changed rows. Patchy can't tell who ran it, so it sets no `patchy.actor`.
+ */
+const executeSql = operation({
+  input: PostgresExecute,
+  output: PostgresWritten,
+  errors: WriteErrors,
+  run: Effect.fn("PostgresOperations.execute")(function* (args: typeof PostgresExecute.Type) {
+    const resolved = yield* resolve(args.connection);
+    const metadata = yield* (yield* ConnectionStore.ConnectionStore)
+      .snapshot(resolved.binding.companyId, resolved.declaration.id, resolved.declaration.revision)
+      .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
+    if (metadata.integration !== "postgres" || accessOf(metadata.snapshot) !== "sql")
+      return yield* new Execution.ReadOnlyConnection({
+        handle: resolved.declaration.handle,
+        needs: "sql"
+      });
+    const shape = args.shape;
+    return yield* write(
+      resolved,
+      "sql",
+      { text: args.sql, parameters: args.params, maxAffected: MAX_ROWS, summary: "execute" },
+      Effect.fn("PostgresOperations.executed")(function* (result: Execution.WriteResult) {
+        const rows = shape === undefined ? [] : yield* shapedRows(result, shape);
+        return yield* checkedBytes({ ok: true as const, affected: result.affected, rows });
+      })
+    );
+  })
+});
+
+export const operations = {
+  list,
+  get,
+  getMany,
+  query,
+  insert,
+  update,
+  delete: remove,
+  execute: executeSql
+};
 
 const resource: Runtime.JsonHandler["resource"] = (args) =>
   Predicate.isObject(args) && Object.hasOwn(args, "relation") && isRelation(args.relation)
@@ -648,6 +937,12 @@ const rowCount: Runtime.JsonHandler["rowCount"] = (value) => {
   for (const row of value.rows) if (row !== null) count++;
   return count;
 };
+/** A write's count is the rows it changed. */
+const affected: Runtime.JsonHandler["rowCount"] = (value) =>
+  Predicate.isObject(value) && typeof value.affected === "number" ? value.affected : null;
+/** Every failed write says whether it changed anything; one that never reached COMMIT didn't. */
+const settled = <A, E extends Runtime.RuntimeError, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(Effect.mapError((error) => Execution.WriteFailed.of(error, false)));
 
 /** Production and dev capture the same dependencies; admission supplies only Binding per call. */
 export const makeHandlers = Effect.gen(function* () {
@@ -679,6 +974,21 @@ export const makeHandlers = Effect.gen(function* () {
           Predicate.isObject(args) && typeof args.sql === "string" ? args.sql : undefined
       },
       (args) => capture(query.run(args))
+    ),
+    // Writes, which a read-only action can't call. Recent calls count the rows each changed;
+    // `execute` keeps no SQL text yet, since the log keeps text only for queries.
+    "postgres.insert": Runtime.handler({ ...metadata, rowCount: affected, ...insert }, (args) =>
+      settled(capture(insert.run(args)))
+    ),
+    "postgres.update": Runtime.handler({ ...metadata, rowCount: affected, ...update }, (args) =>
+      settled(capture(update.run(args)))
+    ),
+    "postgres.delete": Runtime.handler({ ...metadata, rowCount: affected, ...remove }, (args) =>
+      settled(capture(remove.run(args)))
+    ),
+    "postgres.execute": Runtime.handler(
+      { ...metadata, rowCount: affected, ...executeSql },
+      (args) => settled(capture(executeSql.run(args)))
     )
   };
 });

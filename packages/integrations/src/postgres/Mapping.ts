@@ -283,11 +283,17 @@ export const queryTypeCompatible = (
   }
 };
 
+/** A name the client takes for itself: its query and execute members, and a schema's namespace. */
 export const reservedRelation = (
   schema: string,
   name: string,
   schemas: ReadonlySet<string>
-): boolean => schema === "query" || name === "query" || (schema === "public" && schemas.has(name));
+): boolean =>
+  schema === "query" ||
+  name === "query" ||
+  schema === "execute" ||
+  name === "execute" ||
+  (schema === "public" && schemas.has(name));
 
 /** All consumers see the same explicitly named exclusions, including old stored snapshots. */
 export const surface = (snapshot: typeof Snapshot.Type): typeof Snapshot.Type => {

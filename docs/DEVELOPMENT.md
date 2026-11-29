@@ -442,6 +442,9 @@ Supplies with `imap/invoices` connected to a dev mailbox in Docker on this machi
 holding the scenario's supplier mail; `models` is Juniper Works with an OpenAI
 provider, a decision role and a text role seeded offline, and a tier 2 Request
 triage whose one action calls both, against the dev runner's fake provider;
+`postgres` is Fennel Freight with `postgres/ops` seeded offline at Read and write,
+including SQL, and a tier 2 Ops desk whose `patchy dev` commits writes to its local
+fixture database;
 `guests` is Harbor Works
 with a tier 1 and a tier 2 patch, both shared with Jo at a second company, Pine
 Studio, and brightline shares Kudos with Taylor at Cedar Works. `up` shares a

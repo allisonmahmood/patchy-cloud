@@ -16,7 +16,10 @@ export class LookupFailed extends Schema.TaggedError<LookupFailed>()("LookupFail
   }
 }
 
-/** Tests replace only DNS and socket creation; SourceClient retains admission and TLS. */
+/**
+ * Tests replace only DNS, socket creation and the extra roots a test host is signed by;
+ * SourceClient retains admission and TLS.
+ */
 export class SourceNetwork extends Context.Service<
   SourceNetwork,
   {
@@ -24,6 +27,11 @@ export class SourceNetwork extends Context.Service<
       host: string
     ) => Effect.Effect<ReadonlyArray<{ readonly address: string }>, LookupFailed>;
     readonly socket: Effect.Effect<Socket>;
+    /**
+     * PEM roots trusted beside the defaults for `host`, such as a live test's own CA for its own
+     * hostname. Production has none: Supabase's roots are SourceClient's, not the network's.
+     */
+    readonly ca?: (host: string) => ReadonlyArray<string>;
   }
 >()("@patchy/integrations/postgres/SourceNetwork") {}
 

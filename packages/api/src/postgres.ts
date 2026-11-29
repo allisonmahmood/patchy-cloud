@@ -1,5 +1,5 @@
 import * as Schema from "effect/Schema";
-import { DefinitionName, PostgresText } from "./schemas.js";
+import { DefinitionName, PostgresJson, PostgresText } from "./schemas.js";
 
 const Name = PostgresText.check(Schema.isMaxLength(63));
 const Scalar = Schema.Union([
@@ -54,7 +54,42 @@ export const PostgresQuery = Schema.Struct({
   params: Schema.Array(PostgresParameter),
   shape: PostgresShape
 });
+/** A row's values for an insert or update, by column; the host checks each against the snapshot. */
+export const PostgresValues = Schema.Record(Name, PostgresJson);
+/** Typed writes, one row by its relation's primary key: only at `write` access or more. */
+export const PostgresInsert = Schema.Struct({
+  connection: DefinitionName,
+  relation: PostgresRelation,
+  row: PostgresValues
+});
+export const PostgresUpdate = Schema.Struct({
+  connection: DefinitionName,
+  relation: PostgresRelation,
+  key: PostgresKey,
+  changes: PostgresValues
+});
+export const PostgresDelete = Schema.Struct({
+  connection: DefinitionName,
+  relation: PostgresRelation,
+  key: PostgresKey
+});
+/** A patch's own SQL that changes data: only at `sql` access. A shape reads its RETURNING rows. */
+export const PostgresExecute = Schema.Struct({
+  connection: DefinitionName,
+  sql: PostgresText,
+  params: Schema.Array(PostgresParameter),
+  shape: Schema.optionalKey(PostgresShape)
+});
 const Row = Schema.Record(Schema.String, Schema.Json);
+/**
+ * A committed write: the rows it changed, and those it returned. A typed write returns its row
+ * through the snapshot's columns; SQL returns rows only through a shape.
+ */
+export const PostgresWritten = Schema.Struct({
+  ok: Schema.Literal(true),
+  affected: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  rows: Schema.Array(Row)
+});
 export const PostgresRows = Schema.Struct({ ok: Schema.Literal(true), rows: Schema.Array(Row) });
 export const PostgresPage = Schema.Struct({
   ok: Schema.Literal(true),
@@ -84,6 +119,26 @@ export const postgresOperations = {
   "postgres.query": {
     request: Schema.Struct({ op: Schema.Literal("postgres.query"), args: PostgresQuery }),
     response: PostgresRows,
+    kind: "integration"
+  },
+  "postgres.insert": {
+    request: Schema.Struct({ op: Schema.Literal("postgres.insert"), args: PostgresInsert }),
+    response: PostgresWritten,
+    kind: "integration"
+  },
+  "postgres.update": {
+    request: Schema.Struct({ op: Schema.Literal("postgres.update"), args: PostgresUpdate }),
+    response: PostgresWritten,
+    kind: "integration"
+  },
+  "postgres.delete": {
+    request: Schema.Struct({ op: Schema.Literal("postgres.delete"), args: PostgresDelete }),
+    response: PostgresWritten,
+    kind: "integration"
+  },
+  "postgres.execute": {
+    request: Schema.Struct({ op: Schema.Literal("postgres.execute"), args: PostgresExecute }),
+    response: PostgresWritten,
     kind: "integration"
   }
 } as const;

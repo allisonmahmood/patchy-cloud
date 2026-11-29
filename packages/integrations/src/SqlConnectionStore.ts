@@ -12,7 +12,7 @@ import {
   PidgeonSnapshot,
   PostHogSnapshot
 } from "@patchy/api";
-import { Snapshot } from "@patchy/api/postgres-snapshot";
+import { allows, Snapshot, type Access as PostgresLevel } from "@patchy/api/postgres-snapshot";
 import * as Companies from "@patchy/companies/Companies";
 import { Cryptography } from "@patchy/core";
 import { Teams, Users } from "@patchy/companies";
@@ -67,7 +67,9 @@ import {
   type Target
 } from "./ConnectionStore.js";
 import * as CredentialKeys from "./CredentialKeys.js";
+import * as PostgresAccess from "./postgres/Access.js";
 import * as PostgresSource from "./postgres/Source.js";
+import { supabasePoolerProject } from "./postgres/Supabase.js";
 import * as PostHogSource from "./posthog/Source.js";
 import * as PidgeonKeys from "./pidgeon/Keys.js";
 import * as PidgeonLedger from "./pidgeon/Ledger.js";
@@ -167,7 +169,9 @@ const sameTarget = (current: Target, next: Target) =>
     ? next.integration === "postgres" &&
       next.display.host === current.display.host &&
       next.display.port === current.display.port &&
-      next.display.database === current.display.database
+      next.display.database === current.display.database &&
+      // Supabase's pooler is shared, so its username's project is part of the destination.
+      supabasePoolerProject(next.display) === supabasePoolerProject(current.display)
     : current.integration === "posthog"
       ? next.integration === "posthog" &&
         next.display.region === current.display.region &&
@@ -194,6 +198,7 @@ const StoredConnection = Schema.Union([
   Schema.Struct({ ...ModelsConnection.fields, ...secret })
 ]);
 type StoredConnection = typeof StoredConnection.Type;
+type StoredPostgres = Extract<StoredConnection, { readonly integration: "postgres" }>;
 type StoredPidgeon = Extract<StoredConnection, { readonly integration: "pidgeon" }>;
 type StoredAttio = Extract<StoredConnection, { readonly integration: "attio" }>;
 type StoredImap = Extract<StoredConnection, { readonly integration: "imap" }>;
@@ -656,6 +661,28 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           )
         )
       );
+    /**
+     * A Postgres discovery at the access patches have, in its display and its snapshot. Read is
+     * left unsaid, as on connections from before writes.
+     */
+    const withAccess = (
+      inspected: { readonly target: Target; readonly metadata: Metadata },
+      access: PostgresLevel
+    ): { readonly target: Target; readonly metadata: Metadata } =>
+      access !== "read" &&
+      inspected.target.integration === "postgres" &&
+      inspected.metadata.integration === "postgres"
+        ? {
+            target: { ...inspected.target, display: { ...inspected.target.display, access } },
+            metadata: {
+              ...inspected.metadata,
+              snapshot: { ...inspected.metadata.snapshot, version: 2, access }
+            }
+          }
+        : inspected;
+    /** A submitted Postgres secret, or another integration's credentials as they came. */
+    const submittedOf = (integration: Integration, credentials: Redacted.Redacted<string>) =>
+      integration === "postgres" ? PostgresAccess.parse(credentials) : { url: credentials };
     // A snapshot names its integration itself: it outlives its connection, and decodes by it.
     const writeSnapshot = Effect.fn("ConnectionStore.writeSnapshot")(function* (
       input: Identity,
@@ -1853,8 +1880,14 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           integration: input.integration,
           id: yield* cryptography.internalId("conn")
         };
-        const inspected = yield* inspect(identity, input.credentials);
-        const encrypted = yield* keys.encrypt(identity, input.credentials);
+        // A Postgres connection connects at the access chosen beside its connection string.
+        const submitted = submittedOf(input.integration, input.credentials);
+        if (!("url" in submitted)) return yield* new PostgresSource.InvalidCredentials({});
+        const inspected = withAccess(
+          yield* inspect(identity, submitted.url),
+          submitted.access ?? "read"
+        );
+        const encrypted = yield* keys.encrypt(identity, submitted.url);
         const now = yield* Clock.currentTimeMillis;
         return yield* reportedTransaction(
           insert(identity, input, inspected.target, encrypted, inspected.metadata, now),
@@ -1872,9 +1905,22 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         if (current.integration === "attio") return yield* attioReplace(input, current);
         if (current.integration === "imap") return yield* imapReplace(input, current);
         if (current.integration === "github") return yield* githubChange(input, current);
-        const target = yield* testTarget(current.integration, input.credentials);
+        // A Postgres connection's Change access submits the access alone.
+        const submitted = submittedOf(current.integration, input.credentials);
+        if (!("url" in submitted))
+          return current.integration === "postgres"
+            ? yield* postgresAccess(input, current, submitted.access)
+            : yield* notFound(input);
+        const tested = yield* testTarget(current.integration, submitted.url);
+        // New credentials keep what patches may do.
+        const target: Target =
+          tested.integration === "postgres" &&
+          current.integration === "postgres" &&
+          current.display.access !== undefined
+            ? { ...tested, display: { ...tested.display, access: current.display.access } }
+            : tested;
         if (!sameTarget(current, target)) return yield* new ConnectionRetargetRequired({});
-        const encrypted = yield* keys.encrypt(current, input.credentials);
+        const encrypted = yield* keys.encrypt(current, submitted.url);
         const now = yield* Clock.currentTimeMillis;
         return yield* sql.withTransaction(
           Effect.gen(function* () {
@@ -1909,9 +1955,14 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       },
       Effect.catchTags(safe("test"))
     );
+    /**
+     * Refresh, Point elsewhere, and a Postgres connection's raised access: discovery again, saved
+     * with a new snapshot. A Postgres connection keeps its access unless `access` raises it.
+     */
     const discover = Effect.fn("ConnectionStore.discover")(function* (
       input: Identity,
-      credentials?: Redacted.Redacted<string>
+      credentials?: Redacted.Redacted<string>,
+      access?: PostgresLevel
     ) {
       const current = yield* stored(input);
       if (current.integration === "models") return yield* notFound(input);
@@ -1936,10 +1987,16 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       }
       if (credentials === undefined && current.status !== "connected")
         return yield* new ConnectionNotConnected({});
-      const secret = credentials ?? (yield* keys.decrypt(current, current));
-      const inspected = yield* inspect({ ...input, integration: current.integration }, secret);
-      const encrypted =
-        credentials === undefined ? undefined : yield* keys.encrypt(current, secret);
+      const submitted =
+        credentials === undefined ? undefined : submittedOf(current.integration, credentials);
+      if (submitted !== undefined && !("url" in submitted))
+        return yield* new PostgresSource.InvalidCredentials({});
+      const secret = submitted?.url ?? (yield* keys.decrypt(current, current));
+      const inspected = withAccess(
+        yield* inspect({ ...input, integration: current.integration }, secret),
+        access ?? (current.integration === "postgres" ? (current.display.access ?? "read") : "read")
+      );
+      const encrypted = submitted === undefined ? undefined : yield* keys.encrypt(current, secret);
       const now = yield* Clock.currentTimeMillis;
       return yield* sql.withTransaction(
         Effect.gen(function* () {
@@ -1951,6 +2008,39 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         last_discovered_at = to_timestamp(${now / 1_000})
         ${encrypted === undefined ? sql`` : sql`, credentials = ${encrypted.credentials}, key_id = ${encrypted.keyId}, credential_revision = credential_revision + 1`}
         WHERE id = ${input.id} AND company_id = ${input.companyId}`;
+          return yield* get(input.companyId, input.id);
+        })
+      );
+    });
+    /**
+     * Change access on a Postgres connection: Patchy's own setting. Lowering keeps the snapshot at
+     * the new access and asks the database nothing; raising discovers again, so the snapshot says
+     * what the role may write now.
+     */
+    const postgresAccess = Effect.fn("ConnectionStore.postgresAccess")(function* (
+      input: Identity,
+      current: StoredPostgres,
+      access: PostgresLevel
+    ) {
+      const was = current.display.access ?? "read";
+      if (access === was) return yield* get(input.companyId, input.id);
+      if (!allows(was, access)) return yield* discover(input, undefined, access);
+      const kept = yield* snapshot(input.companyId, input.id, current.metadataRevision);
+      if (kept.integration !== "postgres") return yield* notFound(input);
+      const now = yield* Clock.currentTimeMillis;
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* lock(input, current);
+          const revision = current.metadataRevision + 1;
+          yield* writeSnapshot(
+            input,
+            revision,
+            { integration: "postgres", snapshot: { ...kept.snapshot, version: 2, access } },
+            now
+          );
+          yield* sql`UPDATE connections SET metadata_revision = ${revision},
+            display = ${encodeDisplay({ integration: "postgres", display: { ...current.display, access } })}
+            WHERE id = ${input.id} AND company_id = ${input.companyId}`;
           return yield* get(input.companyId, input.id);
         })
       );

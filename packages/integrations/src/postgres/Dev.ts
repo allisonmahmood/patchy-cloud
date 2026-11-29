@@ -1,6 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Local WASM queries need a killable worker for hard deadlines.
 import { Worker } from "node:worker_threads";
 import { Cryptography } from "@patchy/core";
+import type { Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -80,6 +81,8 @@ const Reply = Schema.Union([
     kind: Schema.Literal("chunk"),
     fields: Schema.Array(Schema.Struct({ name: Schema.String, dataTypeID: Schema.Int })),
     row: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+    // The command tag, such as `INSERT 0 1`, once the statement is done.
+    tag: Schema.optionalKey(Schema.String),
     done: Schema.Boolean
   }),
   Schema.Struct({
@@ -114,6 +117,7 @@ const report = (error) => {
   if (workerData.initialize) {
     for (const sql of workerData.ddl) await pg.query(sql);
     await pg.exec(workerData.fixture);
+    for (const sql of workerData.after) await pg.query(sql);
   }
   let fields = [];
   parentPort.on("message", async (input) => {
@@ -130,12 +134,15 @@ const report = (error) => {
         messages = (await pg.execProtocol(batch(serialize.execute({ rows: 1 }), serialize.flush()))).messages;
       }
       let row;
+      let tag;
       let suspended = false;
       for (const message of messages) {
         if (message.name === "rowDescription") {
           fields = message.fields.map(({ name, dataTypeID }) => ({ name, dataTypeID }));
         } else if (message.name === "dataRow") {
           row = message.fields.map((value, index) => value === null ? null : types.parseType(value, fields[index].dataTypeID, pg.parsers));
+        } else if (message.name === "commandComplete") {
+          tag = message.text;
         } else if (message.name === "portalSuspended") {
           suspended = true;
         } else if (message.name === "copyOutResponse" || message.name === "copyInResponse" || message.name === "copyBothResponse") {
@@ -143,7 +150,7 @@ const report = (error) => {
         }
       }
       if (!suspended) await pg.execProtocol(serialize.sync());
-      parentPort.postMessage({ kind: "chunk", fields, ...(row === undefined ? {} : { row }), done: !suspended });
+      parentPort.postMessage({ kind: "chunk", fields, ...(row === undefined ? {} : { row }), ...(typeof tag === "string" ? { tag } : {}), done: !suspended });
     } catch (error) { report(error); }
   });
   parentPort.postMessage({ kind: "ready" });
@@ -155,6 +162,8 @@ interface WorkerInput {
   readonly initialize: boolean;
   readonly ddl: ReadonlyArray<string>;
   readonly fixture: string;
+  /** Run after the fixture: each local identity starts past the fixture's own ids. */
+  readonly after: ReadonlyArray<string>;
 }
 
 const openWorker = Effect.fn("Postgres.Dev.openWorker")(function* (
@@ -199,7 +208,7 @@ const openWorker = Effect.fn("Postgres.Dev.openWorker")(function* (
     },
     onRow?: (row: ReadonlyArray<unknown>, fields: Execution.QueryResult["fields"]) => E | undefined
   ) =>
-    Effect.callback<Execution.QueryResult["fields"], Execution.ExecutionError | E>((resume) => {
+    Effect.callback<Execution.Completion, Execution.ExecutionError | E>((resume) => {
       if (!alive) {
         resume(Effect.fail(new Execution.SourceUnavailable({ stage: "query" })));
         return;
@@ -211,7 +220,7 @@ const openWorker = Effect.fn("Postgres.Dev.openWorker")(function* (
         worker.off("exit", onExit);
       };
       const finish = (
-        effect: Effect.Effect<Execution.QueryResult["fields"], Execution.ExecutionError | E>
+        effect: Effect.Effect<Execution.Completion, Execution.ExecutionError | E>
       ) => {
         if (settled) return;
         settled = true;
@@ -236,11 +245,12 @@ const openWorker = Effect.fn("Postgres.Dev.openWorker")(function* (
           if (reply.kind === "error") {
             finish(Effect.fail(Execution.queryError(reply, limits.statementMs)));
           } else if (reply.kind === "ready") {
-            finish(Effect.succeed([]));
+            finish(Effect.succeed(Execution.completionOf([], undefined)));
           } else {
             const failure = reply.row === undefined ? undefined : onRow?.(reply.row, reply.fields);
             if (failure !== undefined) finish(Effect.fail(failure));
-            else if (reply.done) finish(Effect.succeed(reply.fields));
+            else if (reply.done)
+              finish(Effect.succeed(Execution.completionOf(reply.fields, reply.tag)));
             else worker.postMessage({ kind: "next" });
           }
         } catch (cause) {
@@ -274,10 +284,59 @@ const openWorker = Effect.fn("Postgres.Dev.openWorker")(function* (
   };
 });
 
+/** A write dev made to the local fixture database: who made it, where, and what it was. */
+export interface Wrote {
+  readonly viewerId: string;
+  readonly connection: string;
+  readonly summary: string;
+}
+
+/** Locally, a column the source fills itself gets a value of its type; no source SQL runs here. */
+const localDefault = (
+  column: Snapshot["relations"][number]["columns"][number],
+  snapshot: Snapshot
+): string => {
+  if (column.type.kind === "array") return "'{}'";
+  if (column.type.kind === "enum") {
+    const labels = snapshot.enums.find(
+      (item) => item.schema === column.type.baseSchema && item.name === column.type.baseName
+    )?.labels;
+    return labels?.[0] === undefined ? "NULL" : quoteLiteral(labels[0]);
+  }
+  switch (column.type.baseName) {
+    case "int2":
+    case "int4":
+    case "int8":
+    case "numeric":
+    case "float4":
+    case "float8":
+      return "0";
+    case "bool":
+      return "false";
+    case "uuid":
+      return "pg_catalog.gen_random_uuid()";
+    case "timestamp":
+    case "timestamptz":
+      return "pg_catalog.now()";
+    case "date":
+      return "CURRENT_DATE";
+    case "json":
+    case "jsonb":
+      return "'{}'";
+    default:
+      return "''";
+  }
+};
+
+/**
+ * The fixture's PGlite database for one connection. Reads run read-only; writes commit to it for
+ * real, never reaching the connection, and `wrote` tells dev's output each one.
+ */
 export const dev = (
   input: typeof Snapshot.Type,
   fixture: Fixture,
-  limits: Execution.Limits = Execution.specLimits
+  limits: Execution.Limits = Execution.specLimits,
+  wrote: (write: Wrote) => Effect.Effect<void> = () => Effect.void
 ) =>
   Layer.effect(
     Execution.Execution,
@@ -300,8 +359,9 @@ export const dev = (
         `postgres-${fixture.connectionId}`
       );
       const stampPath = `${dataDir}.json`;
+      // Version 2's tables carry local defaults and identities, so writes work locally.
       const stamp = yield* cryptography.sha256(
-        encodeJson({ version: 1, snapshot: input, fixture: sql })
+        encodeJson({ version: 2, snapshot: input, fixture: sql })
       );
       const old = yield* fs.readFileString(stampPath).pipe(Effect.catch(() => Effect.succeed("")));
       const initialize = old !== stamp || !(yield* fs.exists(dataDir));
@@ -355,25 +415,41 @@ export const dev = (
         ddl.push(
           `CREATE TYPE ${quoteIdentifier(enumeration.schema)}.${quoteIdentifier(enumeration.name)} AS ENUM (${enumeration.labels.map(quoteLiteral).join(", ")})`
         );
+      const after: string[] = [];
       for (const relation of snapshot.relations) {
-        const columns = relation.columns.map(
-          (column) =>
-            `${quoteIdentifier(column.name)} ${nativeType(column.type, snapshot)!}${column.nullable ? "" : " NOT NULL"}`
-        );
+        const table = `${quoteIdentifier(relation.schema)}.${quoteIdentifier(relation.name)}`;
+        const columns = relation.columns.map((column) => {
+          const native = nativeType(column.type, snapshot)!;
+          // An identity, or a defaulted integer key such as a serial, counts locally. Fixtures
+          // may give their own ids, so each starts past the fixture's highest once it loads.
+          const counted =
+            column.identity !== undefined ||
+            (column.hasDefault === true &&
+              relation.primaryKey?.columns.includes(column.name) === true &&
+              ["int2", "int4", "int8"].includes(column.type.baseName));
+          if (counted)
+            after.push(
+              `SELECT pg_catalog.setval(pg_catalog.pg_get_serial_sequence(${quoteLiteral(table)}, ${quoteLiteral(column.name)}), COALESCE((SELECT max(${quoteIdentifier(column.name)}) FROM ${table}), 0) + 1, false)`
+            );
+          const filled = counted
+            ? " GENERATED BY DEFAULT AS IDENTITY"
+            : column.hasDefault === true || column.generated === true
+              ? ` DEFAULT ${localDefault(column, snapshot)}`
+              : "";
+          return `${quoteIdentifier(column.name)} ${native}${filled}${column.nullable ? "" : " NOT NULL"}`;
+        });
         if (relation.primaryKey)
           columns.push(
             `PRIMARY KEY (${relation.primaryKey.columns.map(quoteIdentifier).join(", ")})`
           );
-        ddl.push(
-          `CREATE TABLE ${quoteIdentifier(relation.schema)}.${quoteIdentifier(relation.name)} (${columns.join(", ")})`
-        );
+        ddl.push(`CREATE TABLE ${table} (${columns.join(", ")})`);
       }
       let workerScope = Scope.makeUnsafe();
       yield* Effect.addFinalizer(() => Scope.close(workerScope, Exit.void));
       const open = Effect.fn("Postgres.Dev.checkout")(function* (initialize: boolean) {
         yield* Scope.close(workerScope, Exit.void);
         workerScope = Scope.makeUnsafe();
-        return yield* openWorker({ dataDir, initialize, ddl, fixture: sql }, limits).pipe(
+        return yield* openWorker({ dataDir, initialize, ddl, fixture: sql, after }, limits).pipe(
           Scope.provide(workerScope),
           Effect.onExit((exit) =>
             Exit.isFailure(exit) ? Scope.close(workerScope, exit) : Effect.void
@@ -439,33 +515,58 @@ export const dev = (
             Effect.mapError((cause) => new FixtureInitialization({ path: fixturePath, cause }))
           );
       const semaphore = yield* Semaphore.make(1);
+      const deadline = () =>
+        new Execution.Timeout({ milliseconds: limits.deadlineMs, limitId: "integration.deadline" });
+      /** The worker for this repo's declaration of the connection, reopened if it stopped. */
+      const checkout = Effect.fnUntraced(function* (query: Execution.QueryInput) {
+        if (
+          query.declaration.id !== fixture.connectionId ||
+          query.declaration.handle !== fixture.handle
+        )
+          return yield* new Execution.AccessDenied({});
+        if (!current.alive) current = yield* open(false);
+        return current.transport;
+      });
       const query = Effect.fn("Postgres.Dev.query")(
         function* (query: Execution.QueryInput) {
-          if (
-            query.declaration.id !== fixture.connectionId ||
-            query.declaration.handle !== fixture.handle
-          )
-            return yield* new Execution.AccessDenied({});
-          if (!current.alive) current = yield* open(false);
-          return yield* Execution.runStatement(
-            current.transport,
-            query.text,
-            query.parameters,
-            limits
-          );
+          const transport = yield* checkout(query);
+          return yield* Execution.runStatement(transport, query.text, query.parameters, limits);
         },
         semaphore.withPermits(1),
         Effect.timeoutOrElse({
           duration: limits.deadlineMs,
-          orElse: () =>
-            Effect.fail(
-              new Execution.Timeout({
-                milliseconds: limits.deadlineMs,
-                limitId: "integration.deadline"
-              })
-            )
+          orElse: () => Effect.fail(deadline())
         })
       );
-      return Execution.Execution.of({ query });
+      // Writes commit to the fixture database, as published ones commit to the connection's.
+      const write = <A, E extends Runtime.RuntimeError>(
+        input: Execution.WriteInput,
+        check: (result: Execution.WriteResult) => Effect.Effect<A, E>
+      ) =>
+        Effect.suspend(() => {
+          const dispatch: Execution.Dispatch = { committing: false };
+          return checkout(input).pipe(
+            Effect.mapError((error) => Execution.WriteFailed.of(error, false)),
+            Effect.flatMap((transport) =>
+              Execution.runWrite(transport, input, check, limits, dispatch)
+            ),
+            Effect.tap(() =>
+              wrote({
+                viewerId: input.viewerId,
+                connection: `postgres/${fixture.handle}`,
+                summary: input.summary
+              })
+            ),
+            semaphore.withPermits(1),
+            Effect.timeoutOrElse({
+              duration: limits.deadlineMs,
+              orElse: () =>
+                Effect.fail(
+                  Execution.WriteFailed.of(deadline(), dispatch.committing ? "unknown" : false)
+                )
+            })
+          );
+        });
+      return Execution.Execution.of({ query, write });
     })
   );

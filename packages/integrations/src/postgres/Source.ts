@@ -74,7 +74,12 @@ export const Display = Schema.Struct({
   host: Schema.String,
   port: Schema.Int,
   database: Schema.String,
-  role: Schema.String
+  role: Schema.String,
+  /**
+   * Patchy's own setting: what patches may do now, whatever more the role could. Every published
+   * write checks it; absent, as on connections from before writes, is `read`.
+   */
+  access: Schema.optionalKey(Metadata.Access)
 });
 
 /** This is an administration source, not an operation handler or a platform database client. */
@@ -195,8 +200,15 @@ const CatalogRelation = Schema.Struct({
   kind: Schema.Literals(["table", "view"])
 });
 const CatalogColumn = Schema.Struct({
-  ...Metadata.Column.fields,
+  name: Metadata.Column.fields.name,
+  type: Metadata.Column.fields.type,
+  nullable: Metadata.Column.fields.nullable,
   selectable: Schema.Boolean,
+  insertable: Schema.Boolean,
+  updatable: Schema.Boolean,
+  hasDefault: Schema.Boolean,
+  identity: Schema.NullOr(Schema.Literals(["always", "by_default"])),
+  generated: Schema.Boolean,
   typmod: Schema.Int,
   enumOid: Schema.NullOr(Schema.Int)
 });
@@ -204,7 +216,9 @@ const CatalogDetails = Schema.Struct({
   oid: Schema.Int,
   columns: Schema.Array(CatalogColumn),
   primaryKey: Schema.NullOr(Metadata.PrimaryKey),
-  foreignKeys: Schema.Array(Metadata.ForeignKey)
+  foreignKeys: Schema.Array(Metadata.ForeignKey),
+  privileges: Metadata.Privileges,
+  rowSecurity: Metadata.RowSecurity
 });
 const metadataDecoder = <S extends Schema.Top & { readonly DecodingServices: never }>(
   schema: S
@@ -231,8 +245,18 @@ const decodeEnums = metadataDecoder(
   )
 );
 const decodeSnapshot = metadataDecoder(Metadata.Snapshot);
+const decodeBypass = metadataDecoder(
+  Schema.Array(Schema.Struct({ bypass: Schema.Boolean })).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(1)
+  )
+);
 
-/** Reads catalog metadata only. Caller owns a repeatable-read, read-only source transaction. */
+/**
+ * Reads catalog metadata only. Caller owns a repeatable-read, read-only source transaction. Besides
+ * what the role can read, it records what it could write and how row security meets it; nothing is
+ * tried, so a write the catalog allows can still be refused by a trigger or a constraint.
+ */
 export const discover = Effect.gen(function* () {
   const client = yield* SourceClient.SourceClient;
   const all = yield* client.query(`SELECT c.oid::int, n.nspname AS schema, c.relname AS name,
@@ -273,7 +297,16 @@ export const discover = Effect.gen(function* () {
           `SELECT c.oid::int,
     COALESCE((SELECT jsonb_agg(column_info ORDER BY ordinal) FROM (
       SELECT a.attnum AS ordinal, jsonb_build_object('name', a.attname,
-        'selectable', pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT'), 'nullable',
+        'selectable', pg_catalog.has_column_privilege(c.oid, a.attnum, 'SELECT'),
+        'insertable', pg_catalog.has_column_privilege(c.oid, a.attnum, 'INSERT')
+          AND a.attgenerated = '' AND a.attidentity <> 'a' AND CASE WHEN c.relkind IN ('r', 'p', 'v')
+            THEN pg_catalog.pg_column_is_updatable(c.oid, a.attnum, false) ELSE false END,
+        'updatable', pg_catalog.has_column_privilege(c.oid, a.attnum, 'UPDATE')
+          AND a.attgenerated = '' AND a.attidentity <> 'a' AND CASE WHEN c.relkind IN ('r', 'p', 'v')
+            THEN pg_catalog.pg_column_is_updatable(c.oid, a.attnum, false) ELSE false END,
+        'hasDefault', (a.atthasdef AND a.attgenerated = '') OR original.typdefaultbin IS NOT NULL,
+        'identity', CASE a.attidentity WHEN 'a' THEN 'always' WHEN 'd' THEN 'by_default' END,
+        'generated', a.attgenerated <> '', 'nullable',
         CASE WHEN c.relkind IN ('v', 'm') THEN true ELSE NOT (a.attnotnull OR base.domain_not_null) END,
         'type', jsonb_strip_nulls(jsonb_build_object('schema', original_ns.nspname, 'name', original.typname,
           'sql', pg_catalog.format_type(a.atttypid, a.atttypmod), 'baseSchema', base_ns.nspname,
@@ -319,8 +352,31 @@ export const discover = Effect.gen(function* () {
       FROM pg_catalog.pg_constraint k JOIN pg_catalog.pg_class target ON target.oid = k.confrelid
       JOIN pg_catalog.pg_namespace target_ns ON target_ns.oid = target.relnamespace
       WHERE k.conrelid = c.oid AND k.contype = 'f' ORDER BY k.conname LIMIT 201
-    ) keys), '[]'::jsonb) AS "foreignKeys"
-    FROM pg_catalog.pg_class c WHERE c.oid = ANY($1::oid[]) ORDER BY c.oid`,
+    ) keys), '[]'::jsonb) AS "foreignKeys",
+    jsonb_build_object(
+      'insert', (pg_catalog.has_table_privilege(c.oid, 'INSERT')
+        OR pg_catalog.has_any_column_privilege(c.oid, 'INSERT')) AND (updatable.events & 8) = 8,
+      'update', (pg_catalog.has_table_privilege(c.oid, 'UPDATE')
+        OR pg_catalog.has_any_column_privilege(c.oid, 'UPDATE')) AND (updatable.events & 4) = 4,
+      'delete', pg_catalog.has_table_privilege(c.oid, 'DELETE')
+        AND (updatable.events & 16) = 16) AS privileges,
+    jsonb_build_object('enabled', c.relrowsecurity, 'forced', c.relforcerowsecurity,
+      'owner', pg_catalog.pg_has_role(c.relowner, 'USAGE'),
+      'policies', COALESCE((SELECT jsonb_agg(DISTINCT command ORDER BY command)
+        FROM pg_catalog.pg_policy p CROSS JOIN LATERAL unnest(CASE p.polcmd
+          WHEN '*' THEN ARRAY['select', 'insert', 'update', 'delete'] WHEN 'r' THEN ARRAY['select']
+          WHEN 'a' THEN ARRAY['insert'] WHEN 'w' THEN ARRAY['update'] WHEN 'd' THEN ARRAY['delete']
+          ELSE ARRAY[]::text[] END) AS command
+        WHERE p.polrelid = c.oid AND p.polpermissive AND (0 = ANY(p.polroles)
+          OR EXISTS (SELECT 1 FROM unnest(p.polroles) AS r(oid)
+            WHERE r.oid <> 0 AND pg_catalog.pg_has_role(r.oid, 'USAGE')))), '[]'::jsonb)
+    ) AS "rowSecurity"
+    FROM pg_catalog.pg_class c
+    -- A foreign table's updatability asks its wrapper, which may have no handler; Patchy writes
+    -- only tables and views.
+    CROSS JOIN LATERAL (SELECT CASE WHEN c.relkind IN ('r', 'p', 'v')
+      THEN pg_catalog.pg_relation_is_updatable(c.oid, false) ELSE 0 END AS events) updatable
+    WHERE c.oid = ANY($1::oid[]) ORDER BY c.oid`,
           [selected.map((relation) => relation.oid)]
         );
   const details = yield* decodeDetails(raw);
@@ -389,7 +445,12 @@ export const discover = Effect.gen(function* () {
         columns.push({
           name: column.name,
           type: modifiers === undefined ? column.type : { ...column.type, modifiers },
-          nullable: column.nullable
+          nullable: column.nullable,
+          insertable: column.insertable,
+          updatable: column.updatable,
+          ...(column.hasDefault ? { hasDefault: true as const } : {}),
+          ...(column.identity === null ? {} : { identity: column.identity }),
+          ...(column.generated ? { generated: true as const } : {})
         });
       }
     }
@@ -402,11 +463,20 @@ export const discover = Effect.gen(function* () {
       primaryKey: detail.primaryKey?.columns.every((name) => names.has(name))
         ? detail.primaryKey
         : null,
-      foreignKeys: detail.foreignKeys.filter((key) => key.columns.every((name) => names.has(name)))
+      foreignKeys: detail.foreignKeys.filter((key) => key.columns.every((name) => names.has(name))),
+      privileges: detail.privileges,
+      ...(detail.rowSecurity.enabled ? { rowSecurity: detail.rowSecurity } : {})
     });
   }
+  const [role] = yield* decodeBypass(
+    yield* client.query(
+      "SELECT rolbypassrls AS bypass FROM pg_catalog.pg_roles WHERE rolname = CURRENT_USER"
+    )
+  );
+  // The connection's access is the store's to stamp; discovery records what the role could do.
   const snapshot = surface({
-    version: 1 as const,
+    version: 2 as const,
+    bypassRowSecurity: role!.bypass,
     relations,
     enums: allowedEnums.map(({ schema, name, labels }) => ({ schema, name, labels })),
     exclusions

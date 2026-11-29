@@ -13,6 +13,7 @@ import * as SqlConnectionStore from "./SqlConnectionStore.js";
 import * as ConnectionStoreDev from "./ConnectionStoreDev.js";
 import * as CredentialKeys from "./CredentialKeys.js";
 import { Snapshot } from "@patchy/api/postgres-snapshot";
+import * as PostgresAccess from "./postgres/Access.js";
 import * as Source from "./postgres/Source.js";
 import * as SourceClient from "./postgres/SourceClient.js";
 import * as PostHogDouble from "./test/posthog.js";
@@ -317,6 +318,61 @@ it.layer(fixture)("ConnectionStore", (it) => {
     })
   );
 
+  it.effect("connects at an access, lowers it without the database, raises it by discovering", () =>
+    Effect.gen(function* () {
+      const store = yield* ConnectionStore.ConnectionStore;
+      const connected = yield* store.connect({
+        ...input("writes-access"),
+        credentials: PostgresAccess.connectSecret(Redacted.value(secret), "sql")
+      });
+      assert.strictEqual(postgresDisplay(connected).access, "sql");
+      assert.deepStrictEqual(
+        yield* store.snapshot(who.companyId, connected.id, 1),
+        pg({ ...empty, version: 2, access: "sql" })
+      );
+      const target = identity(connected);
+      // Paused, nothing can reach the database: lowering needs nothing from it.
+      yield* store.disconnect(target);
+      const lowered = yield* store.rotate({
+        ...target,
+        credentials: PostgresAccess.changeSecret("write")
+      });
+      assert.strictEqual(postgresDisplay(lowered).access, "write");
+      assert.strictEqual(lowered.metadataRevision, 2);
+      assert.deepStrictEqual(
+        yield* store.snapshot(who.companyId, connected.id, 2),
+        pg({ ...empty, version: 2, access: "write" })
+      );
+      assert.strictEqual(
+        (yield* store
+          .rotate({ ...target, credentials: PostgresAccess.changeSecret("sql") })
+          .pipe(Effect.flip)).code,
+        "connection_not_connected"
+      );
+      yield* store.reconnect(target);
+      const raised = yield* store.rotate({
+        ...target,
+        credentials: PostgresAccess.changeSecret("sql")
+      });
+      assert.strictEqual(postgresDisplay(raised).access, "sql");
+      assert.strictEqual(raised.metadataRevision, 3);
+      // New credentials, and a refresh, keep what patches may do.
+      const replaced = yield* store.rotate({
+        ...target,
+        credentials: Redacted.make(
+          "postgresql://replacement:new-password@warehouse.example/sales?sslmode=verify-full"
+        )
+      });
+      assert.strictEqual(postgresDisplay(replaced).access, "sql");
+      const refreshed = yield* store.refresh(target);
+      assert.strictEqual(postgresDisplay(refreshed).access, "sql");
+      assert.deepStrictEqual(
+        yield* store.snapshot(who.companyId, connected.id, refreshed.metadataRevision),
+        pg({ ...empty, version: 2, access: "sql" })
+      );
+    })
+  );
+
   it.effect("requires retarget for a new endpoint, preserving the old credential on refusal", () =>
     Effect.gen(function* () {
       const store = yield* ConnectionStore.ConnectionStore;
@@ -345,6 +401,37 @@ it.layer(fixture)("ConnectionStore", (it) => {
         yield* store.resolve(who.companyId, declaration(retargeted)),
         declaration(retargeted)
       );
+    })
+  );
+
+  it.effect("counts the project on Supabase's shared pooler as part of the destination", () =>
+    Effect.gen(function* () {
+      const store = yield* ConnectionStore.ConnectionStore;
+      // Every project in a pooler region shares its host, port and database; the username's
+      // `.<project-ref>` is all that says which project it is.
+      const pooler = (role: string, password: string) =>
+        Redacted.make(
+          `postgresql://${role}:${password}@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=verify-full`
+        );
+      const connected = yield* store.connect({
+        ...input("supabase-pooler"),
+        credentials: pooler("patchy.abcdefghijklmnopqrst", "first")
+      });
+      const target = identity(connected);
+      const rotated = yield* store.rotate({
+        ...target,
+        credentials: pooler("reader.abcdefghijklmnopqrst", "second")
+      });
+      assert.strictEqual(rotated.credentialRevision, 2);
+      const elsewhere = pooler("patchy.tsrqponmlkjihgfedcba", "third");
+      assert.strictEqual(
+        (yield* store.rotate({ ...target, credentials: elsewhere }).pipe(Effect.flip)).code,
+        "connection_retarget_required"
+      );
+      assert.deepStrictEqual(yield* store.get(who.companyId, connected.id), rotated);
+      const retargeted = yield* store.retarget({ ...target, credentials: elsewhere });
+      assert.strictEqual(postgresDisplay(retargeted).role, "patchy.tsrqponmlkjihgfedcba");
+      assert.strictEqual(retargeted.metadataRevision, 2);
     })
   );
 

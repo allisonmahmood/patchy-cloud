@@ -1,5 +1,6 @@
-import type { PostgresDeclaration, PostgresParameter } from "@patchy/api";
+import { RuntimeFailure, type PostgresDeclaration, type PostgresParameter } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
+import { Runtime } from "@patchy/runtime/core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -85,14 +86,94 @@ export class SourceUnavailable extends Schema.TaggedError<SourceUnavailable>()(
     return "The database could not be reached. Check the connection and the role's access.";
   }
 }
+/**
+ * The connection's current setting doesn't allow this write, checked once the call holds its
+ * backend: it only reads, or allows typed writes but not SQL. Nothing was sent.
+ */
+export class ReadOnlyConnection extends Schema.TaggedError<ReadOnlyConnection>()(
+  "PostgresReadOnlyConnection",
+  { handle: Schema.String, needs: Schema.Literals(["write", "sql"]) }
+) {
+  readonly code = "access_denied";
+  readonly status = 403;
+  override get message() {
+    return this.needs === "sql"
+      ? `The Postgres connection ${this.handle} doesn't allow SQL writes, so nothing was changed. A company admin can allow them at /settings/integrations.`
+      : `The Postgres connection ${this.handle} only reads, so nothing was changed. A company admin can allow writes at /settings/integrations.`;
+  }
+  get details() {
+    return { reason: "read_only_connection" };
+  }
+}
+/** A write changed more rows than it may, so it was rolled back before COMMIT. */
+export class TooManyRows extends Schema.TaggedError<TooManyRows>()("PostgresTooManyRows", {
+  affected: Schema.Int,
+  limit: Schema.Int
+}) {
+  readonly code = "too_large";
+  readonly status = 413;
+  override get message() {
+    return `The write changed ${this.affected} rows, more than its limit of ${this.limit}, so it was rolled back.`;
+  }
+  get details() {
+    return { affected: this.affected, maxRows: this.limit };
+  }
+}
 export const Errors = Schema.Union([
   InvalidQuery,
   Timeout,
   TooLarge,
   AccessDenied,
-  SourceUnavailable
+  SourceUnavailable,
+  ReadOnlyConnection,
+  TooManyRows
 ]);
 export type ExecutionError = typeof Errors.Type | typeof ViewerRefusal.Type;
+
+/**
+ * A write's failure as the patch hears it: the failure it was, and whether the change may have
+ * landed. `applied` is false when it failed before COMMIT was sent or COMMIT came back refused;
+ * `"unknown"` once COMMIT was sent and no answer settled it. It merges into the failure's own
+ * details, keeping its code, message and limit.
+ */
+export class WriteFailed extends Schema.TaggedError<WriteFailed>()("PostgresWriteFailed", {
+  applied: Schema.Literals([false, "unknown"]),
+  failure: RuntimeFailure,
+  status: Schema.Int,
+  cause: Schema.Defect()
+}) {
+  get code() {
+    return this.failure.code;
+  }
+  override get message() {
+    return this.failure.error;
+  }
+  get details(): Readonly<Record<string, typeof Schema.Json.Type>> {
+    return { ...this.failure.details, applied: this.applied };
+  }
+  get limitId() {
+    return this.failure.limitId;
+  }
+  get scope() {
+    return this.failure.scope;
+  }
+  get value() {
+    return this.failure.value;
+  }
+  /** A write's failure, kept whole when it already says whether the change landed. */
+  static of(error: Runtime.RuntimeError, applied: false | "unknown"): WriteFailed {
+    return isWriteFailed(error)
+      ? error
+      : new WriteFailed({
+          applied,
+          failure: Runtime.toFailure(error),
+          status: error.status,
+          cause: error
+        });
+  }
+}
+export const isWriteFailed = Schema.is(WriteFailed);
+
 export interface QueryInput {
   readonly companyId: string;
   readonly declaration: typeof PostgresDeclaration.Type;
@@ -105,11 +186,36 @@ export interface QueryResult {
   readonly fields: ReadonlyArray<{ readonly name: string; readonly dataTypeID: number }>;
   readonly rows: ReadonlyArray<ReadonlyArray<unknown>>;
 }
+/** One statement that changes data, in a read-write transaction of its own. */
+export interface WriteInput extends QueryInput {
+  /**
+   * Who the change is for, set as `patchy.actor` inside its transaction so the company's own audit
+   * triggers can record it. Patchy builds the SQL, so a patch can't fake it; a raw write sets none.
+   */
+  readonly actor?: string;
+  /** The most rows the statement may change; more rolls it back before COMMIT. */
+  readonly maxAffected: number;
+  /** What dev's log names: who made it and what it was, such as `insert "public"."tickets"`. */
+  readonly viewerId: string;
+  readonly summary: string;
+}
+/** A write's statement as it ran, before COMMIT: what it returned and how many rows it changed. */
+export interface WriteResult extends QueryResult {
+  readonly affected: number;
+}
 
 export class Execution extends Context.Service<
   Execution,
   {
     readonly query: (input: QueryInput) => Effect.Effect<QueryResult, ExecutionError>;
+    /**
+     * Runs one write and commits it only if `check` accepts what it did; a failed check rolls it
+     * back. Never retried: a failure says, in `applied`, whether the change may have landed.
+     */
+    readonly write: <A, E extends Runtime.RuntimeError>(
+      input: WriteInput,
+      check: (result: WriteResult) => Effect.Effect<A, E>
+    ) => Effect.Effect<A, WriteFailed>;
   }
 >()("@patchy/integrations/postgres/Execution") {}
 
@@ -118,6 +224,8 @@ export interface Limits {
   readonly maxBackends: number;
   readonly idleMs: number;
   readonly statementMs: number;
+  /** How long a write waits for a row or table lock before giving up, changing nothing. */
+  readonly lockMs: number;
   readonly deadlineMs: number;
   readonly maxRows: number;
   readonly maxBytes: number;
@@ -127,10 +235,20 @@ export const specLimits: Limits = {
   maxBackends: 64,
   idleMs: 60_000,
   statementMs: 10_000,
+  lockMs: 2_000,
   deadlineMs: registry["integration.deadline"].default,
   maxRows: 1_000,
   maxBytes: registry["runtime.result.bytes"].default
 };
+
+/** A statement's end: its fields, and its command tag where the transport reads one. */
+export interface Completion {
+  readonly fields: QueryResult["fields"];
+  /** The tag's command, such as `UPDATE`, or `ROLLBACK` for a COMMIT the server refused. */
+  readonly command: string | null;
+  /** The rows the tag says it changed or returned. */
+  readonly rowCount: number | null;
+}
 
 /** One leased backend. A refused row stops execution without retaining the remaining rows. */
 export interface StatementTransport {
@@ -138,9 +256,23 @@ export interface StatementTransport {
     text: string,
     parameters: QueryInput["parameters"],
     onRow: (row: ReadonlyArray<unknown>, fields: QueryResult["fields"]) => E | undefined
-  ) => Effect.Effect<QueryResult["fields"], ExecutionError | E>;
+  ) => Effect.Effect<Completion, ExecutionError | E>;
   readonly destroy: Effect.Effect<void>;
 }
+
+/** A command tag, `INSERT 0 3` or `UPDATE 2`, as its command and the rows it counts. */
+export const completionOf = (
+  fields: QueryResult["fields"],
+  tag: string | undefined
+): Completion => {
+  const parts = tag?.trim().split(/\s+/u) ?? [];
+  const last = parts.length > 1 ? Number(parts[parts.length - 1]) : Number.NaN;
+  return {
+    fields,
+    command: parts[0] ?? null,
+    rowCount: Number.isSafeInteger(last) ? last : null
+  };
+};
 
 /** Per-query parsers: never mutate pg's process-wide parser registry. */
 export const textTypeOids: ReadonlyArray<number> = [20, 1700, 1082, 1083, 1114, 1184, 1266];
@@ -202,15 +334,12 @@ const nativeTransport = (client: Pg.Client): StatementTransport => ({
     parameters: QueryInput["parameters"],
     onRow: (row: ReadonlyArray<unknown>, fields: QueryResult["fields"]) => E | undefined
   ) =>
-    Effect.callback<QueryResult["fields"], ExecutionError | E>((resume) => {
+    Effect.callback<Completion, ExecutionError | E>((resume) => {
       let settled = false;
       let fields: QueryResult["fields"] | undefined;
       const describe = (result: Pg.QueryResult) =>
         (fields ??= result.fields.map(({ name, dataTypeID }) => ({ name, dataTypeID })));
-      const finish = (
-        effect: Effect.Effect<QueryResult["fields"], ExecutionError | E>,
-        discard = false
-      ) => {
+      const finish = (effect: Effect.Effect<Completion, ExecutionError | E>, discard = false) => {
         if (settled) return;
         settled = true;
         if (discard) destroy(client);
@@ -233,7 +362,16 @@ const nativeTransport = (client: Pg.Client): StatementTransport => ({
         }
       });
       query.on("error", (cause) => finish(Effect.fail(queryError(cause))));
-      query.on("end", (result: Pg.QueryResult) => finish(Effect.succeed(describe(result))));
+      query.on("end", (result: Pg.QueryResult) =>
+        finish(
+          Effect.succeed({
+            fields: describe(result),
+            // `command` is the tag's first word: COMMIT answers ROLLBACK when it rolled back.
+            command: typeof result.command === "string" ? result.command : null,
+            rowCount: typeof result.rowCount === "number" ? result.rowCount : null
+          })
+        )
+      );
       try {
         client.query(query);
       } catch (cause) {
@@ -249,6 +387,73 @@ const nativeTransport = (client: Pg.Client): StatementTransport => ({
   destroy: Effect.sync(() => destroy(client))
 });
 
+const ignoreRow = () => undefined;
+/** A statement whose rows nobody reads: transaction control and session settings. */
+const control = (
+  transport: StatementTransport,
+  text: string,
+  parameters: QueryInput["parameters"] = []
+) => transport.execute<never>(text, parameters, ignoreRow);
+
+/** The session settings every statement runs under, reads and writes alike. */
+const settings = Effect.fnUntraced(function* (transport: StatementTransport, limits: Limits) {
+  yield* control(transport, `SET LOCAL statement_timeout = ${limits.statementMs}`);
+  yield* control(transport, "SET LOCAL TIME ZONE 'UTC'");
+  yield* control(transport, "SET LOCAL DateStyle = 'ISO, YMD'");
+  // Floats print exactly on every server version (the shortest exact form on 12+).
+  // Keyset cursors carry the decoded values, so a rounded float would re-match its own row.
+  yield* control(transport, "SET LOCAL extra_float_digits = 3");
+});
+
+/** The statement itself, its rows collected within the row and byte caps as they arrive. */
+const collect = Effect.fnUntraced(function* (
+  transport: StatementTransport,
+  text: string,
+  parameters: QueryInput["parameters"],
+  limits: Limits
+) {
+  const rows: Array<ReadonlyArray<unknown>> = [];
+  let bytes = 2;
+  let namesBytes: number | undefined;
+  const completion = yield* transport
+    .execute<ExecutionError>(text, parameters, (row, fields) => {
+      if (rows.length >= limits.maxRows)
+        return new TooLarge({ bound: "rows", limit: limits.maxRows });
+      try {
+        // Account for the eventual object keys as well as the array-mode values.
+        namesBytes ??= fields.reduce(
+          (sum, field) => sum + Buffer.byteLength(JSON.stringify(field.name)) + 1,
+          0
+        );
+        bytes += Buffer.byteLength(JSON.stringify(row)) + namesBytes + 1;
+      } catch (cause) {
+        return queryError(cause, limits.statementMs);
+      }
+      if (bytes > limits.maxBytes)
+        return new TooLarge({
+          bound: "bytes",
+          limit: limits.maxBytes,
+          limitId: "runtime.result.bytes"
+        });
+      rows.push(row);
+      return undefined;
+    })
+    .pipe(
+      Effect.catchTags({
+        PostgresTimeout: (cause) =>
+          Effect.fail(
+            new Timeout({ milliseconds: limits.statementMs, cause: Redacted.make(cause) })
+          )
+      }),
+      // This host timer also stops a WASM backend that cannot service PostgreSQL's timer.
+      Effect.timeoutOrElse({
+        duration: limits.statementMs,
+        orElse: () => Effect.fail(new Timeout({ milliseconds: limits.statementMs }))
+      })
+    );
+  return { completion, rows };
+});
+
 /** Native and fixture backends share all statement policy; adapters only carry protocol rows. */
 export const runStatement = Effect.fn("Postgres.runStatement")(
   (
@@ -258,68 +463,81 @@ export const runStatement = Effect.fn("Postgres.runStatement")(
     limits: Limits = specLimits
   ): Effect.Effect<QueryResult, ExecutionError> =>
     Effect.gen(function* () {
-      const ignoreRow = () => undefined;
-      yield* transport.execute<never>("BEGIN READ ONLY", [], ignoreRow);
-      yield* transport.execute<never>(
-        `SET LOCAL statement_timeout = ${limits.statementMs}`,
-        [],
-        ignoreRow
+      yield* control(transport, "BEGIN READ ONLY");
+      yield* settings(transport, limits);
+      const { completion, rows } = yield* collect(transport, text, parameters, limits);
+      yield* control(transport, "ROLLBACK");
+      yield* control(transport, "DISCARD ALL").pipe(
+        Effect.mapError(
+          (cause) => new SourceUnavailable({ stage: "reset", cause: Redacted.make(cause) })
+        )
       );
-      yield* transport.execute<never>("SET LOCAL TIME ZONE 'UTC'", [], ignoreRow);
-      yield* transport.execute<never>("SET LOCAL DateStyle = 'ISO, YMD'", [], ignoreRow);
-      // Floats print exactly on every server version (the shortest exact form on 12+).
-      // Keyset cursors carry the decoded values, so a rounded float would re-match its own row.
-      yield* transport.execute<never>("SET LOCAL extra_float_digits = 3", [], ignoreRow);
-      const rows: Array<ReadonlyArray<unknown>> = [];
-      let bytes = 2;
-      let namesBytes: number | undefined;
-      const fields = yield* transport
-        .execute<ExecutionError>(text, parameters, (row, fields) => {
-          if (rows.length >= limits.maxRows)
-            return new TooLarge({ bound: "rows", limit: limits.maxRows });
-          try {
-            // Account for the eventual object keys as well as the array-mode values.
-            namesBytes ??= fields.reduce(
-              (sum, field) => sum + Buffer.byteLength(JSON.stringify(field.name)) + 1,
-              0
-            );
-            bytes += Buffer.byteLength(JSON.stringify(row)) + namesBytes + 1;
-          } catch (cause) {
-            return queryError(cause, limits.statementMs);
-          }
-          if (bytes > limits.maxBytes)
-            return new TooLarge({
-              bound: "bytes",
-              limit: limits.maxBytes,
-              limitId: "runtime.result.bytes"
-            });
-          rows.push(row);
-          return undefined;
-        })
-        .pipe(
-          Effect.catchTags({
-            PostgresTimeout: (cause) =>
-              Effect.fail(
-                new Timeout({ milliseconds: limits.statementMs, cause: Redacted.make(cause) })
-              )
-          }),
-          // This host timer also stops a WASM backend that cannot service PostgreSQL's timer.
-          Effect.timeoutOrElse({
-            duration: limits.statementMs,
-            orElse: () => Effect.fail(new Timeout({ milliseconds: limits.statementMs }))
-          })
-        );
-      yield* transport.execute<never>("ROLLBACK", [], ignoreRow);
-      yield* transport
-        .execute<never>("DISCARD ALL", [], ignoreRow)
-        .pipe(
-          Effect.mapError(
-            (cause) => new SourceUnavailable({ stage: "reset", cause: Redacted.make(cause) })
-          )
-        );
-      return { fields, rows };
+      return { fields: completion.fields, rows };
     }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? transport.destroy : Effect.void)))
 );
+
+/** Whether a write's COMMIT has been sent: from then on, only the server's own "no" is `false`. */
+export interface Dispatch {
+  committing: boolean;
+}
+
+/**
+ * One write, on the same policy as reads but read-write: a short lock wait, `patchy.actor` for
+ * audit triggers, the statement, its affected count and `check` before COMMIT, and never a retry.
+ * A failure before COMMIT, or a COMMIT the server answers with an error or a rollback, changed
+ * nothing; any other failure once COMMIT is sent may have, and destroys the backend. A COMMIT
+ * that worked is a success even when the session reset after it fails, which discards the session.
+ */
+export const runWrite = <A, E extends Runtime.RuntimeError>(
+  transport: StatementTransport,
+  input: Pick<WriteInput, "text" | "parameters" | "actor" | "maxAffected">,
+  check: (result: WriteResult) => Effect.Effect<A, E>,
+  limits: Limits = specLimits,
+  dispatch: Dispatch = { committing: false }
+): Effect.Effect<A, WriteFailed> =>
+  Effect.gen(function* () {
+    yield* control(transport, "BEGIN READ WRITE");
+    yield* settings(transport, limits);
+    yield* control(transport, `SET LOCAL lock_timeout = ${limits.lockMs}`);
+    // A stalled host never holds the rows it locked past one statement's bound.
+    yield* control(
+      transport,
+      `SET LOCAL idle_in_transaction_session_timeout = ${limits.statementMs}`
+    );
+    if (input.actor !== undefined)
+      yield* control(transport, "SELECT pg_catalog.set_config('patchy.actor', $1, true)", [
+        input.actor
+      ]);
+    const { completion, rows } = yield* collect(transport, input.text, input.parameters, limits);
+    const affected = completion.rowCount ?? rows.length;
+    const rolledBack = <F>(failure: F) =>
+      control(transport, "ROLLBACK").pipe(Effect.ignore, Effect.andThen(Effect.fail(failure)));
+    if (affected > input.maxAffected)
+      return yield* rolledBack(new TooManyRows({ affected, limit: input.maxAffected }));
+    const value = yield* check({ fields: completion.fields, rows, affected }).pipe(
+      Effect.catch(rolledBack)
+    );
+    dispatch.committing = true;
+    const committed = yield* control(transport, "COMMIT").pipe(
+      // An error the server sends for COMMIT, such as a deferred constraint, is its rollback.
+      Effect.catchTags({
+        PostgresInvalidQuery: (refused) => Effect.fail(WriteFailed.of(refused, false))
+      })
+    );
+    if (committed.command === "ROLLBACK")
+      return yield* WriteFailed.of(
+        new InvalidQuery({
+          details: { sqlstate: "40000", message: "The transaction was rolled back at COMMIT." },
+          cause: Redacted.make(committed)
+        }),
+        false
+      );
+    yield* control(transport, "DISCARD ALL").pipe(Effect.catch(() => transport.destroy));
+    return value;
+  }).pipe(
+    Effect.mapError((error) => WriteFailed.of(error, dispatch.committing ? "unknown" : false)),
+    Effect.onExit((exit) => (Exit.isFailure(exit) ? transport.destroy : Effect.void))
+  );
 
 interface Entry {
   readonly companyId: string;
@@ -555,37 +773,59 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
       })
     )
   );
+  /** A backend returns to the pool after a call that worked; any failure closes it. */
+  const release = (entry: Entry, exit: Exit.Exit<unknown, unknown>) =>
+    Exit.isFailure(exit)
+      ? close(entry)
+      : Effect.gen(function* () {
+          entry.idle = true;
+          entry.timer = yield* Effect.sleep(limits.idleMs).pipe(
+            Effect.andThen(
+              Effect.suspend(() => {
+                entry.timer = undefined;
+                return close(entry, true);
+              })
+            ),
+            Effect.forkIn(poolScope)
+          );
+          notify();
+        });
+  const deadline = () =>
+    new Timeout({ milliseconds: limits.deadlineMs, limitId: "integration.deadline" });
   const query = Effect.fn("Postgres.execute")((input: QueryInput) =>
     Effect.acquireUseRelease(
       Effect.interruptible(acquire(input)),
       (entry) => runStatement(nativeTransport(entry.client!), input.text, input.parameters, limits),
-      (entry, exit) =>
-        Exit.isFailure(exit)
-          ? close(entry)
-          : Effect.gen(function* () {
-              entry.idle = true;
-              entry.timer = yield* Effect.sleep(limits.idleMs).pipe(
-                Effect.andThen(
-                  Effect.suspend(() => {
-                    entry.timer = undefined;
-                    return close(entry, true);
-                  })
-                ),
-                Effect.forkIn(poolScope)
-              );
-              notify();
-            })
+      release
     ).pipe(
       Effect.timeoutOrElse({
         duration: limits.deadlineMs,
-        orElse: () =>
-          Effect.fail(
-            new Timeout({ milliseconds: limits.deadlineMs, limitId: "integration.deadline" })
-          )
+        orElse: () => Effect.fail(deadline())
       })
     )
   );
-  return Execution.of({ query });
+  // Checkout through COMMIT runs under the call's one deadline; it answers by whether COMMIT left.
+  const write = <A, E extends Runtime.RuntimeError>(
+    input: WriteInput,
+    check: (result: WriteResult) => Effect.Effect<A, E>
+  ) =>
+    Effect.suspend(() => {
+      const dispatch: Dispatch = { committing: false };
+      return Effect.acquireUseRelease(
+        Effect.interruptible(acquire(input)).pipe(
+          Effect.mapError((error) => WriteFailed.of(error, false))
+        ),
+        (entry) => runWrite(nativeTransport(entry.client!), input, check, limits, dispatch),
+        release
+      ).pipe(
+        Effect.timeoutOrElse({
+          duration: limits.deadlineMs,
+          orElse: () =>
+            Effect.fail(WriteFailed.of(deadline(), dispatch.committing ? "unknown" : false))
+        })
+      );
+    }).pipe(Effect.withSpan("Postgres.write"));
+  return Execution.of({ query, write });
 });
 
 export const make = Effect.fn("Postgres.make")(function* (limits: Limits = specLimits) {

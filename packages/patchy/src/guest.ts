@@ -186,51 +186,79 @@ const connectionClient = (
       throw new Error("Invalid Postgres callback reply.");
     return value.rows;
   };
+  /** A committed write's reply: the rows it changed, and those it returned. */
+  const written = async (op: string, args: Readonly<Record<string, unknown>>) => {
+    const value = await call(op, args);
+    if (
+      value === null ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      !("affected" in value) ||
+      typeof value.affected !== "number" ||
+      !("rows" in value) ||
+      !Array.isArray(value.rows)
+    )
+      throw new Error("Invalid Postgres callback reply.");
+    return { affected: value.affected, rows: value.rows };
+  };
   const relation = (schema: string, name: string) => {
     const identity = { connection, relation: { schema, name } };
     return {
       list: (options: object = {}) => call("postgres.list", { ...options, ...identity }),
       get: async (key: Json) => (await rows("postgres.get", { ...identity, key }))[0] ?? null,
-      getMany: (keys: readonly Json[]) => rows("postgres.getMany", { ...identity, keys })
+      getMany: (keys: readonly Json[]) => rows("postgres.getMany", { ...identity, keys }),
+      // Writes, which the generated client offers only where its snapshot allows them.
+      insert: async (row: Json) =>
+        (await written("postgres.insert", { ...identity, row })).rows[0] ?? null,
+      update: async (key: Json, changes: Json) =>
+        (await written("postgres.update", { ...identity, key, changes })).rows[0] ?? null,
+      delete: async (key: Json) =>
+        (await written("postgres.delete", { ...identity, key })).affected === 1
     };
   };
+  type Shape = Readonly<
+    Record<
+      string,
+      {
+        readonly kind: string;
+        readonly optional?: boolean;
+        readonly isOptional?: boolean;
+        readonly hasDefault?: boolean;
+      }
+    >
+  >;
+  const wireShape = (shape: Shape) =>
+    Object.fromEntries(
+      Object.entries(shape).map(([column, value]) => {
+        if (
+          value.kind === "ref" ||
+          value.kind === "member" ||
+          ("hasDefault" in value && value.hasDefault)
+        )
+          invalidRequest("Query shapes do not accept references, members or defaults.");
+        if (
+          !("isOptional" in value) &&
+          Object.keys(value).some((key) => key !== "kind" && key !== "optional")
+        )
+          invalidRequest("Query shapes accept only kind and optional fields.");
+        const optional = "isOptional" in value ? value.isOptional : value.optional;
+        return [column, { kind: value.kind, ...(optional === undefined ? {} : { optional }) }];
+      })
+    );
   return new Proxy(Object.create(null) as Record<string, unknown>, {
     get(target, name: string | symbol) {
       if (typeof name !== "string") return undefined;
       if (Object.hasOwn(target, name)) return target[name];
+      // Postgres SQL that changes data; a shape reads what it returns.
+      if (name === "execute")
+        return (target[name] = (sql: string, params: readonly Json[] = [], shape?: Shape) =>
+          call("postgres.execute", {
+            connection,
+            sql,
+            params,
+            ...(shape === undefined ? {} : { shape: wireShape(shape) })
+          }));
       if (name === "query") {
-        type Shape = Readonly<
-          Record<
-            string,
-            {
-              readonly kind: string;
-              readonly optional?: boolean;
-              readonly isOptional?: boolean;
-              readonly hasDefault?: boolean;
-            }
-          >
-        >;
-        const wireShape = (shape: Shape) =>
-          Object.fromEntries(
-            Object.entries(shape).map(([column, value]) => {
-              if (
-                value.kind === "ref" ||
-                value.kind === "member" ||
-                ("hasDefault" in value && value.hasDefault)
-              )
-                invalidRequest("Query shapes do not accept references, members or defaults.");
-              if (
-                !("isOptional" in value) &&
-                Object.keys(value).some((key) => key !== "kind" && key !== "optional")
-              )
-                invalidRequest("Query shapes accept only kind and optional fields.");
-              const optional = "isOptional" in value ? value.isOptional : value.optional;
-              return [
-                column,
-                { kind: value.kind, ...(optional === undefined ? {} : { optional }) }
-              ];
-            })
-          );
         // PostHog's query takes one request object; Postgres's takes SQL, parameters and a shape.
         // The host checks the alias's declared kind, so a mismatch is refused there.
         return (target[name] = (

@@ -188,6 +188,8 @@ export interface Options extends DevExecution.Options {
   readonly instance: DevDoor.Instance;
   /** Shows a write dev simulated instead of sending, such as a Pidgeon reply; text by default. */
   readonly simulated?: (write: PidgeonDev.Simulated) => Effect.Effect<void>;
+  /** Shows a write dev made to a local Postgres fixture database; text by default. */
+  readonly wrote?: (write: PostgresDev.Wrote) => Effect.Effect<void>;
 }
 
 const make = Effect.fn("DevResources.make")(function* (
@@ -526,6 +528,7 @@ export const prepare = Effect.fn("DevResources.prepare")(function* (
         mode: "company",
         status: "connected",
         blockGuests: false,
+        // Dev's writes follow the snapshot's access as `patchy dev` started, never this display's.
         display: { host: "local", port: 5432, database: declaration.handle, role: "fixture" },
         credentialRevision: 1,
         metadataRevision: declaration.revision,
@@ -544,12 +547,12 @@ export const prepare = Effect.fn("DevResources.prepare")(function* (
     Effect.gen(function* () {
       const workers = yield* LayerMap.make((id: string) => {
         const { declaration, snapshot } = workerInputs.get(id)!;
-        return PostgresDev.dev(snapshot, {
-          connectionId: declaration.id,
-          handle: declaration.handle,
-          root,
-          stateDir: local
-        });
+        return PostgresDev.dev(
+          snapshot,
+          { connectionId: declaration.id, handle: declaration.handle, root, stateDir: local },
+          PostgresExecution.specLimits,
+          options.wrote ?? ((write) => DevLog.wrote(write, false))
+        );
       });
       const executions = new Map<string, PostgresExecution.Execution["Service"]>();
       for (const id of workerInputs.keys()) {
@@ -562,6 +565,14 @@ export const prepare = Effect.fn("DevResources.prepare")(function* (
           return execution === undefined
             ? Effect.fail(new PostgresExecution.AccessDenied({}))
             : execution.query(input);
+        },
+        write: (input, check) => {
+          const execution = executions.get(input.declaration.id);
+          return execution === undefined
+            ? Effect.fail(
+                PostgresExecution.WriteFailed.of(new PostgresExecution.AccessDenied({}), false)
+              )
+            : execution.write(input, check);
         }
       });
     })

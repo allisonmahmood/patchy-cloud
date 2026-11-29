@@ -241,7 +241,7 @@ const database = Effect.fn("test.postgresOperations.database")(function* () {
           const refused = onRow(row, result.fields);
           if (refused !== undefined) return yield* Effect.fail(refused);
         }
-        return result.fields;
+        return { fields: result.fields, command: null, rowCount: result.affectedRows ?? null };
       }),
     destroy: close
   };
@@ -260,7 +260,11 @@ const operations = Effect.fn("test.postgresOperations.operations")(function* (
     }: Execution.QueryInput) {
       queries.push(text);
       return yield* Execution.runStatement(transport, text, parameters);
-    })
+    }),
+    write: (input, check) => {
+      queries.push(input.text);
+      return Execution.runWrite(transport, input, check);
+    }
   });
   const store = yield* ConnectionStore.ConnectionStore.pipe(
     Effect.provide(

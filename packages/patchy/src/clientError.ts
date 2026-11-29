@@ -205,10 +205,21 @@ type ModelsDetails = {
   readonly kind?: "decision" | "text";
   readonly path?: string;
 };
-export type ErrorDetails<
-  C extends ErrorCode,
-  O extends string = string
-> = O extends `models.${string}`
+/** Postgres's writes: each failed one says whether the change may have landed. */
+type PostgresWriteOperation =
+  "postgres.insert" | "postgres.update" | "postgres.delete" | "postgres.execute";
+type WriteOutcome<O extends string> = O extends PostgresWriteOperation
+  ? {
+      /**
+       * `false`: nothing changed; fix the cause and try again. `"unknown"`: it may have, so read
+       * before trying again. Absent: Patchy refused the call before it reached the database.
+       */
+      readonly applied?: false | "unknown";
+    }
+  : unknown;
+export type ErrorDetails<C extends ErrorCode, O extends string = string> = WriteOutcome<O> &
+  DetailsOf<C, O>;
+type DetailsOf<C extends ErrorCode, O extends string> = O extends `models.${string}`
   ? ModelsDetails
   : O extends ImapOperation
     ? ImapDetails<C>

@@ -215,4 +215,113 @@ it.layer(
       }).pipe(Effect.scoped),
     30_000
   );
+
+  it.effect(
+    "commits writes to the fixture database, which keeps them across calls and restarts",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "postgres-writes-" });
+        yield* fs.makeDirectory(`${root}/fixtures`);
+        // The fixture gives its own ids and an audit trigger, as an agent may write one.
+        yield* fs.writeFileString(
+          `${root}/fixtures/postgres-desk.sql`,
+          `INSERT INTO public.tickets (id, title) VALUES (1, 'Seeded'), (2, 'Seeded too');
+CREATE TABLE public.audit (actor text);
+CREATE FUNCTION public.record() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+  INSERT INTO public.audit VALUES (current_setting('patchy.actor', true)); RETURN NULL; END $$;
+CREATE TRIGGER audited AFTER INSERT ON public.tickets FOR EACH ROW EXECUTE FUNCTION public.record();`
+        );
+        const desk = {
+          kind: "postgres" as const,
+          id: "desk_connection",
+          handle: "desk",
+          revision: 1
+        };
+        const writable: typeof Snapshot.Type = {
+          version: 2,
+          access: "write",
+          enums: [],
+          exclusions: [],
+          relations: [
+            {
+              schema: "public",
+              name: "tickets",
+              kind: "table",
+              primaryKey: { name: "tickets_pkey", columns: ["id"] },
+              foreignKeys: [],
+              privileges: { insert: true, update: true, delete: true },
+              columns: [
+                { name: "id", type: native("int8"), nullable: false, identity: "always" },
+                { name: "title", type: native("text"), nullable: false, insertable: true },
+                {
+                  name: "opened",
+                  type: native("timestamptz"),
+                  nullable: false,
+                  insertable: true,
+                  hasDefault: true
+                }
+              ]
+            }
+          ]
+        };
+        const told: Array<Dev.Wrote> = [];
+        const layer = Dev.dev(
+          writable,
+          { connectionId: desk.id, handle: desk.handle, root },
+          Execution.specLimits,
+          (write) => Effect.sync(() => told.push(write))
+        );
+        const insert = Effect.gen(function* () {
+          const execution = yield* Execution.Execution;
+          return yield* execution.write(
+            {
+              companyId: "dev",
+              declaration: desk,
+              text: "INSERT INTO public.tickets AS stored (title) VALUES ($1) RETURNING stored.id",
+              parameters: ["Printer jammed"],
+              actor: "ada@desk.example",
+              maxAffected: 1,
+              viewerId: "usr_ada",
+              summary: 'insert "public"."tickets"'
+            },
+            (result) => Effect.succeed(result.rows)
+          );
+        });
+        const count = Effect.gen(function* () {
+          const execution = yield* Execution.Execution;
+          return (yield* execution.query({
+            companyId: "dev",
+            declaration: desk,
+            parameters: [],
+            text: "SELECT count(*)::int, max(id)::text, count(*) FILTER (WHERE opened IS NOT NULL)::int, (SELECT string_agg(actor, ',') FROM public.audit) FROM public.tickets"
+          })).rows[0];
+        });
+        // The local identity counts on past the fixture's own ids.
+        assert.deepStrictEqual(
+          yield* Effect.gen(function* () {
+            const first = yield* insert;
+            const second = yield* insert;
+            return [first, second, yield* count];
+          }).pipe(Effect.provide(layer), Effect.scoped),
+          [[["3"]], [["4"]], [4, "4", 4, "ada@desk.example,ada@desk.example"]]
+        );
+        // A restart with the same snapshot and fixture keeps what dev wrote.
+        assert.deepStrictEqual(yield* count.pipe(Effect.provide(layer), Effect.scoped), [
+          4,
+          "4",
+          4,
+          "ada@desk.example,ada@desk.example"
+        ]);
+        assert.deepStrictEqual(told, [
+          {
+            viewerId: "usr_ada",
+            connection: "postgres/desk",
+            summary: 'insert "public"."tickets"'
+          },
+          { viewerId: "usr_ada", connection: "postgres/desk", summary: 'insert "public"."tickets"' }
+        ]);
+      }).pipe(Effect.scoped),
+    60_000
+  );
 });
