@@ -2341,7 +2341,10 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           const [provider] = yield* sql<{ readonly status: string }>`SELECT p.status
             FROM connections p WHERE p.company_id = ${companyId} AND p.id = ${providerId}
               AND ${knownProvider} FOR SHARE`;
-          if (provider?.status !== "connected") return yield* new ConnectionNotConnected({});
+          if (provider?.status !== "connected")
+            return yield* new ConnectionNotConnected(
+              provider === undefined ? {} : { provider: "paused" }
+            );
         }
       },
       Effect.catchTags({ SqlError: safe("resolve").SqlError })

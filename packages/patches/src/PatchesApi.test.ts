@@ -3507,21 +3507,31 @@ it.layer(Layer.fresh(modelsLayer))("model role declaration publishing", (it) => 
         );
       const refused = Effect.fnUntraced(function* (
         uses: Record<string, typeof declaration>,
-        code: string
+        code: string,
+        error?: string
       ) {
         const response = yield* publish(uses);
         assert.strictEqual(response.status, code === "connection_access_denied" ? 400 : 422);
-        assert.include(yield* response.json, { code });
+        assert.include(yield* response.json, { code, ...(error === undefined ? {} : { error }) });
       });
       yield* store.changeModels({ ...who, id: role.id, change: { kind: "pause" } });
-      yield* refused({ triage: declaration }, "connection_not_connected");
+      yield* refused(
+        { triage: declaration },
+        "connection_not_connected",
+        "This connection is paused. Ask a company administrator to resume it."
+      );
       yield* store.changeModels({ ...who, id: role.id, change: { kind: "resume" } });
       const resumed = {
         ...declaration,
         revision: (yield* store.get(who.companyId, role.id)).metadataRevision
       };
+      // A role whose own state is fine says its provider is paused, and where it's resumed.
       yield* store.changeModels({ ...who, id: provider.id, change: { kind: "pause" } });
-      yield* refused({ triage: resumed }, "connection_not_connected");
+      yield* refused(
+        { triage: resumed },
+        "connection_not_connected",
+        "A model role it declares is on a paused model provider. Ask a company administrator to resume the provider at /settings/integrations/models."
+      );
       yield* store.changeModels({ ...who, id: provider.id, change: { kind: "resume" } });
       yield* refused({ triage: { ...resumed, revision: resumed.revision + 1 } }, "stale_generated");
       const team = yield* (yield* Teams.Teams).create({

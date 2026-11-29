@@ -211,12 +211,17 @@ export class ConnectionNotFound extends Schema.TaggedError<ConnectionNotFound>()
 }
 export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConnected>()(
   "ConnectionNotConnected",
-  {}
+  {
+    /** A model role's own state is fine, but the provider it maps to is paused; never named. */
+    provider: Schema.optionalKey(Schema.Literal("paused"))
+  }
 ) {
   readonly code = "connection_not_connected";
   readonly status = 409;
   override get message() {
-    return "This connection is paused. Ask a company administrator to resume it.";
+    return this.provider === "paused"
+      ? "A model role it declares is on a paused model provider. Ask a company administrator to resume the provider at /settings/integrations/models."
+      : "This connection is paused. Ask a company administrator to resume it.";
   }
 }
 export class StaleGenerated extends Schema.TaggedError<StaleGenerated>()("StaleGenerated", {}) {
