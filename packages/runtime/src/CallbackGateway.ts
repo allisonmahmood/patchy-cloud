@@ -734,7 +734,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             });
           }
           if (prepared !== undefined) {
-            yield* recorded.value.pipe(Effect.ignore);
+            yield* recorded.value.pipe(Effect.catchCause(() => Effect.void));
             return prepared;
           }
           yield* recorded.value.pipe(
@@ -925,7 +925,8 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
                   rowCount: null
                 })
               ),
-              Effect.ignore
+              Effect.timeoutOption(limits.cleanup),
+              Effect.catchCause(() => Effect.void)
             );
         }
       }
