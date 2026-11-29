@@ -45,7 +45,7 @@ A connection no stored version of any company patch declares, which is exactly w
 _Avoid_: idle (a statement about calls), orphaned
 
 **Model role**:
-A connection of the `models` integration, what a patch's action will ask a model through: a fixed handle and a fixed kind, **decision** (fixed questions in, probabilities out) or **text**, a description, an audience and a block-guests setting, as any connection has. An admin maps it to one **model provider** of the same company and a model id there, which may hold a slash, and remaps it at any time; patches follow from their next call, since its snapshot holds only its kind. Its own state is an admin's: connected, or paused by its own Pause. Whether it is **available**, which is what patches and discovery get, also takes its provider: a connected role is unavailable while its provider is paused, or of an integration the running release doesn't know, and discovery and detail read it as paused then, while its own state stays connected and Resume of the provider brings it back. Builders find one wherever they find connections, by its audience: `list connections` gives its kind and, while it is available, the `patchy add models/<handle>` hint every connection gets, and Integrations lists it as a row, Paused while it isn't available, with no page of its own. Deleting one is refused while any stored version declares it, current or not, so pausing is how to stop one.
+A connection of the `models` integration, what a patch's action asks a model through: a fixed handle and a fixed kind, **decision** (fixed questions in, probabilities out) or **text**, a description, an audience and a block-guests setting, as any connection has. An admin maps it to one **model provider** of the same company and a model id there, which may hold a slash, and remaps it at any time; patches follow from their next call, since its snapshot holds only its kind. Its own state is an admin's: connected, or paused by its own Pause. Whether it is **available**, which is what patches and discovery get, also takes its provider: a connected role is unavailable while its provider is paused, or of an integration the running release doesn't know, and discovery and detail read it as paused then, while its own state stays connected and Resume of the provider brings it back. Builders find one wherever they find connections, by its audience: `list connections` gives its kind and, while it is available, the `patchy add models/<handle>` hint every connection gets, and Integrations lists it as a row, Paused while it isn't available, with no page of its own. Deleting one is refused while any stored version declares it, current or not, so pausing is how to stop one.
 _Avoid_: model (what a provider serves), prompt, agent
 
 **Model provider**:
@@ -77,7 +77,7 @@ A decision call or a text call. One provider request, never retried and never fo
 _Avoid_: AI request, inference
 
 **Admission queue**:
-The host's one queue for provider requests: a call waits for a host permit and its provider record's permit together, first come first served per provider record, within its own deadline, and holds both until its answer is read or it ends. Nothing is sent while it waits. Published calls pass it today; `patchy dev`'s door and an admin's test call will pass the same queue when they land.
+The host's one queue for provider requests: a call waits for a host permit and its provider record's permit together, first come first served per provider record, within its own deadline, and holds both until its answer is read or it ends. Nothing is sent while it waits. Published calls and `patchy dev`'s door pass it; an admin's test call will pass the same queue when it lands.
 _Avoid_: rate limiter, fair queue (not built)
 
 **Capability matrix**:
@@ -85,7 +85,7 @@ What each provider can serve per role kind, from its own documentation: endpoint
 _Avoid_: support table, compatibility list
 
 **Models switch**:
-The host setting `PATCHY_MODELS`, off unless set and off in production, on in the dev runner and in tests. Off, the server keeps and reads no model provider or role, as a release before Models would: discovery neither lists, offers nor answers a role, neither is made, and the Models page and its providers' connect pages have no route.
+The host setting `PATCHY_MODELS`, off unless set and off in production, on in the dev runner and in tests. Off, the server hides any model provider or role it holds and none is made or used, as a release before Models would: discovery neither lists, offers nor answers a role, neither is made, and the Models page and its providers' connect pages have no route.
 _Avoid_: feature flag, Models toggle
 
 **Personal connection**:

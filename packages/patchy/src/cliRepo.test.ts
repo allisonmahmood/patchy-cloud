@@ -643,6 +643,49 @@ describe("patch-repo commands", () => {
     expect(readFileSync(path.join(dir, "patchy.config.ts"), "utf8")).toBe(added);
   });
 
+  it("installs the models skill with a role and removes it with the last one", async () => {
+    const instance = await stubInstance(projectHandler);
+    const dir = tier2ProjectTree(instance.url);
+    const skill = path.join(dir, ".agents/skills/patchy-models/SKILL.md");
+    const added = await runCli(["add", "models/triage", "--json"], { cwd: dir, env });
+    expect(added).toMatchObject({ status: 0, stderr: "" });
+    expect(JSON.parse(added.stdout)).toMatchObject({
+      skills: [...coreProjectSkills, "patchy-models", "patchy-server"].sort()
+    });
+    expect(readFileSync(skill, "utf8")).toContain("name: patchy-models");
+    const second = await runCli(["add", "models/triage", "--as", "router", "--json"], {
+      cwd: dir,
+      env
+    });
+    expect(second).toMatchObject({ status: 0, stderr: "" });
+    // Another role keeps it; the last one takes it along.
+    const first = await runCli(["remove", "triage", "--json"], { cwd: dir, env });
+    expect(first).toMatchObject({ status: 0, stderr: "" });
+    expect(existsSync(skill)).toBe(true);
+    const last = await runCli(["remove", "router", "--json"], { cwd: dir, env });
+    expect(last).toMatchObject({ status: 0, stderr: "" });
+    expect(existsSync(path.join(dir, ".agents/skills/patchy-models"))).toBe(false);
+    expect(existsSync(path.join(dir, "patchy/_generated/uses/router.ts"))).toBe(false);
+  });
+
+  it("drops the models skill on refresh once the last role is edited out by hand", async () => {
+    const instance = await stubInstance(projectHandler);
+    const dir = tier2ProjectTree(instance.url);
+    const config = path.join(dir, "patchy.config.ts");
+    const without = readFileSync(config, "utf8");
+    const added = await runCli(["add", "models/triage", "--json"], { cwd: dir, env });
+    expect(added).toMatchObject({ status: 0, stderr: "" });
+    expect(existsSync(path.join(dir, ".agents/skills/patchy-models/SKILL.md"))).toBe(true);
+    writeFileSync(config, without);
+    const refreshed = await runCli(["refresh", "--json"], { cwd: dir, env });
+    expect(refreshed).toMatchObject({ status: 0, stderr: "" });
+    expect(JSON.parse(refreshed.stdout)).toMatchObject({
+      ok: true,
+      warnings: ["Removed the patchy-models skill."]
+    });
+    expect(existsSync(path.join(dir, ".agents/skills/patchy-models"))).toBe(false);
+  });
+
   it("adds the one connected role for a bare patchy add models, and says why it can't otherwise", async () => {
     const role = (handle: string, status: "connected" | "disconnected", hint: string) => ({
       id: `conn-${handle}`,

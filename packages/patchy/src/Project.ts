@@ -694,10 +694,8 @@ export const generate = Effect.fn("Project.generate")(function* (
           message: `uses requires tier 2, so patchy.config.ts is unchanged. Set tier 2, then add "${change.alias}" again and reach it from server handlers.`
         })
       : refused;
-  // A model role has no builder skill yet, so removing the last one removes none.
   if (
     removedKind &&
-    removedKind !== "models" &&
     !Object.values(manifest.uses).some((declaration) => declaration.kind === removedKind)
   ) {
     const skill =
@@ -713,11 +711,13 @@ export const generate = Effect.fn("Project.generate")(function* (
                 ? "patchy-imap"
                 : removedKind === "github"
                   ? "patchy-github"
-                  : removedKind === "members"
-                    ? "patchy-members"
-                    : removedKind === "sharedStore"
-                      ? "patchy-shared-stores"
-                      : "patchy-shared-tables";
+                  : removedKind === "models"
+                    ? "patchy-models"
+                    : removedKind === "members"
+                      ? "patchy-members"
+                      : removedKind === "sharedStore"
+                        ? "patchy-shared-stores"
+                        : "patchy-shared-tables";
     if (skills.includes(skill)) removedSkills.push(skill);
     skills = skills.filter((name) => name !== skill);
   }
