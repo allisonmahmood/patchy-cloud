@@ -248,8 +248,8 @@ interface Chat {
   readonly usage: ModelUsage;
 }
 
-/** A field left out, or a string. */
-const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+/** A field left out or null, as nothing there, or a string. */
+const optionalText = (value: unknown) => unset(value) || typeof value === "string";
 /**
  * A media part's payload: an object with its `url`, and its open-ended `field` (OpenRouter's
  * OpenAPI marks `detail` and `processing` `x-speakeasy-unknown-values: allow`) any string.

@@ -339,6 +339,19 @@ describe("OpenRouter text calls", () => {
               { type: "text", text: "Done" }
             ]
           ],
+          // An optional field of a media part left null, as nothing there.
+          [
+            "media parts with an optional field null",
+            [
+              { type: "image_url", image_url: { url: "https://x.example/a.png", detail: null } },
+              {
+                type: "video_url",
+                video_url: { url: "https://x.example/a.mp4", processing: null }
+              },
+              { type: "file", file: { filename: "a.pdf", file_id: null } },
+              { type: "text", text: "Done" }
+            ]
+          ],
           // Every other part the reference documents, each whole.
           [
             "a part of each other documented type",
@@ -700,14 +713,30 @@ describe("OpenRouter text calls", () => {
           "answer"
         ],
         [
-          "usage counting a server tool's calls",
+          "usage counting a server tool's requested call",
           completion(
             { content: "Hi" },
             {},
             {
               usage: {
                 ...documentedUsage(12, 7),
-                server_tool_use_details: { tool_calls_executed: 2, tool_calls_requested: 2 }
+                server_tool_use_details: { tool_calls_requested: 1 }
+              }
+            }
+          ),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "usage counting a server tool's executed call",
+          completion(
+            { content: "Hi" },
+            {},
+            {
+              usage: {
+                ...documentedUsage(12, 7),
+                server_tool_use_details: { tool_calls_executed: 1 }
               }
             }
           ),
@@ -1277,7 +1306,11 @@ describe("OpenRouter decision calls", () => {
         // A refusal carrying a confidence or a legend, and nothing it answers, is a refusal.
         for (const [name, refusal] of [
           ["a refusal with a confidence", { type: "refusal", confidence: 0.9 }],
-          ["a refusal with a legend", { type: "refusal", legend: { "0": "low" } }]
+          ["a refusal with a legend", { type: "refusal", legend: { "0": "low" } }],
+          [
+            "a refusal whose value and probabilities are null",
+            { type: "refusal", choice: null, probabilities: null }
+          ]
         ] as const) {
           const fake = provider(() => decisions({ ...answered, urgency: refusal }));
           const answer = yield* (yield* fake.source).decide(
