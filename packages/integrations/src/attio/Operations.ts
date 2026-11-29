@@ -8,12 +8,6 @@ import * as Call from "../Call.js";
  * the host through their wire schema only.
  */
 import {
-  AttioGetEntry,
-  AttioGetManyRecords,
-  AttioGetRecord,
-  AttioListEntries,
-  AttioListMembers,
-  AttioListRecords,
   AttioValues,
   attioReads,
   type AttioList,
@@ -22,7 +16,7 @@ import {
   type AttioSnapshot
 } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
-import { Binding, Runtime } from "@patchy/runtime/core";
+import { Runtime } from "@patchy/runtime/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -535,7 +529,7 @@ const prepare: { readonly [K in AttioRead]: (call: ReadContext, input: Inputs[K]
 interface Workspace {
   readonly send: (
     request: HttpClientRequestType.HttpClientRequest
-  ) => Effect.Effect<Source.Answer, Source.SendError>;
+  ) => Effect.Effect<Source.Answer, Source.SendError | Runtime.SourceUnavailable>;
 }
 type Connection = Extract<ConnectionStore.Connection, { readonly integration: "attio" }>;
 type Planned = Effect.Success<Prepared>;
@@ -566,29 +560,36 @@ const row = <N extends AttioRead>(
   Failure | Runtime.InvalidRequest,
   Cryptography.Cryptography,
   Planned
-> => Call.read({
-  output: Schema.Json,
-  plan: (metadata, input, context) => {
-    if (metadata.integration !== "attio" || context.revision === undefined)
-      return Effect.fail(new Runtime.InvalidRequest({}));
-    return prepare[name](
-      {
-        snapshot: metadata.snapshot,
-        binding: {
-          connectionId: context.connectionId,
-          operation: context.operation,
-          revision: context.revision
-        }
-      },
-      input
-    );
-  },
-  run: (_held, _input, _context, planned) =>
-    "done" in planned
-      ? Effect.succeed(planned.done)
-      : planned
-          .send(_held.session)
-          .pipe(
+> =>
+  Call.read<
+    Connection,
+    Source.Credentials,
+    Workspace,
+    Inputs[N],
+    Failure | Runtime.InvalidRequest,
+    Cryptography.Cryptography,
+    Planned
+  >({
+    output: Schema.Json,
+    plan: (metadata, input, context) => {
+      if (metadata.integration !== "attio" || context.revision === undefined)
+        return Effect.fail(new Runtime.InvalidRequest({}));
+      return prepare[name](
+        {
+          snapshot: metadata.snapshot,
+          binding: {
+            connectionId: context.connectionId,
+            operation: context.operation,
+            revision: context.revision
+          }
+        },
+        input
+      );
+    },
+    run: (_held, _input, _context, planned) =>
+      "done" in planned
+        ? Effect.succeed(planned.done)
+        : planned.send(_held.session).pipe(
             Effect.catchTags({
               AttioOverflow: () =>
                 Effect.fail(
@@ -604,9 +605,9 @@ const row = <N extends AttioRead>(
                 )
             })
           ),
-  failure: (error) => (isError(error) ? error : new Runtime.SourceUnavailable({ cause: error })),
-  recent: recent(name)
-});
+    failure: (error) => (isError(error) ? error : new Runtime.SourceUnavailable({ cause: error })),
+    recent: recent(name)
+  });
 export const operations = {
   listRecords: row("listRecords"),
   getRecord: row("getRecord"),
@@ -646,10 +647,7 @@ export const callDefinition: Call.Integration<
           send: (request) =>
             Effect.gen(function* () {
               const credentials = yield* held.credentials.pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new Source.Unavailable({ stage: "request", cause: Redacted.make(cause) })
-                )
+                Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
               );
               return yield* inFlight.withPermits(1)(
                 source.send(Redacted.make(credentials.key), request, {

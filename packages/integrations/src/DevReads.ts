@@ -205,7 +205,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
         alias: call.connection.handle,
         door: "dev" as const
       };
-      const sharedAccess = ["pidgeon", "attio"].includes(integration);
+      const sharedAccess = ["pidgeon", "attio", "posthog", "github"].includes(integration);
       const access = integrationRows.find((row) => row.op === call.op)?.access ?? "read";
       const wait = { milliseconds: 0 };
       // Attribute the call only to a connection of the token's company: another company's id is

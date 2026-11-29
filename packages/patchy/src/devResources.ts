@@ -1,3 +1,4 @@
+import { attioWire, posthogWire, githubWire } from "@patchy/api";
 import { postgresWire } from "@patchy/api";
 import { readHandlers } from "@patchy/integrations/dev";
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
@@ -15,14 +16,14 @@ import {
   ConnectionStore,
   ConnectionStoreDev,
   DevDoor,
-  AttioDev,
-  GithubDev,
+  AttioOperations,
+  PostHogOperations,
+  GithubOperations,
   ImapDev,
   PidgeonDev,
   PostgresDev,
   PostgresExecution,
-  PostgresOperations,
-  PostHogDev
+  PostgresOperations
 } from "@patchy/integrations/dev";
 import { Files, Members, TableOperations, Tables, SubscriptionReads } from "@patchy/primitives";
 import { Binding, LoadedVersions, Wakes, me } from "@patchy/runtime/core";
@@ -310,10 +311,19 @@ const make = Effect.fn("DevResources.make")(function* (
     ...(yield* readHandlers(postgresWire, { fixture: postgres })),
     // PostHog, Pidgeon, Attio, IMAP and GitHub have no fixture: their reads go to the real connection,
     // through the instance, and Pidgeon's writes are simulated here, reaching neither.
-    ...(yield* PostHogDev.handlers(options.instance)),
-    ...(yield* AttioDev.handlers(options.instance)),
+    ...(yield* readHandlers(posthogWire, {
+      instance: options.instance,
+      notDeclared: () => new PostHogOperations.ConnectionNotDeclared({})
+    })),
+    ...(yield* readHandlers(attioWire, {
+      instance: options.instance,
+      notDeclared: () => new AttioOperations.ConnectionNotDeclared({})
+    })),
     ...(yield* ImapDev.handlers(options.instance, yield* Files.makeStagingLocal)),
-    ...(yield* GithubDev.handlers(options.instance)),
+    ...(yield* readHandlers(githubWire, {
+      instance: options.instance,
+      notDeclared: () => new GithubOperations.ConnectionNotDeclared({})
+    })),
     ...(yield* PidgeonDev.handlers(
       options.instance,
       prepared.metadata.pidgeon,

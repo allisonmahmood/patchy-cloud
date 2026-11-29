@@ -228,7 +228,7 @@ const occupy = Effect.fn("test.occupy")(function* (world: World, installationId:
     holders.push(
       yield* source
         .withSlot(
-          installationId,
+          String(installationId),
           deadline
         )(Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(go)))
         .pipe(Effect.forkChild)
@@ -1146,7 +1146,7 @@ it.layer(services)("GitHub connections", (it) => {
         // Two steps, each within the deadline alone, but not together.
         const held = yield* source
           .withSlot(
-            1,
+            "1",
             start + 15_000
           )(Effect.forEach([1, 2], () => Effect.sleep("10 seconds"), { discard: true }))
           .pipe(Effect.flip, Effect.forkChild);
@@ -1202,7 +1202,7 @@ it.layer(services)("GitHub connections", (it) => {
           const entered = yield* Deferred.make<void>();
           yield* source
             .withSlot(
-              90_000 + slot,
+              String(90_000 + slot),
               deadline
             )(Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(go)))
             .pipe(Effect.forkChild);

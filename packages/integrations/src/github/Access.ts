@@ -12,6 +12,9 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
+import type * as Call from "../Call.js";
+import type * as ConnectionStore from "../ConnectionStore.js";
+import { Runtime } from "@patchy/runtime/core";
 import * as CredentialKeys from "../CredentialKeys.js";
 import * as Connection from "./Connection.js";
 import * as Source from "./Source.js";
@@ -48,15 +51,6 @@ export interface Reach {
   readonly repositoryId: number;
   readonly token: Redacted.Redacted<string>;
   readonly fresh: boolean;
-}
-
-/**
- * What a read names: one repository of the connection by its name, or the whole set, and its
- * caller, checked again once the call holds a slot and before GitHub hears anything.
- */
-export interface CallTarget<R = never> extends Omit<Target, "repository"> {
-  readonly repository: string | null;
-  readonly recheck: Effect.Effect<void, R>;
 }
 
 /**
@@ -169,10 +163,24 @@ export class Access extends Context.Service<
      * `body` runs once more with one minted then; a refused fresh token ends the call
      * unavailable, so recovery never restarts.
      */
-    readonly call: <A, E, R>(
-      target: CallTarget<R>,
+    readonly read: <A, E>(
+      held: Call.Admitted<
+        Extract<ConnectionStore.Connection, { integration: "github" }>,
+        Connection.Credentials
+      >,
+      repository: string | null,
       body: (reading: Reading) => Effect.Effect<A, E | TokenRefused>
-    ) => Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | R>;
+    ) => Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | Runtime.RuntimeError>;
+    readonly withSlot: (
+      place: string,
+      deadline: number
+    ) => <A, E, R>(
+      effect: Effect.Effect<A, E, R>
+    ) => Effect.Effect<
+      A,
+      E | Source.RateLimited | Runtime.SourceUnavailable | Source.Busy | Source.Timeout,
+      R
+    >;
     /**
      * Forgets a token a read found refused (a 401, or a 403 that isn't a limit answer), so the
      * next `reach` mints a new one.
@@ -647,7 +655,7 @@ export const make = Effect.gen(function* () {
       const installationId = first.display.installationId;
       yield* cooling(installationId);
       return yield* source.withSlot(
-        installationId,
+        String(installationId),
         deadline
       )(
         Effect.gen(function* () {
@@ -747,14 +755,32 @@ export const make = Effect.gen(function* () {
   const refused = (error: TokenRefused) =>
     new Source.Unavailable({ stage: "status", upstreamStatus: error.upstreamStatus });
 
-  const call = <A, E, R>(
-    target: CallTarget<R>,
-    body: (reading: Reading) => Effect.Effect<A, E | TokenRefused>
-  ): Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | R> =>
-    admitted(target, target.deadline, connected, (current) =>
+  const withSlot =
+    (place: string, deadline: number) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.gen(function* () {
-        yield* target.recheck;
-        const first = yield* reachIn(current, target.repository, false);
+        const installationId = Number(place);
+        const cooled = cooling(installationId).pipe(
+          Effect.mapError((error) =>
+            isRateLimited(error) ? error : new Runtime.SourceUnavailable({ cause: error })
+          )
+        );
+        yield* cooled;
+        return yield* source.withSlot(place, deadline)(cooled.pipe(Effect.andThen(effect)));
+      });
+  const readHeld = <A, E>(
+    held: Call.Admitted<
+      Extract<ConnectionStore.Connection, { integration: "github" }>,
+      Connection.Credentials
+    >,
+    repository: string | null,
+    body: (reading: Reading) => Effect.Effect<A, E | TokenRefused>
+  ): Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | Runtime.RuntimeError> =>
+    Effect.gen(function* () {
+      const sealed = yield* held.credentials;
+      const current: Loaded = { ...held.connection, sealed };
+      return yield* Effect.gen(function* () {
+        const first = yield* reachIn(current, repository, false);
         const once = body(readingOf(first));
         if (first.reach.fresh)
           return yield* Effect.catchIf(once, isTokenRefused, (error) =>
@@ -766,18 +792,18 @@ export const make = Effect.gen(function* () {
             // the connection as it stands now.
             yield* drop(first.reach);
             yield* WideEvents.enrich({ githubTokenReplaced: true });
-            const reloaded = yield* load(target);
+            const reloaded = yield* load({ companyId: current.companyId, id: current.id });
             yield* connected(reloaded);
             if (reloaded.display.installationId !== current.display.installationId)
               return yield* new Source.Unavailable({ stage: "request" });
-            const again = yield* reachIn(reloaded, target.repository, true);
+            const again = yield* reachIn(reloaded, repository, true);
             return yield* Effect.catchIf(body(readingOf(again)), isTokenRefused, (error) =>
               Effect.fail(refused(error))
             );
           })
         );
-      })
-    );
+      });
+    });
 
   const drop = (reach: Reach) =>
     Effect.sync(() => {
@@ -901,7 +927,7 @@ export const make = Effect.gen(function* () {
     );
     yield* cooled;
     return yield* source.withSlot(
-      installationId,
+      String(installationId),
       yield* adminDeadline
     )(
       Effect.gen(function* () {
@@ -968,7 +994,8 @@ export const make = Effect.gen(function* () {
 
   return Access.of({
     reach,
-    call,
+    read: readHeld,
+    withSlot,
     drop,
     cooldown,
     check,

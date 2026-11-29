@@ -45,7 +45,11 @@ export interface PlanContext {
 export interface Row<C, K, S, I, E, R, P = void> {
   readonly output: WireCodec;
   readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>;
-  readonly plan?: (snapshot: ConnectionStore.Metadata, input: I, context: PlanContext) => Effect.Effect<P, E, R>;
+  readonly plan?: (
+    snapshot: ConnectionStore.Metadata,
+    input: I,
+    context: PlanContext
+  ) => Effect.Effect<P, E, R>;
   readonly run: (
     held: Held<C, K, S>,
     input: I,
@@ -192,7 +196,13 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   if (row.plan !== undefined) {
     const snapshot = yield* store
       .snapshot(target.companyId, first.id, target.connection.revision ?? first.metadataRevision)
-      .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
+      .pipe(
+        Effect.mapError((cause) =>
+          cause._tag === "ConnectionNotFound"
+            ? new Access.ConnectionRemoved(fields)
+            : new Runtime.SourceUnavailable({ cause })
+        )
+      );
     planned = yield* row
       .plan(snapshot, input, {
         connectionId: first.id,
@@ -414,5 +424,11 @@ export const devReads = <
         )
     };
   }
-  return rows as { readonly [Op in W["operations"][keyof W["operations"]]["op"]]: DevRead<R | HR> };
+  return rows as {
+    readonly [
+      Row in W["operations"][keyof W["operations"]] as Row extends { readonly liveDev: true }
+        ? Row["op"]
+        : never
+    ]: DevRead<R | HR>;
+  };
 };

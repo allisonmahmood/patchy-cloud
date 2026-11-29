@@ -536,7 +536,7 @@ export class Source extends Context.Service<
      * it is refused `timeout`. The slots are released however `effect` ends, interruption too.
      */
     readonly withSlot: (
-      installationId: number,
+      place: string,
       deadline: number
     ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | Busy | Timeout, R>;
     /**
@@ -595,12 +595,12 @@ export const makeWith = (app: Option.Option<App>) =>
     const cooldown = yield* ContractLimits.get("github.cooldown.default");
     const perInstallation = yield* ContractLimits.get("github.calls.concurrent");
     const host = Semaphore.makeUnsafe(yield* ContractLimits.get("github.host.concurrent"));
-    const gates = new Map<number, Semaphore.Semaphore>();
-    const gate = (installationId: number) => {
-      let found = gates.get(installationId);
+    const gates = new Map<string, Semaphore.Semaphore>();
+    const gate = (place: string) => {
+      let found = gates.get(place);
       if (found === undefined) {
         found = Semaphore.makeUnsafe(perInstallation);
-        gates.set(installationId, found);
+        gates.set(place, found);
       }
       return found;
     };
@@ -1044,11 +1044,11 @@ export const makeWith = (app: Option.Option<App>) =>
           );
         });
     const withSlot =
-      (installationId: number, until: number) =>
+      (place: string, until: number) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | Busy | Timeout, R> =>
         admitted(
           [
-            [gate(installationId), "github.calls.concurrent"],
+            [gate(place), "github.calls.concurrent"],
             [host, "github.host.concurrent"]
           ],
           until

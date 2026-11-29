@@ -93,6 +93,8 @@ Queries and mutations can't use connections, and Attio reads are not live-query 
 
 ## Bounds and refusals
 
+- Patchy-owned `access_denied` refusals carry `details.reason`: `connection_paused`, `connection_removed`, or `owner_cannot_use`. Follow the message to resume the connection, declare another one, or restore access. A connection that changed target while a call waited fails `source_unavailable` with `details.reason: "connection_changed"`; repeat the read.
+
 - A 15-second service deadline, bounded by an action's remaining time. Patchy never retries a call.
 - `source_rate_limited` with `retryAfter` is Attio's own limit, shared by every key on the workspace. `busy` means Patchy's calls for the workspace stayed full and nothing was sent.
 - `source_unavailable` covers an unreachable Attio, a key that stopped working (an admin replaces it at `/settings/integrations`), a record Attio is merging, and an attribute asked for `null` that changed while Patchy read it: the same call again reads it right.

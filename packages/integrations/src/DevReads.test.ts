@@ -1,3 +1,7 @@
+import { readHandlers } from "./DevReadHandlers.js";
+import { attioWire, posthogWire, githubWire } from "@patchy/api";
+import * as GithubOperations from "./github/Operations.js";
+import * as AttioOperations from "./attio/Operations.js";
 import { liveDevRows, encodeRecent } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
 // @effect-diagnostics nodeBuiltinImport:off -- A stub answers on a real socket, as a proxy would.
@@ -41,8 +45,6 @@ import * as ConnectionStore from "./ConnectionStore.js";
 import * as CredentialKeys from "./CredentialKeys.js";
 import * as DevDoor from "./DevDoor.js";
 import * as DevReads from "./DevReads.js";
-import * as AttioDev from "./attio/Dev.js";
-import * as GithubDev from "./github/Dev.js";
 import * as PidgeonDev from "./pidgeon/Dev.js";
 import * as PidgeonOperations from "./pidgeon/Operations.js";
 import * as PostgresSource from "./postgres/Source.js";
@@ -51,7 +53,6 @@ import * as ImapSessions from "./imap/Sessions.js";
 import * as ImapSource from "./imap/Source.js";
 import * as ImapTest from "./test/imap.js";
 import * as GithubTest from "./test/github.js";
-import * as PostHogDev from "./posthog/Dev.js";
 import * as PostHogOperations from "./posthog/Operations.js";
 import * as SqlConnectionStore from "./SqlConnectionStore.js";
 import * as AttioReads from "./test/attioReads.js";
@@ -388,9 +389,12 @@ const query = Effect.fn("test.devReads.query")(function* (
   } = {}
 ) {
   const found = yield* connection;
-  const handlers = yield* PostHogDev.handlers({
-    apiUrl: options.apiUrl ?? (yield* origin),
-    token: Option.some(Redacted.make(token))
+  const handlers = yield* readHandlers(posthogWire, {
+    instance: {
+      apiUrl: options.apiUrl ?? (yield* origin),
+      token: Option.some(Redacted.make(token))
+    },
+    notDeclared: () => new PostHogOperations.ConnectionNotDeclared({})
   }).pipe(Effect.provide(FetchHttpClient.layer));
   const declaration: Declaration = {
     kind: "posthog",
@@ -573,7 +577,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             patchId: null,
             versionId: null,
             op: "posthog.query",
-            resource: "dailyViews",
+            resource: encodeRecent(["query", "dailyViews"]),
             connectionId: found.id,
             outcome: "success",
             rowCount: 2
@@ -687,14 +691,14 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             declaration: { id: foreign.connectionId }
           }).pipe(Effect.flip);
           assert.strictEqual(other.code, "access_denied");
-          assert.include(other.message, "Your company has no connection posthog/product");
+          assert.include(other.message, "PostHog connection product no longer exists");
           // Another company's id is neither recorded nor confirmed.
           assert.strictEqual((yield* devCalls)[0]!.connectionId, null);
 
           const who = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId, id: found.id };
           yield* store.disconnect(who);
           const disconnected = yield* query(DEV_SEED.token).pipe(Effect.flip);
-          assert.include(disconnected.message, "posthog/product is paused");
+          assert.include(disconnected.message, "PostHog connection product is paused");
           assert.deepInclude((yield* devCalls)[0], {
             connectionId: found.id,
             outcomeCode: "access_denied"
@@ -738,8 +742,8 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
 
           // Postgres text can't hold NUL, so the log keeps a stand-in and the call is still refused.
           for (const [args, resource] of [
-            [{ ...read, name: "nul\u0000name" }, "nul\uFFFDname"],
-            [{ ...read, query: "SELECT\u0000 1" }, read.name]
+            [{ ...read, name: "nul\u0000name" }, encodeRecent(["query"])],
+            [{ ...read, query: "SELECT\u0000 1" }, encodeRecent(["query", read.name])]
           ] as const) {
             const nul = yield* post({ op: "posthog.query", connection: connection_, args });
             assert.strictEqual(nul.status, 400);
@@ -831,7 +835,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           );
           const sql = yield* SqlClient.SqlClient;
           while (
-            (yield* sql`SELECT 1 FROM runtime_calls WHERE resource = 'waiting' AND outcome = 'pending'`)
+            (yield* sql`SELECT 1 FROM runtime_calls WHERE resource = ${encodeRecent(["query", "waiting"])} AND outcome = 'pending'`)
               .length === 0
           )
             yield* Effect.sleep("10 millis");
@@ -887,7 +891,9 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           for (const fiber of holding) yield* Fiber.join(fiber);
           const interrupted = yield* Effect.gen(function* () {
             while (true) {
-              const row = (yield* devCalls).find((call) => call.resource === "gaveUp");
+              const row = (yield* devCalls).find(
+                (call) => call.resource === encodeRecent(["query", "gaveUp"])
+              );
               if (row !== undefined && row.outcome !== "pending") return row;
               yield* Effect.sleep("10 millis");
             }
@@ -922,9 +928,12 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
       "reads by the snapshot the repo was generated from, and refuses another connection's revision",
       () =>
         Effect.gen(function* () {
-          const handlers = yield* AttioDev.handlers({
-            apiUrl: yield* origin,
-            token: Option.some(Redacted.make(DEV_SEED.token))
+          const handlers = yield* readHandlers(attioWire, {
+            instance: {
+              apiUrl: yield* origin,
+              token: Option.some(Redacted.make(DEV_SEED.token))
+            },
+            notDeclared: () => new AttioOperations.ConnectionNotDeclared({})
           }).pipe(Effect.provide(FetchHttpClient.layer));
           const list = (revision: number) =>
             Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -949,7 +958,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             userId: DEV_SEED.userId,
             patchId: null,
             op: "attio.listRecords",
-            resource: "deals",
+            resource: encodeRecent(["deals.listRecords"]),
             connectionId: crm.id,
             outcome: "success",
             rowCount: 1
@@ -957,7 +966,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           // A revision only another connection has is no snapshot of this one.
           const foreign = Runtime.toFailure(yield* list(3).pipe(Effect.flip));
           assert.include(foreign, { code: "access_denied" });
-          assert.include(foreign.error, "attio/crm");
+          assert.include(foreign.error, "Attio connection crm");
           // Straight to the door without a revision, an Attio read is refused, logged and unsent.
           const sent = workspace.requests.length;
           const bare = yield* door({
@@ -1520,7 +1529,9 @@ it.layer(
         const request = yield* door(body).pipe(Effect.forkChild);
         yield* Effect.promise(() => finishingTimeout.promise).pipe(Effect.timeout("3 seconds"));
         assert.deepInclude(
-          (yield* devCalls).find((call) => call.resource === "holdJournalTimeout"),
+          (yield* devCalls).find(
+            (call) => call.resource === encodeRecent(["query", "holdJournalTimeout"])
+          ),
           { outcome: "pending" }
         );
         yield* Fiber.interrupt(request);
@@ -1529,7 +1540,9 @@ it.layer(
         releaseTimeout.resolve();
         const row = yield* Effect.gen(function* () {
           while (true) {
-            const row = (yield* devCalls).find((call) => call.resource === "holdJournalTimeout");
+            const row = (yield* devCalls).find(
+              (call) => call.resource === encodeRecent(["query", "holdJournalTimeout"])
+            );
             if (row !== undefined && row.outcome !== "pending") return row;
             yield* Effect.sleep("10 millis");
           }
@@ -1589,9 +1602,12 @@ it.live(
       );
       const address = server.address();
       if (address === null || typeof address === "string") return assert.fail("Expected TCP");
-      const handlers = yield* PostHogDev.handlers({
-        apiUrl: `http://127.0.0.1:${address.port}`,
-        token: Option.some(Redacted.make("pp_machine_key"))
+      const handlers = yield* readHandlers(posthogWire, {
+        instance: {
+          apiUrl: `http://127.0.0.1:${address.port}`,
+          token: Option.some(Redacted.make("pp_machine_key"))
+        },
+        notDeclared: () => new PostHogOperations.ConnectionNotDeclared({})
       }).pipe(Effect.provide(FetchHttpClient.layer));
       const call = Effect.flatMap(Clock.currentTimeMillis, (now) =>
         handlers["posthog.query"].run({ connection: "analytics", ...read }).pipe(
@@ -1888,9 +1904,12 @@ it.layer(serve(RuntimeLog.layer, ImapTest.offline, githubWorld.layer), {
           installationId: 501,
           repositoryIds: [61]
         });
-        const handlers = yield* GithubDev.handlers({
-          apiUrl: yield* origin,
-          token: Option.some(Redacted.make(DEV_SEED.token))
+        const handlers = yield* readHandlers(githubWire, {
+          instance: {
+            apiUrl: yield* origin,
+            token: Option.some(Redacted.make(DEV_SEED.token))
+          },
+          notDeclared: () => new GithubOperations.ConnectionNotDeclared({})
         }).pipe(Effect.provide(FetchHttpClient.layer));
         const as = <A, E>(effect: Effect.Effect<A, E, Binding.Binding>) =>
           Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -1910,7 +1929,7 @@ it.layer(serve(RuntimeLog.layer, ImapTest.offline, githubWorld.layer), {
           op: "github.getJobLog",
           connectionId: repos.id,
           outcome: "success",
-          resource: "api",
+          resource: encodeRecent(["api.getJobLog"]),
           rowCount: null
         });
         assert.notInclude(JSON.stringify(latest), "SENTINEL");
