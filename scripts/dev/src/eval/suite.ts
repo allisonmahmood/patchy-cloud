@@ -28,7 +28,17 @@ import { realNode } from "../runtimes.js";
 import { makeSanitizer } from "../sanitize.js";
 import { loadScenario, type Scenario } from "../scenario.js";
 import { type Builder, BUILDERS, type BuilderId, runBuilder, type Step } from "./builders.js";
-import { randomId, retireRun, seedRun, sideDatabase, sideSql } from "./fixtures.js";
+import {
+  modelNotes,
+  randomId,
+  retireRun,
+  seedRun,
+  seedRunModels,
+  sideDatabase,
+  type SideModels,
+  sideModels,
+  sideSql
+} from "./fixtures.js";
 import { checkBrowser, grade } from "./grade.js";
 import {
   fileSecrets,
@@ -51,7 +61,7 @@ import { metricsOf } from "./metrics.js";
 import { type Network, openNetwork } from "./network.js";
 import { checkSandbox, readToolchain, type Toolchain } from "./sandbox.js";
 import { classify, RunRecord, Scorecard, scorecardMarkdown, scorecardRun } from "./scorecard.js";
-import { stage } from "./stage.js";
+import { stage, unstageable } from "./stage.js";
 import { type Task, taskPrompt } from "./task.js";
 
 const encodeRecord = Schema.encodeSync(Schema.fromJsonString(RunRecord, { space: 2 }));
@@ -78,6 +88,8 @@ interface SideContext {
   readonly apiUrl: string;
   /** The side's database, where runs are seeded and retired. */
   readonly database: Context.Context<SqlClient.SqlClient>;
+  /** What the side gives its runs' model roles: its instance's keys, or why it gives none. */
+  readonly models: SideModels;
   /** The side's template HOME: its release's CLI and global skill. */
   readonly template: string;
   readonly network: Network;
@@ -118,6 +130,9 @@ const runOne = Effect.fn("Eval.runOne")(function* (
   );
   yield* fs.makeDirectory(runDir, { recursive: true });
   const home = path.join(runDir, "home");
+  const { scenario, dir: scenarioDir } = yield* loadScenario(suite.root, task.scenario);
+  // Said before any step that can fail, so a run that ends in setup still says it.
+  const notes = modelNotes(scenario, side.models);
   const base = {
     run,
     task: task.id,
@@ -128,11 +143,12 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     side: side.name,
     commit: side.commit.sha,
     dir: path.relative(suite.dir, runDir),
-    judges: []
+    judges: [],
+    ...(notes.length === 0 ? {} : { notes })
   };
-  const { scenario, dir: scenarioDir } = yield* loadScenario(suite.root, task.scenario);
   const setUp = yield* Effect.gen(function* () {
     const identities = yield* seedRun(scenario, run).pipe(Effect.provideContext(side.database));
+    yield* seedRunModels(scenario, run, side.models).pipe(Effect.provideContext(side.database));
     const spec = yield* prepareHome({
       template: side.template,
       home,
@@ -274,6 +290,46 @@ export const checkDoor = Effect.fn("Eval.checkDoor")(function* (
   }
 });
 
+/**
+ * Whether a side's instance has Models on, asked of the instance itself as the boot identity:
+ * its discovery offers `models` only then, and an instance from before Models doesn't know the
+ * name, so it offers it nowhere. Reads nothing but the listing.
+ */
+export const modelsOn = Effect.fn("Eval.modelsOn")(function* (apiUrl: string, token: string) {
+  const response = yield* HttpClient.get(`${apiUrl}/api/connections`, {
+    urlParams: { integrations: "models", all: "true" },
+    headers: { authorization: `Bearer ${token}` }
+  }).pipe(Effect.timeout("10 seconds"));
+  if (response.status !== 200) return yield* new ModelsUnknown({ apiUrl, status: response.status });
+  const listing = yield* decodeOffered(yield* response.json);
+  return (listing.offered ?? []).some((offer) => offer.integration === "models");
+});
+
+export class ModelsUnknown extends Schema.TaggedError<ModelsUnknown>()("ModelsUnknown", {
+  apiUrl: Schema.String,
+  status: Schema.Int
+}) {
+  override get message() {
+    return `The instance at ${this.apiUrl} answered its connections listing ${this.status}, so whether it has Models on is unknown.`;
+  }
+}
+
+const decodeOffered = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    offered: Schema.optionalKey(Schema.Array(Schema.Struct({ integration: Schema.String })))
+  })
+);
+
+export class Unstageable extends Schema.TaggedError<Unstageable>()("Unstageable", {
+  task: Schema.String,
+  scenario: Schema.String,
+  repo: Schema.String
+}) {
+  override get message() {
+    return `Task ${this.task} names ${this.scenario}, whose ${this.repo} declares connections, which an eval can't make. Name a scenario whose patches declare none, such as model-roles for model roles.`;
+  }
+}
+
 export class WarmUpFailed extends Schema.TaggedError<WarmUpFailed>()("WarmUpFailed", {
   side: Schema.String,
   detail: Schema.NullOr(Schema.String)
@@ -333,6 +389,15 @@ const setUpSide = Effect.fn("Eval.setUpSide")(function* (input: {
   // scenario, so a side whose own scenario differs still accepts it; retired afterwards.
   const bootRun = randomId(6);
   const boot = yield* seedRun(input.scenario, bootRun).pipe(Effect.provideContext(database));
+  // Its runs get their scenario's model roles only where its model calls go to its loopback fake.
+  const models = yield* sideModels(
+    input.name,
+    input.side.clone,
+    yield* modelsOn(input.side.served.apiUrl, boot.token)
+  );
+  yield* Console.error(
+    `  ${input.name.padEnd(6)}  ${"keys" in models ? "runs get their scenario's model roles" : `no model roles: ${models.none}`}`
+  );
   const network = yield* openNetwork({
     node: (yield* realNode()).execPath,
     instancePort: Number(new URL(input.side.served.apiUrl).port),
@@ -355,6 +420,7 @@ const setUpSide = Effect.fn("Eval.setUpSide")(function* (input: {
     commit: input.side.commit,
     apiUrl: input.side.served.apiUrl,
     database,
+    models,
     template,
     network
   };
@@ -501,7 +567,11 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
   const dir = path.join(input.root, ".local", "evals", suiteId);
   yield* fs.makeDirectory(dir, { recursive: true });
   // Every task's scenario is loaded up front, so a bad one fails before any instance starts.
-  for (const task of input.tasks) yield* loadScenario(input.root, task.scenario);
+  for (const task of input.tasks) {
+    const refused = unstageable((yield* loadScenario(input.root, task.scenario)).scenario);
+    if (refused !== undefined)
+      return yield* new Unstageable({ task: task.id, scenario: task.scenario, repo: refused });
+  }
   const { scenario: sideScenario } = yield* loadScenario(input.root, SIDE_SCENARIO);
   const doorKey = randomId(32);
   const seen = yield* Ref.make<ReadonlyArray<string>>([]);

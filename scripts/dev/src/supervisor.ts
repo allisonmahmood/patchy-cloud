@@ -38,7 +38,7 @@ import { PG_FLAGS, PG_PASSWORD, PG_USER } from "./postgres.js";
 import { directLoopback } from "./directLoopback.js";
 import { bun, realNode } from "./runtimes.js";
 import { loadScenario, seedScenario } from "./scenario.js";
-import { FAILED, layout, writeEnv, writePlan } from "./state.js";
+import { FAILED, FAKE_PROVIDER, layout, logLine, writeEnv, writePlan } from "./state.js";
 
 /**
  * embedded-postgres, and the SIGINT and SIGTERM handlers it installs as it loads, to take back
@@ -127,7 +127,7 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
   const encoder = new TextEncoder();
   const write = Effect.fn("log")(function* (service: string, line: string) {
     const now = yield* DateTime.now;
-    yield* log.writeAll(encoder.encode(`${DateTime.formatIso(now)} [${service}] ${line}\n`));
+    yield* log.writeAll(encoder.encode(logLine(DateTime.formatIso(now), service, line)));
   });
   const callbackLines = yield* Queue.unbounded<{
     readonly service: string;
@@ -155,7 +155,9 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
         `${entry.path} ${entry.mode || "answer"} status=${entry.status} ms=${entry.durationMs ?? "-"} closedEarly=${entry.closedEarly}`
       )
   });
-  yield* say(`fake model provider ${models.url}`);
+  // `pnpm dev eval` reads this line (`sideFake`) as its proof that this instance's model calls
+  // go to the fake, so its wording is `FAKE_PROVIDER` and a test pins it.
+  yield* say(`${FAKE_PROVIDER}${models.url}`);
 
   // Postgres: initdb once per state dir, then a normal start/stop pair. The
   // durability flags are off because a dev database is disposable.
