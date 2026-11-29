@@ -23,8 +23,10 @@ export const logged =
 export const results = {
   connect: "Notion connected and its data sources discovered.",
   rotate: "Token replaced and the workspace discovered again.",
-  "rotate-confirmed":
-    "Token replaced. Share missing pages with the new bot in Notion and Refresh to restore access, or replace the token again.",
+  "rotate-confirmed": (connection: ConnectionStore.Connection) =>
+    connection.status === "connected"
+      ? "Token replaced. To restore access, share the missing pages with the new bot in Notion and choose Refresh, or replace the token again."
+      : "Token replaced. The connection is still paused. To restore access, share the missing pages with the new bot in Notion, then resume the connection and choose Refresh. You can also replace the token again.",
   refresh: "Workspace refreshed. Run patchy refresh to get its new schema.",
   access: "Access changed. Run patchy refresh to get the new connection revision."
 };
