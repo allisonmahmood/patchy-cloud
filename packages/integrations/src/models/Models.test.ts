@@ -2325,6 +2325,7 @@ it.layer(layer)("Models", (it) => {
             );
             const hidden = yield* client.getIntegrationConnection({
               params: { integration: "openrouter", handle: "main" },
+              query: {},
               responseMode: "response-only"
             });
             assert.strictEqual(hidden.status, 404);
@@ -2606,7 +2607,8 @@ it.layer(layer)("Models", (it) => {
             const detail = (role: ConnectionStore.ModelsConnection) =>
               Effect.map(
                 client.getIntegrationConnection({
-                  params: { integration: "models", handle: role.handle }
+                  params: { integration: "models", handle: role.handle },
+                  query: { integrations: "models" }
                 }),
                 (answer) => shape(answer, role)
               );
