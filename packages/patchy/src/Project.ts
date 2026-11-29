@@ -168,6 +168,9 @@ const connectionNouns: { readonly [K in (typeof connectionKinds)[number]]: strin
   models: "model role"
 };
 
+/** Where an admin resumes a model role or its provider, which a role's refusal names. */
+const modelsPage = "/settings/integrations/models";
+
 const connectionAlias = (handle: string): string => {
   const alias = handle.replace(/-+([a-z0-9])/g, (_, char: string) => char.toUpperCase());
   return /^[0-9]/.test(alias) ? `connection${alias}` : alias;
@@ -583,10 +586,15 @@ const refusal = (error: Api.ClientFailure, fallback: string) =>
       Api.isRefusal(error) &&
       (error.code === "connection_not_connected" || error.code === "patch_not_openable")
     ) {
+      const message = Api.refusalMessage(error, fallback);
+      // A model role's refusal names the Models page already; another address would send an
+      // admin to the wrong one.
       return yield* new RejectedError({
         refusal: {
           ok: false,
-          error: `${Api.refusalMessage(error, fallback)}\nAsk an admin at ${instance.apiUrl}${error.code === "connection_not_connected" ? "/settings/integrations" : "/settings/people"}.`,
+          error: message.includes(modelsPage)
+            ? message
+            : `${message}\nAsk an admin at ${instance.apiUrl}${error.code === "connection_not_connected" ? "/settings/integrations" : "/settings/people"}.`,
           code: error.code
         },
         cause: error
@@ -1027,9 +1035,10 @@ export const add = Effect.fn("Project.add")(function* (
         connection.integration === kind && (handle === undefined || connection.handle === handle)
     );
     const connections = named.filter((connection) => connection.status === "connected");
-    // One listed by that name that can't be used says why, as its listing does: a role on a
-    // paused provider reads as paused.
-    const listed = handle === undefined ? undefined : named[0];
+    // The one role it could mean, listed but stopped, says why as its listing does: paused, or
+    // on a paused provider.
+    const listed =
+      kind === "models" && connections.length === 0 && named.length === 1 ? named[0] : undefined;
     if (connections.length === 0)
       return yield* new RejectedError({
         refusal: {
@@ -1038,7 +1047,7 @@ export const add = Effect.fn("Project.add")(function* (
           error:
             listed === undefined
               ? `No connected ${noun}${handle ? ` named ${handle}` : ""}. Ask an admin at ${instance.apiUrl}/settings/integrations.`
-              : `${kind}/${listed.handle} isn't connected. ${listed.hint}`
+              : `models/${listed.handle} isn't connected. ${listed.hint}`
         }
       });
     if (connections.length > 1)
