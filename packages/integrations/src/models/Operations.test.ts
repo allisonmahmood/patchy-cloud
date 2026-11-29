@@ -27,6 +27,7 @@ import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
 import * as Admission from "./Admission.js";
 import * as Errors from "./Errors.js";
+import * as Models from "./Models.js";
 import * as Operations from "./Operations.js";
 import * as Source from "./Source.js";
 
@@ -98,18 +99,33 @@ const decided = json({
 });
 
 /** A scripted provider: answers by path, holds a call whose input says `hold`. */
-/** A scripted provider: answers by path, holds a call, or drops the connection once it is sent. */
+/**
+ * A scripted provider: answers by path, holds a call, or drops the connection once it is sent;
+ * it may answer from the request's `authorization` too.
+ */
 const scripted = (
-  answer: (path: string, body: Record<string, unknown>) => Response | "hang" | "reset"
+  answer: (
+    path: string,
+    body: Record<string, unknown>,
+    authorization: string | undefined
+  ) => Response | "hang" | "reset"
 ) => {
-  const sent: Array<{ readonly path: string; readonly authorization: string | undefined }> = [];
+  const sent: Array<{
+    readonly path: string;
+    readonly authorization: string | undefined;
+    readonly apiKey: string | undefined;
+  }> = [];
   const client = HttpClient.make((request, url) =>
     Effect.gen(function* () {
       const body = JSON.parse(
         request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}"
       ) as Record<string, unknown>;
-      sent.push({ path: url.pathname, authorization: request.headers["authorization"] });
-      const reply = answer(url.pathname, body);
+      sent.push({
+        path: url.pathname,
+        authorization: request.headers["authorization"],
+        apiKey: request.headers["api-key"]
+      });
+      const reply = answer(url.pathname, body, request.headers["authorization"]);
       if (reply === "hang") return yield* Effect.never;
       if (reply === "reset")
         return yield* new HttpClientError.HttpClientError({
@@ -126,11 +142,15 @@ const ordinary = scripted((path, body) =>
 );
 
 let companies = 0;
+/** The AWS access key id the Bedrock provider signs with, beside `KEY` as its secret. */
+const ACCESS_KEY_ID = "AKIAIOSFODNN7EXAMPLE";
 /**
  * A company with an OpenAI key, a decision role and a text role, and a patch declaring both; with
- * `writer` Anthropic, the text role is on an Anthropic key instead.
+ * `writer` Anthropic, Azure OpenAI or Bedrock, the text role is on that provider's key instead.
  */
-const setup = Effect.fn(function* (options: { readonly writer?: "openai" | "anthropic" } = {}) {
+const setup = Effect.fn(function* (
+  options: { readonly writer?: "openai" | "anthropic" | "azure-openai" | "bedrock" } = {}
+) {
   const owner = yield* Pages.createCompany(`models-ops-${++companies}`);
   const store = yield* ConnectionStore.ConnectionStore;
   const sql = yield* SqlClient.SqlClient;
@@ -147,7 +167,23 @@ const setup = Effect.fn(function* (options: { readonly writer?: "openai" | "anth
           provider: "anthropic",
           credentials: Redacted.make(KEY)
         })
-      : undefined;
+      : options.writer === "azure-openai"
+        ? yield* store.connectProvider({
+            ...who,
+            provider: "azure-openai",
+            credentials: Models.azureCredentials({ resource: "ops-resource", key: KEY })
+          })
+        : options.writer === "bedrock"
+          ? yield* store.connectProvider({
+              ...who,
+              provider: "bedrock",
+              credentials: Models.bedrockCredentials({
+                region: "eu-west-1",
+                accessKeyId: ACCESS_KEY_ID,
+                secretAccessKey: KEY
+              })
+            })
+          : undefined;
   const role = (handle: string, kind: "decision" | "text") =>
     store.createRole({
       ...who,
@@ -160,7 +196,11 @@ const setup = Effect.fn(function* (options: { readonly writer?: "openai" | "anth
           ? "gpt-6-luna"
           : anthropic === undefined
             ? "gpt-test"
-            : "claude-haiku-5-5"
+            : options.writer === "azure-openai"
+              ? "ops-writer"
+              : options.writer === "bedrock"
+                ? "anthropic.claude-3-sonnet-20240229-v1:0"
+                : "claude-haiku-5-5"
     });
   const triage = yield* role("triage", "decision");
   const writer = yield* role("writer", "text");
@@ -377,9 +417,46 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
     })
   );
 
+  it.effect(
+    "take nothing for a call with too little time left, once its first check has answered",
+    () =>
+      Effect.gen(function* () {
+        const scene = yield* setup();
+        const provider = scripted(() => text("never"));
+        const made = yield* handlers(provider);
+        let moved = 0;
+        const short = () =>
+          scene.binding({ deadlineMs: 1_500, modelPool: Effect.sync(() => void moved++) });
+        // The first check's refusals still come first.
+        const undeclared = refusal(
+          yield* Effect.exit(
+            call(made, "models.generate", { ...generateArgs(), connection: "nobody" }, short())
+          )
+        );
+        assert.strictEqual(undeclared.code, "connection_not_declared");
+        const kind = refusal(
+          yield* Effect.exit(
+            call(made, "models.decide", { ...decideArgs, connection: "writer" }, short())
+          )
+        );
+        assert.deepInclude(kind, { code: "invalid_request" });
+        assert.deepStrictEqual(kind.details, { sent: false, reason: "kind", kind: "text" });
+        // Past it, a call that couldn't be sent in time takes no pool place and no queue place.
+        const late = refusal(
+          yield* Effect.exit(call(made, "models.generate", generateArgs(), short()))
+        );
+        assert.deepInclude(late, { code: "timeout", limitId: "models.send.floor" });
+        assert.deepStrictEqual(late.details, { sent: false });
+        assert.strictEqual(moved, 0);
+        assert.strictEqual(provider.sent.length, 0);
+      })
+  );
+
   /** Holds one call at the provider, starts another that waits in the queue, and changes things. */
   const whileWaiting = (
-    change: (scene: Scene) => Effect.Effect<unknown, unknown, ConnectionStore.ConnectionStore>,
+    change: (
+      scene: Scene
+    ) => Effect.Effect<unknown, unknown, ConnectionStore.ConnectionStore | SqlClient.SqlClient>,
     options: {
       readonly reauthorize?: (scene: Scene) => Binding.Binding["Service"]["reauthorize"];
     } = {}
@@ -462,6 +539,28 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
     })
   );
 
+  it.effect(
+    "refuse an owner who loses the role while the call waits before reading its provider's key",
+    () =>
+      Effect.gen(function* () {
+        const { outcome, sent } = yield* whileWaiting((scene) =>
+          SqlClient.SqlClient.use((sql) =>
+            Effect.gen(function* () {
+              // The role is narrowed to teams, none of them the owner's, and the keyring no
+              // longer holds the key the provider's credentials were sealed with.
+              yield* sql`UPDATE connections SET audience_kind = 'teams' WHERE id = ${scene.writer.id}`;
+              yield* sql`UPDATE connections SET key_id = 'key_gone' WHERE id = ${scene.provider.id}`;
+            })
+          )
+        );
+        assert.deepStrictEqual(
+          [refusal(outcome).code, refusal(outcome).details],
+          ["access_denied", { sent: false }]
+        );
+        assert.strictEqual(sent, 1);
+      })
+  );
+
   it.effect("refuse when the viewer loses access while the call waits", () =>
     Effect.gen(function* () {
       let allowed = true;
@@ -528,9 +627,15 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
         message: `Invalid key ${KEY} for ${JSON.stringify(body)}`
       },
       request_id: "req_1"
+    }),
+    "azure-openai": (body: Record<string, unknown>) => ({
+      error: {
+        code: "401",
+        message: `Access denied for key ${KEY}. You sent: ${JSON.stringify(body)}`
+      }
     })
   } as const;
-  for (const writer of ["openai", "anthropic"] as const)
+  for (const writer of ["openai", "anthropic", "azure-openai"] as const)
     it.effect(
       `keep the key and the input out of events, logs, spans and every refusal, on ${writer}`,
       () =>
@@ -569,7 +674,11 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
             reason: "key",
             upstreamStatus: 401
           });
-          assert.strictEqual(echoing.sent[0]?.authorization, `Bearer ${KEY}`);
+          // The key went as its provider takes it, the one credential.
+          assert.deepStrictEqual(
+            [echoing.sent[0]?.authorization, echoing.sent[0]?.apiKey],
+            writer === "azure-openai" ? [undefined, KEY] : [`Bearer ${KEY}`, undefined]
+          );
           yield* settled;
           // The failed attempt is recorded, on the role's provider, without what was said. Earlier
           // cases' attempts can settle into the sink late, so this company's alone are read.
@@ -599,6 +708,130 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
           }
         })
     );
+
+  it.effect(
+    "keep the secret, its signature and the input out of events, logs, spans and every refusal, on bedrock",
+    () =>
+      Effect.gen(function* () {
+        events.length = 0;
+        const scene = yield* setup({ writer: "bedrock" });
+        const logs: string[] = [];
+        const spans: Tracer.NativeSpan[] = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          }
+        });
+        // A 403 that echoes the secret, the request's signature and the whole request.
+        const echoing = scripted(
+          (_, body, authorization) =>
+            new Response(
+              JSON.stringify({
+                message: `Signature ${authorization} for secret ${KEY} over ${JSON.stringify(body)}`
+              }),
+              {
+                status: 403,
+                headers: {
+                  "content-type": "application/json",
+                  "x-amzn-errortype": "SignatureDoesNotMatch"
+                }
+              }
+            )
+        );
+        const made = yield* handlers(echoing);
+        const failure = refusal(
+          yield* Effect.exit(
+            call(made, "models.generate", generateArgs(), scene.binding()).pipe(
+              Effect.withTracer(tracer),
+              Effect.provide(
+                Logger.layer(
+                  [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                  { mergeWithExisting: true }
+                )
+              )
+            )
+          )
+        );
+        assert.strictEqual(failure.code, "source_unavailable");
+        assert.deepStrictEqual(failure.details, {
+          sent: true,
+          reason: "key",
+          upstreamStatus: 403
+        });
+        const authorization = echoing.sent[0]?.authorization ?? "";
+        assert.match(
+          authorization,
+          /^AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE\/\d{8}\/eu-west-1\/bedrock\/aws4_request, /
+        );
+        const signature = /Signature=([0-9a-f]{64})$/.exec(authorization)![1]!;
+        yield* settled;
+        assert.deepStrictEqual(
+          modelEvents()
+            .filter((event) => event.companyId === scene.who.companyId)
+            .map((event) => [event.provider, event.outcome, event.sent]),
+          [["bedrock", "failure", true]]
+        );
+        const said = [
+          JSON.stringify(failure),
+          ...modelEvents().map((event) => JSON.stringify(event)),
+          ...logs,
+          ...spans.map((span) =>
+            JSON.stringify({
+              name: span.name,
+              attributes: [...span.attributes],
+              events: span.events,
+              status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+            })
+          )
+        ];
+        assert.isAbove(said.length, 1);
+        for (const line of said)
+          for (const secret of [KEY, signature, ACCESS_KEY_ID, INPUT])
+            assert.notInclude(line, secret);
+      })
+  );
+
+  it.effect(
+    "record a guardrail's or the content filter's stop as the attempt's outcome detail, never its words",
+    () =>
+      Effect.gen(function* () {
+        events.length = 0;
+        const scene = yield* setup({ writer: "bedrock" });
+        for (const stop of ["guardrail_intervened", "content_filtered"] as const) {
+          const stopped = scripted(() =>
+            json({
+              output: {
+                message: { role: "assistant", content: [{ text: "BLOCKED-MESSAGE-MARKER" }] }
+              },
+              stopReason: stop,
+              usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+              metrics: { latencyMs: 1 }
+            })
+          );
+          const failure = refusal(
+            yield* Effect.exit(
+              call(yield* handlers(stopped), "models.generate", generateArgs(), scene.binding())
+            )
+          );
+          assert.strictEqual(failure.code, "model_refused", stop);
+          assert.deepStrictEqual(failure.details, { sent: true }, stop);
+          assert.notInclude(JSON.stringify(failure), stop);
+          assert.notInclude(JSON.stringify(failure), "BLOCKED-MESSAGE-MARKER");
+        }
+        yield* settled;
+        const records = modelEvents().filter((event) => event.companyId === scene.who.companyId);
+        assert.deepStrictEqual(
+          records.map((event) => [event.code, event.outcomeDetail, event.inputTokens]),
+          [
+            ["model_refused", "guardrail_intervened", 0],
+            ["model_refused", "content_filtered", 0]
+          ]
+        );
+        assert.notInclude(JSON.stringify(records), "BLOCKED-MESSAGE-MARKER");
+      })
+  );
 
   /** A final check whose authorization lands `change` while it runs, then approves the viewer. */
   const landing = (

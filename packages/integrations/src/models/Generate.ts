@@ -52,5 +52,6 @@ Use the declared alias in an action: \`ctx.connections.<alias>\`. Pages, queries
 - ${calls[snapshot.kind]}
 - Each call makes one provider request and is never retried. A refusal says in \`details.sent\` whether a request went out; with no \`sent\`, its reply was lost and whether it was charged is unknown.
 - An action runs ${registry["models.calls.inFlight"].default} model calls at a time and makes ${registry["models.calls.perAction"].default} in all, across every role it declares; the rest wait in the action. A call stops ${registry["models.cutoff"].default / 1000} second before the action's deadline.
+- \`patchy dev\` makes these calls for real, on the company's key, as the person signed in on this machine: at most ${registry["models.dev.calls.daily"].default} a UTC day and ${registry["models.dev.calls.perMinute"].default} a minute, refused \`rate_limited\` with the \`limitId\` that refused.
 `
 });

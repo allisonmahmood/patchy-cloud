@@ -6,6 +6,7 @@
  * words; the provider's error rides only as a redacted `cause`.
  */
 import { registry } from "@patchy/limits/registry";
+import type { Runtime } from "@patchy/runtime/core";
 import * as Schema from "effect/Schema";
 import { ModelRoleKind } from "@patchy/api";
 
@@ -99,6 +100,75 @@ export class Busy extends Schema.TaggedError<Busy>()("ModelsBusy", {
   }
 }
 
+/** A wait in words: seconds, minutes, or hours, rounded up. */
+const wait = (seconds: number) => {
+  const [count, unit] =
+    seconds >= 3_600
+      ? [Math.ceil(seconds / 3_600), "hour"]
+      : seconds >= 60
+        ? [Math.ceil(seconds / 60), "minute"]
+        : [Math.max(1, Math.ceil(seconds)), "second"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+};
+
+/** The person made the `patchy dev` model calls they may in a UTC day; nothing was sent. */
+export class DevDaySpent extends Schema.TaggedError<DevDaySpent>()("ModelsDevDaySpent", {
+  value: Schema.Int,
+  /** Until the database's next UTC midnight. */
+  retryAfterSeconds: Schema.Int
+}) {
+  readonly code = "rate_limited" as const;
+  readonly status = 429;
+  readonly limitId = "models.dev.calls.daily" as const;
+  readonly sent = false;
+  get scope() {
+    return registry[this.limitId].scope;
+  }
+  get details() {
+    return { sent: false };
+  }
+  override get message() {
+    return `You made the ${this.value} model calls patchy dev allows you in a UTC day, so nothing was sent. More are allowed from midnight UTC, in ${wait(this.retryAfterSeconds)}; published patches aren't affected.`;
+  }
+}
+
+/** The person made the `patchy dev` model calls they may in a minute; nothing was sent. */
+export class DevMinuteSpent extends Schema.TaggedError<DevMinuteSpent>()("ModelsDevMinuteSpent", {
+  value: Schema.Int,
+  retryAfterSeconds: Schema.Int
+}) {
+  readonly code = "rate_limited" as const;
+  readonly status = 429;
+  readonly limitId = "models.dev.calls.perMinute" as const;
+  readonly sent = false;
+  get scope() {
+    return registry[this.limitId].scope;
+  }
+  get details() {
+    return { sent: false };
+  }
+  override get message() {
+    return `You made the ${this.value} model calls patchy dev allows you in a minute, so nothing was sent. Try again in ${wait(this.retryAfterSeconds)}.`;
+  }
+}
+
+/**
+ * The machine's key stopped working while a `patchy dev` model call waited: it expired or was
+ * revoked, or its person was deactivated. Read with the role, just before sending; nothing was
+ * sent.
+ */
+export class DevKeyRefused extends Schema.TaggedError<DevKeyRefused>()("ModelsDevKeyRefused", {}) {
+  readonly code = "access_denied" as const;
+  readonly status = 401;
+  readonly sent = false;
+  get details() {
+    return { sent: false };
+  }
+  override get message() {
+    return "This machine's key stopped working while the call waited: it expired or was revoked, or its person was deactivated, so nothing was sent. Run `patchy login`, then `patchy dev stop` and `patchy dev`.";
+  }
+}
+
 /** The provider refused for its rate, or for the account's credit, spend or usage limit. */
 export class RateLimited extends Schema.TaggedError<RateLimited>()("ModelsRateLimited", {
   limit: Schema.Literals(["requests", "quota"]),
@@ -118,7 +188,8 @@ export class RateLimited extends Schema.TaggedError<RateLimited>()("ModelsRateLi
 }
 
 /**
- * The call couldn't be answered: the provider couldn't be reached, refused the key, failed,
+ * The call couldn't be answered: the provider couldn't be reached, refused the key or access from
+ * where Patchy calls, failed,
  * stopped without finishing, or answered in a shape Patchy doesn't read; or, before anything was
  * sent, the role's provider, model or key changed while the call waited.
  */
@@ -126,6 +197,7 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("ModelsUnavai
   reason: Schema.Literals([
     "unreachable",
     "key",
+    "access",
     "provider",
     "stopped",
     "answer",
@@ -153,6 +225,8 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("ModelsUnavai
         ? "The connection to the model provider dropped after the request was sent, so whether it was answered, and charged, is unknown."
         : "The model provider couldn't be reached.",
       key: "The model provider doesn't accept the company's key. Ask an admin to replace it.",
+      access:
+        "The model provider refused access, which a new key won't change. Ask an admin to check the provider's network rules and that its account is active.",
       provider: "The model provider failed to answer.",
       stopped: "The model stopped before it finished, for a reason Patchy doesn't report.",
       answer: "The model provider answered in a shape Patchy doesn't read.",
@@ -170,6 +244,8 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("Models
   sent: Schema.Boolean,
   /** Where in `output` the descriptor Patchy can't send is, such as `items[]`. */
   path: Schema.optionalKey(Schema.String),
+  /** The most fields in all the role's provider takes in a typed output, when `output` has more. */
+  fields: Schema.optionalKey(Schema.Int),
   /** The role's kind, when the call was for the other kind. */
   kind: Schema.optionalKey(ModelRoleKind),
   upstreamStatus: Schema.optionalKey(Schema.Int),
@@ -192,7 +268,10 @@ export class InvalidRequest extends Schema.TaggedError<InvalidRequest>()("Models
         this.kind === "decision"
           ? "This is a decision role: call decide, not generate."
           : "This is a text role: call generate, not decide.",
-      output: `A typed output is an object whose fields are all required, of text, integer, number, boolean, enum, nullable, object and array, every object with at least one field, at most ${registry["models.output.depth"].default} levels deep and ${registry["models.output.nodes"].default} parts in all. ${this.path === undefined || this.path === "" ? "The output" : `\`${this.path}\``} isn't one.`,
+      output:
+        this.fields === undefined
+          ? `A typed output is an object whose fields are all required, of text, integer, number, boolean, enum, nullable, object and array, every object with at least one field, at most ${registry["models.output.depth"].default} levels deep and ${registry["models.output.nodes"].default} parts in all. ${this.path === undefined || this.path === "" ? "The output" : `\`${this.path}\``} isn't one.`
+          : `This role's provider takes a typed output of at most ${this.fields} fields in all, counting every object's, so nothing was sent.`,
       provider: "The model provider refused the request as invalid."
     }[this.reason];
   }
@@ -275,8 +354,15 @@ export class OutputTruncated extends Schema.TaggedError<OutputTruncated>()(
   }
 }
 
-/** The model declined to answer, or the provider's filter stopped it. */
-export class Refused extends Schema.TaggedError<Refused>()("ModelsRefused", { usage: Usage }) {
+/**
+ * The model declined to answer, or the provider's filter stopped it. `stopReason` is the
+ * provider's own word for which stop it was, where it tells two apart (Bedrock's guardrail and its
+ * content filter): for the attempt record's outcome detail, never the page.
+ */
+export class Refused extends Schema.TaggedError<Refused>()("ModelsRefused", {
+  usage: Usage,
+  stopReason: Schema.optionalKey(Schema.Literals(["guardrail_intervened", "content_filtered"]))
+}) {
   readonly code = "model_refused" as const;
   readonly status = 422;
   readonly sent = true;
@@ -287,6 +373,34 @@ export class Refused extends Schema.TaggedError<Refused>()("ModelsRefused", { us
     return "The model declined to answer this request.";
   }
 }
+
+/**
+ * A refusal as the page reads it, saying whether a request reached the transport. One that
+ * already says so keeps its own word.
+ */
+export const withSent = (error: Runtime.RuntimeError, sent: boolean): Runtime.RuntimeError => {
+  const details = "details" in error ? error.details : undefined;
+  if (details !== undefined && "sent" in details) return error;
+  return {
+    code: error.code,
+    status: error.status,
+    message: error.message,
+    ...("correlationId" in error && error.correlationId !== undefined
+      ? { correlationId: error.correlationId }
+      : {}),
+    ...("retryAfterSeconds" in error && error.retryAfterSeconds !== undefined
+      ? { retryAfterSeconds: error.retryAfterSeconds }
+      : {}),
+    ...("limitId" in error && typeof error.limitId === "string"
+      ? {
+          limitId: error.limitId,
+          ...("scope" in error && error.scope !== undefined ? { scope: error.scope } : {}),
+          ...("value" in error && typeof error.value === "number" ? { value: error.value } : {})
+        }
+      : {}),
+    details: { ...details, sent }
+  };
+};
 
 /** Everything a provider call can refuse with once Patchy has prepared it. */
 export type CallError =

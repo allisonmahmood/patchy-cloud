@@ -58,6 +58,16 @@ export class MachineTokens extends Context.Service<
   MachineTokens,
   {
     readonly authenticate: (token: string) => Effect.Effect<Identity | null, SqlError>;
+    /**
+     * Whether machine `id` still authenticates `userId` in `companyId`, by `authenticate`'s rules,
+     * read without stamping its use. Run inside a caller's transaction, it reads that
+     * transaction's snapshot, so a caller can check the key and what it acts on at one moment.
+     */
+    readonly valid: (input: {
+      readonly id: string;
+      readonly userId: string;
+      readonly companyId: string;
+    }) => Effect.Effect<boolean, SqlError>;
     readonly mint: (input: { readonly userId: string; readonly name: string }) => Effect.Effect<
       {
         readonly token: string;
@@ -197,6 +207,22 @@ export const make = Effect.gen(function* () {
       ORDER BY t.ended_at DESC, t.id`
   });
 
+  const valid = Effect.fn("MachineTokens.valid")(function* (input: {
+    readonly id: string;
+    readonly userId: string;
+    readonly companyId: string;
+  }) {
+    const now = yield* Clock.currentTimeMillis;
+    const rows = yield* sql`SELECT 1 AS valid FROM machine_tokens t
+      JOIN users u ON u.id = t.user_id
+      WHERE t.id = ${input.id} AND t.user_id = ${input.userId} AND u.company_id = ${input.companyId}
+        AND t.revoked_at IS NULL
+        AND t.expires_at >= to_timestamp(${now / 1_000})
+        AND t.last_used_at >= to_timestamp(${(now - 30 * DAY_MS) / 1_000})
+        AND u.deactivated_at IS NULL`;
+    return rows.length === 1;
+  });
+
   const authenticate = Effect.fn("MachineTokens.authenticate")(function* (token: string) {
     const now = yield* Clock.currentTimeMillis;
     const found = yield* findIdentity({ tokenHash: yield* cryptography.sha256(token), now }).pipe(
@@ -308,7 +334,16 @@ export const make = Effect.gen(function* () {
     )
   );
 
-  return MachineTokens.of({ authenticate, mint, revoke, list, ended, revokeOwned, revokeAll });
+  return MachineTokens.of({
+    authenticate,
+    valid,
+    mint,
+    revoke,
+    list,
+    ended,
+    revokeOwned,
+    revokeAll
+  });
 });
 
 export const layer = Layer.effect(MachineTokens, make);

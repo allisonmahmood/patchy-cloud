@@ -133,7 +133,8 @@ export class TooLarge extends Schema.TaggedError<TooLarge>()("TooLarge", {
     "tier2.args.bytes",
     "runtime.result.bytes",
     "runtime.file.bytes",
-    "files.stage.bytes"
+    "files.stage.bytes",
+    "models.ingress.bytes"
   ])
 }) {
   readonly code = "too_large" as const;

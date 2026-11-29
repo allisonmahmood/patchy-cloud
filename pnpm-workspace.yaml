@@ -9,6 +9,7 @@ catalog:
   # line: it ships Effect-patched builds of exact TypeScript versions, so it
   # moves with `typescript` instead.
   effect: 4.1.4
+  "@effect/ai-amazon-bedrock": 4.1.4
   "@effect/ai-anthropic": 4.1.4
   "@effect/ai-openai": 4.1.4
   "@effect/platform-node": 4.1.4
@@ -31,6 +32,7 @@ pmOnFail: ignore
 # range instead of being listed here -- a stale entry here would be worse than none.
 overrides:
   effect: "catalog:"
+  "@effect/ai-amazon-bedrock": "catalog:"
   "@effect/ai-anthropic": "catalog:"
   "@effect/ai-openai": "catalog:"
   "@effect/platform-node": "catalog:"

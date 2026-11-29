@@ -220,9 +220,12 @@ export const ModelRole = Schema.Struct({
   handle: Slug,
   kind: Schema.Literals(["decision", "text"]),
   description: Schema.NonEmptyString,
-  /** The provider it's mapped to, OpenAI when left out; only OpenAI decides. */
+  /** The provider it's mapped to, OpenAI when left out; Anthropic and Bedrock don't decide. */
   provider: Schema.optionalKey(Models.Provider),
-  /** The model id it's mapped to: a decision role's must be `gpt-6-luna`, the one that decides. */
+  /**
+   * The model id it's mapped to: on OpenAI a decision role's must be `gpt-6-luna`, the one that
+   * decides; on Azure OpenAI it is a deployment's name, any the admin chose.
+   */
   model: Schema.NonEmptyString
 });
 export type ModelRole = typeof ModelRole.Type;
@@ -422,7 +425,10 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
       `models/${unserved.handle} is a ${unserved.kind} role on ${unserved.provider}, which has no ${unserved.kind} models.`
     );
   const deciding = (scenario.models ?? []).find(
-    (role) => role.kind === "decision" && role.model !== "gpt-6-luna"
+    (role) =>
+      role.kind === "decision" &&
+      (role.provider ?? "openai") === "openai" &&
+      role.model !== "gpt-6-luna"
   );
   if (deciding !== undefined)
     return yield* invalid(
