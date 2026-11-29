@@ -2,35 +2,41 @@ import { createHash } from "node:crypto";
 import baseline from "./test/fixtures/integration-wire-main.json" with { type: "json" };
 import * as Schema from "effect/Schema";
 import { expect, it } from "@effect/vitest";
-import { RuntimeRequest, RuntimeCall } from "./runtime.js";
-import { DevRead } from "./devRead.js";
-
-// Captured from main f38df584 before schema edits; verified unchanged on main 37071470.
-// Reproduce: node --import tsx --conditions=development packages/api/scripts/capture-integration-wire-baseline.ts <main-checkout>
-for (const [name, schema] of Object.entries({ RuntimeRequest, RuntimeCall, DevRead })) {
-  it(`${name} is byte-identical to main`, () => {
-    const rendered = JSON.stringify(Schema.toJsonSchemaDocument(schema), null, 2) + "\n";
-    const expected = baseline.schemas[name as keyof typeof baseline.schemas];
-    expect(Buffer.byteLength(rendered)).toBe(expected.bytes);
-    expect(createHash("sha256").update(rendered).digest("hex")).toBe(expected.sha256);
-  });
-}
-
-import { integrationWire, type WriteWire } from "./integrationWire.js";
-import { attioWire } from "./attio.js";
+import { registry } from "@patchy/limits/registry";
 import {
-  integrationRows,
-  integrationWires,
-  liveDevRows,
-  writeOperations
-} from "./integrationWires.js";
-import {
+  RuntimeRequest,
+  RuntimeCall,
   runtimeBodyBounds,
   runtimeBodyLimit,
   runtimeBodyLimitId,
   runtimeByteLimits
 } from "./runtime.js";
-import { registry } from "@patchy/limits/registry";
+import { DevRead } from "./devRead.js";
+import { integrationWire, type WriteWire } from "./integrationWire.js";
+import { attioWire } from "./attio.js";
+import { integrationRows, integrationWires, liveDevRows } from "./integrationWires.js";
+import { writeOperations } from "./guest.js";
+
+// Captured from main cae5db57, a clean checkout. Operations added since are left out, so every
+// operation main has keeps its exact schema, in main's order.
+// Reproduce: node --import tsx --conditions=development packages/api/scripts/capture-integration-wire-baseline.ts <main-checkout>
+type Member = Schema.Top & { readonly fields: { readonly op: { readonly literal: string } } };
+for (const [name, union] of Object.entries({ RuntimeRequest, RuntimeCall, DevRead })) {
+  it(`${name} keeps main's operations byte-identical`, () => {
+    const expected = baseline.schemas[name as keyof typeof baseline.schemas];
+    const members: ReadonlyArray<Member> = union.members;
+    const kept = members.filter((member) => expected.ops.includes(member.fields.op.literal));
+    expect(kept.map((member) => member.fields.op.literal)).toEqual(expected.ops);
+    const rendered =
+      JSON.stringify(
+        Schema.toJsonSchemaDocument(Schema.Union(kept).annotate({ identifier: name })),
+        null,
+        2
+      ) + "\n";
+    expect(Buffer.byteLength(rendered)).toBe(expected.bytes);
+    expect(createHash("sha256").update(rendered).digest("hex")).toBe(expected.sha256);
+  });
+}
 
 it("every integration's shell bound comes from its row, including unknown prefixed names", () => {
   for (const row of integrationRows) {
@@ -43,7 +49,9 @@ it("every integration's shell bound comes from its row, including unknown prefix
     expect(runtimeBodyLimit(`${table.name}.unknown`)).toBe(registry[row.argsLimitId].default);
   }
   expect(liveDevRows.every((row) => row.access === "read")).toBe(true);
-  expect(writeOperations).toEqual(["pidgeon.write"]);
+  expect(writeOperations).toEqual(
+    integrationRows.filter((row) => row.access === "write").map((row) => row.op)
+  );
 });
 
 it("widest-body attribution preserves the released tie order", () => {
