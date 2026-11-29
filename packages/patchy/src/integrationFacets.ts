@@ -5,9 +5,10 @@ import type { Json } from "./config.js";
 // catalogs. Each module checks itself in its own file, so a missing or mistyped export fails
 // there: `export type Facet = Satisfies<Guest, typeof import("./Guest.js")>`. `Dev.ts`'s facet is
 // `Dev` in integrationDev.ts, beside the dev runtime it reaches. `Details.ts` is type-only:
-// `Details<C>`, its refusals' own details for code `C`, `never` where clientError.ts's default
-// applies, which integrationDetails.generated.ts checks where it composes them. An integration
-// whose details are only the default sets `details: false` in the manifest instead.
+// `Details<C>`, its refusals' own details for code `C`, `never` where the default applies, which
+// integrationDetails.generated.ts checks where it composes them. One marked `fallback` in the
+// manifest also exports `Fallback<C>`, what code narrowing on a code alone gets of its details. An
+// integration whose details are only the default sets `details: false` in the manifest instead.
 
 /** Checks `Module` against `Facet` and names the module unchanged. */
 export type Satisfies<Facet, Module extends Facet> = Module;

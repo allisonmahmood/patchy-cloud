@@ -1,4 +1,4 @@
-import type { IntegrationDetails } from "./integrationDetails.generated.js";
+import type { FallbackDetails, IntegrationDetails } from "./integrationDetails.generated.js";
 import type { IntegrationName } from "./integrationNames.generated.js";
 import type {
   ConnectionChangedReason,
@@ -51,43 +51,9 @@ export const errorCodes = {
 export type ErrorCode = keyof typeof errorCodes;
 export type RelationIdentifier = { readonly schema: string; readonly name: string };
 export type ColumnReason = "missing" | "duplicate" | "type" | "null" | "value" | "row_width";
-/**
- * Postgres's details, the default: code that narrows on the code alone keeps these types. Each
- * other integration's own come first, from its `integrations/<name>/Details.ts`, and need its
- * operation or integration.
- */
-type DefaultDetails<C extends ErrorCode> = C extends "idempotency_conflict"
-  ? {
-      /**
-       * `mismatch`: the draft's key already went with a different email. `in_progress`:
-       * another call is still sending it; send the same draft after `retryAfter`.
-       * `unconfirmed`: Pidgeon hasn't said whether it left; the same draft later asks again.
-       */
-      readonly reason: "mismatch" | "in_progress" | "unconfirmed";
-    }
-  : C extends "invalid_query"
-    ? {
-        readonly sqlstate: string;
-        readonly message: string;
-        readonly position?: string;
-      }
-    : C extends "shape_mismatch"
-      ? | { readonly column: string; readonly reason: ColumnReason }
-        | { readonly relation: RelationIdentifier; readonly reason: "source_schema_changed" }
-      : C extends "relation_unknown"
-        ? { readonly relation: RelationIdentifier }
-        : C extends "offset_exhausted"
-          ? { readonly maxOffset: 10000 }
-          : C extends "too_large"
-            ? {
-                readonly maxRows?: 1000;
-                readonly maxItems?: number;
-                readonly maxBytes?: number;
-              }
-            : Readonly<Record<string, unknown>>;
 /** The details of refusal `C` of operation `O`, before the reasons every integration shares. */
 type ProviderDetails<C extends ErrorCode, O extends string> = C extends ErrorCode
-  ? IntegrationDetails<C, O, DefaultDetails<C>>
+  ? IntegrationDetails<C, O, FallbackDetails<C>>
   : never;
 export type ShapeMismatchDetails<O extends string = string> = ProviderDetails<"shape_mismatch", O>;
 // Released under this name before Attio's details moved into its own folder.

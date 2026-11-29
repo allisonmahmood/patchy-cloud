@@ -32,6 +32,18 @@ export const renderClients = (entries, wires) => {
         .join("\n") +
       "\n/** An integration's own details, or `Default` where it has none (`never`). */\n" +
       "type Or<Own, Default> = [Own] extends [never] ? Default : Own;\n" +
+      "/** What code narrowing on refusal `C`'s code alone gets: each `Fallback` the manifest names. */\n" +
+      "export type FallbackDetails<C extends ErrorCode> = " +
+      detailed
+        .filter(({ fallback }) => fallback === true)
+        .map(({ symbol }) => `Or<${symbol}.Fallback<C>, `)
+        .join("") +
+      "Readonly<Record<string, unknown>>" +
+      detailed
+        .filter(({ fallback }) => fallback === true)
+        .map(() => ">")
+        .join("") +
+      ";\n" +
       "/** The details of refusal `C` of operation `O`, by the integration it belongs to. */\n" +
       "export type IntegrationDetails<C extends ErrorCode, O extends string, Default> = " +
       detailed
