@@ -48,12 +48,15 @@ const FIELDS = 100;
  * A 2xx answer as Patchy reads it, in OpenAI's envelope's terms: its status, why it stopped short,
  * each count and each output element it could read. With them, whether an element, or a part of
  * a message, couldn't be read; the text of its text parts outside `commentary` messages, when it
- * has any; and whether any of its guardrail results says blocked.
+ * has any, and whether a message supplying it isn't `completed`; whether any of its guardrail
+ * results says blocked; and, for a decision, each answer's name, none where one has no name.
  */
 type Envelope = OpenAi.Envelope & {
   readonly broken: boolean;
   readonly text: string | undefined;
+  readonly unfinished: boolean;
   readonly blocked: boolean;
+  readonly answered: ReadonlyArray<string | undefined> | undefined;
 };
 type Item = NonNullable<OpenAi.Envelope["output"]>[number];
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -78,6 +81,7 @@ const envelopeOf = (body: string): Envelope | undefined => {
   const whole = parsed(body);
   if (!Predicate.isObject(whole)) return undefined;
   let broken = !Array.isArray(whole.output);
+  let unfinished = false;
   let text: string | undefined;
   const output: Item[] = [];
   for (const item of Array.isArray(whole.output) ? whole.output : []) {
@@ -104,6 +108,9 @@ const envelopeOf = (body: string): Envelope | undefined => {
       content.push({ type });
     }
     const stopped = stringOf(item.status);
+    // A message still being written supplies no final answer.
+    if (!preamble && stopped !== "completed" && content.some((part) => part.type === "output_text"))
+      unfinished = true;
     output.push({
       type: item.type,
       ...(stopped === undefined ? {} : { status: stopped }),
@@ -128,18 +135,39 @@ const envelopeOf = (body: string): Envelope | undefined => {
     output,
     broken,
     text,
-    blocked: blockedIn(whole)
+    unfinished,
+    blocked: blockedIn(whole),
+    answered: Array.isArray(whole.answers)
+      ? whole.answers.map((answer) =>
+          Predicate.isObject(answer) ? stringOf(answer.name) : undefined
+        )
+      : undefined
   };
 };
 
 /**
+ * Whether a decision answers each question asked once and nothing else, as the guide gives one
+ * answer per question, matched by name.
+ */
+const answeredOnce = (envelope: Envelope | undefined, asked: ReadonlyArray<string>) => {
+  if (envelope?.answered === undefined) return false;
+  const seen = new Set<string>();
+  for (const name of envelope.answered) {
+    if (name === undefined || !asked.includes(name) || seen.has(name)) return false;
+    seen.add(name);
+  }
+  return true;
+};
+
+/**
  * Milliseconds as whole seconds, at least 1; none unless it is a count of them that makes a safe
- * integer of seconds.
+ * integer of seconds. The ceiling is taken on the exact count, before it becomes a number, so a
+ * count rounding would bring under the limit isn't kept.
  */
 const seconds = (millis: string | undefined) => {
   if (millis === undefined || !/^\d+$/.test(millis.trim())) return undefined;
-  const whole = Math.ceil(Number(millis) / 1_000);
-  return Number.isSafeInteger(whole) ? Math.max(1, whole) : undefined;
+  const whole = (BigInt(millis.trim()) + 999n) / 1_000n;
+  return whole <= BigInt(Number.MAX_SAFE_INTEGER) ? Math.max(1, Number(whole)) : undefined;
 };
 
 const reading: Wire.Reading<Envelope> = {
@@ -168,7 +196,8 @@ const reading: Wire.Reading<Envelope> = {
 
 /**
  * How a text answer ended: a guardrail that blocked it is a refusal, then as OpenAI's ends; and a
- * success is one that says it completed, read whole, with text to return.
+ * success is one that says it completed, read whole, with text to return from messages that
+ * completed.
  */
 const ending = (
   envelope: Envelope | undefined,
@@ -179,7 +208,10 @@ const ending = (
   if (envelope.blocked) return new Errors.Refused({ usage });
   const ended = OpenAi.ending(envelope, maxOutputTokens);
   if (ended !== undefined) return ended;
-  return envelope.status !== "completed" || envelope.broken || envelope.text === undefined
+  return envelope.status !== "completed" ||
+    envelope.broken ||
+    envelope.unfinished ||
+    envelope.text === undefined
     ? new Errors.Unavailable({ reason: "answer", sent: true, usage })
     : undefined;
 };
@@ -241,7 +273,11 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
   const http = yield* HttpClient.HttpClient;
   const api = `${origin}/openai/v1`;
 
-  const decide = OpenAi.deciding(http, { api, credential, reading, ending }, "any");
+  const decide = OpenAi.deciding(
+    http,
+    { api, credential, reading, ending, answered: answeredOnce },
+    "any"
+  );
   /** Effect redacts `authorization` in what it prints of a request, and not `api-key`. */
   const redacted = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(

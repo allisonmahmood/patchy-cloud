@@ -508,6 +508,32 @@ describe("Azure OpenAI text calls", () => {
           "source_unavailable",
           "answer"
         ],
+        // A completed answer whose message is still being written is no final answer.
+        [
+          "a final message still in progress",
+          responses([], {
+            output: [{ ...message([textPart("Order toner for floor 2.")]), status: "in_progress" }]
+          }),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "a typed final message still in progress",
+          responses([], {
+            output: [
+              {
+                ...message([
+                  textPart(JSON.stringify({ team: "billing", summary: "Refund", tags: [] }))
+                ]),
+                status: "in_progress"
+              }
+            ]
+          }),
+          generateArgs({ output: typed }),
+          "source_unavailable",
+          "answer"
+        ],
         // The reference's other spelling of a message's type is never read as one.
         [
           "an output_message",
@@ -750,6 +776,23 @@ describe("Azure OpenAI decision calls", () => {
             { inputTokens: 40, outputTokens: 0 }
           ],
           ["no answers", decisions(undefined), { inputTokens: 40, outputTokens: 0 }],
+          // One answer per question, matched by name: a second answer to one, or an answer to one
+          // that wasn't asked, makes the whole answer unreadable.
+          [
+            "a question answered twice",
+            decisions([...answered, { ...answered[2], probability: 0.9 }]),
+            { inputTokens: 40, outputTokens: 0 }
+          ],
+          [
+            "an answer to a question not asked",
+            decisions([...answered, { type: "predicate", name: "spam", probability: 0.5 }]),
+            { inputTokens: 40, outputTokens: 0 }
+          ],
+          [
+            "an answer with no name",
+            decisions([answered[0], answered[1], { ...answered[2], name: null }]),
+            { inputTokens: 40, outputTokens: 0 }
+          ],
           [
             "a count that isn't one",
             decisions([answered[0], answered[1], { ...answered[2], probability: 1.4 }], {
@@ -887,6 +930,18 @@ describe("Azure OpenAI refusals", () => {
           "source_rate_limited",
           { sent: true, limit: "requests" },
           undefined
+        ],
+        // Its ceiling is one past the safe integers, though the nearest number isn't: the ordinary
+        // header decides.
+        [
+          "rate limited, a wait just past a safe integer",
+          json(error("429", "Rate limit is exceeded."), 429, {
+            "retry-after-ms": "9007199254740991001",
+            "retry-after": "3"
+          }),
+          "source_rate_limited",
+          { sent: true, limit: "requests" },
+          3
         ],
         [
           "rate limited, in seconds",

@@ -193,6 +193,11 @@ export interface Responses<A extends Envelope> {
   ) => Errors.CallError | undefined;
   /** A plain answer's text as its `reading` reads it, where that differs from Effect's. */
   readonly text?: (envelope: A | undefined) => string | undefined;
+  /**
+   * Whether a decision's answers, as its `reading` reads them, answer the questions `asked` one
+   * each and nothing else, checked before Effect's reading, which keeps one answer per name.
+   */
+  readonly answered?: (envelope: A | undefined, asked: ReadonlyArray<string>) => boolean;
 }
 
 /**
@@ -327,6 +332,9 @@ export const deciding =
       );
       const usage = serving.reading.usage(wire.envelope);
       dispatch.attempt.usage = usage;
+      const asked = entries.map(([name]) => name);
+      if (serving.answered?.(wire.envelope, asked) === false)
+        return yield* new Errors.Unavailable({ reason: "answer", sent: true, usage });
       const answers: Record<string, ModelAnswer> = {};
       for (const [name, question] of entries) {
         const outcome = response.outcomes[name];
