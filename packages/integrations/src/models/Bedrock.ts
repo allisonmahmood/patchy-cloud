@@ -15,9 +15,11 @@
  * How a call ended is read from the answer's own `stopReason` before anything decodes its content:
  * `guardrail_intervened` and `content_filtered` are `model_refused`, the raw reason kept for the
  * attempt record; `max_tokens` and `model_context_window_exceeded` are `output_truncated`;
- * `end_turn` is an answer; any other stop is `source_unavailable`. The answer is the text of its
- * `text` blocks; reasoning blocks are never returned or recorded. A typed output asks for JSON in
- * the instructions on every model, never through a tool, and is checked on the host.
+ * `end_turn` is an answer, once the whole answer is what Converse's API model requires of one;
+ * any other stop is `source_unavailable`. The answer is the text of its `text` blocks; reasoning
+ * blocks are never returned or recorded. A typed output asks for JSON in the instructions on
+ * every model, never through a tool, and is checked on the host. Signing takes `Digest` and `Mac`
+ * from the environment.
  */
 import type { ModelsDecided, ModelsGenerateArgs, ModelsGenerated } from "@patchy/api";
 import * as AmazonBedrockClient from "@effect/ai-amazon-bedrock/AmazonBedrockClient";

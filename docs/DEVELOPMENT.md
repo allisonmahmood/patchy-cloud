@@ -978,8 +978,8 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   `scripts/dev/src/server.ts` as `PATCHY_DEV_MODELS_URL`, so no dev instance
   reaches a real provider, and exempts loopback from any proxy in the server's
   environment, since Bun's fetch would otherwise send even a loopback call
-  through one; production's `start.ts` brings each provider's one address and
-  has no way to another. The fake answers OpenAI's Responses and Decisions
+  through one; production's `start.ts` brings each provider at its own
+  address, Bedrock's in the region its admin chose, and has no way to another. The fake answers OpenAI's Responses and Decisions
   calls, Anthropic's Messages calls and Bedrock's Converse calls, in every
   region and checking only the signature's shape, in their documented shapes,
   each at its own path under one origin, from the input, and a marker in the input, such as
