@@ -88,9 +88,7 @@ function makeRow<P extends NotionWrite>(
     input: typeof entry.input.Type
   ) => Effect.Effect<Plan, Failure>;
   return Call.write({
-    input: entry.input,
     output: entry.output,
-    errors: Schema.Unknown,
     plan: (stored, input) =>
       stored.integration === "notion"
         ? plan(stored.snapshot, input)
