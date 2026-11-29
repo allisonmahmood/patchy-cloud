@@ -3,14 +3,17 @@
  * action reaches them: the callback gateway refuses a query and a mutation, and a page's call is
  * refused `server_required` before any handler runs. A read-only action may call a model.
  * `patchy dev` makes the same calls for real through the instance's dev door (ADR-0013), which
- * hands them here as its machine token's person.
+ * hands them here as its machine token's person, and an admin's test call on the Models page makes
+ * one as that admin.
  *
  * Each call is checked twice against one read of the role, its provider and its builder's
- * authority: the patch's current owner for a published call, the token's person for a dev one.
+ * authority: the patch's current owner for a published call, the token's person for a dev one,
+ * and for a test call whether its admin is still an active admin of the company.
  * First, before it takes any capacity: the alias declares a role, the role and its provider are
  * connected, the builder may build with it, it is of the call's kind and admits the caller, and
  * the arguments are ones Patchy can send. Then it takes what its door admits it by, the model pool
- * for a published action or the person's day for a dev call, and waits in the host's admission
+ * for a published action, the person's day for a dev call or the company's minute for a test call,
+ * and waits in the host's admission
  * queue. Once the request is prepared, the final check asks the caller's door again, then reads
  * everything once more from one snapshot: the same provider, model and credential revision, both
  * still connected, the builder still allowed, the guest policy for the viewer as the door now
@@ -93,6 +96,22 @@ export interface Caller {
   readonly admit: Effect.Effect<void, Runtime.RuntimeError>;
   /** When the call's time ends, in epoch milliseconds. */
   readonly deadline: number;
+  /**
+   * The target its door showed and the caller confirmed, as a test call's dialog does: compared
+   * with the first check's read before the call takes anything, so a remap or a replaced key
+   * since sends nothing and answers `connection_changed`.
+   */
+  readonly confirmed?: {
+    readonly providerId: string;
+    readonly model: string;
+    readonly credentialRevision: number;
+  };
+  /**
+   * The call counts on its role only once `admit` lets it in, as a door whose row in recent calls
+   * begins there, as a test call's does: a count follows the row. Otherwise it counts from its
+   * first read, under a row its door began before.
+   */
+  readonly countsOnceAdmitted?: true;
 }
 
 /** The role, its provider and the builder's authority as one read found them; refusals mapped. */
@@ -209,13 +228,24 @@ const call = <A extends { readonly usage: ModelUsage }>(
     // The role as read, under the handle the call named, which its caller may build with: what
     // a dev call is counted against, a paused one's refusal included. A published call already
     // is, by its declaration. A dev call naming another connection, a deleted role, another
-    // handle or a role outside its caller's audience counts nothing.
-    if (first.role.handle === declared.handle && first.builderCanUse)
-      attempt.roleId = first.role.id;
+    // handle or a role outside its caller's audience counts nothing. One whose row begins at its
+    // admission, a test call, counts once admitted.
+    const counted =
+      first.role.handle === declared.handle && first.builderCanUse ? first.role.id : undefined;
+    if (counted !== undefined && caller.countsOnceAdmitted !== true) attempt.roleId = counted;
     const refused = refusalOf(first, declared, op, caller.guest, caller.authorityFirst);
     if (refused !== undefined) return yield* Effect.fail(refused);
     const provider = first.provider!;
+    // What its door showed must be what it would send, before it takes anything.
+    if (
+      caller.confirmed !== undefined &&
+      (caller.confirmed.providerId !== provider.id ||
+        caller.confirmed.model !== first.role.role.model ||
+        caller.confirmed.credentialRevision !== provider.credentialRevision)
+    )
+      return yield* new Errors.Unavailable({ reason: "connection_changed", sent: false });
     attempt.model = first.role.role.model;
+    attempt.provider = { integration: provider.integration, handle: provider.handle };
     yield* WideEvents.enrich({
       providerId: provider.id,
       provider: provider.integration,
@@ -229,6 +259,7 @@ const call = <A extends { readonly usage: ModelUsage }>(
     if (left < FLOOR_MS)
       return yield* new Errors.Timeout({ sent: false, milliseconds: Math.max(0, left) });
     yield* caller.admit;
+    if (counted !== undefined && caller.countsOnceAdmitted === true) attempt.roleId = counted;
     const store = yield* ConnectionStore.ConnectionStore;
     const source = yield* Source.Source;
     const admission = yield* Admission.Admission;
@@ -296,7 +327,7 @@ const count = (
  */
 const recorded = <A, R>(
   seed: {
-    readonly door: "published" | "dev";
+    readonly door: "published" | "dev" | "test";
     readonly modelKind: ModelRoleKind;
     readonly companyId: string;
     readonly patchId?: string;
@@ -532,6 +563,66 @@ export const makeDev = Effect.gen(function* () {
       ? run("decide", input, caller, plans.decide(input.args), encodeDecided, attempt)
       : run("generate", input, caller, plans.generate(input.args), encodeGenerated, attempt);
 });
+
+/**
+ * A test call's decision, whose one question the model refused, answered `null`: for the test
+ * call that is a refusal, sent, its usage kept. The published API's per-question `null` stands.
+ */
+const answered = (value: ModelsDecided) =>
+  Object.values(value.answers).some((answer) => answer === null)
+    ? Effect.fail(new Errors.Refused({ usage: value.usage }))
+    : Effect.succeed(value);
+
+/**
+ * An admin's test call from the Models page: the fixed request the page shows, on the role the
+ * admin chose and confirmed, checked twice as `caller`, the admin, whose authority the final
+ * check reads again with the role, and recorded as the `test` door's attempt in `attempt`, where
+ * the page keeps its own record of the call. Answers the operation's value.
+ */
+export const makeTest = Effect.gen(function* () {
+  const context = yield* services;
+  /** One operation's call as `caller`, recorded, its answer read by `check`. */
+  const run = <A extends { readonly usage: ModelUsage }>(
+    op: Op,
+    role: { readonly id: string; readonly handle: string },
+    caller: TestCaller,
+    plan: Plan<A>,
+    attempt: Source.Attempt,
+    check: (value: A) => Effect.Effect<A, Runtime.RuntimeError>
+  ) =>
+    recorded(
+      {
+        door: "test",
+        modelKind: kindOf[op],
+        companyId: caller.companyId,
+        viewerId: caller.builder.adminId
+      },
+      caller.deadline,
+      attempt,
+      call(op, role, caller, plan.output, attempt, plan.send).pipe(Effect.flatMap(check))
+    ).pipe(Effect.provideContext(context));
+  return (
+    role: { readonly id: string; readonly handle: string },
+    request: TestRequest,
+    caller: TestCaller,
+    attempt: Source.Attempt
+  ): Effect.Effect<ModelsDecided | ModelsGenerated, Runtime.RuntimeError> =>
+    request.op === "models.decide"
+      ? run("decide", role, caller, plans.decide(request.args), attempt, answered)
+      : run("generate", role, caller, plans.generate(request.args), attempt, (value) =>
+          Effect.succeed(value)
+        );
+});
+
+/** What a test call sends: one of the two operations with its arguments. */
+export type TestRequest =
+  | { readonly op: "models.decide"; readonly args: typeof ModelsDecideArgs.Type }
+  | { readonly op: "models.generate"; readonly args: typeof ModelsGenerateArgs.Type };
+
+/** A test call's caller: never a guest, on its admin's authority as the company's. */
+export type TestCaller = Caller & {
+  readonly builder: Extract<ConnectionStore.ModelBuilder, { readonly adminId: string }>;
+};
 
 /** A dev call's caller: never a guest, on its own person's authority and machine key. */
 export type DevCaller = Caller & {
