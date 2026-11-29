@@ -147,11 +147,12 @@ const ACCESS_KEY_ID = "AKIAIOSFODNN7EXAMPLE";
 /**
  * A company with an OpenAI key, a decision role and a text role, and a patch declaring both; with
  * `writer` Anthropic, Azure OpenAI, Bedrock or OpenRouter, the text role is on that provider's key
- * instead.
+ * instead, and with `decider` OpenRouter's too, the decision role.
  */
 const setup = Effect.fn(function* (
   options: {
     readonly writer?: "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter";
+    readonly decider?: "openrouter";
   } = {}
 ) {
   const owner = yield* Pages.createCompany(`models-ops-${++companies}`);
@@ -199,10 +200,15 @@ const setup = Effect.fn(function* (
       handle,
       kind,
       description: handle,
-      providerId: kind === "text" && anthropic !== undefined ? anthropic.id : provider.id,
+      providerId:
+        (kind === "text" || options.decider === "openrouter") && anthropic !== undefined
+          ? anthropic.id
+          : provider.id,
       model:
         kind === "decision"
-          ? "gpt-6-luna"
+          ? options.decider === "openrouter"
+            ? "typesafe/ops-decider"
+            : "gpt-6-luna"
           : anthropic === undefined
             ? "gpt-test"
             : options.writer === "azure-openai"
@@ -653,13 +659,21 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
       }
     })
   } as const;
-  for (const writer of ["openai", "anthropic", "azure-openai", "openrouter"] as const)
+  for (const [writer, op] of [
+    ["openai", "models.generate"],
+    ["anthropic", "models.generate"],
+    ["azure-openai", "models.generate"],
+    ["openrouter", "models.generate"],
+    ["openrouter", "models.decide"]
+  ] as const)
     it.effect(
-      `keep the key and the input out of events, logs, spans and every refusal, on ${writer}`,
+      `keep the key and the input out of events, logs, spans and every refusal, on ${writer}${op === "models.decide" ? "'s decisions" : ""}`,
       () =>
         Effect.gen(function* () {
           events.length = 0;
-          const scene = yield* setup({ writer });
+          const scene = yield* setup(
+            op === "models.decide" ? { writer: "openrouter", decider: "openrouter" } : { writer }
+          );
           const logs: string[] = [];
           const spans: Tracer.NativeSpan[] = [];
           const tracer = Tracer.make({
@@ -673,7 +687,12 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
           const made = yield* handlers(echoing);
           const failure = refusal(
             yield* Effect.exit(
-              call(made, "models.generate", generateArgs(), scene.binding()).pipe(
+              call(
+                made,
+                op,
+                op === "models.decide" ? decideArgs : generateArgs(),
+                scene.binding()
+              ).pipe(
                 Effect.withTracer(tracer),
                 Effect.provide(
                   Logger.layer(
