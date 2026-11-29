@@ -1,5 +1,3 @@
-import { attioWire } from "@patchy/api";
-import * as Call from "../Call.js";
 /**
  * The operations patch code calls on one Attio workspace: records of an object, entries of a list,
  * and the workspace's members, read and never written. Each call is checked against the snapshot
@@ -10,6 +8,7 @@ import * as Call from "../Call.js";
 import {
   AttioValues,
   attioReads,
+  attioWire,
   type AttioList,
   type AttioObject,
   type AttioRead,
@@ -26,6 +25,7 @@ import * as Semaphore from "effect/Semaphore";
 import type * as HttpClientRequestType from "effect/http/HttpClientRequest";
 import * as Schema from "effect/Schema";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Call from "../Call.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import {
