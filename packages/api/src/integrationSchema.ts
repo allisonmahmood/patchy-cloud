@@ -4,7 +4,10 @@ import * as Schema from "effect/Schema";
 const NonEmptyText = Schema.String.check(Schema.isMinLength(1));
 const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
-/** Schema construction stays service-free; catalogs only compose registrations. */
+/**
+ * Each integration's schemas, built from its name and snapshot by the generated schema catalog;
+ * construction stays service-free.
+ */
 export const declaration = <const Name extends string>(name: Name) =>
   Schema.Struct({
     kind: Schema.Literal(name),
@@ -44,18 +47,10 @@ export const optionalMetadata = <D extends Schema.Top, S extends Schema.Top>(
   snapshot: S
 ) => metadata(declaration, snapshot).pipe(Schema.withDecodingDefaultKey(Effect.succeed({})));
 
-/**
- * Checks a provider module against the facet the generated catalogs read from it, in the module's
- * own file: `export type Facet = Satisfies<Registration<"notion">, typeof import("./notionRegistration.js")>`.
- * A missing or mistyped export then fails there, not in a generated catalog.
- */
-export type Satisfies<Facet, Module extends Facet> = Module;
-
-/** What each integration's `<name>Registration.ts` exports for the generated schema catalogs. */
-export interface Registration<Name extends string> {
-  readonly snapshot: Schema.Top;
-  readonly declaration: Schema.Top & { readonly Type: { readonly kind: Name } };
-  readonly generationDeclaration: Schema.Top & { readonly Type: { readonly kind: Name } };
-  readonly detail: Schema.Top & { readonly Type: { readonly integration: Name } };
-  readonly metadata: Schema.Top;
-}
+/** A detail that says since when an integration's server has refused its credentials. */
+export const paused = <Fields extends Schema.Struct.Fields>(detail: Schema.Struct<Fields>) =>
+  Schema.Struct({
+    ...detail.fields,
+    /** When its mail server refused the password; calls fail auth_failed until it is fixed. */
+    paused: Schema.optionalKey(Schema.Struct({ at: Schema.String }))
+  });

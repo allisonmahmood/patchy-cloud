@@ -7,6 +7,8 @@
  * @property {false | string} [client] `false` where patches call it through the shared connection client.
  * @property {ReadonlyArray<string>} [apiExports] Its `@patchy/api` modules, when not `<name>` and `<name>Snapshot`.
  * @property {true} [fallback] Code narrowing on a refusal's code alone gets its `Fallback` details.
+ * @property {true} [requiredMetadata] Stored declaration metadata always has its key, as it did first.
+ * @property {true} [paused] Its connection detail says since when its server refused the credentials.
  */
 /** Membership lives here. Ranks retain the order of released wire schemas. */
 /** @type {ReadonlyArray<IntegrationRegistration>} */
@@ -18,10 +20,18 @@ export const integrations = [
     // Its refusals' details are what code narrowing on a code alone gets, as they were first.
     fallback: true,
     apiExports: ["postgres"],
+    requiredMetadata: true,
     schemaOrder: 0,
     kindOrder: 0
   },
-  { name: "posthog", symbol: "PostHog", client: false, schemaOrder: 1, kindOrder: 1 },
+  {
+    name: "posthog",
+    symbol: "PostHog",
+    client: false,
+    requiredMetadata: true,
+    schemaOrder: 1,
+    kindOrder: 1
+  },
   // Only Pidgeon refuses idempotency_conflict, so code narrowing on that code alone gets its reasons.
   { name: "pidgeon", symbol: "Pidgeon", fallback: true, schemaOrder: 2, kindOrder: 2 },
   {
@@ -31,7 +41,7 @@ export const integrations = [
     schemaOrder: 3,
     kindOrder: 3
   },
-  { name: "imap", symbol: "Imap", schemaOrder: 5, kindOrder: 4 },
+  { name: "imap", symbol: "Imap", paused: true, schemaOrder: 5, kindOrder: 4 },
   { name: "github", symbol: "Github", schemaOrder: 6, kindOrder: 5 },
   { name: "notion", symbol: "Notion", schemaOrder: 4, kindOrder: 7 }
 ];

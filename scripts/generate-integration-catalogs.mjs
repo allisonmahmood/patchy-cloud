@@ -55,6 +55,7 @@ export const loadWires = (entries) =>
 
 const literal = (value) => JSON.stringify(value);
 const union = (values) => (values.length ? values.map(literal).join(" | ") : "never");
+const each = (format, list, separator = "\n") => list.map(format).join(separator);
 /** Entries by a compatibility rank, unranked last in manifest order. */
 const ranked = (entries, key) =>
   entries.toSorted((a, b) => (a[key] ?? Infinity) - (b[key] ?? Infinity));
@@ -62,37 +63,37 @@ const ranked = (entries, key) =>
 const renderApi = (entries) => {
   const schemas = ranked(entries, "schemaOrder");
   const kinds = ranked([...entries, { name: "models", kindOrder: 6 }], "kindOrder");
-  const tuple = (name, facet) =>
-    `export const ${name}: readonly [${schemas.map(({ name }) => `typeof ${name}.${facet}`).join(", ")}] = [${schemas.map(({ name }) => `${name}.${facet}`).join(", ")}];`;
   return [
     [
-      "packages/api/src/integrationExports.generated.ts",
-      entries
-        .flatMap(({ name, apiExports }) =>
-          (apiExports ?? [name, `${name}Snapshot`]).map(
-            (module) => `export * from "./${module}.js";`
-          )
-        )
-        .join("\n")
-    ],
-    [
       "packages/api/src/integrationSchemas.generated.ts",
-      `${entries.map(({ name }) => `import * as ${name} from "./${name}Registration.js";`).join("\n")}
-export const integrationNames = [${entries.map(({ name }) => literal(name)).join(", ")}] as const;
-export const integrationKinds = [${kinds.map(({ name }) => literal(name)).join(", ")}] as const;
-export const integrationSchemas = {${entries.map(({ name }) => name).join(", ")}} as const;
-${tuple("connectionDeclarations", "declaration")}
-${tuple("generationDeclarations", "generationDeclaration")}
-${tuple("connectionDetails", "detail")}
-export const declarationMetadataFields: {${schemas.map(({ name }) => `readonly ${name}: typeof ${name}.metadata`).join("; ")}} = {${schemas.map(({ name }) => `${name}: ${name}.metadata`).join(", ")}};
+      `import * as IntegrationSchema from "./integrationSchema.js";
+${each(({ name, symbol }) => `import { ${symbol}Snapshot } from "./${name}Snapshot.js";`, entries)}
+${each(
+  ({
+    name,
+    symbol,
+    paused
+  }) => `export const ${symbol}Declaration = IntegrationSchema.declaration("${name}");
+export const ${symbol}ConnectionDetail = ${paused ? `IntegrationSchema.paused(IntegrationSchema.detail("${name}", ${symbol}Snapshot.fields))` : `IntegrationSchema.detail("${name}", ${symbol}Snapshot.fields)`};`,
+  entries
+)}
+export const integrationNames = [${each(({ name }) => literal(name), entries, ", ")}] as const;
+export const integrationKinds = [${each(({ name }) => literal(name), kinds, ", ")}] as const;
+export const connectionDeclarations = [${each(({ symbol }) => `${symbol}Declaration`, schemas, ", ")}] as const;
+export const generationDeclarations = [${each(({ symbol }) => `IntegrationSchema.generationDeclaration(${symbol}Declaration)`, schemas, ", ")}] as const;
+export const connectionDetails = [${each(({ symbol }) => `${symbol}ConnectionDetail`, schemas, ", ")}] as const;
+export const declarationMetadataFields = {${each(({ name, symbol, requiredMetadata }) => `${name}: IntegrationSchema.${requiredMetadata ? "metadata" : "optionalMetadata"}(${symbol}Declaration, ${symbol}Snapshot)`, schemas, ", ")}};
 export const isIntegrationKind = (kind: string): kind is (typeof integrationNames)[number] => (integrationNames as readonly string[]).includes(kind);
-export const isConnectionKind = (kind: string): kind is (typeof integrationKinds)[number] => (integrationKinds as readonly string[]).includes(kind);
-${entries.map(({ name, symbol }) => `export { declaration as ${symbol}Declaration, detail as ${symbol}ConnectionDetail } from "./${name}Registration.js";`).join("\n")}`
+export const isConnectionKind = (kind: string): kind is (typeof integrationKinds)[number] => (integrationKinds as readonly string[]).includes(kind);`
     ],
     [
       "packages/api/src/integrationWireCatalog.generated.ts",
-      `${entries.map(({ name }) => `import { ${name}Wire } from "./${name}.js";`).join("\n")}
-export const integrationWires = [${entries.map(({ name }) => `${name}Wire`).join(", ")}] as const;`
+      `${entries
+        .flatMap(({ name, apiExports }) => apiExports ?? [name, `${name}Snapshot`])
+        .map((module) => `export * from "./${module}.js";`)
+        .join("\n")}
+${each(({ name }) => `import { ${name}Wire } from "./${name}.js";`, entries)}
+export const integrationWires = [${each(({ name }) => `${name}Wire`, entries, ", ")}] as const;`
     ]
   ];
 };

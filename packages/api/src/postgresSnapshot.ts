@@ -146,3 +146,5 @@ export const Snapshot = Schema.Struct({
     );
   })
 );
+/** The snapshot by its integration's name, as the generated catalogs import every snapshot. */
+export const PostgresSnapshot = Snapshot;

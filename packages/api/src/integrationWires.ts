@@ -6,7 +6,8 @@ import {
   type IntegrationWire
 } from "./integrationWire.js";
 import { integrationWires } from "./integrationWireCatalog.generated.js";
-export { integrationWires };
+// Each integration's wire and snapshot modules, with the ordered tables.
+export * from "./integrationWireCatalog.generated.js";
 type Rows<T> = T extends IntegrationWire ? T["operations"][keyof T["operations"]] : never;
 export type IntegrationWireRow = Rows<(typeof integrationWires)[number]>;
 export const integrationRows: ReadonlyArray<IntegrationWireRow> = integrationWires.flatMap(

@@ -28,7 +28,6 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const fake = {
   name: "fake",
   symbol: "Fake",
-  apiExports: ["fake"],
   client: "./integrations/fake/Client.js"
 };
 // Its modules are typed against the facet interfaces, each checking itself as a real provider's
@@ -44,11 +43,14 @@ const sources: Record<string, string> = {
       handler: (ctx) => ctx.connections.probe.write("guest")
     });
   `,
+  "packages/api/src/fakeSnapshot.ts": `
+    import * as Schema from "effect/Schema";
+    export const FakeSnapshot = Schema.Struct({ label: Schema.String, access: Schema.Literals(["read", "write"]) });
+    export type FakeSnapshot = typeof FakeSnapshot.Type;
+  `,
   "packages/api/src/fake.ts": `
     import * as Schema from "effect/Schema";
     import { integrationWire } from "./integrationWire.js";
-    export const FakeSnapshot = Schema.Struct({ label: Schema.String, access: Schema.Literals(["read", "write"]) });
-    export type FakeSnapshot = typeof FakeSnapshot.Type;
     const input = Schema.Struct({ value: Schema.String });
     const guest = Schema.Struct({ connection: Schema.String, value: Schema.String });
     const output = Schema.Struct({ value: Schema.String });
@@ -60,16 +62,6 @@ const sources: Record<string, string> = {
         write: { op: "fake.write", access: "write", input, guest, output, argsLimitId: "runtime.postgres.bytes" }
       }
     });
-  `,
-  "packages/api/src/fakeRegistration.ts": `
-    import { FakeSnapshot } from "./fake.js";
-    import * as IntegrationSchema from "./integrationSchema.js";
-    export const snapshot = FakeSnapshot;
-    export const declaration = IntegrationSchema.declaration("fake");
-    export const generationDeclaration = IntegrationSchema.generationDeclaration(declaration);
-    export const detail = IntegrationSchema.detail("fake", snapshot.fields);
-    export const metadata = IntegrationSchema.optionalMetadata(declaration, snapshot);
-    export type Facet = IntegrationSchema.Satisfies<IntegrationSchema.Registration<"fake">, typeof import("./fakeRegistration.js")>;
   `,
   "packages/integrations/src/fake/Exports.ts": `export {};`,
   "packages/integrations/src/fake/DevExports.ts": `export * as FakeOperations from "./Operations.js";`,
