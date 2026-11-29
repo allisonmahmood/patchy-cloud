@@ -518,13 +518,16 @@ it.layer(fixture)("IMAP reads", (it) => {
       Effect.gen(function* () {
         let hold = true;
         const releases: Array<() => void> = [];
-        const { served, store, connection, call, decryptions } = yield* setup(`wait-${reason}`, {
-          limits: { "imap.calls.concurrent": 1 },
-          before: (line) =>
-            hold && /^\S+ UID SEARCH/.test(line)
-              ? new Promise<void>((resolve) => releases.push(resolve))
-              : undefined
-        });
+        const { served, store, connection, call, decryptions } = yield* setup(
+          `wait-${reason.replaceAll("_", "-")}`,
+          {
+            limits: { "imap.calls.concurrent": 1 },
+            before: (line) =>
+              hold && /^\S+ UID SEARCH/.test(line)
+                ? new Promise<void>((resolve) => releases.push(resolve))
+                : undefined
+          }
+        );
         const running = yield* Effect.forkChild(call("listMessages", { folder: "INBOX" }));
         yield* until(() => releases.length === 1);
         const queued = yield* Effect.forkChild(Effect.flip(call("listFolders", {})));

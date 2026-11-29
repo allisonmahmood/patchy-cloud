@@ -449,6 +449,8 @@ it.layer(Layer.merge(services, Layer.effect(TlsSource, tlsPostgres)), {
           Effect.provideService(ConnectionStore.ConnectionStore, connections),
           Effect.provideService(SourceNetwork.SourceNetwork, network)
         );
+        if (connection.integration !== "postgres")
+          return yield* Effect.die("Expected Postgres connection");
         const sleeping = "SELECT pg_sleep(60)";
         const running = (yield* fixture.backends(sleeping)).length;
         assert.strictEqual(running, 0);

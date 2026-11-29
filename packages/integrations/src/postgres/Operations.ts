@@ -4,18 +4,14 @@ import * as Source from "./Source.js";
 import * as SourceClient from "./SourceClient.js";
 import { Buffer } from "node:buffer";
 import {
-  PostgresGet,
   PostgresGetMany,
   PostgresKeyRows,
-  PostgresList,
   PostgresPage,
   PostgresParameter,
-  PostgresQuery,
   PostgresRelation,
   PostgresRows
 } from "@patchy/api";
-import type { PostgresDeclaration } from "@patchy/api";
-import { Binding, Runtime } from "@patchy/runtime/core";
+import { Runtime } from "@patchy/runtime/core";
 import { registry } from "@patchy/limits/registry";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
@@ -588,7 +584,7 @@ const query = Call.read<
   output: PostgresRows,
   failure: (error) => error,
   recent: recent("query"),
-  run: Effect.fn("PostgresOperations.query")(function* (held, args, context, planned) {
+  run: Effect.fn("PostgresOperations.query")(function* (held, args, context) {
     const resolved = resolvedCall(held, context);
     const result = yield* execute(resolved, args.sql, args.params);
     const indices = yield* checkFields(result, Object.keys(args.shape));

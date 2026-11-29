@@ -23,11 +23,9 @@ import { Cryptography } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
 import { Binding, FileStaging, Runtime } from "@patchy/runtime/core";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type { FetchQueryObject, ImapFlow, ImapFlowError, ListResponse } from "imapflow";
@@ -138,7 +136,6 @@ const isReusable = Schema.is(
   ])
 );
 
-const DEADLINE_MS = registry["integration.deadline"].default;
 const MAX_RESULT = registry["runtime.result.bytes"].default;
 const MAX_FOLDERS = registry["imap.snapshot.folders"].default;
 const MAX_PATH = registry["imap.text.folder"].default;
@@ -609,13 +606,23 @@ const downloadOn = (session: Sessions.Session, connectionId: string, input: Stag
     });
   });
 
-export const downloadAttachment = <E>(target: Target<E>, input: StageInput) =>
-  Call.run(callDefinition, "stageAttachment", target, input, {
-    companyId: target.companyId,
-    patchId: null,
-    door: "dev",
-    deadline: target.deadline
-  }).pipe(
+export const downloadAttachment = <E>(
+  target: Target<E>,
+  input: StageInput,
+  context?: Call.CallContext
+) =>
+  Call.run(
+    callDefinition,
+    "stageAttachment",
+    target,
+    input,
+    context ?? {
+      companyId: target.companyId,
+      patchId: null,
+      door: "dev",
+      deadline: target.deadline
+    }
+  ).pipe(
     Effect.flatMap((value) =>
       decodeDownloaded(value).pipe(
         Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
@@ -679,14 +686,18 @@ const decodeDownloaded = Schema.decodeUnknownEffect(
   })
 );
 
-export const stageAttachmentAt = <E>(target: Target<E>, input: StageInput) =>
+export const stageAttachmentAt = <E>(
+  target: Target<E>,
+  input: StageInput,
+  context?: Call.CallContext
+) =>
   Effect.gen(function* () {
     const sessions = yield* Sessions.Sessions;
     const staging = yield* FileStaging.FileStaging;
     const binding = yield* Binding.Binding;
     yield* staging.admits(binding, 1).pipe(asStagingRefusal);
     return yield* sessions.buffered(target.deadline)(
-      downloadAttachment(target, input).pipe(Effect.flatMap(stageDownloaded))
+      downloadAttachment(target, input, context).pipe(Effect.flatMap(stageDownloaded))
     );
   });
 
@@ -716,7 +727,11 @@ const readRow = <K extends ImapRead>(name: K) =>
     output: imapReads[name].output,
     ...(name === "getMessages"
       ? {
-          plan: (_snapshot: ConnectionStore.Metadata, input: Inputs[K], context: Call.PlanContext) =>
+          plan: (
+            _snapshot: ConnectionStore.Metadata,
+            input: Inputs[K],
+            context: Call.PlanContext
+          ) =>
             Effect.fromResult(
               Results.planGetMessages((input as Inputs["getMessages"]).refs, context.connectionId)
             ).pipe(Effect.asVoid)
@@ -787,26 +802,26 @@ export const makeHandlers = Effect.gen(function* () {
   const stage = handlers["imap.stageAttachment"]!;
   return {
     ...handlers,
-    "imap.stageAttachment": {
-      ...stage,
-      run: (args: unknown) =>
+    "imap.stageAttachment": Runtime.handler(
+      {
+        ...stage,
+        kind: "integration",
+        access: "read",
+        argsLimitId: imapWire.operations.stageAttachment.argsLimitId,
+        input: imapWire.operations.stageAttachment.guest,
+        output: imapStageAttachment.output
+      },
+      (args) =>
         provide(
           Effect.gen(function* () {
-            const binding = yield* Binding.Binding;
-            yield* staging.admits(binding, 1).pipe(asStagingRefusal);
-            const deadline = binding.deadline ?? (yield* Clock.currentTimeMillis) + DEADLINE_MS;
-            return yield* sessions.buffered(deadline)(
-              stage.run(args).pipe(
-                Effect.flatMap((value) =>
-                  decodeDownloaded(value).pipe(
-                    Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
-                  )
-                ),
-                Effect.flatMap(stageDownloaded)
-              )
+            const { target, context, input } = yield* Call.publishedTarget(
+              imapWire,
+              args,
+              () => new ConnectionNotDeclared({})
             );
+            return yield* stageAttachmentAt(target, input as StageInput, context);
           })
         )
-    }
+    )
   };
 });

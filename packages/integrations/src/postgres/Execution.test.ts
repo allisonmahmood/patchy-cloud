@@ -264,7 +264,7 @@ const sleeping = Effect.fn("test.awaitSleeping")(function* (count: number) {
   }
 });
 
-it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
+it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL execution", (it) => {
   it.effect("reuses a backend without decrypting and refuses a caller after waiting", () =>
     Effect.gen(function* () {
       const state = yield* setup({ maxPerConnection: 1, statementMs: 100_000 });

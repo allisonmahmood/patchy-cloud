@@ -16,7 +16,6 @@ import * as Access from "../Access.js";
 import * as Pg from "pg";
 import * as ConnectionStore from "../ConnectionStore.js";
 import type { ViewerRefusal } from "../definition.js";
-import * as Source from "./Source.js";
 import * as SourceClient from "./SourceClient.js";
 import * as SourceNetwork from "./SourceNetwork.js";
 
@@ -424,19 +423,17 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
   const live = Effect.fn("Postgres.liveConnection")(function* (
     first: typeof ConnectionStore.PostgresConnection.Type
   ) {
-    const connection = yield* store
-      .get(first.companyId, first.id)
-      .pipe(
-        Effect.mapError((cause) =>
-          cause._tag === "ConnectionNotFound"
-            ? new Access.ConnectionRemoved({
-                label: "Postgres",
-                alias: first.handle,
-                door: "published"
-              })
-            : new SourceUnavailable({ stage: "access", cause: Redacted.make(cause) })
-        )
-      );
+    const connection = yield* store.get(first.companyId, first.id).pipe(
+      Effect.mapError((cause) =>
+        cause._tag === "ConnectionNotFound"
+          ? new Access.ConnectionRemoved({
+              label: "Postgres",
+              alias: first.handle,
+              door: "published"
+            })
+          : new SourceUnavailable({ stage: "access", cause: Redacted.make(cause) })
+      )
+    );
     if (connection.integration !== "postgres" || connection.handle !== first.handle)
       return yield* new Access.ConnectionRemoved({
         label: "Postgres",
@@ -562,14 +559,12 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
               const admitted = yield* admit;
               if (admitted.connection.credentialRevision !== reserved.revision) return undefined;
               if (reserved.client === undefined) {
-                const settings = yield* reserved
-                  .credentials(admitted.credentials)
-                  .pipe(
-                    Effect.catchTags({
-                      SourceUnavailable: (error) =>
-                        isRotation(error.cause) ? Effect.succeed(undefined) : Effect.fail(error)
-                    })
-                  );
+                const settings = yield* reserved.credentials(admitted.credentials).pipe(
+                  Effect.catchTags({
+                    SourceUnavailable: (error) =>
+                      isRotation(error.cause) ? Effect.succeed(undefined) : Effect.fail(error)
+                  })
+                );
                 if (settings === undefined) return undefined;
                 reserved.settings = settings;
                 // Override the captured context's Scope nearest acquisition, including a hung connect.

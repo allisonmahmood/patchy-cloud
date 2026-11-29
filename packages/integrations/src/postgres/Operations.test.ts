@@ -662,7 +662,7 @@ it.layer(shared, { timeout: 30_000 })("read-only operations over one cluster", (
         assert.strictEqual(handlers["postgres.query"].sql!(queryArgs), queryArgs.sql);
         assert.isUndefined(handlers["postgres.list"].sql);
         assert.strictEqual(
-          decodeRecent(handlers["postgres.list"].resource!(args)),
+          decodeRecent(handlers["postgres.list"].resource!(args)!),
           'sales";--".order";--".list'
         );
         assert.strictEqual(

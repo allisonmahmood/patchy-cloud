@@ -34,6 +34,7 @@ const fixtureConnection: typeof ConnectionStore.PostgresConnection.Type = {
   description: "fixture",
   mode: "company",
   status: "connected",
+  blockGuests: false,
   credentialRevision: 1,
   metadataRevision: 1,
   lastTestedAt: null,

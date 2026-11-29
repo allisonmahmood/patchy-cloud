@@ -615,15 +615,17 @@ const relation = (value: string) =>
  * PostHog query's resource is its name, shown as written: "query dailyRequests". A Pidgeon call's
  * resource names its own operation: "messages.send “Order 1043” to sam@customer.example".
  */
-const callName = (call: RuntimeLog.Call) => {
-  const method = call.op.slice(call.op.indexOf(".") + 1);
+const legacyCallName = (call: RuntimeLog.Call, method: string) => {
   if (call.resource === null) return method;
-  const recent = decodeRecent(call.resource);
-  if (recent !== null) return recent || method;
   if (call.op.startsWith("pidgeon.")) return call.resource;
   return call.op.startsWith("posthog.")
     ? `${method} ${call.resource}`
     : `${relation(call.resource)}.${method}`;
+};
+const callName = (call: RuntimeLog.Call) => {
+  const method = call.op.slice(call.op.indexOf(".") + 1);
+  const recent = call.resource === null ? null : decodeRecent(call.resource);
+  return recent === null ? legacyCallName(call, method) : recent || method;
 };
 /**
  * Where a call came from, as markup: a patch and version (one since reclaimed leaves its ids in

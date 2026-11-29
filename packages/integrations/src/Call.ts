@@ -285,26 +285,14 @@ const declarationFor = (binding: Binding.Binding["Service"], alias: string, name
     ? declared
     : undefined;
 };
-export const published = Effect.fn("Integrations.Call.published")(function* <
-  W extends IntegrationWire,
-  C extends ConnectionStore.Connection,
-  K,
-  S,
-  E,
-  R,
-  HR,
-  Snapshot,
-  Plan,
-  P extends keyof W["operations"] & string
->(
-  integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
-  op: P,
-  args: W["operations"][P]["guest"]["Type"],
+export const publishedTarget = Effect.fn("Integrations.Call.publishedTarget")(function* (
+  wire: IntegrationWire,
+  args: { readonly connection: string },
   notDeclared: () => Runtime.RuntimeError
 ) {
   const binding = yield* Binding.Binding;
   const alias = (args as { readonly connection: string }).connection;
-  const declaration = declarationFor(binding, alias, integration.wire.name);
+  const declaration = declarationFor(binding, alias, wire.name);
   if (declaration === undefined) return yield* Effect.fail(notDeclared());
   if (
     binding.scope === "public" ||
@@ -315,7 +303,7 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
   )
     return yield* new Runtime.AccessDenied({});
   const store = yield* ConnectionStore.ConnectionStore;
-  const fields = { label: integration.wire.label, alias, door: "published" as const };
+  const fields = { label: wire.label, alias, door: "published" as const };
   const owner = store.ownerCanUse(binding.companyId, binding.patchId, declaration.id).pipe(
     Effect.catchTags({
       ConnectionNotFound: () => Effect.fail(new Access.ConnectionRemoved(fields)),
@@ -334,11 +322,10 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
     door: "published",
     deadline
   };
-  const { connection: _alias, ...input } = args as { readonly connection: string };
-  return yield* run(
-    integration,
-    op,
-    {
+  const input: Record<string, unknown> = { ...args };
+  delete input.connection;
+  return {
+    target: {
       companyId: binding.companyId,
       connection: declaration,
       alias,
@@ -346,8 +333,39 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
       recheck: viewerRecheck(binding).pipe(Effect.andThen(owner)),
       wait: binding.integrationWait
     },
-    input as W["operations"][P]["input"]["Type"],
+    input,
     context
+  };
+});
+
+export const published = Effect.fn("Integrations.Call.published")(function* <
+  W extends IntegrationWire,
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  E,
+  R,
+  HR,
+  Snapshot,
+  Plan,
+  P extends keyof W["operations"] & string
+>(
+  integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
+  op: P,
+  args: W["operations"][P]["guest"]["Type"],
+  notDeclared: () => Runtime.RuntimeError
+) {
+  const admitted = yield* publishedTarget(
+    integration.wire,
+    args as { readonly connection: string },
+    notDeclared
+  );
+  return yield* run(
+    integration,
+    op,
+    admitted.target,
+    admitted.input as W["operations"][P]["input"]["Type"],
+    admitted.context
   );
 });
 

@@ -17,7 +17,7 @@ The implementation paired with a wire row: planning, provider execution, result 
 _Avoid_: hook, callback registry
 
 **Call envelope**:
-`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon uses it first; the other integrations retain their existing execution until their own migrations.
+`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Attio, PostHog, GitHub, IMAP and Postgres use it. Published input drops the declared alias before reaching the row.
 _Avoid_: provider runner, transport
 
 **Place**:
@@ -25,7 +25,7 @@ The non-secret identity whose capacity a call holds, derived from the current co
 _Avoid_: credential, snapshot key
 
 **Hold**:
-The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`, keyed from the current non-secret display: Attio workspace, PostHog region and project together, or GitHub installation. GitHub checks its cooldown before and after the slot wait; token recovery stays inside its runnable rows. Session protocols can retain their own pools behind the same interface. `Held` carries the admitted connection, memoized credentials and sender or session.
+The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`, keyed from the current non-secret display: Attio workspace, PostHog region and project together, or GitHub installation. GitHub checks its cooldown before and after the slot wait; token recovery stays inside its runnable rows. IMAP and Postgres retain their own pools behind the same interface, lending only the current credential revision and decrypting only when a new session is needed. IMAP admits again after login; Postgres checks again after connect and retries acquisition after a rotation. Local Postgres holds its PGlite fixture without credentials. `Held` carries the admitted connection, memoized credentials and sender or session. IMAP attachment staging releases the mailbox before creating its temporary Upload, keeps the attachment buffer until staging finishes, and declares `tracksEffect` despite its read access.
 _Avoid_: shared pool, lease (a database connection's lifetime)
 
 **Once**:
