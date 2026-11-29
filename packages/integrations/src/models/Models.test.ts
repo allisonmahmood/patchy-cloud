@@ -1453,6 +1453,78 @@ it.layer(layer)("Models", (it) => {
       })
   );
 
+  it.effect("refuses a key no request header can carry, from any provider, keeping nothing", () =>
+    Effect.gen(function* () {
+      const { store, who, provider } = yield* setup("models-key-shape");
+      for (const [integration, credentials] of [
+        ["openai", Redacted.make("")],
+        ["openai", Redacted.make("sk-with a-space")],
+        ["anthropic", Redacted.make("sk-ant-line\nbreak")],
+        ["anthropic", Redacted.make(`sk-${"k".repeat(510)}`)],
+        ["azure-openai", azure("juniper-ai", "key with-space")]
+      ] as const) {
+        const error = yield* Effect.flip(
+          store.connectProvider({ ...who, provider: integration, handle: "spare", credentials })
+        );
+        assert.strictEqual(error._tag, "InvalidProviderCredentials", integration);
+      }
+      const replaced = yield* Effect.flip(
+        store.changeModels({
+          ...who,
+          id: provider.id,
+          change: { kind: "replaceKey", credentials: Redacted.make("sk two") }
+        })
+      );
+      assert.strictEqual(replaced._tag, "InvalidProviderCredentials");
+      assert.deepStrictEqual(
+        (yield* store.providers(who.companyId)).map(
+          (item) => `${item.handle} ${item.credentialRevision}`
+        ),
+        [`main ${provider.credentialRevision}`]
+      );
+    })
+  );
+
+  it.effect(
+    "makes a role with its audience and guest block, or refuses it whole for a team that isn't the company's",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-role-audience");
+        const team = yield* (yield* Teams.Teams).create({
+          companyId: who.companyId,
+          actorId: who.userId,
+          name: "Support"
+        });
+        const role = (handle: string, teamIds: ReadonlyArray<string>) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "",
+            providerId: provider.id,
+            model: "gpt-5-mini",
+            audience: { kind: "teams", teamIds },
+            blockGuests: true
+          });
+        const made = yield* role("support-notes", [team.id]);
+        assert.isTrue(made.blockGuests);
+        assert.deepStrictEqual(yield* store.audience(who.companyId, made.id), {
+          kind: "teams",
+          teamIds: [team.id]
+        });
+        // Its owner isn't on the team, so the admin who made it can't build with it.
+        assert.isFalse(yield* store.canUse(who.companyId, made.id, owner.user.id));
+        for (const teamIds of [[], ["team_of_another_company"]]) {
+          const error = yield* Effect.flip(role("stranger-notes", teamIds));
+          assert.strictEqual(error._tag, "InvalidConnectionAudience");
+        }
+        assert.notInclude(
+          (yield* store.list(who.companyId)).map((row) => row.handle),
+          "stranger-notes"
+        );
+      })
+  );
+
   it.effect(
     "a CLI reads a role on Azure OpenAI exactly as one on OpenAI: no answer names a provider",
     () =>

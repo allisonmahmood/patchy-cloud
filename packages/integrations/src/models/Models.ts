@@ -215,9 +215,16 @@ export const readAzureCredentials = (sealed: Redacted.Redacted<string>) =>
   decodeAzure(Redacted.value(sealed));
 
 /**
- * Whether `credentials` are ones `provider` takes, before they are kept: Azure OpenAI's name a
- * resource as Azure does, with a key. OpenAI's and Anthropic's are a key, read only by the
- * provider.
+ * A key as a request header carries it: 1 to 512 printable characters, no spaces or line breaks.
+ * Whether the provider knows it is the provider's to say.
+ */
+const isKey = (value: string) => /^[\x21-\x7e]{1,512}$/.test(value);
+
+/**
+ * Whether `credentials` are ones `provider` takes, before they are kept: a key a header can carry,
+ * and for Azure OpenAI the resource it belongs to, named as Azure names one.
  */
 export const takes = (provider: Provider, credentials: Redacted.Redacted<string>): boolean =>
-  provider !== "azure-openai" || Option.isSome(readAzureCredentials(credentials));
+  provider === "azure-openai"
+    ? Option.exists(readAzureCredentials(credentials), (read) => isKey(read.key))
+    : isKey(Redacted.value(credentials));

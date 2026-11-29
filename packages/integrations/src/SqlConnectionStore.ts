@@ -2554,6 +2554,9 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         if (!Companies.isHandle(input.handle)) return yield* new InvalidConnectionHandle({});
         if (!isDescription(input.description)) return yield* new InvalidConnectionDescription({});
         if (!Models.isModelId(input.model)) return yield* new InvalidModelId({});
+        const audience = input.audience ?? { kind: "company" };
+        if (audience.kind === "teams" && audience.teamIds.length === 0)
+          return yield* new ConnectionStore.InvalidConnectionAudience({});
         const identity = { ...input, id: yield* cryptography.internalId("conn") };
         const now = yield* Clock.currentTimeMillis;
         return yield* reportedTransaction(
@@ -2568,11 +2571,22 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             // A role holds no credential; its provider does.
             const inserted = yield* sql`INSERT INTO connections
               (id, company_id, integration, handle, description, mode, status, display, credentials,
-                key_id, credential_revision, metadata_revision, created_by)
+                key_id, credential_revision, metadata_revision, created_by, audience_kind,
+                block_guests)
               VALUES (${identity.id}, ${input.companyId}, 'models', ${input.handle},
-                ${input.description}, 'company', 'connected', '{}', '', '', 1, 1, ${input.userId})
+                ${input.description}, 'company', 'connected', '{}', '', '', 1, 1, ${input.userId},
+                ${audience.kind}, ${input.blockGuests === true})
               ON CONFLICT DO NOTHING RETURNING id`;
             if (inserted.length === 0) return yield* new ConnectionHandleTaken({});
+            // The grant's foreign key refuses a team that isn't the company's, as `setAudience`'s.
+            for (const teamId of audience.kind === "teams" ? new Set(audience.teamIds) : [])
+              yield* sql`INSERT INTO connection_team_grants(connection_id, company_id, team_id)
+                VALUES (${identity.id}, ${input.companyId}, ${teamId})`.pipe(
+                Effect.catchIf(
+                  (error) => error.reason._tag === "ConstraintError",
+                  (cause) => Effect.fail(new ConnectionStore.InvalidConnectionAudience({ cause }))
+                )
+              );
             yield* sql`INSERT INTO model_roles (connection_id, company_id, kind, provider_id, model)
               VALUES (${identity.id}, ${input.companyId}, ${input.kind}, ${input.providerId},
                 ${input.model})`;

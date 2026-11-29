@@ -422,7 +422,8 @@ export class ProviderInUse extends Schema.TaggedError<ProviderInUse>()("Provider
   readonly code = "provider_in_use";
   readonly status = 409;
   override get message() {
-    return `${this.roles.map((role) => `models/${role}`).join(", ")} use this provider, so it can't be deleted. Map them to another provider or delete them first, or pause it instead.`;
+    const one = this.roles.length === 1;
+    return `${this.roles.map((role) => `models/${role}`).join(", ")} ${one ? "uses" : "use"} this provider, so it can't be deleted. Map ${one ? "it" : "them"} to another provider or delete ${one ? "it" : "them"} first, or pause the provider instead.`;
   }
 }
 export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("InvalidModelId", {}) {
@@ -434,7 +435,8 @@ export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("Invali
 }
 /**
  * Credentials a provider doesn't take, refused before anything is kept or sent: an Azure OpenAI
- * resource named other than Azure names one, a host typed in its place, or no key.
+ * resource named other than Azure names one, a host typed in its place, or a key no header can
+ * carry, such as none, or one with a space.
  */
 export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProviderCredentials>()(
   "InvalidProviderCredentials",
@@ -444,8 +446,8 @@ export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProvid
   readonly status = 400;
   override get message() {
     return this.provider === "azure-openai"
-      ? "Give the Azure OpenAI resource's name, as in https://<name>.openai.azure.com: 2 to 64 letters, digits and hyphens, starting and ending with a letter or digit, never a host. Then one of the resource's keys."
-      : "This provider doesn't take these credentials.";
+      ? "Give the Azure OpenAI resource's name, as in https://<name>.openai.azure.com: 2 to 64 letters, digits and hyphens, starting and ending with a letter or digit, never a host. Then one of the resource's keys, with no spaces."
+      : "Paste the key as the provider shows it: up to 512 characters, with no spaces.";
   }
 }
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
@@ -562,6 +564,9 @@ export interface RoleInput {
   readonly description: string;
   readonly providerId: string;
   readonly model: string;
+  /** Who may build with it, the company unless given; set with the role, so none is ever wider. */
+  readonly audience?: Audience;
+  readonly blockGuests?: boolean;
 }
 /** One change to a provider or a role. */
 export type ModelsChange =
@@ -816,8 +821,9 @@ export class ConnectionStore extends Context.Service<
       report?: ModelsReport
     ) => Effect.Effect<ModelProvider, ConnectionError>;
     /**
-     * A role on one of the company's providers, connected, for the company's builders; refused
-     * on a provider that serves no role of its kind.
+     * A role on one of the company's providers, connected, with its audience and guest block from
+     * the start; refused on a provider that serves no role of its kind, and for teams that aren't
+     * the company's.
      */
     readonly createRole: (
       input: RoleInput,
