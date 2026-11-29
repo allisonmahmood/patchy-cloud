@@ -900,6 +900,21 @@ describe("Bedrock refusals", () => {
           { sent: true, reason: "key", upstreamStatus: 400 },
           undefined
         ],
+        // The names AWS's JSON services give a signature's failures, also on a 400.
+        [
+          "an incomplete signature, as a JSON service names it, on a 400",
+          refusing(400, "IncompleteSignatureException"),
+          "source_unavailable",
+          { sent: true, reason: "key", upstreamStatus: 400 },
+          undefined
+        ],
+        [
+          "a signature that doesn't match, on a 400",
+          refusing(400, "InvalidSignatureException"),
+          "source_unavailable",
+          { sent: true, reason: "key", upstreamStatus: 400 },
+          undefined
+        ],
         [
           "not authorized on a 400",
           refusing(400, "NotAuthorized"),
@@ -1247,6 +1262,7 @@ describe("Bedrock's check on connect", () => {
       for (const [name, response, reason] of [
         ["an unknown key", refusing(403, "UnrecognizedClientException"), "key"],
         ["a bad signature", refusing(403, "InvalidSignatureException"), "key"],
+        ["a bad signature on a 400", refusing(400, "InvalidSignatureException"), "key"],
         ["a throttle", refusing(429, "ThrottlingException"), "rate"],
         ["a server failure", refusing(500, "InternalServerException"), "unavailable"],
         ["an answer it can't read", json({ models: [] }), "unavailable"]

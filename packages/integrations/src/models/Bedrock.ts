@@ -114,6 +114,18 @@ const usageOf = (envelope: Envelope | undefined) => {
   };
 };
 
+/**
+ * A signature or permission refused with a 400: Bedrock's troubleshooting page names
+ * `IncompleteSignature` and `NotAuthorized`, and AWS's JSON services name a signature's failures
+ * `IncompleteSignatureException` and `InvalidSignatureException`, each a 400.
+ */
+const refusedSignatures = new Set([
+  "IncompleteSignature",
+  "NotAuthorized",
+  "IncompleteSignatureException",
+  "InvalidSignatureException"
+]);
+
 /** How Bedrock's refusals read, from their type and status alone; its message is never read. */
 const refusals = {
   refusal: (body: string, headers: Readonly<Record<string, string>>): Wire.Refusal => {
@@ -132,10 +144,7 @@ const refusals = {
     // a signature whose time AWS no longer accepts, which is the host's clock, not the request.
     if (status === 400 && error?.type === "ThrottlingException") return "requests" as const;
     if (status === 400 && error?.type === "RequestExpired") return "provider" as const;
-    if (
-      status === 400 &&
-      (error?.type === "IncompleteSignature" || error?.type === "NotAuthorized")
-    )
+    if (status === 400 && error?.type !== undefined && refusedSignatures.has(error.type))
       return "key" as const;
     return undefined;
   }
