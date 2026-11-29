@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type { RuntimeMe, RuntimePrincipal } from "@patchy/api";
 import type { LoadedVersion } from "./LoadedVersions.js";
+import type { State as WriteDispatchState } from "./WriteDispatch.js";
 import type { RuntimeError } from "./Runtime.js";
 
 /** Only admission constructs a binding; handlers acquire it from the environment. */
@@ -53,5 +54,9 @@ export class Binding extends Context.Service<
      * interrupted before then is a known failure, nothing sent, not an unknown outcome.
      */
     readonly modelDispatch?: { sent: boolean };
+    /** One integration write callback's dispatch facts, independent of its action and siblings. */
+    readonly integrationDispatch?: WriteDispatchState;
+    /** Time this callback spent waiting for its integration place. */
+    readonly integrationWait?: { milliseconds: number };
   }
 >()("@patchy/runtime/Binding") {}
