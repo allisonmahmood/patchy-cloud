@@ -106,6 +106,8 @@ export interface Entry {
   readonly bodyKeys: ReadonlyArray<string>;
   /** The model a body names, where it names one; Bedrock and Azure name theirs in the path. */
   readonly model?: string;
+  /** The connection it came on, numbered as each opens: two requests on one were kept alive. */
+  readonly socket: number;
 }
 
 export interface Fake {
@@ -1067,6 +1069,16 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
   Effect.acquireRelease(
     Effect.callback<Fake & { readonly close: () => Promise<void> }>((resume) => {
       const entries: Entry[] = [];
+      // Each connection's number, in the order they opened.
+      const sockets = new WeakMap<IncomingMessage["socket"], number>();
+      let opened = 0;
+      const socketOf = (req: IncomingMessage) => {
+        const known = sockets.get(req.socket);
+        if (known !== undefined) return known;
+        opened++;
+        sockets.set(req.socket, opened);
+        return opened;
+      };
       const holds: Array<{
         readonly arrive: () => void;
         readonly released: Promise<string | undefined>;
@@ -1114,6 +1126,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
           const argument = marked.argument;
           const entry: Entry = {
             at: Date.now(),
+            socket: socketOf(req),
             path: req.url ?? "",
             mode,
             status: "held",

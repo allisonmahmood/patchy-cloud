@@ -67,6 +67,9 @@ describe("a provider dropping a reused connection before it answers", () => {
         const fake = yield* Fake.start();
         const source = yield* sourceAt(fake.url);
         // One that answers, its connection kept for the next.
+        // Two that answer, so both runtimes keep a connection open for the next: Node's pool
+        // alternates between two.
+        yield* source.check(provider, key);
         yield* source.check(provider, key);
         // The next, held and then dropped; a read sent again is answered.
         const hold = fake.hold();
@@ -74,8 +77,14 @@ describe("a provider dropping a reused connection before it answers", () => {
         yield* Effect.promise(() => hold.arrived);
         hold.release("drop");
         const checked = yield* Fiber.join(checking);
+        // The dropped one came on a connection an answered one had used, kept alive.
+        const dropped = fake.entries[2];
+        assert.isTrue(
+          fake.entries.slice(0, 2).some((entry) => entry.socket === dropped?.socket),
+          provider
+        );
         assert.deepStrictEqual(
-          fake.entries.slice(1).map((entry) => `${entry.path} ${entry.status}`),
+          fake.entries.slice(2).map((entry) => `${entry.path} ${entry.status}`),
           bun ? [`${path} dropped`, `${path} 200`] : [`${path} dropped`],
           provider
         );
@@ -120,6 +129,12 @@ describe("a provider dropping a reused connection before it answers", () => {
             "text"
           ],
           [
+            "azure-openai decision",
+            { provider: "azure-openai", model: "juniper-decider" },
+            Models.azureCredentials({ resource: "juniper-ai", key: "az-reused" }),
+            "decision"
+          ],
+          [
             "openrouter",
             { provider: "openrouter", model: "openai/gpt-5-mini" },
             Redacted.make("sk-or-reused"),
@@ -147,11 +162,17 @@ describe("a provider dropping a reused connection before it answers", () => {
                     );
               return { answered, sent: sending.attempt.sent };
             });
-          // One that answers, its connection kept for the next.
+          // Two that answer, so either runtime keeps a connection open for the next.
+          assert.isTrue((yield* call("The printer is out of toner.")).answered, name);
           assert.isTrue((yield* call("The printer is out of toner.")).answered, name);
           const dropped = yield* call("The printer is out of toner. [fake:drop]");
-          assert.lengthOf(fake.entries, 2, name);
-          assert.strictEqual(fake.entries[1]?.status, "dropped", name);
+          assert.lengthOf(fake.entries, 3, name);
+          assert.strictEqual(fake.entries[2]?.status, "dropped", name);
+          // It came on a connection an answered one had used, kept alive.
+          assert.isTrue(
+            fake.entries.slice(0, 2).some((entry) => entry.socket === fake.entries[2]?.socket),
+            name
+          );
           assert.isFalse(dropped.answered, name);
           assert.isTrue(dropped.sent, name);
         }

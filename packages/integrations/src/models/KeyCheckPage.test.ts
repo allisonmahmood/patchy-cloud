@@ -271,6 +271,29 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         assert.notInclude(opened.html, "<datalist");
         assert.lengthOf(fake.entries, before + 1);
         assert.include(fake.entries[before]?.path, "output_modalities=decisions");
+        yield* promote;
+        // Authority that can't be read again once the provider answers is neither granted nor
+        // denied: a plain error, nothing of the company's, after a Check key, a connect and a
+        // role's suggestions alike.
+        const unreadable = <A extends { readonly status: number; readonly html: string }, E, R>(
+          request: Effect.Effect<A, E, R>
+        ) =>
+          Effect.gen(function* () {
+            const waiting = yield* held(fake, request);
+            yield* sql`ALTER TABLE users RENAME TO users_away`;
+            yield* waiting.release();
+            const answered = yield* waiting.done.pipe(
+              Effect.ensuring(Effect.orDie(sql`ALTER TABLE users_away RENAME TO users`))
+            );
+            assert.strictEqual(answered.status, 503);
+            assert.include(answered.html, "Company service unavailable");
+            assert.notInclude(answered.html, owner.company.name);
+          });
+        yield* unreadable(post(record(openai.id, "check"), owner));
+        yield* unreadable(
+          post("/settings/integrations/connect/anthropic", owner, { key: "sk-ant-unread" })
+        );
+        yield* unreadable(Pages.read(dialog(router.id, "add-role"), owner.user));
       })
   );
 

@@ -80,10 +80,11 @@ export const uiScript = `(() => {
     const named = pressed.getAttribute("aria-label");
     pending.set(form, { pressed, face, html: face.innerHTML, width: pressed.style.minWidth, named });
     pressed.style.minWidth = pressed.getBoundingClientRect().width + "px";
-    // A name that starts with what the face said starts with the pending label instead.
+    // A name that starts with what the face said starts with the pending label instead; one
+    // that doesn't, or a face with no words, is named by the pending label alone.
     if (named !== null) {
-      const visible = face.textContent ?? "";
-      pressed.setAttribute("aria-label", named.startsWith(visible) ? label + named.slice(visible.length) : label);
+      const visible = (face.textContent ?? "").trim();
+      pressed.setAttribute("aria-label", visible !== "" && named.startsWith(visible) ? label + named.slice(visible.length) : label);
     }
     face.textContent = label;
     pressed.setAttribute("aria-disabled", "true");

@@ -526,34 +526,79 @@ const declaredBy = (usage: ConnectionStore.Usage) => {
   return `${stored.length === 0 ? "A stored patch version declares it" : `Stored versions of ${View.listed(stored)} still declare it`}, so it can be deleted only once none does. Pause it instead.`;
 };
 
-/** Delete a role, or why it can't be: the patches that declare it, with Pause instead. */
+/** A request's input as the wire sends it: a string as it is, anything else as its JSON. */
+const asSent = (input: unknown) => (typeof input === "string" ? input : JSON.stringify(input));
+
 /**
- * Why a role can't take a test call as it stands, in Patchy's words, or nothing: paused, on a
- * provider that is paused or this server doesn't know, or on one that doesn't serve its kind.
+ * Why a role can't take a test call as it stands, in Patchy's words, with the code the call
+ * would refuse with and the way out that exists in that state; or nothing: paused, on a provider
+ * that is paused or this server doesn't know, or on one that doesn't serve its kind.
  */
 export const untestable = (
   records: Records,
   role: ConnectionStore.ModelsConnection
-): string | undefined => {
-  if (role.status !== "connected") return "It's paused. Resume it to test it.";
+):
+  | {
+      readonly message: string;
+      readonly code: string;
+      /** Where to go instead, as a link, for a refusal drawn on the page. */
+      readonly next: { readonly href: string; readonly label: string };
+      /** The way out as the dialog offers it: Resume posts, Edit opens. */
+      readonly action: string;
+    }
+  | undefined => {
+  const edit = {
+    next: { href: dialogPath(role.id, "edit"), label: "Edit role" },
+    action: linkButton("Edit role…", dialogPath(role.id, "edit"), { kind: "primary" })
+  };
+  if (role.status !== "connected")
+    return {
+      message: "It's paused. Resume it to test it.",
+      code: "access_denied",
+      next: { href: `${path}#${idFor("role", role.id)}`, label: "Go to the role" },
+      action: View.postForm(recordPath(role.id, "reconnect"), "Resume", { kind: "primary" })
+    };
   const provider = providerOf(records, role);
   if (role.role.provider === null || provider === undefined)
-    return "Its provider isn't one this server knows. Edit moves it to one that is.";
+    return {
+      message: "Its provider isn't one this server knows. Edit moves it to one that is.",
+      code: "source_unavailable",
+      ...edit
+    };
   if (provider.status !== "connected")
-    return `Its provider, ${providerName(provider)}, is paused. Resume the provider to test it.`;
+    return {
+      message: `Its provider, ${providerName(provider)}, is paused. Resume the provider to test it.`,
+      code: "access_denied",
+      next: { href: `${path}#${idFor("provider", provider.id)}`, label: "Go to the provider" },
+      action: View.postForm(
+        recordPath(provider.id, "reconnect"),
+        `Resume ${providerName(provider)}`,
+        {
+          kind: "primary",
+          pendingLabel: "Checking key…"
+        }
+      )
+    };
   if (!Models.serves(provider.integration, role.role.kind))
-    return `${providerName(provider)} doesn't serve ${ProviderPage.kindLabel(role.role.kind).toLowerCase()} roles. Edit moves it to a provider that does.`;
+    return {
+      message: `${providerName(provider)} doesn't serve ${ProviderPage.kindLabel(role.role.kind).toLowerCase()} roles. Edit moves it to a provider that does.`,
+      code: "invalid_request",
+      ...edit
+    };
   return undefined;
 };
 
 /**
  * A role's test call: exactly what it sends, to which model on which provider, and that it spends
- * a little on the company's key, unlike Check key; or why it can't run, with nothing to press.
+ * a little on the company's key, unlike Check key, carrying what it showed so a change since
+ * sends nothing; or why it can't run, with the way out. A refusal it was drawn again for, such as
+ * a change since it was shown, reads above its actions.
  */
 export const testCall = (input: {
   readonly records: Records;
   readonly role: ConnectionStore.ModelsConnection;
   readonly request: Operations.TestRequest;
+  readonly notice?: View.Notice | undefined;
 }) => {
   const { records, role, request } = input;
   const title = `Test call on ${roleName(role)}`;
@@ -565,8 +610,8 @@ export const testCall = (input: {
       id: role.id,
       title,
       form: false,
-      body: `<p class="prose">${escapeHtml(blocked ?? "")}</p>`,
-      foot: linkButton("Close", path, { autofocus: true })
+      body: `<p class="prose">${escapeHtml(blocked?.message ?? "")}</p>`,
+      foot: `${linkButton("Close", path, { kind: "quiet", autofocus: true })}${blocked?.action ?? ""}`
     });
   const sends: ReadonlyArray<readonly [string, string]> =
     request.op === "models.decide"
@@ -574,24 +619,25 @@ export const testCall = (input: {
           ...Object.values(request.args.questions).map(
             (question) => ["Question", `${escapeHtml(question.instructions)} (yes or no)`] as const
           ),
-          ["Input", escapeHtml(JSON.stringify(request.args.input))]
+          ["Input", escapeHtml(asSent(request.args.input))]
         ]
       : [
           ["Instructions", escapeHtml(request.args.instructions ?? "")],
-          ["Input", escapeHtml(JSON.stringify(request.args.input))],
+          ["Input", escapeHtml(asSent(request.args.input))],
           ["Answer", `At most ${request.args.maxOutputTokens} tokens`]
         ];
   return shell({
     action: "test",
     id: role.id,
     title,
-    body: `<p class="prose">A real call to its model, which spends a little on the company's ${escapeHtml(providerName(provider))} key. Check key is the free one.</p>${facts(
+    body: `${hiddenField("providerId", provider.id)}${hiddenField("model", role.role.model)}${hiddenField("credentialRevision", String(provider.credentialRevision))}<p class="prose">A real call to its model, which spends a little on the company's ${escapeHtml(providerName(provider))} key. Check key is the free one.</p>${facts(
       [["Model", code(role.role.model)], ["Provider", escapeHtml(providerName(provider))], ...sends]
-    )}`,
+    )}${refusalBlock(input.notice)}`,
     foot: `${cancel(false)}${button("Run test call", { kind: "primary", pendingLabel: "Calling…", autofocus: true })}`
   });
 };
 
+/** Delete a role, or why it can't be: the patches that declare it, with Pause instead. */
 export const deleteRole = (
   role: ConnectionStore.ModelsConnection,
   records: Records,

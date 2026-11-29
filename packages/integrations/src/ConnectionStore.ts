@@ -413,6 +413,20 @@ export class ConnectionAdministrationDenied extends Schema.TaggedError<Connectio
   }
 }
 /**
+ * Whether the actor is still an admin couldn't be read after a wait: neither granted nor denied,
+ * so nothing of the company's is drawn and the request answers as a service that is down.
+ */
+export class ConnectionAdministrationUnreadable extends Schema.TaggedError<ConnectionAdministrationUnreadable>()(
+  "ConnectionAdministrationUnreadable",
+  { cause: Schema.Defect() }
+) {
+  readonly code = "service_unavailable";
+  readonly status = 503;
+  override get message() {
+    return "Company service unavailable.";
+  }
+}
+/**
  * The audience an admin chose stops live patches' owners building with the connection, by name;
  * saving again with acknowledgement goes ahead.
  */
@@ -580,6 +594,7 @@ export type ResolveError =
   ConnectionAccessDenied | ConnectionNotConnected | StaleGenerated | ConnectionStorageFailed;
 export type ConnectionError =
   | ConnectionAdministrationDenied
+  | ConnectionAdministrationUnreadable
   | InvalidConnectionAudience
   | ResolveError
   | ConnectionNotFound
@@ -1109,6 +1124,7 @@ export class ConnectionStore extends Context.Service<
     /**
      * Refuses `ConnectionAdministrationDenied` unless the actor is an active admin of the company
      * now: read again after a wait on a provider, before anything else of the company's is read.
+     * A read that can't complete is `ConnectionAdministrationUnreadable`, never a denial or a pass.
      */
     readonly stillAdmin: (
       companyId: string,

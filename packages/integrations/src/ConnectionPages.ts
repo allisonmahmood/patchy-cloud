@@ -1,4 +1,6 @@
+import { ArrivedAt } from "@patchy/api";
 import { Teams } from "@patchy/companies";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -101,17 +103,27 @@ const serve = <R>(
         Effect.succeed(
           denied !== undefined && error._tag === "ConnectionAdministrationDenied"
             ? denied
-            : error._tag === "SqlError"
-              ? unavailable(viewer, session, {
-                  title: "The company service is unavailable. Try again.",
-                  code: "service_unavailable",
-                  status: 503
-                })
-              : unavailable(viewer, session, {
-                  title: error.message,
-                  code: error.code,
-                  status: error.status
-                })
+            : // Authority unread after a wait: nothing of the company's, as a service that's down.
+              error._tag === "ConnectionAdministrationUnreadable"
+              ? pageResponse(
+                  {
+                    title: "Company service unavailable",
+                    body: `<p>Please try again.</p>${signOutForm()}`,
+                    status: 503
+                  },
+                  session
+                )
+              : error._tag === "SqlError"
+                ? unavailable(viewer, session, {
+                    title: "The company service is unavailable. Try again.",
+                    code: "service_unavailable",
+                    status: 503
+                  })
+                : unavailable(viewer, session, {
+                    title: error.message,
+                    code: error.code,
+                    status: error.status
+                  })
         )
       )
     );
@@ -323,16 +335,18 @@ export const modelsRoutes = (
       ) => serve((viewer, params) => ModelsPage.submit(viewer, submitted(params)), denied);
       /**
        * A post under the page: an active admin of the company's, from this site, is the change;
-       * any other is `notFound`, as on a host without Models, before a sign-in could start.
+       * any other is `notFound`, as on a host without Models, before a sign-in could start. When
+       * it arrived is noted first, as `ArrivedAt`, which a test call's time runs from.
        */
       const forAdmins = <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
         Effect.gen(function* () {
+          const arrived = yield* Clock.currentTimeMillis;
           if (!(yield* fromThisSite)) return notFound;
           return yield* RequireSession.withViewerOr(
             app,
             (viewer) => viewer.role === "admin",
             notFound
-          );
+          ).pipe(Effect.provideService(ArrivedAt, arrived));
         });
       // Its dialogs are queries on the page itself, so they answer anyone else as the page does.
       yield* router.add(

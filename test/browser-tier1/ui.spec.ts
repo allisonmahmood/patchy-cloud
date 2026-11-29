@@ -332,6 +332,22 @@ test("a pressed menu item says its pending label, is named by it, shows progress
     sent: [true, false]
   });
   await expect(item).toHaveAccessibleName("Refreshing…, Kudos");
+  // An item at rest takes the hover tint; the pending one doesn't.
+  const tint = (locator: typeof item) =>
+    locator.evaluate((element) => getComputedStyle(element).backgroundColor);
+  const share = page.getByRole("link", { name: "Share…, Kudos" });
+  await share.hover();
+  const rest = await tint(share);
+  await item.hover();
+  expect(await tint(item)).not.toBe(rest);
+  expect(await tint(item)).toBe("rgba(0, 0, 0, 0)");
+  // Restored from the back-forward cache, it is as it was before the press.
+  await page.evaluate(() =>
+    window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }))
+  );
+  await expect(item).toHaveText("Refresh");
+  await expect(item).toHaveAccessibleName("Refresh, Kudos");
+  await expect(item).not.toHaveAttribute("aria-disabled");
 });
 
 test("without script, a dialog is the page, its close is a link, and secrets stay masked", async ({

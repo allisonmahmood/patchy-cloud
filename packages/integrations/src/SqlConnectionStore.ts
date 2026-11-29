@@ -3102,7 +3102,10 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             cause: "No longer an active admin of the company."
           });
       },
-      Effect.catchTags({ SqlError: safe("models").SqlError })
+      Effect.catchTags({
+        SqlError: (cause) =>
+          Effect.fail(new ConnectionStore.ConnectionAdministrationUnreadable({ cause }))
+      })
     );
     const providerDestination = Effect.fn("ConnectionStore.providerDestination")(
       function* (companyId: string, id: string) {

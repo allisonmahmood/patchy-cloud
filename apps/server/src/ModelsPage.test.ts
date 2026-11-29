@@ -274,18 +274,17 @@ it.layer(manual(server()))("the Models page on the real server", (it) => {
         const own = yield* ask(outsider, "GET", "/settings/integrations/models");
         assert.strictEqual(own.status, 200);
         assert.notInclude(own.html, "theirs-triage");
-        for (const action of ["edit", "disconnect", "delete"] as const) {
+        for (const action of ["edit", "disconnect", "delete", "test"] as const) {
           assert.strictEqual(
             (yield* ask(outsider, "GET", `/settings/integrations/models?${action}=${records.role}`))
               .status,
             404
           );
+          // A test call names a role; the rest are posted at the provider.
+          const target = action === "test" ? records.role : records.provider;
           assert.strictEqual(
-            (yield* ask(
-              outsider,
-              "POST",
-              `/settings/integrations/models/${records.provider}/${action}`
-            )).status,
+            (yield* ask(outsider, "POST", `/settings/integrations/models/${target}/${action}`))
+              .status,
             404
           );
         }

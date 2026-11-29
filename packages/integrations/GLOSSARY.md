@@ -77,7 +77,7 @@ A decision call or a text call. One provider request, never retried and never fo
 _Avoid_: AI request, inference
 
 **Admission queue**:
-The host's one queue for provider requests: a call waits for a host permit and its provider record's permit together, first come first served per provider record, within its own deadline, and holds both until its answer is read or it ends. Nothing is sent while it waits. Published calls pass it today; `patchy dev`'s door and an admin's test call will pass the same queue when they land.
+The host's one queue for provider requests: a call waits for a host permit and its provider record's permit together, first come first served per provider record, within its own deadline, and holds both until its answer is read or it ends. Nothing is sent while it waits. Published calls, `patchy dev`'s dev model calls and an admin's test calls all pass it.
 _Avoid_: rate limiter, fair queue (not built)
 
 **Capability matrix**:

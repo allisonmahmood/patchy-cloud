@@ -95,6 +95,16 @@ export interface Caller {
   readonly admit: Effect.Effect<void, Runtime.RuntimeError>;
   /** When the call's time ends, in epoch milliseconds. */
   readonly deadline: number;
+  /**
+   * The target its door showed and the caller confirmed, as a test call's dialog does: compared
+   * with the first check's read before the call takes anything, so a remap or a replaced key
+   * since sends nothing and answers `connection_changed`.
+   */
+  readonly confirmed?: {
+    readonly providerId: string;
+    readonly model: string;
+    readonly credentialRevision: number;
+  };
 }
 
 /** The role, its provider and the builder's authority as one read found them; refusals mapped. */
@@ -212,6 +222,14 @@ const call = <A extends { readonly usage: ModelUsage }>(
     const refused = refusalOf(first, declared, op, caller.guest, caller.authorityFirst);
     if (refused !== undefined) return yield* Effect.fail(refused);
     const provider = first.provider!;
+    // What its door showed must be what it would send, before it takes anything.
+    if (
+      caller.confirmed !== undefined &&
+      (caller.confirmed.providerId !== provider.id ||
+        caller.confirmed.model !== first.role.role.model ||
+        caller.confirmed.credentialRevision !== provider.credentialRevision)
+    )
+      return yield* new Errors.Unavailable({ reason: "connection_changed", sent: false });
     attempt.model = first.role.role.model;
     yield* WideEvents.enrich({
       providerId: provider.id,
@@ -523,21 +541,32 @@ export const makeDev = Effect.gen(function* () {
 });
 
 /**
+ * A test call's decision, whose one question the model refused, answered `null`: for the test
+ * call that is a refusal, sent, its usage kept. The published API's per-question `null` stands.
+ */
+const answered = (value: ModelsDecided) =>
+  Object.values(value.answers).some((answer) => answer === null)
+    ? Effect.fail(new Errors.Refused({ usage: value.usage }))
+    : Effect.succeed(value);
+
+/**
  * An admin's test call from the Models page: the fixed request the page shows, on the role the
- * admin chose, checked twice as `caller`, the admin, whose authority the final check reads again
- * with the role, and recorded as the `test` door's attempt. Answers the operation's value.
+ * admin chose and confirmed, checked twice as `caller`, the admin, whose authority the final
+ * check reads again with the role, and recorded as the `test` door's attempt in `attempt`, where
+ * the page keeps its own record of the call. Answers the operation's value.
  */
 export const makeTest = Effect.gen(function* () {
   const context = yield* services;
-  /** One operation's call as `caller`, recorded. */
+  /** One operation's call as `caller`, recorded, its answer read by `check`. */
   const run = <A extends { readonly usage: ModelUsage }>(
     op: Op,
     role: { readonly id: string; readonly handle: string },
     caller: TestCaller,
-    plan: Plan<A>
-  ) => {
-    const attempt: Source.Attempt = { sent: false };
-    return recorded(
+    plan: Plan<A>,
+    attempt: Source.Attempt,
+    check: (value: A) => Effect.Effect<A, Runtime.RuntimeError>
+  ) =>
+    recorded(
       {
         door: "test",
         modelKind: kindOf[op],
@@ -546,17 +575,19 @@ export const makeTest = Effect.gen(function* () {
       },
       caller.deadline,
       attempt,
-      call(op, role, caller, plan.output, attempt, plan.send)
+      call(op, role, caller, plan.output, attempt, plan.send).pipe(Effect.flatMap(check))
     ).pipe(Effect.provideContext(context));
-  };
   return (
     role: { readonly id: string; readonly handle: string },
     request: TestRequest,
-    caller: TestCaller
+    caller: TestCaller,
+    attempt: Source.Attempt
   ): Effect.Effect<ModelsDecided | ModelsGenerated, Runtime.RuntimeError> =>
     request.op === "models.decide"
-      ? run("decide", role, caller, plans.decide(request.args))
-      : run("generate", role, caller, plans.generate(request.args));
+      ? run("decide", role, caller, plans.decide(request.args), attempt, answered)
+      : run("generate", role, caller, plans.generate(request.args), attempt, (value) =>
+          Effect.succeed(value)
+        );
 });
 
 /** What a test call sends: one of the two operations with its arguments. */

@@ -2008,16 +2008,20 @@ call**, Pause or Resume, and Delete.
   provider, and that it spends a little on the company's key, unlike the free
   Check key: a decision role is asked one yes-or-no question, a text role one
   instruction with a 256-token cap, and nothing of a patch, a person or the
-  company goes in it. It is a real call through the same checks, host admission
-  queue, bounds and final check as a patch's, as the admin, whose authority is
-  read again with the role, its provider and key just before it sends. It answers
-  as a receipt on the page, the model, how long it took and the tokens counted,
-  nothing of the answer; or as a refusal with its code in Patchy's words and Edit,
-  saying when it may have been charged. A role that is paused, on a paused or
-  unknown provider, or on one that doesn't serve its kind says why and sends
-  nothing. It counts against `models.test.calls.perMinute` per company once its
-  first check passes, and is recorded as a `test` model attempt and in recent
-  calls as an admin's call.
+  company goes in it. Its submit confirms what it showed, the provider, model and
+  key's revision, so a remap or a replaced key since sends nothing and draws the
+  dialog again as things now stand. It is a real call through the same checks,
+  host admission queue, bounds and final check as a patch's, as the admin, whose
+  authority is read again with the role, its provider and key just before it
+  sends, and again once it answers. It answers as a receipt drawn from the call's
+  own row in recent calls, the model, how long it took and the tokens counted,
+  nothing of the answer; or as a refusal in its own words, saying what on the page
+  fixes it and when it may have been charged. A role that is paused, on a paused
+  or unknown provider, or on one that doesn't serve its kind says why, with its
+  Resume or Edit, and sends nothing. It counts against
+  `models.test.calls.perMinute` per company once its first check passes, and is
+  recorded as a `test` model attempt and, once admitted, in recent calls as an
+  admin's call, which the role's calls list as a Test.
 
 ### Discovery and binding
 
