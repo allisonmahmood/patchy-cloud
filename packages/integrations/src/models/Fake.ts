@@ -718,14 +718,14 @@ const anthropicError = (type: string, message: string, details?: Json): Json => 
  * Bedrock's refusal: its type in `x-amzn-errortype`, here with the extra detail a legacy service
  * adds after a colon, and a `message` body.
  */
-/** OpenRouter's error body, `{ error: { code, message, metadata } }`, as its reference gives it. */
-const openRouterError = (code: number, message: string, metadata?: Json): Json => ({
-  error: { code, message, ...(metadata === undefined ? {} : { metadata }) }
-});
 const bedrockError = (status: number, type: string, message: string): Failure => ({
   status,
   headers: { "x-amzn-errortype": `${type}:http://internal.amazon.com/coral/com.amazon.bedrock/` },
   body: { message }
+});
+/** OpenRouter's error body, `{ error: { code, message, metadata } }`, as its reference gives it. */
+const openRouterError = (code: number, message: string, metadata?: Json): Json => ({
+  error: { code, message, ...(metadata === undefined ? {} : { metadata }) }
 });
 /** The documented error bodies a marker asks for, by provider and mode. */
 const failures = {
