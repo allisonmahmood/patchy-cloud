@@ -11,6 +11,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import { Analytics } from "@patchy/analytics";
 import {
+  ArrivedAt,
   Authorization,
   authorizationClient,
   CurrentIdentity,
@@ -52,7 +53,7 @@ const bearer = Layer.effect(
           if (user === null || user.deactivatedAt !== null || company === null)
             return refuse(Unauthorized, { ok: false, error: "Missing or invalid API token." });
           return yield* Effect.provideService(
-            httpEffect,
+            Effect.provideService(httpEffect, ArrivedAt, Date.now()),
             CurrentIdentity,
             new Identity({
               user: { id: user.id, email: user.email, name: user.name },

@@ -40,6 +40,10 @@ import * as PatchVisibilityTest from "./patchVisibility.js";
 const env = clerkEnv();
 const base = env.PATCHY_PUBLIC_BASE_URL!;
 const origin = new URL(base).origin;
+/** What the server answers for an address that doesn't exist, as its fallback route does. */
+export const missing = HttpServerResponse.text("This page isn't available", { status: 404 });
+/** Models are on in tests, as in the dev runner: for the store, and for the routes the pages add. */
+const config = ConfigProvider.fromUnknown({ ...env, PATCHY_MODELS: "true" });
 
 /** Every business event the pages report, newest last. */
 export const events: Analytics.AnalyticsEvent[] = [];
@@ -88,10 +92,7 @@ export const services = (
     Layer.provideMerge(PatchVisibilityTest.layer),
     Layer.provideMerge(Teams.layer),
     Layer.provideMerge(Testing.layer()),
-    // Models are on in tests, as in the dev runner.
-    Layer.provide(
-      ConfigProvider.layer(ConfigProvider.fromUnknown({ ...env, PATCHY_MODELS: "true" }))
-    ),
+    Layer.provide(ConfigProvider.layer(config)),
     Layer.provideMerge(NodeCryptography.layer)
   );
 
@@ -103,7 +104,9 @@ export const post = (user: Users.User, fields: Record<string, string> = {}): Req
   body: new URLSearchParams(fields)
 });
 export const send = Effect.fn(function* (path: string, options: RequestInit = {}) {
-  const app = yield* HttpRouter.toHttpEffect(ConnectionPages.layer);
+  const app = yield* HttpRouter.toHttpEffect(
+    Layer.mergeAll(ConnectionPages.layer, ConnectionPages.modelsRoutes(missing))
+  ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, config));
   return HttpServerResponse.toWeb(
     yield* app.pipe(
       Effect.provideService(
@@ -117,6 +120,19 @@ export const read = Effect.fn(function* (path: string, user: Users.User) {
   const response = yield* send(path, { headers: { cookie: cookie(user) } });
   return { status: response.status, html: yield* Effect.promise(() => response.text()), response };
 });
+/** The hidden fields a drawn form carries, as a browser sends them back with it. */
+export const hidden = (html: string): Record<string, string> =>
+  Object.fromEntries(
+    [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((match) => [
+      match[1]!,
+      match[2]!
+        .replaceAll("&quot;", '"')
+        .replaceAll("&#39;", "'")
+        .replaceAll("&lt;", "<")
+        .replaceAll("&gt;", ">")
+        .replaceAll("&amp;", "&")
+    ])
+  );
 export const follow = Effect.fn(function* (response: Response, user: Users.User) {
   assert.strictEqual(response.status, 303);
   return yield* read(response.headers.get("location")!, user);

@@ -142,6 +142,63 @@ it.layer(
     })
   );
 
+  it.effect(
+    "tells whether a machine still authenticates its person by authenticate's rules, without stamping it",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW);
+        const tokens = yield* MachineTokens.MachineTokens;
+        const sql = yield* SqlClient.SqlClient;
+        const minted = yield* tokens.mint({ userId: DEV_SEED.userId, name: "Checked" });
+        const of = { id: minted.id, userId: DEV_SEED.userId, companyId: DEV_SEED.companyId };
+        const stamp = Effect.map(
+          sql<{ at: Date }>`SELECT last_used_at AS at FROM machine_tokens WHERE id = ${minted.id}`,
+          (rows) => rows[0]?.at
+        );
+        // Idle up to its thirty days, never stamped by being checked.
+        yield* TestClock.setTime(NOW + 30 * DAY);
+        assert.isTrue(yield* tokens.valid(of));
+        assert.deepStrictEqual(yield* stamp, new Date(NOW));
+        yield* TestClock.adjust(1);
+        assert.isFalse(yield* tokens.valid(of));
+        // Kept in use, its ninety days are the bound.
+        yield* sql`UPDATE machine_tokens SET last_used_at = to_timestamp(${(NOW + 89 * DAY) / 1_000})
+        WHERE id = ${minted.id}`;
+        yield* TestClock.setTime(NOW + 90 * DAY);
+        assert.isTrue(yield* tokens.valid(of));
+        yield* TestClock.adjust(1);
+        assert.isFalse(yield* tokens.valid(of));
+        yield* TestClock.setTime(NOW + 89 * DAY);
+        // Only for its own person in their own company.
+        assert.isFalse(yield* tokens.valid({ ...of, userId: "usr_someone_else" }));
+        assert.isFalse(yield* tokens.valid({ ...of, companyId: "cmp_someone_else" }));
+        // Inside a caller's read-only snapshot, as the one read it joins.
+        const inside = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+            return yield* tokens.valid(of);
+          })
+        );
+        assert.isTrue(inside);
+        assert.deepStrictEqual(yield* stamp, new Date(NOW + 89 * DAY));
+        // Revoked, or its person deactivated, never.
+        yield* sql`INSERT INTO users (id, clerk_user_id, company_id, email, name, role)
+        VALUES ('usr_auth_valid_gone', 'user_auth_valid_gone', ${DEV_SEED.companyId}, 'gone@auth.test', 'Gone', 'member')`;
+        const gone = yield* tokens.mint({ userId: "usr_auth_valid_gone", name: "Gone laptop" });
+        const ofGone = {
+          id: gone.id,
+          userId: "usr_auth_valid_gone",
+          companyId: DEV_SEED.companyId
+        };
+        assert.isTrue(yield* tokens.valid(ofGone));
+        yield* sql`UPDATE users SET deactivated_at = to_timestamp(${(NOW + 89 * DAY) / 1_000})
+        WHERE id = 'usr_auth_valid_gone'`;
+        assert.isFalse(yield* tokens.valid(ofGone));
+        yield* tokens.revoke(minted.id);
+        assert.isFalse(yield* tokens.valid(of));
+      })
+  );
+
   it.effect("deactivation refuses even an unrevoked key and prevents new credentials", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW);

@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpApiTest from "effect/http-api/HttpApiTest";
@@ -57,7 +58,7 @@ const setup = Effect.fn(function* (handle: string) {
       kind: "decision",
       description: "Sorts requests",
       providerId: provider.id,
-      model: "gpt-5-mini"
+      model: "gpt-6-luna"
     },
     report
   );
@@ -205,7 +206,7 @@ it.layer(layer)("Models", (it) => {
         });
         assert.deepStrictEqual(role.role, {
           kind: "decision",
-          model: "gpt-5-mini",
+          model: "gpt-6-luna",
           providerId: provider.id,
           provider: { integration: "openai", handle: "main", status: "connected" }
         });
@@ -228,11 +229,11 @@ it.layer(layer)("Models", (it) => {
         const remap = {
           ...who,
           id: role.id,
-          change: { kind: "remap", providerId: backup.id, model: "openai/gpt-5-mini" }
+          change: { kind: "remap", providerId: backup.id, model: "gpt-6-luna" }
         } as const;
         assert.deepInclude(yield* store.changeModels(remap, report), { change: "remapped" });
         const moved = yield* roleNow;
-        assert.deepInclude(moved.role, { providerId: backup.id, model: "openai/gpt-5-mini" });
+        assert.deepInclude(moved.role, { providerId: backup.id, model: "gpt-6-luna" });
         assert.strictEqual(moved.metadataRevision, role.metadataRevision);
         assert.strictEqual(moved.credentialRevision, role.credentialRevision + 1);
         yield* store.changeModels(remap, report);
@@ -298,7 +299,7 @@ it.layer(layer)("Models", (it) => {
           {
             ...who,
             id: role.id,
-            change: { kind: "remap", providerId: provider.id, model: "gpt-5-mini" }
+            change: { kind: "remap", providerId: provider.id, model: "gpt-6-luna" }
           },
           (changed) => Effect.sync(() => void reports.push(changed))
         )
@@ -338,7 +339,7 @@ it.layer(layer)("Models", (it) => {
         .changeModels({
           ...who,
           id: role.id,
-          change: { kind: "remap", providerId: backup.id, model: "gpt-5-mini" }
+          change: { kind: "remap", providerId: backup.id, model: "gpt-6-luna" }
         })
         .pipe(Effect.forkChild);
       // The move can't leave the provider until the pause commits, so the patch it named was
@@ -605,10 +606,11 @@ it.layer(layer)("Models", (it) => {
               listed.connections.map((row) => `${row.integration}/${row.handle}`),
               ["models/triage"]
             );
-            // A role is declared in config, not added, so its hint says how and offers no add.
+            // A role is added as any connection is, and says which kind it is.
             assert.deepInclude(listed.connections[0], {
               status: "connected",
-              hint: 'Declare it in patchy.config.ts as models("triage"), then run patchy refresh.'
+              kind: "decision",
+              hint: "patchy add models/triage"
             });
             assert.deepStrictEqual(
               listed.offered?.map((offer) => offer.integration),
@@ -616,21 +618,24 @@ it.layer(layer)("Models", (it) => {
             );
             const hidden = yield* client.getIntegrationConnection({
               params: { integration: "openai", handle: "main" },
+              query: { integrations: "models" },
               responseMode: "response-only"
             });
             assert.strictEqual(hidden.status, 404);
             const shown = yield* client.getIntegrationConnection({
-              params: { integration: "models", handle: "triage" }
+              params: { integration: "models", handle: "triage" },
+              query: { integrations: "models" }
             });
             assert.deepInclude(shown, { integration: "models", status: "connected" });
           })
         );
 
-        // The Integrations pages show neither, and their forms reach neither.
+        // The Integrations pages list the role as a row with no page of its own, never the
+        // provider, and their forms reach neither.
         const index = yield* Pages.read("/settings/integrations", owner.user);
         assert.strictEqual(index.status, 200);
+        assert.notInclude(index.html, provider.id);
         for (const id of [provider.id, role.id]) {
-          assert.notInclude(index.html, id);
           assert.strictEqual(
             (yield* Pages.read(`/settings/integrations/${id}`, owner.user)).status,
             404
@@ -656,18 +661,25 @@ it.layer(layer)("Models", (it) => {
           blockGuests: false,
           status: "connected"
         });
-        for (const integration of ["openai", "models"]) {
-          const path = `/settings/integrations/connect/${integration}`;
-          assert.strictEqual((yield* Pages.read(path, owner.user)).status, 404);
+        // A role has no connect page. A provider's is the Models page's own, for admins, and a
+        // connection's form, which names no key, makes nothing there.
+        assert.strictEqual(
+          (yield* Pages.read("/settings/integrations/connect/models", owner.user)).status,
+          404
+        );
+        for (const [integration, status] of [
+          ["openai", 400],
+          ["models", 404]
+        ] as const) {
           const posted = yield* Pages.send(
-            path,
+            `/settings/integrations/connect/${integration}`,
             Pages.post(owner.user, {
               handle: "posted",
               description: "",
               credentials: "sk-posted-key"
             })
           );
-          assert.strictEqual(posted.status, 404);
+          assert.strictEqual(posted.status, status, integration);
         }
         assert.deepStrictEqual(
           (yield* store.providers(who.companyId)).map((item) => item.handle),
@@ -803,7 +815,8 @@ it.layer(layer)("Models", (it) => {
               Effect.all([
                 client.listConnections({ query: { integrations: olderCli, all: true } }),
                 client.getIntegrationConnection({
-                  params: { integration: "postgres", handle: "warehouse" }
+                  params: { integration: "postgres", handle: "warehouse" },
+                  query: {}
                 })
               ]),
             over
@@ -848,6 +861,7 @@ it.layer(layer)("Models", (it) => {
               );
               const detail = yield* client.getIntegrationConnection({
                 params: { integration: "models", handle: "triage" },
+                query: { integrations: "models" },
                 responseMode: "response-only"
               });
               assert.strictEqual(detail.status, 404);
@@ -881,6 +895,7 @@ it.layer(layer)("Models", (it) => {
           // A bare handle is looked up in that listing, then by its integration.
           const found = yield* client.getIntegrationConnection({
             params: { integration: "postgres", handle: "warehouse" },
+            query: {},
             responseMode: "response-only"
           });
           assert.deepInclude(yield* decodeOlderDetail(yield* found.json), {
@@ -891,6 +906,7 @@ it.layer(layer)("Models", (it) => {
           // other integrations, and is told there's none.
           const missing = yield* client.getIntegrationConnection({
             params: { integration: "postgres", handle: "triage" },
+            query: {},
             responseMode: "response-only"
           });
           assert.strictEqual(missing.status, 404);
@@ -923,6 +939,7 @@ it.layer(layer)("Models", (it) => {
             Effect.gen(function* () {
               const detail = yield* client.getIntegrationConnection({
                 params: { integration: "models", handle: "triage" },
+                query: { integrations: "models" },
                 responseMode: "response-only"
               });
               assert.strictEqual(detail.status, 404);
@@ -1084,6 +1101,7 @@ it.layer(layer)("Models", (it) => {
             );
             const hidden = yield* client.getIntegrationConnection({
               params: { integration: "anthropic", handle: "main" },
+              query: { integrations: "models" },
               responseMode: "response-only"
             });
             assert.strictEqual(hidden.status, 404);
@@ -1144,7 +1162,8 @@ it.layer(layer)("Models", (it) => {
             const detail = (role: ConnectionStore.ModelsConnection) =>
               Effect.map(
                 client.getIntegrationConnection({
-                  params: { integration: "models", handle: role.handle }
+                  params: { integration: "models", handle: role.handle },
+                  query: { integrations: "models" }
                 }),
                 (answer) => shape(answer, role)
               );
@@ -1206,6 +1225,8 @@ it.layer(layer)("Models", (it) => {
           roleId: writer.id,
           key: true
         });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
         assert.isUndefined(call.provider);
         assert.isUndefined(call.key);
         const refusals = yield* Effect.all([
@@ -1234,6 +1255,1467 @@ it.layer(layer)("Models", (it) => {
         assert.deepStrictEqual(
           refusals.map((error) => error._tag),
           ["ModelsUnavailable", "ConnectionNotFound", "ConnectionNotFound", "ConnectionNotFound"]
+        );
+        yield* api(
+          owner,
+          (client) =>
+            Effect.gen(function* () {
+              const row = (yield* client.listConnections({
+                query: { integrations: "models" }
+              })).connections.find((item) => item.handle === "writer");
+              assert.deepInclude(row, { status: "disconnected", reason: "not_connected" });
+              assert.include(row?.hint, "isn't available");
+            }),
+          earlier
+        );
+        // The release that knows it serves it again, untouched.
+        assert.isTrue(ConnectionStore.serving(yield* store.get(who.companyId, writer.id)));
+      })
+  );
+
+  /** AWS's documented example access key, in a region. */
+  const bedrockKey = (region = "eu-west-1") =>
+    Models.bedrockCredentials({
+      region,
+      accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+      secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+    });
+
+  it.effect(
+    "an admin connects Bedrock by region and access key and maps a text role to it, and no decision role goes there",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, reports, report, role } = yield* setup("models-bedrock");
+        const bedrock = yield* store.connectProvider(
+          { ...who, provider: "bedrock", credentials: bedrockKey() },
+          report
+        );
+        // The first key of its own type is `main`, beside OpenAI's.
+        assert.deepInclude(bedrock, { integration: "bedrock", handle: "main" });
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId)).map(
+            (item) => `${item.integration}/${item.handle}`
+          ),
+          ["bedrock/main", "openai/main"]
+        );
+        const writer = yield* store.createRole(
+          {
+            ...who,
+            handle: "writer",
+            kind: "text",
+            description: "Writes notes",
+            providerId: bedrock.id,
+            model: "anthropic.claude-3-sonnet-20240229-v1:0"
+          },
+          report
+        );
+        assert.deepStrictEqual(writer.role, {
+          kind: "text",
+          model: "anthropic.claude-3-sonnet-20240229-v1:0",
+          providerId: bedrock.id,
+          provider: { integration: "bedrock", handle: "main", status: "connected" }
+        });
+        assert.isTrue(ConnectionStore.serving(writer));
+        // A call from a patch that declares the role reads the region and both keys it was
+        // connected with.
+        yield* declare(owner, "writer", writer);
+        const call = yield* store.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.deepStrictEqual(
+          Models.readBedrockCredentials(call.key!),
+          Option.some({
+            region: "eu-west-1",
+            accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+          })
+        );
+
+        // Bedrock serves no decision role: none is made there, and none is moved there.
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            store.createRole({
+              ...who,
+              handle: "sorter",
+              kind: "decision",
+              description: "",
+              providerId: bedrock.id,
+              model: "anthropic.claude-3-sonnet-20240229-v1:0"
+            })
+          ),
+          Effect.flip(
+            store.changeModels({
+              ...who,
+              id: role.id,
+              change: {
+                kind: "remap",
+                providerId: bedrock.id,
+                model: "anthropic.claude-3-sonnet-20240229-v1:0"
+              }
+            })
+          )
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => [error._tag, error.message]),
+          Array.from({ length: 2 }, () => [
+            "RoleKindUnsupported",
+            "This provider has no decision models, so a decision role can't be mapped to it."
+          ])
+        );
+        assert.deepInclude((yield* store.detail(who.companyId, "models", "triage")) as object, {
+          status: "connected"
+        });
+        // Discovery shows the roles, never the provider, by any name.
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = yield* client.listConnections({
+              query: {
+                integrations: [...before, "models", "openai", "bedrock"].join(","),
+                all: true
+              }
+            });
+            assert.deepStrictEqual(
+              listed.connections.map((row) => `${row.integration}/${row.handle}`).sort(),
+              ["models/triage", "models/writer"]
+            );
+            const hidden = yield* client.getIntegrationConnection({
+              params: { integration: "bedrock", handle: "main" },
+              query: { integrations: "models" },
+              responseMode: "response-only"
+            });
+            assert.strictEqual(hidden.status, 404);
+          })
+        );
+        assert.deepStrictEqual(
+          reports.map((changed) => `${changed.integration} ${changed.change}`),
+          ["openai connected", "models created", "bedrock connected", "models created"]
+        );
+      })
+  );
+
+  it.effect(
+    "refuses Bedrock credentials not in AWS's form, on connect and on Replace key, keeping nothing",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider } = yield* setup("models-bedrock-form");
+        const values = {
+          region: "us-east-1",
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        };
+        const refused = [
+          [
+            "a host for the region",
+            { ...values, region: "bedrock-runtime.us-east-1.amazonaws.com" }
+          ],
+          ["an address", { ...values, region: "https://bedrock-runtime.us-east-1.amazonaws.com" }],
+          ["a region in capitals", { ...values, region: "US-EAST-1" }],
+          ["a region with a space", { ...values, region: "us-east-1 " }],
+          ["a region without its parts", { ...values, region: "useast1" }],
+          ["an access key id too short", { ...values, accessKeyId: "AKIA" }],
+          ["no secret", { ...values, secretAccessKey: "" }],
+          ["a blank secret", { ...values, secretAccessKey: " \t " }],
+          ["a host beside the three", { ...values, endpoint: "https://bedrock.example" }]
+        ] as const;
+        const forms = [
+          ...refused.map(([name, value]) => [name, Redacted.make(JSON.stringify(value))] as const),
+          ["a key alone", Redacted.make("AKIAIOSFODNN7EXAMPLE")] as const
+        ];
+        for (const [name, credentials] of forms) {
+          const error = yield* Effect.flip(
+            store.connectProvider({ ...who, provider: "bedrock", credentials })
+          );
+          assert.strictEqual(error._tag, "InvalidProviderCredentials", name);
+          assert.include(error.message, "region code such as us-east-1, never a host", name);
+        }
+        // A temporary key from AWS STS needs a session token, which Patchy doesn't take.
+        const temporary = yield* Effect.flip(
+          store.connectProvider({
+            ...who,
+            provider: "bedrock",
+            credentials: Redacted.make(
+              JSON.stringify({ ...values, accessKeyId: "ASIAIOSFODNN7EXAMPLE" })
+            )
+          })
+        );
+        assert.strictEqual(temporary._tag, "InvalidProviderCredentials");
+        assert.include(temporary.message, "long-term access key");
+        // A temporary key is named as one, whatever else is wrong beside it.
+        const temporaryElsewhere = yield* Effect.flip(
+          store.connectProvider({
+            ...who,
+            provider: "bedrock",
+            credentials: Redacted.make(
+              JSON.stringify({
+                ...values,
+                region: "US-EAST-1",
+                accessKeyId: "ASIAIOSFODNN7EXAMPLE"
+              })
+            )
+          })
+        );
+        assert.deepInclude(temporaryElsewhere, { reason: "temporary", value: "accessKeyId" });
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId)).map((item) => item.integration),
+          ["openai"]
+        );
+        // A region's last part may be more than one digit.
+        for (const region of ["us-gov-west-1", "ap-southeast-10", "eu-west-1"])
+          assert.isTrue(Option.isSome(Models.readBedrockCredentials(bedrockKey(region))), region);
+        // Partitions served outside amazonaws.com: China's, the European Sovereign Cloud's, ISO's.
+        for (const region of [
+          "cn-north-1",
+          "cn-northwest-1",
+          "eusc-de-east-1",
+          "us-iso-east-1",
+          "us-isob-east-1",
+          "us-isof-south-1",
+          "eu-isoe-west-1"
+        ])
+          assert.isTrue(Option.isNone(Models.readBedrockCredentials(bedrockKey(region))), region);
+        // GovCloud's regions are in the same form.
+        const bedrock = yield* store.connectProvider({
+          ...who,
+          provider: "bedrock",
+          credentials: bedrockKey("us-gov-west-1")
+        });
+        const changed = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: bedrock.id,
+            change: {
+              kind: "replaceKey",
+              credentials: Redacted.make(JSON.stringify(refused[0][1]))
+            }
+          })
+        );
+        assert.strictEqual(changed._tag, "InvalidProviderCredentials");
+        const rekeyedTemporary = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: bedrock.id,
+            change: {
+              kind: "replaceKey",
+              credentials: Redacted.make(
+                JSON.stringify({ ...values, accessKeyId: "ASIAIOSFODNN7EXAMPLE" })
+              )
+            }
+          })
+        );
+        assert.include(rekeyedTemporary.message, "long-term access key");
+        const kept = (yield* store.providers(who.companyId)).find((item) => item.id === bedrock.id);
+        assert.strictEqual(kept?.credentialRevision, bedrock.credentialRevision);
+        // A key in another region would send its roles' input there: refused, the key kept.
+        const elsewhere = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: bedrock.id,
+            change: { kind: "replaceKey", credentials: bedrockKey("ap-south-1") }
+          })
+        );
+        assert.deepInclude(elsewhere, {
+          _tag: "ProviderDestinationFixed",
+          value: "region",
+          name: "us-gov-west-1"
+        });
+        assert.strictEqual(
+          (yield* store.providers(who.companyId)).find((item) => item.id === bedrock.id)
+            ?.credentialRevision,
+          bedrock.credentialRevision
+        );
+        // A new key in its own region replaces the old one, which the dialog shows it keeps.
+        assert.deepInclude(
+          yield* store.changeModels({
+            ...who,
+            id: bedrock.id,
+            change: {
+              kind: "replaceKey",
+              credentials: Models.bedrockCredentials({
+                region: "us-gov-west-1",
+                accessKeyId: "AKIAI44QH8DHBEXAMPLE",
+                secretAccessKey: "je7MtGbClwBF/2Zp9Utk/h3yCo8nvbEXAMPLEKEY"
+              })
+            }
+          }),
+          { change: "key_replaced" }
+        );
+        const rekeyed = (yield* store.providers(who.companyId)).find(
+          (item) => item.id === bedrock.id
+        );
+        assert.strictEqual(rekeyed?.credentialRevision, bedrock.credentialRevision + 1);
+        assert.deepStrictEqual(yield* store.providerDestination(who.companyId, bedrock.id), {
+          value: "region",
+          name: "us-gov-west-1"
+        });
+        assert.isUndefined(yield* store.providerDestination(who.companyId, provider.id));
+        // OpenAI's key is still any key.
+        assert.deepInclude(
+          yield* store.changeModels({
+            ...who,
+            id: provider.id,
+            change: { kind: "replaceKey", credentials: Redacted.make("us-east-1") }
+          }),
+          { change: "key_replaced" }
+        );
+      })
+  );
+
+  it.effect(
+    "a CLI reads a role on Bedrock exactly as one on OpenAI: no answer names a provider",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-bedrock-cli");
+        const bedrock = yield* store.connectProvider({
+          ...who,
+          provider: "bedrock",
+          credentials: bedrockKey()
+        });
+        const text = (handle: string, providerId: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "Writes",
+            providerId,
+            model
+          });
+        const onOpenAi = yield* text("openai-writer", provider.id, "gpt-5-mini");
+        const onBedrock = yield* text(
+          "bedrock-writer",
+          bedrock.id,
+          "anthropic.claude-3-sonnet-20240229-v1:0"
+        );
+        yield* declare(owner, "writer", onBedrock);
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = (yield* client.listConnections({ query: { integrations: "models" } }))
+              .connections;
+            /** An answer as a CLI reads it, with the role's own id and handle taken out. */
+            const shape = (answer: object, role: ConnectionStore.ModelsConnection) =>
+              JSON.parse(
+                JSON.stringify(answer)
+                  .replaceAll(role.id, "<id>")
+                  .replaceAll(role.handle, "<handle>")
+              ) as unknown;
+            const row = (role: ConnectionStore.ModelsConnection) =>
+              shape(
+                listed.find((item) => item.id === role.id)!,
+                role
+              );
+            assert.deepStrictEqual(row(onBedrock), row(onOpenAi));
+            const detail = (role: ConnectionStore.ModelsConnection) =>
+              Effect.map(
+                client.getIntegrationConnection({
+                  params: { integration: "models", handle: role.handle },
+                  query: { integrations: "models" }
+                }),
+                (answer) => shape(answer, role)
+              );
+            const details = [yield* detail(onOpenAi), yield* detail(onBedrock)];
+            assert.deepStrictEqual(details[1], details[0]);
+            for (const said of [JSON.stringify(listed), JSON.stringify(details)]) {
+              assert.notInclude(said, 'bedrock"');
+              assert.notInclude(said, bedrock.id);
+              assert.notInclude(said, "eu-west-1");
+            }
+            // The release before Models decodes the listing it asks for, as before.
+            const answer = yield* client.listConnections({
+              query: { integrations: olderCli, all: true },
+              responseMode: "response-only"
+            });
+            assert.deepStrictEqual((yield* decodeOlderListing(yield* answer.json)).connections, []);
+          })
+        );
+      })
+  );
+
+  it.effect(
+    "a store that knows OpenAI, Anthropic and Azure OpenAI alone, as the release before Bedrock does, leaves Bedrock's rows unreachable",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-before-bedrock");
+        const bedrock = yield* store.connectProvider({
+          ...who,
+          provider: "bedrock",
+          credentials: bedrockKey()
+        });
+        const writer = yield* store.createRole({
+          ...who,
+          handle: "writer",
+          kind: "text",
+          description: "",
+          providerId: bedrock.id,
+          model: "anthropic.claude-3-sonnet-20240229-v1:0"
+        });
+        yield* declare(owner, "writer", writer);
+        // The current store with the release before's allowlist: it shows the filters hide what
+        // they should, not that the release before's own code does.
+        const earlier = yield* SqlConnectionStore.knowing([
+          ...before,
+          "models",
+          "openai",
+          "anthropic",
+          "azure-openai"
+        ]);
+        assert.deepStrictEqual(
+          (yield* earlier.providers(who.companyId)).map((item) => item.id),
+          [provider.id]
+        );
+        const read = (yield* earlier.list(who.companyId)).find((row) => row.id === writer.id);
+        assert.strictEqual(read?.integration, "models");
+        if (read?.integration === "models") assert.isNull(read.role.provider);
+        assert.isFalse(ConnectionStore.serving(read!));
+        assert.strictEqual(
+          (yield* earlier.detail(who.companyId, "models", "writer")).status,
+          "disconnected"
+        );
+        // A call finds no provider it knows, so it reads no key and is refused, nothing sent.
+        const call = yield* earlier.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.isUndefined(call.provider);
+        assert.isUndefined(call.key);
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            earlier.connectProvider({
+              ...who,
+              provider: "bedrock",
+              handle: "second",
+              credentials: bedrockKey()
+            })
+          ),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: writer.id,
+              change: { kind: "remap", providerId: bedrock.id, model: "amazon.nova-lite-v1:0" }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: bedrock.id, change: { kind: "pause" } })),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: bedrock.id,
+              change: { kind: "replaceKey", credentials: bedrockKey("us-east-1") }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: bedrock.id, change: { kind: "delete" } }))
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => error._tag),
+          [
+            "ModelsUnavailable",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound"
+          ]
+        );
+        yield* api(
+          owner,
+          (client) =>
+            Effect.gen(function* () {
+              const row = (yield* client.listConnections({
+                query: { integrations: "models" }
+              })).connections.find((item) => item.handle === "writer");
+              assert.deepInclude(row, { status: "disconnected", reason: "not_connected" });
+              assert.include(row?.hint, "isn't available");
+            }),
+          earlier
+        );
+        // The release that knows it serves it again, untouched.
+        assert.isTrue(ConnectionStore.serving(yield* store.get(who.companyId, writer.id)));
+      })
+  );
+
+  /**
+   * An Azure OpenAI resource's credentials as the connect form will seal what an admin typed,
+   * whatever it is: the store alone decides whether they're kept.
+   */
+  const azure = (resource: string, key = "azure-resource-key") =>
+    Models.azureCredentials({ resource, key });
+
+  it.effect(
+    "an admin connects Azure OpenAI by resource name and key and maps a text and a decision role to its deployments",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, reports, report, role } = yield* setup("models-azure");
+        const resource = yield* store.connectProvider(
+          { ...who, provider: "azure-openai", credentials: azure("juniper-ai") },
+          report
+        );
+        // The first key of its own type is `main`, beside OpenAI's.
+        assert.deepInclude(resource, { integration: "azure-openai", handle: "main" });
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId)).map(
+            (item) => `${item.integration}/${item.handle}`
+          ),
+          ["azure-openai/main", "openai/main"]
+        );
+        // A role's model on Azure is the deployment's name, which the admin chose.
+        const writer = yield* store.createRole(
+          {
+            ...who,
+            handle: "writer",
+            kind: "text",
+            description: "Writes notes",
+            providerId: resource.id,
+            model: "juniper-writer"
+          },
+          report
+        );
+        assert.deepStrictEqual(writer.role, {
+          kind: "text",
+          model: "juniper-writer",
+          providerId: resource.id,
+          provider: { integration: "azure-openai", handle: "main", status: "connected" }
+        });
+        assert.isTrue(ConnectionStore.serving(writer));
+        // The call's read finds the resource's name and key as they were sealed together.
+        yield* declare(owner, "writer", writer);
+        const call = yield* store.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.deepStrictEqual(Option.getOrUndefined(Models.readAzureCredentials(call.key!)), {
+          resource: "juniper-ai",
+          key: "azure-resource-key"
+        });
+
+        // Azure OpenAI serves decision roles too: one is made there, and one is moved there, each
+        // on a deployment's name, which no list of models can check.
+        const sorter = yield* store.createRole(
+          {
+            ...who,
+            handle: "sorter",
+            kind: "decision",
+            description: "Sorts on Azure",
+            providerId: resource.id,
+            model: "juniper-decider"
+          },
+          report
+        );
+        assert.deepStrictEqual(sorter.role, {
+          kind: "decision",
+          model: "juniper-decider",
+          providerId: resource.id,
+          provider: { integration: "azure-openai", handle: "main", status: "connected" }
+        });
+        assert.deepInclude(
+          yield* store.changeModels(
+            {
+              ...who,
+              id: role.id,
+              change: { kind: "remap", providerId: resource.id, model: "juniper-decider" }
+            },
+            report
+          ),
+          { change: "remapped" }
+        );
+        assert.deepInclude((yield* store.detail(who.companyId, "models", "triage")) as object, {
+          status: "connected"
+        });
+
+        // Discovery shows the role, never the provider. A listing can't name it, since the query
+        // takes no name with a hyphen, and its detail isn't found.
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = yield* client.listConnections({
+              query: {
+                integrations: [...before, "models", "openai", "anthropic"].join(","),
+                all: true
+              }
+            });
+            assert.deepStrictEqual(
+              listed.connections.map((row) => `${row.integration}/${row.handle}`).sort(),
+              ["models/sorter", "models/triage", "models/writer"]
+            );
+            const hidden = yield* client.getIntegrationConnection({
+              params: { integration: "azure-openai", handle: "main" },
+              query: { integrations: "models" },
+              responseMode: "response-only"
+            });
+            assert.strictEqual(hidden.status, 404);
+          })
+        );
+        assert.deepStrictEqual(
+          reports.map((changed) => `${changed.integration} ${changed.change}`),
+          [
+            "openai connected",
+            "models created",
+            "azure-openai connected",
+            "models created",
+            "models created",
+            "models remapped"
+          ]
+        );
+      })
+  );
+
+  it.effect(
+    "refuses an Azure OpenAI resource Azure wouldn't name, or a typed host, sealed as the form seals it, keeping nothing",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, reports, report } = yield* setup("models-azure-names");
+        const refused = [
+          azure("juniper-ai.openai.azure.com"),
+          azure("https://juniper-ai.openai.azure.com"),
+          azure("juniper-ai/openai"),
+          azure("juniper_ai"),
+          azure("-juniper"),
+          azure("juniper-"),
+          azure("j"),
+          azure(`j${"a".repeat(63)}x`),
+          azure("juniper-ai", ""),
+          Redacted.make(JSON.stringify({ resource: "juniper-ai", key: "k", endpoint: "x" })),
+          Redacted.make("azure-resource-key")
+        ];
+        for (const credentials of refused) {
+          const error = yield* Effect.flip(
+            store.connectProvider({ ...who, provider: "azure-openai", credentials }, report)
+          );
+          assert.strictEqual(error._tag, "InvalidProviderCredentials");
+          assert.strictEqual("code" in error ? error.code : undefined, "invalid_credentials");
+          assert.include(error.message, "https://<name>.openai.azure.com");
+        }
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId)).map((item) => item.integration),
+          ["openai"]
+        );
+        // The longest and shortest names Azure gives are kept.
+        for (const [handle, name] of [
+          ["longest", `j${"a".repeat(62)}x`],
+          ["shortest", "j1"]
+        ] as const)
+          assert.deepInclude(
+            yield* store.connectProvider(
+              { ...who, provider: "azure-openai", handle, credentials: azure(name) },
+              report
+            ),
+            { integration: "azure-openai" }
+          );
+        // A new key for it is held to the same rule, and a refused one changes nothing.
+        const [kept] = (yield* store.providers(who.companyId)).filter(
+          (item) => item.integration === "azure-openai"
+        );
+        const replace = (credentials: Redacted.Redacted<string>) =>
+          store.changeModels(
+            { ...who, id: kept!.id, change: { kind: "replaceKey", credentials } },
+            report
+          );
+        const error = yield* Effect.flip(replace(azure("juniper-ai.openai.azure.com")));
+        assert.strictEqual(error._tag, "InvalidProviderCredentials");
+        const unchanged = (yield* store.providers(who.companyId)).find(
+          (item) => item.id === kept!.id
+        );
+        assert.strictEqual(unchanged!.credentialRevision, kept!.credentialRevision);
+        // A new key for the same resource is kept; another resource is another provider.
+        const elsewhere = yield* Effect.flip(replace(azure("juniper-ai-2")));
+        assert.strictEqual(elsewhere._tag, "ProviderDestinationFixed");
+        // The first by handle is `longest`, on the longest name.
+        assert.deepInclude(yield* replace(azure(`j${"a".repeat(62)}x`, "azure-new-key")), {
+          change: "key_replaced"
+        });
+        assert.deepStrictEqual(
+          reports.map((changed) => `${changed.integration} ${changed.change}`),
+          [
+            "openai connected",
+            "models created",
+            "azure-openai connected",
+            "azure-openai connected",
+            "azure-openai key_replaced"
+          ]
+        );
+      })
+  );
+
+  it.effect(
+    "a decision role on OpenAI takes the model its decisions document, made or remapped",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider } = yield* setup("models-decides");
+        const decision = (handle: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "decision",
+            description: "",
+            providerId: provider.id,
+            model
+          });
+        const refused = yield* Effect.flip(decision("guesses", "gpt-5-mini"));
+        assert.strictEqual(refused._tag, "ModelNotServed");
+        assert.include(refused.message, "gpt-6-luna");
+        const made = yield* decision("decides", "gpt-6-luna");
+        const moved = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: made.id,
+            change: { kind: "remap", providerId: provider.id, model: "gpt-5" }
+          })
+        );
+        assert.strictEqual(moved._tag, "ModelNotServed");
+        // A text role on OpenAI takes any model it serves.
+        const text = yield* store.createRole({
+          ...who,
+          handle: "writes",
+          kind: "text",
+          description: "",
+          providerId: provider.id,
+          model: "gpt-5-mini"
+        });
+        assert.strictEqual(text.role.model, "gpt-5-mini");
+        assert.deepStrictEqual(
+          (yield* store.list(who.companyId)).flatMap((row) =>
+            row.integration === "models" ? [`${row.handle} ${row.role.model}`] : []
+          ),
+          ["decides gpt-6-luna", "triage gpt-6-luna", "writes gpt-5-mini"]
+        );
+      })
+  );
+
+  it.effect("refuses a key no request header can carry, from any provider, keeping nothing", () =>
+    Effect.gen(function* () {
+      const { store, who, provider } = yield* setup("models-key-shape");
+      for (const [integration, credentials] of [
+        ["openai", Redacted.make("")],
+        ["openai", Redacted.make("sk-with a-space")],
+        ["anthropic", Redacted.make("sk-ant-line\nbreak")],
+        ["anthropic", Redacted.make(`sk-${"k".repeat(510)}`)],
+        ["azure-openai", azure("juniper-ai", "key with-space")],
+        ["openrouter", Redacted.make("sk-or-v1 spaced")],
+        ["openrouter", Redacted.make("")]
+      ] as const) {
+        const error = yield* Effect.flip(
+          store.connectProvider({ ...who, provider: integration, handle: "spare", credentials })
+        );
+        assert.strictEqual(error._tag, "InvalidProviderCredentials", integration);
+      }
+      const replaced = yield* Effect.flip(
+        store.changeModels({
+          ...who,
+          id: provider.id,
+          change: { kind: "replaceKey", credentials: Redacted.make("sk two") }
+        })
+      );
+      assert.strictEqual(replaced._tag, "InvalidProviderCredentials");
+      assert.deepStrictEqual(
+        (yield* store.providers(who.companyId)).map(
+          (item) => `${item.handle} ${item.credentialRevision}`
+        ),
+        [`main ${provider.credentialRevision}`]
+      );
+    })
+  );
+
+  it.effect(
+    "makes a role with its audience and guest block, or refuses it whole for a team that isn't the company's",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-role-audience");
+        const team = yield* (yield* Teams.Teams).create({
+          companyId: who.companyId,
+          actorId: who.userId,
+          name: "Support"
+        });
+        const role = (handle: string, teamIds: ReadonlyArray<string>) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "",
+            providerId: provider.id,
+            model: "gpt-5-mini",
+            audience: { kind: "teams", teamIds },
+            blockGuests: true
+          });
+        const made = yield* role("support-notes", [team.id]);
+        assert.isTrue(made.blockGuests);
+        assert.deepStrictEqual(yield* store.audience(who.companyId, made.id), {
+          kind: "teams",
+          teamIds: [team.id]
+        });
+        // Its owner isn't on the team, so the admin who made it can't build with it.
+        assert.isFalse(yield* store.canUse(who.companyId, made.id, owner.user.id));
+        for (const teamIds of [[], ["team_of_another_company"]]) {
+          const error = yield* Effect.flip(role("stranger-notes", teamIds));
+          assert.strictEqual(error._tag, "InvalidConnectionAudience");
+        }
+        assert.notInclude(
+          (yield* store.list(who.companyId)).map((row) => row.handle),
+          "stranger-notes"
+        );
+      })
+  );
+
+  it.effect(
+    "a CLI reads a role on Azure OpenAI exactly as one on OpenAI: no answer names a provider",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-azure-cli");
+        const resource = yield* store.connectProvider({
+          ...who,
+          provider: "azure-openai",
+          credentials: azure("juniper-ai")
+        });
+        const text = (handle: string, providerId: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "Writes",
+            providerId,
+            model
+          });
+        const onOpenAi = yield* text("openai-writer", provider.id, "gpt-5-mini");
+        const onAzure = yield* text("azure-writer", resource.id, "juniper-writer");
+        yield* declare(owner, "writer", onAzure);
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = (yield* client.listConnections({ query: { integrations: "models" } }))
+              .connections;
+            /** An answer as a CLI reads it, with the role's own id, handle and model taken out. */
+            const shape = (answer: object, role: ConnectionStore.ModelsConnection) =>
+              JSON.parse(
+                JSON.stringify(answer)
+                  .replaceAll(role.id, "<id>")
+                  .replaceAll(role.handle, "<handle>")
+              ) as unknown;
+            const row = (role: ConnectionStore.ModelsConnection) =>
+              shape(
+                listed.find((item) => item.id === role.id)!,
+                role
+              );
+            assert.deepStrictEqual(row(onAzure), row(onOpenAi));
+            const detail = (role: ConnectionStore.ModelsConnection) =>
+              Effect.map(
+                client.getIntegrationConnection({
+                  params: { integration: "models", handle: role.handle },
+                  query: { integrations: "models" }
+                }),
+                (answer) => shape(answer, role)
+              );
+            const details = [yield* detail(onOpenAi), yield* detail(onAzure)];
+            assert.deepStrictEqual(details[1], details[0]);
+            for (const said of [JSON.stringify(listed), JSON.stringify(details)]) {
+              assert.notInclude(said, "azure-openai");
+              assert.notInclude(said, "juniper-ai");
+              assert.notInclude(said, resource.id);
+            }
+            // The release before Models decodes the listing it asks for, as before.
+            const answer = yield* client.listConnections({
+              query: { integrations: olderCli, all: true },
+              responseMode: "response-only"
+            });
+            assert.deepStrictEqual((yield* decodeOlderListing(yield* answer.json)).connections, []);
+          })
+        );
+      })
+  );
+
+  it.effect(
+    "a store that knows OpenAI and Anthropic alone, as the release before Azure OpenAI does, leaves Azure OpenAI's rows unreachable",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-before-azure");
+        const resource = yield* store.connectProvider({
+          ...who,
+          provider: "azure-openai",
+          credentials: azure("juniper-ai")
+        });
+        const writer = yield* store.createRole({
+          ...who,
+          handle: "writer",
+          kind: "text",
+          description: "",
+          providerId: resource.id,
+          model: "juniper-writer"
+        });
+        yield* declare(owner, "writer", writer);
+        // The current store with the release before's allowlist: it shows the filters hide what
+        // they should, not that the release before's own code does.
+        const earlier = yield* SqlConnectionStore.knowing([
+          ...before,
+          "models",
+          "openai",
+          "anthropic"
+        ]);
+        assert.deepStrictEqual(
+          (yield* earlier.providers(who.companyId)).map((item) => item.id),
+          [provider.id]
+        );
+        const read = (yield* earlier.list(who.companyId)).find((row) => row.id === writer.id);
+        assert.strictEqual(read?.integration, "models");
+        if (read?.integration === "models") assert.isNull(read.role.provider);
+        assert.isFalse(ConnectionStore.serving(read!));
+        assert.strictEqual(
+          (yield* earlier.detail(who.companyId, "models", "writer")).status,
+          "disconnected"
+        );
+        // A call finds no provider it knows, so the call is refused unavailable, nothing sent.
+        const call = yield* earlier.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.isUndefined(call.provider);
+        assert.isUndefined(call.key);
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            earlier.connectProvider({
+              ...who,
+              provider: "azure-openai",
+              handle: "second",
+              credentials: azure("juniper-two")
+            })
+          ),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: writer.id,
+              change: { kind: "remap", providerId: resource.id, model: "juniper-other" }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: resource.id, change: { kind: "pause" } })),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: resource.id,
+              change: { kind: "replaceKey", credentials: azure("juniper-two") }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: resource.id, change: { kind: "delete" } }))
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => error._tag),
+          [
+            "ModelsUnavailable",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound"
+          ]
+        );
+        yield* api(
+          owner,
+          (client) =>
+            Effect.gen(function* () {
+              const row = (yield* client.listConnections({
+                query: { integrations: "models" }
+              })).connections.find((item) => item.handle === "writer");
+              assert.deepInclude(row, { status: "disconnected", reason: "not_connected" });
+              assert.include(row?.hint, "isn't available");
+            }),
+          earlier
+        );
+        // The release that knows it serves it again, untouched.
+        assert.isTrue(ConnectionStore.serving(yield* store.get(who.companyId, writer.id)));
+      })
+  );
+
+  /** An OpenRouter key as an admin pastes it. */
+  const routerKey = Redacted.make("sk-or-v1-router-key");
+
+  it.effect(
+    "an admin connects OpenRouter by its key and maps a decision and a text role to it",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, reports, report, role } = yield* setup("models-router");
+        const router = yield* store.connectProvider(
+          { ...who, provider: "openrouter", credentials: routerKey },
+          report
+        );
+        // The first key of its own type is `main`, beside OpenAI's.
+        assert.deepInclude(router, { integration: "openrouter", handle: "main" });
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId)).map(
+            (item) => `${item.integration}/${item.handle}`
+          ),
+          ["openai/main", "openrouter/main"]
+        );
+        // A role's model on OpenRouter is its author and slug, a variant included.
+        const writer = yield* store.createRole(
+          {
+            ...who,
+            handle: "writer",
+            kind: "text",
+            description: "Writes notes",
+            providerId: router.id,
+            model: "openai/gpt-5-mini"
+          },
+          report
+        );
+        assert.deepStrictEqual(writer.role, {
+          kind: "text",
+          model: "openai/gpt-5-mini",
+          providerId: router.id,
+          provider: { integration: "openrouter", handle: "main", status: "connected" }
+        });
+        assert.isTrue(ConnectionStore.serving(writer));
+        // The call's read finds the key as it was sealed.
+        yield* declare(owner, "writer", writer);
+        const call = yield* store.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.strictEqual(Redacted.value(call.key!), Redacted.value(routerKey));
+        assert.deepInclude(call.provider, { integration: "openrouter", status: "connected" });
+
+        // OpenRouter decides too: a decision role is made there, and one is moved there.
+        const sorter = yield* store.createRole(
+          {
+            ...who,
+            handle: "sorter",
+            kind: "decision",
+            description: "Sorts on OpenRouter",
+            providerId: router.id,
+            model: "typesafe/jev-1.14"
+          },
+          report
+        );
+        assert.deepInclude(sorter.role, { kind: "decision", model: "typesafe/jev-1.14" });
+        assert.deepInclude(
+          yield* store.changeModels(
+            {
+              ...who,
+              id: role.id,
+              change: { kind: "remap", providerId: router.id, model: "liquid/d1.2:free" }
+            },
+            report
+          ),
+          { change: "remapped" }
+        );
+        assert.deepInclude((yield* store.detail(who.companyId, "models", "triage")) as object, {
+          status: "connected"
+        });
+
+        // Discovery shows the roles, never the provider.
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = yield* client.listConnections({
+              query: {
+                integrations: [...before, "models", "openai", "openrouter"].join(","),
+                all: true
+              }
+            });
+            assert.deepStrictEqual(
+              listed.connections.map((row) => `${row.integration}/${row.handle}`).sort(),
+              ["models/sorter", "models/triage", "models/writer"]
+            );
+            const hidden = yield* client.getIntegrationConnection({
+              params: { integration: "openrouter", handle: "main" },
+              query: {},
+              responseMode: "response-only"
+            });
+            assert.strictEqual(hidden.status, 404);
+          })
+        );
+        assert.deepStrictEqual(
+          reports.map((changed) => `${changed.integration} ${changed.change}`),
+          [
+            "openai connected",
+            "models created",
+            "openrouter connected",
+            "models created",
+            "models created",
+            "models remapped"
+          ]
+        );
+      })
+  );
+
+  it.effect(
+    "refuses an OpenRouter model id without its author and slug, on a role made or moved there, keeping nothing",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider, role, roleNow } = yield* setup("models-router-ids");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: routerKey
+        });
+        const make = (model: string, providerId = router.id) =>
+          store.createRole({
+            ...who,
+            handle: "second",
+            kind: "text",
+            description: "",
+            providerId,
+            model
+          });
+        // Each a model id elsewhere: no author, no slug, or a path past author and slug.
+        for (const model of ["gpt-5-mini", "openai/", "openai/gpt/5", "openai//x"]) {
+          const made = yield* Effect.flip(make(model));
+          assert.strictEqual(made._tag, "InvalidModelId", model);
+          assert.include(made.message, "openai/gpt-5-mini", model);
+          const moved = yield* Effect.flip(
+            store.changeModels({
+              ...who,
+              id: role.id,
+              change: { kind: "remap", providerId: router.id, model }
+            })
+          );
+          assert.strictEqual(moved._tag, "InvalidModelId", model);
+        }
+        // Nothing was made, and the role stays where it was.
+        assert.deepStrictEqual(
+          (yield* store.list(who.companyId)).map((row) => row.handle),
+          ["triage"]
+        );
+        assert.deepInclude((yield* roleNow).role, { providerId: provider.id, model: "gpt-6-luna" });
+        // A bare id is still one OpenAI takes.
+        assert.deepInclude((yield* make("gpt-5-mini", provider.id)).role, {
+          providerId: provider.id
+        });
+      })
+  );
+
+  it.effect(
+    "refuses a model whose variant adds a web search on a role made or moved onto OpenRouter, and takes one whose variant doesn't",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider, role, roleNow } = yield* setup("models-router-online");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: routerKey
+        });
+        const make = (handle: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "",
+            providerId: router.id,
+            model
+          });
+        // In any case: OpenRouter's ids are compared lowercased.
+        for (const model of [
+          "openai/gpt-5-mini:online",
+          "liquid/lfm-2.5-2.6b:free:online",
+          "openai/gpt-5-mini:online:nitro",
+          "openai/gpt-5-mini:ONLINE",
+          "OpenAI/GPT-5-mini:Online"
+        ]) {
+          const made = yield* Effect.flip(make("searching", model));
+          assert.strictEqual(made._tag, "InvalidModelId", model);
+          assert.include(made.message, ":online", model);
+          assert.notInclude(made.message, "router", model);
+          const moved = yield* Effect.flip(
+            store.changeModels({
+              ...who,
+              id: role.id,
+              change: { kind: "remap", providerId: router.id, model }
+            })
+          );
+          assert.strictEqual(moved._tag, "InvalidModelId", model);
+        }
+        assert.deepInclude((yield* roleNow).role, { providerId: provider.id, model: "gpt-6-luna" });
+        // A catalog entry, or a variant that only routes, is the admin's to choose.
+        for (const [handle, model] of [
+          ["free", "liquid/lfm-2.5-2.6b:free"],
+          ["fast", "openai/gpt-5-mini:nitro"],
+          ["cheap", "openai/gpt-5-mini:floor"],
+          ["exact", "openai/gpt-5-mini:exacto"]
+        ] as const)
+          assert.deepInclude((yield* make(handle, model)).role, { model });
+      })
+  );
+
+  it.effect(
+    "refuses OpenRouter's own names and a router on a role made or moved onto OpenRouter, in any case, each in words of its own",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider, role, roleNow } = yield* setup("models-router-routers");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: routerKey
+        });
+        const make = (handle: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "",
+            providerId: router.id,
+            model
+          });
+        // OpenRouter's own namespace, its routers and tools alike; an author's `auto`, which Jev
+        // routes among that author's models; and the routers others built, with a variant or not.
+        for (const [model, words] of [
+          ...[
+            "openrouter/auto",
+            "openrouter/auto-beta",
+            "openrouter/auto-code",
+            "openrouter/free",
+            "openrouter/pareto-code",
+            "openrouter/fusion",
+            "openrouter/fusion-flash",
+            "openrouter/fusion-flash:free",
+            "openrouter/bodybuilder",
+            "OpenRouter/Auto"
+          ].map((model) => [model, "OpenRouter's own routers and tools"] as const),
+          ...[
+            "openai/auto",
+            "Anthropic/AUTO",
+            "nvidia/switchyard",
+            "NVIDIA/Switchyard",
+            "typesafe/jev-router",
+            "typesafe/jev-router:nitro",
+            "switchpoint/router",
+            "SwitchPoint/Router"
+          ].map((model) => [model, "one model, not a router"] as const)
+        ]) {
+          const made = yield* Effect.flip(make("routed", model));
+          assert.strictEqual(made._tag, "InvalidModelId", model);
+          assert.include(made.message, words, model);
+          assert.notInclude(made.message, ":online", model);
+          const moved = yield* Effect.flip(
+            store.changeModels({
+              ...who,
+              id: role.id,
+              change: { kind: "remap", providerId: router.id, model }
+            })
+          );
+          assert.strictEqual(moved._tag, "InvalidModelId", model);
+        }
+        assert.deepInclude((yield* roleNow).role, { providerId: provider.id, model: "gpt-6-luna" });
+        // A model whose slug only starts like a router's is a model.
+        for (const [handle, model] of [
+          ["auto-like", "openai/autopilot-1"],
+          ["jev", "typesafe/jev-1.14"],
+          ["nemotron", "nvidia/nemotron-nano-12b"]
+        ] as const)
+          assert.deepInclude((yield* make(handle, model)).role, { model });
+      })
+  );
+
+  it.effect(
+    "refuses on a role's Edit each id OpenRouter's rule refuses, with that reason, keeping the role as it was",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider, role, roleNow } = yield* setup("models-router-edit");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: routerKey
+        });
+        // Edit is the third way a role's provider and model change, beside its making and a remap.
+        for (const [model, reason] of [
+          ["gpt-5-mini", "form"],
+          ["openai/gpt-5-mini:Online", "search"],
+          ["openrouter/fusion", "openrouter"],
+          ["typesafe/jev-router", "router"]
+        ] as const) {
+          const drawn = yield* store.roleForEdit(who.companyId, role.id);
+          const refused = yield* Effect.flip(
+            store.editRole({
+              ...who,
+              id: role.id,
+              revision: drawn.revision,
+              providerId: router.id,
+              model,
+              description: "",
+              audience: { kind: "company" },
+              blockGuests: false
+            })
+          );
+          assert.deepInclude(
+            refused,
+            { _tag: "InvalidModelId", provider: "openrouter", reason },
+            model
+          );
+        }
+        assert.deepInclude((yield* roleNow).role, { providerId: provider.id, model: "gpt-6-luna" });
+        // By its author and slug, it moves.
+        const drawn = yield* store.roleForEdit(who.companyId, role.id);
+        const moved = yield* store.editRole({
+          ...who,
+          id: role.id,
+          revision: drawn.revision,
+          providerId: router.id,
+          model: "typesafe/jev-1.14",
+          description: "",
+          audience: { kind: "company" },
+          blockGuests: false
+        });
+        assert.deepInclude(moved.role, { providerId: router.id, model: "typesafe/jev-1.14" });
+      })
+  );
+
+  it.effect(
+    "a CLI reads a role on OpenRouter exactly as one on OpenAI: no answer names a provider",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-router-cli");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: routerKey
+        });
+        const text = (handle: string, providerId: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "Writes",
+            providerId,
+            model
+          });
+        const onOpenAi = yield* text("openai-writer", provider.id, "gpt-5-mini");
+        const onRouter = yield* text("router-writer", router.id, "openai/gpt-5-mini");
+        yield* declare(owner, "writer", onRouter);
+        yield* api(owner, (client) =>
+          Effect.gen(function* () {
+            const listed = (yield* client.listConnections({ query: { integrations: "models" } }))
+              .connections;
+            /** An answer as a CLI reads it, with the role's own id and handle taken out. */
+            const shape = (answer: object, role: ConnectionStore.ModelsConnection) =>
+              JSON.parse(
+                JSON.stringify(answer)
+                  .replaceAll(role.id, "<id>")
+                  .replaceAll(role.handle, "<handle>")
+              ) as unknown;
+            const row = (role: ConnectionStore.ModelsConnection) =>
+              shape(
+                listed.find((item) => item.id === role.id)!,
+                role
+              );
+            assert.deepStrictEqual(row(onRouter), row(onOpenAi));
+            const detail = (role: ConnectionStore.ModelsConnection) =>
+              Effect.map(
+                client.getIntegrationConnection({
+                  params: { integration: "models", handle: role.handle },
+                  query: { integrations: "models" }
+                }),
+                (answer) => shape(answer, role)
+              );
+            const details = [yield* detail(onOpenAi), yield* detail(onRouter)];
+            assert.deepStrictEqual(details[1], details[0]);
+            for (const said of [JSON.stringify(listed), JSON.stringify(details)]) {
+              assert.notInclude(said, "openrouter");
+              assert.notInclude(said, router.id);
+            }
+            // The release before Models decodes the listing it asks for, as before.
+            const answer = yield* client.listConnections({
+              query: { integrations: olderCli, all: true },
+              responseMode: "response-only"
+            });
+            assert.deepStrictEqual((yield* decodeOlderListing(yield* answer.json)).connections, []);
+          })
+        );
+      })
+  );
+
+  it.effect(
+    "a store that knows the providers before OpenRouter, as the release before it does, leaves OpenRouter's rows unreachable",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-before-router");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: routerKey
+        });
+        const writer = yield* store.createRole({
+          ...who,
+          handle: "writer",
+          kind: "text",
+          description: "",
+          providerId: router.id,
+          model: "openai/gpt-5-mini"
+        });
+        yield* declare(owner, "writer", writer);
+        // The current store with the release before's allowlist: it shows the filters hide what
+        // they should, not that the release before's own code does.
+        const earlier = yield* SqlConnectionStore.knowing([
+          ...before,
+          "models",
+          "openai",
+          "anthropic",
+          "azure-openai",
+          "bedrock"
+        ]);
+        assert.deepStrictEqual(
+          (yield* earlier.providers(who.companyId)).map((item) => item.id),
+          [provider.id]
+        );
+        const read = (yield* earlier.list(who.companyId)).find((row) => row.id === writer.id);
+        assert.strictEqual(read?.integration, "models");
+        if (read?.integration === "models") assert.isNull(read.role.provider);
+        assert.isFalse(ConnectionStore.serving(read!));
+        assert.strictEqual(
+          (yield* earlier.detail(who.companyId, "models", "writer")).status,
+          "disconnected"
+        );
+        // A call finds no provider it knows, so the call is refused unavailable, nothing sent.
+        const call = yield* earlier.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        // A published call's read has no machine key that could have stopped working.
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.isUndefined(call.provider);
+        assert.isUndefined(call.key);
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            earlier.connectProvider({
+              ...who,
+              provider: "openrouter",
+              handle: "second",
+              credentials: routerKey
+            })
+          ),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: writer.id,
+              change: { kind: "remap", providerId: router.id, model: "openai/gpt-5" }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: router.id, change: { kind: "pause" } })),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: router.id,
+              change: { kind: "replaceKey", credentials: routerKey }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: router.id, change: { kind: "delete" } }))
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => error._tag),
+          [
+            "ModelsUnavailable",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound"
+          ]
         );
         yield* api(
           owner,
