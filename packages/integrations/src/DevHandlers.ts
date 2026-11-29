@@ -1,10 +1,4 @@
-import {
-  encodeRecent,
-  decodeRecent,
-  mapWireRows,
-  type IntegrationWire,
-  type RuntimeBodyLimitId
-} from "@patchy/api";
+import { encodeRecent, decodeRecent, mapWireRows, type IntegrationWire } from "@patchy/api";
 import { Cryptography } from "@patchy/core";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
@@ -31,9 +25,10 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
   E,
   R,
   HR,
-  Snapshot
+  Snapshot,
+  Plan
 >(
-  integration: Call.Integration<W, C, K, S, E, R, HR, Snapshot>,
+  integration: Call.Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
   options: {
     readonly instance: DevDoor.Instance;
     readonly connections: Readonly<
@@ -56,17 +51,16 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
   return mapWireRows<W["operations"], Runtime.JsonHandler>(
     integration.wire.operations,
     (wire, name) => {
-      if (wire.access === "read")
-        return (reads as Readonly<Record<string, Runtime.JsonHandler>>)[wire.op]!;
       const row = integration.operations[name];
-      if (!("simulate" in row) || row.simulate === undefined)
-        throw new Error("A write row requires simulate.");
       const simulate = row.simulate;
+      // Every write row simulates and no read row does (`Call.Rows`): reads are the read builder's.
+      if (simulate === undefined)
+        return (reads as Readonly<Record<string, Runtime.JsonHandler>>)[wire.op]!;
       return Runtime.handler(
         {
           kind: "integration",
           access: wire.access,
-          argsLimitId: wire.argsLimitId as RuntimeBodyLimitId,
+          argsLimitId: wire.argsLimitId,
           input: wire.guest,
           output: Schema.Unknown
         },

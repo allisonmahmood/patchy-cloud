@@ -1,10 +1,4 @@
-import {
-  encodeRecent,
-  mapWireRows,
-  type IntegrationWire,
-  type WireCodec,
-  type RuntimeBodyLimitId
-} from "@patchy/api";
+import { encodeRecent, mapWireRows, type IntegrationWire, type WireCodec } from "@patchy/api";
 import { Cryptography } from "@patchy/core";
 import { registry } from "@patchy/limits/registry";
 import { Binding, Runtime } from "@patchy/runtime/core";
@@ -347,7 +341,7 @@ export const handlers = <
       {
         kind: "integration",
         access: wire.access,
-        argsLimitId: wire.argsLimitId as RuntimeBodyLimitId,
+        argsLimitId: wire.argsLimitId,
         input: wire.guest,
         output: Schema.Unknown,
         resource: (args) => encodeRecent(row.recent.parts(args)),
