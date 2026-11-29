@@ -53,11 +53,6 @@ export const failure = (error: Failure): Runtime.RuntimeError => {
     ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds })
   };
 };
-const decided = (error: Source.Refusal) =>
-  !["source_unavailable", "timeout", "too_large", "shape_mismatch", "unknown_outcome"].includes(
-    error.code
-  ) ||
-  (error.upstreamStatus !== undefined && error.upstreamStatus >= 300 && error.upstreamStatus < 500);
 const label = (value: unknown): string | null =>
   typeof value === "string" && /^[\p{L}\p{N}_ -]{1,80}$/u.test(value) ? value : null;
 const isId = Schema.is(NotionWriteId);
@@ -211,7 +206,7 @@ export const callDefinition: Call.Integration<
             ...(mutation === true
               ? {
                   dispatch: (attempt: Effect.Effect<unknown, Source.Refusal>) =>
-                    WriteDispatch.once(attempt, { decided }).pipe(
+                    WriteDispatch.once(attempt, { decided: Source.decided }).pipe(
                       Effect.provideService(Binding.Binding, Option.getOrThrow(binding))
                     )
                 }
