@@ -282,7 +282,8 @@ lands, which can take longer. A count past the backlog, a cancelled one, or one
 the database refuses is lost and never the call: it is a `model_count` wide
 event with the company, the role and `code` `dropped`, `timeout` or `failed`,
 and no content, so a day that reads low shows why. When a host stops, the lane
-takes no more counts and drops those still waiting, each said `dropped`, so it
+takes no more counts, drops those still waiting, each said `dropped`, and cuts
+off the writes it holds, each said `interrupted`, which may have landed, so it
 never holds more than its writers' connections; a restart can lose a few counts. A company's first count of a role's day drops the
 company's days older than the Models page's 7, so a company keeps at most a
 week of rows a role, however long it has been quiet; a role's rows go with it.

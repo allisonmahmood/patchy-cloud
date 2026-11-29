@@ -136,7 +136,10 @@ const sideWords = (week: ConnectionStore.RoleWeek, side: "in" | "out") => {
   return unreported === 0 ? known : `${known} (unknown for ${plural(unreported, "call")})`;
 };
 
-/** A role's last seven days in words: its calls, those that failed, and each side's tokens. */
+/**
+ * A role's last seven days in words: its calls, those that failed, and each side's tokens; the
+ * calls neither side was reported for said once, when they are the same calls for both.
+ */
 const weekWords = (week: ConnectionStore.RoleWeek) => ({
   calls: [
     plural(week.calls, "call"),
@@ -145,7 +148,9 @@ const weekWords = (week: ConnectionStore.RoleWeek) => ({
   tokens:
     week.inputUnreported === week.calls && week.outputUnreported === week.calls
       ? "Tokens unknown"
-      : `Tokens ${sideWords(week, "in")} · ${sideWords(week, "out")}`
+      : week.inputUnreported === week.outputUnreported && week.inputUnreported > 0
+        ? `Tokens ${View.tokenCount(week.inputTokens)} in · ${View.tokenCount(week.outputTokens)} out, unknown for ${plural(week.inputUnreported, "call")}`
+        : `Tokens ${sideWords(week, "in")} · ${sideWords(week, "out")}`
 });
 
 /**
@@ -321,11 +326,16 @@ export const callsDialog = (
       calls.list,
       calls.names,
       calls.logged,
-      // An empty list says no more than is known: none visible, when the week counted calls or
-      // couldn't be read.
-      records.week !== "unavailable" && week === undefined
-        ? { tokens: true }
-        : { tokens: true, empty: "None of its calls are visible to you" }
+      // An empty list says no more than is known: none visible when the week counted calls, no
+      // claim of any when it couldn't be read, and none yet when it counted none.
+      {
+        tokens: true,
+        ...(records.week === "unavailable"
+          ? { empty: "No calls visible to you" }
+          : week === undefined
+            ? {}
+            : { empty: "None of its calls are visible to you" })
+      }
     )}`,
     // Nothing here to fill in: focus starts at the top, with the latest calls in sight.
     foot: linkButton("Close", path)

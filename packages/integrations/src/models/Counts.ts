@@ -6,8 +6,9 @@
  * connection once the cancellation lands. Past `models.counts.waiting` counts waiting, a count
  * is dropped. A count dropped, cancelled or refused by the database is a `model_count` wide
  * event with its company, role and why, and nothing else, so a day that reads low says so to an
- * operator. When the host stops, the lane takes no more counts and drops those still waiting,
- * saying so, so it never holds more than its writers' connections: counts are best effort.
+ * operator. When the host stops, the lane takes no more counts, drops those still waiting and
+ * cuts off the writes it holds, which may have landed, saying each, so it never holds more than
+ * its writers' connections: counts are best effort.
  */
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { DeploymentConfig } from "@patchy/limits";
@@ -15,6 +16,7 @@ import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as ConnectionStore from "../ConnectionStore.js";
@@ -39,7 +41,7 @@ export const make = Effect.gen(function* () {
   const waiting = yield* Queue.dropping<Count>(deployment.get("models.counts.waiting"));
 
   /** A count that didn't land, as its own event: the company, the role and why. */
-  const missed = (count: Count, code: "dropped" | "timeout" | "failed") =>
+  const missed = (count: Count, code: "dropped" | "timeout" | "failed" | "interrupted") =>
     wide.withEvent(
       {
         type: "model_count",
@@ -64,14 +66,22 @@ export const make = Effect.gen(function* () {
         Cause.hasInterrupts(cause) ? Effect.failCause(cause) : missed(count, "failed")
       )
     );
+  // A count taken is written or said: nothing can interrupt between taking it and its write,
+  // and a write a stop cuts off is said `interrupted`, since whether it committed is unknown.
+  const next = Effect.uninterruptibleMask((restore) =>
+    Effect.flatMap(restore(Queue.take(waiting)), (count) =>
+      restore(write(count)).pipe(Effect.onInterrupt(() => missed(count, "interrupted")))
+    )
+  );
 
+  const lane: Array<Fiber.Fiber<unknown, unknown>> = [];
   for (let writer = 0; writer < writers; writer++)
-    yield* Effect.forkScoped(
-      Effect.interruptible(Effect.forever(Effect.flatMap(Queue.take(waiting), write)))
-    );
-  // Runs before the writers are interrupted: what still waits is taken and the queue shut in
-  // one step, so no count lands unsaid, and each is said dropped; a later offer is refused, so
-  // dropped too. Nothing new is written while the host stops.
+    lane.push(yield* Effect.forkScoped(Effect.interruptible(Effect.forever(next))));
+  // Runs before the scope ends the writers: what still waits is taken and the queue shut in one
+  // step, so no count lands unsaid, and each is said dropped; a later offer is refused, so
+  // dropped too. Then every writer is signalled before any is awaited, so none goes on writing
+  // while another stops, and each write cut off says so. Nothing new is written while the host
+  // stops.
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       const rest: Array<Count> = [];
@@ -83,6 +93,7 @@ export const make = Effect.gen(function* () {
       Queue.shutdownUnsafe(waiting);
       return rest;
     }).pipe(
+      Effect.tap(() => Fiber.interruptAll(lane)),
       Effect.flatMap((rest) =>
         Effect.forEach(rest, (count) => missed(count, "dropped"), { discard: true })
       )
