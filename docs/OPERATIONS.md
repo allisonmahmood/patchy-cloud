@@ -425,7 +425,9 @@ For PostHog delivery when running the server by hand, set
 `PATCHY_POSTHOG_API_KEY` securely. `PATCHY_POSTHOG_HOST` defaults to
 `https://us.i.posthog.com` and accepts an HTTP(S) collector URL for local checks.
 Business events and wide events share one client and one shutdown flush, bounded
-to three seconds. The worktree runner does not forward these optional settings.
+to three seconds. The SDK stops sending half a second before that, so it can log
+how many events it couldn't deliver before the process exits. The worktree runner
+does not forward these optional settings.
 
 Set `PATCHY_REPLICA` and `PATCHY_DEPLOYMENT_REVISION` in a deployment to identify
 its host and running build. Without them, the server generates a replica id at

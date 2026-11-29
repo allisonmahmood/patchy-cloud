@@ -56,11 +56,15 @@ const CAPTURE_REQUEST_TIMEOUT_MS = 3_000;
 const CAPTURE_FLUSH_AT = 20;
 const CAPTURE_FLUSH_INTERVAL_MS = 10_000;
 
-/**
- * The SDK gets the same deadline the finalizer enforces, so it stops sending and
- * reports what it dropped then, instead of draining for its own default thirty seconds.
- */
+/** How long the shutdown flush may hold the instance open. */
 export const SHUTDOWN_FLUSH_TIMEOUT = Duration.seconds(3);
+
+/**
+ * The SDK's own shutdown deadline, a little inside the finalizer's: it stops sending
+ * and reports the events it couldn't deliver before the finalizer gives up and the
+ * process exits. Without one it drains for its default thirty seconds.
+ */
+const SDK_SHUTDOWN_DEADLINE = Duration.subtract(SHUTDOWN_FLUSH_TIMEOUT, Duration.millis(500));
 
 export class PostHogClient extends Context.Service<
   PostHogClient,
@@ -97,7 +101,7 @@ export const make = Effect.gen(function* () {
         catch: (cause) => new PostHogError({ operation: "capture", cause })
       }),
     shutdown: Effect.tryPromise({
-      try: () => client.shutdown(Duration.toMillis(SHUTDOWN_FLUSH_TIMEOUT)),
+      try: () => client.shutdown(Duration.toMillis(SDK_SHUTDOWN_DEADLINE)),
       catch: (cause) => new PostHogError({ operation: "shutdown", cause })
     })
   });
