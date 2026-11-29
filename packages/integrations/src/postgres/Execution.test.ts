@@ -243,6 +243,12 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
     roles,
     cancellations,
     rolePrefix,
+    asleep: asleep(rolePrefix),
+    /** Waits until `count` of this setup's backends sleep in `pg_sleep`. */
+    sleeping: (count: number) =>
+      Effect.gen(function* () {
+        while ((yield* asleep(rolePrefix)) < count) yield* Effect.yieldNow;
+      }),
     change: (changes: Partial<typeof ConnectionStore.PostgresConnection.Type>) => {
       current = { ...current, ...changes };
     },
@@ -254,18 +260,17 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
     }
   };
 });
-const sleeping = Effect.fn("test.awaitSleeping")(function* (
-  count: number,
-  query: string | null = null
-) {
+/**
+ * How many of one setup's backends sleep in `pg_sleep`, by the roles it logs in as. A test that
+ * ends while its backend still sleeps leaves it to its cancellation, which may outlive the test;
+ * it never counts toward another setup's.
+ */
+const asleep = Effect.fn("test.asleep")(function* (rolePrefix: string) {
   const sql = yield* SqlClient.SqlClient;
-  while (true) {
-    const rows = yield* sql<{ count: number }>`SELECT count(*)::int AS count FROM pg_stat_activity
-      WHERE datname = current_database() AND application_name = 'patchy-execution-test' AND wait_event = 'PgSleep'
-        AND (${query}::text IS NULL OR query = ${query})`;
-    if (rows[0]!.count >= count) return;
-    yield* Effect.yieldNow;
-  }
+  const rows = yield* sql<{ count: number }>`SELECT count(*)::int AS count FROM pg_stat_activity
+    WHERE datname = current_database() AND starts_with(usename::text, ${rolePrefix})
+      AND wait_event = 'PgSleep'`;
+  return rows[0]!.count;
 });
 
 it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL execution", (it) => {
@@ -278,7 +283,7 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
       assert.strictEqual(state.decryptions(), keys);
       assert.strictEqual(state.clients.length, 1);
       const running = yield* Effect.forkChild(state.execution.query(input("SELECT pg_sleep(30)")));
-      yield* sleeping(1);
+      yield* state.sleeping(1);
       const entered = yield* Deferred.make<void>();
       state.watch(Deferred.succeed(entered, undefined).pipe(Effect.asVoid));
       let checks = 0;
@@ -418,11 +423,11 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
           statementMs: 100_000,
           maxPerConnection: 1
         });
-        const statement = "SELECT pg_sleep(30) /* queue deadline */";
         const running = yield* deadline.execution
-          .query(input(statement))
+          .query(input("SELECT pg_sleep(30)"))
           .pipe(Effect.flip, Effect.forkChild);
-        yield* sleeping(1, statement);
+        yield* deadline.sleeping(1);
+        const sleeper = (deadline.clients[0] as Pg.Client & { processID: number }).processID;
         const checked = yield* Deferred.make<void>();
         deadline.watch(Deferred.succeed(checked, undefined).pipe(Effect.asVoid));
         const queued = yield* deadline.execution
@@ -439,15 +444,9 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
           });
         }
         for (const client of deadline.clients) assert.isTrue(client.connection.stream.destroyed);
-        const sql = yield* SqlClient.SqlClient;
-        while (true) {
-          const rows = yield* sql<{
-            count: number;
-          }>`SELECT count(*)::int AS count FROM pg_stat_activity
-        WHERE datname = current_database() AND application_name = 'patchy-execution-test' AND wait_event = 'PgSleep' AND query = ${statement}`;
-          if (rows[0]!.count === 0 && deadline.cancellations.length >= 1) break;
+        // The server cancels the sleeping statement: its socket alone being gone wouldn't stop it.
+        while ((yield* deadline.asleep) > 0 || !deadline.cancellations.includes(sleeper))
           yield* Effect.yieldNow;
-        }
       }),
     30_000
   );
@@ -486,7 +485,7 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
         const running = yield* Effect.forEach([1, 2, 3, 4], () =>
           state.execution.query(input("SELECT pg_sleep(30)")).pipe(Effect.forkChild)
         );
-        yield* sleeping(4);
+        yield* state.sleeping(4);
         const checked = yield* Deferred.make<void>();
         state.watch(Deferred.succeed(checked, undefined).pipe(Effect.asVoid));
         const queued = yield* state.execution
@@ -529,7 +528,7 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
       const first = yield* state.execution
         .query(input("SELECT pg_sleep(30)"))
         .pipe(Effect.forkChild);
-      yield* sleeping(1);
+      yield* state.sleeping(1);
       state.change({ id: "conn-second" });
       const second = yield* state.execution
         .query({
@@ -537,7 +536,7 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
           declaration: { ...declaration, id: "conn-second" }
         })
         .pipe(Effect.forkChild);
-      yield* sleeping(2);
+      yield* state.sleeping(2);
       state.change({ id: "conn-third" });
       const checked = yield* Deferred.make<void>();
       state.watch(Deferred.succeed(checked, undefined).pipe(Effect.asVoid));
