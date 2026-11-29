@@ -434,8 +434,15 @@ server output; `pnpm dev logs` displays them.
 For PostHog delivery when running the server by hand, set
 `PATCHY_POSTHOG_API_KEY` securely. `PATCHY_POSTHOG_HOST` defaults to
 `https://us.i.posthog.com` and accepts an HTTP(S) collector URL for local checks.
+A collector there must speak PostHog's capture v1: batches arrive as
+`POST /i/v1/analytics/events` with the key as `Authorization: Bearer <key>`, and
+the answer is a 2xx JSON body with a `results` object (`{"results":{}}` accepts
+every event). One written for the older `/batch/` route needs all three; a 2xx
+without `results` counts as undelivered and is not sent again.
 Business events and wide events share one client and one shutdown flush, bounded
-to three seconds. The worktree runner does not forward these optional settings.
+to three seconds. The SDK stops sending half a second before that, so it can log
+how many events it couldn't deliver before the process exits. The worktree runner
+does not forward these optional settings.
 
 Set `PATCHY_REPLICA` and `PATCHY_DEPLOYMENT_REVISION` in a deployment to identify
 its host and running build. Without them, the server generates a replica id at
@@ -719,7 +726,8 @@ types its properties; the list below follows it.
 
 An event's distinct id is its principal: the user who acted, or `patchy-instance`
 when nobody did, as when the deletion sweep purges a patch. Events create no
-person profile (`$process_person_profile: false`) and use no PostHog groups.
+person profile (the `process_person_profile: false` event option) and use no
+PostHog groups.
 
 Every event carries `companyId`, so company numbers are queries over that
 property. Patch events also carry `patchId` and `ownerUserId`, the owner at the
