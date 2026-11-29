@@ -72,10 +72,14 @@ export const integrationLabels = Object.fromEntries(
     Object.values(table.operations).map((row) => [row.op, table.label])
   )
 );
-const rowsByOp = new Map(integrationRows.map((row) => [row.op, row]));
-/** Unknown prefixed names retain the released family's argument bound. */
+const rowsByOp = new Map<string, IntegrationWireRow>(integrationRows.map((row) => [row.op, row]));
+/**
+ * The limit on an operation's arguments, if it is an integration's. The shell bounds a call before
+ * it checks the operation exists, and released shells bounded by prefix, so an unknown name under
+ * an integration's prefix keeps that integration's limit and is refused exactly as before.
+ */
 export const integrationBodyLimitId = (op: string): IntegrationArgsLimitId | undefined => {
-  const exact = rowsByOp.get(op as IntegrationWireRow["op"]);
+  const exact = rowsByOp.get(op);
   if (exact !== undefined) return exact.argsLimitId;
   const table = integrationWires.find((table) => op.startsWith(`${table.name}.`));
   return table === undefined
