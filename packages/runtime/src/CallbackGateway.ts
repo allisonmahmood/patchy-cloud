@@ -331,6 +331,10 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     });
     if (bytesRefusal !== undefined) return modelCall ? remember(bytesRefusal, 429) : bytesRefusal;
     const integrationHandler = operation?.kind === "integration" ? operation : undefined;
+    // An integration read changes nothing the action's outcome depends on. Staging an attachment
+    // reads from IMAP but creates a temporary Patchy upload, so it is tracked as an effect.
+    const integrationRead = integrationHandler?.access === "read" && !modelCall;
+    const untrackedRead = integrationRead && integrationHandler.tracksEffect !== true;
     // Model handlers are omitted while Models is off. Keep their existing missing-handler reply.
     if (!allowed(capability.kind, request.op, integrationHandler !== undefined || modelCall))
       return remember(
@@ -417,13 +421,8 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         return { ok: true, value: null };
       }
       const handler = operation!;
-      const integrationRead = integrationHandler?.access === "read";
-      // Staging an attachment reads from IMAP but creates a temporary Patchy upload.
       const perform = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        handler.kind === "read" ||
-        capability.kind === "mutation" ||
-        modelCall ||
-        (integrationRead && !integrationHandler.tracksEffect)
+        handler.kind === "read" || capability.kind === "mutation" || modelCall || untrackedRead
           ? effect
           : capabilities.performEffect(capability, effect);
       const now = yield* Clock.currentTimeMillis;
@@ -611,17 +610,10 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             Exit.isFailure(result) &&
             Cause.hasInterrupts(result.cause) &&
             (yield* Effect.result(capabilities.resolve(token, attempt)))._tag === "Failure";
-          const readInterruptedOrTimedOut =
-            integrationRead &&
-            !modelCall &&
-            Exit.isFailure(result) &&
-            (Cause.hasInterrupts(result.cause) ||
-              (Option.isSome(failure) &&
-                !isCapabilityRefused(failure.value) &&
-                failure.value.code === "timeout"));
+          // A read that failed, however it ended, changed nothing.
           const uncertain =
             lost ||
-            (!readInterruptedOrTimedOut &&
+            (!integrationRead &&
               !unsent &&
               Exit.isFailure(result) &&
               (Cause.hasInterrupts(result.cause) ||
@@ -715,19 +707,23 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         capability,
         operationRun,
         !modelCall
-          ? undefined
-          : place !== undefined
-            ? { take: place.handOff, give: place.give }
-            : {
-                take: () => {
-                  if (capability.counters.modelsInFlight >= limits.modelsInFlight) return false;
-                  capability.counters.modelsInFlight++;
-                  return true;
-                },
-                give: () => {
-                  capability.counters.modelsInFlight--;
-                }
-              }
+          ? { untracked: untrackedRead }
+          : {
+              hold:
+                place !== undefined
+                  ? { take: place.handOff, give: place.give }
+                  : {
+                      take: () => {
+                        if (capability.counters.modelsInFlight >= limits.modelsInFlight)
+                          return false;
+                        capability.counters.modelsInFlight++;
+                        return true;
+                      },
+                      give: () => {
+                        capability.counters.modelsInFlight--;
+                      }
+                    }
+            }
       )
     );
     let reply: GuestProtocol.CallbackReply;
