@@ -22,6 +22,7 @@ import {
   GithubConnection,
   GithubSource,
   ImapSource,
+  Models,
   PidgeonSource,
   PostgresSource,
   PostHogSource
@@ -423,16 +424,17 @@ export const saveConnections = Effect.fn("saveConnections")(
   (effect) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(effect))
 );
 
-/** The scenario's OpenAI provider's id, and a role's, stable so a resumed `up` finds them. */
-export const modelsProviderId = (scenario: Scenario) =>
-  `conn_env_${scenario.company.handle}_openai_main`;
+/** The scenario's provider of a type's id, and a role's, stable so a resumed `up` finds them. */
+export const modelsProviderId = (scenario: Scenario, provider: Models.Provider) =>
+  `conn_env_${scenario.company.handle}_${provider}_main`;
 export const modelRoleId = (scenario: Scenario, role: ModelRole) =>
   `conn_env_${scenario.company.handle}_models_${role.handle}`;
 
 /**
- * Saves the scenario's OpenAI provider, with an invented key sealed by the instance's own keys,
- * and each of its model roles on it, the rows the store's connect and create write. A row already
- * saved under its id is left be, so a resumed `up` changes nothing.
+ * Saves the scenario's providers, one `main` of each type its model roles name, with invented keys
+ * sealed by the instance's own keys, and each role on its provider, the rows the store's connect
+ * and create write. A row already saved under its id is left be, so a resumed `up` changes
+ * nothing.
  */
 export const saveModels = Effect.fn("saveModels")(
   function* (scenario: Scenario) {
@@ -443,17 +445,19 @@ export const saveModels = Effect.fn("saveModels")(
     const cryptography = yield* Cryptography.Cryptography;
     const publisher = scenario.people.find((person) => person.key === scenario.publisher)!;
     const { companyId, userId } = ids(scenario, publisher);
-    const providerId = modelsProviderId(scenario);
-    const sealed = yield* keys.encrypt(
-      { companyId, id: providerId, integration: "openai" },
-      Redacted.make(`sk-dev-${yield* cryptography.token(24)}`)
-    );
-    yield* sql`INSERT INTO connections
-      (id, company_id, integration, handle, description, mode, status, display, credentials,
-        key_id, credential_revision, metadata_revision, created_by)
-      VALUES (${providerId}, ${companyId}, 'openai', 'main', '', 'company', 'connected', '{}',
-        ${sealed.credentials}, ${sealed.keyId}, 1, 1, ${userId})
-      ON CONFLICT DO NOTHING`;
+    for (const provider of new Set(roles.map((role) => role.provider ?? "openai"))) {
+      const providerId = modelsProviderId(scenario, provider);
+      const sealed = yield* keys.encrypt(
+        { companyId, id: providerId, integration: provider },
+        Redacted.make(`sk-dev-${yield* cryptography.token(24)}`)
+      );
+      yield* sql`INSERT INTO connections
+        (id, company_id, integration, handle, description, mode, status, display, credentials,
+          key_id, credential_revision, metadata_revision, created_by)
+        VALUES (${providerId}, ${companyId}, ${provider}, 'main', '', 'company', 'connected', '{}',
+          ${sealed.credentials}, ${sealed.keyId}, 1, 1, ${userId})
+        ON CONFLICT DO NOTHING`;
+    }
     for (const role of roles) {
       const id = modelRoleId(scenario, role);
       const inserted = yield* sql`INSERT INTO connections
@@ -464,7 +468,8 @@ export const saveModels = Effect.fn("saveModels")(
         ON CONFLICT DO NOTHING RETURNING id`;
       if (inserted.length === 0) continue;
       yield* sql`INSERT INTO model_roles (connection_id, company_id, kind, provider_id, model)
-        VALUES (${id}, ${companyId}, ${role.kind}, ${providerId}, ${role.model})`;
+        VALUES (${id}, ${companyId}, ${role.kind},
+          ${modelsProviderId(scenario, role.provider ?? "openai")}, ${role.model})`;
       yield* sql`INSERT INTO connection_snapshots
         (company_id, connection_id, integration, revision, snapshot, created_at)
         VALUES (${companyId}, ${id}, 'models', 1,

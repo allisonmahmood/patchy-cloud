@@ -49,15 +49,15 @@ A connection of the `models` integration, what a patch's action will ask a model
 _Avoid_: model (what a provider serves), prompt, agent
 
 **Model provider**:
-The company's key for one model provider, such as OpenAI: a connection of that provider's own integration (`openai`), its key sealed as every connection's credentials are. The store keeps it but never as a connection a builder sees: no listing, detail, offer, page, form, attention view, generation or declaration names one. Shown by its type; the first of a type is `main`, and a second takes a name. Pausing it stops every role on it at once and resuming starts them again; Replace key keeps a paused one paused; deleting one is refused while a role points at it.
+The company's key for one model provider, OpenAI or Anthropic: a connection of that provider's own integration (`openai`, `anthropic`), its key sealed as every connection's credentials are. The store keeps it but never as a connection a builder sees: no listing, detail, offer, page, form, attention view, generation or declaration names one. Shown by its type; the first of a type is `main`, and a second takes a name. Pausing it stops every role on it at once and resuming starts them again; Replace key keeps a paused one paused; deleting one is refused while a role points at it.
 _Avoid_: model connection, API key (what it holds), vendor
 
 **Decision call**:
-`models.decide` on a decision role: fixed questions in, each a `choice` among described options, a `scale` of ordered levels or a `yesNo` statement, and probabilities out, never text. A question the model refused answers `null` while the others answer, and every answer is checked on the host against its question's options or levels and probability bounds. On OpenAI it is one Decisions API request.
+`models.decide` on a decision role: fixed questions in, each a `choice` among described options, a `scale` of ordered levels or a `yesNo` statement, and probabilities out, never text. A question the model refused answers `null` while the others answer, and every answer is checked on the host against its question's options or levels and probability bounds. On OpenAI it is one Decisions API request; Anthropic has no decision endpoint, so no decision role is made or remapped onto it.
 _Avoid_: classification call, prompt
 
 **Text call**:
-`models.generate` on a text role: instructions and input in separate positions, a required `maxOutputTokens` the provider enforces, and a short text out, or a value of a typed `output`'s shape, checked on the host. Patchy decides how it ended from the provider's own answer before anything decodes it: a refusal, a cut-off at `maxOutputTokens` or another stop is never a success. On OpenAI it is one Responses API request.
+`models.generate` on a text role: instructions and input in separate positions, a required `maxOutputTokens` the provider enforces, and a short text out, or a value of a typed `output`'s shape, checked on the host. Patchy decides how it ended from the provider's own answer before anything decodes it: a refusal, a cut-off at `maxOutputTokens` or another stop is never a success. A typed output goes as the provider's own structured output where it documents one for the model, and otherwise as a request for JSON in the instructions, never as a tool. On OpenAI it is one Responses API request, on Anthropic one Messages API request, where `maxOutputTokens` also counts the model's thinking.
 _Avoid_: completion, chat, agent
 
 **Model call**:
@@ -69,7 +69,7 @@ The host's one queue for provider requests: a call waits for a host permit and i
 _Avoid_: rate limiter, fair queue (not built)
 
 **Capability matrix**:
-What each provider can serve per role kind, from its own documentation: endpoint, credentials and the models that can serve it, each row naming its page (`Models.capabilities`). A decision call is sent only to a model it lists, OpenAI's `gpt-6-luna`; a typed text call's models are documented as a lower bound, so the provider's own refusal answers for those. Checking a role's model when it is saved comes with the admin page.
+What each provider can serve per role kind, from its own documentation: endpoint, credentials and the models that can serve it, each row naming its page (`Models.capabilities`). A provider and kind it doesn't hold serve no role: a role of that kind is neither made nor remapped onto that provider. A decision call is sent only to a model it lists, OpenAI's `gpt-6-luna`; OpenAI documents a typed text call's models as a lower bound, so its own refusal answers for those, and Anthropic lists them, so a model off its list is asked for JSON instead. Checking a role's model when it is saved comes with the admin page.
 _Avoid_: support table, compatibility list
 
 **Models switch**:

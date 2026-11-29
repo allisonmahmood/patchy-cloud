@@ -65,8 +65,8 @@ type ObjectSchema = SchemaInput & { toJSON(): { readonly kind: "object" } };
 export interface TextClient {
   /**
    * A value of `output`'s shape: a `t.object(...)` of text, integer, number, boolean, enum,
-   * nullable, object and array fields, all required. First, so a typed request held in a
-   * variable is never taken for a text one.
+   * nullable, object and array fields, all required, and at least one field in every object.
+   * First, so a typed request held in a variable is never taken for a text one.
    */
   generate<const S extends ObjectSchema>(
     request: TextRequest & { readonly output: S }

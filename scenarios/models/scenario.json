@@ -29,7 +29,8 @@
       "handle": "writer",
       "kind": "text",
       "description": "Writes short notes and reply plans about support requests.",
-      "model": "gpt-5-mini"
+      "provider": "anthropic",
+      "model": "claude-haiku-5-5"
     }
   ],
   "patches": [

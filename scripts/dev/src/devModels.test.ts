@@ -1,27 +1,38 @@
 // @effect-diagnostics globalFetch:off -- the test watches the process's own fetch, which a source would use.
 import { assert, it } from "@effect/vitest";
 import { ModelsSource } from "@patchy/integrations";
+import * as FakeModels from "@patchy/integrations/models-fake";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { devModels } from "./devModels.js";
 
-/** Every fetch the process makes while `effect` runs, none of them sent. */
+/**
+ * Every fetch the process makes while `effect` runs, none of them sent. The spy stands in for the
+ * process's fetch and is provided as Effect's `FetchHttpClient.Fetch`, whose default Effect keeps
+ * from the first time it is read: provided, it is never that default, so no later test reads it.
+ */
 const watchingFetch = <A, E>(effect: Effect.Effect<A, E>) =>
   Effect.acquireUseRelease(
     Effect.sync(() => {
       const original = globalThis.fetch;
       const seen: string[] = [];
-      globalThis.fetch = (async (input: string | URL | Request) => {
+      const spy = (async (input: string | URL | Request) => {
         seen.push(String(input instanceof Request ? input.url : input));
         throw new Error("no request may leave");
       }) as typeof fetch;
-      return { original, seen };
+      globalThis.fetch = spy;
+      return { original, seen, spy };
     }),
-    ({ seen }) => Effect.map(effect, (value) => ({ value, seen })),
+    ({ seen, spy }) =>
+      effect.pipe(
+        Effect.provideService(FetchHttpClient.Fetch, spy),
+        Effect.map((value) => ({ value, seen }))
+      ),
     ({ original }) =>
       Effect.sync(() => {
         globalThis.fetch = original;
@@ -37,16 +48,27 @@ const call = (env: Record<string, string>) =>
       beforeSend: Effect.succeed(Redacted.make("sk-stored-key"))
     };
     const generated = yield* Effect.exit(
-      source.generate({ model: "gpt-5-mini" }, { input: "hello", maxOutputTokens: 16 }, dispatch)
+      source.generate(
+        { provider: "openai", model: "gpt-5-mini" },
+        { input: "hello", maxOutputTokens: 16 },
+        dispatch
+      )
+    );
+    const written = yield* Effect.exit(
+      source.generate(
+        { provider: "anthropic", model: "claude-haiku-5-5" },
+        { input: "hello", maxOutputTokens: 16 },
+        dispatch
+      )
     );
     const decided = yield* Effect.exit(
       source.decide(
-        { model: "gpt-6-luna" },
+        { provider: "openai", model: "gpt-6-luna" },
         { input: "hello", questions: { spam: { type: "yesNo", instructions: "It is spam." } } },
         dispatch
       )
     );
-    return { generated, decided, sent: dispatch.attempt.sent };
+    return { generated, written, decided, sent: dispatch.attempt.sent };
   }).pipe(
     Effect.provide(
       devModels.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))))
@@ -58,7 +80,11 @@ it.effect("without the fake's address, a dev instance's model calls go nowhere",
     const { value, seen } = yield* watchingFetch(call({}));
     assert.deepStrictEqual(seen, []);
     assert.isFalse(value.sent);
-    const exits: ReadonlyArray<Exit.Exit<unknown, unknown>> = [value.generated, value.decided];
+    const exits: ReadonlyArray<Exit.Exit<unknown, unknown>> = [
+      value.generated,
+      value.written,
+      value.decided
+    ];
     for (const exit of exits) {
       assert.isTrue(Exit.isFailure(exit));
       if (Exit.isFailure(exit)) assert.include(String(exit.cause), "ModelsUnavailable");
@@ -69,7 +95,7 @@ it.effect("without the fake's address, a dev instance's model calls go nowhere",
 it.effect("with an address off loopback, a dev instance doesn't start its model calls", () =>
   Effect.gen(function* () {
     const { value, seen } = yield* watchingFetch(
-      Effect.exit(call({ PATCHY_DEV_MODELS_URL: "https://api.openai.com/v1" }))
+      Effect.exit(call({ PATCHY_DEV_MODELS_URL: "https://api.openai.com" }))
     );
     assert.deepStrictEqual(seen, []);
     assert.isTrue(Exit.isFailure(value));
@@ -78,8 +104,28 @@ it.effect("with an address off loopback, a dev instance doesn't start its model 
 
 it.effect("with the fake's loopback address, a dev instance calls only that", () =>
   Effect.gen(function* () {
-    const { seen } = yield* watchingFetch(call({ PATCHY_DEV_MODELS_URL: "http://127.0.0.1:9/v1" }));
-    assert.isTrue(seen.length > 0);
-    assert.isTrue(seen.every((url) => url.startsWith("http://127.0.0.1:9/v1/")));
+    const { seen } = yield* watchingFetch(call({ PATCHY_DEV_MODELS_URL: "http://127.0.0.1:9" }));
+    // One request per call, each at its provider's documented path under the loopback origin.
+    assert.deepStrictEqual(seen, [
+      "http://127.0.0.1:9/v1/responses",
+      "http://127.0.0.1:9/v1/messages",
+      "http://127.0.0.1:9/v1/decisions"
+    ]);
   })
+);
+
+it.effect(
+  "with the fake running, a dev instance's Anthropic call answers from its Messages path",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* FakeModels.start();
+      const value = yield* call({ PATCHY_DEV_MODELS_URL: fake.url });
+      assert.isTrue(Exit.isSuccess(value.written), String(value.written));
+      if (Exit.isSuccess(value.written))
+        assert.deepInclude(value.written.value, { text: 'Read 1 words, starting "hello".' });
+      assert.include(
+        fake.entries.map((entry) => entry.path),
+        "/v1/messages"
+      );
+    }).pipe(Effect.scoped)
 );
