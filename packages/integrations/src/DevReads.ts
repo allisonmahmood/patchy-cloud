@@ -161,6 +161,33 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
      * its outcome: rate limited per person, refused while draining, checked before it takes a place and again once it holds one,
      * bounded by the integration deadline. `run` is undefined for an operation dev doesn't read.
      */
+    /** A dev call's `integration` event: one per call, refusals included. */
+    const integrationEvent = (
+      identity: CurrentIdentity["Service"],
+      op: string,
+      startedAt: number,
+      placeWaitMs: number,
+      outcome: "success" | "failure",
+      code?: string
+    ) =>
+      Option.isNone(wide)
+        ? Effect.void
+        : wide.value.withEvent(
+            {
+              type: "integration",
+              companyId: identity.company.id,
+              viewerId: identity.user.id,
+              integration: op.slice(0, op.indexOf(".")),
+              operation: op,
+              access: integrationRows.find((row) => row.op === op)?.access ?? "read",
+              door: "dev",
+              placeWaitMs,
+              startedAt,
+              outcome,
+              ...(code === undefined ? {} : { code })
+            },
+            Effect.void
+          );
     const devCall = Effect.fnUntraced(function* <A>(call: {
       readonly op: string;
       readonly connection: { readonly id: string; readonly handle: string };
@@ -206,7 +233,6 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
         door: "dev" as const
       };
       const sharedAccess = integration === "pidgeon";
-      const access = integrationRows.find((row) => row.op === call.op)?.access ?? "read";
       const wait = { milliseconds: 0 };
       // Attribute the call only to a connection of the token's company: another company's id is
       // neither recorded nor confirmed. A lookup that failed refuses the call once it is logged.
@@ -219,24 +245,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       const correlationId = yield* cryptography.internalId("call");
       const startedAt = yield* Clock.currentTimeMillis;
       const record = (outcome: "success" | "failure", code?: string) =>
-        Option.isNone(wide)
-          ? Effect.void
-          : wide.value.withEvent(
-              {
-                type: "integration",
-                companyId: identity.company.id,
-                viewerId: identity.user.id,
-                integration,
-                operation: call.op,
-                access,
-                door: "dev",
-                placeWaitMs: wait.milliseconds,
-                startedAt,
-                outcome,
-                ...(code === undefined ? {} : { code })
-              },
-              Effect.void
-            );
+        integrationEvent(identity, call.op, startedAt, wait.milliseconds, outcome, code);
       yield* log
         .begin({
           companyId: identity.company.id,
@@ -424,7 +433,19 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       );
       const limitId = runtimeBodyLimitId(input.op);
       const maxBytes = sizes.get(limitId) ?? (yield* ContractLimits.get(limitId));
-      if (byteLength > maxBytes) return yield* new Runtime.TooLarge({ maxBytes, limitId });
+      if (byteLength > maxBytes) {
+        // Refused before it is a dev call, but an operation dev reads is still counted once.
+        if (isLive(input.op))
+          yield* integrationEvent(
+            yield* CurrentIdentity,
+            input.op,
+            yield* Clock.currentTimeMillis,
+            0,
+            "failure",
+            "too_large"
+          );
+        return yield* new Runtime.TooLarge({ maxBytes, limitId });
+      }
       const operation = isLive(input.op) ? runners[input.op] : undefined;
       return yield* devCall({
         op: input.op,

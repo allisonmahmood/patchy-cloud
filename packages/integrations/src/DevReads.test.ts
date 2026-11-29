@@ -986,16 +986,28 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
         yield* call("pidgeon.read", "support", "messages.get", { id: "msg_held" }).pipe(
           Effect.flip
         );
+        // Refused past its argument cap before it is a dev call, and still counted once.
+        const oversized = yield* door({
+          op: "github.listRepos",
+          connection: { id: desks.support.id, handle: desks.support.handle },
+          args: { padding: "x".repeat(registry["runtime.github.bytes"].default + 1) }
+        });
+        assert.strictEqual(oversized.status, 413);
         const recorded = yield* Effect.gen(function* () {
           while (true) {
             const found = integrationEvents
               .slice(before)
               .filter((event) => event.type === "integration" && event.door === "dev");
-            if (found.length >= 2) return found;
+            if (found.length >= 3) return found;
             yield* Effect.sleep("10 millis");
           }
         }).pipe(Effect.timeout("1 second"));
-        assert.lengthOf(recorded, 2);
+        assert.lengthOf(recorded, 3);
+        assert.deepInclude(recorded[2], {
+          operation: "github.listRepos",
+          outcome: "failure",
+          code: "too_large"
+        });
         assert.deepInclude(recorded[0], {
           type: "integration",
           integration: "pidgeon",
