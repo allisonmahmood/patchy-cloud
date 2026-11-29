@@ -775,7 +775,6 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
     readonly audience?: AudienceChoice;
     /** The live patches that save would cut off, to submit again past. */
     readonly cutOff?: ReadonlyArray<string>;
-    readonly lostReach?: ConnectionStore.ConnectionLosesReach;
   } = {}
 ) {
   if (action === "description")
@@ -788,25 +787,6 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
   // Disconnect is offered only while nothing declares the connection; a stale link says why.
   if (action === "delete" && view.declared)
     return yield* connectionPage(viewer, id, "settings", inUse(view), { loaded });
-  if (action === "rotate" && form.lostReach !== undefined) {
-    const loss = form.lostReach;
-    const overlay = View.renderDialog({
-      connection: view,
-      action,
-      actions: page.actions,
-      form: {
-        title: "The new key would reach less",
-        consequence: "Your current key is still active. Patchy checks access again before saving.",
-        fields: View.replacementReview(loss),
-        submit: "Replace anyway"
-      }
-    });
-    return yield* connectionPage(viewer, id, "settings", undefined, {
-      overlay,
-      loaded,
-      status: loss.status
-    });
-  }
   if (action === "audience") {
     const teams = yield* teamsOf(viewer);
     const chosen =
@@ -1272,7 +1252,11 @@ const act = Effect.fn("ConnectionPage.act")(function* (
   }).pipe(
     Effect.catch((error) =>
       error._tag === "ConnectionLosesReach"
-        ? confirmationPage(viewer, id, "rotate", { lostReach: error })
+        ? Effect.map(pageConnection(viewer, id), (connection): Page => ({
+            ...View.replacementReview(connection, error),
+            title: "Replace key",
+            status: error.status
+          }))
         : refused(
             error._tag === "SchemaError"
               ? incomplete

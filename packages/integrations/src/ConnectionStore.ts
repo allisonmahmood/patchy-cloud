@@ -437,7 +437,7 @@ export class ConnectionLosesReach extends Schema.TaggedError<ConnectionLosesReac
     after: ReachItems,
     missing: ReachItems,
     patches: Schema.Array(Schema.String),
-    confirmation: Schema.String
+    confirmation: Schema.Redacted(Schema.String, { disallowJsonEncode: true })
   }
 ) {
   readonly code = "connection_loses_reach";
@@ -449,7 +449,7 @@ export class ConnectionLosesReach extends Schema.TaggedError<ConnectionLosesReac
 
 export class InvalidReplacementConfirmation extends Schema.TaggedError<InvalidReplacementConfirmation>()(
   "InvalidReplacementConfirmation",
-  {}
+  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect(), { disallowJsonEncode: true })) }
 ) {
   readonly code = "invalid_replacement_confirmation";
   readonly status = 422;

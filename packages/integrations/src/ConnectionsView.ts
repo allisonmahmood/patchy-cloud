@@ -15,6 +15,7 @@ import {
   escapeHtml,
   facts,
   field,
+  flowPage,
   idFor,
   indexPage,
   input,
@@ -39,7 +40,8 @@ import {
   tellPatchyHref
 } from "@patchy/core";
 import type { RuntimeLog } from "@patchy/runtime";
-import type { Usage } from "./ConnectionStore.js";
+import * as Redacted from "effect/Redacted";
+import type { ConnectionLosesReach, Usage } from "./ConnectionStore.js";
 import * as Fields from "./Fields.js";
 
 /**
@@ -1107,13 +1109,11 @@ export const cutOffWarning = (patches: ReadonlyArray<string>) =>
   });
 
 /** Compare the current and discovered reach before the admin chooses to replace a key. */
-export const replacementReview = (loss: {
-  readonly before: ReadonlyArray<{ readonly name: string }>;
-  readonly after: ReadonlyArray<{ readonly name: string }>;
-  readonly missing: ReadonlyArray<{ readonly name: string }>;
-  readonly patches: ReadonlyArray<string>;
-  readonly confirmation: string;
-}) => {
+export const replacementReview = (
+  connection: { readonly id: string; readonly integration: string; readonly handle: string },
+  loss: ConnectionLosesReach
+): Template => {
+  const back = connectionPath(connection.id, "settings");
   const items = (names: ReadonlyArray<string>) =>
     names.length === 0
       ? '<p class="meta">None.</p>'
@@ -1121,17 +1121,38 @@ export const replacementReview = (loss: {
           names.map((name) => row({ name })),
           true
         );
-  return `<div tabindex="-1" autofocus>${noticeBox({
+  const lost = noticeBox({
     tone: "warning",
     title: "Access the new key would lose",
     body: items(loss.missing.map(({ name }) => name))
-  })}</div>${table({
-    label: "Access before and after replacement",
-    columns: [{ label: "Current key" }, { label: "New key" }],
-    rows: [[items(loss.before.map(({ name }) => name)), items(loss.after.map(({ name }) => name))]]
-  })}<p class="prose"><strong>Patches that may be affected</strong></p>${items(
-    loss.patches
-  )}<input type="hidden" name="confirmation" value="${escapeAttribute(loss.confirmation)}">`;
+  });
+  return flowPage({
+    parent: { label: `${connection.integration}/${connection.handle}`, href: back },
+    title: "The new key would reach less",
+    form: {
+      action: connectionPath(connection.id, "rotate"),
+      fields: `<input type="hidden" name="confirmation" value="${escapeAttribute(Redacted.value(loss.confirmation))}">`
+    },
+    sections: [
+      {
+        title: "Access before and after replacement",
+        body: `<p class="prose">Your current key is still active. Patchy checks access again before saving.</p>${table(
+          {
+            label: "Access before and after replacement",
+            columns: [{ label: "Current key" }, { label: "New key" }],
+            rows: [
+              [
+                items(loss.before.map(({ name }) => name)),
+                `${items(loss.after.map(({ name }) => name))}${lost}`
+              ]
+            ]
+          }
+        )}`
+      }
+    ],
+    outcome: `<p class="prose"><strong>Patches that may be affected</strong></p>${items(loss.patches)}`,
+    submit: `${button("Replace anyway", { kind: "primary", pendingLabel: "Checking access…" })}${linkButton("Cancel", back, { kind: "quiet" })}`
+  });
 };
 
 export type Confirmation =

@@ -8,7 +8,8 @@ import type * as CredentialKeys from "./CredentialKeys.js";
 const Payload = Schema.Struct({
   key: Schema.String,
   missing: Schema.Array(Schema.String),
-  expires: Schema.Int
+  expires: Schema.Int,
+  credentialRevision: Schema.Int
 });
 export type Confirmation = typeof Payload.Type;
 const Codec = Schema.fromJsonString(Payload);
@@ -27,7 +28,7 @@ export const seal = Effect.fn("Replacement.seal")(function* (
   value: Confirmation
 ) {
   const encrypted = yield* keys.encrypt(identity, Redacted.make(encode(value)), "replacement");
-  return `${encrypted.keyId}.${encrypted.credentials}`;
+  return Redacted.make(`${encrypted.keyId}.${encrypted.credentials}`);
 });
 
 export const open = Effect.fn("Replacement.open")(function* (
@@ -41,7 +42,7 @@ export const open = Effect.fn("Replacement.open")(function* (
     return yield* new InvalidReplacementConfirmation({});
   const value = yield* keys.decrypt(identity, { keyId, credentials }, "replacement").pipe(
     Effect.flatMap((plaintext) => decode(Redacted.value(plaintext))),
-    Effect.mapError(() => new InvalidReplacementConfirmation({}))
+    Effect.mapError((cause) => new InvalidReplacementConfirmation({ cause: Redacted.make(cause) }))
   );
   yield* checkExpiry(value);
   return value;

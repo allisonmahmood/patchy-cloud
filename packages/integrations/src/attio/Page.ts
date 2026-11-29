@@ -23,8 +23,10 @@ export const logged =
   "Each call keeps the object or list it read and how many rows came back; filters, ids, values and records are never logged.";
 export const actions: View.Actions = { refresh: "Refresh workspace", rotate: "Replace key" };
 export const results = {
-  "rotate-confirmed":
-    "Key replaced. To restore access, grant it to the key in Attio and choose Refresh, or replace the key again.",
+  "rotate-confirmed": (connection: ConnectionStore.Connection) =>
+    connection.status === "connected"
+      ? "Key replaced. To restore access, grant it to the key in Attio and choose Refresh, or replace the key again."
+      : "Key replaced. The connection is still paused. To restore access, grant it to the key in Attio, then resume the connection and choose Refresh. You can also replace the key again.",
   connect: "Attio connected and its workspace discovered.",
   rotate: (connection: ConnectionStore.Connection) =>
     connection.status === "connected"

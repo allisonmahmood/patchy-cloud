@@ -207,6 +207,8 @@ it.layer(services(PidgeonTest.canned().layer, attio.layer))("Attio connection pa
           assert.include(html, "Pipeline (list)");
           assert.include(html, "Current key");
           assert.include(html, "New key");
+          assert.include(html, 'data-pending="Checking access…"');
+          assert.notInclude(html, 'id="connection-dialog"');
           assert.include(html, "deal-desk");
           assert.include(html, "Replace anyway");
           assert.notInclude(html, token);
@@ -241,26 +243,35 @@ it.layer(services(PidgeonTest.canned().layer, attio.layer))("Attio connection pa
           objects: smaller.workspace.objects.filter(({ slug }) => slug !== "deals")
         }
       });
+      yield* TestClock.adjust("1 minute");
       const second = yield* review(yield* submit({ confirmation: first.confirmation }));
       assert.include(second.html, "Deals (object)");
       assert.deepEqual(yield* get(), before);
 
-      yield* TestClock.adjust("5 minutes");
+      yield* TestClock.adjust("4 minutes");
       const expired = yield* submit({ confirmation: second.confirmation });
       assert.strictEqual(expired.status, 422);
       assert.include(yield* Effect.promise(() => expired.text()), "Paste the replacement key");
       assert.deepEqual(yield* get(), before);
 
+      const paused = yield* store.disconnect({
+        companyId: owner.company.id,
+        userId: owner.user.id,
+        id
+      });
       const fresh = yield* review(yield* submit({ key: token }));
       const replaced = yield* submit({ confirmation: fresh.confirmation });
       assert.strictEqual(replaced.headers.get("location"), `${path}?result=rotate-confirmed`);
       const overview = yield* follow(replaced, owner.user);
-      assert.include(overview.html, "grant it to the key in Attio");
+      assert.include(overview.html, "then resume the connection and choose Refresh");
       const after = yield* get();
-      assert.strictEqual(after.credentialRevision, before.credentialRevision + 1);
+      assert.strictEqual(after.credentialRevision, paused.credentialRevision + 1);
+      assert.strictEqual(after.status, "disconnected");
       assert.strictEqual(after.metadataRevision, before.metadataRevision + 1);
       assert(after.integration === "attio");
       assert.strictEqual(after.display.keyHint, "…zzzz");
+      assert.strictEqual((yield* submit({ confirmation: fresh.confirmation })).status, 422);
+      assert.deepEqual(yield* get(), after);
     })
   );
 

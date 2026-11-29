@@ -73,7 +73,7 @@ import * as PostHogSource from "./posthog/Source.js";
 import * as PidgeonKeys from "./pidgeon/Keys.js";
 import * as PidgeonLedger from "./pidgeon/Ledger.js";
 import * as PidgeonSource from "./pidgeon/Source.js";
-import { attio as attioDefinition } from "./attio/index.js";
+import { reaches as attioReaches } from "./attio/index.js";
 import * as Replacement from "./Replacement.js";
 import * as AttioSource from "./attio/Source.js";
 import * as ImapSource from "./imap/Source.js";
@@ -1060,37 +1060,6 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       );
     });
 
-    const guardReplacement = Effect.fn("ConnectionStore.guardReplacement")(function* <S>(
-      input: Identity,
-      current: StoredConnection,
-      credentials: Redacted.Redacted<string>,
-      beforeSnapshot: S,
-      afterSnapshot: S,
-      reaches: (snapshot: S) => ReadonlyArray<import("./definition.js").ReachItem>,
-      confirmed: Replacement.Confirmation | undefined
-    ) {
-      if (confirmed !== undefined) yield* Replacement.checkExpiry(confirmed);
-      const before = reaches(beforeSnapshot);
-      const after = reaches(afterSnapshot);
-      const afterIds = new Set(after.map(({ id }) => id));
-      const missing = before.filter(({ id }) => !afterIds.has(id));
-      const allowed = new Set(confirmed?.missing);
-      if (missing.every(({ id }) => allowed.has(id))) return;
-      const patches = (yield* liveOwners(input)).map(({ name }) => name);
-      const confirmation = yield* Replacement.seal(keys, current, {
-        key: Redacted.value(credentials),
-        missing: missing.map(({ id }) => id),
-        expires: confirmed?.expires ?? (yield* Clock.currentTimeMillis) + Replacement.lifetime
-      });
-      return yield* new ConnectionStore.ConnectionLosesReach({
-        before,
-        after,
-        missing,
-        patches,
-        confirmation
-      });
-    });
-
     /** Replace key: the new key's check and discovery, saved together or not at all. */
     const attioReplace = Effect.fn("ConnectionStore.attioReplace")(function* (
       input: CredentialsInput,
@@ -1105,15 +1074,28 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       yield* sameWorkspace(current, self);
       const previous = yield* snapshot(input.companyId, input.id, current.metadataRevision);
       if (previous.integration !== "attio") return yield* new ConnectionChanged({});
-      yield* guardReplacement(
-        input,
-        current,
-        input.credentials,
-        previous.snapshot,
-        discovered,
-        attioDefinition.reaches,
-        confirmed
-      );
+      if (confirmed !== undefined) yield* Replacement.checkExpiry(confirmed);
+      const before = attioReaches(previous.snapshot);
+      const after = attioReaches(discovered);
+      const afterIds = new Set(after.map(({ id }) => id));
+      const missing = before.filter(({ id }) => !afterIds.has(id));
+      const allowed = new Set(confirmed?.missing);
+      if (missing.some(({ id }) => !allowed.has(id))) {
+        const patches = (yield* liveOwners(input)).map(({ name }) => name);
+        const confirmation = yield* Replacement.seal(keys, current, {
+          key: Redacted.value(input.credentials),
+          missing: missing.map(({ id }) => id),
+          expires: confirmed?.expires ?? (yield* Clock.currentTimeMillis) + Replacement.lifetime,
+          credentialRevision: current.credentialRevision
+        });
+        return yield* new ConnectionStore.ConnectionLosesReach({
+          before,
+          after,
+          missing,
+          patches,
+          confirmation
+        });
+      }
       const encrypted = yield* keys.encrypt(
         current,
         AttioSource.credentials({
@@ -1923,6 +1905,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           if (current.integration !== "attio")
             return yield* new ConnectionStore.InvalidReplacementConfirmation({});
           const confirmed = yield* Replacement.open(keys, current, input.confirmation);
+          if (confirmed.credentialRevision !== current.credentialRevision)
+            return yield* new ConnectionStore.InvalidReplacementConfirmation({});
           const { companyId, userId, id } = input;
           return yield* attioReplace(
             { companyId, userId, id, credentials: Redacted.make(confirmed.key) },
