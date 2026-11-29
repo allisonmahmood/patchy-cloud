@@ -301,6 +301,39 @@ test("a short label holds room for its pending one, so pressing it moves nothing
   expect(pressed).toEqual({ label: "Testing…", same: true });
 });
 
+test("a pressed menu item says its pending label, is named by it, shows progress and takes no second", async ({
+  page,
+  instance
+}) => {
+  // No content: the page stays as it is, its item still pending.
+  await page.route(`${instance.origin}/~ui/flow`, (route) =>
+    route.request().method() === "POST" ? route.fulfill({ status: 204 }) : route.fallback()
+  );
+  await page.goto(`${instance.origin}/~ui`);
+  await page.getByRole("button", { name: "Actions for Kudos" }).click();
+  const item = page.locator("#menu-g-kudos button[data-pending]");
+  await expect(item).toHaveAccessibleName("Refresh, Kudos");
+  const pressed = await item.evaluate((button: HTMLButtonElement) => {
+    const sent: Array<boolean> = [];
+    document.addEventListener("submit", (event) => sent.push(!event.defaultPrevented));
+    button.click();
+    const look = {
+      label: button.textContent,
+      disabled: button.getAttribute("aria-disabled"),
+      cursor: getComputedStyle(button).cursor
+    };
+    button.click();
+    return { ...look, sent };
+  });
+  expect(pressed).toEqual({
+    label: "Refreshing…",
+    disabled: "true",
+    cursor: "progress",
+    sent: [true, false]
+  });
+  await expect(item).toHaveAccessibleName("Refreshing…, Kudos");
+});
+
 test("without script, a dialog is the page, its close is a link, and secrets stay masked", async ({
   browser,
   instance

@@ -528,6 +528,13 @@ const modelField = (spec: {
   readonly submitted: Fields.Submitted;
   readonly notice: View.Notice | undefined;
   readonly models?: Suggestions | undefined;
+  /**
+   * The dialog offers more than one kind, as Add role does before its kind is chosen: each model
+   * then says which it was listed for in its native label, "openai/gpt-5-mini · Text", whatever
+   * came back, since the page has no script to follow the choice. The label starts with the id,
+   * since Firefox shows and filters on the label in place of the value.
+   */
+  readonly kinds?: number;
 }) => {
   const words =
     spec.provider === undefined ? { label: "Model" } : ProviderPage.pages[spec.provider].model;
@@ -536,11 +543,7 @@ const modelField = (spec: {
     .join(" ");
   const error = Fields.errorAt("model", spec.notice);
   const suggested = spec.models?.models ?? [];
-  // Offered for more than one kind, as Add role is before its kind is chosen, each model says
-  // which it was listed for in its native label, "openai/gpt-5-mini · Text": the page has no
-  // script to follow the choice. The label starts with the id, since Firefox shows and filters on
-  // the label in place of the value.
-  const labelled = new Set(suggested.flatMap((model) => model.kinds)).size > 1;
+  const labelled = (spec.kinds ?? 1) > 1;
   return `${field({
     id: "role-model",
     label: words.label,
@@ -689,7 +692,8 @@ export const addRole = (input: {
         decision: kinds.includes("decision"),
         submitted,
         notice,
-        models: input.models
+        models: input.models,
+        kinds: kinds.length
       }
     )}${access({
       company: input.company,
