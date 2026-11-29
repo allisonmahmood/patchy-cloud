@@ -1,0 +1,688 @@
+/**
+ * Azure OpenAI's adapter against answers in the shapes Microsoft's documentation gives: the final
+ * request it sends to a resource's v1 API, how each answer ends, every refusal in Patchy's codes,
+ * and the fake provider's Azure path through the real fetch.
+ */
+import { assert, describe, it } from "@effect/vitest";
+import type { HandlerSchema, ModelsGenerateArgs } from "@patchy/api";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Redacted from "effect/Redacted";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as Errors from "./Errors.js";
+import * as Fake from "./Fake.js";
+import * as Models from "./Models.js";
+import * as Source from "./Source.js";
+
+/** What reached the network: the final outbound request, as the provider would see it. */
+interface Sent {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: Record<string, unknown>;
+}
+
+const KEY = "azure-key-marker-5d1e";
+const RESOURCE = "juniper-ai";
+const CREDENTIALS = Models.azureCredentials({ resource: RESOURCE, key: KEY });
+const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", ...headers }
+  });
+/** Usage as the v1 reference documents it, with its detail objects. */
+const documentedUsage = (input: number, output: number) => ({
+  input_tokens: input,
+  input_tokens_details: { cached_tokens: 0 },
+  output_tokens: output,
+  output_tokens_details: { reasoning_tokens: 0 },
+  total_tokens: input + output
+});
+/** One of Azure's guardrail results, as the Responses API's `content_filters` holds it. */
+const guardrail = (source: "prompt" | "completion", blocked = false) => ({
+  source_type: source,
+  blocked,
+  content_filter_results: {
+    hate: { filtered: blocked, severity: blocked ? "high" : "safe" },
+    self_harm: { filtered: false, severity: "safe" },
+    sexual: { filtered: false, severity: "safe" },
+    violence: { filtered: false, severity: "safe" },
+    jailbreak: { detected: false, filtered: false },
+    task_adherence: { detected: false, filtered: false }
+  },
+  content_filter_offsets: { check_offset: 0, start_offset: 0, end_offset: 0 }
+});
+/** A completed Responses answer as the v1 reference documents one, whose message holds `parts`. */
+const responses = (
+  parts: ReadonlyArray<Record<string, unknown>>,
+  extra: Record<string, unknown> = {}
+) => ({
+  id: "resp_1",
+  object: "response",
+  created_at: 1741476542,
+  status: "completed",
+  completed_at: 1741476543,
+  error: null,
+  incomplete_details: null,
+  instructions: null,
+  max_output_tokens: 200,
+  model: "gpt-5-mini",
+  output: [
+    { type: "message", id: "msg_1", role: "assistant", status: "completed", content: parts }
+  ],
+  parallel_tool_calls: true,
+  text: { format: { type: "text" } },
+  tool_choice: "auto",
+  tools: [],
+  truncation: "disabled",
+  usage: documentedUsage(12, 7),
+  content_filters: [guardrail("prompt"), guardrail("completion")],
+  ...extra
+});
+const textPart = (text: string) => ({
+  type: "output_text",
+  text,
+  annotations: [],
+  logprobs: []
+});
+/** Azure's error body, `{ error: { code, message } }`, as its guide shows a blocked input's. */
+const error = (code: string | null, message: string) => ({ error: { code, message } });
+
+/** A provider that answers each request with `answer`, or never answers. */
+const provider = (answer: (sent: Sent) => Response | "hang") => {
+  const sent: Sent[] = [];
+  const client = HttpClient.make((request, url) =>
+    Effect.gen(function* () {
+      const body =
+        request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "{}";
+      const call: Sent = {
+        url: url.href,
+        method: request.method,
+        headers: Object.fromEntries(Object.entries(request.headers)),
+        body: JSON.parse(body)
+      };
+      sent.push(call);
+      const reply = answer(call);
+      if (reply === "hang") return yield* Effect.never;
+      return HttpClientResponse.fromWeb(request, reply);
+    })
+  );
+  return { sent, source: Source.make.pipe(Effect.provideService(HttpClient.HttpClient, client)) };
+};
+
+/** A role's model on Azure is its deployment's name, which the admin chose. */
+const target: Source.Target = { provider: "azure-openai", model: "juniper-writer" };
+const dispatch = (
+  deadlineMs = 60_000,
+  beforeSend: Effect.Effect<Redacted.Redacted<string>, Errors.CallError> = Effect.succeed(
+    CREDENTIALS
+  )
+) =>
+  Effect.map(Clock.currentTimeMillis, (now) => ({
+    deadline: now + deadlineMs,
+    attempt: { sent: false } as Source.Attempt,
+    beforeSend
+  }));
+const generateArgs = (
+  args: Partial<typeof ModelsGenerateArgs.Type> = {}
+): typeof ModelsGenerateArgs.Type => ({
+  instructions: "Summarise the request.",
+  input: "The printer on floor 2 is out of toner.",
+  maxOutputTokens: 200,
+  ...args
+});
+const failed = <A, E>(exit: Exit.Exit<A, E>): E => {
+  if (Exit.isSuccess(exit)) throw new Error("expected a failure");
+  const reason = exit.cause.reasons.find((item) => item._tag === "Fail");
+  if (reason === undefined || reason._tag !== "Fail") throw new Error("expected a typed failure");
+  return reason.error;
+};
+/**
+ * Every header the resource receives, and nothing else: the selected key in `api-key`, no
+ * `authorization`, no trace context, no organisation or project.
+ */
+const assertHeaders = (sent: Sent) => {
+  const { "content-length": length, ...named } = sent.headers;
+  assert.deepStrictEqual(named, {
+    accept: "application/json",
+    "api-key": KEY,
+    "content-type": "application/json"
+  });
+  assert.strictEqual(
+    Number(length),
+    new TextEncoder().encode(JSON.stringify(sent.body)).byteLength
+  );
+};
+const input = [
+  { role: "system", content: [{ type: "input_text", text: "Summarise the request." }] },
+  {
+    role: "user",
+    content: [{ type: "input_text", text: "The printer on floor 2 is out of toner." }]
+  }
+];
+const typed = {
+  kind: "object",
+  fields: {
+    team: { kind: "enum", values: ["billing", "technical"] },
+    summary: { kind: "text" },
+    tags: { kind: "array", element: { kind: "text" } }
+  }
+} as const;
+/** An output of `count` text fields at its root. */
+const fieldsOutput = (count: number): HandlerSchema => ({
+  kind: "object",
+  fields: Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, { kind: "text" }]))
+});
+
+describe("Azure OpenAI text calls", () => {
+  it.effect(
+    "sends one Responses request to the resource's v1 API with the key in api-key alone and nothing to keep or continue",
+    () =>
+      Effect.gen(function* () {
+        const fake = provider(() => json(responses([textPart("Order toner for floor 2.")])));
+        const source = yield* fake.source;
+        const call = yield* dispatch();
+        const answer = yield* source.generate(target, generateArgs(), call);
+        assert.deepStrictEqual(answer, {
+          text: "Order toner for floor 2.",
+          usage: { inputTokens: 12, outputTokens: 7 }
+        });
+        assert.isTrue(call.attempt.sent);
+        assert.strictEqual(fake.sent.length, 1);
+        const [request] = fake.sent;
+        // The resource's own address from its name, the v1 path, and no `api-version`.
+        assert.strictEqual(
+          request!.url,
+          `https://${RESOURCE}.openai.azure.com/openai/v1/responses`
+        );
+        assert.strictEqual(request!.method, "POST");
+        assertHeaders(request!);
+        // The whole body: the deployment as the model, no storage directive, previous response,
+        // tool, conversation or reasoning state; instructions and input in separate positions.
+        assert.deepStrictEqual(request!.body, {
+          model: "juniper-writer",
+          max_output_tokens: 200,
+          input
+        });
+      })
+  );
+
+  it.effect("asks for a typed output through Azure's structured outputs and checks it", () =>
+    Effect.gen(function* () {
+      const fake = provider(() =>
+        json(
+          responses([
+            textPart(JSON.stringify({ team: "billing", summary: "Refund", tags: ["charge"] }))
+          ])
+        )
+      );
+      const source = yield* fake.source;
+      const answer = yield* source.generate(
+        target,
+        generateArgs({ output: typed }),
+        yield* dispatch()
+      );
+      assert.deepStrictEqual(answer, {
+        value: { team: "billing", summary: "Refund", tags: ["charge"] },
+        usage: { inputTokens: 12, outputTokens: 7 }
+      });
+      assertHeaders(fake.sent[0]!);
+      // The whole body, the schema in `text.format` as the guide shows: no tool, nothing to keep.
+      assert.deepStrictEqual(fake.sent[0]!.body, {
+        model: "juniper-writer",
+        max_output_tokens: 200,
+        input,
+        text: {
+          format: {
+            type: "json_schema",
+            name: "output",
+            description: "Response with a JSON object",
+            schema: {
+              type: "object",
+              properties: {
+                team: { type: "string", enum: ["billing", "technical"] },
+                summary: { type: "string" },
+                tags: { type: "array", items: { type: "string" } }
+              },
+              required: ["team", "summary", "tags"],
+              additionalProperties: false
+            },
+            strict: true
+          }
+        }
+      });
+    })
+  );
+
+  it.effect(
+    "refuses a typed output past Azure's 100 object properties with nothing sent, and sends one at 100",
+    () =>
+      Effect.gen(function* () {
+        const fake = provider(() => json(responses([textPart("{}")])));
+        const source = yield* fake.source;
+        const nested: HandlerSchema = {
+          kind: "object",
+          fields: {
+            ...(fieldsOutput(60) as { fields: Record<string, HandlerSchema> }).fields,
+            more: {
+              kind: "array",
+              element: { kind: "nullable", value: fieldsOutput(40) }
+            }
+          }
+        };
+        for (const output of [fieldsOutput(101), nested]) {
+          const refused = failed(
+            yield* Effect.exit(source.generate(target, generateArgs({ output }), yield* dispatch()))
+          );
+          assert.strictEqual(refused.code, "invalid_request");
+          assert.deepStrictEqual(refused.details, { sent: false, reason: "output" });
+          assert.include(refused.message, "100");
+        }
+        assert.strictEqual(fake.sent.length, 0);
+        // Exactly at the limit it goes, natively.
+        yield* Effect.exit(
+          source.generate(target, generateArgs({ output: fieldsOutput(100) }), yield* dispatch())
+        );
+        assert.strictEqual(fake.sent.length, 1);
+        assert.deepInclude(
+          (fake.sent[0]!.body.text as { format: Record<string, unknown> }).format,
+          { type: "json_schema", strict: true }
+        );
+      })
+  );
+
+  it.effect("finishes each way the answer and its guardrail results say, before any decode", () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<
+        readonly [string, Record<string, unknown>, typeof ModelsGenerateArgs.Type, string]
+      > = [
+        // A valid-looking partial output is still a cut-off.
+        [
+          "partial",
+          responses([textPart("Order toner for")], {
+            status: "incomplete",
+            incomplete_details: { reason: "max_output_tokens" }
+          }),
+          generateArgs(),
+          "output_truncated"
+        ],
+        [
+          "typed partial",
+          responses([textPart(JSON.stringify({ team: "billing", summary: "R", tags: [] }))], {
+            status: "incomplete",
+            incomplete_details: { reason: "max_output_tokens" }
+          }),
+          generateArgs({ output: typed }),
+          "output_truncated"
+        ],
+        // A refusal that carries text is a refusal.
+        [
+          "refusal with text",
+          responses([textPart("Sure, "), { type: "refusal", refusal: "I can't help with that." }]),
+          generateArgs(),
+          "model_refused"
+        ],
+        // A guardrail that blocks the output stops it for its content.
+        [
+          "filtered",
+          responses([textPart("Partial")], {
+            status: "incomplete",
+            incomplete_details: { reason: "content_filter" },
+            content_filters: [guardrail("prompt"), guardrail("completion", true)]
+          }),
+          generateArgs(),
+          "model_refused"
+        ],
+        // A guardrail result that says blocked is a refusal, whatever the status says.
+        [
+          "blocked though completed",
+          responses([textPart("Here it is.")], {
+            content_filters: [guardrail("prompt"), guardrail("completion", true)]
+          }),
+          generateArgs(),
+          "model_refused"
+        ],
+        [
+          "malformed typed",
+          responses([textPart("{ not json")]),
+          generateArgs({ output: typed }),
+          "shape_mismatch"
+        ],
+        [
+          "empty typed",
+          responses([textPart("")]),
+          generateArgs({ output: typed }),
+          "shape_mismatch"
+        ],
+        [
+          "wrong shape",
+          responses([textPart(JSON.stringify({ team: "sales", summary: "x", tags: [] }))]),
+          generateArgs({ output: typed }),
+          "shape_mismatch"
+        ],
+        [
+          "failed",
+          responses([], {
+            status: "failed",
+            error: { code: "server_error", message: "The server had an error processing it." }
+          }),
+          generateArgs(),
+          "source_unavailable"
+        ]
+      ];
+      for (const [name, body, args, code] of cases) {
+        const fake = provider(() => json(body));
+        const source = yield* fake.source;
+        const call = yield* dispatch();
+        const ended = failed(yield* Effect.exit(source.generate(target, args, call)));
+        assert.strictEqual(ended.code, code, name);
+        assert.isTrue(call.attempt.sent, name);
+        assert.deepStrictEqual(
+          call.attempt.usage,
+          { inputTokens: 12, outputTokens: 7 },
+          `${name} keeps usage`
+        );
+      }
+    })
+  );
+
+  it.effect(
+    "reads usage as unknown when the answer has none, and succeeds exactly at the cap",
+    () =>
+      Effect.gen(function* () {
+        const missing = provider(() => json(responses([textPart("Hi")], { usage: undefined })));
+        const answer = yield* (yield* missing.source).generate(
+          target,
+          generateArgs(),
+          yield* dispatch()
+        );
+        assert.deepStrictEqual(answer, {
+          text: "Hi",
+          usage: { inputTokens: null, outputTokens: null }
+        });
+        const capped = provider(() =>
+          json(responses([textPart("Exactly")], { usage: documentedUsage(3, 16) }))
+        );
+        const atCap = yield* (yield* capped.source).generate(
+          target,
+          generateArgs({ maxOutputTokens: 16 }),
+          yield* dispatch()
+        );
+        assert.deepStrictEqual(atCap, {
+          text: "Exactly",
+          usage: { inputTokens: 3, outputTokens: 16 }
+        });
+      })
+  );
+
+  it.effect("refuses a decision with nothing sent: Azure's v1 API has no decision endpoint", () =>
+    Effect.gen(function* () {
+      const fake = provider(() => json(responses([textPart("Hi")])));
+      const source = yield* fake.source;
+      const call = yield* dispatch();
+      const refused = failed(
+        yield* Effect.exit(
+          source.decide(
+            { provider: "azure-openai", model: "gpt-6-luna" },
+            { input: "hello", questions: { spam: { type: "yesNo", instructions: "It is spam." } } },
+            call
+          )
+        )
+      );
+      assert.strictEqual(refused.code, "source_unavailable");
+      assert.deepStrictEqual(refused.details, { sent: false, reason: "model" });
+      assert.isFalse(call.attempt.sent);
+      assert.strictEqual(fake.sent.length, 0);
+    })
+  );
+});
+
+describe("Azure OpenAI refusals", () => {
+  it.effect("maps each HTTP refusal to Patchy's codes, one request each", () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<
+        readonly [string, Response, string, Record<string, unknown>, number | undefined]
+      > = [
+        // A guardrail that blocks the input, as the Responses guide shows it.
+        [
+          "blocked input",
+          json(
+            error(
+              "content_filter",
+              "The response was filtered due to the prompt triggering content management policy."
+            ),
+            400
+          ),
+          "model_refused",
+          { sent: true },
+          undefined
+        ],
+        // The same, in the flat shape the v1 reference's error table gives.
+        [
+          "blocked input, flat",
+          json({ code: "content_filter", message: "The response was filtered." }, 400),
+          "model_refused",
+          { sent: true },
+          undefined
+        ],
+        // Its rate limit, waited out by `retry-after-ms`, in milliseconds.
+        [
+          "rate limited",
+          json(error("429", "Rate limit is exceeded. Try again in 7 seconds."), 429, {
+            "retry-after-ms": "7000"
+          }),
+          "source_rate_limited",
+          { sent: true, limit: "requests" },
+          7
+        ],
+        [
+          "rate limited, part of a second",
+          json(error("429", "Rate limit is exceeded."), 429, { "retry-after-ms": "1500" }),
+          "source_rate_limited",
+          { sent: true, limit: "requests" },
+          2
+        ],
+        [
+          "rate limited, in seconds",
+          json(error("429", "Rate limit is exceeded."), 429, { "retry-after": "3" }),
+          "source_rate_limited",
+          { sent: true, limit: "requests" },
+          3
+        ],
+        [
+          "the key",
+          json(
+            error(
+              "401",
+              "Access denied due to invalid subscription key or wrong API endpoint. Make sure to provide a valid key for an active subscription and use a correct regional API endpoint for your resource."
+            ),
+            401
+          ),
+          "source_unavailable",
+          { sent: true, reason: "key", upstreamStatus: 401 },
+          undefined
+        ],
+        [
+          "network access or a suspended resource",
+          json(error("403", "The resource has been temporarily blocked."), 403),
+          "source_unavailable",
+          { sent: true, reason: "key", upstreamStatus: 403 },
+          undefined
+        ],
+        [
+          "no such deployment",
+          json(
+            error(
+              "DeploymentNotFound",
+              "The API deployment for this resource does not exist. If you created the deployment within the last 5 minutes, please wait a moment and try again."
+            ),
+            404
+          ),
+          "invalid_request",
+          { sent: true, reason: "provider", upstreamStatus: 404 },
+          undefined
+        ],
+        [
+          "invalid",
+          json(error(null, "Invalid request."), 400),
+          "invalid_request",
+          { sent: true, reason: "provider", upstreamStatus: 400 },
+          undefined
+        ],
+        [
+          "server error",
+          json(error("InternalServerError", "Internal server error."), 500),
+          "source_unavailable",
+          { sent: true, reason: "provider", upstreamStatus: 500 },
+          undefined
+        ],
+        [
+          "unavailable",
+          json(error("ServiceUnavailable", "The service is unavailable."), 503),
+          "source_unavailable",
+          { sent: true, reason: "provider", upstreamStatus: 503 },
+          undefined
+        ]
+      ];
+      for (const [name, response, code, details, retryAfter] of cases) {
+        const fake = provider(() => response.clone());
+        const source = yield* fake.source;
+        const refused = failed(
+          yield* Effect.exit(source.generate(target, generateArgs(), yield* dispatch()))
+        );
+        assert.strictEqual(refused.code, code, name);
+        assert.deepStrictEqual(refused.details, details, name);
+        assert.strictEqual(
+          "retryAfterSeconds" in refused ? refused.retryAfterSeconds : undefined,
+          retryAfter,
+          name
+        );
+        assert.strictEqual(fake.sent.length, 1, `${name}: one request, never retried`);
+      }
+    })
+  );
+
+  it.effect(
+    "reads content_filter as a refusal on a 400 alone, and no code as a spending limit",
+    () =>
+      Effect.gen(function* () {
+        const cases: ReadonlyArray<readonly [Response, string, Record<string, unknown>]> = [
+          [
+            json(error("content_filter", "Filtered."), 429),
+            "source_rate_limited",
+            { sent: true, limit: "requests" }
+          ],
+          [
+            json(error("content_filter", "Filtered."), 500),
+            "source_unavailable",
+            { sent: true, reason: "provider", upstreamStatus: 500 }
+          ],
+          // Azure documents no credit or spend refusal: a 429 is its rate limit, whatever it says.
+          [
+            json(
+              { error: { code: "insufficient_quota", type: "insufficient_quota", message: "" } },
+              429
+            ),
+            "source_rate_limited",
+            { sent: true, limit: "requests" }
+          ]
+        ];
+        for (const [response, code, details] of cases) {
+          const fake = provider(() => response.clone());
+          const refused = failed(
+            yield* Effect.exit(
+              (yield* fake.source).generate(target, generateArgs(), yield* dispatch())
+            )
+          );
+          assert.strictEqual(refused.code, code);
+          assert.deepStrictEqual(refused.details, details);
+        }
+      })
+  );
+
+  it.effect("keeps the key and the input out of every refusal it says", () =>
+    Effect.gen(function* () {
+      const marker = "INPUT-MARKER-1c9a";
+      const fake = provider(() =>
+        json(error("401", `Access denied for key ${KEY} on ${RESOURCE}. Input was: ${marker}`), 401)
+      );
+      const source = yield* fake.source;
+      const refused = failed(
+        yield* Effect.exit(
+          source.generate(target, generateArgs({ input: marker }), yield* dispatch())
+        )
+      );
+      for (const said of [
+        refused.message,
+        JSON.stringify(refused.details),
+        JSON.stringify(refused),
+        String(refused)
+      ]) {
+        assert.notInclude(said, KEY);
+        assert.notInclude(said, marker);
+      }
+    })
+  );
+
+  it.effect("sends nothing when the stored credentials don't name a resource as Azure does", () =>
+    Effect.gen(function* () {
+      const fake = provider(() => json(responses([textPart("Hi")])));
+      const source = yield* fake.source;
+      for (const stored of [
+        JSON.stringify({ resource: "evil.example.com/x", key: KEY }),
+        JSON.stringify({ resource: "-juniper", key: KEY }),
+        JSON.stringify({ resource: RESOURCE, key: "" }),
+        JSON.stringify({ resource: RESOURCE, key: KEY, host: "evil.example.com" }),
+        KEY
+      ]) {
+        const call = yield* dispatch(60_000, Effect.succeed(Redacted.make(stored)));
+        const refused = failed(yield* Effect.exit(source.generate(target, generateArgs(), call)));
+        assert.strictEqual(refused.code, "source_unavailable", stored);
+        assert.deepStrictEqual(refused.details, { sent: false, reason: "key" }, stored);
+        assert.isFalse(call.attempt.sent, stored);
+      }
+      assert.strictEqual(fake.sent.length, 0);
+    })
+  );
+});
+
+describe("Azure OpenAI at the fake", () => {
+  it.live("answers at the fake's Azure path through the real fetch, its key in api-key alone", () =>
+    Effect.gen(function* () {
+      const fake = yield* Fake.start();
+      const source = yield* Source.makeAt(fake.url).pipe(Effect.provide(FetchHttpClient.layer));
+      const ask = (text: string) =>
+        Effect.flatMap(dispatch(), (call) =>
+          Effect.exit(source.generate(target, generateArgs({ input: text }), call))
+        );
+      const answered = yield* ask("The printer on floor two is out of toner");
+      assert.isTrue(Exit.isSuccess(answered), String(answered));
+      if (Exit.isSuccess(answered))
+        assert.deepInclude(answered.value, {
+          text: 'Read 9 words, starting "the printer on floor two".'
+        });
+      assert.deepInclude(failed(yield* ask("Help [fake:blocked]")), { code: "model_refused" });
+      assert.deepInclude(failed(yield* ask("Help [fake:filter]")), { code: "model_refused" });
+      const rate = failed(yield* ask("Help [fake:rate]"));
+      assert.deepInclude(rate, { code: "source_rate_limited", retryAfterSeconds: 7 });
+      assert.deepStrictEqual(
+        fake.entries.map((entry) => [entry.path, entry.status]),
+        [
+          ["/openai/v1/responses", 200],
+          ["/openai/v1/responses", 400],
+          ["/openai/v1/responses", 200],
+          ["/openai/v1/responses", 429]
+        ]
+      );
+      for (const entry of fake.entries) {
+        assert.include(entry.headers, "api-key");
+        assert.notInclude(entry.headers, "authorization");
+        assert.notInclude(entry.headers, "traceparent");
+        assert.deepStrictEqual(entry.bodyKeys, ["input", "max_output_tokens", "model"]);
+      }
+    }).pipe(Effect.scoped)
+  );
+});

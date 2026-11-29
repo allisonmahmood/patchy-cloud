@@ -6,6 +6,7 @@
  */
 import { type Integration, integrations, type ModelRoleKind } from "@patchy/api";
 import * as Config from "effect/Config";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
 /**
@@ -19,7 +20,7 @@ export const enabled = Config.Literals(["true", "false", ""], "PATCHY_MODELS").p
 );
 
 /** Every model provider this release can keep a key for; one integration literal each. */
-export const providers = ["openai", "anthropic"] as const;
+export const providers = ["openai", "anthropic", "azure-openai"] as const;
 export const Provider = Schema.Literals(providers);
 export type Provider = typeof Provider.Type;
 
@@ -110,6 +111,31 @@ export const capabilities = {
       documentation: "https://platform.claude.com/docs/en/api/messages/create",
       typedDocumentation: "https://platform.claude.com/docs/en/build-with-claude/structured-outputs"
     }
+  },
+  /**
+   * Azure OpenAI's v1 API has no decision endpoint, so it serves text roles alone, at the
+   * company's own resource, whose name makes the address.
+   */
+  "azure-openai": {
+    text: {
+      endpoint: "POST https://{resource}.openai.azure.com/openai/v1/responses",
+      credentials: "The resource's name and one of its keys, the key in the api-key header",
+      /**
+       * A deployment's name, which the admin chose in Azure, stands in for the model. Azure lists
+       * deployments only through Azure Resource Manager, which takes Microsoft Entra ID and not
+       * the resource's key, so no name is suggested or checked when a role is saved.
+       */
+      models: "any",
+      /**
+       * Structured outputs are documented for listed models and versions, and a deployment's name
+       * doesn't say which model it serves, so a typed output always goes as structured output
+       * (`text.format`, strict `json_schema`), within the documented 100 object properties.
+       */
+      typed: "the models and versions listed for structured outputs",
+      documentation: "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses",
+      typedDocumentation:
+        "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs"
+    }
   }
 } as const satisfies {
   readonly [P in Provider]: { readonly [K in ModelRoleKind]?: Capability };
@@ -135,3 +161,27 @@ export const ModelId = Schema.String.check(
   Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,199}$/)
 );
 export const isModelId = Schema.is(ModelId);
+
+/**
+ * An Azure OpenAI resource's name, which Azure makes the subdomain of its address,
+ * `https://<name>.openai.azure.com`: 2 to 64 letters, digits and hyphens, starting and ending with
+ * a letter or a digit. An admin names the resource, never a host.
+ */
+export const AzureResource = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])$/)
+);
+/** Azure OpenAI's credentials, sealed together: the resource's name and one of its keys. */
+export const AzureCredentials = Schema.Struct({
+  resource: AzureResource,
+  key: Schema.NonEmptyString
+});
+export type AzureCredentials = typeof AzureCredentials.Type;
+const azureJson = Schema.fromJsonString(AzureCredentials);
+const encodeAzure = Schema.encodeSync(azureJson);
+const decodeAzure = Schema.decodeUnknownOption(azureJson, { onExcessProperty: "error" });
+/** Azure OpenAI's credentials as the store seals them. */
+export const azureCredentials = (value: AzureCredentials): Redacted.Redacted<string> =>
+  Redacted.make(encodeAzure(value));
+/** Sealed Azure OpenAI credentials as they read, or none when they aren't. */
+export const readAzureCredentials = (sealed: Redacted.Redacted<string>) =>
+  decodeAzure(Redacted.value(sealed));

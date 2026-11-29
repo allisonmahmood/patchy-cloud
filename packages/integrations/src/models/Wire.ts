@@ -26,6 +26,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import type * as Headers from "effect/http/Headers";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
@@ -69,6 +70,16 @@ export interface Reading<A> {
   readonly refusal: (body: string) => Refusal;
   /** Whether a refusal is the account's credit, spend or usage limit, which waiting doesn't clear. */
   readonly quota: (status: number, error: Wire<unknown, A>["error"]) => boolean;
+  /**
+   * Whether a refusal is the provider's content filter blocking the request, which Patchy reads
+   * as the model's refusal; none is, where the provider documents no such refusal.
+   */
+  readonly filtered?: (status: number, error: Wire<unknown, A>["error"]) => boolean;
+  /**
+   * How many seconds a refusal says to wait, where the provider documents its own header;
+   * `Retry-After` otherwise.
+   */
+  readonly retryAfter?: (headers: Headers.Headers, now: number) => number | undefined;
 }
 
 /**
@@ -88,7 +99,7 @@ export const tokens = (value: number | null | undefined): number | null =>
   value === undefined || value === null || !Number.isSafeInteger(value) || value < 0 ? null : value;
 
 /** `Retry-After` in seconds, at least 1, from a number of seconds or an HTTP date; none if neither. */
-const retryAfter = (value: string | undefined, now: number) => {
+export const retryAfter = (value: string | undefined, now: number) => {
   if (value === undefined || value.trim() === "") return undefined;
   const seconds = /^\d+$/.test(value.trim()) ? Number(value) : (Date.parse(value) - now) / 1_000;
   return Number.isFinite(seconds) ? Math.max(1, Math.ceil(seconds)) : undefined;
@@ -211,7 +222,11 @@ const collect = <E, A>(
     const decoded = utf8.decode(body);
     if (response.status >= 200 && response.status < 300) wire.envelope = reading.envelope(decoded);
     else {
-      const retry = retryAfter(response.headers["retry-after"], yield* Clock.currentTimeMillis);
+      const now = yield* Clock.currentTimeMillis;
+      const retry =
+        reading.retryAfter === undefined
+          ? retryAfter(response.headers["retry-after"], now)
+          : reading.retryAfter(response.headers, now);
       if (retry !== undefined) wire.retryAfter = retry;
       wire.error = reading.refusal(decoded);
     }
@@ -359,6 +374,7 @@ const byStatus = <A>(
 ): Errors.CallError => {
   const upstream = { upstreamStatus: status };
   const redacted = Redacted.make(cause);
+  if (reading.filtered?.(status, wire.error) === true) return new Errors.Refused({});
   if (reading.quota(status, wire.error)) return new Errors.RateLimited({ limit: "quota" });
   if (status === 401 || status === 403)
     return new Errors.Unavailable({ reason: "key", sent: true, ...upstream, cause: redacted });
