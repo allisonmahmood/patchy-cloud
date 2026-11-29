@@ -591,6 +591,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
               })
             );
       if (handler.kind === "read") return yield* withDeadline;
+      call.journaled = true;
       yield* log
         .begin({
           companyId: binding.companyId,
@@ -611,7 +612,6 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
           deadlineMs
         })
         .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
-      call.journaled = true;
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           const result = yield* Effect.exit(restore(withDeadline));
