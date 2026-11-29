@@ -460,6 +460,12 @@ nameless notice, never a failure.
 `patchy add postgres`, `patchy add posthog`, `patchy add pidgeon`, `patchy add attio`, `patchy add imap` or `patchy add github` chooses that integration's sole
 connected connection; with several it lists copy-ready choices from
 `list connections` and stops, and with none it names `/settings/integrations`.
+A connection listed by the name given but not connected is refused
+`connection_not_connected` (exit 2) with its listing's hint, before anything is
+written. `patchy add models/<handle> [--as <alias>]` declares a model role the
+instance lists while its Models switch is on, `{ kind: "models", handle }`, and
+generates the client its kind gives, `decide` or `generate`, with no fixture or
+skill; its `--json` success is the shape above.
 Default aliases camel-case connection handle hyphens or use
 the shared table or store name; `--as` overrides the default. An uneditable `uses`
 expression fails with the exact source line and declaration line to add before

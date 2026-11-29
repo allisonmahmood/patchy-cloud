@@ -581,6 +581,60 @@ describe("patch-repo commands", () => {
     expect(existsSync(path.join(dir, ".agents/skills/patchy-imap"))).toBe(false);
   });
 
+  it("adds a model role with the client its kind gives, and says why a paused one isn't added", async () => {
+    const instance = await stubInstance(projectHandler);
+    const dir = tier2ProjectTree(instance.url);
+    const config = readFileSync(path.join(dir, "patchy.config.ts"), "utf8");
+    // A role whose provider is paused reads as paused, in the listing's own words, and nothing
+    // is written; nor is one the instance doesn't list, as one outside the builder's audience.
+    for (const [handle, said] of [
+      ["writer", "models/writer isn't connected. Its model provider is paused."],
+      ["nobody", "No connected model role named nobody."]
+    ] as const) {
+      const refused = await runCli(["add", `models/${handle}`, "--json"], { cwd: dir, env });
+      expect(refused).toMatchObject({ status: 2, stdout: "" });
+      const failure = JSON.parse(refused.stderr);
+      expect(failure).toMatchObject({ kind: "rejected", code: "connection_not_connected" });
+      expect(failure.error).toContain(said);
+      expect(readFileSync(path.join(dir, "patchy.config.ts"), "utf8")).toBe(config);
+    }
+    expect(instance.requests.some((request) => request.url === "/api/sdk/generate")).toBe(false);
+
+    const result = await runCli(["add", "models/triage", "--json"], { cwd: dir, env });
+    expect(result).toMatchObject({ status: 0, stderr: "" });
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      ok: true,
+      alias: "triage",
+      declaration: { kind: "models", handle: "triage" },
+      generated: expect.arrayContaining([
+        "patchy/_generated/uses/triage.ts",
+        "patchy/_generated/context/triage.md"
+      ])
+    });
+    expect(readFileSync(path.join(dir, "patchy.config.ts"), "utf8")).toContain(
+      '"triage": { kind: "models", handle: "triage" }'
+    );
+    expect(readJson(path.join(dir, "patchy/_generated/manifest.json"))).toMatchObject({
+      uses: { triage: { kind: "models", handle: "triage", id: "conn-triage", revision: 1 } }
+    });
+    // A decision role's client has decide alone, and the build learns its kind from the index.
+    expect(readFileSync(path.join(dir, "patchy/_generated/uses/triage.ts"), "utf8")).toContain(
+      "export type Client = DecisionClient;"
+    );
+    expect(readJson(path.join(dir, "patchy/_generated/index.json"))).toMatchObject({
+      uses: [expect.objectContaining({ alias: "triage", modelKind: "decision" })]
+    });
+
+    // In text, under another alias: the same declaration, with what it wrote.
+    const text = await runCli(["add", "models/triage", "--as", "router"], { cwd: dir, env });
+    expect(text).toMatchObject({ status: 0, stderr: "" });
+    expect(text.stdout).toContain("Added router.");
+    expect(text.stdout).toContain("patchy/_generated/uses/router.ts");
+    expect(readFileSync(path.join(dir, "patchy.config.ts"), "utf8")).toContain(
+      '"router": { kind: "models", handle: "triage" }'
+    );
+  });
+
   it("adds the unstamped member directory and refuses removal until member columns are gone", async () => {
     const instance = await stubInstance(projectHandler);
     const dir = tier2ProjectTree(instance.url);

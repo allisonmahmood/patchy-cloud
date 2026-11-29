@@ -673,7 +673,14 @@ instance's release tarball as described above.
 
 `patchy add postgres`, `patchy add posthog`, `patchy add pidgeon`, `patchy add attio`, `patchy add imap` or `patchy add github` selects that integration's sole connected
 connection; with several it lists copy-ready choices from `list connections` and stops.
-With none, it names `/settings/integrations`.
+With none, it names `/settings/integrations`. A connection listed by the name given but not
+connected is refused `connection_not_connected` (exit 2) with its listing's hint, and nothing is
+written.
+
+`patchy add models/<handle> [--as <alias>]` declares a model role an instance with Models on
+lists, as `{ kind: "models", handle }`, and generates its typed client: `decide` for a decision
+role, `generate` for a text role. A role that isn't listed, paused or on a paused provider is
+refused as any connection in that state is.
 The default connection alias camel-cases the handle's hyphens; a shared table or
 store alias defaults to its resource name. `--as` overrides the default.
 
