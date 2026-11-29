@@ -41,9 +41,11 @@ import { Cryptography } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
 import { Binding, Runtime, WriteDispatch } from "@patchy/runtime/core";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
@@ -60,6 +62,18 @@ const uncertain = Effect.flatMap(Effect.serviceOption(Binding.Binding), (binding
     ? WriteDispatch.uncertain.pipe(Effect.provideService(Binding.Binding, binding.value))
     : Effect.void
 );
+/**
+ * A ledger lookup cut off or broken before it answered: it can't rule out an earlier attempt under
+ * the draft key, so the call is marked before whatever ended it is answered.
+ */
+const unresolved = <A, E, R>(lookup: Effect.Effect<A, E, R>) =>
+  lookup.pipe(
+    Effect.onExit((exit) =>
+      Exit.isFailure(exit) && (Cause.hasInterrupts(exit.cause) || Cause.hasDies(exit.cause))
+        ? uncertain
+        : Effect.void
+    )
+  );
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "PidgeonConnectionNotDeclared",
@@ -655,7 +669,8 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
                   : uncertain.pipe(Effect.andThen(Effect.fail(failed)))
             )
           )
-      })
+      }),
+      unresolved
     );
   switch (claim._tag) {
     case "Gone":

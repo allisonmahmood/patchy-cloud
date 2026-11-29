@@ -1059,6 +1059,35 @@ it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUs
       })
     );
 
+    it.effect("a replay whose ledger lookup is cut off may follow an earlier send: unknown", () =>
+      Effect.gen(function* () {
+        const claiming = yield* Deferred.make<void>();
+        let stall = false;
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            claimDraft: (input) =>
+              stall
+                ? Deferred.succeed(claiming, undefined).pipe(Effect.andThen(Effect.never))
+                : store.claimDraft(input)
+          })
+        );
+        desk.pidgeon.fault(PidgeonTest.route("POST", /\/send$/), { lost: true });
+        yield* desk.refusal("messages.send", desk.email("cut-lookup-01"));
+        // The replay's claim never answers, and the deadline cuts it off.
+        stall = true;
+        const waiting = yield* desk
+          .refusal("messages.send", desk.email("cut-lookup-01"))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(claiming);
+        yield* TestClock.adjust(20_000);
+        const { reply, outcome } = yield* Fiber.join(waiting);
+        assert.deepInclude(reply, { code: "timeout", details: { applied: "unknown" } });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 1);
+      })
+    );
+
     it.effect(
       "a draft key another call is sending is unknown; one that went with another email is false",
       () =>
