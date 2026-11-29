@@ -54,7 +54,7 @@ export const readHandlers = Effect.fn("Integrations.readHandlers")(function* <
           output: Schema.Json
         },
         Effect.fnUntraced(function* (input) {
-          const { connection: alias, ...args } = input as { readonly connection: string };
+          const { connection: alias, ...args } = input;
           const binding = yield* Binding.Binding;
           const declaration = binding.manifest.uses[alias];
           if (
