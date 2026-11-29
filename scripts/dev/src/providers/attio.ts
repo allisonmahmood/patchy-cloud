@@ -1,7 +1,7 @@
 import type { ConnectionStore } from "@patchy/integrations";
 import { AttioSource } from "@patchy/integrations";
 import type { OfflineConnection, Scenario } from "../scenario.js";
-import type { Provider, Saved, Satisfies } from "./types.js";
+import type { Saved } from "./types.js";
 type SnapshotOf<I extends ConnectionStore.Metadata["integration"]> = Extract<
   ConnectionStore.Metadata,
   { readonly integration: I }
@@ -80,5 +80,3 @@ export const saved = (
     }
   };
 };
-
-export type Facet = Satisfies<Provider<"attio">, typeof import("./attio.js")>;

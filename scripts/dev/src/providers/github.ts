@@ -1,13 +1,13 @@
 import { GithubConnection } from "@patchy/integrations";
 import type { OfflineConnection, Scenario } from "../scenario.js";
-import type { Provider, Satisfies } from "./types.js";
+import type { Saved } from "./types.js";
 export const installationOf = (scenario: Scenario, connection: OfflineConnection) =>
   [...`${scenario.company.handle}/${connection.handle}`].reduce(
     (sum, char) => (sum * 31 + char.charCodeAt(0)) % 9_000_000,
     0
   ) + 1_000_000;
 
-export const saved: Provider<"github">["saved"] = (scenario, connection) => {
+export const saved = (scenario: Scenario, connection: OfflineConnection): Saved<"github"> => {
   const account = {
     id: installationOf(scenario, connection) + 7,
     login: `${scenario.company.handle}-labs`,
@@ -49,5 +49,3 @@ export const saved: Provider<"github">["saved"] = (scenario, connection) => {
     }
   };
 };
-
-export type Facet = Satisfies<Provider<"github">, typeof import("./github.js")>;

@@ -1,6 +1,6 @@
 import { ImapSource } from "@patchy/integrations";
 import type { OfflineConnection, Scenario } from "../scenario.js";
-import type { Provider, Saved, Satisfies } from "./types.js";
+import type { Saved } from "./types.js";
 export const saved = (
   scenario: Scenario,
   connection: OfflineConnection,
@@ -34,5 +34,3 @@ export const saved = (
     }
   };
 };
-
-export type Facet = Satisfies<Provider<"imap">, typeof import("./imap.js")>;

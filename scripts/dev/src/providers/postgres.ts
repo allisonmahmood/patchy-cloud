@@ -1,7 +1,7 @@
 import * as Redacted from "effect/Redacted";
 import type { ConnectionStore } from "@patchy/integrations";
 import type { OfflineConnection, Scenario } from "../scenario.js";
-import type { Provider, Saved, Satisfies } from "./types.js";
+import type { Saved } from "./types.js";
 type SnapshotOf<I extends ConnectionStore.Metadata["integration"]> = Extract<
   ConnectionStore.Metadata,
   { readonly integration: I }
@@ -101,5 +101,3 @@ export const saved = (
     metadata: { integration: "postgres", snapshot: warehouse }
   };
 };
-
-export type Facet = Satisfies<Provider<"postgres">, typeof import("./postgres.js")>;

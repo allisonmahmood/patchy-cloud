@@ -8,20 +8,23 @@ import * as Imap from "./providers/imap.js";
 import * as Github from "./providers/github.js";
 import * as Notion from "./providers/notion.js";
 export const saved = (scenario: Scenario, connection: OfflineConnection, secret: string) => {
+  /** One integration's `saved`, which declares only the arguments it reads. */
+  const run = <A>(save: (scenario: Scenario, connection: OfflineConnection, secret: string) => A) =>
+    save(scenario, connection, secret);
   switch (connection.integration) {
     case "postgres":
-      return Postgres.saved(scenario, connection, secret);
+      return run(Postgres.saved);
     case "posthog":
-      return PostHog.saved(scenario, connection, secret);
+      return run(PostHog.saved);
     case "pidgeon":
-      return Pidgeon.saved(scenario, connection, secret);
+      return run(Pidgeon.saved);
     case "attio":
-      return Attio.saved(scenario, connection, secret);
+      return run(Attio.saved);
     case "imap":
-      return Imap.saved(scenario, connection, secret);
+      return run(Imap.saved);
     case "github":
-      return Github.saved(scenario, connection, secret);
+      return run(Github.saved);
     case "notion":
-      return Notion.saved(scenario, connection, secret);
+      return run(Notion.saved);
   }
 };

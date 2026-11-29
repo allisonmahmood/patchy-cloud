@@ -362,9 +362,11 @@ const renderDev = (entries) => [
     `import type { OfflineConnection, Scenario } from "./scenario.js";
 ${entries.map(({ name, symbol }) => `import * as ${symbol} from "./providers/${name}.js";`).join("\n")}
 export const saved = (scenario: Scenario, connection: OfflineConnection, secret: string) => {
- switch(connection.integration) {
-${entries.map(({ name, symbol }) => `case "${name}": return ${symbol}.saved(scenario,connection,secret);`).join("\n")}
- }
+  /** One integration's \`saved\`, which declares only the arguments it reads. */
+  const run = <A>(save: (scenario: Scenario, connection: OfflineConnection, secret: string) => A) => save(scenario, connection, secret);
+  switch (connection.integration) {
+${entries.map(({ name, symbol }) => `    case "${name}": return run(${symbol}.saved);`).join("\n")}
+  }
 };`
   ]
 ];
