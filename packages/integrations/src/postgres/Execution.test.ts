@@ -364,6 +364,28 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
   );
 
   it.effect(
+    "bounds a call by its own deadline when that is sooner, and opens nothing once past",
+    () =>
+      Effect.gen(function* () {
+        const state = yield* setup({ statementMs: 100_000 });
+        const expired = yield* state.execution.query(input("SELECT 1"), 0).pipe(Effect.flip);
+        assert.instanceOf(expired, Execution.Timeout);
+        assert.include(expired, { limitId: "integration.deadline" });
+        assert.strictEqual(state.clients.length, 0);
+        assert.strictEqual(state.decryptions(), 0);
+        const running = yield* state.execution
+          .query(input("SELECT pg_sleep(30)"), 5_000)
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* state.sleeping(1);
+        yield* TestClock.adjust("5 seconds");
+        const timeout = yield* Fiber.join(running);
+        assert.instanceOf(timeout, Execution.Timeout);
+        assert.include(timeout, { limitId: "integration.deadline", value: 5_000 });
+        assert.include(timeout.message, "5000 ms");
+      })
+  );
+
+  it.effect(
     "denies INSERT, a side-effect function and multiple statements in native read-only transactions",
     () =>
       Effect.gen(function* () {

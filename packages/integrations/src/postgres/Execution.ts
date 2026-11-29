@@ -624,9 +624,12 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
         }
       })
     );
+  // The call's deadline, capped at the integration's, covers the wait for a backend too; one that
+  // already passed opens nothing.
   const hold: Execution["Service"]["hold"] = (first, deadline, admit, use) =>
     Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
+      const bound = Math.min(limits.deadlineMs, deadline - (yield* Clock.currentTimeMillis));
+      if (bound <= 0) return yield* new Timeout({ limitId: "integration.deadline" });
       return yield* Effect.acquireUseRelease(
         Effect.interruptible(acquire(first, admit)),
         ({ reserved, admitted }) =>
@@ -640,11 +643,9 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
         ({ reserved: entry }, exit) => (Exit.isFailure(exit) ? close(entry) : rest(entry))
       ).pipe(
         Effect.timeoutOrElse({
-          duration: Math.max(1, Math.min(limits.deadlineMs, deadline - now)),
+          duration: bound,
           orElse: () =>
-            Effect.fail(
-              new Timeout({ milliseconds: limits.deadlineMs, limitId: "integration.deadline" })
-            )
+            Effect.fail(new Timeout({ milliseconds: bound, limitId: "integration.deadline" }))
         })
       );
     });
