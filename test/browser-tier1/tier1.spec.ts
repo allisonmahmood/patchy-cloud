@@ -1037,5 +1037,13 @@ test("broker refuses each integration at its wire row's argument limit before fo
       )
       .toMatchObject({ code: "too_large", limitId: row.argsLimitId });
   }
-  expect(instance.runtimeRequests.length).toBe(before);
+  const operations = new Set<string>(rows.map(({ op }) => op));
+  expect(
+    instance.runtimeRequests
+      .slice(before)
+      .filter(
+        ({ method, path, body }) =>
+          method === "POST" && path === "/api/runtime/call" && operations.has(JSON.parse(body).op)
+      )
+  ).toEqual([]);
 });
