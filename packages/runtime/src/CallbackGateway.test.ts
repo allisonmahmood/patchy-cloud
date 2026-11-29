@@ -947,10 +947,9 @@ it.layer(
   it.effect("a call's own fiber records its event after its caller stops waiting", () =>
     Effect.gen(function* () {
       const capabilities = yield* InvocationCapabilities.make;
-      const log = yield* RuntimeLog.RuntimeLog;
       const started = yield* Deferred.make<void>();
       const release = yield* Deferred.make<void>();
-      const journaled = yield* Deferred.make<void>();
+      const emitted = yield* Deferred.make<void>();
       const events: WideEvents.EventSeed[] = [];
       const gateway = yield* CallbackGateway.make({
         "example.read": {
@@ -965,16 +964,11 @@ it.layer(
         }
       }).pipe(
         Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
-        Effect.provideService(RuntimeLog.RuntimeLog, {
-          ...log,
-          finish: (input) =>
-            log.finish(input).pipe(Effect.ensuring(Deferred.succeed(journaled, undefined)))
-        }),
         Effect.provideService(WideEvents.WideEvents, {
           withEvent: (seed, work) =>
             Effect.sync(() => {
               events.push(seed);
-            }).pipe(Effect.andThen(work)),
+            }).pipe(Effect.andThen(Deferred.succeed(emitted, undefined)), Effect.andThen(work)),
           emit: () => Effect.void
         })
       );
@@ -986,12 +980,51 @@ it.layer(
       // The listener goes away; the call it handed off carries on and is answered.
       yield* Fiber.interrupt(waiter);
       yield* Deferred.succeed(release, undefined);
-      yield* Deferred.await(journaled);
+      yield* Deferred.await(emitted);
       assert.deepStrictEqual(
         events.filter((event) => event.type === "integration").map((event) => event.outcome),
         ["success"]
       );
     }).pipe(Effect.scoped)
+  );
+
+  it.effect("a read whose reply is past the action's bytes emits the refusal it answers", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* InvocationCapabilities.make;
+      const events: WideEvents.EventSeed[] = [];
+      const gateway = yield* CallbackGateway.make({
+        "example.read": {
+          kind: "integration",
+          access: "read",
+          argsLimitId: "runtime.postgres.bytes",
+          run: () => Effect.succeed("x".repeat(300))
+        }
+      }).pipe(
+        Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+        Effect.provideService(WideEvents.WideEvents, {
+          withEvent: (seed, work) =>
+            Effect.sync(() => {
+              events.push(seed);
+            }).pipe(Effect.andThen(work)),
+          emit: () => Effect.void
+        })
+      );
+      const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+      const reply = yield* gateway.callback(capability.token, capability.attempt, {
+        op: "example.read",
+        args: {}
+      });
+      assert.include(reply, { ok: false, limitId: "tier2.callbacks.bytes" });
+      const recorded = events.filter((event) => event.type === "integration");
+      assert.lengthOf(recorded, 1);
+      assert.deepInclude(recorded[0], {
+        outcome: "failure",
+        code: Schema.decodeUnknownSync(RuntimeFailure)(reply).code
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provideService(ContractLimits.overrides, { "tier2.callbacks.bytes": 250 })
+    )
   );
 
   it.effect("an early write refusal emits once when its journal is interrupted", () =>
