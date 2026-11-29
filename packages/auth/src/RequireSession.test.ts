@@ -12,7 +12,14 @@ import { Companies, Users } from "@patchy/companies";
 import * as Testing from "@patchy/sql/testing";
 import * as RequireSession from "./RequireSession.js";
 import * as Session from "./Session.js";
-import { clerkEnv, PUBLIC_BASE_URL, signedInCookies, signSession } from "./testing.js";
+import { constants } from "@clerk/backend/internal";
+import {
+  clerkEnv,
+  PUBLIC_BASE_URL,
+  signedInCookies,
+  signHandshake,
+  signSession
+} from "./testing.js";
 import { NodeCryptography } from "@patchy/core";
 
 // Resolves `claims` as their viewer, and answers the statements the resolve sent.
@@ -160,7 +167,7 @@ it.layer(layer)("withViewerOr", (it) => {
           const viewer = yield* RequireSession.Viewer;
           return HttpServerResponse.text(`for ${viewer.user.email}`);
         });
-        const ask = (cookie: string | undefined, navigation: boolean) => {
+        const ask = (cookie: string | undefined, navigation: boolean, request?: Request) => {
           const headers = new Headers(
             navigation ? { accept: "text/html", "sec-fetch-dest": "document" } : {}
           );
@@ -172,7 +179,9 @@ it.layer(layer)("withViewerOr", (it) => {
           ).pipe(
             Effect.provideService(
               HttpServerRequest.HttpServerRequest,
-              HttpServerRequest.fromWeb(new Request(`${PUBLIC_BASE_URL}/gated`, { headers }))
+              HttpServerRequest.fromWeb(
+                request ?? new Request(`${PUBLIC_BASE_URL}/gated`, { headers })
+              )
             )
           );
         };
@@ -206,6 +215,33 @@ it.layer(layer)("withViewerOr", (it) => {
         );
         assert.strictEqual(admitted.status, 200);
         assert.strictEqual(yield* Effect.promise(() => admitted.text()), `for ${admin.email}`);
+        // A verified return from Clerk, posted, is followed only for someone it admits: a
+        // member's gets `otherwise`, with none of the cookies it would set.
+        const returning = (sub: string, email: string) => {
+          const url = new URL(`${PUBLIC_BASE_URL}/gated`);
+          url.searchParams.set(
+            constants.QueryParameters.Handshake,
+            signHandshake([
+              `__session=${signSession({ sub, email, name: "Someone" })}; Path=/; SameSite=Lax`,
+              `__client_uat=${now}; Path=/; SameSite=Lax`,
+              "__clerk_db_jwt=offline-browser; Path=/; SameSite=Lax"
+            ])
+          );
+          return new Request(url, {
+            method: "POST",
+            headers: { accept: "text/html", origin: PUBLIC_BASE_URL }
+          });
+        };
+        assert.strictEqual(
+          yield* ask(undefined, false, returning("user_gate_member", "member@gate.example")),
+          otherwise,
+          "a member's verified return"
+        );
+        const returned = HttpServerResponse.toWeb(
+          yield* ask(undefined, false, returning(admin.clerkUserId, admin.email))
+        );
+        assert.strictEqual(returned.status, 307);
+        assert.include(returned.headers.getSetCookie().join("; "), "__session=");
       })
   );
 });
