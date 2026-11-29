@@ -639,6 +639,12 @@ Agents branch on `declarable`, `reason` and a connection's `paused`, not the hum
 A `paused` IMAP connection's server refused its password, which the pages call Needs
 attention: every call fails `auth_failed` until an admin's Test or Replace password, so `list
 connections` says so instead of an add hint.
+A model role is listed only by an instance whose Models switch is on, with its `kind`,
+`decision` or `text`, printed after its state (`connected · decision role`). Paused, or on a
+model provider that is paused, it is disconnected, and its hint says which and that an admin
+resumes it at `/settings/integrations/models`; no answer names the provider. The CLI names the
+integrations it decodes on a connection's detail, and an instance answers a role's detail only
+to a CLI that names `models`.
 
 Names and canonical ids are accepted; a pasted URL resolves by its final path
 segment. Names resolve only non-deleted patches. A deleted patch needs its id

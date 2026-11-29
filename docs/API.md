@@ -349,11 +349,11 @@ Responses:
 
 ### `GET /api/connections`
 
-List the caller's company connections, including disconnected ones, for any active member. Connected entries carry a copy-ready add hint; disconnected entries carry reason `not_connected` and a /settings/integrations hint. A model role is listed only while the host's Models switch is on. It is connected only while it and its provider are, and then its hint names models(handle) in patchy.config.ts and a refresh; otherwise it is disconnected, with reason `not_connected` and a hint saying why. No role's hint names an add or a page. A bare all or all=true also includes every offered integration's connected state. integrations names, comma-separated, the integrations the caller decodes, such as postgres,posthog; only those connections and offers are listed, and unknown names are ignored. Omitted, or the integrations=all that CLIs from release 10 send, lists Postgres only, the shape those CLIs decode. No snapshots, credentials or business rows. Responses are private, no-store.
+List the caller's company connections, including disconnected ones, for any active member. Connected entries carry a copy-ready add hint; disconnected entries carry reason `not_connected` and a /settings/integrations hint. A model role is listed only while the host's Models switch is on, to the people its audience admits, with its `kind`, `decision` or `text`. It is connected only while it and its provider are, and then its hint is `patchy add models/<handle>`; a paused role, or one whose provider is paused or unknown to the host, is disconnected, with reason `not_connected` and a hint saying which. No answer names a role's provider. A bare all or all=true also includes every offered integration's connected state. integrations names, comma-separated, the integrations the caller decodes, such as postgres,posthog; only those connections and offers are listed, and unknown names are ignored. Omitted, or the integrations=all that CLIs from release 10 send, lists Postgres only, the shape those CLIs decode. No snapshots, credentials or business rows. Responses are private, no-store.
 
 Responses:
 
-- `200` { connections: { id: string, handle: string, integration: "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models", description: string, status: "connected" | "disconnected", hint: string, reason?: "not_connected", test?: true, paused?: true, suspended?: true }[], offered?: { integration: "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models", connected: boolean }[] }
+- `200` { connections: { id: string, handle: string, integration: "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models", description: string, status: "connected" | "disconnected", hint: string, reason?: "not_connected", kind?: "decision" | "text", test?: true, paused?: true, suspended?: true }[], offered?: { integration: "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models", connected: boolean }[] }
 - `400` { ok: false, error: string }
 - `401` { ok: false, error: "Missing or invalid API token." }
 - `404` { ok: false, error: string }
@@ -375,7 +375,7 @@ Responses:
 
 ### `GET /api/connections/:integration/:handle`
 
-Read one company connection by its integration and exact handle, for any active member. The current immutable snapshot includes its revision and ISO takenAt timestamp, including when the connection is disconnected. A missing snapshot is null, never an empty database. Unknown integrations, unknown handles and another company's connections answer the same 404, and so does a model role while the host's Models switch is off. A model role reads disconnected while it or its provider is paused. Never returns credentials or business rows. Responses are private, no-store.
+Read one company connection by its integration and exact handle, for any active member. The current immutable snapshot includes its revision and ISO takenAt timestamp, including when the connection is disconnected. A missing snapshot is null, never an empty database. Unknown integrations, unknown handles and another company's connections answer the same 404, and so does a model role while the host's Models switch is off, outside the caller's audience, or to a caller whose integrations, named as on the listing, leave out `models`, such as a CLI from before Models, which names none. A model role reads disconnected while it or its provider is paused. Never returns credentials or business rows. Responses are private, no-store.
 
 Responses:
 

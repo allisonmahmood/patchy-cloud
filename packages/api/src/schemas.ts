@@ -16,7 +16,7 @@ import { PidgeonSnapshot } from "./pidgeonSnapshot.js";
 import { AttioSnapshot } from "./attioSnapshot.js";
 import { ImapSnapshot } from "./imapSnapshot.js";
 import { GithubSnapshot } from "./githubSnapshot.js";
-import { ModelsSnapshot } from "./modelsSnapshot.js";
+import { ModelRoleKind, ModelsSnapshot } from "./modelsSnapshot.js";
 import { RepoKind, RepoSnapshot, RepoSummary } from "./repo.js";
 import {
   HandlerDescriptors,
@@ -845,6 +845,11 @@ export const ConnectionSummary = Schema.Struct({
   status: Schema.Literals(["connected", "disconnected"]),
   hint: Schema.String,
   reason: Schema.optionalKey(Schema.Literal("not_connected")),
+  /**
+   * A model role's kind, which never changes: a decision role's client has `decide`, a text
+   * role's `generate`. Absent for every other connection.
+   */
+  kind: Schema.optionalKey(ModelRoleKind),
   /** A Pidgeon connection made with a test key: its mail stays in Pidgeon. Absent otherwise. */
   test: Schema.optionalKey(Schema.Literal(true)),
   /**

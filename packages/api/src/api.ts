@@ -684,18 +684,15 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
   .middleware(Authorization)
   .prefix("/api") {}
 
+/** The integrations a caller decodes, comma-separated, such as `postgres,posthog`. */
+const integrationsQuery = Schema.optionalKey(
+  Schema.String.check(Schema.isPattern(/^[a-z0-9]+(?:,[a-z0-9]+)*$/), Schema.isMaxLength(200))
+);
+
 export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLevel: true })
   .add(
     HttpApiEndpoint.get("listConnections", "/connections", {
-      query: {
-        all: Schema.optionalKey(queryFlag),
-        integrations: Schema.optionalKey(
-          Schema.String.check(
-            Schema.isPattern(/^[a-z0-9]+(?:,[a-z0-9]+)*$/),
-            Schema.isMaxLength(200)
-          )
-        )
-      },
+      query: { all: Schema.optionalKey(queryFlag), integrations: integrationsQuery },
       success: Connections,
       error: [ConnectionUnavailable, ...protectedErrors]
     }).annotateMerge(
@@ -703,11 +700,11 @@ export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLeve
         "List the caller's company connections, including disconnected ones, for any active member. " +
           "Connected entries carry a copy-ready add hint; disconnected entries carry reason " +
           "`not_connected` and a /settings/integrations hint. A model role is listed only while " +
-          "the host's Models switch is on. It is connected only while it and its provider are, " +
-          "and then its hint names models(handle) in patchy.config.ts and a refresh; otherwise " +
-          "it is disconnected, " +
-          "with reason `not_connected` and a hint saying why. No role's hint names an add or a " +
-          "page. A bare all or all=true also includes " +
+          "the host's Models switch is on, to the people its audience admits, with its `kind`, " +
+          "`decision` or `text`. It is connected only while it and its provider are, and then " +
+          "its hint is `patchy add models/<handle>`; a paused role, or one whose provider is " +
+          "paused or unknown to the host, is disconnected, with reason `not_connected` and a hint " +
+          "saying which. No answer names a role's provider. A bare all or all=true also includes " +
           "every offered integration's connected state. integrations names, comma-separated, the " +
           "integrations the caller decodes, such as postgres,posthog; only those connections and " +
           "offers are listed, and unknown names are ignored. Omitted, or the integrations=all that " +
@@ -728,6 +725,7 @@ export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLeve
     ),
     HttpApiEndpoint.get("getIntegrationConnection", "/connections/:integration/:handle", {
       params: { integration: Schema.String, handle: Schema.String },
+      query: { integrations: integrationsQuery },
       success: ConnectionDetail,
       error: [ConnectionUnavailable, ...protectedErrors]
     }).annotateMerge(
@@ -736,7 +734,9 @@ export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLeve
           "The current immutable snapshot includes its revision and ISO takenAt timestamp, " +
           "including when the connection is disconnected. A missing snapshot is null, never an " +
           "empty database. Unknown integrations, unknown handles and another company's connections " +
-          "answer the same 404, and so does a model role while the host's Models switch is off. " +
+          "answer the same 404, and so does a model role while the host's Models switch is off, " +
+          "outside the caller's audience, or to a caller whose integrations, named as on the " +
+          "listing, leave out `models`, such as a CLI from before Models, which names none. " +
           "A model role reads disconnected while it or its provider is paused. Never returns " +
           "credentials or business rows. Responses are private, no-store."
       )

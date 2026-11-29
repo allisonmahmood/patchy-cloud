@@ -154,6 +154,7 @@ it.layer(layer)("connections group", (it) => {
         );
         const denied = yield* api.getIntegrationConnection({
           params: { integration: "postgres", handle: "restricted-api" },
+          query: {},
           responseMode: "response-only"
         });
         assert.equal(denied.status, 404);
@@ -303,7 +304,8 @@ it.layer(layer)("connections group", (it) => {
         const api = yield* memberClient;
         assert.deepStrictEqual(
           yield* api.getIntegrationConnection({
-            params: { integration: "postgres", handle: "warehouse" }
+            params: { integration: "postgres", handle: "warehouse" },
+            query: {}
           }),
           yield* api.getConnection({ params: { handle: "warehouse" } })
         );
@@ -318,6 +320,7 @@ it.layer(layer)("connections group", (it) => {
         ]) {
           const response = yield* api.getIntegrationConnection({
             params,
+            query: {},
             responseMode: "response-only"
           });
           assert.strictEqual(response.status, 404);
@@ -349,6 +352,7 @@ it.layer(layer)("connections group", (it) => {
           }),
           yield* api.getIntegrationConnection({
             params: { integration: "postgres", handle: "warehouse" },
+            query: {},
             responseMode: "response-only"
           })
         ])
@@ -575,7 +579,8 @@ it.layer(layer)("connections group", (it) => {
         assert.include(row?.hint, "replace the password or test it at /settings/integrations");
         assert.notInclude(row?.hint, "patchy add");
         const detail = yield* api.getIntegrationConnection({
-          params: { integration: "imap", handle: "paused" }
+          params: { integration: "imap", handle: "paused" },
+          query: {}
         });
         assert.deepInclude(detail, { integration: "imap", paused: { at } });
       })

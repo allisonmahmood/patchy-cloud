@@ -330,7 +330,7 @@ resources name the owner; off sources need restoration. Connected entries get
 `patchy add <integration>/<handle>`; disconnected ones, which the pages call paused, point to
 `/settings/integrations`. An IMAP connection whose server refused its password is marked
 `paused: true` (and `paused.at` on its detail), Patchy's login pause, and its hint asks an
-admin to replace the password or test it instead. A GitHub connection whose account suspended the App on GitHub is marked `suspended: true`, and its hint says calls fail until it's unsuspended there. JSON agents branch on `declarable`, `reason`, `paused` and `suspended`, never parse `hint`. Shared reads
+admin to replace the password or test it instead. A GitHub connection whose account suspended the App on GitHub is marked `suspended: true`, and its hint says calls fail until it's unsuspended there. A model role, listed only while the instance's Models switch is on, carries its `kind`; paused, or on a paused provider, it is disconnected, its hint saying which and pointing to `/settings/integrations/models`. Connection detail names the integrations the CLI decodes, and a role's detail is answered only when they include `models`, so a CLI from before Models gets a 404. JSON agents branch on `declarable`, `reason`, `paused`, `suspended` and `kind`, never parse `hint`. Shared reads
 name their resource in `table` or `store`, never label a store as a table.
 
 ### Patch-repo commands and managed files
