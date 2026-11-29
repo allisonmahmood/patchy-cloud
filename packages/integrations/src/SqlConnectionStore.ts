@@ -81,7 +81,7 @@ import * as PidgeonKeys from "./pidgeon/Keys.js";
 import * as PidgeonLedger from "./pidgeon/Ledger.js";
 import * as PidgeonSource from "./pidgeon/Source.js";
 import { reaches as notionReaches } from "./notion/index.js";
-import { reaches as attioReaches } from "./attio/index.js";
+import { attio as attioDefinition } from "./attio/index.js";
 import * as Replacement from "./Replacement.js";
 import * as AttioSource from "./attio/Source.js";
 import * as NotionSource from "./notion/Source.js";
@@ -1140,28 +1140,14 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       yield* sameWorkspace(current, self);
       const previous = yield* snapshot(input.companyId, input.id, current.metadataRevision);
       if (previous.integration !== "attio") return yield* new ConnectionChanged({});
-      if (confirmed !== undefined) yield* Replacement.checkExpiry(confirmed);
-      const before = attioReaches(previous.snapshot);
-      const after = attioReaches(discovered);
-      const afterIds = new Set(after.map(({ id }) => id));
-      const missing = before.filter(({ id }) => !afterIds.has(id));
-      const allowed = new Set(confirmed?.missing);
-      if (missing.some(({ id }) => !allowed.has(id))) {
-        const patches = (yield* liveOwners(input)).map(({ name }) => name);
-        const confirmation = yield* Replacement.seal(keys, current, {
-          key: Redacted.value(input.credentials),
-          missing: missing.map(({ id }) => id),
-          expires: confirmed?.expires ?? (yield* Clock.currentTimeMillis) + Replacement.lifetime,
-          credentialRevision: current.credentialRevision
-        });
-        return yield* new ConnectionStore.ConnectionLosesReach({
-          before,
-          after,
-          missing,
-          patches,
-          confirmation
-        });
-      }
+      yield* Replacement.check({
+        connection: current,
+        key: Redacted.value(input.credentials),
+        before: attioDefinition.reaches(previous.snapshot),
+        after: attioDefinition.reaches(discovered),
+        confirmed,
+        patches: liveOwners(input)
+      });
       const encrypted = yield* keys.encrypt(
         current,
         AttioSource.credentials({
@@ -1377,7 +1363,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         const allowed = new Set(confirmed?.missing);
         if (missing.some(({ id }) => !allowed.has(id))) {
           const patches = (yield* liveOwners(input)).map(({ name }) => name);
-          const confirmation = yield* Replacement.seal(keys, current, {
+          const confirmation = yield* Replacement.seal(current, {
             key: replacement,
             missing: missing.map(({ id }) => id),
             expires: confirmed?.expires ?? (yield* Clock.currentTimeMillis) + Replacement.lifetime,
@@ -2170,9 +2156,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         if ("confirmation" in input) {
           if (current.integration !== "attio" && current.integration !== "notion")
             return yield* new ConnectionStore.InvalidReplacementConfirmation({});
-          const confirmed = yield* Replacement.open(keys, current, input.confirmation);
-          if (confirmed.credentialRevision !== current.credentialRevision)
-            return yield* new ConnectionStore.InvalidReplacementConfirmation({});
+          const confirmed = yield* Replacement.open(current, input.confirmation);
           const { companyId, userId, id } = input;
           if (current.integration === "notion")
             return yield* notionDiscover(
@@ -2207,7 +2191,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           })
         );
       },
-      Effect.catchTags(safe("rotate"))
+      Effect.catchTags(safe("rotate")),
+      Effect.provideService(CredentialKeys.CredentialKeys, keys)
     );
 
     const test = Effect.fn("ConnectionStore.test")(

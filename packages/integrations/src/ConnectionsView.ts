@@ -1187,10 +1187,14 @@ export const cutOffWarning = (patches: ReadonlyArray<string>) =>
     )
   });
 
-/** Compare the current and discovered reach before the admin chooses to replace a key. */
+/**
+ * The current and the new credentials' reach side by side, before the admin chooses to replace
+ * anyway. `credential` is what the integration calls them: "key", "token".
+ */
 export const replacementReview = (
   connection: { readonly id: string; readonly integration: string; readonly handle: string },
-  loss: ConnectionLosesReach
+  loss: ConnectionLosesReach,
+  credential: string
 ): Template => {
   const back = connectionPath(connection.id, "settings");
   const items = (names: ReadonlyArray<string>) =>
@@ -1202,12 +1206,12 @@ export const replacementReview = (
         );
   const lost = noticeBox({
     tone: "warning",
-    title: "Access the new key would lose",
+    title: `Access the new ${credential} would lose`,
     body: items(loss.missing.map(({ name }) => name))
   });
   return flowPage({
     parent: { label: `${connection.integration}/${connection.handle}`, href: back },
-    title: "The new key would reach less",
+    title: `The new ${credential} would reach less`,
     form: {
       action: connectionPath(connection.id, "rotate"),
       fields: `<input type="hidden" name="confirmation" value="${escapeAttribute(Redacted.value(loss.confirmation))}">`
@@ -1215,10 +1219,10 @@ export const replacementReview = (
     sections: [
       {
         title: "Access before and after replacement",
-        body: `<p class="prose">Your current key is still active. Patchy checks access again before saving.</p>${table(
+        body: `<p class="prose">Nothing has changed yet. Patchy checks access again before saving.</p>${table(
           {
             label: "Access before and after replacement",
-            columns: [{ label: "Current key" }, { label: "New key" }],
+            columns: [{ label: `Current ${credential}` }, { label: `New ${credential}` }],
             rows: [
               [
                 items(loss.before.map(({ name }) => name)),

@@ -174,7 +174,6 @@ const Inbox = Schema.Struct({
   created_at: Schema.String
 });
 const decodeInbox = Schema.decodeUnknownOption(Inbox);
-const localPart = (address: string) => address.slice(0, Math.max(0, address.lastIndexOf("@")));
 const Inboxes = Schema.Struct({
   data: Schema.Array(Schema.Unknown),
   next_cursor: Schema.NullOr(Schema.String)
@@ -210,19 +209,19 @@ const named = (error: Source.CallError) =>
     : error._tag;
 
 /**
- * Makes one of the run's own inboxes, `patchy-<run>-<name>` on the provider-selected domain,
+ * Makes one of the run's own inboxes, `patchy-<run>-<name>@pidgeon.email`, with the admin key,
  * recording its id. An answer lost on the way back is found again by its name, so names are
  * fixed. Every live file shares the run's tag, as CI gives all of them one, and Pidgeon never
  * gives a deleted address out again, so each file's names carry the file: `connect-desk`,
  * `ops-desk`.
  */
 export const inbox = Effect.fn("live.inbox")(function* (name: string, displayName?: string) {
-  const local = `${PREFIX}${name}`;
+  const address = `${PREFIX}${name}@pidgeon.email`;
   const made = yield* call(admin(), {
     method: "POST",
     path: "/email/inboxes",
     body: {
-      name: local,
+      name: `${PREFIX}${name}`,
       kind: "agent",
       ...(displayName === undefined ? {} : { display_name: displayName })
     }
@@ -234,8 +233,8 @@ export const inbox = Effect.fn("live.inbox")(function* (name: string, displayNam
   const answered = made._tag === "Success" ? made.success : Option.none<typeof Inbox.Type>();
   const found = Option.isSome(answered)
     ? answered.value
-    : (yield* inboxes).find((item) => localPart(item.address) === local);
-  if (found === undefined || localPart(found.address) !== local)
+    : (yield* inboxes).find((item) => item.address === address);
+  if (found === undefined || found.address !== address)
     return yield* Effect.die(
       new Error(
         `Pidgeon didn't make the run's inbox ${name}: ${made._tag === "Failure" ? `it answered ${made.failure}` : "its answer wasn't an inbox of that name"}.`
@@ -300,9 +299,11 @@ export interface Swept {
 }
 
 /**
- * Deletes this run's inboxes by recorded ID or exact run prefix on the provider-selected domain.
- * When `stale`, also sweeps older run-tagged inboxes on the original pidgeon.email domain.
- * A deletion that fails is counted, and `left` says how many of this run's own are still there.
+ * Deletes inboxes the live tier left: this run's, by the ids it recorded and its tag, and, when
+ * `stale`, run-tagged ones older than any run can still be using, three run limits. It only ever
+ * deletes an inbox named `patchy-lv…-` on pidgeon.email: never the account's own inbox, nor any
+ * other. A deletion that fails doesn't stop the rest; it's counted, and `left` says how many of
+ * the run's own are still there.
  */
 export const sweep = (stale: boolean) =>
   Effect.gen(function* () {
@@ -311,11 +312,12 @@ export const sweep = (stale: boolean) =>
     let failed = 0;
     let left = 0;
     for (const found of yield* inboxes) {
-      const local = localPart(found.address);
+      const local = found.address.endsWith("@pidgeon.email")
+        ? found.address.slice(0, -"@pidgeon.email".length)
+        : "";
       const ours = local.startsWith(PREFIX) || created.has(found.id);
       const old =
         stale &&
-        found.address.endsWith("@pidgeon.email") &&
         /^patchy-lv[a-z0-9]+-/.test(local) &&
         Date.now() - Date.parse(found.created_at) > STALE_MS;
       if (!(local.startsWith("patchy-lv") && (ours || old))) continue;
