@@ -624,6 +624,12 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             ? Cause.findErrorOption(result.cause)
             : Option.none();
           const reply = Exit.isSuccess(result) ? result.value : undefined;
+          // Interrupted because its action ended: told so, as any callback of an ended action is.
+          const resolved =
+            Exit.isFailure(result) && Option.isNone(failure) && Cause.hasInterrupts(result.cause)
+              ? yield* Effect.result(capabilities.resolve(token, attempt))
+              : undefined;
+          const ended = resolved?._tag === "Failure" ? resolved.failure : undefined;
           const prepared = !writeCall
             ? undefined
             : remember(
@@ -635,15 +641,19 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
                           correlationId: binding.correlationId,
                           ...Runtime.toFailure(failure.value)
                         }
-                    : {
-                        ...refused("source_unavailable", "The callback could not complete."),
-                        correlationId: binding.correlationId
-                      }),
+                    : ended !== undefined
+                      ? ended.failure
+                      : {
+                          ...refused("source_unavailable", "The callback could not complete."),
+                          correlationId: binding.correlationId
+                        }),
                 Option.isSome(failure)
                   ? isCapabilityRefused(failure.value)
                     ? 403
                     : failure.value.status
-                  : 503
+                  : ended !== undefined
+                    ? 403
+                    : 503
               );
           if (prepared !== undefined) call.settled = prepared;
           if (Exit.isFailure(result)) capability.mutation.value?.abort(result.cause);
@@ -665,13 +675,9 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             "details" in failure.value &&
             failure.value.details?.sent === true &&
             failure.value.details.reason === "unreachable";
-          // An unsent model call interrupted because its action ended was told `access_denied`.
-          const fenced =
-            unsent &&
-            Option.isNone(failure) &&
-            Exit.isFailure(result) &&
-            Cause.hasInterrupts(result.cause) &&
-            (yield* Effect.result(capabilities.resolve(token, attempt)))._tag === "Failure";
+          // An unsent model call or a write interrupted because its action ended was told
+          // `access_denied`.
+          const fenced = ended !== undefined && (unsent || writeCall);
           // A read that failed, however it ended, changed nothing.
           const uncertain = writeCall
             ? prepared !== undefined &&

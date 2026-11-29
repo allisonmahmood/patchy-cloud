@@ -889,6 +889,43 @@ it.layer(
     }).pipe(Effect.scoped)
   );
 
+  it.effect("a write fenced before it sent anything is told its action ended", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* InvocationCapabilities.make;
+      const log = yield* RuntimeLog.RuntimeLog;
+      const waiting = yield* Deferred.make<string>();
+      const gateway = yield* CallbackGateway.make({
+        "example.write": {
+          kind: "integration",
+          access: "write",
+          argsLimitId: "runtime.pidgeon.bytes",
+          // Waits for a place, as a write does before its request goes out.
+          run: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(waiting, (yield* Binding.Binding).correlationId);
+              return yield* Effect.never;
+            })
+        }
+      }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
+      const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+      const callback = yield* gateway
+        .callback(capability.token, capability.attempt, { op: "example.write", args: {} })
+        .pipe(Effect.forkChild);
+      const correlationId = yield* Deferred.await(waiting);
+      yield* capabilities.settle(capability.token, "deadline");
+      assert.deepInclude(yield* Fiber.join(callback), {
+        ok: false,
+        code: "access_denied",
+        error: "Invocation capability refused: deadline.",
+        details: { applied: false }
+      });
+      assert.deepInclude(
+        yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }),
+        { outcome: "failure", outcomeCode: "access_denied" }
+      );
+    }).pipe(Effect.scoped)
+  );
+
   it.effect("an early write refusal emits once when its journal is interrupted", () =>
     Effect.gen(function* () {
       const capabilities = yield* InvocationCapabilities.make;
