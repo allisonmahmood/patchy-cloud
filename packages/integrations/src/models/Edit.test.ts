@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import { idFor } from "@patchy/core";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
@@ -205,56 +206,74 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
   );
 
   it.effect(
-    "an Edit is drawn from one read: a save landing between its reads shows, and isn't overwritten",
+    "an Edit is drawn from one read: a save landing inside that read shows none of it, and is refused as stale",
     () =>
       Effect.gen(function* () {
         const { owner, store, who, role, roleNow } = yield* setup("edit-snapshot");
-        // Another admin's save lands as the dialog is being drawn, after its other reads.
-        let interleaved = false;
-        const racing = ConnectionStore.ConnectionStore.of({
-          ...store,
-          roleForEdit: (companyId, id) =>
-            Effect.gen(function* () {
-              if (!interleaved) {
-                interleaved = true;
-                const before = yield* store.roleForEdit(companyId, id);
-                yield* store
-                  .editRole({
-                    ...who,
-                    id,
-                    revision: before.revision,
-                    providerId: role.role.providerId,
-                    model: "gpt-5-mini",
-                    description: "Saved by another admin",
-                    audience: { kind: "company" },
-                    blockGuests: true
-                  })
-                  .pipe(Effect.orDie);
-              }
-              return yield* store.roleForEdit(companyId, id);
-            })
+        const team = yield* (yield* Teams.Teams).create({
+          companyId: who.companyId,
+          actorId: who.userId,
+          name: "Elsewhere"
         });
-        const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user).pipe(
-          Effect.provideService(ConnectionStore.ConnectionStore, racing)
+        const before = yield* store.roleForEdit(who.companyId, role.id);
+        // Another admin's save, in a fiber and on a connection of its own, lands between the
+        // read's statements: after the role is read, before its audience is.
+        const start = yield* Deferred.make<void>();
+        const saving = yield* Deferred.await(start).pipe(
+          Effect.andThen(
+            store.editRole({
+              ...who,
+              id: role.id,
+              revision: before.revision,
+              providerId: role.role.providerId,
+              model: "gpt-5-mini",
+              description: "Saved by another admin",
+              audience: { kind: "teams", teamIds: [team.id] },
+              blockGuests: true
+            })
+          ),
+          Effect.orDie,
+          Effect.forkChild
         );
-        assert.strictEqual(valueOf(drawn.html, "role-description"), "Saved by another admin");
-        assert.match(drawn.html, /name="blockGuests" value="1" checked/);
-        // Sent back as drawn, it changes nothing the other admin saved.
+        let reading = false;
+        let interleaved = false;
+        const inside: Statement.Transformer = (statement) =>
+          Effect.gen(function* () {
+            const [text] = statement.compile();
+            if (text.includes("REPEATABLE READ")) reading = true;
+            else if (reading && !interleaved && text.includes("connection_team_grants")) {
+              interleaved = true;
+              yield* Deferred.succeed(start, undefined);
+              yield* Fiber.join(saving);
+            }
+            return statement;
+          });
+        const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user).pipe(
+          Effect.provideService(Statement.CurrentTransformer, inside)
+        );
+        assert.isTrue(interleaved);
+        // Drawn as the role stood when the read began: its description and audience together.
+        assert.strictEqual(valueOf(drawn.html, "role-description"), "Writes notes");
+        assert.match(drawn.html, /name="audience" value="company" checked/);
+        // Sent back as drawn, it is stale, and changes nothing the other admin saved.
         const response = yield* Pages.send(
           record(role.id, "edit"),
           Pages.post(owner.user, {
             ...hidden(drawn.html),
             providerId: role.role.providerId,
             model: "gpt-5-mini",
-            description: valueOf(drawn.html, "role-description") ?? "",
-            audience: "company",
-            blockGuests: "1"
+            description: "Writes notes",
+            audience: "company"
           })
         );
-        assert.strictEqual(response.status, 303);
+        assert.strictEqual(response.status, 409);
         assert.deepInclude(yield* roleNow, {
           description: "Saved by another admin",
           blockGuests: true
+        });
+        assert.deepStrictEqual(yield* store.audience(who.companyId, role.id), {
+          kind: "teams",
+          teamIds: [team.id]
         });
       })
   );

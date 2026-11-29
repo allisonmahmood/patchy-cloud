@@ -35,6 +35,8 @@ interface Asker {
 /** What came back, by what kind of page it is. */
 type Answer =
   | "public 404"
+  /** The same page, from the patch address fallback, which may set Clerk's own cookies. */
+  | "address 404"
   | "missing connection"
   | "sign-in door"
   | "cross-site refusal"
@@ -152,9 +154,17 @@ const unauthorized = Effect.fn(function* (prefix: string) {
   const rows: Array<readonly [Asker, "GET" | "POST", string, Answer]> = [
     ...asPage("/settings/integrations/models"),
     ...asPage("/settings/integrations/models?connect"),
+    // The addresses dialogs had before they were queries: nothing here answers them on either.
+    ...[asMember, signedOut, browser].map(
+      (asker) => [asker, "GET", "/settings/integrations/models/connect", "address 404"] as const
+    ),
     ...[records.provider, records.role, "conn_never_made"].flatMap((id) => [
       ...nested.flatMap((action) => [
         ...asPage(`/settings/integrations/models?${action}=${id}`),
+        ...[asMember, signedOut, browser].map(
+          (asker) =>
+            [asker, "GET", `/settings/integrations/models/${id}/${action}`, "address 404"] as const
+        ),
         ...[asMember, signedOut, crossSite].map(
           (asker) =>
             [asker, "POST", `/settings/integrations/models/${id}/${action}`, "public 404"] as const
@@ -179,6 +189,7 @@ const unauthorized = Effect.fn(function* (prefix: string) {
   ];
   const statuses: Record<Answer, number> = {
     "public 404": 404,
+    "address 404": 404,
     "missing connection": 404,
     "sign-in door": 401,
     "cross-site refusal": 403,
@@ -196,7 +207,7 @@ const unauthorized = Effect.fn(function* (prefix: string) {
             ? "browser"
             : "cross-site";
     const label = `${who} ${method} ${path}`;
-    assert.strictEqual(got.answer, expected, label);
+    assert.strictEqual(got.answer, expected === "address 404" ? "public 404" : expected, label);
     assert.strictEqual(got.status, statuses[expected], label);
     // The public 404 is one fixed page: no redirect and no cookie, as the fallback answers. Clerk
     // never sets a browser up on a post, so `withViewerOr`'s own test holds its handshakes.
