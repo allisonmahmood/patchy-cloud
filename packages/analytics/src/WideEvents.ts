@@ -471,9 +471,10 @@ export const ModelEvent = Schema.Struct({
 });
 export type ModelEvent = typeof ModelEvent.Type;
 /**
- * A model role's day count that didn't land: dropped for a full backlog (`code` `dropped`), past
- * its deadline (`timeout`), or refused by the database (`failed`). Counts only, never content; the
- * call it counted had already settled.
+ * A model role's day count that didn't land, or may not have: dropped for a full backlog or a
+ * stopping host (`code` `dropped`), past its deadline (`timeout`), refused by the database
+ * (`failed`), or cut off mid-write when its host stopped (`interrupted`), which may have
+ * committed. Counts only, never content; the call it counted had already settled.
  */
 export const ModelCountEvent = Schema.Struct({
   ...common,

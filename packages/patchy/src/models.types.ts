@@ -1,5 +1,6 @@
 // Compile-only public contract checks for a text role's client: included in the package
 // typecheck, never in its build entries. A wrong overload here types an answer the host won't send.
+import { isPatchyError } from "./clientError.js";
 import { t } from "./config.js";
 import type { TextClient } from "./models.js";
 
@@ -36,3 +37,8 @@ export const rootChecks = () => [
   // @ts-expect-error Nor is a list.
   writer.generate({ input: "x", maxOutputTokens: 16, output: t.array(t.text()) })
 ];
+
+// A model call's refusal narrows by its integration, as the skill teaches: `sent` is typed.
+export const sentOf = (error: unknown) =>
+  isPatchyError(error, "timeout", "models") ? error.details.sent : undefined;
+export type RefusalAssertions = [Assert<Equal<ReturnType<typeof sentOf>, boolean | undefined>>];
