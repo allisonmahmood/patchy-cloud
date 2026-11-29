@@ -29,7 +29,8 @@ export const labels: { readonly [P in Provider]: string } = {
   openai: "OpenAI",
   anthropic: "Anthropic",
   "azure-openai": "Azure OpenAI",
-  bedrock: "Amazon Bedrock"
+  bedrock: "Amazon Bedrock",
+  openrouter: "OpenRouter"
 };
 
 /** One provider's way to serve one role kind, as its documentation gives it. */

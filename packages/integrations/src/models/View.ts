@@ -65,11 +65,12 @@ export interface Records {
   readonly now: number;
 }
 
-/** The models a role's dialog suggests, read from its provider as the dialog opened. */
+/**
+ * The models a role's dialog suggests, read from its provider as the dialog opened: advice, which
+ * never refuses anything.
+ */
 export interface Suggestions {
   readonly models: ReadonlyArray<string>;
-  /** The provider's list couldn't be read then, so a model isn't checked against it. */
-  readonly unread: boolean;
 }
 
 /** What a dialog's form holds after a refused or warned submit, drawn again as it was sent. */
@@ -150,23 +151,28 @@ const rolesTable = (
         ])
       });
 
-/** Why a key's last check failed, as its provider's row says it. */
+/** Why a key's last check failed, as its provider's row says it, after "Key refused". */
 const failed: { readonly [O in Exclude<ConnectionStore.KeyCheckOutcome, "ok">]: string } = {
-  key: "the key was refused",
-  permission: "it may not list models",
-  access: "access was refused",
-  management: "a management key",
-  region: "regional addresses only",
-  rate: "rate limited",
+  key: "the provider doesn't accept it",
+  permission: "it may not list the provider's models",
+  access: "the provider kept Patchy out",
+  management: "it's a management key, which can't call models",
+  region: "its guardrails allow only regional addresses",
+  address: "its resource or region has no address",
+  quota: "the account's billing or spend limit",
+  rate: "the provider was refusing requests for now",
   unavailable: "the provider didn't answer"
 };
-/** When a provider's key was last checked, and how that ended; nothing before its first. */
+/**
+ * When a provider's key was last checked, and how that ended; nothing before its first. A free
+ * read accepting a key says nothing of calls, which only a call shows.
+ */
 const checked = (check: ConnectionStore.KeyCheck | undefined, now: number) =>
   check === undefined
     ? ""
     : check.outcome === "ok"
-      ? ` · Key checked ${ago(check.at, now)}`
-      : ` · Key check failed ${ago(check.at, now)}: ${failed[check.outcome]}`;
+      ? ` · Key accepted ${ago(check.at, now)}`
+      : ` · Key refused ${ago(check.at, now)}: ${failed[check.outcome]}`;
 
 /**
  * One provider: a row with its mark, its type, its state and its key's last check, Add role or
@@ -181,7 +187,10 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
           size: "sm",
           ariaLabel: `Add a role on ${name}`
         })
-      : View.postForm(recordPath(provider.id, "reconnect"), "Resume", { size: "sm" })
+      : View.postForm(recordPath(provider.id, "reconnect"), "Resume", {
+          size: "sm",
+          pendingLabel: "Checking key…"
+        })
   }${menu({
     id: idFor("provider-menu", provider.id),
     label: name,
@@ -245,7 +254,11 @@ export const renderPage = (input: {
             icon: "plus"
           })
         }),
-    tabs: View.feedback(input.notice),
+    // A refusal takes the focus, so it is read first; a receipt stays where it is.
+    tabs:
+      input.notice?.status !== undefined && input.notice.status >= 400
+        ? refusal(View.feedback(input.notice))
+        : View.feedback(input.notice),
     main: empty
       ? `<div class="page-flow">${View.catalogue(providerOffers(), [], true)}</div>`
       : [
@@ -509,13 +522,7 @@ const modelField = (spec: {
 }) => {
   const words =
     spec.provider === undefined ? { label: "Model" } : ProviderPage.pages[spec.provider].model;
-  const hint = [
-    words.hint,
-    spec.decision ? words.decision : undefined,
-    spec.models?.unread === true
-      ? "Its model list couldn't be read, so this isn't checked."
-      : undefined
-  ]
+  const hint = [words.hint, spec.decision ? words.decision : undefined]
     .filter((part) => part !== undefined)
     .join(" ");
   const error = Fields.errorAt("model", spec.notice);

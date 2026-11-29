@@ -877,6 +877,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           yield* posted(record(role.id, "disconnect")),
           yield* posted(record(role.id, "delete")),
           yield* posted(record(main.id, "rotate"), { key: "sk-former" }),
+          yield* posted(record(main.id, "check")),
           yield* posted(record(role.id, "edit"), {
             ...hidden(drawn.html),
             providerId: backup.id,

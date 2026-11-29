@@ -45,6 +45,7 @@ import type {
   ModelsDecided,
   ModelsGenerateArgs,
   ModelsGenerated,
+  ModelRoleKind,
   ModelUsage
 } from "@patchy/api";
 import * as OpenAiCompatClient from "@effect/ai-openai-compat/OpenAiClient";
@@ -58,9 +59,11 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
@@ -541,6 +544,131 @@ const providerAnswer = (
  * OpenRouter's adapter over the process's HTTP client, at `origin`. A published call passes the
  * host's admission queue before it gets here.
  */
+// ---------- the key's check, its models, and a model by id ----------
+
+const unused = () => ({ inputTokens: null, outputTokens: null });
+/**
+ * `GET /api/v1/key` as read: whether it is a management key, and the data regions its guardrails
+ * allow, "Empty when no region is permitted".
+ */
+const KeyData = Schema.Struct({
+  data: Schema.Struct({
+    is_management_key: Schema.optionalKey(Schema.NullOr(Schema.Boolean)),
+    allowed_data_regions: Schema.optionalKey(Schema.NullOr(Schema.Array(Schema.String)))
+  })
+});
+const decodeKeyData = Schema.decodeUnknownOption(Schema.fromJsonString(KeyData));
+const keyRead: Wire.Reading<typeof KeyData.Type> = {
+  ...refusals,
+  envelope: (body) => Option.getOrUndefined(decodeKeyData(body)),
+  usage: unused
+};
+/**
+ * `GET /api/v1/models/user` as read: each model's id, canonical slug and the paths that serve it,
+ * and the next page's link, null on the last.
+ */
+const UserModels = Schema.Struct({
+  data: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      canonical_slug: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      endpoints: Schema.optionalKey(Schema.Unknown)
+    })
+  ),
+  links: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ next: Schema.optionalKey(Schema.NullOr(Schema.String)) }))
+  )
+});
+const decodeUserModels = Schema.decodeUnknownOption(Schema.fromJsonString(UserModels));
+const userRead: Wire.Reading<typeof UserModels.Type> = {
+  ...refusals,
+  envelope: (body) => Option.getOrUndefined(decodeUserModels(body)),
+  usage: unused
+};
+const CHAT = `${API}/chat/completions`;
+/**
+ * What a role can name from a listing: a text model only where chat completions serve it, a
+ * decision model as listed, and none the store's own rule refuses.
+ */
+const nameable = (listing: typeof UserModels.Type, kind: ModelRoleKind) =>
+  listing.data.filter(
+    (model) =>
+      (kind === "decision" || (Array.isArray(model.endpoints) && model.endpoints.includes(CHAT))) &&
+      Models.ineligible("openrouter", model.id) === undefined
+  );
+/**
+ * A 403 on the key's own read is its guardrails refusing the global address, which answers "the
+ * key's workspace permits requests only on these OpenRouter hostnames".
+ */
+const reads: Check.Reads = (status) => (status === 403 ? "region" : undefined);
+
+/**
+ * The check, which spends nothing: `GET /api/v1/key`, refusing a management key and one whose
+ * guardrails leave out the global region, the one Patchy calls. Suggestions are a page of the
+ * models the key may reach (`GET /api/v1/models/user`, by output modality). It has no lookup by
+ * id, so a model is looked up in that whole list, unbounded by `offset` and `limit` as the page
+ * allows; a list that comes paged, or past the answer's bound, can't tell. A routing variant
+ * (`:nitro` and the like) is found by its model.
+ */
+const checking = (http: HttpClient.HttpClient, origin: string) => {
+  const listing = (key: Redacted.Redacted<string>, kind: ModelRoleKind, page: boolean) =>
+    Check.read(
+      http,
+      `${origin}${API}/models/user?output_modalities=${kind === "decision" ? "decisions" : "text"}${page ? `&limit=${Check.LISTED}` : ""}`,
+      key,
+      Wire.bearer,
+      userRead,
+      Check.SUGGEST_MS
+    );
+  return {
+    check: (key) =>
+      Effect.flatMap(
+        Check.read(http, `${origin}${API}/key`, key, Wire.bearer, keyRead),
+        (answer) => {
+          const refused = Check.refusalOf("openrouter", answer, keyRead, reads);
+          if (refused !== undefined) return Effect.fail(refused);
+          const data = answer.envelope?.data;
+          const regions = data?.allowed_data_regions;
+          const reason =
+            data?.is_management_key === true
+              ? ("management" as const)
+              : regions !== undefined && regions !== null && !regions.includes("global")
+                ? ("region" as const)
+                : undefined;
+          return reason === undefined
+            ? Effect.void
+            : Effect.fail(
+                new Check.KeyCheckRefused({
+                  provider: "openrouter",
+                  reason,
+                  ...(answer.status === undefined ? {} : { upstreamStatus: answer.status })
+                })
+              );
+        }
+      ),
+    models: (key, kind) =>
+      Effect.map(listing(key, kind, true), (answer) =>
+        Check.listed(
+          answer.envelope === undefined ? [] : nameable(answer.envelope, kind).map((m) => m.id)
+        )
+      ),
+    lookup: (key, kind, model) =>
+      Effect.map(listing(key, kind, false), (answer): Check.Lookup => {
+        const whole = answer.envelope;
+        if (whole === undefined || (whole.links?.next ?? null) !== null) return "unknown";
+        const asked = model.toLowerCase();
+        const base = asked.split(":")[0];
+        return nameable(whole, kind).some((listed) =>
+          [listed.id, listed.canonical_slug ?? ""]
+            .map((id) => id.toLowerCase())
+            .some((id) => id === asked || id === base)
+        )
+          ? "found"
+          : "missing";
+      })
+  } satisfies Pick<Source.Adapter, "check" | "models" | "lookup">;
+};
+
 export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
 
@@ -748,5 +876,5 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
       return { answers, usage } satisfies ModelsDecided;
     });
 
-  return { decide, generate } satisfies Source.Adapter;
+  return { decide, generate, ...checking(http, origin) } satisfies Source.Adapter;
 });

@@ -1,7 +1,7 @@
 import { Analytics } from "@patchy/analytics";
 import { ModelRoleKind } from "@patchy/api";
 import type { RequireSession } from "@patchy/auth";
-import { Teams } from "@patchy/companies";
+import { Companies, Teams } from "@patchy/companies";
 import { idFor } from "@patchy/core";
 import { ContractLimits, Limits } from "@patchy/limits";
 import * as Clock from "effect/Clock";
@@ -46,6 +46,9 @@ const results = {
   connect: "Provider connected.",
   "add-role": "Role added.",
   edit: "Role saved.",
+  // Saved though its provider couldn't say whether it has the model; its first call will.
+  "add-role-unchecked": "Role added. Its model couldn't be checked with its provider just now.",
+  "edit-unchecked": "Role saved. Its model couldn't be checked with its provider just now.",
   rotate: "Key replaced.",
   disconnect: "Paused.",
   reconnect: "Resumed.",
@@ -55,7 +58,7 @@ const results = {
   "reconnect-unplaced":
     "Resumed. It stays stopped until Edit moves it to a provider this server knows.",
   delete: "Deleted.",
-  check: "Key checked: it works."
+  check: "Key accepted."
 } as const;
 type Result = keyof typeof results;
 const isResult = Schema.is(Schema.Literals(Object.keys(results) as Array<Result>));
@@ -105,51 +108,92 @@ const notOffered: View.Notice = {
   status: 404
 };
 
-/** Patchy's own bound on a company's key checks and model lists, which refused one unsent. */
+const isDescription = Schema.is(ConnectionStore.Description);
+
+/** "1 second", "7 seconds". */
+const seconds = (count: number) => `${count} ${count === 1 ? "second" : "seconds"}`;
+
+/** Patchy's own bound on a company's key checks, which refused one before it was sent. */
 class ChecksLimited extends Schema.TaggedError<ChecksLimited>()("ModelsChecksLimited", {
   retryAfterSeconds: Schema.Int
 }) {
   readonly code = "rate_limited";
   readonly status = 429;
   override get message() {
-    return `This company's provider keys have been read often in the last minute. Try again in ${this.retryAfterSeconds} seconds.`;
+    return `This company's provider keys have been checked often in the last minute. Try again in ${seconds(this.retryAfterSeconds)}.`;
   }
 }
-/** A model its provider doesn't list to the company's key for the role's kind, refused on save. */
-class ModelNotListed extends Schema.TaggedError<ModelNotListed>()("ModelsModelNotListed", {
+/** A model its provider says it hasn't for the company's key, refused when a role is saved. */
+class ModelNotFound extends Schema.TaggedError<ModelNotFound>()("ModelsModelNotFound", {
   provider: Models.Provider,
   model: Schema.String
 }) {
-  readonly code = "model_not_listed";
+  readonly code = "model_not_found";
   readonly status = 400;
   override get message() {
-    return `${Models.labels[this.provider]} doesn't list ${this.model} for this key. Choose a model it lists.`;
+    return `${Models.labels[this.provider]} has no model ${this.model} for this key. Check its name.`;
   }
 }
 
 /**
- * A provider read, a key's check or its models, within Patchy's bound as well as the read's own
- * time and size: `models.checks.perMinute` for the company on this host, refused before anything
- * is sent, so no admin can make the host hammer a provider.
+ * Spends one read from a company's bucket on this host: `models.checks.perMinute` for an admin's
+ * own key checks, `models.suggestions.perMinute` for a role's suggestions and its model's lookup,
+ * so opening dialogs never uses up what replacing a leaked key needs. Answers how long to wait
+ * when it is spent, before anything is sent.
  */
-const bounded = <A>(
+const spend = (
   viewer: RequireSession.Viewer["Service"],
-  read: Effect.Effect<A, Check.KeyCheckRefused>
+  bucket: "models.checks.perMinute" | "models.suggestions.perMinute"
 ) =>
   Effect.gen(function* () {
     const minute = yield* (yield* Limits.Limits).consume({
-      key: `models-check:${viewer.company.id}`,
-      limit: yield* ContractLimits.get("models.checks.perMinute"),
+      key: `${bucket}:${viewer.company.id}`,
+      limit: yield* ContractLimits.get(bucket),
       window: "1 minute"
     });
-    if (!minute.allowed)
-      return yield* new ChecksLimited({ retryAfterSeconds: minute.retryAfterSeconds });
+    return minute.allowed ? undefined : minute.retryAfterSeconds;
+  });
+
+/** An admin's own check of a key, within the company's bucket for them. */
+const checked = (
+  viewer: RequireSession.Viewer["Service"],
+  read: Effect.Effect<void, Check.KeyCheckRefused>
+) =>
+  Effect.gen(function* () {
+    const wait = yield* spend(viewer, "models.checks.perMinute");
+    if (wait !== undefined) return yield* new ChecksLimited({ retryAfterSeconds: wait });
     return yield* read;
   });
 
-/** Where a refused check of a typed key reads: under the key, Bedrock's under its key id. */
-const keyField = (provider: Models.Provider): View.Field =>
-  provider === "bedrock" ? "accessKeyId" : "key";
+/**
+ * A wait on a provider, then the viewer's authority read again before anything else happens:
+ * someone no longer an admin when it answers gets what anyone not an admin gets, whatever it said.
+ */
+const waited = <A, E, R>(viewer: RequireSession.Viewer["Service"], wait: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const exit = yield* Effect.exit(wait);
+    yield* (yield* ConnectionStore.ConnectionStore).stillAdmin(viewer.company.id, viewer.user.id);
+    return yield* exit;
+  });
+
+/**
+ * Where a refused check of a typed key reads: under the field it is about, the key, its key id on
+ * Bedrock, or the resource or region that has no address; none for a refusal no field owns, an
+ * outage, a rate or the provider keeping Patchy out, which reads above the form's button.
+ */
+const checkField = (refused: Check.KeyCheckRefused): View.Field | undefined => {
+  switch (refused.reason) {
+    case "key":
+    case "permission":
+    case "management":
+    case "region":
+      return refused.provider === "bedrock" ? "accessKeyId" : "key";
+    case "address":
+      return refused.provider === "bedrock" ? "region" : "resource";
+    default:
+      return undefined;
+  }
+};
 
 /**
  * A typed key's free check, which connect and Replace key ask before keeping it. Credentials not
@@ -163,69 +207,91 @@ const checkTyped = Effect.fn("ModelsPage.checkTyped")(function* (
   const problem = Models.credentialsProblem(provider, credentials);
   if (problem !== undefined)
     return yield* new ConnectionStore.InvalidProviderCredentials({ provider, ...problem });
-  yield* bounded(viewer, (yield* ModelsSource.Source).check(provider, credentials));
+  yield* checked(viewer, (yield* ModelsSource.Source).check(provider, credentials));
 });
 
 /**
- * What a provider lists to the company's key for a kind of role: none where it lists none;
- * `unread` where it couldn't be read, the key, the provider or Patchy's bound refusing, which
- * leaves a model unchecked.
+ * What a role's dialog suggests on `provider` for `kinds`, read as it opens: the capability
+ * table's models where it lists them, read from nowhere, else what the provider lists to the key
+ * where it gives a list. Each read spends one from the suggestions bucket; a spent bucket, or a
+ * read that fails or runs past `Check.SUGGEST_MS`, suggests nothing, and nothing is unsealed or
+ * counted where nothing is sent.
  */
-const listingOf = Effect.fn("ModelsPage.listingOf")(function* (
-  viewer: RequireSession.Viewer["Service"],
-  provider: ConnectionStore.ModelProvider,
-  kind: ModelRoleKind
-) {
-  const key = yield* (yield* ConnectionStore.ConnectionStore).providerKey(
-    viewer.company.id,
-    provider.id
-  );
-  return yield* bounded(
-    viewer,
-    (yield* ModelsSource.Source).models(provider.integration, key.credentials, kind)
-  ).pipe(
-    Effect.catchTags({
-      ModelsKeyCheckRefused: () => Effect.succeed("unread" as const),
-      ModelsChecksLimited: () => Effect.succeed("unread" as const)
-    })
-  );
-});
-
-/** What a role's dialog suggests on `provider` for `kinds`, read as it opens. */
 const suggestions = Effect.fn("ModelsPage.suggestions")(function* (
   viewer: RequireSession.Viewer["Service"],
   provider: ConnectionStore.ModelProvider,
   kinds: ReadonlyArray<ModelRoleKind>
 ) {
-  const listings = yield* Effect.forEach(kinds, (kind) => listingOf(viewer, provider, kind));
-  return {
-    models: [
-      ...new Set(
-        listings.flatMap((listing) =>
-          listing === "unread" || listing === undefined ? [] : listing.models
-        )
-      )
-    ],
-    unread: listings.includes("unread")
-  } satisfies ModelsView.Suggestions;
+  const source = yield* ModelsSource.Source;
+  const store = yield* ConnectionStore.ConnectionStore;
+  const models: Array<string> = [];
+  for (const kind of kinds) {
+    const fixed = Models.listedModels(provider.integration, kind);
+    if (fixed !== undefined) models.push(...fixed);
+    else if (
+      Check.reads[provider.integration].suggest.includes(kind) &&
+      (yield* spend(viewer, "models.suggestions.perMinute")) === undefined
+    ) {
+      const key = yield* store.providerKey(viewer.company.id, provider.id);
+      models.push(...(yield* source.models(provider.integration, key.credentials, kind)));
+    }
+  }
+  return { models: Check.listed(models) } satisfies ModelsView.Suggestions;
 });
 
 /**
- * Refuses a model its provider lists others for to the company's key, where that list binds and
- * could be read; a list of suggestions alone, or one unread, leaves it free. A kind whose models
- * the capability table lists, as OpenAI's decisions, is the store's to refuse, `model_not_served`.
+ * Whether `provider` has `model` for the company's key, asked once when a role is saved with a
+ * model or provider chosen anew: a typo guard, not a promise the role can call. `skipped` where
+ * nothing is looked up (Azure's deployments, Bedrock's profiles, a kind whose models the
+ * capability table lists, which the store refuses itself); `unknown` whenever the provider can't
+ * say or the suggestions bucket is spent, which saves with a receipt saying so.
  */
-const listsModel = Effect.fn("ModelsPage.listsModel")(function* (
+const lookedUp = Effect.fn("ModelsPage.lookedUp")(function* (
   viewer: RequireSession.Viewer["Service"],
   provider: ConnectionStore.ModelProvider,
   kind: ModelRoleKind,
   model: string
 ) {
-  if (Models.listedModels(provider.integration, kind) !== undefined) return;
-  const listing = yield* listingOf(viewer, provider, kind);
-  if (listing !== "unread" && listing?.binding === true && !listing.models.includes(model))
-    return yield* new ModelNotListed({ provider: provider.integration, model });
+  if (
+    Models.listedModels(provider.integration, kind) !== undefined ||
+    !Check.reads[provider.integration].lookup.includes(kind)
+  )
+    return "skipped" as const;
+  if ((yield* spend(viewer, "models.suggestions.perMinute")) !== undefined)
+    return "unknown" as const;
+  const key = yield* (yield* ConnectionStore.ConnectionStore).providerKey(
+    viewer.company.id,
+    provider.id
+  );
+  return yield* (yield* ModelsSource.Source).lookup(
+    provider.integration,
+    key.credentials,
+    kind,
+    model
+  );
 });
+
+/**
+ * A role's model refused before anything is sent, as the store would refuse it: of a kind the
+ * provider doesn't serve, not one the capability table lists for the kind, not in a model id's
+ * form, or one OpenRouter's own rule refuses.
+ */
+const modelProblem = (
+  provider: Models.Provider,
+  kind: ModelRoleKind,
+  model: string
+): ConnectionStore.ConnectionError | undefined => {
+  if (!Models.serves(provider, kind)) return new ConnectionStore.RoleKindUnsupported({ kind });
+  // A kind whose models are listed says what it takes, before any rule of an id's form.
+  const fixed = Models.listedModels(provider, kind);
+  if (fixed !== undefined && !fixed.includes(model))
+    return new ConnectionStore.ModelNotServed({ kind, models: fixed });
+  if (!Models.isModelId(model)) return new ConnectionStore.InvalidModelId({});
+  const unmapped = Models.ineligible(provider, model);
+  return unmapped === undefined
+    ? undefined
+    : new ConnectionStore.InvalidModelId({ provider, reason: unmapped });
+};
 
 /** The field each refusal is about, where a Models form has one. */
 const fieldOf = (code: string | undefined): View.Field | undefined =>
@@ -233,7 +299,7 @@ const fieldOf = (code: string | undefined): View.Field | undefined =>
     ? "handle"
     : code === "invalid_connection_description"
       ? "description"
-      : code === "invalid_model_id" || code === "model_not_served" || code === "model_not_listed"
+      : code === "invalid_model_id" || code === "model_not_served" || code === "model_not_found"
         ? "model"
         : code === "role_kind_unsupported"
           ? "kind"
@@ -245,14 +311,14 @@ const fieldOf = (code: string | undefined): View.Field | undefined =>
  * the store found at fault, which each provider's form names a field after.
  */
 const refusal = (
-  error: ConnectionStore.ConnectionError | Check.KeyCheckRefused | ChecksLimited | ModelNotListed
+  error: ConnectionStore.ConnectionError | Check.KeyCheckRefused | ChecksLimited | ModelNotFound
 ): View.Notice => {
   const notice = { message: error.message, code: error.code, status: error.status };
   const field =
     error._tag === "InvalidProviderCredentials" || error._tag === "ProviderDestinationFixed"
       ? error.value
       : error._tag === "ModelsKeyCheckRefused"
-        ? keyField(error.provider)
+        ? checkField(error)
         : fieldOf(notice.code);
   return field === undefined ? notice : { ...notice, field };
 };
@@ -342,6 +408,11 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
     readonly acknowledged?: string;
     /** The provider a redraw asked for the role's model on, as a confirmation sends it back. */
     readonly modelFor?: string;
+    /**
+     * A dialog opened afresh, which suggests a role's models; a refused save's redraw has only
+     * what its request had, and asks no provider again.
+     */
+    readonly suggest?: true;
   } = {}
 ) {
   const store = yield* ConnectionStore.ConnectionStore;
@@ -365,7 +436,14 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
             company: viewer.company.name,
             teams: yield* teams(),
             form,
-            models: yield* suggestions(viewer, provider, ProviderPage.kindsOf(provider.integration))
+            ...(form.suggest === true
+              ? {
+                  models: yield* waited(
+                    viewer,
+                    suggestions(viewer, provider, ProviderPage.kindsOf(provider.integration))
+                  )
+                }
+              : {})
           });
         case "rotate":
           return ModelsView.replaceKey(
@@ -404,9 +482,11 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
             records,
             company: viewer.company.name,
             teams: yield* teams(),
-            ...(naming === undefined
+            ...(naming === undefined || form.suggest !== true
               ? {}
-              : { models: yield* suggestions(viewer, naming, [current.role.kind]) }),
+              : {
+                  models: yield* waited(viewer, suggestions(viewer, naming, [current.role.kind]))
+                }),
             form: {
               ...(form.notice === undefined ? {} : { notice: form.notice }),
               ...(form.cutOff === undefined ? {} : { cutOff: form.cutOff }),
@@ -541,7 +621,12 @@ export const read = Effect.fn("ModelsPage.read")(function* (
   if (query.has("connect"))
     return { title: "Connect a provider", ...ModelsView.renderProviders(yield* load(viewer)) };
   const action = dialogs.find((name) => query.has(name));
-  if (action !== undefined) return yield* dialogPage(viewer, query.get(action) ?? "", action);
+  // Opened afresh, a role's dialog suggests its models; someone no longer an admin when they
+  // come gets what anyone not an admin gets.
+  if (action !== undefined)
+    return yield* dialogPage(viewer, query.get(action) ?? "", action, { suggest: true }).pipe(
+      Effect.catchTags({ ConnectionAdministrationDenied: () => Effect.fail(absent(viewer)) })
+    );
   const key = query.get("result");
   return yield* page(viewer, key !== null && isResult(key) ? { message: results[key] } : undefined);
 });
@@ -568,9 +653,13 @@ const connect = Effect.fn("ModelsPage.connect")(function* (
     const handle = named(provider, yield* store.providers(viewer.company.id))
       ? { handle: (submitted.handle ?? "").trim() }
       : {};
-    // The key is checked first, for free, holding no transaction while the provider answers.
+    // A name it can't take is refused before anything is sent.
+    if (handle.handle !== undefined && !Companies.isHandle(handle.handle))
+      return yield* new ConnectionStore.InvalidConnectionHandle({});
+    // The key is checked first, for free, holding no transaction while the provider answers,
+    // and who may connect it is read again once it has.
     const credentials = words.credentials(submitted);
-    yield* checkTyped(viewer, provider, credentials);
+    yield* waited(viewer, checkTyped(viewer, provider, credentials));
     const connected = yield* store.connectProvider(
       {
         companyId: viewer.company.id,
@@ -641,16 +730,19 @@ const act = Effect.fn("ModelsPage.act")(function* (
         return landed(kind, idFor(changed.integration === "models" ? "role" : "provider", id));
       }
       case "reconnect": {
-        // A provider resumes on its key's check: a key that fails it stays paused, the failure
-        // kept as its last check, and a key that changed meanwhile isn't resumed unchecked.
-        // A role's id names no provider's key; its Resume checks nothing.
+        // A paused provider resumes on its key's check: a key that fails it stays paused, the
+        // failure kept as its last check, and one replaced or refused by a later check meanwhile
+        // isn't resumed. A connected one, or a role, checks nothing and resumes as the store does.
         const key = yield* store
           .providerKey(viewer.company.id, id)
           .pipe(Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(undefined) }));
-        let checked: { readonly revision: number } | undefined;
-        if (key !== undefined) {
-          const outcome = yield* Effect.result(
-            bounded(viewer, (yield* ModelsSource.Source).check(key.integration, key.credentials))
+        let passed: { readonly revision: number; readonly startedAt: string } | undefined;
+        if (key !== undefined && key.status === "disconnected") {
+          const outcome = yield* waited(
+            viewer,
+            Effect.result(
+              checked(viewer, (yield* ModelsSource.Source).check(key.integration, key.credentials))
+            )
           );
           if (Result.isFailure(outcome)) {
             const error = outcome.failure;
@@ -658,15 +750,19 @@ const act = Effect.fn("ModelsPage.act")(function* (
               yield* store.recordKeyCheck({
                 ...input,
                 revision: key.credentialRevision,
+                startedAt: key.startedAt,
                 outcome: error.reason
               });
             return yield* refused({ ...refusal(error), title: "It stays paused" });
           }
-          checked = { revision: key.credentialRevision };
+          passed = { revision: key.credentialRevision, startedAt: key.startedAt };
         }
         // What it left stopped comes from its own transaction; nothing more is read.
         const changed = yield* store.changeModels(
-          { ...input, change: { kind: "resume", ...(checked === undefined ? {} : { checked }) } },
+          {
+            ...input,
+            change: { kind: "resume", ...(passed === undefined ? {} : { checked: passed }) }
+          },
           report
         );
         return landed(
@@ -681,11 +777,14 @@ const act = Effect.fn("ModelsPage.act")(function* (
         );
       }
       case "check": {
-        // Check key: the stored key's free check, its outcome kept as its last at the revision
-        // it read, whichever way it went.
+        // Check key: the stored key's free check, its outcome kept as its last for the key it
+        // read, whichever way it went, unless a check of that key begun later ended first.
         const key = yield* store.providerKey(viewer.company.id, id);
-        const outcome = yield* Effect.result(
-          bounded(viewer, (yield* ModelsSource.Source).check(key.integration, key.credentials))
+        const outcome = yield* waited(
+          viewer,
+          Effect.result(
+            checked(viewer, (yield* ModelsSource.Source).check(key.integration, key.credentials))
+          )
         );
         if (Result.isFailure(outcome) && outcome.failure._tag === "ModelsChecksLimited")
           return yield* refused(refusal(outcome.failure));
@@ -693,13 +792,15 @@ const act = Effect.fn("ModelsPage.act")(function* (
           Result.isFailure(outcome) && outcome.failure._tag === "ModelsKeyCheckRefused"
             ? outcome.failure
             : undefined;
-        yield* store.recordKeyCheck({
+        const kept = yield* store.recordKeyCheck({
           ...input,
           revision: key.credentialRevision,
+          startedAt: key.startedAt,
           outcome: failed === undefined ? "ok" : failed.reason
         });
+        if (kept === "overtaken") return yield* new ConnectionStore.ConnectionChanged({});
         if (failed !== undefined)
-          return yield* refused({ ...refusal(failed), title: "Its key failed its check" });
+          return yield* refused({ ...refusal(failed), title: "Its key was refused" });
         return landed("check", idFor("provider", id));
       }
       case "delete":
@@ -718,10 +819,19 @@ const act = Effect.fn("ModelsPage.act")(function* (
             ? submitted
             : { ...submitted, [destination.value]: destination.name }
         );
-        // The new key is checked first, as on connect, holding no transaction meanwhile.
-        yield* checkTyped(viewer, provider.integration, credentials);
+        // The new key is checked first, as on connect, holding no transaction meanwhile; it
+        // replaces the key it began from or none, so of two at once the later is refused.
+        yield* waited(viewer, checkTyped(viewer, provider.integration, credentials));
         yield* store.changeModels(
-          { ...input, change: { kind: "replaceKey", credentials, checked: true } },
+          {
+            ...input,
+            change: {
+              kind: "replaceKey",
+              credentials,
+              checked: true,
+              revision: provider.credentialRevision
+            }
+          },
           report
         );
         return landed("rotate", idFor("provider", id));
@@ -737,25 +847,40 @@ const act = Effect.fn("ModelsPage.act")(function* (
           });
         const chosen = audienceOf(audience);
         if (chosen === undefined) return yield* new ConnectionStore.InvalidConnectionAudience({});
-        // A model its provider doesn't list to the key is refused before anything is kept.
+        const handle = fields.handle.trim();
+        const model = fields.model.trim();
+        // What the store would refuse without a provider is refused before one is asked.
+        if (!Companies.isHandle(handle))
+          return yield* new ConnectionStore.InvalidConnectionHandle({});
+        if (!isDescription(fields.description))
+          return yield* new ConnectionStore.InvalidConnectionDescription({});
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
-        if (provider !== undefined && Models.serves(provider.integration, fields.kind))
-          yield* listsModel(viewer, provider, fields.kind, fields.model.trim());
+        if (provider === undefined) return yield* absent(viewer, id);
+        const problem = modelProblem(provider.integration, fields.kind, model);
+        if (problem !== undefined) return yield* problem;
+        // Its model's name is asked of its provider once: a model it hasn't is refused, and one
+        // it can't say of saves, the receipt saying so.
+        const looked = yield* waited(viewer, lookedUp(viewer, provider, fields.kind, model));
+        if (looked === "missing")
+          return yield* new ModelNotFound({ provider: provider.integration, model });
         const role = yield* store.createRole(
           {
             companyId: viewer.company.id,
             userId: viewer.user.id,
-            handle: fields.handle.trim(),
+            handle,
             kind: fields.kind,
             description: fields.description,
             providerId: id,
-            model: fields.model.trim(),
+            model,
             audience: chosen,
             blockGuests: form.blockGuests === "1"
           },
           report
         );
-        return landed("add-role", idFor("role", role.id));
+        return landed(
+          looked === "unknown" ? "add-role-unchecked" : "add-role",
+          idFor("role", role.id)
+        );
       }
       case "edit": {
         const saved = yield* edit(viewer, id, form, audience, report);
@@ -833,26 +958,11 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   if (!Models.serves(target.integration, role.role.kind))
     return yield* new ConnectionStore.RoleKindUnsupported({ kind: role.role.kind });
   const model = fields.model.trim();
-  // A provider that lists its models for the role's kind refuses another as the store would,
-  // rather than ask a question whose yes it would refuse.
-  const listed = Models.listedModels(target.integration, role.role.kind);
-  if (listed !== undefined && !listed.includes(model))
-    return yield* new ConnectionStore.ModelNotServed({ kind: role.role.kind, models: listed });
-  // On OpenRouter, an id no provider names a model by reads as the store's own refusal of one,
-  // as on Add role, and one its rule refuses in that reason's words, never asked about.
-  if (target.integration === "openrouter") {
-    if (!Models.isModelId(model)) return yield* new ConnectionStore.InvalidModelId({});
-    const unmapped = Models.ineligible(target.integration, model);
-    if (unmapped !== undefined)
-      return yield* new ConnectionStore.InvalidModelId({
-        provider: target.integration,
-        reason: unmapped
-      });
-  }
-  // A model chosen anew is one the provider lists to the key, where its list binds; a save that
-  // keeps both asks the provider nothing.
-  if (target.id !== role.role.providerId || model !== role.role.model)
-    yield* listsModel(viewer, target, role.role.kind, model);
+  // What the store would refuse without a provider is refused before one is asked: a model not
+  // in an id's form, not one the capability table lists for the kind (OpenAI's decisions), or one
+  // OpenRouter's own rule refuses, in that reason's words, never asked about.
+  const problem = modelProblem(target.integration, role.role.kind, model);
+  if (problem !== undefined) return yield* problem;
   // Moving to another type of provider with the model unchanged asks once whether that is its
   // name there too; sent back for the same provider, the answer stands. A role on a provider
   // this host doesn't know had its model cleared from the form already.
@@ -873,6 +983,14 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
       } satisfies View.Notice,
       modelFor: target.id
     };
+  // A model or provider chosen anew is asked of the provider once, after every refusal and the
+  // question that need none; a save that keeps both asks nothing.
+  const looked =
+    target.id !== role.role.providerId || model !== role.role.model
+      ? yield* waited(viewer, lookedUp(viewer, target, role.role.kind, model))
+      : ("skipped" as const);
+  if (looked === "missing")
+    return yield* new ModelNotFound({ provider: target.integration, model });
   const acknowledged = Option.getOrUndefined(
     decodeAcknowledged(typeof form.acknowledged === "string" ? form.acknowledged : "")
   );
@@ -893,7 +1011,7 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
       report
     )
     .pipe(
-      Effect.as(landed("edit", idFor("role", id))),
+      Effect.as(landed(looked === "unknown" ? "edit-unchecked" : "edit", idFor("role", id))),
       Effect.catchTags({
         // Warned, nothing saved: the form again with the patches it would stop, and what Save
         // anyway must send back to confirm exactly this.

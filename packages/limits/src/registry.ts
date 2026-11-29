@@ -1406,8 +1406,18 @@ export const registry = {
     unit: "reads/minute",
     scope: "company",
     measure:
-      "Provider key checks and model lists the Models page asks for per company per host replica, refused before anything is sent",
+      "An admin's provider key checks on the Models page (connect, Replace key, Check key, Resume) per company per host replica, refused before anything is sent",
     refusal: "rate_limited",
+    overridable: false
+  },
+  "models.suggestions.perMinute": {
+    kind: "contract",
+    default: 60,
+    unit: "reads/minute",
+    scope: "company",
+    measure:
+      "A role's model suggestions and its model's lookup on the Models page per company per host replica; once spent, a dialog suggests nothing and a save isn't checked, never refused",
+    refusal: null,
     overridable: false
   },
   "models.outbound.host": {

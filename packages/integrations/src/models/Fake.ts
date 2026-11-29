@@ -22,9 +22,11 @@
  * choice whose `finish_reason` says how it ended, a refusal on its message, reasoning beside the
  * answer, and `POST /api/alpha/decisions` for any slug, its answers keyed by question;
  * `{ error: { code, message, metadata } }` bodies with their typed codes and limit sources. The
- * models each lists to a key, the checks on connect: OpenAI's `GET /v1/models`, Anthropic's (with
- * `anthropic-version`) and Azure's `GET /openai/v1/models`, in their documented shapes. Only the
- * dev runner's entrypoint and tests point a Source at it; production's entrypoint has no way to.
+ * free reads the Models page asks, in their documented shapes: OpenAI's and Anthropic's (with
+ * `anthropic-version`) `GET /v1/models` and a model by id, an Anthropic alias resolved, Azure's
+ * `GET /openai/v1/models`, and OpenRouter's `GET /api/v1/key` and `GET /api/v1/models/user`. A test
+ * can hold any of them open (`hold`). Only the dev runner's entrypoint and tests point a Source at
+ * it; production's entrypoint has no way to.
  *
  * It answers from its input, enough to show a model at work: a text call gets a line naming the
  * input's first words and counting them, a typed call a value of its schema made from those
@@ -60,13 +62,18 @@
  *   the stop reason gets both wrong.
  * - `[fake:mismatch]`: a typed answer outside its schema, or a list of models that isn't one;
  *   `[fake:huge]`: an answer past 1 MiB.
- * - `[fake:forbidden]`: a 403, Anthropic's `permission_error` and Azure's network rules.
+ * - `[fake:forbidden]`: a 403: OpenAI's unsupported country, Anthropic's `permission_error`,
+ *   Azure's network rules, and OpenRouter's key read refused at the global address.
+ * - `[fake:management]` and `[fake:regional]`: an OpenRouter management key, and one whose
+ *   guardrails leave out the global region; `[fake:paged]`: its list of models in pages.
  *
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
  * the caller closed it before the answer, and its header names and body keys.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 interface JsonSchema {
@@ -97,6 +104,17 @@ export interface Fake {
   readonly entries: ReadonlyArray<Entry>;
   /** Requests the fake has read and not yet answered or dropped. */
   readonly open: () => number;
+  /**
+   * Holds the next GET it reads, a key's check, a list or a lookup, until released: `arrived`
+   * settles when it is read, and `release` answers it, as another marker's answer when given one.
+   * Holds are taken in order, one per GET.
+   */
+  readonly hold: () => Hold;
+}
+/** A GET the fake holds unanswered; see `Fake.hold`. */
+export interface Hold {
+  readonly arrived: Promise<void>;
+  readonly release: (mode?: string) => void;
 }
 
 /** Usage as OpenAI documents it, with its detail objects. */
@@ -754,6 +772,17 @@ const failures = {
         }
       }
     },
+    // Where the request comes from, which OpenAI's error codes guide gives as a 403.
+    forbidden: {
+      status: 403,
+      body: {
+        error: {
+          message: "Country, region, or territory not supported",
+          type: "request_forbidden",
+          code: "unsupported_country_region_territory"
+        }
+      }
+    },
     key: {
       status: 401,
       body: {
@@ -932,6 +961,21 @@ const listOf = (ids: ReadonlyArray<string>) => ({
   data: ids.map((id) => ({ id, object: "model", created: 1_767_225_600, owned_by: "system" }))
 });
 
+/** Anthropic's aliases, each to the dated id it names. */
+const anthropicAliases: Readonly<Record<string, string>> = {
+  "claude-haiku-4-5": "claude-haiku-4-5-20251001"
+};
+/** The models OpenRouter lists to a key: text by the paths that serve it, and decision models. */
+const openRouterTextModels: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["openai/gpt-5-mini", ["/api/v1/chat/completions", "/api/v1/responses"]],
+  ["anthropic/claude-haiku-5-5", ["/api/v1/chat/completions"]],
+  ["openrouter/auto", ["/api/v1/chat/completions"]],
+  ["openai/text-embedding-3-small", ["/api/v1/embeddings"]]
+];
+const openRouterDecisionModels: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [
+  ["typesafe/jev-1.14", ["/api/alpha/decisions"]]
+];
+
 /** The marker a request's text carries, and its argument: `[fake:delay=500]` is delay, 500. */
 const markerOf = (raw: string) => {
   const found = /\[fake:([a-z]+)(?:=(\d+))?\]/.exec(raw);
@@ -943,6 +987,22 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
   Effect.acquireRelease(
     Effect.callback<Fake & { readonly close: () => Promise<void> }>((resume) => {
       const entries: Entry[] = [];
+      const holds: Array<{
+        readonly arrive: () => void;
+        readonly released: Promise<string | undefined>;
+      }> = [];
+      const hold = (): Hold => {
+        let arrive = () => {};
+        let release: (mode?: string) => void = () => {};
+        const arrived = new Promise<void>((settle) => {
+          arrive = settle;
+        });
+        const released = new Promise<string | undefined>((settle) => {
+          release = settle;
+        });
+        holds.push({ arrive, released });
+        return { arrived, release };
+      };
       let open = 0;
       const send = (
         res: ServerResponse,
@@ -967,9 +1027,11 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             });
           }
           // A request with no body, such as a list of models, carries its marker in its key.
-          const { mode, argument } = markerOf(
+          const marked = markerOf(
             `${raw} ${req.headers.authorization ?? ""} ${String(req.headers["api-key"] ?? "")}`
           );
+          let mode = marked.mode;
+          const argument = marked.argument;
           const entry: Entry = {
             at: Date.now(),
             path: req.url ?? "",
@@ -1026,7 +1088,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                   ? "bedrock"
                   : url.startsWith("/api/")
                     ? "openrouter"
-                  : "openai";
+                    : "openai";
           const signed = provider === "bedrock" ? signer(req) : undefined;
           const answer = () => {
             if (provider === "bedrock" && signed === undefined) {
@@ -1050,7 +1112,19 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             }
             if (mode === "hang") return;
             const failure = failureOf(provider, mode);
-            if (failure !== undefined) return reply(failure.status, failure.body, failure.headers);
+            // A refusal of a key's own read echoes the key, as some providers' do, so a test sees
+            // none of it reach Patchy's answer, its logs or its spans.
+            if (failure !== undefined)
+              return reply(
+                failure.status,
+                req.method === "GET" && typeof failure.body === "object" && failure.body !== null
+                  ? {
+                      ...failure.body,
+                      echo: `${req.headers.authorization ?? ""}${String(req.headers["api-key"] ?? "")}`
+                    }
+                  : failure.body,
+                failure.headers
+              );
             if (req.method === "POST" && req.url === "/v1/messages") {
               if (req.headers["anthropic-version"] === undefined)
                 return reply(
@@ -1063,6 +1137,20 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                   anthropicError("invalid_request_error", "max_tokens: Field required")
                 );
               return reply(200, respondMessages(body as MessagesBody, mode));
+            }
+            // Get a Model: an id, or an alias resolved to the id it names; a missing one is 404.
+            if (req.method === "GET" && url.startsWith("/v1/models/") && provider === "anthropic") {
+              const asked = decodeURIComponent(url.slice("/v1/models/".length));
+              const id = anthropicAliases[asked] ?? asked;
+              if (mode === "mismatch") return reply(200, "none");
+              return anthropicModels.includes(id)
+                ? reply(200, {
+                    type: "model",
+                    id,
+                    display_name: id,
+                    created_at: "2026-01-01T00:00:00Z"
+                  })
+                : reply(404, anthropicError("not_found_error", `model: ${asked}`));
             }
             if (req.method === "GET" && url.startsWith("/v1/models") && provider === "anthropic")
               return reply(
@@ -1116,6 +1204,49 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             // Chat Completions under `/api/v1`, Decisions under `/api/alpha`: any slug answers
             // either here, the answers keyed by each question's name.
             if (provider === "openrouter") {
+              // The key's own read: a management key, guardrails without the global region, or
+              // a read refused at the global address itself.
+              if (req.method === "GET" && url === "/api/v1/key") {
+                if (mode === "forbidden")
+                  return reply(
+                    403,
+                    openRouterError(
+                      403,
+                      "This request arrived on the global data region, but the key's workspace permits requests only on these OpenRouter hostnames: eu.openrouter.ai"
+                    )
+                  );
+                return reply(200, {
+                  data: {
+                    label: "sk-or-v1-fak...e00",
+                    limit: null,
+                    usage: 0,
+                    is_free_tier: false,
+                    is_management_key: mode === "management",
+                    allowed_data_regions: mode === "regional" ? ["europe"] : ["global", "europe"]
+                  }
+                });
+              }
+              // The models the key may reach, by output modality, whole or by page.
+              if (req.method === "GET" && url.startsWith("/api/v1/models/user")) {
+                const query = new URLSearchParams(url.slice(url.indexOf("?") + 1));
+                const listed =
+                  query.get("output_modalities") === "decisions"
+                    ? openRouterDecisionModels
+                    : openRouterTextModels;
+                return reply(200, {
+                  data: listed.map(([id, endpoints]) => ({
+                    id,
+                    canonical_slug: id,
+                    name: id,
+                    endpoints
+                  })),
+                  total_count: listed.length,
+                  links: {
+                    next:
+                      mode === "paged" ? "https://openrouter.ai/api/v1/models/user?offset=2" : null
+                  }
+                });
+              }
               if (req.method === "POST" && req.url === "/api/v1/chat/completions")
                 return reply(200, respondChat(body as ChatBody, mode));
               if (req.method !== "POST" || req.url !== "/api/alpha/decisions")
@@ -1139,7 +1270,9 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             if (provider === "azure-openai" && req.method === "GET" && url === "/openai/v1/models")
               return reply(
                 200,
-                mode === "mismatch" ? "none" : listOf(["gpt-6-luna", "gpt-5-mini"])
+                mode === "mismatch"
+                  ? { error: { code: "500", message: "An error answered as a success." } }
+                  : listOf(["gpt-6-luna", "gpt-5-mini"])
               );
             if (provider === "azure-openai")
               return req.method === "POST" && req.url === "/openai/v1/responses"
@@ -1149,6 +1282,25 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                   : reply(404, { error: { code: "404", message: "Resource not found" } });
             if (req.method === "GET" && url === "/v1/models")
               return reply(200, mode === "mismatch" ? { data: "none" } : listOf(openaiModels));
+            // Retrieve a model; one the key can't use is OpenAI's `model_not_found`, a 404.
+            if (req.method === "GET" && url.startsWith("/v1/models/")) {
+              const asked = decodeURIComponent(url.slice("/v1/models/".length));
+              return openaiModels.includes(asked)
+                ? reply(200, {
+                    id: asked,
+                    object: "model",
+                    created: 1_767_225_600,
+                    owned_by: "system"
+                  })
+                : reply(404, {
+                    error: {
+                      message: `The model '${asked}' does not exist`,
+                      type: "invalid_request_error",
+                      param: "model",
+                      code: "model_not_found"
+                    }
+                  });
+            }
             if (req.method === "POST" && req.url === "/v1/decisions") {
               if (body.model !== "gpt-6-luna")
                 return reply(400, {
@@ -1177,9 +1329,21 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
               error: { message: "Unknown request URL.", type: "invalid_request_error" }
             });
           };
-          if (mode === "delay") setTimeout(answer, argument);
-          else if (mode === "at") setTimeout(answer, Math.max(0, argument - Date.now()));
-          else answer();
+          const go = () => {
+            if (mode === "delay") setTimeout(answer, argument);
+            else if (mode === "at") setTimeout(answer, Math.max(0, argument - Date.now()));
+            else answer();
+          };
+          // A GET a test holds waits for its release, answered then as it says.
+          const held = req.method === "GET" ? holds.shift() : undefined;
+          if (held === undefined) go();
+          else {
+            held.arrive();
+            void held.released.then((override) => {
+              if (override !== undefined) mode = override;
+              go();
+            });
+          }
         });
       });
       server.keepAliveTimeout = 60_000;
@@ -1191,6 +1355,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             url: `http://127.0.0.1:${port}`,
             entries,
             open: () => open,
+            hold,
             close: () =>
               new Promise<void>((done) => {
                 server.closeAllConnections();
@@ -1202,3 +1367,10 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
     }),
     (fake) => Effect.promise(fake.close)
   );
+
+/** The fake a test's Source answers from, for its entries and holds. */
+export class Instance extends Context.Service<Instance, Fake>()(
+  "@patchy/integrations/models/Fake/Instance"
+) {}
+/** A fake on loopback for the scope, as `Instance`. */
+export const layer = Layer.effect(Instance, start());

@@ -350,7 +350,17 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         const openai = yield* connect(owner, "openai", { key: "sk-models-page-moves" });
         const anthropic = yield* connect(owner, "anthropic", { key: "sk-ant-models-page-moves" });
         assert.strictEqual((yield* add(openai.id, "noted", "text", "gpt-5-mini")).status, 303);
-        assert.strictEqual((yield* add(anthropic.id, "routed", "text", "openai/auto")).status, 303);
+        // A name Anthropic hasn't, which its save would refuse: made in the store, as a role
+        // kept from before.
+        yield* (yield* ConnectionStore.ConnectionStore).createRole({
+          companyId: owner.company.id,
+          userId: owner.user.id,
+          handle: "routed",
+          kind: "text",
+          description: "",
+          providerId: anthropic.id,
+          model: "openai/auto"
+        });
         const byHandle = (handle: string) =>
           Effect.map(rolesOf(owner), (roles) => roles.find((item) => item.handle === handle)!);
         for (const [handle, words] of [
@@ -676,7 +686,8 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
                 ["POST", record(id, action), noAddress] as const
               ]
             ),
-            ["POST", record(id, "reconnect"), noAddress] as const
+            ["POST", record(id, "reconnect"), noAddress] as const,
+            ["POST", record(id, "check"), noAddress] as const
           ]),
           ...["openai", "anthropic", "azure-openai", "bedrock", "openrouter"].flatMap(
             (provider) => [

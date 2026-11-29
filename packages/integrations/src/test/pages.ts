@@ -96,7 +96,11 @@ export const services = (
     // The model providers, a fake on loopback for the block, and the host's rate limits: what a
     // key's check and a provider's list of models go through.
     Layer.provideMerge(
-      Layer.unwrap(Effect.map(FakeModels.start(), (fake) => ModelsSource.layerAt(fake.url)))
+      Layer.unwrap(
+        Effect.gen(function* () {
+          return ModelsSource.layerAt((yield* FakeModels.Instance).url);
+        })
+      ).pipe(Layer.provideMerge(FakeModels.layer))
     ),
     Layer.provideMerge(Limits.layer),
     Layer.provideMerge(Teams.layer),

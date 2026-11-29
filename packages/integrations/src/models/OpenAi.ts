@@ -364,32 +364,63 @@ export const deciding =
  * OpenAI's adapter over the process's HTTP client, at `origin`. A published call passes the
  * host's admission queue before it gets here.
  */
-// ---------- the key's check, and the models it lists ----------
+// ---------- the key's check, its models, and a model by id ----------
 
 /** `GET /v1/models` as read: the ids of the models the key can use. */
 const ModelList = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.String })) });
 const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
 const listed = Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body)));
+/** `GET /v1/models/{model}` as read: the model it retrieved. */
+const OneModel = Schema.Struct({ id: Schema.String });
+const decodeOneModel = Schema.decodeUnknownOption(Schema.fromJsonString(OneModel));
+const retrieved = Check.listReading(reading, (body) => Option.getOrUndefined(decodeOneModel(body)));
 
 /**
- * The check, which spends nothing: `GET /v1/models`, the models the key can use. A text role's
- * model is one of them, so the list binds; a decision role's is one Decisions supports, from the
- * capability table, with nothing read.
+ * OpenAI's codes, from its error codes guide: a 401 is the key only as `invalid_api_key`, since an
+ * organization's membership and a project's IP allowlist answer 401 too; a 403 is where Patchy
+ * calls from. Its spending limits, which waiting doesn't clear, are the reading's own.
+ */
+const reads: Check.Reads = (status, error) =>
+  status === 401
+    ? error?.code === "invalid_api_key"
+      ? "key"
+      : "access"
+    : status === 403
+      ? "access"
+      : undefined;
+
+/**
+ * The check, which spends nothing: `GET /v1/models`, the models the key can use, which also fill
+ * a text role's suggestions. A text role's model is looked up by id (`GET /v1/models/{model}`),
+ * which "retrieves a model instance"; a decision role's are the capability table's, read from
+ * nowhere.
  */
 const checking = (http: HttpClient.HttpClient, origin: string) => {
-  const list = Effect.fnUntraced(function* (key: Redacted.Redacted<string>) {
-    const answer = yield* Check.read(http, `${origin}/v1/models`, key, Wire.bearer, listed);
-    const refused = Check.refusalOf("openai", answer, listed);
-    if (refused !== undefined) return yield* refused;
-    return (answer.envelope?.data ?? []).map((model) => model.id);
-  });
+  const list = (key: Redacted.Redacted<string>, ms: number) =>
+    Check.read(http, `${origin}/v1/models`, key, Wire.bearer, listed, ms);
   return {
-    check: (key) => Effect.asVoid(list(key)),
-    models: (key, kind) =>
-      kind === "decision"
-        ? Effect.succeed(Check.listing(decisionModels, true))
-        : Effect.map(list(key), (ids) => Check.listing(ids, true))
-  } satisfies Pick<Source.Adapter, "check" | "models">;
+    check: (key) =>
+      Effect.flatMap(list(key, Check.CHECK_MS), (answer) => {
+        const refused = Check.refusalOf("openai", answer, listed, reads);
+        return refused === undefined ? Effect.void : Effect.fail(refused);
+      }),
+    models: (key) =>
+      Effect.map(list(key, Check.SUGGEST_MS), (answer) =>
+        Check.listed((answer.envelope?.data ?? []).map((model) => model.id))
+      ),
+    lookup: (key, _kind, model) =>
+      Effect.map(
+        Check.read(
+          http,
+          `${origin}/v1/models/${encodeURIComponent(model)}`,
+          key,
+          Wire.bearer,
+          retrieved,
+          Check.SUGGEST_MS
+        ),
+        (answer) => Check.lookupOf(answer, (read) => read.status === 404)
+      )
+  } satisfies Pick<Source.Adapter, "check" | "models" | "lookup">;
 };
 
 export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {

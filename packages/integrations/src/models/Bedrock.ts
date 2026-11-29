@@ -459,41 +459,46 @@ export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
       );
     });
 
-  // The check and its list are one ListFoundationModels, at the control plane of the region the
-  // credentials name, or at the loopback origin of a test's or the dev runner's fake.
-  const listed = (key: Redacted.Redacted<string>) =>
-    check(key, origin === ORIGIN ? CONTROL_ORIGIN : origin).pipe(
+  // The check and its suggestions are one ListFoundationModels, at the control plane of the region
+  // the credentials name, or at the loopback origin of a test's or the dev runner's fake.
+  const listed = (key: Redacted.Redacted<string>, ms: number) =>
+    check(key, origin === ORIGIN ? CONTROL_ORIGIN : origin, ms).pipe(
       Effect.provideService(HttpClient.HttpClient, http),
       Effect.provideService(Digest.Digest, digest),
-      Effect.provideService(Mac.Mac, mac),
-      Effect.catchTags({
-        ModelsBedrockCheckRefused: (refused) =>
-          Effect.fail(
-            new Check.KeyCheckRefused({
-              provider: "bedrock",
-              // Credentials not in AWS's form reach no check: the store refuses them first.
-              reason:
-                refused.reason === "form" || refused.reason === "temporary"
-                  ? "key"
-                  : refused.reason,
-              ...(refused.upstreamStatus === undefined
-                ? {}
-                : { upstreamStatus: refused.upstreamStatus })
-            })
-          )
-      })
+      Effect.provideService(Mac.Mac, mac)
     );
 
   return {
     decide,
     generate,
-    check: (key) => Effect.asVoid(listed(key)),
+    check: (key) =>
+      listed(key, Check.CHECK_MS).pipe(
+        Effect.asVoid,
+        Effect.catchTags({
+          ModelsBedrockCheckRefused: (refused) =>
+            Effect.fail(
+              new Check.KeyCheckRefused({
+                provider: "bedrock",
+                // Credentials not in AWS's form reach no check: the store refuses them first.
+                reason:
+                  refused.reason === "form" || refused.reason === "temporary"
+                    ? "key"
+                    : refused.reason,
+                ...(refused.upstreamStatus === undefined
+                  ? {}
+                  : { upstreamStatus: refused.upstreamStatus })
+              })
+            )
+        })
+      ),
     // Foundation models with text output are suggestions alone: a newer model is called by the
-    // inference profile its card gives, which this list doesn't hold.
-    models: (key, kind) =>
-      kind === "text"
-        ? Effect.map(listed(key), (found) => Check.listing(found.models, false))
-        : Effect.succeed(undefined)
+    // inference profile its card gives, which this list doesn't hold, so none is looked up.
+    models: (key) =>
+      listed(key, Check.SUGGEST_MS).pipe(
+        Effect.map((found) => Check.listed(found.models)),
+        Effect.catchTags({ ModelsBedrockCheckRefused: () => Effect.succeed([]) })
+      ),
+    lookup: () => Effect.succeed("unknown" as const)
   } satisfies Source.Adapter;
 });
 
@@ -501,7 +506,16 @@ export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
 
 /** Why the check on connect refused Bedrock's credentials; nothing was spent. */
 export class CheckRefused extends Schema.TaggedError<CheckRefused>()("ModelsBedrockCheckRefused", {
-  reason: Schema.Literals(["form", "temporary", "permission", "key", "rate", "unavailable"]),
+  reason: Schema.Literals([
+    "form",
+    "temporary",
+    "permission",
+    "access",
+    "address",
+    "key",
+    "rate",
+    "unavailable"
+  ]),
   upstreamStatus: Schema.optionalKey(Schema.Int)
 }) {
   readonly code = "check_refused" as const;
@@ -512,6 +526,9 @@ export class CheckRefused extends Schema.TaggedError<CheckRefused>()("ModelsBedr
         "Amazon Bedrock needs an IAM user's long-term access key, whose id starts with AKIA. This one starts with ASIA, a temporary key from AWS STS, which needs a session token Patchy doesn't take.",
       permission:
         "This access key may not list Bedrock's foundation models: give its IAM user bedrock:ListFoundationModels, and bedrock:InvokeModel for calls.",
+      access:
+        "AWS refused Patchy's request for this account: it may need to subscribe to Bedrock, or opt in to this region.",
+      address: "Amazon Bedrock has no address in this region.",
       key: "AWS doesn't accept this access key id and secret access key.",
       rate: "AWS is refusing this account's requests for now. Try again shortly.",
       unavailable: "Amazon Bedrock couldn't be reached in this region, or didn't answer."
@@ -549,7 +566,8 @@ const listing: Wire.Reading<Listed> = {
  */
 export const check = Effect.fn("ModelsBedrock.check")(function* (
   sealed: Redacted.Redacted<string>,
-  origin: string = CONTROL_ORIGIN
+  origin: string = CONTROL_ORIGIN,
+  ms: number = CHECK_MS
 ) {
   if (origin !== CONTROL_ORIGIN && !Wire.loopback(origin))
     return yield* Effect.die(
@@ -562,7 +580,7 @@ export const check = Effect.fn("ModelsBedrock.check")(function* (
   const credentials = decoded.value;
   const http = yield* HttpClient.HttpClient;
   const dispatch: Source.Dispatch<never> = {
-    deadline: (yield* Clock.currentTimeMillis) + CHECK_MS,
+    deadline: (yield* Clock.currentTimeMillis) + ms,
     attempt: { sent: false },
     // The client below signs with the credentials themselves; there is no later check.
     beforeSend: Effect.succeed(Redacted.make(""))
@@ -589,7 +607,14 @@ export const check = Effect.fn("ModelsBedrock.check")(function* (
   if (Exit.isFailure(exit) && !Cause.hasFails(exit.cause))
     return yield* Effect.failCause(exit.cause).pipe(Effect.orDie);
   const status = wire.status;
-  if (status === undefined) return yield* new CheckRefused({ reason: "unavailable" });
+  // A region that doesn't resolve has no control plane; anything else unanswered is an outage.
+  if (status === undefined)
+    return yield* new CheckRefused({
+      reason:
+        Exit.isFailure(exit) && Option.exists(Cause.findErrorOption(exit.cause), Wire.unresolved)
+          ? "address"
+          : "unavailable"
+    });
   const upstream = { upstreamStatus: status };
   if (status >= 200 && status < 300)
     return wire.envelope === undefined
@@ -599,8 +624,15 @@ export const check = Effect.fn("ModelsBedrock.check")(function* (
             .filter((model) => model.outputModalities?.includes("TEXT") === true)
             .map((model) => model.modelId)
         };
-  if (status === 403 && wire.error?.type === "AccessDeniedException")
+  // AWS's common errors: a missing permission is never the key, and a service or region the
+  // account hasn't subscribed or opted in to is the account's.
+  if (
+    (status === 403 && wire.error?.type === "AccessDeniedException") ||
+    wire.error?.type === "NotAuthorized"
+  )
     return yield* new CheckRefused({ reason: "permission", ...upstream });
+  if (wire.error?.type === "OptInRequired")
+    return yield* new CheckRefused({ reason: "access", ...upstream });
   const read = listing.reads?.(status, wire.error);
   if (read === "key" || (read === undefined && (status === 401 || status === 403)))
     return yield* new CheckRefused({ reason: "key", ...upstream });
