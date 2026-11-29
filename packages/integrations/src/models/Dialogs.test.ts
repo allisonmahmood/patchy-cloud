@@ -198,7 +198,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
   );
 
   it.effect(
-    "Replace key keeps a destination stored in an older form, and refuses one it can't read",
+    "Replace key refuses a destination stored in a form today's rules don't take, or can't read",
     () =>
       Effect.gen(function* () {
         const { owner, store, who, azure } = yield* setup("dialogs-older");
@@ -232,9 +232,18 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         yield* reseal(older, JSON.stringify({ region: "cn-north-1", ...key }));
         yield* reseal(unread, JSON.stringify(key));
         yield* reseal(azure, "azure-key-alone");
-        // A region today's form doesn't take is still the one it keeps.
-        const drawn = dialogOf((yield* Pages.read(dialog(older.id, "rotate"), owner.user)).html);
-        assert.include(drawn, "<dt>Region</dt><dd><code>cn-north-1</code></dd>");
+        // A region today's rules don't take can't seal a new key: Replace key says so, and
+        // points to a new provider, as for one it can't read.
+        const unsupported = dialogOf(
+          (yield* Pages.read(dialog(older.id, "rotate"), owner.user)).html
+        );
+        assert.include(unsupported, "Patchy doesn't call the region cn-north-1 now");
+        assert.include(unsupported, "Connect a new provider and move its roles there.");
+        assert.notInclude(unsupported, 'name="secretAccessKey"');
+        assert.lengthOf(unsupported.match(/\sautofocus[\s>=]/g) ?? [], 1);
+        const refusedOlder = yield* submit(record(older.id, "rotate"), owner, key);
+        assert.strictEqual(refusedOlder.status, 409);
+        assert.include(refusedOlder.html, "provider_destination_unsupported");
         const moved = yield* Effect.flip(
           store.changeModels({
             ...who,
@@ -246,7 +255,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
           })
         );
         assert.deepInclude(moved, {
-          _tag: "ProviderDestinationFixed",
+          _tag: "ProviderDestinationUnsupported",
           value: "region",
           name: "cn-north-1"
         });

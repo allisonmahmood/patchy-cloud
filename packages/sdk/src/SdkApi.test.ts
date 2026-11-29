@@ -1237,7 +1237,16 @@ it.layer(layer)("SDK company generation", (it) => {
         error:
           "Model role triage's model provider is paused. Ask an administrator to resume the provider at /settings/integrations/models."
       });
-      yield* store.changeModels({ ...who, id: provider.id, change: { kind: "resume" } });
+      // A paused provider resumes only on a passing check of its key, as the Models page asks one.
+      const key = yield* store.providerKey(who.companyId, provider.id);
+      yield* store.changeModels({
+        ...who,
+        id: provider.id,
+        change: {
+          kind: "resume",
+          checked: { revision: key.credentialRevision, startedAt: key.startedAt }
+        }
+      });
       yield* store.changeModels({ ...who, id: roles[1]!.id, change: { kind: "pause" } });
       assert.include(yield* Effect.flip(api.generate({ payload: request })), {
         code: "connection_not_connected",

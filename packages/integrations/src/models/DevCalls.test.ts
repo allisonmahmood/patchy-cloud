@@ -302,6 +302,8 @@ const source = Layer.effect(
   Effect.gen(function* () {
     const real = yield* Source.makeAt((yield* Provider).url);
     return Source.Source.of({
+      check: real.check,
+      models: real.models,
       generate: real.generate,
       decide: (target, args, dispatch) =>
         JSON.stringify(args.input).includes("[nan]")
