@@ -1777,9 +1777,9 @@ resumes from its stored checkpoint when someone opens it, presses Refresh or has
 their agent call it. Older mail is reached live with search and `getMessages`.
 Backfilling the whole history waits for tier 3.
 
-**In `patchy dev`** every read is in the integration's `live` list and runs on
-the real connection through the instance's dev door (ADR-0013), sharing the
-mailbox's pool and gates. An attachment comes over the door's private byte
+**In `patchy dev`** every read is a `liveDev` row of the integration's wire
+table and runs on the real connection through the instance's dev door
+(ADR-0013), sharing the mailbox's pool and gates. An attachment comes over the door's private byte
 transport: the instance downloads it as a published stage does and answers its
 bytes, at most `files.stage.bytes`, with their size and sha256, and the dev
 daemon stages them in its local store once they match, so a transfer that ends

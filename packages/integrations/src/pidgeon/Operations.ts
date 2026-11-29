@@ -1,4 +1,3 @@
-import { pidgeonWire, encodeRecent } from "@patchy/api";
 /**
  * The operations patch code calls on one Pidgeon inbox. Each is a request Patchy builds, with the
  * connection's inbox filled in, and a result decoded from Pidgeon's answer into the wire's fields
@@ -19,6 +18,8 @@ import { pidgeonWire, encodeRecent } from "@patchy/api";
  * Pidgeon hasn't said whether an email left, the answer says so, rather than send it again.
  */
 import {
+  encodeRecent,
+  pidgeonWire,
   PidgeonDevRead,
   type PidgeonSnapshot,
   PidgeonWrite,

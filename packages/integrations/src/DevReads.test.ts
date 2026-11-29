@@ -1484,18 +1484,23 @@ it.layer(serve(unloggable), { excludeTestServices: true, timeout: "60 seconds" }
 
 const finishingTimeout = Promise.withResolvers<void>();
 const releaseTimeout = Promise.withResolvers<void>();
+let breakTimeoutJournal = false;
 const slowFinish = Layer.effect(
   RuntimeLog.RuntimeLog,
   Effect.map(RuntimeLog.make, (log) =>
     RuntimeLog.RuntimeLog.of({
       ...log,
       finish: (input) =>
-        input.outcomeCode === "timeout"
-          ? Effect.sync(() => finishingTimeout.resolve()).pipe(
-              Effect.andThen(Effect.promise(() => releaseTimeout.promise)),
-              Effect.andThen(log.finish(input))
+        input.outcomeCode === "timeout" && breakTimeoutJournal
+          ? Effect.fail(
+              new SqlError({ reason: new ConnectionError({ cause: new Error("log down") }) })
             )
-          : log.finish(input)
+          : input.outcomeCode === "timeout"
+            ? Effect.sync(() => finishingTimeout.resolve()).pipe(
+                Effect.andThen(Effect.promise(() => releaseTimeout.promise)),
+                Effect.andThen(log.finish(input))
+              )
+            : log.finish(input)
     })
   )
 );
@@ -1552,6 +1557,30 @@ it.layer(
           })
         )
       );
+    })
+  );
+
+  it.effect("answers unknown_outcome when a timed-out read can't be journaled", () =>
+    Effect.gen(function* () {
+      const found = yield* connection;
+      const provider = Promise.withResolvers<void>();
+      held = provider;
+      breakTimeoutJournal = true;
+      const response = yield* door({
+        op: "posthog.query",
+        connection: { id: found.id, handle: found.handle },
+        args: { ...read, name: "holdBrokenJournal" }
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            breakTimeoutJournal = false;
+            provider.resolve();
+            held = undefined;
+          })
+        )
+      );
+      assert.strictEqual(response.status, 503);
+      assert.include(refusal(response.body), { code: "unknown_outcome" });
     })
   );
 });

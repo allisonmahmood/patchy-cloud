@@ -1,4 +1,3 @@
-import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 /**
  * Pidgeon: one company inbox, read and answered through operations Patchy writes. Patch code names
  * an operation and its input, never a path, an inbox id or a key: Patchy fills in the connection's
@@ -7,6 +6,7 @@ import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
  * refuses before Pidgeon sees anything.
  */
 import * as Schema from "effect/Schema";
+import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 import { PidgeonLabel } from "./pidgeonSnapshot.js";
 import { DefinitionName } from "./schemas.js";
 
