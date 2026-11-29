@@ -9,7 +9,6 @@ import { Analytics } from "@patchy/analytics";
 import { Integration, capBody, integrations } from "@patchy/api";
 import { type RequireSession, Session } from "@patchy/auth";
 import { Teams, Users } from "@patchy/companies";
-import { checkbox, choiceGroup, radio } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { RuntimeLog } from "@patchy/runtime";
 import * as ConnectFrame from "./ConnectFrame.js";
@@ -525,7 +524,10 @@ const connectForm = Effect.fn("ConnectionPage.connectForm")(function* (
             }),
       submitted,
       ...(shown === undefined ? {} : { notice: shown }),
-      back: connections.length === 0 ? View.indexPath : View.cataloguePath
+      back:
+        connections.length === 0
+          ? { label: "Integrations", href: View.indexPath }
+          : { label: "Connect an integration", href: View.cataloguePath }
     }),
     status: shown?.status,
     ...(integration === "github" ? { formActions: [GithubSource.WEB_URL] } : {})
@@ -805,31 +807,13 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
       actions: page.actions,
       form: {
         title: "Who can build with it",
-        fields: `${choiceGroup({
-          id: "connection-audience",
-          legend: "Who can build with it",
+        fields: `${View.audienceFields({
+          company: viewer.company.name,
+          teams,
+          chosen,
           hideLegend: true,
-          ...(error === undefined ? {} : { error: error.message }),
-          choices: (aria) =>
-            `${radio({ name: "audience", value: "company", label: `People at ${viewer.company.name}`, checked: chosen.kind === "company", aria })}${radio({ name: "audience", value: "teams", label: "Selected teams", checked: chosen.kind === "teams", aria })}`
-        })}${
-          teams.length === 0
-            ? ""
-            : choiceGroup({
-                id: "connection-teams",
-                legend: "Teams",
-                choices: teams
-                  .map((team) =>
-                    checkbox({
-                      name: "teamIds",
-                      value: team.id,
-                      label: team.name,
-                      checked: chosen.teamIds.includes(team.id)
-                    })
-                  )
-                  .join("")
-              })
-        }${form.cutOff === undefined ? "" : '<input type="hidden" name="acknowledged" value="1">'}`,
+          ...(error === undefined ? {} : { error: error.message })
+        })}${form.cutOff === undefined ? "" : '<input type="hidden" name="acknowledged" value="1">'}`,
         submit: form.cutOff === undefined ? "Save" : "Save anyway",
         ...(form.cutOff === undefined ? {} : { warning: View.cutOffWarning(form.cutOff) })
       },

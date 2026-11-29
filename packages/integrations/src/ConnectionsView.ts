@@ -3,6 +3,8 @@ import {
   badge,
   button,
   card,
+  checkbox,
+  choiceGroup,
   copyLine,
   copyScriptPath,
   detailPage,
@@ -23,6 +25,7 @@ import {
   notice as noticeBox,
   productMark,
   type ProductMark,
+  radio,
   receipt,
   row,
   rows,
@@ -1089,6 +1092,44 @@ export const renderConnection = (input: {
 };
 
 // ---------- dialogs over Settings ----------
+
+/**
+ * Who can build with a connection, as its forms ask it: everyone at the company, or the teams
+ * ticked, kept as the form sent them so a refusal or warning draws them again.
+ */
+export const audienceFields = (input: {
+  readonly company: string;
+  readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly chosen: { readonly kind: string | undefined; readonly teamIds: ReadonlyArray<string> };
+  /** Where the dialog's title already asks it, as Who can build with it does. */
+  readonly hideLegend?: boolean;
+  readonly error?: string;
+}) =>
+  `${choiceGroup({
+    id: "connection-audience",
+    legend: "Who can build with it",
+    ...(input.hideLegend === true ? { hideLegend: true } : {}),
+    ...(input.error === undefined ? {} : { error: input.error }),
+    choices: (aria) =>
+      `${radio({ name: "audience", value: "company", label: `People at ${input.company}`, checked: input.chosen.kind === "company", aria })}${radio({ name: "audience", value: "teams", label: "Selected teams", checked: input.chosen.kind === "teams", aria })}`
+  })}${
+    input.teams.length === 0
+      ? ""
+      : choiceGroup({
+          id: "connection-teams",
+          legend: "Teams",
+          choices: input.teams
+            .map((team) =>
+              checkbox({
+                name: "teamIds",
+                value: team.id,
+                label: team.name,
+                checked: input.chosen.teamIds.includes(team.id)
+              })
+            )
+            .join("")
+        })
+  }`;
 
 /** The live patches a narrower audience cuts off, as the warning its save asks past. */
 export const cutOffWarning = (patches: ReadonlyArray<string>) =>
