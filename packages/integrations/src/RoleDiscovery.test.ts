@@ -4,6 +4,8 @@ import { assert, it } from "@effect/vitest";
 import { PatchyApi, authorizationClient, integrations } from "@patchy/api";
 import { Authorization as BearerAuthorization, MachineTokens } from "@patchy/auth";
 import { Teams, type Users } from "@patchy/companies";
+import { idFor } from "@patchy/core";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -15,6 +17,7 @@ import * as ConnectionStore from "./ConnectionStore.js";
 import * as PidgeonSource from "./pidgeon/Source.js";
 import * as Pages from "./test/pages.js";
 import * as Release45 from "./test/release45Connections.js";
+import * as SqlConnectionStore from "./SqlConnectionStore.js";
 
 // The page harness's store, with Models on as in every test, under the connections API.
 const layer = ConnectionsApi.layer.pipe(
@@ -196,5 +199,63 @@ it.layer(layer)("model roles in discovery", (it) => {
           })
         );
       })
+  );
+
+  it.effect(
+    "show a role on Integrations and its catalogue to its audience, Paused when its provider is, never the provider",
+    () =>
+      Effect.gen(function* () {
+        const { owner, member, store, who, provider, triage, writer } = yield* setup("roles-pages");
+        const index = yield* Pages.read("/settings/integrations", member);
+        assert.strictEqual(index.status, 200);
+        // The member builds with the company-wide role only: its name, description and kind.
+        assert.include(index.html, "models/triage");
+        assert.include(index.html, "Sorts requests · Decision role");
+        assert.notInclude(index.html, "models/writer");
+        // It has no page of its own, and the Models page is an admin's, so it links nowhere.
+        assert.notInclude(index.html, `/settings/integrations/${triage.id}`);
+        assert.notInclude(index.html, modelsPage);
+        assert.notInclude(index.html, "Paused");
+        const catalogue = yield* Pages.read("/settings/integrations/connect", member);
+        assert.include(catalogue.html, "own keys · 1 connected");
+        assert.notInclude(catalogue.html, modelsPage);
+
+        // An admin sees each role, linking to its row on the Models page, with no menu here.
+        const admin = yield* Pages.read("/settings/integrations", owner.user);
+        for (const role of [triage, writer]) {
+          assert.include(admin.html, `href="${modelsPage}#${idFor("role", role.id)}"`);
+          assert.notInclude(admin.html, idFor("connection", role.id));
+        }
+        assert.include(admin.html, "Writes replies · Text role");
+
+        // A paused provider stops its roles, and each reads Paused without naming it.
+        yield* store.changeModels({ ...who, id: provider.id, change: { kind: "pause" } });
+        const stopped = yield* Pages.read("/settings/integrations", member);
+        assert.include(stopped.html, "Paused");
+        for (const page of [
+          stopped.html,
+          (yield* Pages.read("/settings/integrations", owner.user)).html
+        ])
+          for (const secret of [provider.id, "OpenAI", "openai", "gpt-6-luna", "gpt-5"])
+            assert.notInclude(page, secret);
+      })
+  );
+
+  it.effect("show nothing of Models on Integrations or its catalogue with the switch off", () =>
+    Effect.gen(function* () {
+      const { owner, member } = yield* setup("roles-off");
+      const off = yield* SqlConnectionStore.make.pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({})))
+      );
+      for (const user of [member, owner.user])
+        for (const path of ["/settings/integrations", "/settings/integrations/connect"]) {
+          const page = yield* Pages.read(path, user).pipe(
+            Effect.provideService(ConnectionStore.ConnectionStore, off)
+          );
+          assert.strictEqual(page.status, 200, path);
+          for (const shown of ["models/", "AI model calls", "Decision role", "Text role"])
+            assert.notInclude(page.html, shown, path);
+        }
+    })
   );
 });

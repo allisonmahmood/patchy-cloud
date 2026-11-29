@@ -750,7 +750,7 @@ on an admin, in its integration's own words with its fix: an Attio key a check f
 an IMAP login its mail server refused (its login pause), a Pidgeon test key, or a GitHub App
 uninstalled, its permissions changed or
 a repository gone from its installation. A GitHub connection whose account suspended the App
-shows "Suspended on GitHub, last checked …" in its place, a state of its own rather than a pause. From nine connections the page adds search over names and descriptions and the
+shows "Suspended on GitHub, last checked …" in its place, a state of its own rather than a pause. While the Models switch is on, a model role is a row too, to the people its audience admits: its `models/<handle>` name, its description and kind, and Paused while it or its provider is paused. It has no page here, so an admin's row opens its row on the Models page and anyone else's opens nothing; the catalogue lists Models for everyone, with Connect for admins. Its provider is never a row. From nine connections the page adds search over names and descriptions and the
 views All, Needs attention and Paused while any are, and for admins Unused, then the
 integrations its connections come from; they are plain links and a GET form, and combine. **Used by** names the live patches
 whose served version declares the connection, and reads "None live · 3 retired" or "None live ·

@@ -630,11 +630,12 @@ it.layer(layer)("Models", (it) => {
           })
         );
 
-        // The Integrations pages show neither, and their forms reach neither.
+        // The Integrations pages list the role as a row with no page of its own, never the
+        // provider, and their forms reach neither.
         const index = yield* Pages.read("/settings/integrations", owner.user);
         assert.strictEqual(index.status, 200);
+        assert.notInclude(index.html, provider.id);
         for (const id of [provider.id, role.id]) {
-          assert.notInclude(index.html, id);
           assert.strictEqual(
             (yield* Pages.read(`/settings/integrations/${id}`, owner.user)).status,
             404
