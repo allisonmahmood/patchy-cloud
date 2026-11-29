@@ -22,7 +22,7 @@ import {
   pidgeonWire,
   PidgeonDevRead,
   type PidgeonSnapshot,
-  PidgeonWrite,
+  type PidgeonWriteInput,
   pidgeonFolders,
   pidgeonReads,
   pidgeonThreadStatuses,
@@ -1081,7 +1081,7 @@ const encodeSimulated = {
 const decodeDevRead = Schema.decodeUnknownEffect(PidgeonDevRead, { onExcessProperty: "error" });
 const simulate = Effect.fn("Pidgeon.simulate")(function* (
   snapshot: PidgeonSnapshot,
-  write: PidgeonWrite
+  write: PidgeonWriteInput
 ) {
   const cryptography = yield* Cryptography.Cryptography;
   const value =
@@ -1138,7 +1138,7 @@ export const operations: Call.Rows<
     Connection,
     Source.Credentials,
     Sender,
-    PidgeonWrite,
+    PidgeonWriteInput,
     Failure,
     Needs,
     PidgeonSnapshot

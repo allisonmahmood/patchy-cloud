@@ -3,6 +3,7 @@ import { Cryptography } from "@patchy/core";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Access from "./Access.js";
 import type * as Call from "./Call.js";
@@ -56,6 +57,7 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
       // Every write row simulates and no read row does (`Call.Rows`): reads are the read builder's.
       if (simulate === undefined)
         return (reads as Readonly<Record<string, Runtime.JsonHandler>>)[wire.op]!;
+      const decodeInput = Schema.decodeUnknownEffect(wire.input);
       return Runtime.handler(
         {
           kind: "integration",
@@ -65,7 +67,11 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
           output: Schema.Unknown
         },
         Effect.fnUntraced(function* (write) {
-          const alias = (write as { readonly connection: string }).connection;
+          // The alias only routes the call: `simulate` gets the operation's own input.
+          const { connection: alias, ...rest } = write;
+          const input = yield* decodeInput(rest).pipe(
+            Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
+          );
           const binding = yield* Binding.Binding;
           const declaration = binding.manifest.uses[alias];
           if (
@@ -86,7 +92,7 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
           const snapshot = snapshots.get(declaration.id);
           if (snapshot === undefined) return yield* new Access.ConnectionRemoved(fields);
           if (!options.writable(snapshot)) return yield* new Access.ReadOnlyConnection(fields);
-          const answer = yield* simulate(snapshot, write).pipe(
+          const answer = yield* simulate(snapshot, input).pipe(
             Effect.mapError(row.failure),
             Effect.flatMap((value) =>
               row
@@ -95,12 +101,14 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
             ),
             Effect.provideService(Cryptography.Cryptography, cryptography)
           );
-          const args = write as { readonly operation?: string };
           yield* options.simulated({
             integration: integration.wire.name,
             viewerId: binding.identity.user.id,
             connection: `${integration.wire.name}/${declaration.handle}`,
-            operation: args.operation ?? wire.op,
+            operation:
+              Predicate.hasProperty(input, "operation") && Predicate.isString(input.operation)
+                ? input.operation
+                : wire.op,
             summary: decodeRecent(encodeRecent(row.recent.parts(write))) || wire.op
           });
           return answer;

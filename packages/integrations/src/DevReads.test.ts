@@ -40,6 +40,7 @@ import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as CredentialKeys from "./CredentialKeys.js";
 import * as DevDoor from "./DevDoor.js";
+import * as DevHandlers from "./DevHandlers.js";
 import * as DevReads from "./DevReads.js";
 import * as AttioDev from "./attio/Dev.js";
 import * as GithubDev from "./github/Dev.js";
@@ -1254,6 +1255,44 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           assert.lengthOf(simulated, 5);
         }),
       30_000
+    );
+
+    it.effect("a simulated write gets the operation's own input, never the repo's alias", () =>
+      Effect.gen(function* () {
+        const seen: unknown[] = [];
+        const definition = PidgeonOperations.callDefinition;
+        const write = definition.operations.write;
+        const spied: typeof definition = {
+          ...definition,
+          operations: {
+            ...definition.operations,
+            write: {
+              ...write,
+              simulate: (found, input) =>
+                Effect.suspend(() => {
+                  seen.push(input);
+                  return write.simulate(found, input);
+                })
+            }
+          }
+        };
+        const handlers = yield* DevHandlers.handlers(spied, {
+          instance: { apiUrl: yield* origin, token: Option.none() },
+          connections: {
+            support: { declaration: desks.support, snapshot: snapshot(support.email, "send") }
+          },
+          writable: (found) => found.access === "send",
+          notDeclared: () => new PidgeonOperations.ConnectionNotDeclared({}),
+          simulated: () => Effect.void
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+        const input = { id: "thr_1", status: "waiting" };
+        yield* handlers["pidgeon.write"]
+          .run({ connection: "support", operation: "threads.update", input })
+          .pipe(
+            Effect.provideService(Binding.Binding, local(desks, yield* Clock.currentTimeMillis))
+          );
+        assert.deepStrictEqual(seen, [{ operation: "threads.update", input }]);
+      })
     );
 
     it.effect(
