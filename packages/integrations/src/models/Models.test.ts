@@ -58,7 +58,7 @@ const setup = Effect.fn(function* (handle: string) {
       kind: "decision",
       description: "Sorts requests",
       providerId: provider.id,
-      model: "gpt-5-mini"
+      model: "gpt-6-luna"
     },
     report
   );
@@ -206,7 +206,7 @@ it.layer(layer)("Models", (it) => {
         });
         assert.deepStrictEqual(role.role, {
           kind: "decision",
-          model: "gpt-5-mini",
+          model: "gpt-6-luna",
           providerId: provider.id,
           provider: { integration: "openai", handle: "main", status: "connected" }
         });
@@ -229,11 +229,11 @@ it.layer(layer)("Models", (it) => {
         const remap = {
           ...who,
           id: role.id,
-          change: { kind: "remap", providerId: backup.id, model: "openai/gpt-5-mini" }
+          change: { kind: "remap", providerId: backup.id, model: "gpt-6-luna" }
         } as const;
         assert.deepInclude(yield* store.changeModels(remap, report), { change: "remapped" });
         const moved = yield* roleNow;
-        assert.deepInclude(moved.role, { providerId: backup.id, model: "openai/gpt-5-mini" });
+        assert.deepInclude(moved.role, { providerId: backup.id, model: "gpt-6-luna" });
         assert.strictEqual(moved.metadataRevision, role.metadataRevision);
         assert.strictEqual(moved.credentialRevision, role.credentialRevision + 1);
         yield* store.changeModels(remap, report);
@@ -299,7 +299,7 @@ it.layer(layer)("Models", (it) => {
           {
             ...who,
             id: role.id,
-            change: { kind: "remap", providerId: provider.id, model: "gpt-5-mini" }
+            change: { kind: "remap", providerId: provider.id, model: "gpt-6-luna" }
           },
           (changed) => Effect.sync(() => void reports.push(changed))
         )
@@ -339,7 +339,7 @@ it.layer(layer)("Models", (it) => {
         .changeModels({
           ...who,
           id: role.id,
-          change: { kind: "remap", providerId: backup.id, model: "gpt-5-mini" }
+          change: { kind: "remap", providerId: backup.id, model: "gpt-6-luna" }
         })
         .pipe(Effect.forkChild);
       // The move can't leave the provider until the pause commits, so the patch it named was
@@ -1863,6 +1863,51 @@ it.layer(layer)("Models", (it) => {
             "azure-openai connected",
             "azure-openai key_replaced"
           ]
+        );
+      })
+  );
+
+  it.effect(
+    "a decision role on OpenAI takes the model its decisions document, made or remapped",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider } = yield* setup("models-decides");
+        const decision = (handle: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "decision",
+            description: "",
+            providerId: provider.id,
+            model
+          });
+        const refused = yield* Effect.flip(decision("guesses", "gpt-5-mini"));
+        assert.strictEqual(refused._tag, "ModelNotServed");
+        assert.include(refused.message, "gpt-6-luna");
+        const made = yield* decision("decides", "gpt-6-luna");
+        const moved = yield* Effect.flip(
+          store.changeModels({
+            ...who,
+            id: made.id,
+            change: { kind: "remap", providerId: provider.id, model: "gpt-5" }
+          })
+        );
+        assert.strictEqual(moved._tag, "ModelNotServed");
+        // A text role on OpenAI takes any model it serves.
+        const text = yield* store.createRole({
+          ...who,
+          handle: "writes",
+          kind: "text",
+          description: "",
+          providerId: provider.id,
+          model: "gpt-5-mini"
+        });
+        assert.strictEqual(text.role.model, "gpt-5-mini");
+        assert.deepStrictEqual(
+          (yield* store.list(who.companyId)).flatMap((row) =>
+            row.integration === "models" ? [`${row.handle} ${row.role.model}`] : []
+          ),
+          ["decides gpt-6-luna", "triage gpt-6-luna", "writes gpt-5-mini"]
         );
       })
   );

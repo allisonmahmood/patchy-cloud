@@ -8,6 +8,7 @@ import {
   ImapSnapshot,
   integrations,
   type Integration,
+  type ModelRoleKind,
   ModelsSnapshot,
   PidgeonSnapshot,
   PostHogSnapshot
@@ -57,6 +58,7 @@ import {
   ModelProvider,
   ModelsConnection,
   ModelsUnavailable,
+  ModelNotServed,
   PidgeonConnection,
   PostgresConnection,
   PostHogConnection,
@@ -2456,6 +2458,13 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       return row?.integration === "models" ? row : undefined;
     });
 
+    /** Refuses a model the provider doesn't list for the kind, where it lists them. */
+    const servedModel = (provider: Models.Provider, kind: ModelRoleKind, model: string) => {
+      const listed = Models.listedModels(provider, kind);
+      return listed === undefined || listed.includes(model)
+        ? Effect.void
+        : Effect.fail(new ModelNotServed({ kind, models: listed }));
+    };
     const providers = Effect.fn("ConnectionStore.providers")(
       function* (companyId: string) {
         if (!models) return yield* new ModelsUnavailable({});
@@ -2615,6 +2624,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             );
             if (!Models.serves(provider.integration, input.kind))
               return yield* new RoleKindUnsupported({ kind: input.kind });
+            yield* servedModel(provider.integration, input.kind, input.model);
             // A role holds no credential; its provider does.
             const inserted = yield* sql`INSERT INTO connections
               (id, company_id, integration, handle, description, mode, status, display, credentials,
@@ -2745,6 +2755,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                     const joined = yield* providerOf({ companyId: input.companyId, id }, true);
                     if (!Models.serves(joined.integration, role.role.kind))
                       return yield* new RoleKindUnsupported({ kind: role.role.kind });
+                    yield* servedModel(joined.integration, role.role.kind, change.model);
                   } else
                     yield* sql`SELECT 1 FROM connections
                       WHERE company_id = ${input.companyId} AND id = ${id} FOR UPDATE`;
@@ -2845,6 +2856,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
                 const joined = yield* providerOf({ companyId: input.companyId, id }, true);
                 if (!Models.serves(joined.integration, role.role.kind))
                   return yield* new RoleKindUnsupported({ kind: role.role.kind });
+                yield* servedModel(joined.integration, role.role.kind, input.model);
               } else
                 yield* sql`SELECT 1 FROM connections
                   WHERE company_id = ${input.companyId} AND id = ${id} FOR UPDATE`;

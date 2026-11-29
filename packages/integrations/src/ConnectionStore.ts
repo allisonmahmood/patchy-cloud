@@ -461,6 +461,20 @@ export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProvid
       : "Amazon Bedrock takes an AWS region code such as us-east-1, never a host, and an IAM user's access key id and secret access key.";
   }
 }
+/**
+ * A model its provider doesn't document for the role's kind, where it lists them, such as a
+ * decision role on OpenAI with anything but the model its decisions take.
+ */
+export class ModelNotServed extends Schema.TaggedError<ModelNotServed>()("ModelNotServed", {
+  kind: ModelRoleKind,
+  models: Schema.Array(Schema.String)
+}) {
+  readonly code = "model_not_served";
+  readonly status = 400;
+  override get message() {
+    return `A ${this.kind} role on this provider takes ${this.models.join(" or ")}.`;
+  }
+}
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
 export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>()(
   "RoleKindUnsupported",
@@ -492,6 +506,7 @@ export type ConnectionError =
   | ProviderInUse
   | InvalidModelId
   | RoleKindUnsupported
+  | ModelNotServed
   | InvalidProviderCredentials
   | CredentialKeys.CredentialError
   | PostgresSource.SourceError

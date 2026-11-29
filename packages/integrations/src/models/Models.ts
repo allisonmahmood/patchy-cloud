@@ -194,6 +194,22 @@ export const capabilities = {
 export const serves = (provider: Provider, kind: ModelRoleKind): boolean =>
   Object.hasOwn(capabilities[provider], kind);
 
+const table: {
+  readonly [P in Provider]: { readonly [K in ModelRoleKind]?: Pick<Capability, "models"> };
+} = capabilities;
+/**
+ * The models a provider documents for a kind of role, where it lists them, as OpenAI does for
+ * decisions; undefined where any model it serves will do, or where a model's name can't say,
+ * as an Azure deployment's can't.
+ */
+export const listedModels = (
+  provider: Provider,
+  kind: ModelRoleKind
+): ReadonlyArray<string> | undefined => {
+  const models = table[provider][kind]?.models;
+  return models === undefined || models === "any" ? undefined : models;
+};
+
 /** Every kind of connection the store keeps: the public integrations and the providers. */
 export type Kind = Integration | Provider;
 

@@ -94,7 +94,7 @@ const fieldOf = (code: string | undefined): View.Field | undefined =>
     ? "handle"
     : code === "invalid_connection_description"
       ? "description"
-      : code === "invalid_model_id"
+      : code === "invalid_model_id" || code === "model_not_served"
         ? "model"
         : code === "role_kind_unsupported"
           ? "kind"
