@@ -1311,11 +1311,11 @@ Hosts and full company boxes each run at 1 vCPU and 2 GiB, and the hosts'
 full spares. [Small boxes](#small-boxes), half a vCPU for a one-member company, are
 on, with their default floor of two small spares beside the three full ones.
 With both pools at their floors, 20 vCPU are left for bound boxes: 20 companies on
-full boxes, 40 on small boxes or a mix. The account's Fargate On-Demand vCPU quota must cover the whole fleet budget, the four
-hosts of a rolling deploy and the promote task: 24 + 4 + 1 = 29 vCPUs, inside the
-account's current 30. Fargate refuses a launch past the quota, so raising the
-budget or a task's size needs the quota raised first; the budget goes to 30 once
-it is.
+full boxes, 40 on small boxes or a mix. The account's Fargate On-Demand vCPU quota
+must cover the whole fleet budget, the four hosts of a rolling deploy and the
+promote task: 24 + 4 + 1 = 29 vCPUs, inside the account's current 30. Fargate
+refuses a launch past the quota, so raising the budget or a task's size needs the
+quota raised first; the budget goes to 30 once it is.
 
 Two monthly cost budgets in the base stack email the alert addresses when the
 month's forecast passes their amount: `patchy-monthly` at $300 and
