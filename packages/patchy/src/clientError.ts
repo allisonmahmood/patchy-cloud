@@ -1,3 +1,4 @@
+import type { IntegrationDetails } from "./integrationDetails.generated.js";
 import type { IntegrationName } from "./integrationNames.generated.js";
 import type {
   ConnectionChangedReason,
@@ -49,156 +50,48 @@ export const errorCodes = {
 } as const;
 export type ErrorCode = keyof typeof errorCodes;
 export type RelationIdentifier = { readonly schema: string; readonly name: string };
-type ColumnReason = "missing" | "duplicate" | "type" | "null" | "value" | "row_width";
+export type ColumnReason = "missing" | "duplicate" | "type" | "null" | "value" | "row_width";
 /**
- * Details follow the integration an operation belongs to. Postgres's are the default, so code
- * that narrows on the code alone keeps its types; PostHog's, Pidgeon's, Attio's, IMAP's and
- * GitHub's need its operation or integration.
+ * Postgres's details, the default: code that narrows on the code alone keeps these types. Each
+ * other integration's own come first, from its `integrations/<name>/Details.ts`, and need its
+ * operation or integration.
  */
-type PostHogOperation = `posthog.${string}`;
-type PidgeonOperation = `pidgeon.${string}`;
-type AttioOperation = `attio.${string}`;
-type ImapOperation = `imap.${string}`;
-type GithubOperation = `github.${string}`;
-/** Pidgeon's refusals that carry its own details. */
-type PidgeonDetails<C extends ErrorCode> = C extends "source_rate_limited"
-  ? {
-      /** Which limit: the connection's daily send `budget`, Pidgeon's `requests` rate or `plan`. */
-      readonly limit: "budget" | "requests" | "plan";
-      /** Pidgeon's own explanation, written to be shown to a person; never on `budget`. */
-      readonly message?: string;
-    }
-  : C extends "access_denied"
-    ? {
-        /**
-         * `exfiltration_blocked`: the email carries text read in another conversation, which can
-         * only go back as a reply in that conversation, and nothing was sent.
-         */
-        readonly reason?: "exfiltration_blocked";
-        /** Pidgeon's own explanation, written to be shown to a person. */
-        readonly message?: string;
-      }
-    : C extends "invalid_request"
-      ? { readonly field?: string; readonly message?: string }
-      : C extends "source_unavailable"
-        ? {
-            /**
-             * Pidgeon said the mail couldn't go, and nothing was sent: the mail service refused it
-             * (`send_failed`), was busy (`unavailable`), or the account's storage is full
-             * (`storage_full`). Absent when Pidgeon couldn't be reached.
-             */
-            readonly reason?: "send_failed" | "unavailable" | "storage_full";
-            readonly message?: string;
-          }
-        : Readonly<Record<string, unknown>>;
-/** The object or list an Attio call read, by slug. */
-type AttioWhere = { readonly object?: string; readonly list?: string };
-/** Attio's refusals that carry its own details: never a value the patch supplied. */
-type AttioDetails<C extends ErrorCode> = C extends "invalid_request"
-  ? AttioWhere & {
-      readonly attribute?: string;
-      readonly operator?: "eq" | "contains" | "range" | "orderBy" | "parent";
-      /**
-       * `unknown`: no such object, list or attribute in the snapshot. `unsupported`: the type
-       * doesn't take the operator. `value`: a value of the wrong kind. `timestamp`: a date alone
-       * where a full ISO time is needed. `bounds`: a range's bounds. `option`: Attio has no active
-       * option by that title. `target`, `parent`: name the record as `{ object, id }`. `attio`:
-       * Attio refused a value as written. Absent when the arguments didn't fit the wire at all.
-       */
-      readonly reason?:
-        | "unknown"
-        | "unsupported"
-        | "value"
-        | "timestamp"
-        | "bounds"
-        | "option"
-        | "target"
-        | "parent"
-        | "attio";
-    }
-  : C extends "access_denied"
-    ? {
-        /** The read scope the connection's key lacks, such as `record_permission:read`. */
-        readonly scope?: string;
-      }
-    : Readonly<Record<string, unknown>>;
-export type AttioShapeMismatchDetails = AttioWhere & {
-  readonly attribute?: string;
-  /**
-   * `missing`, `archived`, `renamed` (to `renamedTo`), `type`, `multiselect`, `targets`: the
-   * attribute changed since the snapshot. `target`: a reference names an object by a slug the
-   * snapshot doesn't know. `parent`: an entry is on another object's record. `value`: a value
-   * didn't read. All but `value` last until an admin refreshes and the patch runs `patchy refresh`.
-   */
-  readonly reason:
-    | "missing"
-    | "archived"
-    | "renamed"
-    | "type"
-    | "multiselect"
-    | "targets"
-    | "target"
-    | "parent"
-    | "value";
-  readonly renamedTo?: string;
-};
-/** IMAP's refusals that carry their own details: never a subject, address or search value. */
-type ImapDetails<C extends ErrorCode> = C extends "mailbox_reset"
+type DefaultDetails<C extends ErrorCode> = C extends "idempotency_conflict"
   ? {
       /**
-       * The folder whose UIDVALIDITY changed, so refs, cursors and checkpoints from before name
-       * other messages now: scan it again from the start.
+       * `mismatch`: the draft's key already went with a different email. `in_progress`:
+       * another call is still sending it; send the same draft after `retryAfter`.
+       * `unconfirmed`: Pidgeon hasn't said whether it left; the same draft later asks again.
        */
-      readonly folder: string;
+      readonly reason: "mismatch" | "in_progress" | "unconfirmed";
     }
-  : C extends "not_found"
+  : C extends "invalid_query"
     ? {
-        /** The folder that can't be opened. */
-        readonly folder?: string;
-        /** The part a staged message doesn't have. Neither, when the message itself is gone. */
-        readonly part?: string;
+        readonly sqlstate: string;
+        readonly message: string;
+        readonly position?: string;
       }
-    : C extends "too_large" | "invalid_request"
-      ? {
-          /** The part a stage named: past the staged-file bound, or a forwarded message. */
-          readonly part?: string;
-        }
-      : C extends "source_unavailable"
-        ? {
-            /** The requirement an admin's Test would name, when the mailbox stopped meeting one. */
-            readonly reason?: string;
-          }
-        : Readonly<Record<string, unknown>>;
-export type ShapeMismatchDetails<O extends string = string> = O extends AttioOperation
-  ? AttioShapeMismatchDetails
-  : O extends PostHogOperation
-    ? {
-        readonly column: string;
-        readonly reason: ColumnReason;
-        /** PostHog's ClickHouse type for the column, when it was the problem. */
-        readonly type?: string;
-      }
-    : | { readonly column: string; readonly reason: ColumnReason }
-      | { readonly relation: RelationIdentifier; readonly reason: "source_schema_changed" };
-/** GitHub's refusals that carry their own details: never a branch, an id, code or a log. */
-type GithubDetails<C extends ErrorCode> = C extends "not_found"
-  ? {
-      /**
-       * What wasn't found. `repository`: it isn't one of the connection's, or GitHub no longer
-       * lets the connection read it. `log`: the job's log expired.
-       */
-      readonly resource:
-        "repository" | "workflow" | "run" | "job" | "log" | "commit" | "pull_request";
-    }
-  : C extends "source_unavailable"
-    ? {
-        /**
-         * Why, when it's the connection's: `suspended` on GitHub by its account, which heals by
-         * itself once unsuspended; `uninstalled` or `permissions`, which an admin fixes.
-         */
-        readonly reason?: string;
-      }
-    : Readonly<Record<string, unknown>>;
+    : C extends "shape_mismatch"
+      ? | { readonly column: string; readonly reason: ColumnReason }
+        | { readonly relation: RelationIdentifier; readonly reason: "source_schema_changed" }
+      : C extends "relation_unknown"
+        ? { readonly relation: RelationIdentifier }
+        : C extends "offset_exhausted"
+          ? { readonly maxOffset: 10000 }
+          : C extends "too_large"
+            ? {
+                readonly maxRows?: 1000;
+                readonly maxItems?: number;
+                readonly maxBytes?: number;
+              }
+            : Readonly<Record<string, unknown>>;
+/** The details of refusal `C` of operation `O`, before the reasons every integration shares. */
+type ProviderDetails<C extends ErrorCode, O extends string> = C extends ErrorCode
+  ? IntegrationDetails<C, O, DefaultDetails<C>>
+  : never;
+export type ShapeMismatchDetails<O extends string = string> = ProviderDetails<"shape_mismatch", O>;
+// Released under this name before Attio's details moved into its own folder.
+export type { ShapeMismatch as AttioShapeMismatchDetails } from "./integrations/attio/Details.js";
 /**
  * A model call's refusals: `sent` says whether Patchy sent the provider a request, absent when a
  * reply was lost and that's unknown; a retry after one that was sent can charge again.
@@ -212,60 +105,6 @@ type ModelsDetails = {
   readonly kind?: "decision" | "text";
   readonly path?: string;
 };
-type ProviderErrorDetails<
-  C extends ErrorCode,
-  O extends string = string
-> = O extends `models.${string}`
-  ? ModelsDetails
-  : O extends ImapOperation
-    ? ImapDetails<C>
-    : O extends GithubOperation
-      ? GithubDetails<C>
-      : C extends "source_rate_limited" | "access_denied" | "invalid_request" | "source_unavailable"
-        ? O extends PidgeonOperation
-          ? PidgeonDetails<C>
-          : O extends AttioOperation
-            ? AttioDetails<C>
-            : Readonly<Record<string, unknown>>
-        : C extends "idempotency_conflict"
-          ? {
-              /**
-               * `mismatch`: the draft's key already went with a different email. `in_progress`:
-               * another call is still sending it; send the same draft after `retryAfter`.
-               * `unconfirmed`: Pidgeon hasn't said whether it left; the same draft later asks again.
-               */
-              readonly reason: "mismatch" | "in_progress" | "unconfirmed";
-            }
-          : C extends "invalid_query"
-            ? O extends PostHogOperation
-              ? { readonly message: string }
-              : O extends AttioOperation
-                ? AttioWhere & {
-                    /** Attio's code for a request Patchy built wrong: Patchy's defect, to report. */
-                    readonly reason: string;
-                  }
-                : {
-                    readonly sqlstate: string;
-                    readonly message: string;
-                    readonly position?: string;
-                  }
-            : C extends "shape_mismatch"
-              ? ShapeMismatchDetails<O>
-              : C extends "not_found"
-                ? O extends AttioOperation
-                  ? AttioWhere
-                  : Readonly<Record<string, unknown>>
-                : C extends "relation_unknown"
-                  ? { readonly relation: RelationIdentifier }
-                  : C extends "offset_exhausted"
-                    ? { readonly maxOffset: 10000 }
-                    : C extends "too_large"
-                      ? {
-                          readonly maxRows?: 1000;
-                          readonly maxItems?: number;
-                          readonly maxBytes?: number;
-                        }
-                      : Readonly<Record<string, unknown>>;
 
 type ExistingReason<D> = string extends keyof D
   ? string
@@ -278,23 +117,13 @@ type SharedDetails<C extends ErrorCode, D> = C extends "access_denied"
     ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | ConnectionChangedReason }
     : D;
 
-type NotionDetails<C extends ErrorCode> = C extends "shape_mismatch" | "too_large"
-  ? { readonly property?: string }
-  : C extends "not_found" | "source_unavailable"
-    ? { readonly dataSource?: string }
-    : C extends "invalid_request"
-      ? { readonly property?: string; readonly knownOptions?: readonly string[] }
-      : C extends "unknown_outcome"
-        ? { readonly rowId?: string }
-        : Readonly<Record<string, unknown>>;
-
 /** A failed integration write says whether its effect may have happened, including earlier attempts. */
 export type ErrorDetails<
   C extends ErrorCode,
   O extends string = string
 > = O extends `models.${string}`
   ? ModelsDetails
-  : SharedDetails<C, O extends `notion.${string}` ? NotionDetails<C> : ProviderErrorDetails<C, O>> &
+  : SharedDetails<C, ProviderDetails<C, O>> &
       (O extends WriteOperation
         ? { readonly applied: false | "unknown" }
         : { readonly applied?: false | "unknown" });

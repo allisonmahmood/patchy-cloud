@@ -19,6 +19,29 @@ export const renderClients = (entries, wires) => {
       "/** The connection changed while the call waited for its turn, so nothing was sent. */\n" +
       `export type ConnectionChangedReason = ${union([wires.connectionChanged])};\n`
   );
+  const detailed = entries.filter(({ details }) => details !== false);
+  files.set(
+    target + "integrationDetails.generated.ts",
+    banner +
+      'import type { ErrorCode } from "./clientError.js";\n' +
+      detailed
+        .map(
+          ({ name, symbol, details }) =>
+            `import type * as ${symbol} from ${JSON.stringify(details ?? "./integrations/" + name + "/Details.js")};`
+        )
+        .join("\n") +
+      "\n/** An integration's own details, or `Default` where it has none (`never`). */\n" +
+      "type Or<Own, Default> = [Own] extends [never] ? Default : Own;\n" +
+      "/** The details of refusal `C` of operation `O`, by the integration it belongs to. */\n" +
+      "export type IntegrationDetails<C extends ErrorCode, O extends string, Default> = " +
+      detailed
+        .map(
+          ({ name, symbol }) =>
+            `O extends \`${name}.\${string}\` ? Or<${symbol}.Details<C>, Default> : `
+        )
+        .join("") +
+      "Default;\n"
+  );
   files.set(
     target + "integrationNames.generated.ts",
     banner +

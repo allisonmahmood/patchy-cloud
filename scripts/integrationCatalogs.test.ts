@@ -282,6 +282,12 @@ const sources: Record<string, string> = {
     export type Facet = Satisfies<Guest, typeof import("./Guest.js")>;
   `,
   "packages/patchy/src/integrations/fake/Client.ts": `export const fakeClient = true;`,
+  "packages/patchy/src/integrations/fake/Details.ts": `
+    import type { ErrorCode } from "../../clientError.js";
+    export type Details<C extends ErrorCode> = C extends "invalid_request"
+      ? { readonly value?: "empty" }
+      : never;
+  `,
   "packages/patchy/src/integrations/fake/Dev.ts": `
     import { FakeOperations } from "@patchy/integrations/dev";
     import type { Dev } from "../../integrationDev.js";

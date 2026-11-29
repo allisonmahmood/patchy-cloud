@@ -1,7 +1,7 @@
 /**
  * @typedef {{ name:string, symbol:string, schemaOrder?:number, kindOrder?:number,
  * client?:false|string, apiExports?:ReadonlyArray<string>, cli?:string, guest?:string,
- * dev?:string, testing?:string }} IntegrationRegistration
+ * dev?:string, testing?:string, details?:false|string }} IntegrationRegistration
  */
 /** Membership lives here. Ranks retain the order of released wire schemas. */
 /** @type {ReadonlyArray<IntegrationRegistration>} */
@@ -10,6 +10,8 @@ export const integrations = [
     name: "postgres",
     symbol: "Postgres",
     client: false,
+    // Its refusals' details are the client's default, which code narrowing on a code alone gets.
+    details: false,
     apiExports: ["postgres"],
     schemaOrder: 0,
     kindOrder: 0
