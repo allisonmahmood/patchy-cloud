@@ -1163,6 +1163,59 @@ it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUs
       })
     );
 
+    it.effect("a replay that peeked while another call held its draft is unknown", () =>
+      Effect.gen(function* () {
+        const drafted = yield* Deferred.make<void>();
+        const sending = yield* Deferred.make<void>();
+        const peeked = yield* Deferred.make<void>();
+        const admit = yield* Deferred.make<void>();
+        let barrier = false;
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            // The first call holds its `drafted` row's claim until it is let record `sending`.
+            recordDraft: (change) =>
+              change.state === "sending"
+                ? Deferred.succeed(drafted, undefined).pipe(
+                    Effect.andThen(Deferred.await(sending)),
+                    Effect.andThen(store.recordDraft(change))
+                  )
+                : store.recordDraft(change),
+            // The replay's load after its peek waits until it is let through.
+            get: (companyId, id) => {
+              if (!barrier) return store.get(companyId, id);
+              barrier = false;
+              return Deferred.succeed(peeked, undefined).pipe(
+                Effect.andThen(Deferred.await(admit)),
+                Effect.andThen(store.get(companyId, id))
+              );
+            }
+          })
+        );
+        const first = yield* desk
+          .write("messages.send", desk.email("in-flight-01"))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(drafted);
+        barrier = true;
+        const replay = yield* desk
+          .refusal("messages.send", desk.email("in-flight-01"))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(peeked);
+        // The first call sends while the replay waits, and then an admin pauses the connection.
+        yield* Deferred.succeed(sending, undefined);
+        assert.deepInclude(yield* Fiber.join(first), { status: "sent", replayed: false });
+        yield* desk.pause;
+        yield* Deferred.succeed(admit, undefined);
+        const { reply, outcome } = yield* Fiber.join(replay);
+        assert.deepInclude(reply, {
+          code: "access_denied",
+          details: { reason: "connection_paused", applied: "unknown" }
+        });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 1);
+      })
+    );
+
     it.effect(
       "a refusal before the wait is unknown after a send whose reply was lost; false for a new key",
       () =>

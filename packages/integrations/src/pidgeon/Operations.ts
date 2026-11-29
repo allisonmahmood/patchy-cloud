@@ -544,9 +544,10 @@ export const draftKey = (connectionId: string, patchId: string, draft: string) =
 const unsent: ReadonlySet<Ledger.State> = new Set(["writing", "drafted", "refused"]);
 /**
  * A send or reply that an earlier attempt under its draft key may have sent is marked before
- * anything can refuse it, so every refusal on the call says the email may have left. A row of
- * another email says nothing of this one. The row is only read; one that can't be read leaves the
- * call unresolved, as it can't rule an earlier send out.
+ * anything can refuse it, so every refusal on the call says the email may have left. That is a row
+ * of the same email past `drafted`, or one another attempt holds under a live claim, which may send
+ * it at any moment. A row of another email says nothing of this one. The row is only read; one that
+ * can't be read leaves the call unresolved, as it can't rule an earlier send out.
  */
 const earlierSend = (write: PidgeonWriteInput, context: Call.PlanContext) => {
   const { companyId, patchId, connectionId } = context;
@@ -562,7 +563,9 @@ const earlierSend = (write: PidgeonWriteInput, context: Call.PlanContext) => {
     const now = yield* Clock.currentTimeMillis;
     yield* unresolved;
     const found = yield* store.readDraft({ companyId, connectionId, draft, now });
-    yield* resolved(found !== undefined && found.digest === digest && !unsent.has(found.state));
+    yield* resolved(
+      found !== undefined && found.digest === digest && (found.live || !unsent.has(found.state))
+    );
   }).pipe(Effect.ignore);
 };
 
