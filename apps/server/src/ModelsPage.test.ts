@@ -170,9 +170,11 @@ const unauthorized = Effect.fn(function* (prefix: string) {
             [asker, "POST", `/settings/integrations/models/${id}/${action}`, "public 404"] as const
         )
       ]),
-      ...[asMember, signedOut, crossSite].map(
-        (asker) =>
-          [asker, "POST", `/settings/integrations/models/${id}/reconnect`, "public 404"] as const
+      ...(["reconnect", "check"] as const).flatMap((action) =>
+        [asMember, signedOut, crossSite].map(
+          (asker) =>
+            [asker, "POST", `/settings/integrations/models/${id}/${action}`, "public 404"] as const
+        )
       )
     ]),
     ...["openai", "anthropic", "azure-openai", "bedrock"].flatMap((provider) => {

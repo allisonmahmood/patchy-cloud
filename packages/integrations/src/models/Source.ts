@@ -257,7 +257,8 @@ export const layer = Layer.effect(Source, make).pipe(Layer.provide(FetchHttpClie
 export const refusing = Layer.succeed(
   Source,
   Source.of({
-    check: (provider) => Effect.fail(new Check.KeyCheckRefused({ provider, reason: "unavailable" })),
+    check: (provider) =>
+      Effect.fail(new Check.KeyCheckRefused({ provider, reason: "unavailable" })),
     models: (provider) =>
       Effect.fail(new Check.KeyCheckRefused({ provider, reason: "unavailable" })),
     decide: () => Effect.fail(new Errors.Unavailable({ reason: "unreachable", sent: false })),

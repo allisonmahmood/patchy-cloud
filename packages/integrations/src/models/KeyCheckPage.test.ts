@@ -53,7 +53,10 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
       assert.notInclude(before.html, "Key checked");
       const checked = yield* post(record(openai.id, "check"), owner);
       assert.strictEqual(checked.status, 303);
-      assert.strictEqual(checked.location, `${models}?result=check#${idFor("provider", openai.id)}`);
+      assert.strictEqual(
+        checked.location,
+        `${models}?result=check#${idFor("provider", openai.id)}`
+      );
       const page = yield* Pages.read(checked.location!, owner.user);
       assert.include(page.html, "Key checked: it works.");
       assert.include(page.html, "Connected · Key checked just now");
@@ -190,56 +193,54 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
       })
   );
 
-  it.effect(
-    "a list of suggestions alone, none at all, or one unread leaves the model free",
-    () =>
-      Effect.gen(function* () {
-        const { owner, store, who } = yield* setup("key-free");
-        const bedrock = yield* store.connectProvider({
-          ...who,
-          provider: "bedrock",
-          credentials: Models.bedrockCredentials({
-            region: "eu-west-1",
-            accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-            secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
-          })
+  it.effect("a list of suggestions alone, none at all, or one unread leaves the model free", () =>
+    Effect.gen(function* () {
+      const { owner, store, who } = yield* setup("key-free");
+      const bedrock = yield* store.connectProvider({
+        ...who,
+        provider: "bedrock",
+        credentials: Models.bedrockCredentials({
+          region: "eu-west-1",
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        })
+      });
+      const azure = yield* store.connectProvider({
+        ...who,
+        provider: "azure-openai",
+        credentials: Models.azureCredentials({ resource: "juniper-ai", key: "azure-free" })
+      });
+      const unreadable = yield* store.connectProvider({
+        ...who,
+        provider: "anthropic",
+        credentials: Redacted.make("sk-ant-[fake:overloaded]")
+      });
+      // Bedrock suggests its foundation models with text output, and takes a profile id too.
+      const onBedrock = yield* Pages.read(dialog(bedrock.id, "add-role"), owner.user);
+      assert.include(
+        onBedrock.html,
+        `<option value="anthropic.claude-3-sonnet-20240229-v1:0"></option>`
+      );
+      // Azure's deployments are the admin's own names: nothing is suggested.
+      const onAzure = yield* Pages.read(dialog(azure.id, "add-role"), owner.user);
+      assert.notInclude(onAzure.html, "<datalist");
+      assert.notInclude(onAzure.html, "couldn't be read");
+      const onAnthropic = yield* Pages.read(dialog(unreadable.id, "add-role"), owner.user);
+      assert.include(onAnthropic.html, "Its model list couldn't be read, so this isn't checked.");
+      for (const [provider, model] of [
+        [bedrock, "us.anthropic.claude-sonnet-5-5-v1:0"],
+        [azure, "juniper-notes"],
+        [unreadable, "claude-imagined"]
+      ] as const) {
+        const saved = yield* post(record(provider.id, "add-role"), owner, {
+          handle: `on-${provider.integration}`,
+          kind: "text",
+          description: "",
+          model,
+          audience: "company"
         });
-        const azure = yield* store.connectProvider({
-          ...who,
-          provider: "azure-openai",
-          credentials: Models.azureCredentials({ resource: "juniper-ai", key: "azure-free" })
-        });
-        const unreadable = yield* store.connectProvider({
-          ...who,
-          provider: "anthropic",
-          credentials: Redacted.make("sk-ant-[fake:overloaded]")
-        });
-        // Bedrock suggests its foundation models with text output, and takes a profile id too.
-        const onBedrock = yield* Pages.read(dialog(bedrock.id, "add-role"), owner.user);
-        assert.include(
-          onBedrock.html,
-          `<option value="anthropic.claude-3-sonnet-20240229-v1:0"></option>`
-        );
-        // Azure's deployments are the admin's own names: nothing is suggested.
-        const onAzure = yield* Pages.read(dialog(azure.id, "add-role"), owner.user);
-        assert.notInclude(onAzure.html, "<datalist");
-        assert.notInclude(onAzure.html, "couldn't be read");
-        const onAnthropic = yield* Pages.read(dialog(unreadable.id, "add-role"), owner.user);
-        assert.include(onAnthropic.html, "Its model list couldn't be read, so this isn't checked.");
-        for (const [provider, model] of [
-          [bedrock, "us.anthropic.claude-sonnet-5-5-v1:0"],
-          [azure, "juniper-notes"],
-          [unreadable, "claude-imagined"]
-        ] as const) {
-          const saved = yield* post(record(provider.id, "add-role"), owner, {
-            handle: `on-${provider.integration}`,
-            kind: "text",
-            description: "",
-            model,
-            audience: "company"
-          });
-          assert.strictEqual(saved.status, 303, provider.integration);
-        }
-      })
+        assert.strictEqual(saved.status, 303, provider.integration);
+      }
+    })
   );
 });

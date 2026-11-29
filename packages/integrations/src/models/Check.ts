@@ -114,9 +114,12 @@ export const read = Effect.fnUntraced(function* <A>(
   const exit = yield* Effect.exit(
     Wire.sending(
       Effect.gen(function* () {
-        const client = Wire.guarded(wire, dispatch, reading, credential)(
-          yield* HttpClient.HttpClient
-        );
+        const client = Wire.guarded(
+          wire,
+          dispatch,
+          reading,
+          credential
+        )(yield* HttpClient.HttpClient);
         return yield* client.execute(HttpClientRequest.get(url));
       }).pipe(Effect.provide(Wire.transport(http, dispatch.attempt))),
       dispatch

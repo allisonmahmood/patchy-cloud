@@ -634,7 +634,9 @@ const failures = {
     },
     forbidden: {
       status: 403,
-      body: { error: { code: "403", message: "Access denied due to Virtual Network/Firewall rules." } }
+      body: {
+        error: { code: "403", message: "Access denied due to Virtual Network/Firewall rules." }
+      }
     },
     blocked: {
       status: 400,
@@ -765,11 +767,11 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             url.startsWith("/v1/messages") ||
             (url.startsWith("/v1/models") && req.headers["anthropic-version"] !== undefined)
               ? "anthropic"
-            : url.startsWith("/openai/")
-              ? "azure-openai"
-              : url.startsWith("/model/") || url.startsWith("/foundation-models")
-                ? "bedrock"
-                : "openai";
+              : url.startsWith("/openai/")
+                ? "azure-openai"
+                : url.startsWith("/model/") || url.startsWith("/foundation-models")
+                  ? "bedrock"
+                  : "openai";
           const signed = provider === "bedrock" ? signer(req) : undefined;
           const answer = () => {
             if (provider === "bedrock" && signed === undefined) {
@@ -859,7 +861,10 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             // The v1 API's text and decisions paths, with no `api-version`. A deployment's name
             // is the admin's own, so any decides here.
             if (provider === "azure-openai" && req.method === "GET" && url === "/openai/v1/models")
-              return reply(200, mode === "mismatch" ? "none" : listOf(["gpt-6-luna", "gpt-5-mini"]));
+              return reply(
+                200,
+                mode === "mismatch" ? "none" : listOf(["gpt-6-luna", "gpt-5-mini"])
+              );
             if (provider === "azure-openai")
               return req.method === "POST" && req.url === "/openai/v1/responses"
                 ? reply(200, respondAzure(body as ResponsesBody, mode))
