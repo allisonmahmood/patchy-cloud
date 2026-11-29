@@ -1,17 +1,8 @@
 import * as StoreCatalog from "../StoreCatalog.js";
-
 import { NotionSnapshot } from "@patchy/api";
-
-import { Cryptography } from "@patchy/core";
-
 import * as Clock from "effect/Clock";
-
 import * as Effect from "effect/Effect";
-
 import * as Redacted from "effect/Redacted";
-
-import * as SqlClient from "effect/sql/SqlClient";
-
 import {
   Connection,
   ConnectionChanged,
@@ -23,29 +14,16 @@ import {
   type Identity
 } from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
-
 import { notion as notionDefinition } from "../notion/index.js";
-
 import * as Replacement from "../Replacement.js";
-
 import * as NotionSource from "../notion/Source.js";
-
 import * as Lifecycle from "../Lifecycle.js";
 
 type StoredNotion = Extract<Lifecycle.StoredConnection, { readonly integration: "notion" }>;
 
 const encodeDisplay = StoreCatalog.encodeDisplay;
 
-export const make: Effect.Effect<
-  Lifecycle.Lifecycle,
-  never,
-  | Lifecycle.Persistence
-  | SqlClient.SqlClient
-  | CredentialKeys.CredentialKeys
-  | Cryptography.Cryptography
-  | NotionSource.Source
-> = Effect.gen(function* () {
-  const storage = yield* Lifecycle.Persistence;
+export const make = Effect.gen(function* () {
   const {
     get,
     lock,
@@ -55,11 +33,11 @@ export const make: Effect.Effect<
     claimed,
     reportedTransaction,
     audited,
-    liveOwners
-  } = storage;
-  const sql = yield* SqlClient.SqlClient;
-  const keys = yield* CredentialKeys.CredentialKeys;
-  const cryptography = yield* Cryptography.Cryptography;
+    liveOwners,
+    sql,
+    keys,
+    cryptography
+  } = yield* Lifecycle.services;
   const notion = yield* NotionSource.Source;
   // ---------- Notion: a workspace's internal connection, its access Patchy's own setting ----------
 
@@ -239,23 +217,16 @@ export const make: Effect.Effect<
     );
   });
 
-  return {
+  return Lifecycle.narrowed("notion", {
     connect: notionConnect,
-    rotate: (input, current) =>
-      Lifecycle.forConnection("notion", current, (c) => notionChange(input, c)),
-    test: (input, current) =>
-      Lifecycle.forConnection("notion", current, (c) => notionCheck(input, c)),
+    rotate: notionChange,
+    test: notionCheck,
     discover: (input, current, credentials) =>
-      Lifecycle.forConnection("notion", current, (c) =>
-        credentials === undefined
-          ? notionDiscover(input, c)
-          : Effect.fail(new ConnectionRetargetUnavailable({}))
-      ),
-    reconnect: (input, current) =>
-      Lifecycle.forConnection("notion", current, (c) => notionCheck(input, c)),
+      credentials === undefined
+        ? notionDiscover(input, current)
+        : Effect.fail(new ConnectionRetargetUnavailable({})),
+    reconnect: notionCheck,
     confirmed: (input, current, confirmed) =>
-      Lifecycle.forConnection("notion", current, (c) =>
-        notionDiscover(input, c, confirmed.key, confirmed)
-      )
-  };
+      notionDiscover(input, current, confirmed.key, confirmed)
+  });
 });

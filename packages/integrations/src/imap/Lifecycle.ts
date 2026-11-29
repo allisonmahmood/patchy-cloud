@@ -1,17 +1,11 @@
 import * as StoreCatalog from "../StoreCatalog.js";
-
-import { Cryptography } from "@patchy/core";
-
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
-
 import {
   Connection,
   ConnectionNotConnected,
@@ -21,11 +15,8 @@ import {
   type CredentialsInput,
   type Identity
 } from "../ConnectionStore.js";
-import * as CredentialKeys from "../CredentialKeys.js";
-
 import * as ImapSource from "../imap/Source.js";
 import { target } from "./Registration.js";
-
 import * as Lifecycle from "../Lifecycle.js";
 
 type StoredImap = Extract<Lifecycle.StoredConnection, { readonly integration: "imap" }>;
@@ -58,21 +49,20 @@ const safe = (operation: ConnectionStorageFailed["operation"]) => ({
     Effect.fail(new ConnectionStorageFailed({ operation, cause: Redacted.make(cause) }))
 });
 
-export const make: Effect.Effect<
-  Lifecycle.Lifecycle,
-  never,
-  | Lifecycle.Persistence
-  | SqlClient.SqlClient
-  | CredentialKeys.CredentialKeys
-  | Cryptography.Cryptography
-  | ImapSource.Source
-> = Effect.gen(function* () {
-  const storage = yield* Lifecycle.Persistence;
-  const { get, lock, writeSnapshot, insert, claimed, reportedTransaction, audited, connectionRow } =
-    storage;
-  const sql = yield* SqlClient.SqlClient;
-  const keys = yield* CredentialKeys.CredentialKeys;
-  const cryptography = yield* Cryptography.Cryptography;
+export const make = Effect.gen(function* () {
+  const {
+    get,
+    lock,
+    writeSnapshot,
+    insert,
+    claimed,
+    reportedTransaction,
+    audited,
+    connectionRow,
+    sql,
+    keys,
+    cryptography
+  } = yield* Lifecycle.services;
   const imap = yield* ImapSource.Source;
   // ---------- IMAP: a mailbox login, paused when its server refuses it ----------
 
@@ -293,19 +283,15 @@ export const make: Effect.Effect<
     Effect.catchTags(safe("pauseLogin"))
   );
 
-  return {
+  return Lifecycle.narrowed("imap", {
     connect: imapConnect,
-    rotate: (input, current) =>
-      Lifecycle.forConnection("imap", current, (c) => imapReplace(input, c)),
-    test: (input, current) => Lifecycle.forConnection("imap", current, (c) => imapTest(input, c)),
+    rotate: imapReplace,
+    test: imapTest,
     discover: (input, current, credentials) =>
-      Lifecycle.forConnection("imap", current, (c) =>
-        credentials === undefined
-          ? imapRefresh(input, c)
-          : Effect.fail(new ConnectionRetargetUnavailable({}))
-      ),
-    reconnect: (input, current) =>
-      Lifecycle.forConnection("imap", current, (c) => imapReconnect(input, c)),
+      credentials === undefined
+        ? imapRefresh(input, current)
+        : Effect.fail(new ConnectionRetargetUnavailable({})),
+    reconnect: imapReconnect,
     pauseLogin
-  };
+  });
 });

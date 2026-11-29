@@ -28,6 +28,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const fake = {
   name: "fake",
   symbol: "Fake",
+  simple: true,
   client: "./integrations/fake/Client.js"
 };
 // Its modules are typed against the facet interfaces, each checking itself as a real provider's
@@ -68,11 +69,16 @@ const sources: Record<string, string> = {
     import * as Effect from "effect/Effect";
     import * as Layer from "effect/Layer";
     export const state = { sends: 0 };
+    const display = { label: "Fake workspace", access: "write" as const };
     export class Source extends Context.Service<Source, {
       readonly send: (input: { readonly value: string }) => Effect.Effect<{ readonly value: string }>;
+      readonly test: () => Effect.Effect<typeof display>;
+      readonly inspect: () => Effect.Effect<{ readonly display: typeof display; readonly snapshot: typeof display }>;
     }>()("@patchy/integrations/fake/Source") {}
     export const layer = Layer.succeed(Source, Source.of({
-      send: (input) => Effect.sync(() => { state.sends++; return { value: input.value }; })
+      send: (input) => Effect.sync(() => { state.sends++; return { value: input.value }; }),
+      test: () => Effect.succeed(display),
+      inspect: () => Effect.succeed({ display, snapshot: display })
     }));
   `,
   "packages/integrations/src/fake/Registration.ts": `
@@ -83,22 +89,6 @@ const sources: Record<string, string> = {
     export type ConnectionError = never;
     export const target = (display: typeof Display.Type) => display.label;
     export const registration = stored({ name: "fake", Display, Snapshot, target });
-  `,
-  "packages/integrations/src/fake/Lifecycle.ts": `
-    import * as Effect from "effect/Effect";
-    import * as Simple from "../SimpleLifecycle.js";
-    import { Source } from "./Source.js";
-    const display = { label: "Fake workspace", access: "write" as const };
-    export const make = Effect.gen(function* () {
-      yield* Source;
-      return yield* Simple.make("fake", {
-        test: () => Effect.succeed({ integration: "fake" as const, display }),
-        inspect: () => Effect.succeed({
-          target: { integration: "fake" as const, display },
-          metadata: { integration: "fake" as const, snapshot: display }
-        })
-      });
-    });
   `,
   "packages/integrations/src/fake/Operations.ts": `
     import * as Effect from "effect/Effect";

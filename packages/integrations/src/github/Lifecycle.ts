@@ -1,24 +1,13 @@
 import * as StoreCatalog from "../StoreCatalog.js";
-
 import { type GithubAccount, type GithubRepository } from "@patchy/api";
-
-import { Cryptography } from "@patchy/core";
 import { Users } from "@patchy/companies";
-
 import { ContractLimits } from "@patchy/limits";
-
 import * as Clock from "effect/Clock";
-
 import * as Effect from "effect/Effect";
-
 import * as Fiber from "effect/Fiber";
-
 import * as Option from "effect/Option";
-
 import * as SqlClient from "effect/sql/SqlClient";
-
 import * as ConnectionStore from "../ConnectionStore.js";
-
 import {
   Connection,
   ConnectionChanged,
@@ -29,13 +18,10 @@ import {
   type CredentialsInput,
   type Identity
 } from "../ConnectionStore.js";
-import * as CredentialKeys from "../CredentialKeys.js";
-
 import * as GithubAccess from "../github/Access.js";
 import * as GithubClaims from "../github/Claims.js";
 import * as GithubConnection from "../github/Connection.js";
 import * as GithubFlows from "../github/Flows.js";
-
 import * as Lifecycle from "../Lifecycle.js";
 
 type StoredGithub = Extract<Lifecycle.StoredConnection, { readonly integration: "github" }>;
@@ -43,17 +29,7 @@ const encodeDisplay = StoreCatalog.encodeDisplay;
 const detached = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.flatMap(Effect.forkDetach(effect), Fiber.join);
 
-export const make: Effect.Effect<
-  Lifecycle.Lifecycle,
-  never,
-  | Lifecycle.Persistence
-  | SqlClient.SqlClient
-  | CredentialKeys.CredentialKeys
-  | Cryptography.Cryptography
-  | GithubAccess.Access
-  | GithubFlows.Flows
-> = Effect.gen(function* () {
-  const storage = yield* Lifecycle.Persistence;
+export const make = Effect.gen(function* () {
   const {
     get,
     lock,
@@ -63,11 +39,11 @@ export const make: Effect.Effect<
     claimed,
     reportedTransaction,
     audited,
-    connectionRow
-  } = storage;
-  const sql = yield* SqlClient.SqlClient;
-  const keys = yield* CredentialKeys.CredentialKeys;
-  const cryptography = yield* Cryptography.Cryptography;
+    connectionRow,
+    sql,
+    keys,
+    cryptography
+  } = yield* Lifecycle.services;
   const githubAccess = yield* GithubAccess.Access;
   const githubFlows = yield* GithubFlows.Flows;
   // ---------- GitHub: repositories on one account's installation of the App ----------
@@ -538,7 +514,7 @@ export const make: Effect.Effect<
       : yield* githubRepositories(input, current, change);
   });
 
-  return {
+  return Lifecycle.narrowed("github", {
     connect: githubConnect,
     deleting: Effect.fnUntraced(function* (input: Identity) {
       const peek = yield* connectionRow({ ...input, locked: false });
@@ -567,18 +543,14 @@ export const make: Effect.Effect<
       };
     }),
     deleted: (input) => githubAccess.forget(input.id),
-    rotate: (input, current) =>
-      Lifecycle.forConnection("github", current, (c) => githubChange(input, c)),
-    test: (input, current) => Lifecycle.forConnection("github", current, () => githubTest(input)),
+    rotate: githubChange,
+    test: githubTest,
     discover: (input, current, credentials) =>
-      Lifecycle.forConnection("github", current, (c) =>
-        Effect.gen(function* () {
-          if (credentials !== undefined) return yield* new ConnectionRetargetUnavailable({});
-          if (c.status !== "connected") return yield* new ConnectionNotConnected({});
-          return yield* githubRefresh(input);
-        })
-      ),
-    reconnect: (input, current) =>
-      Lifecycle.forConnection("github", current, () => githubResume(input))
-  };
+      Effect.gen(function* () {
+        if (credentials !== undefined) return yield* new ConnectionRetargetUnavailable({});
+        if (current.status !== "connected") return yield* new ConnectionNotConnected({});
+        return yield* githubRefresh(input);
+      }),
+    reconnect: githubResume
+  });
 });

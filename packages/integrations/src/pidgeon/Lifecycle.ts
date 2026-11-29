@@ -1,13 +1,6 @@
 import * as StoreCatalog from "../StoreCatalog.js";
-
-import { Cryptography } from "@patchy/core";
-
 import * as Clock from "effect/Clock";
-
 import * as Effect from "effect/Effect";
-
-import * as SqlClient from "effect/sql/SqlClient";
-
 import {
   Connection,
   ConnectionNotConnected,
@@ -17,33 +10,28 @@ import {
   type CredentialsInput,
   type Identity
 } from "../ConnectionStore.js";
-import * as CredentialKeys from "../CredentialKeys.js";
-
 import * as PidgeonKeys from "../pidgeon/Keys.js";
-
 import * as PidgeonSource from "../pidgeon/Source.js";
-
 import * as Lifecycle from "../Lifecycle.js";
 
 type StoredPidgeon = Extract<Lifecycle.StoredConnection, { readonly integration: "pidgeon" }>;
 
 const encodeDisplay = StoreCatalog.encodeDisplay;
 
-export const make: Effect.Effect<
-  Lifecycle.Lifecycle,
-  never,
-  | Lifecycle.Persistence
-  | SqlClient.SqlClient
-  | CredentialKeys.CredentialKeys
-  | Cryptography.Cryptography
-  | PidgeonSource.Source
-> = Effect.gen(function* () {
-  const storage = yield* Lifecycle.Persistence;
-  const { get, lock, snapshot, writeSnapshot, insert, claimed, reportedTransaction, audited } =
-    storage;
-  const sql = yield* SqlClient.SqlClient;
-  const keys = yield* CredentialKeys.CredentialKeys;
-  const cryptography = yield* Cryptography.Cryptography;
+export const make = Effect.gen(function* () {
+  const {
+    get,
+    lock,
+    snapshot,
+    writeSnapshot,
+    insert,
+    claimed,
+    reportedTransaction,
+    audited,
+    sql,
+    keys,
+    cryptography
+  } = yield* Lifecycle.services;
   const pidgeonSource = yield* PidgeonSource.Source;
   // ---------- Pidgeon: a pasted key, kept with the one inbox it serves here ----------
 
@@ -219,23 +207,17 @@ export const make: Effect.Effect<
     );
   });
 
-  return {
+  return Lifecycle.narrowed("pidgeon", {
     connect: pidgeonConnect,
-    rotate: (input, current) =>
-      Lifecycle.forConnection("pidgeon", current, (c) => pidgeonChange(input, c)),
-    test: (input, current) =>
-      Lifecycle.forConnection("pidgeon", current, (c) => pidgeonTest(input, c)),
+    rotate: pidgeonChange,
+    test: pidgeonTest,
     discover: (input, current, credentials) =>
-      Lifecycle.forConnection("pidgeon", current, (c) =>
-        credentials === undefined
-          ? pidgeonRefresh(input, c)
-          : Effect.fail(new ConnectionRetargetUnavailable({}))
-      ),
+      credentials === undefined
+        ? pidgeonRefresh(input, current)
+        : Effect.fail(new ConnectionRetargetUnavailable({})),
     reconnect: (_input, current) =>
-      Lifecycle.forConnection("pidgeon", current, (c) =>
-        Effect.gen(function* () {
-          yield* withPidgeon(PidgeonKeys.test(yield* secretOf(c), c.display));
-        })
-      )
-  };
+      Effect.gen(function* () {
+        yield* withPidgeon(PidgeonKeys.test(yield* secretOf(current), current.display));
+      })
+  });
 });

@@ -1,15 +1,8 @@
 import * as StoreCatalog from "../StoreCatalog.js";
-
-import { Cryptography } from "@patchy/core";
-
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-
 import * as Redacted from "effect/Redacted";
-
-import * as SqlClient from "effect/sql/SqlClient";
-
 import {
   Connection,
   ConnectionChanged,
@@ -20,28 +13,17 @@ import {
   type Identity
 } from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
-
 import { attio as attioDefinition } from "../attio/index.js";
 import * as Replacement from "../Replacement.js";
 import * as AttioSource from "../attio/Source.js";
 import { target } from "./Registration.js";
-
 import * as Lifecycle from "../Lifecycle.js";
 
 type StoredAttio = Extract<Lifecycle.StoredConnection, { readonly integration: "attio" }>;
 
 const encodeDisplay = StoreCatalog.encodeDisplay;
 
-export const make: Effect.Effect<
-  Lifecycle.Lifecycle,
-  never,
-  | Lifecycle.Persistence
-  | SqlClient.SqlClient
-  | CredentialKeys.CredentialKeys
-  | Cryptography.Cryptography
-  | AttioSource.Source
-> = Effect.gen(function* () {
-  const storage = yield* Lifecycle.Persistence;
+export const make = Effect.gen(function* () {
   const {
     get,
     lock,
@@ -51,11 +33,11 @@ export const make: Effect.Effect<
     claimed,
     reportedTransaction,
     audited,
-    liveOwners
-  } = storage;
-  const sql = yield* SqlClient.SqlClient;
-  const keys = yield* CredentialKeys.CredentialKeys;
-  const cryptography = yield* Cryptography.Cryptography;
+    liveOwners,
+    sql,
+    keys,
+    cryptography
+  } = yield* Lifecycle.services;
   const attio = yield* AttioSource.Source;
   // ---------- Attio: a read-only key, checked at every turn ----------
 
@@ -307,22 +289,16 @@ export const make: Effect.Effect<
     );
   });
 
-  return {
+  return Lifecycle.narrowed("attio", {
     connect: attioConnect,
-    rotate: (input, current) =>
-      Lifecycle.forConnection("attio", current, (c) => attioReplace(input, c)),
-    test: (input, current) => Lifecycle.forConnection("attio", current, (c) => attioTest(input, c)),
+    rotate: attioReplace,
+    test: attioTest,
     discover: (input, current, credentials) =>
-      Lifecycle.forConnection("attio", current, (c) =>
-        credentials === undefined
-          ? attioRefresh(input, c)
-          : Effect.fail(new ConnectionRetargetUnavailable({}))
-      ),
-    reconnect: (input, current) =>
-      Lifecycle.forConnection("attio", current, (c) => attioReconnect(input, c)),
+      credentials === undefined
+        ? attioRefresh(input, current)
+        : Effect.fail(new ConnectionRetargetUnavailable({})),
+    reconnect: attioReconnect,
     confirmed: (input, current, confirmed) =>
-      Lifecycle.forConnection("attio", current, (c) =>
-        attioReplace({ ...input, credentials: Redacted.make(confirmed.key) }, c, confirmed)
-      )
-  };
+      attioReplace({ ...input, credentials: Redacted.make(confirmed.key) }, current, confirmed)
+  });
 });

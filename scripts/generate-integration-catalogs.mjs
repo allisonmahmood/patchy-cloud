@@ -181,11 +181,11 @@ ${each((e) => ` case "${e.name}": return ${e.symbol}.registration.credentialsRea
     [
       "packages/integrations/src/LifecycleCatalog.ts",
       `import * as Effect from "effect/Effect";
-import type { Lifecycle } from "./Lifecycle.js";
-${imports("Lifecycle")}
-export const make: Effect.Effect<{${each((e) => `readonly ${e.name}: Lifecycle`, entries, ";")}}, never, ${each((e) => `Effect.Services<typeof ${e.symbol}.make>`, entries, " | ")}> = Effect.gen(function* () {
+import * as Simple from "./SimpleLifecycle.js";
+${each(({ name, symbol, simple }) => `import * as ${symbol} from "./${name}/${simple ? "Source" : "Lifecycle"}.js";`)}
+export const make = Effect.gen(function* () {
  return {
-${each((e) => ` ${e.name}: yield* ${e.symbol}.make,`)}
+${each(({ name, symbol, simple }) => ` ${name}: yield* ${simple ? `Simple.make("${name}", ${symbol}.Source)` : `${symbol}.make`},`)}
  };
 });`
     ],

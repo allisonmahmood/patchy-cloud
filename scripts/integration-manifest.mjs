@@ -11,6 +11,7 @@
  * @property {true} [paused] Its connection detail says since when its server refused the credentials.
  * @property {string} [label] What people and the CLI call it, when not its wire table's label.
  * @property {true} [testing] Shared test fixtures start from its own `Testing.ts` layer, not its Source's.
+ * @property {true} [simple] It connects through `SimpleLifecycle` with its Source, not its own `Lifecycle.ts`.
  */
 /** Membership lives here. Ranks retain the order of released wire schemas. */
 /** @type {ReadonlyArray<IntegrationRegistration>} */
@@ -19,6 +20,7 @@ export const integrations = [
     name: "postgres",
     symbol: "Postgres",
     client: false,
+    simple: true,
     // Its refusals' details are what code narrowing on a code alone gets, as they were first.
     fallback: true,
     apiExports: ["postgres"],
@@ -30,6 +32,7 @@ export const integrations = [
     name: "posthog",
     symbol: "PostHog",
     client: false,
+    simple: true,
     requiredMetadata: true,
     schemaOrder: 1,
     kindOrder: 1
