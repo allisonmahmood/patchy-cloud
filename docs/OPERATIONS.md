@@ -709,7 +709,8 @@ types its properties; the list below follows it.
 
 An event's distinct id is its principal: the user who acted, or `patchy-instance`
 when nobody did, as when the deletion sweep purges a patch. Events create no
-person profile (`$process_person_profile: false`) and use no PostHog groups.
+person profile (the `process_person_profile: false` event option) and use no
+PostHog groups.
 
 Every event carries `companyId`, so company numbers are queries over that
 property. Patch events also carry `patchId` and `ownerUserId`, the owner at the

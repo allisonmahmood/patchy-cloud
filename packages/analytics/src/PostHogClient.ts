@@ -5,6 +5,7 @@
  */
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -55,12 +56,16 @@ const CAPTURE_REQUEST_TIMEOUT_MS = 3_000;
 const CAPTURE_FLUSH_AT = 20;
 const CAPTURE_FLUSH_INTERVAL_MS = 10_000;
 
-export const SHUTDOWN_FLUSH_TIMEOUT = "3 seconds";
+/**
+ * The SDK gets the same deadline the finalizer enforces, so it stops sending and
+ * reports what it dropped then, instead of draining for its own default thirty seconds.
+ */
+export const SHUTDOWN_FLUSH_TIMEOUT = Duration.seconds(3);
 
 export class PostHogClient extends Context.Service<
   PostHogClient,
   {
-    /** Queues one message; the SDK batches and sends in the background. */
+    /** Queues one message, with no person profile; the SDK batches and sends in the background. */
     readonly capture: (message: CaptureMessage) => Effect.Effect<void, PostHogError>;
     /** Sends whatever is queued and closes the client. */
     readonly shutdown: Effect.Effect<void, PostHogError>;
@@ -87,11 +92,12 @@ export const make = Effect.gen(function* () {
   return PostHogClient.of({
     capture: (message) =>
       Effect.try({
-        try: () => client.capture(message),
+        // A distinct id attributes the event; reporting never creates or updates a person profile.
+        try: () => client.capture({ ...message, options: { process_person_profile: false } }),
         catch: (cause) => new PostHogError({ operation: "capture", cause })
       }),
     shutdown: Effect.tryPromise({
-      try: () => client.shutdown(),
+      try: () => client.shutdown(Duration.toMillis(SHUTDOWN_FLUSH_TIMEOUT)),
       catch: (cause) => new PostHogError({ operation: "shutdown", cause })
     })
   });
