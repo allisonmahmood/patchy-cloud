@@ -1,6 +1,3 @@
-import { githubWire } from "@patchy/api";
-import * as Call from "../Call.js";
-import * as SharedAccess from "../Access.js";
 /**
  * The twelve reads patch code calls on a GitHub connection: repositories, CI and pull requests,
  * and a job's log, read and never written. Each call holds one of its installation's slots, has
@@ -9,7 +6,13 @@ import * as SharedAccess from "../Access.js";
  * every path; an answer that carries a repository's id must carry the one asked for. Results
  * leave the host through their wire schema only.
  */
-import { GithubRepoName, githubReads, type GithubSnapshot, type GithubRead } from "@patchy/api";
+import {
+  GithubRepoName,
+  githubReads,
+  githubWire,
+  type GithubSnapshot,
+  type GithubRead
+} from "@patchy/api";
 import { canonicalArgs } from "@patchy/api/canonical-args";
 import { Cryptography } from "@patchy/core";
 import { registry } from "@patchy/limits/registry";
@@ -18,6 +21,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
+import * as SharedAccess from "../Access.js";
+import * as Call from "../Call.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import * as Access from "./Access.js";
@@ -607,13 +612,11 @@ export const callDefinition: Call.Integration<
     Effect.gen(function* () {
       const access = yield* Access.Access;
       const cooled = (connection: Stored) =>
-        access
-          .cooling(connection.display.installationId)
-          .pipe(
-            Effect.catchTag("GithubStorageFailed", (cause) =>
-              Effect.fail(new Runtime.SourceUnavailable({ cause }))
-            )
-          );
+        access.cooling(connection.display.installationId).pipe(
+          Effect.catchTags({
+            GithubStorageFailed: (cause) => Effect.fail(new Runtime.SourceUnavailable({ cause }))
+          })
+        );
       yield* cooled(first);
       return yield* slot.hold(first, deadline, admit, (held) =>
         cooled(held.connection).pipe(Effect.andThen(use(held)))

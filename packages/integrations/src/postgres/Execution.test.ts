@@ -79,7 +79,7 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
   const roles: Array<string> = [];
   const cancellations: Array<number> = [];
   let current: typeof ConnectionStore.PostgresConnection.Type = connection;
-  let onCheck: Effect.Effect<void> = Effect.void;
+  let onCheck: Effect.Effect<void, ConnectionStore.ConnectionError> = Effect.void;
   let beforeCredentials: Effect.Effect<void> = Effect.void;
   let decryptions = 0;
   const scope = yield* Scope.Scope;
@@ -254,7 +254,7 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
     change: (changes: Partial<typeof ConnectionStore.PostgresConnection.Type>) => {
       current = { ...current, ...changes };
     },
-    watch: (effect: Effect.Effect<void>) => {
+    watch: (effect: Effect.Effect<void, ConnectionStore.ConnectionError>) => {
       onCheck = effect;
     },
     holdCredentials: (effect: Effect.Effect<void>) => {
@@ -307,6 +307,30 @@ it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL executi
       assert.strictEqual(checks, 1);
       assert.strictEqual(state.clients.length, 1);
       assert.strictEqual(state.decryptions(), keys);
+    })
+  );
+
+  it.effect("fails a call whose connection can't be read, without looking again", () =>
+    Effect.gen(function* () {
+      const state = yield* setup();
+      let reads = 0;
+      state.watch(
+        Effect.suspend(() =>
+          ++reads > 1
+            ? Effect.die("looked the connection up again")
+            : Effect.fail(
+                new ConnectionStore.ConnectionStorageFailed({
+                  operation: "get",
+                  cause: Redacted.make(new Error("The store is down."))
+                })
+              )
+        )
+      );
+      const error = yield* state.execution.query(input("SELECT 1")).pipe(Effect.flip);
+      assert.strictEqual(error.code, "source_unavailable");
+      assert.strictEqual(reads, 1);
+      assert.strictEqual(state.clients.length, 0);
+      assert.strictEqual(state.decryptions(), 0);
     })
   );
 

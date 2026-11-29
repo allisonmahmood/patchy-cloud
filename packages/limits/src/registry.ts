@@ -432,16 +432,6 @@ export const registry = {
     refusal: "too_large",
     overridable: false
   },
-  "notion.list.completions": {
-    kind: "contract",
-    default: 48,
-    unit: "values",
-    scope: "viewer",
-    measure:
-      "People, relations, titles and text Notion cuts at 25 that one list page reads whole, a request or more each, three at a time: a page whose rows hold more ends at the last row that fits, at least one, and its cursor continues after it",
-    refusal: null,
-    overridable: false
-  },
   "notion.discovery.deadline": {
     kind: "contract",
     default: 60000,

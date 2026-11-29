@@ -136,7 +136,8 @@ export interface Slot<C, K, S, HE> {
 /**
  * A request API's `place` and `hold`, made from one `place`, so the slot a call waits for and the
  * check after the wait read the same key. Each call waits for its connection's slot, then is
- * admitted inside it. Spread both into the integration, or wrap `hold` and keep `place`.
+ * admitted inside it; a deadline that passed meanwhile sends nothing and opens no key. Spread both
+ * into the integration, or wrap `hold` and keep `place`.
  */
 export const slotted = <
   C extends ConnectionStore.Connection,
@@ -162,6 +163,11 @@ export const slotted = <
       )(
         Effect.gen(function* () {
           const admitted = yield* admit;
+          if ((yield* Clock.currentTimeMillis) >= deadline)
+            return yield* new Runtime.Timeout({
+              deadlineMs: registry["integration.deadline"].default,
+              limitId: "integration.deadline"
+            });
           return yield* use({ ...admitted, session: session(admitted, deadline) });
         })
       )

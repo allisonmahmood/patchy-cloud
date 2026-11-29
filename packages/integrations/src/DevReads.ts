@@ -155,14 +155,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
               | Access.ConnectionRemoved
               | Access.OwnerCannotUse
             >
-          ) => Effect.Effect<
-            A,
-            | Runtime.RuntimeError
-            | KeyRefused
-            | ConnectionStore.ConnectionNotFound
-            | ConnectionStore.ConnectionNotConnected,
-            DevReadRequirements
-          >)
+          ) => Effect.Effect<A, Runtime.RuntimeError | KeyRefused, DevReadRequirements>)
         | undefined;
       readonly rowCount: (value: A) => number | null;
       readonly bytes?: (value: A) => number | null;
@@ -279,13 +272,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             wait,
             recheck: caller("refuse")
           })
-          .pipe(
-            Effect.provide(integrationContext),
-            Effect.catchTags({
-              ConnectionNotFound: () => Effect.fail(new Access.ConnectionRemoved(fields)),
-              ConnectionNotConnected: () => Effect.fail(new Access.ConnectionPaused(fields))
-            })
-          );
+          .pipe(Effect.provide(integrationContext));
       }).pipe(
         Effect.timeoutOrElse({
           duration: settings.deadlineMs,

@@ -433,22 +433,22 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
   );
   /**
    * The connection as the store has it now, for revision bookkeeping only: none once it's gone,
-   * moved or paused. Refusing is admission's, which names the caller's door and alias.
+   * moved or paused. Refusing is admission's, which names the caller's door and alias. A store
+   * that can't be read fails the call rather than being asked again at once.
    */
   const latest = (first: typeof ConnectionStore.PostgresConnection.Type) =>
-    store
-      .get(first.companyId, first.id)
-      .pipe(
-        Effect.option,
-        Effect.map(
-          Option.filter(
-            (connection) =>
-              connection.integration === "postgres" &&
-              connection.handle === first.handle &&
-              connection.status === "connected"
-          )
+    store.get(first.companyId, first.id).pipe(
+      Effect.map(
+        Option.liftPredicate(
+          (connection) =>
+            connection.integration === "postgres" &&
+            connection.handle === first.handle &&
+            connection.status === "connected"
         )
-      );
+      ),
+      Effect.catchTags({ ConnectionNotFound: () => Effect.succeedNone }),
+      Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+    );
   /** Lends a backend no statement is using to the next call, and closes it once idle too long. */
   const rest = Effect.fn("Postgres.restBackend")(function* (entry: Entry) {
     entry.idle = true;

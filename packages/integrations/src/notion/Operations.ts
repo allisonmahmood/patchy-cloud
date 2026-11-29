@@ -29,7 +29,8 @@ export const wire = notionWire;
 type Connection = typeof ConnectionStore.NotionConnection.Type;
 type Credentials = Effect.Success<ReturnType<typeof Source.parseCredentials>>;
 type Failure = Source.Refusal | Runtime.RuntimeError;
-type Plan = (send: Send) => Effect.Effect<unknown, Source.Refusal>;
+/** A planned call, run with the held sender and its deadline, which a list's completion keeps to. */
+type Plan = (send: Send, deadline: number) => Effect.Effect<unknown, Source.Refusal>;
 const isRefusal = Schema.is(Source.Refusal);
 export const failure = (error: Failure): Runtime.RuntimeError => {
   if (!isRefusal(error)) return error;
@@ -147,7 +148,7 @@ const row = <N extends Operation>(
       stored.integration === "notion"
         ? plan(stored.snapshot, input)
         : Effect.fail(new Runtime.InvalidRequest({})),
-    run: (held, _input, _context, execute) => execute(held.session),
+    run: (held, _input, context, execute) => execute(held.session, context.deadline),
     failure,
     recent: recent(name)
   });
