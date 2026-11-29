@@ -126,6 +126,102 @@ it.each<[HotkeyChord, Partial<KeyboardEvent>]>([
   }
 );
 
+// The hotkeys skill's Keyboard layouts rules, as TanStack's matching applies them: each press with
+// the key and code its layout reports, the hotkeys it fires and those it doesn't.
+it.each<[string, Partial<KeyboardEvent>, "mac" | "windows", string[], string[]]>([
+  ["Russian о on J's key", { key: "о", code: "KeyJ", keyCode: 74 }, "windows", ["J"], []],
+  [
+    "Mac ⌥- typing –",
+    { key: "–", code: "Minus", keyCode: 189, altKey: true },
+    "mac",
+    ["Alt+-"],
+    []
+  ],
+  [
+    "a dead key alone on = (Swiss German ^)",
+    { key: "Dead", code: "Equal", keyCode: 221 },
+    "windows",
+    [],
+    ["="]
+  ],
+  ["a dead key alone on '", { key: "Dead", code: "Quote", keyCode: 222 }, "windows", ["'"], []],
+  [
+    "AZERTY Ctrl+& on 1's key",
+    { key: "&", code: "Digit1", keyCode: 49, ctrlKey: true },
+    "windows",
+    ["Mod+1"],
+    []
+  ],
+  [
+    "AZERTY Ctrl+- on 6's key",
+    { key: "-", code: "Digit6", keyCode: 54, ctrlKey: true },
+    "windows",
+    ["Mod+-"],
+    ["Mod+6"]
+  ],
+  [
+    "US Ctrl+Shift+/",
+    { key: "?", code: "Slash", keyCode: 191, ctrlKey: true, shiftKey: true },
+    "windows",
+    ["Mod+Shift+/"],
+    []
+  ],
+  [
+    "AZERTY Ctrl+Shift+, typing ?",
+    { key: "?", code: "KeyM", keyCode: 188, ctrlKey: true, shiftKey: true },
+    "windows",
+    ["Mod+Shift+/"],
+    ["Mod+Shift+M"]
+  ],
+  [
+    "UK Ctrl+Shift+' typing @",
+    { key: "@", code: "Quote", keyCode: 192, ctrlKey: true, shiftKey: true },
+    "windows",
+    ["Mod+Shift+'"],
+    ["Mod+Shift+2"]
+  ],
+  ["Mac ⌥A typing å", { key: "å", code: "KeyA", keyCode: 65, altKey: true }, "mac", ["Alt+A"], []],
+  [
+    "German ⌘Ü",
+    { key: "ü", code: "BracketLeft", keyCode: 186, metaKey: true },
+    "mac",
+    ["Mod+["],
+    []
+  ],
+  [
+    "AZERTY Ctrl+= on /'s key",
+    { key: "=", code: "Slash", keyCode: 187, ctrlKey: true },
+    "windows",
+    ["Mod+="],
+    ["Mod+/"]
+  ],
+  [
+    "Mac ⌘⇧=",
+    { key: "=", code: "Equal", keyCode: 187, metaKey: true, shiftKey: true },
+    "mac",
+    ["Mod++"],
+    []
+  ],
+  [
+    "Mac ⌘⇧1",
+    { key: "1", code: "Digit1", keyCode: 49, metaKey: true, shiftKey: true },
+    "mac",
+    ["Mod+Shift+1"],
+    ["Mod+!"]
+  ],
+  [
+    "Ctrl+Shift+1",
+    { key: "!", code: "Digit1", keyCode: 49, ctrlKey: true, shiftKey: true },
+    "windows",
+    ["Mod+Shift+1", "Mod+!"],
+    []
+  ]
+])("%s fires %j and not %j", (_, fields, platform, fires, doesnt) => {
+  const event = { isComposing: false, getModifierState: () => false, ...fields } as KeyboardEvent;
+  const matches = (hotkey: string) => matchesKeyboardEvent(event, hotkey as HotkeyChord, platform);
+  expect([fires.filter(matches), doesnt.filter(matches)]).toEqual([fires, []]);
+});
+
 it("shows Enter, Space, Backspace, Delete and Tab as words off a Mac, and as symbols on one", () => {
   for (const platform of ["Win32", "Linux x86_64"]) {
     on(platform);

@@ -7,8 +7,9 @@ import type { Instance } from "./instance.js";
 // packages/patchy/src/hotkeys.test.ts and hotkeyRules.test.ts own the types and the warnings'
 // words. These pages prove what only a browser shows: real key events reaching patchy/hotkeys in
 // the published frame, in fields, controls, a scope, an input method's composition, other layouts
-// and on a Mac, a held key across a remount, a re-render's new run, a native modal dialog's own
-// Escape, the conflict warning waiting until every hook's update has landed, and the sheet
+// and on a Mac, a held key across a remount, a re-render's new run, Escape for a live hotkey beside
+// a combobox, a menu and a native modal dialog, the conflict warning waiting until every hook's
+// update has landed, and the sheet
 // behaving as a dialog.
 // Pressing a key as another layout reports it, composing with an input method, dragging a touch
 // and reading the accessibility tree all go through Chromium's DevTools protocol. Playwright has
@@ -56,6 +57,8 @@ function App() {
   useHotkey("Mod+Enter", log("Mod+Enter"), { label: "Send" });
   useHotkey("?", () => setSheet(true), { label: "Show shortcuts" });
   useHotkey("J", log("J"));
+  // Starts with G H's last step, so G H J completes G H and leaves J to the chord.
+  useHotkey("H J", log("H J"));
   useHotkey("Space", log("Space"));
   useHotkey("ArrowRight", log("ArrowRight"));
   useHotkey("ArrowDown", log("ArrowDown"));
@@ -158,7 +161,8 @@ render(<App />, document.getElementById("app")!);
 `;
 
 // A native modal dialog in a scope that closes from its own Escape hotkey's run, which the hotkeys
-// skill offers beside closing from onCancel. O opens it from the page.
+// skill offers beside closing from onCancel. O opens it from the page. The page's own Escape sits
+// beside an open combobox and a menu, which close on Escape in the ARIA patterns.
 const nativeEscape = `import { render, useLayoutEffect, useRef, useState } from "patchy/preact";
 import { HotkeyScope, useHotkey } from "patchy/hotkeys";
 
@@ -179,7 +183,13 @@ function Edit(props: { close: () => void }) {
 function App() {
   const [editing, setEditing] = useState(false);
   useHotkey("O", () => { fired.push("page O"); setEditing(true); });
-  return <main>{editing && <HotkeyScope><Edit close={() => setEditing(false)} /></HotkeyScope>}</main>;
+  useHotkey("Escape", () => { fired.push("page Escape"); });
+  return <main>
+    <input id="find" role="combobox" aria-expanded="true" aria-controls="results" aria-label="Find" />
+    <ul id="results" role="listbox" aria-label="Results"><li role="option">One</li></ul>
+    <div id="menu" role="menu" tabIndex={0} aria-label="Actions"><div role="menuitem">Rename</div></div>
+    {editing && <HotkeyScope><Edit close={() => setEditing(false)} /></HotkeyScope>}
+  </main>;
 }
 render(<App />, document.getElementById("app")!);
 `;
@@ -477,12 +487,13 @@ test("patchy/hotkeys fires in the published frame across fields, scopes, layouts
   const view = page.frameLocator("#patch");
   await expect(view.locator("#route")).toHaveText("/");
 
-  await test.step("a G H sequence changes the route, on the first press with no click", async () => {
+  await test.step("a G H sequence changes the route, on the first press with no click, and its H starts no other sequence", async () => {
     await page.keyboard.press("g");
     await page.keyboard.press("h");
     await expect(view.locator("#route")).toHaveText("/home");
     await expect(page).toHaveURL(/\/home$/);
-    await firedNext(frame, ["page G H"]);
+    await page.keyboard.press("j");
+    await firedNext(frame, ["page G H", "J"]);
   });
 
   await test.step("a single key waits in a text field while Mod+Enter fires there", async () => {
@@ -686,14 +697,24 @@ test("a component's hotkeys are live from the commit that mounts it to the one t
   });
 });
 
-test("a native modal dialog's own Escape hotkey takes the key, so its run closes it and the scope goes", async ({
+test("a live Escape hotkey takes the key from an open combobox, a menu and a native modal dialog, whose own run closes it and lets the scope go", async ({
   page,
   instance
 }) => {
   const patch = await publish(instance, nativeEscape);
   expect((await page.goto(patch.address))?.status()).toBe(200);
   const frame = contentFrame(page);
-  const edit = page.frameLocator("#patch").locator("#edit");
+  const view = page.frameLocator("#patch");
+  const edit = view.locator("#edit");
+  // Patchy gives Escape to the narrowest hotkey that listens, as for any key: a combobox or menu
+  // that closes on Escape registers it within itself.
+  await view.locator("#find").focus();
+  await page.keyboard.press("Escape");
+  await view.locator("#menu").focus();
+  await page.keyboard.press("Escape");
+  await firedNext(frame, ["page Escape", "page Escape"]);
+  // The menu keeps printable keys for typeahead, so O opens the dialog from the page.
+  await frame.evaluate(() => (document.activeElement as HTMLElement).blur());
   await page.keyboard.press("o");
   await expect(edit).toBeVisible();
   await page.keyboard.press("Escape");

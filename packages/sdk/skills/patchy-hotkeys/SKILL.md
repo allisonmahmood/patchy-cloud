@@ -34,7 +34,9 @@ useHotkey("Enter", saveTitle, { within: titleField });
   with a console warning.
 - A sequence is chords separated by single spaces: `"G H"`, `"C T"`. Each step must follow
   the last within a second. A single-key hotkey fires on its own press even when it starts
-  a sequence, so `"G"` beside `"G H"` fires on every `G H`.
+  a sequence, so `"G"` beside `"G H"` fires on every `G H`. A key that continues a sequence
+  under way starts no other in the same place: with `"G H"` and `"H J"`, typing G H J fires
+  `"G H"`, then `"J"` if a hotkey has it.
 - The type checker refuses a string that isn't a hotkey, naming the step to fix and what to
   write. A hotkey built from data needs the `Chord` type: `const keys: Chord[] = ["1", "2"]`.
   A table of bindings is `HotkeyBinding<Chord>[]`. `Chord` is one chord, so a table with
@@ -51,12 +53,22 @@ useHotkey("Enter", saveTitle, { within: titleField });
   matches the character the viewer's layout types, so `"?"` fires wherever they type `?`,
   `"+"` fires from the numpad and a German keyboard's `+` key, and each displays as they see
   it.
+- On a Mac, ⌘ with Shift reports the key's own character on the digit row, `,` and `.`, so
+  `"Mod+!"`, `"Mod+@"`, `"Mod+<"` and the other symbols those keys type with Shift never fire
+  there, and a Mac's console warns as each registers. Write the key with Shift instead:
+  `"Mod+Shift+1"` fires on every platform.
 - A key falls back to its US position when what it typed can't name a shortcut:
-  - a non-Latin letter or symbol, or a dead key: the Russian key in J's place fires `"J"`,
-    and ⌥- on a Mac, which types `–`, fires `"Alt+-"`;
-  - anything on the digit row: AZERTY's `&` key fires `"1"` and `"Mod+1"`;
-  - an ASCII symbol typed with Shift: Ctrl+Shift+/ on a US keyboard types `?` and fires
-    `"Mod+Shift+/"`;
+  - a non-Latin letter or symbol: the Russian key in J's place fires `"J"`, and ⌥- on a Mac,
+    which types `–`, fires `"Alt+-"`;
+  - a dead key on a letter key or the US `'` and `` ` `` keys, or with Mod or Alt. Alone on
+    another key it fires nothing: Swiss German `^` on the US `=` key doesn't fire `"="`;
+  - anything on the digit row, but `-`, `+` or `=` typed with Mod alone, the browser's zoom:
+    AZERTY's `&` key fires `"1"` and `"Mod+1"`, and its Ctrl+- on the 6 key fires `"Mod+-"`,
+    never `"Mod+6"`;
+  - an ASCII symbol typed with Shift. One a US keyboard types with Shift falls back to that US
+    key, wherever the layout puts it: Ctrl+Shift+/ on a US keyboard and Ctrl+Shift+, on AZERTY
+    both type `?` and fire `"Mod+Shift+/"`. Another, such as UK `@` on the US `'` key, falls
+    back to its position;
   - a non-ASCII Latin letter typed with Alt, or with Mod on a punctuation key: ⌥A on a Mac
     types `å` and fires `"Alt+A"`, and German ⌘Ü fires `"Mod+["`.
 - Anything else matches only what it typed: a named key, a letter A–Z, an ASCII symbol
