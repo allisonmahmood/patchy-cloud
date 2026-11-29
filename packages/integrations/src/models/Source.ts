@@ -2,9 +2,9 @@
 /**
  * Model providers behind one Patchy service: decisions on Effect's `DecisionModel.decideSettled`,
  * text on `LanguageModel`, one adapter per provider (`OpenAi.ts`, `Anthropic.ts`,
- * `AzureOpenAi.ts`), each at its provider's one fixed address, or its company's resource there,
- * with the company's key and nothing else of Patchy's. A call goes to the adapter of the provider
- * its role is mapped to.
+ * `AzureOpenAi.ts`, `OpenRouter.ts`), each at its provider's one fixed address, or its company's
+ * resource there, with the company's key and nothing else of Patchy's. A call goes to the adapter
+ * of the provider its role is mapped to.
  *
  * Patchy owns how a call finishes, on the one wire every adapter sends over (`Wire.ts`): one
  * request per call, never retried or redirected, sent only after the caller's last check, and
@@ -31,6 +31,7 @@ import * as AzureOpenAi from "./AzureOpenAi.js";
 import * as Errors from "./Errors.js";
 import type * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
+import * as OpenRouter from "./OpenRouter.js";
 
 const OUTPUT_DEPTH = registry["models.output.depth"].default;
 const OUTPUT_NODES = registry["models.output.nodes"].default;
@@ -177,7 +178,8 @@ export interface Adapter {
 const origins: { readonly [P in Models.Provider]: string } = {
   openai: OpenAi.ORIGIN,
   anthropic: Anthropic.ORIGIN,
-  "azure-openai": AzureOpenAi.ORIGIN
+  "azure-openai": AzureOpenAi.ORIGIN,
+  openrouter: OpenRouter.ORIGIN
 };
 
 /** Every provider's adapter over the process's HTTP client, each at the origin `at` gives it. */
@@ -187,7 +189,8 @@ const makeWith = Effect.fn("ModelsSource.make")(function* (
   const adapters: { readonly [P in Models.Provider]: Adapter } = {
     openai: yield* OpenAi.make(at("openai")),
     anthropic: yield* Anthropic.make(at("anthropic")),
-    "azure-openai": yield* AzureOpenAi.make(at("azure-openai"))
+    "azure-openai": yield* AzureOpenAi.make(at("azure-openai")),
+    openrouter: yield* OpenRouter.make(at("openrouter"))
   };
   return Source.of({
     decide: (target, args, dispatch) => adapters[target.provider].decide(target, args, dispatch),

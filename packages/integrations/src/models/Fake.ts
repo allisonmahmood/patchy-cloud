@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off globalJsonInEffect:off -- a plain loopback HTTP server, answering as a provider does.
 /**
- * A fake OpenAI, Anthropic and Azure OpenAI for dev instances, tests and load runs, on one
+ * A fake OpenAI, Anthropic, Azure OpenAI and OpenRouter for dev instances, tests and load runs, on one
  * loopback origin at each provider's documented paths, in the shapes its documentation gives and
  * its adapter's tests hold. OpenAI's `POST /v1/responses` and `POST /v1/decisions`: usage with its detail objects, a
  * decision's output tokens counted 0, a stop in `incomplete_details.reason`, a refusal as its own
@@ -12,8 +12,12 @@
  * `output_config.format`, or the one a system block asks for as JSON. Azure OpenAI's
  * `POST /openai/v1/responses`, OpenAI's answers with the guardrail results Azure adds in
  * `content_filters`, and `POST /openai/v1/decisions` for any deployment, the key required in
- * `api-key`, and Azure's `{ error: { code, message } }` bodies. Only the dev runner's entrypoint and tests point a Source at it; production's entrypoint
- * has no way to.
+ * `api-key`, and Azure's `{ error: { code, message } }` bodies. OpenRouter's
+ * `POST /api/v1/chat/completions`, one choice whose `finish_reason` says how it ended, a refusal
+ * on its message, reasoning beside the answer, and `POST /api/alpha/decisions` for any slug, its
+ * answers keyed by question; `{ error: { code, message, metadata } }` bodies with their typed codes
+ * and limit sources. Only the dev runner's entrypoint and tests point a Source at it; production's
+ * entrypoint has no way to.
  *
  * It answers from its input, enough to show a model at work: a text call gets a line naming the
  * input's first words and counting them, a typed call a value of its schema made from those
@@ -28,15 +32,20 @@
  * - `[fake:hang]`: no answer, the connection held open; `[fake:drop]`: the connection closed once
  *   the request is read.
  * - `[fake:rate]` and `[fake:quota]`: 429 for the rate, with `retry-after: 7` (Azure's
- *   `retry-after-ms: 7000`), and for the account's credit or spend cap, which Azure's pages give
- *   none of;
- *   `[fake:key]` 401; `[fake:invalid]` 400; `[fake:overloaded]` OpenAI's 503 with
+ *   `retry-after-ms: 7000`), and for the account's credit or spend cap (OpenRouter's a 402), which
+ *   Azure's pages give none of;
+ *   `[fake:key]` 401; `[fake:invalid]` 400; `[fake:overloaded]` OpenAI's and OpenRouter's 503 with
  *   `retry-after: 2`, Anthropic's 529, Azure's 503.
- * - `[fake:blocked]`: on Azure, the 400 `content_filter` for an input its guardrails blocked.
+ * - `[fake:blocked]`: on Azure, the 400 `content_filter` for an input its guardrails blocked; on
+ *   OpenRouter, the 403 `content_policy_violation` of a filter beside the model.
+ * - On OpenRouter, `[fake:budget]`: a guardrail's spent budget, 403; `[fake:inflight]`: the
+ *   in-flight spending budget, 402 with `retry-after: 3`; `[fake:guardrail]`: a guardrail's check
+ *   on the key blocking the request, 403.
  * - `[fake:refuse]`: a text call's refusal, a decision's last question refused.
  * - `[fake:filter]`, `[fake:truncate]` and `[fake:stop]`: a text call stopped for its content
  *   (on Anthropic a refusal after some text, on Azure with a blocked completion result), at its
- *   token cap with usage at the cap, and for another reason (`max_messages`, `pause_turn`).
+ *   token cap with usage at the cap, and for another reason (`max_messages`, `pause_turn`,
+ *   OpenRouter's `tool_calls`).
  * - `[fake:short]`: stopped at its token cap with usage below the cap; `[fake:atcap]`:
  *   complete with usage equal to it. A client that reads a cut-off from the token count instead of
  *   the stop reason gets both wrong.
@@ -119,8 +128,38 @@ type Question =
     }
   | { readonly type: "predicate"; readonly name: string; readonly instructions: string };
 
-const decide = (input: string, questions: ReadonlyArray<Question>, refuse: boolean) =>
-  questions.map((question, index) => {
+/** One question's answer, as the shared decisions make it before each API's shape. */
+type Answered =
+  | { readonly type: "refusal"; readonly name: string }
+  | {
+      readonly type: "choice";
+      readonly name: string;
+      readonly choice: string;
+      readonly confidence: number;
+      readonly probabilities: ReadonlyArray<{
+        readonly value: string;
+        readonly probability: number;
+      }>;
+    }
+  | {
+      readonly type: "score";
+      readonly name: string;
+      readonly score: number;
+      readonly confidence: number;
+      readonly probabilities: ReadonlyArray<{
+        readonly value: number;
+        readonly label: string;
+        readonly probability: number;
+      }>;
+    }
+  | { readonly type: "predicate"; readonly name: string; readonly probability: number };
+
+const decide = (
+  input: string,
+  questions: ReadonlyArray<Question>,
+  refuse: boolean
+): ReadonlyArray<Answered> =>
+  questions.map((question, index): Answered => {
     if (refuse && index === questions.length - 1) return { type: "refusal", name: question.name };
     if (question.type === "choice") {
       const scores = question.choices.map((choice) =>
@@ -395,17 +434,170 @@ const respondAzure = (body: ResponsesBody, mode: string) => ({
   content_filters: [guardrail("prompt", false), guardrail("completion", mode === "filter")]
 });
 
+interface ChatBody {
+  readonly model?: string;
+  readonly max_completion_tokens?: number;
+  readonly max_tokens?: number;
+  readonly messages?: ReadonlyArray<{ readonly role: string; readonly content: unknown }>;
+  readonly response_format?: {
+    readonly type?: string;
+    readonly json_schema?: { readonly schema?: JsonSchema };
+  };
+}
+/** An answer to OpenRouter's `POST /api/v1/chat/completions`, as its API reference gives one. */
+const respondChat = (body: ChatBody, mode: string) => {
+  const input = (body.messages ?? [])
+    .filter((message) => message.role === "user")
+    .map((message) => (typeof message.content === "string" ? message.content : ""))
+    .join("\n");
+  const cap = body.max_completion_tokens ?? body.max_tokens ?? 16;
+  const format = body.response_format;
+  const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
+  let text =
+    format?.type === "json_schema" && format.json_schema?.schema !== undefined
+      ? JSON.stringify(sample(format.json_schema.schema, input, mode === "mismatch"))
+      : `Read ${words.length} words, starting "${words
+          .slice(0, 5)
+          .map((word) => word.slice(0, 24))
+          .join(" ")}".`;
+  if (mode === "huge") text = "x".repeat(1024 * 1024 + 1);
+  const finish =
+    mode === "refuse" || mode === "filter"
+      ? "content_filter"
+      : mode === "stop"
+        ? "tool_calls"
+        : mode === "truncate" || mode === "short" || (mode !== "huge" && tokens(text) > cap)
+          ? "length"
+          : "stop";
+  if (finish === "length") text = text.slice(0, Math.max(1, Math.min(text.length - 1, cap * 4)));
+  const used =
+    mode === "short"
+      ? Math.max(1, Math.floor(cap / 2))
+      : mode === "atcap" || finish === "length"
+        ? cap
+        : tokens(text);
+  return {
+    id: `gen-fake-${Date.now()}`,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model: body.model ?? "",
+    provider: "Fake",
+    system_fingerprint: null,
+    choices: [
+      {
+        index: 0,
+        logprobs: null,
+        finish_reason: finish,
+        native_finish_reason: finish,
+        // A refusal says so on the message, with no content; reasoning comes beside the answer.
+        message: {
+          role: "assistant",
+          content: mode === "refuse" ? null : text,
+          refusal: mode === "refuse" ? "I can't help with that request." : null,
+          reasoning: "Reading the request."
+        }
+      }
+    ],
+    usage: {
+      prompt_tokens: tokens(input),
+      completion_tokens: used,
+      total_tokens: tokens(input) + used,
+      cost: 0,
+      is_byok: false,
+      prompt_tokens_details: { cached_tokens: 0 },
+      completion_tokens_details: { reasoning_tokens: 0 }
+    }
+  };
+};
+
+/** OpenRouter's questions, keyed by name, as the fake's shared decisions read them. */
+const openRouterQuestions = (questions: unknown): ReadonlyArray<Question> =>
+  Object.entries(
+    typeof questions === "object" && questions !== null ? (questions as Record<string, Json>) : {}
+  ).flatMap(([name, value]): Question[] => {
+    const question = value as {
+      readonly type?: string;
+      readonly instructions?: string;
+      readonly criteria?: unknown;
+    };
+    const instructions = String(question.instructions ?? "");
+    if (question.type === "choice")
+      return [
+        {
+          type: "choice",
+          name,
+          instructions,
+          choices: Object.entries((question.criteria ?? {}) as Record<string, string>).map(
+            ([choice, description]) => ({ value: choice, description: String(description ?? "") })
+          )
+        }
+      ];
+    if (question.type === "score")
+      return [
+        {
+          type: "score",
+          name,
+          instructions,
+          levels: ((question.criteria ?? []) as ReadonlyArray<string>).map((level) => ({
+            label: String(level),
+            description: String(level)
+          }))
+        }
+      ];
+    return [{ type: "predicate", name, instructions }];
+  });
+/** The shared decisions' answers in OpenRouter's shape: keyed by name, maps of probabilities. */
+const openRouterAnswers = (answers: ReadonlyArray<Answered>) =>
+  Object.fromEntries(
+    answers.map((answer) => {
+      if (answer.type === "choice")
+        return [
+          answer.name,
+          {
+            type: "choice",
+            choice: answer.choice,
+            probabilities: Object.fromEntries(
+              answer.probabilities.map((entry) => [entry.value, entry.probability])
+            ),
+            confidence: answer.confidence
+          }
+        ];
+      if (answer.type === "score")
+        return [
+          answer.name,
+          {
+            type: "score",
+            score: answer.score,
+            legend: Object.fromEntries(
+              answer.probabilities.map((entry) => [entry.value, entry.label])
+            ),
+            probabilities: Object.fromEntries(
+              answer.probabilities.map((entry) => [entry.value, entry.probability])
+            ),
+            confidence: answer.confidence
+          }
+        ];
+      if (answer.type === "predicate")
+        return [answer.name, { type: "noul", noul: answer.probability }];
+      return [answer.name, { type: "refusal" }];
+    })
+  );
+
 interface Failure {
   readonly status: number;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body: Json;
 }
-type Provider = "openai" | "anthropic" | "azure-openai";
+type Provider = "openai" | "anthropic" | "azure-openai" | "openrouter";
 /** Anthropic's error body, as its documentation gives it. */
 const anthropicError = (type: string, message: string, details?: Json): Json => ({
   type: "error",
   error: { type, message, ...(details === undefined ? {} : { details }) },
   request_id: "req_fake"
+});
+/** OpenRouter's error body, `{ error: { code, message, metadata } }`, as its reference gives it. */
+const openRouterError = (code: number, message: string, metadata?: Json): Json => ({
+  error: { code, message, ...(metadata === undefined ? {} : { metadata }) }
 });
 /** The documented error bodies a marker asks for, by provider and mode. */
 const failures = {
@@ -505,6 +697,66 @@ const failures = {
         }
       }
     }
+  },
+  openrouter: {
+    rate: {
+      status: 429,
+      headers: { "retry-after": "7" },
+      body: openRouterError(429, "Rate limit exceeded", { error_type: "rate_limit_exceeded" })
+    },
+    // The account's credits: no Retry-After, as a 402 that waiting doesn't clear has none.
+    quota: {
+      status: 402,
+      body: openRouterError(
+        402,
+        "Insufficient credits. Add more using https://openrouter.ai/credits",
+        { limit_source: "openrouter_credits" }
+      )
+    },
+    key: { status: 401, body: openRouterError(401, "Invalid API key") },
+    invalid: {
+      status: 400,
+      body: openRouterError(400, "Invalid request parameters", { error_type: "invalid_request" })
+    },
+    overloaded: {
+      status: 503,
+      headers: { "retry-after": "2" },
+      body: openRouterError(503, "Service temporarily unavailable", {
+        error_type: "provider_overloaded"
+      })
+    },
+    // A filter run beside the model flagged the input.
+    blocked: {
+      status: 403,
+      body: openRouterError(403, "The input was flagged.", {
+        error_type: "content_policy_violation"
+      })
+    },
+    // A guardrail's budget an admin set, spent until its window turns.
+    budget: {
+      status: 403,
+      body: openRouterError(403, "Budget limit exceeded (weekly limit). Contact your org admin.", {
+        limit_source: "openrouter_guardrail_budget",
+        scope: "member"
+      })
+    },
+    // The in-flight spending budget, waited out by Retry-After.
+    inflight: {
+      status: 402,
+      headers: { "retry-after": "3" },
+      body: openRouterError(
+        402,
+        "This request would exceed your available credits given your current in-flight requests.",
+        { reason: "in_flight_budget_exhausted", limit_source: "openrouter_in_flight_budget" }
+      )
+    },
+    // A guardrail's runtime check on the key blocked the request.
+    guardrail: {
+      status: 403,
+      body: openRouterError(403, "Request blocked: prompt injection patterns detected", {
+        patterns: ["ignore all previous instructions"]
+      })
+    }
   }
 } satisfies Readonly<Record<Provider, Readonly<Record<string, Failure>>>>;
 const failureOf = (provider: Provider, mode: string): Failure | undefined =>
@@ -596,7 +848,9 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             ? "anthropic"
             : (req.url ?? "").startsWith("/openai/")
               ? "azure-openai"
-              : "openai";
+              : (req.url ?? "").startsWith("/api/")
+                ? "openrouter"
+                : "openai";
           const answer = () => {
             // Azure takes the key in `api-key`; the others as a bearer token.
             const keyed =
@@ -642,6 +896,27 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                 usage: usage(tokens(input), 0)
               });
             };
+            // Chat Completions under `/api/v1`, Decisions under `/api/alpha`: any slug answers
+            // either here, the answers keyed by each question's name.
+            if (provider === "openrouter") {
+              if (req.method === "POST" && req.url === "/api/v1/chat/completions")
+                return reply(200, respondChat(body as ChatBody, mode));
+              if (req.method !== "POST" || req.url !== "/api/alpha/decisions")
+                return reply(404, openRouterError(404, "Resource not found"));
+              const state =
+                typeof body.state === "string" ? body.state : JSON.stringify(body.state);
+              const answers = openRouterAnswers(
+                decide(state, openRouterQuestions(body.questions), mode === "refuse")
+              );
+              return reply(200, {
+                id: `gen-dec-fake-${Date.now()}`,
+                model: typeof body.model === "string" ? body.model : "",
+                provider: "Fake",
+                answers:
+                  mode === "huge" ? { ...answers, padding: "x".repeat(1024 * 1024) } : answers,
+                usage: { input_tokens: tokens(state), output_tokens: 0, cost: 0 }
+              });
+            }
             // The v1 API's text and decisions paths, with no `api-version`. A deployment's name
             // is the admin's own, so any decides here.
             if (provider === "azure-openai")

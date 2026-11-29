@@ -147,7 +147,7 @@ export const ending = (
 // ---------- decisions ----------
 
 /** A question as Effect's decision kinds hold it; levels describe themselves. */
-const decisionOf = (question: ModelQuestion) => {
+export const decisionOf = (question: ModelQuestion) => {
   switch (question.type) {
     case "choice":
       return Decision.classify({ instructions: question.instructions, criteria: question.options });
@@ -158,7 +158,7 @@ const decisionOf = (question: ModelQuestion) => {
   }
 };
 /** A settled answer in its question's terms: `null` when refused, undefined when it doesn't read. */
-const answerOf = (
+export const answerOf = (
   question: ModelQuestion,
   outcome: Decision.Outcome<ReturnType<typeof decisionOf>>
 ): ModelAnswer | undefined => {
