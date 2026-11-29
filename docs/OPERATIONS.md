@@ -740,6 +740,12 @@ The events, by area:
   link's account, once that account has a company. The account's own use follows in
   its request events.
 - Connections: `connection.connected`, `connection.deleted`.
+- Models, while the switch is on: `models.changed` for each change an admin makes on the
+  Models page, once per save after it commits, with the provider's or role's `recordId`, its
+  `integration` (the provider's, or `models`), the `change` (`connected`, `created`, `paused`,
+  `resumed`, `deleted`, `key_replaced`, `remapped`, or `edited` for an Edit that kept a role's
+  mapping) and the live patches it `affected`, by name. A refused change, or one that changes
+  nothing, reports nothing.
 - Company look: `look.published`, `look.restored`, each after its change commits. Restoring
   the revision that is already current reports nothing.
 - Agent access: `agent_access.changed`, with `on`, after the change commits. Asking for the

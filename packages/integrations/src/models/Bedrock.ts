@@ -522,7 +522,7 @@ export const check = Effect.fn("ModelsBedrock.check")(function* (
   const problem = Models.credentialsProblem("bedrock", sealed);
   const decoded = Models.readBedrockCredentials(sealed);
   if (problem !== undefined || Option.isNone(decoded))
-    return yield* new CheckRefused({ reason: problem ?? "form" });
+    return yield* new CheckRefused({ reason: problem?.reason ?? "form" });
   const credentials = decoded.value;
   const http = yield* HttpClient.HttpClient;
   const dispatch: Source.Dispatch<never> = {
