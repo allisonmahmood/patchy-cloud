@@ -24,7 +24,7 @@ import {
   rows,
   select
 } from "@patchy/core";
-import type { GuestGrants, Patches } from "@patchy/patches";
+import { GuestGrants, type Patches } from "@patchy/patches";
 import {
   canReassign,
   cardPath,
@@ -48,7 +48,7 @@ const refusalText = (refused: ShareRefusal, viewer: Viewer): string => {
     case "AlreadyMember":
       return `${refused.email} is already at ${viewer.company.name}.`;
     case "GuestsUnavailable":
-      return `${turnedAwayTitle}. ${guestReasonText(refused.reason)}`;
+      return `${turnedAwayTitle}. ${refused.unnamed === true ? GuestGrants.unnamedBlock : guestReasonText(refused.reason)}`;
   }
 };
 

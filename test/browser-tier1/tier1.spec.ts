@@ -1011,6 +1011,7 @@ test("broker refuses each integration at its wire row's argument limit before fo
 }) => {
   const patch = await instance.publish();
   const frame = await open(page, patch);
+  await streamAdmitted(frame);
   const before = instance.runtimeRequests.length;
   const rows = [...new Map(integrationRows.map((row) => [row.argsLimitId, row])).values()];
   for (const row of rows) {

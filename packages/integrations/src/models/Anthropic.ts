@@ -81,7 +81,6 @@ const ErrorBody = Schema.Struct({
 });
 const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody));
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 /**
  * The codes of the limits that stop calls until an admin acts or the month turns: the tier's
@@ -288,10 +287,6 @@ const sendable = (jsonSchema: unknown) => {
   );
 };
 
-/** What a model is asked when its output can't go natively, as its own instructions. */
-const askForJson = (jsonSchema: unknown) =>
-  `Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ${encodeJson(jsonSchema)}`;
-
 /**
  * Anthropic's adapter over the process's HTTP client, at `origin`. A published call passes the
  * host's admission queue before it gets here.
@@ -339,7 +334,7 @@ export const make = Effect.fn("ModelsAnthropic.make")(function* (origin: string)
       // limits cover; any other typed output is asked for as JSON, in the one request.
       const native =
         jsonSchema !== undefined && structured.includes(target.model) && sendable(jsonSchema);
-      const ask = jsonSchema === undefined || native ? undefined : askForJson(jsonSchema);
+      const ask = jsonSchema === undefined || native ? undefined : Wire.askForJson(jsonSchema);
       // Instructions and Patchy's own ask go in `system`, the input alone in the user turn.
       const prompt = [
         ...(args.instructions === undefined

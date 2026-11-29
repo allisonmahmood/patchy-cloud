@@ -20,7 +20,7 @@ import * as HttpEffect from "effect/http/HttpEffect";
 import * as HttpServerError from "effect/http/HttpServerError";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { RateLimited } from "./schemas.js";
+import { NotFound, RateLimited } from "./schemas.js";
 
 /**
  * The annotations that set a node's `httpApiStatus`: its last check that sets one, looking into
@@ -73,6 +73,12 @@ export const refuse = <S extends Schema.Top & Schema.Codec<unknown, unknown>>(
     status: statusOf(schema),
     headers
   });
+
+/**
+ * The API's answer to a target it has no route for, once a token is shown: the API guard's
+ * fallback answers it, and so does a route that is switched off, so the two can't be told apart.
+ */
+export const routeNotFound = refuse(NotFound, { ok: false, error: "Not found." });
 
 /** The one 429, with `Retry-After` saying the same seconds as the body. */
 export const rateLimited = (decision: { readonly retryAfterSeconds: number }) =>

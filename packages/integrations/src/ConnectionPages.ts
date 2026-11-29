@@ -18,6 +18,9 @@ import * as ConnectionsView from "./ConnectionsView.js";
 import type * as GithubFlows from "./github/Flows.js";
 import * as GithubPage from "./github/Page.js";
 import type * as GithubSource from "./github/Source.js";
+import * as Models from "./models/Models.js";
+import * as ModelsPage from "./models/Page.js";
+import * as ModelsView from "./models/View.js";
 
 type Params = Readonly<Record<string, string | undefined>>;
 
@@ -51,14 +54,16 @@ const unavailable = (
 /**
  * Renders a page in the app shell, with a dialog over it when it has one, or follows a change's
  * redirect. A connection that cannot be shown, and a store that cannot answer, say so inside the
- * app too.
+ * app too. With `denied`, a change refused because its admin stopped being one is answered with
+ * it instead, as the route answers anyone not an admin.
  */
 const serve = <R>(
   page: (
     viewer: RequireSession.Viewer["Service"],
     params: Params,
     query: URLSearchParams
-  ) => Effect.Effect<ConnectionPage.Page, ConnectionStore.ConnectionError | SqlError, R>
+  ) => Effect.Effect<ConnectionPage.Page, ConnectionStore.ConnectionError | SqlError, R>,
+  denied?: HttpServerResponse.HttpServerResponse
 ) =>
   Effect.gen(function* () {
     const viewer = yield* RequireSession.Viewer;
@@ -90,17 +95,19 @@ const serve = <R>(
       ),
       Effect.catch((error) =>
         Effect.succeed(
-          error._tag === "SqlError"
-            ? unavailable(viewer, session, {
-                title: "The company service is unavailable. Try again.",
-                code: "service_unavailable",
-                status: 503
-              })
-            : unavailable(viewer, session, {
-                title: error.message,
-                code: error.code,
-                status: error.status
-              })
+          denied !== undefined && error._tag === "ConnectionAdministrationDenied"
+            ? denied
+            : error._tag === "SqlError"
+              ? unavailable(viewer, session, {
+                  title: "The company service is unavailable. Try again.",
+                  code: "service_unavailable",
+                  status: 503
+                })
+              : unavailable(viewer, session, {
+                  title: error.message,
+                  code: error.code,
+                  status: error.status
+                })
         )
       )
     );
@@ -253,3 +260,106 @@ export const layer: Layer.Layer<
     }
   })
 );
+
+/**
+ * Whether a post comes from this site, as `RequireSession.sameOrigin` asks it, for an address
+ * that answers anyone else as a missing one.
+ */
+const fromThisSite = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const session = yield* Session.Session;
+  return request.headers.origin === undefined
+    ? request.headers["sec-fetch-site"] === "same-origin"
+    : request.headers.origin === new URL(session.publicBaseUrl).origin;
+});
+
+/**
+ * The Models page and its providers' connect pages, which exist only while the switch is on, so
+ * a host with it off has no route a host without Models lacks; their static paths come before
+ * the `:id` and `:integration` routes above. The page, its dialogs and the connect pages answer
+ * anyone who can't use them as those routes would. The posts under the page, which nothing
+ * answers on a host without Models, answer anyone but an active admin of the company, and any
+ * post from elsewhere, with `notFound`, the server's own answer for an address that doesn't
+ * exist. The launch checks the switch's value first.
+ */
+export const modelsRoutes = (
+  notFound: HttpServerResponse.HttpServerResponse
+): Layer.Layer<
+  never,
+  never,
+  | HttpRouter.HttpRouter
+  | HttpRouter.Request.From<
+      "Requires",
+      | Session.Session
+      | Companies.Companies
+      | Users.Users
+      | Teams.Teams
+      | SqlClient.SqlClient
+      | ConnectionStore.ConnectionStore
+      | PatchVisibility.PatchVisibility
+      | RuntimeLog.RuntimeLog
+      | Analytics.Analytics
+      | GithubSource.Source
+      | GithubFlows.Flows
+      | Cryptography.Cryptography
+    >
+> =>
+  HttpRouter.use((router) =>
+    Effect.gen(function* () {
+      if (!(yield* Models.enabled.pipe(Effect.orDie))) return;
+      const page = (target: ModelsPage.Target) =>
+        serve((viewer, _params, query) => ModelsPage.read(viewer, target, query));
+      const change = (
+        submitted: (params: Params) => ModelsPage.Change,
+        denied?: HttpServerResponse.HttpServerResponse
+      ) => serve((viewer, params) => ModelsPage.submit(viewer, submitted(params)), denied);
+      /**
+       * A post under the page: an active admin of the company's, from this site, is the change;
+       * any other is `notFound`, as on a host without Models, before a sign-in could start.
+       */
+      const forAdmins = <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
+        Effect.gen(function* () {
+          if (!(yield* fromThisSite)) return notFound;
+          return yield* RequireSession.withViewerOr(
+            app,
+            (viewer) => viewer.role === "admin",
+            notFound
+          );
+        });
+      // Its dialogs are queries on the page itself, so they answer anyone else as the page does.
+      yield* router.add(
+        "GET",
+        ModelsView.path,
+        errors(RequireSession.withViewer(page({ kind: "index" })))
+      );
+      for (const provider of Models.providers) {
+        yield* router.add(
+          "GET",
+          `${ConnectionsView.cataloguePath}/${provider}`,
+          errors(RequireSession.withViewer(page({ kind: "connect", provider })))
+        );
+        yield* router.add(
+          "POST",
+          `${ConnectionsView.cataloguePath}/${provider}`,
+          errors(
+            RequireSession.sameOrigin(
+              RequireSession.withViewer(change(() => ({ kind: "connect", provider })))
+            )
+          )
+        );
+      }
+      for (const action of [
+        "add-role",
+        "rotate",
+        "disconnect",
+        "reconnect",
+        "delete",
+        "edit"
+      ] as const)
+        yield* router.add(
+          "POST",
+          `${ModelsView.path}/:id/${action}`,
+          errors(forAdmins(change((params) => ({ kind: action, id: params.id ?? "" }), notFound)))
+        );
+    })
+  );
