@@ -179,12 +179,14 @@ export class InvocationCapabilities extends Context.Service<
      * Runs a callback's work as a fiber the service owns, not the request waiting for it, in the
      * set the action's end cancels. With `hold`, the work takes a place before it is handed off
      * and gives it back when its fiber exits, however it ends, before its first step included;
-     * no place free refuses `HoldRefused` and hands nothing off.
+     * no place free refuses `HoldRefused` and hands nothing off. `untracked` work, an integration
+     * read, is cancelled with the rest but never awaited to decide whether the action settled:
+     * nothing the action did depends on it.
      */
     readonly execute: <A, E, R>(
       capability: Capability,
       effect: Effect.Effect<A, E, R>,
-      hold?: Hold
+      options?: { readonly hold?: Hold; readonly untracked?: boolean }
     ) => Effect.Effect<A, E | CapabilityRefused | HoldRefused, R>;
   }
 >()("@patchy/runtime/InvocationCapabilities") {}
@@ -270,6 +272,8 @@ export const make = Effect.gen(function* () {
     readonly gate: Semaphore.Semaphore;
     readonly ended: Deferred.Deferred<EndReason>;
     readonly fibers: Set<Fiber.Fiber<unknown, unknown>>;
+    /** The `fibers` that `settle` cancels without awaiting. */
+    readonly untracked: Set<Fiber.Fiber<unknown, unknown>>;
     readonly resources: Set<Retained>;
     effectsStarted: boolean;
     effectsPending: number;
@@ -383,6 +387,7 @@ export const make = Effect.gen(function* () {
       gate: Semaphore.makeUnsafe(outstanding),
       ended: yield* Deferred.make<EndReason>(),
       fibers: new Set(),
+      untracked: new Set(),
       resources: new Set(),
       effectsStarted: false,
       effectsPending: 0,
@@ -428,8 +433,13 @@ export const make = Effect.gen(function* () {
         )
       );
     });
-  const execute = <A, E, R>(capability: Capability, effect: Effect.Effect<A, E, R>, hold?: Hold) =>
+  const execute = <A, E, R>(
+    capability: Capability,
+    effect: Effect.Effect<A, E, R>,
+    options?: { readonly hold?: Hold; readonly untracked?: boolean }
+  ) =>
     Effect.gen(function* () {
+      const hold = options?.hold;
       yield* resolve(capability.token, capability.attempt);
       const entry = entries.get(capability.token)!;
       const queuedAt = yield* Clock.currentTimeMillis;
@@ -473,8 +483,10 @@ export const make = Effect.gen(function* () {
           return Effect.forkIn(job, scope).pipe(
             Effect.map((forked) => {
               entry.fibers.add(forked);
+              if (options?.untracked === true) entry.untracked.add(forked);
               forked.addObserver(() => {
                 entry.fibers.delete(forked);
+                entry.untracked.delete(forked);
                 hold?.give();
               });
               return forked;
@@ -506,7 +518,7 @@ export const make = Effect.gen(function* () {
     if (entry === undefined) return tombstones.get(token)?.settled ?? true;
     yield* fence(entry, reason);
     const result = yield* Effect.all([
-      Fiber.awaitAll(entry.fibers),
+      Fiber.awaitAll(Array.from(entry.fibers).filter((fiber) => !entry.untracked.has(fiber))),
       Fiber.awaitAll(
         Array.from(entry.resources).flatMap(({ watcher, cancellation }) =>
           cancellation === undefined ? [watcher] : [watcher, cancellation]
