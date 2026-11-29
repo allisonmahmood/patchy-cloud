@@ -1,10 +1,3 @@
-import * as ImapSessions from "./imap/Sessions.js";
-import * as ImapOperations from "./imap/Operations.js";
-import {
-  devReads as integrationDevReads,
-  captureDevReads,
-  type DevReadRequirements
-} from "./RuntimeCatalog.js";
 /**
  * The instance's door for `patchy dev` reads of integrations that read the real connection in
  * development (ADR-0013): PostHog's queries, Pidgeon's reads, Notion's, Attio's, IMAP's and
@@ -20,6 +13,13 @@ import {
  * version, refusals included. Published runtime calls still refuse bearer tokens; this door shares
  * none of their admission.
  */
+import * as ImapSessions from "./imap/Sessions.js";
+import * as ImapOperations from "./imap/Operations.js";
+import {
+  devReads as integrationDevReads,
+  captureDevReads,
+  type DevReadRequirements
+} from "./RuntimeCatalog.js";
 import {
   CurrentIdentity,
   DEV_ATTACHMENT_HEADER,
