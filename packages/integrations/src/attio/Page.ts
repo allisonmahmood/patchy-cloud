@@ -22,6 +22,8 @@ export const offer = { integration, line: "CRM records, lists and members" };
 export const logged =
   "Each call keeps the object or list it read and how many rows came back; filters, ids, values and records are never logged.";
 export const actions: View.Actions = { refresh: "Refresh workspace", rotate: "Replace key" };
+/** What an admin pastes to replace its credentials. */
+export const credentialNoun = "key";
 export const results = {
   "rotate-confirmed": (connection: ConnectionStore.Connection) =>
     connection.status === "connected"

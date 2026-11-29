@@ -570,7 +570,7 @@ export class ConnectionLosesReach extends Schema.TaggedError<ConnectionLosesReac
   readonly code = "connection_loses_reach";
   readonly status = 409;
   override get message() {
-    return "The replacement key would lose access. The current key is still active.";
+    return "The replacement would lose access, so nothing was replaced.";
   }
 }
 
@@ -581,7 +581,7 @@ export class InvalidReplacementConfirmation extends Schema.TaggedError<InvalidRe
   readonly code = "invalid_replacement_confirmation";
   readonly status = 422;
   override get message() {
-    return "This confirmation is no longer valid. Paste the replacement key to check access again.";
+    return "This confirmation is no longer valid. Enter the replacement again to check its access.";
   }
 }
 

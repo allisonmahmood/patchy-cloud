@@ -90,6 +90,11 @@ interface IntegrationPage {
   readonly removal?: (
     connection: ConnectionStore.Connection
   ) => { readonly href: string; readonly label: string } | undefined;
+  /**
+   * What an admin pastes to replace the credentials, as the review of a replacement that would
+   * reach less names it: "key", "token". Given where the definition declares `reaches`.
+   */
+  readonly credentialNoun?: string;
   /** Refusal codes new credentials fix, by the label of the next step that replaces them. */
   readonly credentialNextSteps?: ReadonlyMap<string, string>;
   /** Refusal codes about the credentials, by the field they are shown under. */
@@ -276,7 +281,7 @@ const results = {
   connect: "Database connected and schema discovered.",
   test: "Connection tested successfully.",
   rotate: "Credentials replaced. The connection keeps its identity and what patches can read.",
-  "rotate-confirmed": "Key replaced.",
+  "rotate-confirmed": "Credentials replaced.",
   retarget:
     "Pointed elsewhere and its schema discovered. Existing patches keep the schema they were published with.",
   access: "Access changed. Existing patches keep what they were published with until refreshed.",
@@ -1289,11 +1294,14 @@ const act = Effect.fn("ConnectionPage.act")(function* (
   }).pipe(
     Effect.catch((error) =>
       error._tag === "ConnectionLosesReach"
-        ? Effect.map(pageConnection(viewer, id), (connection): Page => ({
-            ...View.replacementReview(connection, error),
-            title: "Replace key",
-            status: error.status
-          }))
+        ? Effect.map(pageConnection(viewer, id), (connection): Page => {
+            const page = pages[connection.integration];
+            return {
+              ...View.replacementReview(connection, error, page.credentialNoun ?? "credentials"),
+              title: page.actions.rotate,
+              status: error.status
+            };
+          })
         : refused(
             error._tag === "SchemaError"
               ? incomplete
