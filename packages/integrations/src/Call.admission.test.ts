@@ -344,47 +344,6 @@ it.layer(services)("shared read admission", (it) => {
     })
   );
 
-  it.effect("an Attio call whose deadline passed while it was admitted opens no key", () =>
-    Effect.gen(function* () {
-      const base = yield* ConnectionStore.ConnectionStore.pipe(
-        Effect.provide(ConnectionStoreDev.layer())
-      );
-      let decrypts = 0;
-      const sent = sends;
-      const store = ConnectionStore.ConnectionStore.of({
-        ...base,
-        get: () => Effect.succeed(attio),
-        snapshot: () => Effect.succeed({ integration: "attio", snapshot: attioSnapshot }),
-        poolCredentials: () =>
-          Effect.suspend(() => {
-            decrypts++;
-            return Effect.fail(new ConnectionStore.ConnectionNotConnected({}));
-          })
-      });
-      const deadline = (yield* Clock.currentTimeMillis) + 10_000;
-      const failure = yield* Call.run(
-        Attio.callDefinition,
-        "listMembers",
-        {
-          companyId: fields.companyId,
-          connection: { id: fields.id, handle: fields.handle, revision: 1 },
-          deadline,
-          // The caller's check outlasts what was left of the deadline.
-          recheck: TestClock.adjust("11 seconds")
-        },
-        {},
-        { companyId: fields.companyId, patchId: null, deadline, door: "dev", alias: fields.handle }
-      ).pipe(
-        Effect.provideService(ConnectionStore.ConnectionStore, store),
-        Effect.flip,
-        Effect.map(Runtime.toFailure)
-      );
-      assert.strictEqual(failure.code, "timeout");
-      assert.strictEqual(decrypts, 0);
-      assert.strictEqual(sends, sent);
-    })
-  );
-
   it.effect("a snapshot revision the connection never had isn't a removed connection", () =>
     Effect.gen(function* () {
       const base = yield* ConnectionStore.ConnectionStore.pipe(
@@ -427,6 +386,43 @@ it.layer(services)("shared read admission", (it) => {
   );
 
   for (const provider of cases) {
+    it.effect(
+      `${provider.name}: a deadline that passed while the call was admitted opens no key`,
+      () =>
+        Effect.gen(function* () {
+          const base = yield* ConnectionStore.ConnectionStore.pipe(
+            Effect.provide(ConnectionStoreDev.layer())
+          );
+          let decrypts = 0;
+          const sent = sends;
+          const store = ConnectionStore.ConnectionStore.of({
+            ...base,
+            get: () => Effect.succeed(provider.connection),
+            snapshot: () => Effect.succeed({ integration: "attio", snapshot: attioSnapshot }),
+            poolCredentials: () =>
+              Effect.suspend(() => {
+                decrypts++;
+                return Effect.fail(new ConnectionStore.ConnectionNotConnected({}));
+              })
+          });
+          const failure = yield* provider
+            .run({
+              companyId: fields.companyId,
+              connection: { id: fields.id, handle: fields.handle, revision: 1 },
+              deadline: (yield* Clock.currentTimeMillis) + 10_000,
+              // The caller's check outlasts what was left of the deadline.
+              recheck: TestClock.adjust("11 seconds")
+            })
+            .pipe(
+              Effect.provideService(ConnectionStore.ConnectionStore, store),
+              Effect.flip,
+              Effect.map(Runtime.toFailure)
+            );
+          assert.strictEqual(failure.code, "timeout");
+          assert.strictEqual(decrypts, 0);
+          assert.strictEqual(sends, sent);
+        })
+    );
     for (const door of ["dev", "published"] as const) {
       it.effect(
         `${provider.name} ${door}: queued refusals send nothing and open no credentials`,

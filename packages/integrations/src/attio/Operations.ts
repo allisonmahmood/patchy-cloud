@@ -1,5 +1,3 @@
-import { attioWire } from "@patchy/api";
-import * as Call from "../Call.js";
 /**
  * The operations patch code calls on one Attio workspace: records of an object, entries of a list,
  * and the workspace's members, read and never written. Each call is checked against the snapshot
@@ -10,6 +8,7 @@ import * as Call from "../Call.js";
 import {
   AttioValues,
   attioReads,
+  attioWire,
   type AttioList,
   type AttioObject,
   type AttioRead,
@@ -26,6 +25,7 @@ import * as Semaphore from "effect/Semaphore";
 import type * as HttpClientRequestType from "effect/http/HttpClientRequest";
 import * as Schema from "effect/Schema";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Call from "../Call.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import {
@@ -661,7 +661,6 @@ export const callDefinition: Call.Integration<
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
     ),
   // Every request of an admitted call shares one bound: its deadline, capped at the integration's.
-  // A deadline that passed while the call waited sends nothing and opens no key.
   hold: (first, deadline, admit, use) =>
     slot.hold(first, deadline, admit, (held) =>
       Effect.gen(function* () {
@@ -669,11 +668,6 @@ export const callDefinition: Call.Integration<
           deadline - (yield* Clock.currentTimeMillis),
           registry["integration.deadline"].default
         );
-        if (milliseconds <= 0)
-          return yield* new Runtime.Timeout({
-            deadlineMs: registry["integration.deadline"].default,
-            limitId: "integration.deadline"
-          });
         return yield* use(held).pipe(
           Effect.timeoutOrElse({
             duration: milliseconds,
