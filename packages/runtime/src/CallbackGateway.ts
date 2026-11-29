@@ -891,7 +891,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
   ): Effect.fn.Return<GuestProtocol.CallbackReply> {
     const call: Call = {
       started: false,
-      dispatch: { state: "undispatched", uncertain: false },
+      dispatch: { state: "undispatched", uncertain: false, unresolved: false },
       wait: { milliseconds: 0 },
       startedAt: yield* Clock.currentTimeMillis
     };

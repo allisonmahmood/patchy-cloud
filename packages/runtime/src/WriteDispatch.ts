@@ -6,7 +6,10 @@ import * as Binding from "./Binding.js";
 export type State = NonNullable<Binding.Binding["Service"]["integrationDispatch"]>;
 
 export const applied = (dispatch: State | undefined): false | "unknown" =>
-  dispatch?.uncertain === true || dispatch?.state === "pending" ? "unknown" : false;
+  dispatch !== undefined &&
+  (dispatch.uncertain || dispatch.unresolved || dispatch.state === "pending")
+    ? "unknown"
+    : false;
 
 export const stamp = (
   reply: GuestProtocol.CallbackReply,
@@ -37,3 +40,21 @@ export const uncertain: Effect.Effect<void, never, Binding.Binding> = Effect.gen
   const dispatch = (yield* Binding.Binding).integrationDispatch;
   if (dispatch !== undefined) dispatch.uncertain = true;
 });
+
+/**
+ * Run as a lookup of earlier attempts starts. Until `resolved`, every failure on the call is
+ * `"unknown"`, however the call ends meanwhile: cut off, fenced, or failing the lookup itself.
+ */
+export const unresolved: Effect.Effect<void, never, Binding.Binding> = Effect.gen(function* () {
+  const dispatch = (yield* Binding.Binding).integrationDispatch;
+  if (dispatch !== undefined) dispatch.unresolved = true;
+});
+
+/** The lookup answered: an earlier attempt `mayHaveSent`, which is sticky, or none did. */
+export const resolved = (mayHaveSent: boolean): Effect.Effect<void, never, Binding.Binding> =>
+  Effect.gen(function* () {
+    const dispatch = (yield* Binding.Binding).integrationDispatch;
+    if (dispatch === undefined) return;
+    if (mayHaveSent) dispatch.uncertain = true;
+    dispatch.unresolved = false;
+  });

@@ -41,11 +41,9 @@ import { Cryptography } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
 import { Binding, Runtime, WriteDispatch } from "@patchy/runtime/core";
-import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
@@ -57,23 +55,20 @@ import * as Access from "../Access.js";
 import type * as Ledger from "./Ledger.js";
 import * as Source from "./Source.js";
 
-const uncertain = Effect.flatMap(Effect.serviceOption(Binding.Binding), (binding) =>
-  Option.isSome(binding)
-    ? WriteDispatch.uncertain.pipe(Effect.provideService(Binding.Binding, binding.value))
-    : Effect.void
-);
-/**
- * A ledger lookup cut off or broken before it answered: it can't rule out an earlier attempt under
- * the draft key, so the call is marked before whatever ended it is answered.
- */
-const unresolved = <A, E, R>(lookup: Effect.Effect<A, E, R>) =>
-  lookup.pipe(
-    Effect.onExit((exit) =>
-      Exit.isFailure(exit) && (Cause.hasInterrupts(exit.cause) || Cause.hasDies(exit.cause))
-        ? uncertain
-        : Effect.void
-    )
+/** Marks the call's write dispatch; a call with no binding has none to mark. */
+const mark = (marking: Effect.Effect<void, never, Binding.Binding>) =>
+  Effect.flatMap(Effect.serviceOption(Binding.Binding), (binding) =>
+    Option.isSome(binding)
+      ? marking.pipe(Effect.provideService(Binding.Binding, binding.value))
+      : Effect.void
   );
+const uncertain = mark(WriteDispatch.uncertain);
+/**
+ * Each ledger lookup of an earlier attempt under the draft key runs between these: until it
+ * answers, the call can't rule that attempt out, however it ends meanwhile.
+ */
+const unresolved = mark(WriteDispatch.unresolved);
+const resolved = (mayHaveSent: boolean) => mark(WriteDispatch.resolved(mayHaveSent));
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "PidgeonConnectionNotDeclared",
@@ -550,8 +545,8 @@ const unsent: ReadonlySet<Ledger.State> = new Set(["writing", "drafted", "refuse
 /**
  * A send or reply that an earlier attempt under its draft key may have sent is marked before
  * anything can refuse it, so every refusal on the call says the email may have left. A row of
- * another email says nothing of this one. The row is only read; one that can't be read can't rule
- * an earlier send out.
+ * another email says nothing of this one. The row is only read; one that can't be read leaves the
+ * call unresolved, as it can't rule an earlier send out.
  */
 const earlierSend = (write: PidgeonWriteInput, context: Call.PlanContext) => {
   const { companyId, patchId, connectionId } = context;
@@ -562,22 +557,13 @@ const earlierSend = (write: PidgeonWriteInput, context: Call.PlanContext) => {
     return Effect.void;
   return Effect.gen(function* () {
     const store = yield* ConnectionStore.ConnectionStore;
-    const found = yield* store.readDraft({
-      companyId,
-      connectionId,
-      draft: yield* draftKey(connectionId, patchId, write.input.idempotencyKey),
-      now: yield* Clock.currentTimeMillis
-    });
-    if (
-      found !== undefined &&
-      !unsent.has(found.state) &&
-      found.digest === (yield* digestOf(write))
-    )
-      yield* uncertain;
-  }).pipe(
-    Effect.catch(() => uncertain),
-    unresolved
-  );
+    const draft = yield* draftKey(connectionId, patchId, write.input.idempotencyKey);
+    const digest = yield* digestOf(write);
+    const now = yield* Clock.currentTimeMillis;
+    yield* unresolved;
+    const found = yield* store.readDraft({ companyId, connectionId, draft, now });
+    yield* resolved(found !== undefined && found.digest === digest && !unsent.has(found.state));
+  }).pipe(Effect.ignore);
 };
 
 const DAY_MS = 86_400_000;
@@ -679,6 +665,7 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
   const owner = yield* cryptography.randomUUID;
   const budget = yield* ContractLimits.get("pidgeon.sends.daily");
   const digest = yield* digestOf(email);
+  yield* unresolved;
   const claim = yield* store
     .claimDraft({
       ...key,
@@ -691,22 +678,28 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
     .pipe(
       // A claim whose answer was lost is read back: the row with this attempt's token and email
       // is this attempt's to carry on with. Anything else is the storage's failure, and unless
-      // the ledger shows no row, an earlier attempt under this key may have sent the email.
+      // the ledger shows no row, an earlier attempt under this key may have sent the email. A
+      // read that fails too leaves the call unresolved.
       Effect.catchTags({
         ConnectionStorageFailed: (failed) =>
-          store.readDraft(key).pipe(
-            Effect.catch(() => uncertain.pipe(Effect.andThen(Effect.fail(failed)))),
-            Effect.flatMap((found) =>
-              found !== undefined && found.owner === owner && found.digest === digest
-                ? Effect.succeed<Ledger.Claim>({ _tag: "Claimed", row: found, discard: null })
-                : found === undefined
-                  ? Effect.fail(failed)
-                  : uncertain.pipe(Effect.andThen(Effect.fail(failed)))
+          store
+            .readDraft(key)
+            .pipe(
+              Effect.flatMap((found) =>
+                found !== undefined && found.owner === owner && found.digest === digest
+                  ? Effect.succeed<Ledger.Claim>({ _tag: "Claimed", row: found, discard: null })
+                  : resolved(found !== undefined).pipe(Effect.andThen(Effect.fail(failed)))
+              )
             )
-          )
-      }),
-      unresolved
+      })
     );
+  // Another worker's live claim, a sent row, or a row of this email past `drafted`: an earlier
+  // attempt may have sent it, and every failure from here on says so.
+  yield* resolved(
+    claim._tag === "Busy" ||
+      claim._tag === "Sent" ||
+      (claim._tag === "Claimed" && !unsent.has(claim.row.state))
+  );
   switch (claim._tag) {
     case "Gone":
       return yield* new ConnectionStore.ConnectionNotFound({
@@ -719,12 +712,10 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
         retryAfterSeconds: Math.ceil((DAY_MS - (now % DAY_MS)) / 1_000)
       });
     case "Busy":
-      yield* uncertain;
       return yield* new DraftInProgress({ retryAfterSeconds: claim.retryAfterSeconds });
     case "Mismatch":
       return yield* new DraftMismatch({});
     case "Sent":
-      yield* uncertain;
       return {
         status: "sent",
         messageId: claim.messageId,
@@ -914,10 +905,8 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
         return row.draftId === null ? yield* write() : yield* issue(row.draftId);
       case "sending":
       case "held":
-        yield* uncertain;
         return row.draftId === null ? yield* new Unconfirmed({}) : yield* look(row.draftId);
       case "sent":
-        yield* uncertain;
         return row.messageId === null || row.threadId === null
           ? yield* new Unconfirmed({})
           : sent("sent", { id: row.messageId, thread_id: row.threadId }, true);
