@@ -17,6 +17,7 @@ import {
   ConnectionStoreDev,
   DevDoor,
   AttioOperations,
+  NotionOperations,
   PostHogOperations,
   GithubOperations,
   ImapDev,
@@ -303,6 +304,7 @@ const make = Effect.fn("DevResources.make")(function* (
     }
   }
   const postgres = yield* PostgresOperations.makeHandlers;
+  const simulated = options.simulated ?? ((write) => DevLog.simulated(write, false));
   const handlers = {
     me,
     ...(yield* TableOperations.make),
@@ -324,6 +326,7 @@ const make = Effect.fn("DevResources.make")(function* (
       instance: options.instance,
       notDeclared: () => new GithubOperations.ConnectionNotDeclared({})
     })),
+    ...(yield* NotionOperations.devHandlers(options.instance, prepared.metadata.notion, simulated)),
     ...(yield* PidgeonDev.handlers(
       options.instance,
       prepared.metadata.pidgeon,

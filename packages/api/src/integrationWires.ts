@@ -5,6 +5,7 @@ import { posthogWire } from "./posthog.js";
 import { pidgeonWire } from "./pidgeon.js";
 import { attioWire } from "./attio.js";
 import { imapWire } from "./imap.js";
+import { notionWire } from "./notion.js";
 import { githubWire } from "./github.js";
 import { wireRuntimeOperations, type IntegrationWire } from "./integrationWire.js";
 
@@ -15,7 +16,8 @@ export const integrationWires = [
   pidgeonWire,
   attioWire,
   imapWire,
-  githubWire
+  githubWire,
+  notionWire
 ] as const;
 type Rows<T> = T extends IntegrationWire ? T["operations"][keyof T["operations"]] : never;
 export type IntegrationWireRow = Rows<(typeof integrationWires)[number]>;

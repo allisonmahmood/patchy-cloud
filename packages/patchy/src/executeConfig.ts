@@ -21,6 +21,7 @@ import {
   GithubDeclaration,
   ModelRoleKind,
   ModelsDeclaration,
+  NotionDeclaration,
   SharedTableDeclaration,
   SharedStoreDeclaration,
   sharedStoreId,
@@ -134,6 +135,10 @@ const configSchema = Schema.Struct({
         handle: ModelsDeclaration.fields.handle
       }),
       Schema.Struct({
+        kind: NotionDeclaration.fields.kind,
+        handle: NotionDeclaration.fields.handle
+      }),
+      Schema.Struct({
         kind: SharedStoreDeclaration.fields.kind,
         patchId: SharedStoreDeclaration.fields.patchId,
         store: SharedStoreDeclaration.fields.store
@@ -161,6 +166,7 @@ const generatedIndexSchema = Schema.Struct({
         ImapDeclaration,
         GithubDeclaration,
         ModelsDeclaration,
+        NotionDeclaration,
         SharedTableDeclaration,
         SharedStoreDeclaration
       ]),
@@ -454,6 +460,8 @@ export const resolveStamps = (config: UnresolvedManifest, source: string): Execu
         (generated.kind !== "models" ||
           declaration.handle !== generated.handle ||
           stamp.modelKind === undefined)) ||
+      (declaration.kind === "notion" &&
+        (generated.kind !== "notion" || declaration.handle !== generated.handle)) ||
       (declaration.kind === "sharedStore" &&
         (generated.kind !== "sharedStore" ||
           declaration.patchId !== generated.patchId ||

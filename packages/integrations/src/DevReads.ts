@@ -45,6 +45,8 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as Access from "./Access.js";
+import * as NotionOperations from "./notion/Operations.js";
+import * as NotionSource from "./notion/Source.js";
 import * as AttioOperations from "./attio/Operations.js";
 import * as AttioSource from "./attio/Source.js";
 import * as ImapOperations from "./imap/Operations.js";
@@ -96,6 +98,7 @@ export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConn
 const live = new Set<string>(liveDevOperations);
 const runners: {
   readonly [Op in DevReadRequest["op"]]: DevRead<
+    | NotionSource.Source
     | PostHogSource.Source
     | PidgeonSource.Source
     | AttioSource.Source
@@ -104,6 +107,7 @@ const runners: {
     | Cryptography.Cryptography
   >;
 } = {
+  ...NotionOperations.devReads,
   ...PostHogOperations.devReads,
   ...PidgeonOperations.devReads,
   ...AttioOperations.devReads,
@@ -136,6 +140,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
     const tokens = yield* MachineTokens.MachineTokens;
     const connections = yield* ConnectionStore.ConnectionStore;
     const wide = yield* Effect.serviceOption(WideEvents.WideEvents);
+    const notionSource = yield* NotionSource.Source;
     const posthogSource = yield* PostHogSource.Source;
     const pidgeonSource = yield* PidgeonSource.Source;
     const attioSource = yield* AttioSource.Source;
@@ -181,6 +186,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             | KeyRefused
             | ConnectionStore.ConnectionNotFound
             | ConnectionStore.ConnectionNotConnected,
+            | NotionSource.Source
             | PostHogSource.Source
             | PidgeonSource.Source
             | AttioSource.Source
@@ -321,6 +327,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             recheck
           })
           .pipe(
+            Effect.provideService(NotionSource.Source, notionSource),
             Effect.provideService(PostHogSource.Source, posthogSource),
             Effect.provideService(PidgeonSource.Source, pidgeonSource),
             Effect.provideService(AttioSource.Source, attioSource),

@@ -25,6 +25,7 @@ import {
   Github,
   Imap,
   ModelsGenerate,
+  Notion,
   Pidgeon,
   Postgres,
   PostHog
@@ -68,6 +69,7 @@ const labels = {
   attio: "Attio",
   imap: "Email (IMAP)",
   github: "GitHub",
+  notion: "Notion",
   models: "Model role"
 } as const;
 export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConnected>()(
@@ -80,7 +82,8 @@ export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConn
       "attio",
       "imap",
       "github",
-      "models"
+      "models",
+      "notion"
     ]),
     handle: Schema.String
   }
@@ -147,7 +150,16 @@ const sharedSourceErrors = (
   declaration: Exclude<
     (typeof GenerateRequest.Type)["manifest"]["uses"][string],
     {
-      kind: "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models" | "members";
+      kind:
+        | "postgres"
+        | "posthog"
+        | "pidgeon"
+        | "attio"
+        | "imap"
+        | "github"
+        | "models"
+        | "notion"
+        | "members";
     }
   >
 ) => {
@@ -185,6 +197,7 @@ const knownSkills = [
   "patchy-attio",
   "patchy-imap",
   "patchy-github",
+  "patchy-notion",
   "patchy-shared-tables",
   "patchy-shared-stores",
   "patchy-members"
@@ -334,6 +347,7 @@ export const generate = Effect.fn("Generation.generate")(function* (
     imap: Record<string, (typeof DeclarationMetadata.Type)["imap"][string]>;
     github: Record<string, (typeof DeclarationMetadata.Type)["github"][string]>;
     models: Record<string, (typeof DeclarationMetadata.Type)["models"][string]>;
+    notion: Record<string, (typeof DeclarationMetadata.Type)["notion"][string]>;
     shared: Record<string, (typeof DeclarationMetadata.Type)["shared"][string]>;
   } = {
     postgres: Object.create(null),
@@ -343,6 +357,7 @@ export const generate = Effect.fn("Generation.generate")(function* (
     imap: Object.create(null),
     github: Object.create(null),
     models: Object.create(null),
+    notion: Object.create(null),
     shared: Object.create(null)
   };
   const factories: Record<string, string> = Object.create(null);
@@ -354,7 +369,8 @@ export const generate = Effect.fn("Generation.generate")(function* (
       entry.kind === "attio" ||
       entry.kind === "imap" ||
       entry.kind === "github" ||
-      entry.kind === "models"
+      entry.kind === "models" ||
+      entry.kind === "notion"
   )
     ? yield* connections.list(companyId, viewerId).pipe(
         Effect.mapError(
@@ -378,7 +394,8 @@ export const generate = Effect.fn("Generation.generate")(function* (
       declaration.kind === "attio" ||
       declaration.kind === "imap" ||
       declaration.kind === "github" ||
-      declaration.kind === "models"
+      declaration.kind === "models" ||
+      declaration.kind === "notion"
     ) {
       // A role is listed only while the host's Models switch is on, so it resolves only then,
       // and only while its provider serves it too: as discovery reads it and publish checks it.
@@ -486,6 +503,22 @@ export const generate = Effect.fn("Generation.generate")(function* (
           client
         });
         skills.add("patchy-imap");
+      } else if (stored.integration === "notion") {
+        const declared = { kind: "notion" as const, ...resolved };
+        metadata.notion[alias] = { declaration: declared, snapshot: stored.snapshot };
+        const output = Notion.generate(declared, stored.snapshot);
+        files.set(client, output.client);
+        files.set(context, output.context);
+        uses.push({
+          alias,
+          id: resolved.id,
+          revision: resolved.revision,
+          declaration: declared,
+          skill: ".agents/skills/patchy-notion/SKILL.md",
+          context,
+          client
+        });
+        skills.add("patchy-notion");
       } else if (stored.integration === "github") {
         // GitHub has no fixture: invented CI runs and pull requests never resemble a company's,
         // so dev reads the real repositories.

@@ -54,11 +54,11 @@ flag applies to connections. Wrong-level flags are local errors, exit 1.
 
 For a company connection, run `patchy list connections`, then
 `patchy list connections <integration>/<handle>`, such as `postgres/warehouse` or
-`posthog/product`, `pidgeon/support`, `attio/crm`, `imap/invoices` or `github/platform`, to inspect its snapshot and `takenAt`.
+`posthog/product`, `pidgeon/support`, `attio/crm`, `imap/invoices`, `github/platform` or `notion/tasks`, to inspect its snapshot and `takenAt`.
 `list connections --all` also shows offered integrations. A null snapshot means
 unavailable, not an empty source. Select a connected handle and add it from
 the consuming repo with `pnpm patchy add <integration>/<handle> --as <alias>`.
-`add postgres`, `add posthog`, `add pidgeon`, `add attio`, `add imap` or `add github` selects that integration's sole connected
+`add postgres`, `add posthog`, `add pidgeon`, `add attio`, `add imap`, `add github` or `add notion` selects that integration's sole connected
 connection; with several, it lists choices from `list connections` and stops.
 
 All levels accept `--json`. Top-level success is `{ patches, connections }`
@@ -113,6 +113,7 @@ A repo's **tier** is where its code runs, set by `tier` in `patchy.config.ts`:
   `shared: false`) and the member directory, all read-only,
   and company connections (Postgres, PostHog, Attio, an IMAP mailbox and GitHub
   repositories' CI runs, job logs and pull requests, each read-only, and
+  Notion, which reads shared rows and pages and, when its connection allows, writes database rows, and
   Pidgeon, which reads one inbox's email and, when its connection allows, sends
   it). Tools in `agent/` are what people's own agents call, as them, through
   Patchy MCP; tier 1 has no agent tools. It cannot be shared public.
@@ -159,6 +160,7 @@ Use the discovery chain above before adding a dependency.
 `pnpm patchy add attio/<handle> --as <alias>`,
 `pnpm patchy add imap/<handle> --as <alias>`,
 `pnpm patchy add github/<handle> --as <alias>`,
+`pnpm patchy add notion/<handle> --as <alias>`,
 `pnpm patchy add shared-table <patchId>/<table> --as <alias>` or
 `pnpm patchy add shared-store <patchId>/<store> --as <alias>` adds a declaration
 and generates its client, context, fixture stub and skill. Shared stores publish
@@ -241,10 +243,10 @@ survive release changes. `--foreground` stays attached with logs.
 `dev.log` records viewer, handler, outcome, milliseconds, `ctx.log` and each
 thrown error's message and stack. Starting with `--json` records full wide events and invocation
 JSON; `dev logs --json` returns `{ ok, log, text }`. No local runtime log rows
-are written. PostHog, Pidgeon, Attio, IMAP and GitHub have no fixture: dev reads the real
+are written. PostHog, Pidgeon, Attio, IMAP, GitHub and Notion have no fixture: dev reads the real
 project, inbox, workspace, mailbox or repositories through the instance as the key's person, and the
-instance logs each read as a Dev call. Pidgeon's sends, replies and triage are simulated in dev and never
-sent; `dev.log` names each one.
+instance logs each read as a Dev call. Pidgeon's sends, replies and triage and Notion's writes are simulated
+in dev and never sent; `dev.log` names each one.
 Use invented local fixture inserts. On tier 1, every row of the patch's own
 tables is available to whoever can open it; it has no outbound access or client
 storage.
@@ -531,7 +533,7 @@ browser sign-out is a separate control, **Sign out** in the account menu.
   rerun it to upgrade the CLI, then retry. Inside a patch repo, use `pnpm patchy refresh`.
   File mode synthesises a tier 1 manifest with no resources. Repo mode admits
   tiers 1 and 2 with tables and stores; only tier 2 declares shared tables,
-  shared stores, members and Postgres, PostHog, Pidgeon, Attio, IMAP and GitHub connections.
+  shared stores, members and Postgres, PostHog, Pidgeon, Attio, IMAP, GitHub and Notion connections.
   Tier 2 publishes both HTML and server artifacts. Hosted execution uses the
   fleet in production and the local executor in dev and tests. Tier 2 is company-only.
   If the instance returns `has_primitives`, publish from the patch's repo, not a

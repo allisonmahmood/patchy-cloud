@@ -31,9 +31,10 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
   E,
   R,
   HR,
-  Snapshot
+  Snapshot,
+  Plan
 >(
-  integration: Call.Integration<W, C, K, S, E, R, HR, Snapshot>,
+  integration: Call.Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
   options: {
     readonly instance: DevDoor.Instance;
     readonly connections: Readonly<

@@ -79,6 +79,7 @@ it.live(
           imap: {},
           github: {},
           models: {},
+          notion: {},
           shared: {
             contacts: {
               declaration,
@@ -208,6 +209,7 @@ it.live(
           imap: {},
           github: {},
           models: {},
+          notion: {},
           shared: {
             everyone: { declaration: everyone, tables, uses: {} },
             sales: { declaration: sales, tables, uses: {}, companyWide: false }
@@ -312,6 +314,7 @@ it.live(
           imap: {},
           github: {},
           models: {},
+          notion: {},
           shared: {
             assets: {
               declaration: assets,
@@ -463,6 +466,7 @@ it.live(
           imap: {},
           github: {},
           models: {},
+          notion: {},
           shared: {
             contacts: {
               declaration,
@@ -593,6 +597,7 @@ it.live(
           imap: {},
           github: {},
           models: {},
+          notion: {},
           shared: {
             contacts: {
               declaration,
@@ -717,6 +722,7 @@ it.live(
           imap: {},
           github: {},
           models: {},
+          notion: {},
           shared: {}
         }
       };
@@ -891,6 +897,7 @@ it.live(
           imap: {},
           github: {},
           models: {},
+          notion: {},
           shared: {}
         }
       };

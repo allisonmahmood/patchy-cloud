@@ -64,6 +64,7 @@ const prepared: Prepared = {
     imap: {},
     github: {},
     models: {},
+    notion: {},
     shared: {}
   }
 };
@@ -166,6 +167,7 @@ it.live(
             imap: {},
             github: {},
             models: {},
+            notion: {},
             shared: {
               contacts: {
                 declaration: shared,
@@ -383,6 +385,7 @@ it.live(
             imap: {},
             github: {},
             models: {},
+            notion: {},
             posthog: {
               analytics: {
                 declaration,
@@ -523,7 +526,7 @@ it.live(
         handle: "support",
         revision: 1
       };
-      const simulated: PidgeonDev.Simulated[] = [];
+      const simulated: Array<PidgeonDev.Simulated> = [];
       const resources = yield* DevResources.prepare(
         {
           ...prepared,
@@ -536,6 +539,7 @@ it.live(
             imap: {},
             github: {},
             models: {},
+            notion: {},
             pidgeon: {
               support: {
                 declaration,
@@ -609,7 +613,20 @@ export default createGuest({desk:{answer, readOnly}}, [], {}, ["support"]);`)
         .sort();
       const actual = Object.entries(resources.handlers).flatMap(([op, row]) => {
         if (row.kind !== "integration") return [];
-        assert.strictEqual(row.access, op === "pidgeon.write" ? "write" : "read", op);
+        assert.strictEqual(
+          row.access,
+          runtimeOperations[op as keyof typeof runtimeOperations].kind === "integration" &&
+            [
+              "pidgeon.write",
+              "notion.create",
+              "notion.update",
+              "notion.trash",
+              "notion.restore"
+            ].includes(op)
+            ? "write"
+            : "read",
+          op
+        );
         assert.strictEqual(row.argsLimitId, runtimeBodyLimitId(op), op);
         assert.strictEqual(row.tracksEffect, op === "imap.stageAttachment" ? true : undefined, op);
         return [op];
@@ -717,6 +734,7 @@ it.live(
             imap: {},
             github: {},
             models: {},
+            notion: {},
             pidgeon: {},
             attio: {
               crm: {

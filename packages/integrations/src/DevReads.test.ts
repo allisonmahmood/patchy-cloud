@@ -1,3 +1,4 @@
+import * as NotionSource from "./notion/Source.js";
 import { readHandlers } from "./DevReadHandlers.js";
 import { attioWire, posthogWire, githubWire } from "@patchy/api";
 import * as GithubOperations from "./github/Operations.js";
@@ -304,6 +305,7 @@ const serve = (
         Layer.provideMerge(double.layer),
         Layer.provideMerge(mail.layer),
         Layer.provideMerge(workspace.layer),
+        Layer.provideMerge(NotionSource.layer),
         Layer.provideMerge(imap),
         Layer.provideMerge(github)
       )

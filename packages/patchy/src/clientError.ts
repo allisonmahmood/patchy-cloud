@@ -274,13 +274,23 @@ type SharedDetails<C extends ErrorCode, D> = C extends "access_denied"
     ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | "connection_changed" }
     : D;
 
+type NotionDetails<C extends ErrorCode> = C extends "shape_mismatch"
+  ? { readonly property?: string }
+  : C extends "not_found"
+    ? { readonly dataSource?: string }
+    : C extends "invalid_request"
+      ? { readonly property?: string; readonly knownOptions?: readonly string[] }
+      : C extends "unknown_outcome"
+        ? { readonly rowId?: string }
+        : Readonly<Record<string, unknown>>;
+
 /** A failed integration write says whether its effect may have happened, including earlier attempts. */
 export type ErrorDetails<
   C extends ErrorCode,
   O extends string = string
 > = O extends `models.${string}`
   ? ModelsDetails
-  : SharedDetails<C, ProviderErrorDetails<C, O>> &
+  : SharedDetails<C, O extends `notion.${string}` ? NotionDetails<C> : ProviderErrorDetails<C, O>> &
       (O extends WriteOperation
         ? { readonly applied: false | "unknown" }
         : { readonly applied?: false | "unknown" });

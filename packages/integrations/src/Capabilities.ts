@@ -5,4 +5,14 @@ import { capability as attio } from "./attio/Capability.js";
 import { capability as imap } from "./imap/Capability.js";
 import { capability as github } from "./github/Capability.js";
 
-export const integrationCapabilities = [postgres, posthog, pidgeon, attio, imap, github] as const;
+import { capability as notion } from "./notion/Capability.js";
+
+export const integrationCapabilities = [
+  postgres,
+  posthog,
+  pidgeon,
+  attio,
+  imap,
+  github,
+  notion
+] as const;

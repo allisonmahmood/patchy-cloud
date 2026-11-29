@@ -1,4 +1,5 @@
 /** Run with a clean main checkout as argv[2]; never import the refactored wire for the baseline. */
+// eslint-disable-next-line no-restricted-imports -- Offline baseline capture runs outside the application runtime.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";

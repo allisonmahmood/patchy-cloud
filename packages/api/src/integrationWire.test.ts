@@ -9,7 +9,16 @@ import { DevRead } from "./devRead.js";
 // Reproduce: node --import tsx --conditions=development packages/api/scripts/capture-integration-wire-baseline.ts <main-checkout>
 for (const [name, schema] of Object.entries({ RuntimeRequest, RuntimeCall, DevRead })) {
   it(`${name} is byte-identical to main`, () => {
-    const rendered = JSON.stringify(Schema.toJsonSchemaDocument(schema), null, 2) + "\n";
+    // Notion is additive; the previously shipped operations must remain byte-identical.
+    const previous = Schema.Union(
+      schema.members.filter(
+        (member) =>
+          !String(
+            member.fields.op.ast._tag === "Literal" ? member.fields.op.ast.literal : ""
+          ).startsWith("notion.")
+      )
+    ).annotate({ identifier: name });
+    const rendered = JSON.stringify(Schema.toJsonSchemaDocument(previous), null, 2) + "\n";
     const expected = baseline.schemas[name as keyof typeof baseline.schemas];
     expect(Buffer.byteLength(rendered)).toBe(expected.bytes);
     expect(createHash("sha256").update(rendered).digest("hex")).toBe(expected.sha256);
@@ -43,7 +52,13 @@ it("every integration's shell bound comes from its row, including unknown prefix
     expect(runtimeBodyLimit(`${table.name}.unknown`)).toBe(registry[row.argsLimitId].default);
   }
   expect(liveDevRows.every((row) => row.access === "read")).toBe(true);
-  expect(writeOperations).toEqual(["pidgeon.write"]);
+  expect(writeOperations).toEqual([
+    "pidgeon.write",
+    "notion.create",
+    "notion.update",
+    "notion.trash",
+    "notion.restore"
+  ]);
 });
 
 it("widest-body attribution preserves the released tie order", () => {
@@ -71,4 +86,16 @@ integrationWire({
     // @ts-expect-error writes cannot forward snapshot revisions
     revisionWrite: { ...write, revision: true }
   }
+});
+
+import notionBaseline from "./test/fixtures/notion-wire-76123fa8.json" with { type: "json" };
+import { notionWire } from "./notion.js";
+it("preserves every Notion input, guest input and result from #1517", () => {
+  for (const [name, row] of Object.entries(notionWire.operations))
+    for (const field of ["input", "guest", "output"] as const)
+      expect(
+        createHash("sha256")
+          .update(JSON.stringify(Schema.toJsonSchemaDocument(row[field])))
+          .digest("hex")
+      ).toBe(notionBaseline[name as keyof typeof notionBaseline][field]);
 });

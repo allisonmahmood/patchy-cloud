@@ -1,3 +1,5 @@
+import * as Notion from "./notion/Operations.js";
+import * as NotionSource from "./notion/Source.js";
 import { assert, it } from "@effect/vitest";
 import { Cryptography, NodeCryptography } from "@patchy/core";
 import { Binding, Runtime } from "@patchy/runtime/core";
@@ -25,6 +27,7 @@ import * as GithubAccess from "./github/Access.js";
 
 let sends = 0;
 const services = Layer.mergeAll(
+  NotionSource.layer,
   AttioSource.layer,
   PostHogSource.layer,
   GithubAccess.layer.pipe(Layer.provideMerge(GithubSource.layer))
@@ -60,6 +63,7 @@ const fields = {
   createdBy: "usr_admission"
 } as const;
 type Requirements =
+  | NotionSource.Source
   | AttioSource.Source
   | PostHogSource.Source
   | GithubSource.Source
@@ -108,7 +112,42 @@ const github = {
   },
   suspendedAt: null
 } satisfies ConnectionStore.Connection;
+const notion = {
+  ...fields,
+  integration: "notion",
+  display: {
+    workspace: { id: "workspace", name: "Workspace" },
+    botId: "bot",
+    access: "write",
+    keyHint: "hint"
+  }
+} satisfies ConnectionStore.Connection;
 const cases: ReadonlyArray<Case> = [
+  {
+    name: "Notion",
+    connection: notion,
+    changed: { ...notion, display: { ...notion.display, botId: "replacement" } },
+    published: Call.published(
+      Notion.callDefinition,
+      "listPeople",
+      { connection: "connection" },
+      () => new Runtime.InvalidRequest({})
+    ),
+    slots: 3,
+    run: (target) =>
+      Call.run(
+        Notion.callDefinition,
+        "listPeople",
+        target,
+        {},
+        { companyId: fields.companyId, patchId: null, deadline: target.deadline, door: "dev" }
+      ),
+    slot: Effect.map(
+      NotionSource.Source,
+      (source) => (effect) =>
+        source.withSlot("bot", 60_000)(effect).pipe(Effect.mapError(Notion.failure))
+    )
+  },
   {
     name: "Attio",
     published: Call.published(
@@ -279,17 +318,28 @@ it.layer(services)("shared read admission", (it) => {
                       : Deferred.succeed(loaded, undefined).pipe(Effect.as(current))
                   ),
                 snapshot: () =>
-                  Effect.succeed({
-                    integration: "attio",
-                    snapshot: {
-                      version: 1,
-                      workspace: { id: "workspace", name: "Workspace", slug: "workspace" },
-                      objects: [],
-                      lists: [],
-                      scopes: [],
-                      excluded: []
-                    }
-                  }),
+                  provider.name === "Notion"
+                    ? Effect.succeed({
+                        integration: "notion" as const,
+                        snapshot: {
+                          workspace: notion.display.workspace,
+                          botId: "bot",
+                          access: "write" as const,
+                          dataSources: [],
+                          exclusions: []
+                        }
+                      })
+                    : Effect.succeed({
+                        integration: "attio",
+                        snapshot: {
+                          version: 1,
+                          workspace: { id: "workspace", name: "Workspace", slug: "workspace" },
+                          objects: [],
+                          lists: [],
+                          scopes: [],
+                          excluded: []
+                        }
+                      }),
                 poolCredentials: () =>
                   Effect.suspend(() => {
                     decrypts++;
@@ -338,7 +388,8 @@ it.layer(services)("shared read admission", (it) => {
                   files: {},
                   uses: {
                     connection: {
-                      kind: provider.connection.integration as "attio" | "posthog" | "github",
+                      kind: provider.connection.integration as
+                        "attio" | "posthog" | "github" | "notion",
                       id: fields.id,
                       handle: fields.handle,
                       revision: 1
