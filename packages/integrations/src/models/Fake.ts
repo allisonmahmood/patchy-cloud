@@ -1,8 +1,8 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off globalJsonInEffect:off -- a plain loopback HTTP server, answering as a provider does.
 /**
- * A fake OpenAI, Anthropic and Azure OpenAI for dev instances, tests and load runs, on one loopback origin at
- * each provider's documented paths, in the shapes its documentation gives and its adapter's tests
- * hold. OpenAI's `POST /v1/responses` and `POST /v1/decisions`: usage with its detail objects, a
+ * A fake OpenAI, Anthropic and Azure OpenAI for dev instances, tests and load runs, on one
+ * loopback origin at each provider's documented paths, in the shapes its documentation gives and
+ * its adapter's tests hold. OpenAI's `POST /v1/responses` and `POST /v1/decisions`: usage with its detail objects, a
  * decision's output tokens counted 0, a stop in `incomplete_details.reason`, a refusal as its own
  * content part, documented error bodies and quota codes, and `max_output_tokens` refused below
  * 16. Anthropic's `POST /v1/messages`: `anthropic-version` and `max_tokens` required, a thinking
