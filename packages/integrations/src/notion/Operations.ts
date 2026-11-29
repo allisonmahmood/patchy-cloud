@@ -56,10 +56,13 @@ export const failure = (error: Failure): Runtime.RuntimeError => {
 const label = (value: unknown): string | null =>
   typeof value === "string" && /^[\p{L}\p{N}_ -]{1,80}$/u.test(value) ? value : null;
 const isId = Schema.is(NotionWriteId);
+/**
+ * A call's Recent calls line: its operation, then the data source, row id and property names it
+ * named, each checked on its own; never a value, filter value or search text.
+ */
 export const recent = (name: NotionRead | NotionWrite): Call.Recent => ({
   parts: (args) => {
-    if (!Predicate.isObject(args)) return [];
-    if (name === "search" || name === "listPeople") return [];
+    if (!Predicate.isObject(args) || name === "search" || name === "listPeople") return [name];
     const properties = new Set<string>();
     for (const values of [args.properties, args.eq, args.contains])
       if (Predicate.isObject(values)) for (const key of Object.keys(values)) properties.add(key);
@@ -69,6 +72,7 @@ export const recent = (name: NotionRead | NotionWrite): Call.Recent => ({
     if (Array.isArray(args.select))
       for (const key of args.select) if (typeof key === "string") properties.add(key);
     return [
+      name,
       label(args.source),
       isId(args.id) ? args.id : null,
       ...[...properties].slice(0, 8).map(label)

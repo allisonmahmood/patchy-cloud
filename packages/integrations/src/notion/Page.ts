@@ -17,7 +17,7 @@ export const actions: View.Actions = {
   access: "Change access"
 };
 export const logged =
-  "Each call keeps the data source, property names and page id it named, and how many rows came back; filter values, search text, row values and page text are never logged.";
+  "Each call keeps its operation, the data source, property names and page id it named, and how many rows came back; filter values, search text, row values and page text are never logged.";
 export const results = {
   connect: "Notion connected and its data sources discovered.",
   rotate: "Token replaced and the workspace discovered again.",
