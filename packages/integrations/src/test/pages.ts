@@ -35,6 +35,7 @@ import * as PatchVisibilityTest from "./patchVisibility.js";
 import { Limits } from "@patchy/limits";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import * as ModelsAdmission from "../models/Admission.js";
+import * as ModelsCounts from "../models/Counts.js";
 import * as FakeModels from "../models/Fake.js";
 import * as ModelsSource from "../models/Source.js";
 
@@ -122,26 +123,31 @@ export const post = (user: Users.User, fields: Record<string, string> = {}): Req
   body: new URLSearchParams(fields)
 });
 /**
- * What a test call waits in and records to: the suite's own admission queue and wide events
- * where it gives them, such as a queue a test holds; else, for this request, a queue of the
- * host's size and events kept in `wideEvents`.
+ * What a test call waits in, records to and counts with: the suite's own admission queue, wide
+ * events and count lane where it gives them, such as a queue a test holds; else, for this
+ * request, a queue of the host's size, events kept in `wideEvents` and a lane over the store.
  */
 const callServices = Effect.gen(function* () {
   const admission = yield* Effect.serviceOption(ModelsAdmission.Admission);
   const wide = yield* Effect.serviceOption(WideEvents.WideEvents);
+  const counts = yield* Effect.serviceOption(ModelsCounts.Counts);
+  const events = Option.isSome(wide)
+    ? Layer.succeed(WideEvents.WideEvents, wide.value)
+    : WideEvents.layerWithSink.pipe(
+        Layer.provide(
+          Layer.succeed(WideEvents.Sink, {
+            write: (event) => Effect.sync(() => void wideEvents.push(event))
+          })
+        )
+      );
   return Layer.mergeAll(
     Option.isSome(admission)
       ? Layer.succeed(ModelsAdmission.Admission, admission.value)
       : ModelsAdmission.layer,
-    Option.isSome(wide)
-      ? Layer.succeed(WideEvents.WideEvents, wide.value)
-      : WideEvents.layerWithSink.pipe(
-          Layer.provide(
-            Layer.succeed(WideEvents.Sink, {
-              write: (event) => Effect.sync(() => void wideEvents.push(event))
-            })
-          )
-        )
+    events,
+    Option.isSome(counts)
+      ? Layer.succeed(ModelsCounts.Counts, counts.value)
+      : ModelsCounts.layer.pipe(Layer.provide(events))
   );
 });
 

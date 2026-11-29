@@ -22,6 +22,7 @@ import type * as GithubFlows from "./github/Flows.js";
 import * as GithubPage from "./github/Page.js";
 import type * as GithubSource from "./github/Source.js";
 import type * as ModelsAdmission from "./models/Admission.js";
+import type * as ModelsCounts from "./models/Counts.js";
 import * as Models from "./models/Models.js";
 import type { Limits } from "@patchy/limits";
 import * as ModelsPage from "./models/Page.js";
@@ -316,6 +317,7 @@ export const modelsRoutes = (
       | RuntimeLog.RuntimeLog
       | ModelsSource.Source
       | ModelsAdmission.Admission
+      | ModelsCounts.Counts
       | WideEvents.WideEvents
       | Limits.Limits
       | Analytics.Analytics
