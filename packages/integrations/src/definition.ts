@@ -126,9 +126,7 @@ export const defineIntegration = <
     Record<
       string,
       {
-        readonly input: Schema.Top;
         readonly output: Schema.Top;
-        readonly errors: Schema.Top;
         readonly run: (...args: never[]) => Effect.Effect<unknown, unknown, unknown>;
       }
     >

@@ -68,7 +68,7 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
           access: wire.access,
           argsLimitId: wire.argsLimitId as RuntimeBodyLimitId,
           input: wire.guest,
-          output: row.output
+          output: Schema.Unknown
         },
         Effect.fnUntraced(function* (write) {
           const alias = (write as { readonly connection: string }).connection;
@@ -94,6 +94,11 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
           if (!options.writable(snapshot)) return yield* new Access.ReadOnlyConnection(fields);
           const answer = yield* simulate(snapshot, write).pipe(
             Effect.mapError(row.failure),
+            Effect.flatMap((value) =>
+              row
+                .encode(value)
+                .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })))
+            ),
             Effect.provideService(Cryptography.Cryptography, cryptography)
           );
           const args = write as { readonly operation?: string };

@@ -643,3 +643,59 @@ it.layer(tier2, { excludeTestServices: true, timeout: 60_000 })(
     );
   }
 );
+
+it.layer(tier1)("malformed Pidgeon triage confirmations", (it) => {
+  it.effect("all three triage writes report unknown with the safe-repeat message", () =>
+    Effect.gen(function* () {
+      const { handlers: built, pidgeon, inbox, mail } = yield* handlers;
+      const label = pidgeon.label(inbox, "Orders", "blue");
+      const call = yield* RuntimeTest.page(built, patchId, versionId);
+      const attempts = [
+        {
+          operation: "threads.update",
+          method: "PATCH",
+          path: `/email/threads/${mail.threadId}`,
+          input: { id: mail.threadId, status: "waiting" }
+        },
+        {
+          operation: "threads.label",
+          method: "POST",
+          path: `/email/threads/${mail.threadId}/labels`,
+          input: { id: mail.threadId, labelId: label }
+        },
+        {
+          operation: "threads.unlabel",
+          method: "DELETE",
+          path: `/email/threads/${mail.threadId}/labels/${label}`,
+          input: { id: mail.threadId, labelId: label }
+        }
+      ];
+      for (const attempt of attempts) {
+        pidgeon.fault(PidgeonTest.route(attempt.method, attempt.path), { status: 200, body: {} });
+        const failure = yield* Effect.promise(() =>
+          call("pidgeon.write", {
+            connection: "support",
+            operation: attempt.operation,
+            input: attempt.input
+          })
+        );
+        assert.deepInclude(failure, {
+          code: "source_unavailable",
+          error: "Pidgeon didn't confirm the change; making it again is safe.",
+          details: { applied: "unknown" }
+        });
+        assert.lengthOf(
+          pidgeon.requests.filter(PidgeonTest.route(attempt.method, attempt.path)),
+          1
+        );
+      }
+      const rows = yield* (yield* RuntimeLog.RuntimeLog).recent({
+        companyId: who.companyId,
+        connectionId: support.id,
+        patchIds: [patchId]
+      });
+      assert.lengthOf(rows, 3);
+      assert.isTrue(rows.every((row) => row.outcome === "unknown"));
+    }).pipe(Effect.scoped)
+  );
+});

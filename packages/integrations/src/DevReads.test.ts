@@ -1377,7 +1377,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           const sql = yield* SqlClient.SqlClient;
           while (
             (yield* sql`SELECT 1 FROM runtime_calls
-              WHERE credential_kind = 'machine' AND resource = 'threads.list' AND outcome = 'pending'`)
+              WHERE credential_kind = 'machine' AND resource = ${encodeRecent(["threads.list"])} AND outcome = 'pending'`)
               .length === 0
           )
             yield* Effect.sleep("10 millis");

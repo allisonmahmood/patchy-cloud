@@ -18,19 +18,6 @@ import * as ConnectionStore from "./ConnectionStore.js";
 import { viewerRecheck, type Target } from "./definition.js";
 
 const isRemoved = Schema.is(Access.ConnectionRemoved);
-const encoders = new WeakMap<
-  WireCodec,
-  (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>
->();
-const encoder = (output: WireCodec) => {
-  let encode = encoders.get(output);
-  if (encode === undefined) {
-    encode = Schema.encodeUnknownEffect(output);
-    encoders.set(output, encode);
-  }
-  return encode;
-};
-
 export interface CallContext {
   readonly companyId: string;
   readonly patchId: string | null;
@@ -51,9 +38,8 @@ export interface Held<C, K, S> extends Admitted<C, K> {
   readonly session: S;
 }
 export interface Row<C, K, S, I, E, R, P = void> {
-  readonly input: WireCodec;
   readonly output: WireCodec;
-  readonly errors: Schema.Top;
+  readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>;
   readonly plan?: (snapshot: ConnectionStore.Metadata, input: I) => Effect.Effect<P, E, R>;
   readonly run: (
     held: Held<C, K, S>,
@@ -83,15 +69,20 @@ export type Rows<W extends IntegrationWire, C, K, S, E, R, Snapshot, Plan = void
         }
       : { readonly simulate?: never });
 };
-export const read = <C, K, S, I, E, R, P = void>(row: Row<C, K, S, I, E, R, P>) => row;
+export const read = <C, K, S, I, E, R, P = void>(
+  row: Omit<Row<C, K, S, I, E, R, P>, "encode">
+): Row<C, K, S, I, E, R, P> => {
+  const encode = Schema.encodeUnknownEffect(row.output);
+  return { ...row, encode };
+};
 export const write = <C, K, S, I, E, R, Snapshot, P = void>(
-  row: Row<C, K, S, I, E, R, P> & {
+  row: Omit<Row<C, K, S, I, E, R, P>, "encode"> & {
     readonly simulate: (
       snapshot: Snapshot,
       input: I
     ) => Effect.Effect<unknown, E, Cryptography.Cryptography>;
   }
-) => row;
+) => ({ ...read(row), simulate: row.simulate });
 
 export interface Integration<
   W extends IntegrationWire,
@@ -174,8 +165,7 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   const load = Effect.gen(function* () {
     const found = yield* store.get(target.companyId, target.connection.id).pipe(
       Effect.catchTags({
-        ConnectionNotFound: () => Effect.fail(new Access.ConnectionRemoved(fields)),
-        ConnectionStorageFailed: (cause) => Effect.fail(new Runtime.SourceUnavailable({ cause }))
+        ConnectionNotFound: () => Effect.fail(new Access.ConnectionRemoved(fields))
       }),
       Effect.mapError((error) =>
         isRemoved(error) ? error : new Runtime.SourceUnavailable({ cause: error })
@@ -240,9 +230,9 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
       row.run(held, input, context, planned as Plan).pipe(
         Effect.mapError(row.failure),
         Effect.flatMap((value) =>
-          encoder(row.output)(value).pipe(
-            Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
-          )
+          row
+            .encode(value)
+            .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })))
         )
       )
     )
@@ -359,7 +349,7 @@ export const handlers = <
         access: wire.access,
         argsLimitId: wire.argsLimitId as RuntimeBodyLimitId,
         input: wire.guest,
-        output: row.output,
+        output: Schema.Unknown,
         resource: (args) => encodeRecent(row.recent.parts(args)),
         rowCount: row.recent.rows,
         ...(row.recent.sql === undefined ? {} : { sql: row.recent.sql }),
