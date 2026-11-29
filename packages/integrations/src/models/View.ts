@@ -28,6 +28,7 @@ import {
   table,
   type Template
 } from "@patchy/core";
+import type { ModelRoleKind } from "@patchy/api";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as View from "../ConnectionsView.js";
 import * as Fields from "../Fields.js";
@@ -66,11 +67,14 @@ export interface Records {
 }
 
 /**
- * The models a role's dialog suggests, read from its provider as the dialog opened: advice, which
- * never refuses anything.
+ * The models a role's dialog suggests, read from its provider as the dialog opened, each with the
+ * kinds of role it was listed for: advice, which never refuses anything.
  */
 export interface Suggestions {
-  readonly models: ReadonlyArray<string>;
+  readonly models: ReadonlyArray<{
+    readonly id: string;
+    readonly kinds: ReadonlyArray<ModelRoleKind>;
+  }>;
 }
 
 /** What a dialog's form holds after a refused or warned submit, drawn again as it was sent. */
@@ -527,6 +531,9 @@ const modelField = (spec: {
     .join(" ");
   const error = Fields.errorAt("model", spec.notice);
   const suggested = spec.models?.models ?? [];
+  // Offered for more than one kind, as Add role is before its kind is chosen, each model says
+  // which it was listed for in its native label: the page has no script to follow the choice.
+  const labelled = new Set(suggested.flatMap((model) => model.kinds)).size > 1;
   return `${field({
     id: "role-model",
     label: words.label,
@@ -548,7 +555,14 @@ const modelField = (spec: {
     suggested.length === 0
       ? ""
       : `<datalist id="role-model-suggestions">${suggested
-          .map((model) => `<option value="${escapeAttribute(model)}"></option>`)
+          .map(
+            (model) =>
+              `<option value="${escapeAttribute(model.id)}"${
+                labelled
+                  ? ` label="${escapeAttribute(model.kinds.map(ProviderPage.kindLabel).join(", "))}"`
+                  : ""
+              }></option>`
+          )
           .join("")}</datalist>`
   }`;
 };

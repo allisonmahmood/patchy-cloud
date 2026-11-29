@@ -262,9 +262,11 @@ Bedrock provider, `https://bedrock-runtime.<region>.amazonaws.com/model/<model>/
 region its admin chose, and `https://openrouter.ai` (`/api/v1/chat/completions` and
 `/api/alpha/decisions`), so a host's egress needs those addresses, Azure's for any resource under
 `openai.azure.com`. The Models page's key checks and a role's suggestions add free reads at the
-same hosts: OpenAI's and Anthropic's `GET /v1/models`, a resource's `GET /openai/v1/models`, Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`
-at the region's control plane, and OpenRouter's `GET /api/v1/key` and
-`GET /api/v1/models/user`. Each is bounded per company per host replica,
+same hosts, OpenAI's and Anthropic's `GET /v1/models`, a resource's `GET /openai/v1/models`, and
+OpenRouter's `GET /api/v1/key` and `GET /api/v1/models/user`, and one at a host calls never use:
+Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`, its control plane, not
+`bedrock-runtime`. Egress that allows only the runtime host refuses Bedrock's key checks and
+suggestions. Each is bounded per company per host replica,
 `models.checks.perMinute` for an admin's key checks and `models.suggestions.perMinute` for
 suggestions. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
 test server to a loopback port nothing listens on (DEVELOPMENT's fake provider).

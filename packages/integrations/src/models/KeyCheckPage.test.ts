@@ -252,8 +252,9 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         yield* promote;
         const store = yield* ConnectionStore.ConnectionStore;
         assert.lengthOf(yield* store.providers(who.companyId), 1);
-        // OpenRouter's Add role reads its text models, then its decision models: demoted while
-        // the first is held, the second is never sent, and nothing is drawn.
+        // OpenRouter's Add role reads its decision models, then its text models, in the order it
+        // offers the kinds: demoted while the first is held, the second is never sent, and
+        // nothing is drawn.
         const router = yield* store.connectProvider({
           ...who,
           provider: "openrouter",
@@ -267,6 +268,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         assert.strictEqual(opened.status, 404);
         assert.notInclude(opened.html, "<datalist");
         assert.lengthOf(fake.entries, before + 1);
+        assert.include(fake.entries[before]?.path, "output_modalities=decisions");
       })
   );
 
@@ -407,6 +409,94 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
           "<datalist"
         );
         assert.lengthOf(fake.entries, read);
+      })
+  );
+
+  it.effect(
+    "each kind is offered its own models: labelled by kind in Add role, alone in Edit",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, openai, fake } = yield* setup("key-kinds");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: Redacted.make("sk-or-v1-kinds")
+        });
+        /** The suggestions a dialog drew, each with its label where it has one. */
+        const offered = (html: string): ReadonlyArray<string> => {
+          const list = /<datalist id="role-model-suggestions">(.*?)<\/datalist>/.exec(html)?.[1];
+          // The Model input names the list it draws, wherever there is one.
+          if (list !== undefined)
+            assert.match(html, /id="role-model"[^>]*list="role-model-suggestions"/);
+          return [
+            ...(list ?? "").matchAll(/<option value="([^"]*)"(?: label="([^"]*)")?><\/option>/g)
+          ].map(([, id = "", label]) => (label === undefined ? id : `${id} · ${label}`));
+        };
+        // Add role, its kind not chosen yet: each model says which kind it was listed for, the
+        // capability table's beside those the key's own list gave.
+        assert.deepStrictEqual(
+          offered((yield* Pages.read(dialog(router.id, "add-role"), owner.user)).html),
+          [
+            "typesafe/jev-1.14 · Decision",
+            "openai/gpt-5-mini · Text",
+            "anthropic/claude-haiku-5-5 · Text"
+          ]
+        );
+        assert.deepStrictEqual(
+          offered((yield* Pages.read(dialog(openai.id, "add-role"), owner.user)).html),
+          [
+            "gpt-6-luna · Decision, Text",
+            "gpt-5 · Text",
+            "gpt-5-mini · Text",
+            "gpt-5-nano · Text",
+            "text-embedding-3-small · Text"
+          ]
+        );
+        // Its redraw after a refusal asks no provider, so offers neither kind.
+        const read = fake.entries.length;
+        for (const provider of [router, openai]) {
+          const redrawn = yield* post(record(provider.id, "add-role"), owner, {
+            handle: "Not A Name",
+            kind: "text",
+            description: "",
+            model: "gpt-5-mini",
+            audience: "company"
+          });
+          assert.strictEqual(redrawn.status, 400, provider.integration);
+          assert.deepStrictEqual(offered(redrawn.html), [], provider.integration);
+        }
+        assert.lengthOf(fake.entries, read);
+        // Edit, its kind fixed: only that kind's models, with no label.
+        for (const [providerId, kind, model, models] of [
+          [router.id, "decision", "typesafe/jev-1.14", ["typesafe/jev-1.14"]],
+          [
+            router.id,
+            "text",
+            "openai/gpt-5-mini",
+            ["openai/gpt-5-mini", "anthropic/claude-haiku-5-5"]
+          ],
+          [openai.id, "decision", "gpt-6-luna", ["gpt-6-luna"]],
+          [
+            openai.id,
+            "text",
+            "gpt-5-mini",
+            ["gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-6-luna", "text-embedding-3-small"]
+          ]
+        ] as const) {
+          const role = yield* store.createRole({
+            ...who,
+            handle: `${kind}-${model.replaceAll(/[^a-z0-9]+/g, "-")}`,
+            kind,
+            description: "",
+            providerId,
+            model
+          });
+          assert.deepStrictEqual(
+            offered((yield* Pages.read(dialog(role.id, "edit"), owner.user)).html),
+            models,
+            `${kind} ${model}`
+          );
+        }
       })
   );
 });

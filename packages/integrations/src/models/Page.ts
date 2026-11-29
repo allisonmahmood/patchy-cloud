@@ -200,7 +200,8 @@ const checkTyped = Effect.fn("ModelsPage.checkTyped")(function* (
  * where it gives a list. Each read spends one from the suggestions bucket; a spent bucket, or a
  * read that fails or runs past `Check.SUGGEST_MS`, suggests nothing, and nothing is unsealed or
  * counted where nothing is sent. After each read the viewer's authority is read again, so someone
- * no longer an admin starts no second read and is drawn nothing.
+ * no longer an admin starts no second read and is drawn nothing. Each model keeps the kinds it
+ * was listed for, so a dialog offering more than one kind can say which.
  */
 const suggestions = Effect.fn("ModelsPage.suggestions")(function* (
   viewer: RequireSession.Viewer["Service"],
@@ -209,21 +210,26 @@ const suggestions = Effect.fn("ModelsPage.suggestions")(function* (
 ) {
   const source = yield* ModelsSource.Source;
   const store = yield* ConnectionStore.ConnectionStore;
-  const models: Array<string> = [];
+  const models = new Map<string, Array<ModelRoleKind>>();
+  const add = (kind: ModelRoleKind, ids: ReadonlyArray<string>) => {
+    for (const id of ids) models.set(id, [...(models.get(id) ?? []), kind]);
+  };
   for (const kind of kinds) {
     const fixed = Models.listedModels(provider.integration, kind);
-    if (fixed !== undefined) models.push(...fixed);
+    if (fixed !== undefined) add(kind, fixed);
     else if (
       Check.suggested[provider.integration].includes(kind) &&
       (yield* spend(viewer, "models.suggestions.perMinute")) === undefined
     ) {
       const key = yield* store.providerKey(viewer.company.id, provider.id);
-      models.push(...(yield* source.models(provider.integration, key.credentials, kind)));
+      add(kind, yield* source.models(provider.integration, key.credentials, kind));
       // Authority read again after each wait, before another read starts or anything is drawn.
       yield* store.stillAdmin(viewer.company.id, viewer.user.id);
     }
   }
-  return { models: Check.listed(models) } satisfies ModelsView.Suggestions;
+  return {
+    models: [...models].slice(0, Check.LISTED).map(([id, listedFor]) => ({ id, kinds: listedFor }))
+  } satisfies ModelsView.Suggestions;
 });
 
 /** The field each refusal is about, where a Models form has one. */
@@ -405,10 +411,11 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
           // A role on a provider that can't serve it here, such as one this server doesn't
           // know, carries neither provider nor model into the form: the admin chooses both.
           const mapped = mappedHere(records, current);
-          // Suggestions from the provider the form names, as it opened or was sent back.
+          // Opened afresh, it suggests the role's own kind from the provider it is on; a
+          // refused save's redraw suggests nothing, asking no provider again.
           const naming = records.providers.find(
             (item) =>
-              item.id === (form.submitted?.providerId ?? current.role.providerId) &&
+              item.id === current.role.providerId &&
               Models.serves(item.integration, current.role.kind)
           );
           return ModelsView.editRole({
