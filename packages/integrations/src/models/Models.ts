@@ -6,6 +6,7 @@
  */
 import { type Integration, integrations, type ModelRoleKind } from "@patchy/api";
 import * as Config from "effect/Config";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 
@@ -185,3 +186,11 @@ export const azureCredentials = (value: AzureCredentials): Redacted.Redacted<str
 /** Sealed Azure OpenAI credentials as they read, or none when they aren't. */
 export const readAzureCredentials = (sealed: Redacted.Redacted<string>) =>
   decodeAzure(Redacted.value(sealed));
+
+/**
+ * Whether `credentials` are ones `provider` takes, before they are kept: Azure OpenAI's name a
+ * resource as Azure does, with a key. OpenAI's and Anthropic's are a key, read only by the
+ * provider.
+ */
+export const takes = (provider: Provider, credentials: Redacted.Redacted<string>): boolean =>
+  provider !== "azure-openai" || Option.isSome(readAzureCredentials(credentials));
