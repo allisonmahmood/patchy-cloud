@@ -17,7 +17,7 @@ The implementation paired with a wire row: planning against the declaration's sn
 _Avoid_: hook, callback registry
 
 **Call envelope**:
-`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Attio, PostHog, GitHub, IMAP and Postgres use it. Published input drops the declared alias before reaching the row.
+`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Attio, PostHog, GitHub, IMAP and Postgres use it. Published input drops the declared alias before reaching the row.
 _Avoid_: provider runner, transport
 
 **Place**:
@@ -33,7 +33,7 @@ The write dispatch marker around the one request that changes the outside system
 _Avoid_: retry, idempotency (the send ledger's guarantee)
 
 **Applied**:
-`details.applied` on every failed integration write: `false` means nothing changed; `"unknown"` means the write may have applied, including an earlier attempt with the same draft key. The sticky `uncertain` marker is set before recovering an earlier possibly sent request. Provider codes, details and recovery instructions remain the integration's.
+`details.applied` on every failed integration write: `false` means nothing changed; `"unknown"` means the write may have applied, including an earlier attempt with the same draft key. The sticky `uncertain` marker is set before recovering an earlier possibly sent request, and before anything can refuse a send whose draft key's row shows the same email may have left. Provider codes, details and recovery instructions remain the integration's.
 _Avoid_: success (successful results keep their existing shape), sent (model calls' separate contract)
 
 **Recent calls parts**:

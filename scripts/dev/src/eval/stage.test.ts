@@ -6,7 +6,7 @@ import { describe, expect } from "vitest";
 import { loadScenario, type Scenario } from "../scenario.js";
 import { GRADER_AGENT } from "./agent.js";
 import { failedCalls, pickTarget, publishedCheck } from "./grade.js";
-import { patchKey, recordStaged, sourceName, type StagedPatch } from "./stage.js";
+import { patchKey, recordStaged, sourceName, type StagedPatch, unstageable } from "./stage.js";
 import { visibleRepos } from "./task.js";
 import { TASKS } from "./tasks/index.js";
 
@@ -178,6 +178,17 @@ describe("the graded target", () => {
 });
 
 it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer))("the suite", (it) => {
+  it.effect(
+    "can't stage a scenario patch that declares connections, so model-role tasks name model-roles",
+    () =>
+      Effect.gen(function* () {
+        expect(unstageable((yield* loadScenario(repo, "models")).scenario)).toBe("request-triage");
+        const { scenario } = yield* loadScenario(repo, "model-roles");
+        expect(unstageable(scenario)).toBeUndefined();
+        expect(scenario.models?.map((role) => role.handle)).toEqual(["triage", "writer"]);
+      })
+  );
+
   it.effect("names patches and people its scenarios have, and nothing a run can't stage", () =>
     Effect.gen(function* () {
       for (const task of TASKS) {
@@ -186,6 +197,7 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer))("the suite", (it)
         if ("existing" in task.target) expect(keys, task.id).toContain(task.target.existing);
         for (const key of visibleRepos(task)) expect(keys, task.id).toContain(key);
         expect(scenario.connections ?? [], task.id).toEqual([]);
+        expect(unstageable(scenario), task.id).toBeUndefined();
         const people = scenario.people
           .filter((person) => person.company === undefined)
           .map((person) => person.key);

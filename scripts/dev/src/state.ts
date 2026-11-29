@@ -23,6 +23,11 @@ export const layout = (plan: Plan, path: Path.Path) => ({
 
 /** Starts the supervisor's `[dev]` line in `dev.log` that says why it stopped. */
 export const FAILED = "error: ";
+/** What the supervisor's `[dev]` line naming its fake model provider starts with; `sideFake` reads it. */
+export const FAKE_PROVIDER = "fake model provider ";
+/** A `dev.log` line as the supervisor writes every service's: when, whose, what. */
+export const logLine = (at: string, service: string, line: string) =>
+  `${at} [${service}] ${line}\n`;
 
 /**
  * What the supervisor with this pid logged as the reason it stopped: the last
@@ -30,6 +35,20 @@ export const FAILED = "error: ";
  * another run's failure is never reported for this one. `start` prints it when
  * the supervisor exits before the server is healthy.
  */
+/**
+ * The part of a `dev.log` the supervisor with `pid` wrote, from its start line to the next start,
+ * or the last supervisor's when `pid` is unknown: the log is appended to across restarts.
+ */
+export const sectionOf = (log: string, pid: number | undefined) => {
+  const start =
+    pid === undefined
+      ? log.lastIndexOf("[dev] supervisor pid=")
+      : log.lastIndexOf(`[dev] supervisor pid=${pid} `);
+  if (start === -1) return "";
+  const next = log.indexOf("[dev] supervisor pid=", start + 1);
+  return log.slice(start, next === -1 ? undefined : next);
+};
+
 export const failureOf = (log: string, pid: number) => {
   const start = log.lastIndexOf(`[dev] supervisor pid=${pid} `);
   if (start === -1) return undefined;

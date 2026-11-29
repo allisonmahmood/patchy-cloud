@@ -1,5 +1,12 @@
 import { assert, it } from "@effect/vitest";
-import { CURRENT_RELEASE, WIRE_VERSION, encodeRecent, decodeRecent } from "@patchy/api";
+import {
+  CURRENT_RELEASE,
+  WIRE_VERSION,
+  encodeRecent,
+  decodeRecent,
+  pidgeonWire,
+  type PidgeonSnapshot
+} from "@patchy/api";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Directory, Teams } from "@patchy/companies";
 import { NodeCryptography, Cryptography } from "@patchy/core";
@@ -586,6 +593,67 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
         .pipe(Effect.provideService(Binding.Binding, binding(send)));
       assert.strictEqual(answer, "42");
       assert.lengthOf(pidgeon.requests, 0);
+    })
+  );
+
+  it.effect("published rows decode a transforming input codec exactly once", () =>
+    Effect.gen(function* () {
+      const { pidgeon, store, send } = yield* setup();
+      const source = yield* Source.Source.pipe(Effect.provide(pidgeon.layer));
+      const cryptography = yield* Cryptography.Cryptography;
+      const input = Schema.Struct({
+        operation: Schema.Literal("labels.list"),
+        input: Schema.Struct({ limit: Schema.NumberFromString })
+      });
+      const read = pidgeonWire.operations.read;
+      const wire = {
+        ...pidgeonWire,
+        operations: {
+          ...pidgeonWire.operations,
+          read: {
+            ...read,
+            input,
+            guest: Schema.Struct({ connection: Schema.String, ...input.fields })
+          }
+        }
+      };
+      const seen: Array<unknown> = [];
+      const definition: Call.Integration<
+        typeof wire,
+        Operations.Connection,
+        Source.Credentials,
+        Operations.Sender,
+        Operations.Failure,
+        Operations.Needs,
+        Source.Source,
+        PidgeonSnapshot
+      > = {
+        ...Operations.callDefinition,
+        wire,
+        operations: {
+          ...Operations.operations,
+          read: Call.read({
+            output: Schema.Json,
+            run: (_held, args) => Effect.sync(() => seen.push(args)).pipe(Effect.as({})),
+            failure: Operations.operations.read.failure,
+            recent: Operations.operations.read.recent
+          })
+        }
+      };
+      const built = Call.handlers(
+        definition,
+        (effect) =>
+          effect.pipe(
+            Effect.provideService(Source.Source, source),
+            Effect.provideService(ConnectionStore.ConnectionStore, store),
+            Effect.provideService(Cryptography.Cryptography, cryptography)
+          ),
+        () => new Operations.ConnectionNotDeclared({})
+      );
+      yield* built["pidgeon.read"]
+        .run({ connection: "inbox", operation: "labels.list", input: { limit: "7" } })
+        .pipe(Effect.provideService(Binding.Binding, binding(send)));
+      assert.deepStrictEqual(seen, [{ operation: "labels.list", input: { limit: 7 } }]);
     })
   );
 
