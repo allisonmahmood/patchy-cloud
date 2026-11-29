@@ -1,4 +1,4 @@
-import { liveDevRows, encodeRecent } from "@patchy/api";
+import { liveDevRows, encodeRecent, pidgeonWire } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
 // @effect-diagnostics nodeBuiltinImport:off -- A stub answers on a real socket, as a proxy would.
 import { createHash } from "node:crypto";
@@ -40,12 +40,14 @@ import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as CredentialKeys from "./CredentialKeys.js";
 import * as DevDoor from "./DevDoor.js";
+import * as Call from "./Call.js";
 import * as DevHandlers from "./DevHandlers.js";
 import * as DevReads from "./DevReads.js";
 import * as AttioDev from "./attio/Dev.js";
 import * as GithubDev from "./github/Dev.js";
 import * as PidgeonDev from "./pidgeon/Dev.js";
 import * as PidgeonOperations from "./pidgeon/Operations.js";
+import type * as PidgeonSource from "./pidgeon/Source.js";
 import * as PostgresSource from "./postgres/Source.js";
 import * as ImapDev from "./imap/Dev.js";
 import * as ImapSessions from "./imap/Sessions.js";
@@ -1391,6 +1393,68 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             Effect.provideService(Binding.Binding, local(desks, yield* Clock.currentTimeMillis))
           );
         assert.deepStrictEqual(seen, [{ operation: "threads.update", input }]);
+      })
+    );
+
+    it.effect("a simulated write decodes a transforming input codec exactly once", () =>
+      Effect.gen(function* () {
+        const seen: unknown[] = [];
+        const definition = PidgeonOperations.callDefinition;
+        const input = Schema.Struct({
+          operation: Schema.Literal("threads.update"),
+          input: Schema.Struct({ id: Schema.String, status: Schema.Literal("waiting") }),
+          attempt: Schema.NumberFromString
+        });
+        const wire = {
+          ...pidgeonWire,
+          operations: {
+            ...pidgeonWire.operations,
+            write: {
+              ...pidgeonWire.operations.write,
+              input,
+              guest: Schema.Struct({ connection: Schema.String, ...input.fields })
+            }
+          }
+        };
+        const transforming: Call.Integration<
+          typeof wire,
+          PidgeonOperations.Connection,
+          PidgeonSource.Credentials,
+          PidgeonOperations.Sender,
+          PidgeonOperations.Failure,
+          PidgeonOperations.Needs,
+          PidgeonSource.Source,
+          PidgeonSnapshot
+        > = {
+          ...definition,
+          wire,
+          operations: {
+            ...definition.operations,
+            write: Call.write({
+              output: Schema.Json,
+              run: () => Effect.die("A dev write is only simulated."),
+              failure: definition.operations.write.failure,
+              recent: definition.operations.write.recent,
+              simulate: (_snapshot, args) => Effect.sync(() => seen.push(args)).pipe(Effect.as({}))
+            })
+          }
+        };
+        const handlers = yield* DevHandlers.handlers(transforming, {
+          instance: { apiUrl: yield* origin, token: Option.none() },
+          connections: {
+            support: { declaration: desks.support, snapshot: snapshot(support.email, "send") }
+          },
+          writable: (found) => found.access === "send",
+          notDeclared: () => new PidgeonOperations.ConnectionNotDeclared({}),
+          simulated: () => Effect.void
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+        const update = { id: "thr_1", status: "waiting" };
+        yield* handlers["pidgeon.write"]
+          .run({ connection: "support", operation: "threads.update", input: update, attempt: "2" })
+          .pipe(
+            Effect.provideService(Binding.Binding, local(desks, yield* Clock.currentTimeMillis))
+          );
+        assert.deepStrictEqual(seen, [{ operation: "threads.update", input: update, attempt: 2 }]);
       })
     );
 
