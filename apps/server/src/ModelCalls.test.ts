@@ -176,7 +176,7 @@ const ask = action({
     return await one(ctx, args.call, args.input);
   }
 });
-export default createGuest({ demo: { ask, go } }, [], {}, [], [], [], [], { triage: "decision", writer: "text" });`,
+export default createGuest({ demo: { ask, go } }, [], {}, {}, { triage: "decision", writer: "text" });`,
       resolveDir: new URL("../../../packages/patchy", import.meta.url).pathname,
       sourcefile: "model-calls-fixture.ts"
     },
