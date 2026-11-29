@@ -138,6 +138,58 @@ it.layer(
       }).pipe(Effect.scoped)
   );
 
+  it.effect(
+    "marked writes refused by the listener retain applied false and exact relay evidence",
+    () =>
+      Effect.gen(function* () {
+        const capabilities = yield* InvocationCapabilities.make;
+        const gateway = yield* CallbackGateway.make({
+          "pidgeon.write": {
+            kind: "integration",
+            access: "write",
+            argsLimitId: "runtime.pidgeon.bytes",
+            run: () => Effect.die("The listener must refuse before entering the write")
+          }
+        }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
+        const listener = yield* CallbackGatewayApi.listen().pipe(
+          Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+          Effect.provideService(CallbackGateway.CallbackGateway, gateway)
+        );
+        const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+        capabilities.chargeCallback(capability);
+        const refused = yield* fetchJson(listener.url, {
+          method: "POST",
+          headers: {
+            ...headers(capability),
+            "content-type": "application/json",
+            "x-patchy-write-call": "pidgeon.write"
+          },
+          body: JSON.stringify({ op: "pidgeon.write", args: {} })
+        });
+        assert.deepInclude(refused, {
+          ok: false,
+          limitId: "tier2.callbacks.count",
+          details: { applied: false }
+        });
+        assert.strictEqual(capability.refusals.length, 1);
+        assert.deepStrictEqual(capability.refusals[0]?.failure, refused);
+        assert.strictEqual(capability.refusals[0]?.operation, "pidgeon.write");
+        const unauthorized = yield* fetchJson(listener.url, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-patchy-write-call": "pidgeon.write" },
+          body: JSON.stringify({ op: "pidgeon.write", args: {} })
+        });
+        assert.deepInclude(unauthorized, {
+          ok: false,
+          code: "access_denied",
+          details: { applied: false }
+        });
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(ContractLimits.overrides, { "tier2.callbacks.count": 1 })
+      )
+  );
+
   it.effect("the private listener adopts an upload over JSON without a byte body", () =>
     Effect.gen(function* () {
       const capabilities = yield* InvocationCapabilities.make;
@@ -675,7 +727,8 @@ it.layer(
         Effect.provideService(CallbackGateway.CallbackGateway, {
           callback: () => Effect.succeed({ ok: true, value: null }),
           admitModelCall: () => Effect.die("no model call reaches this listener"),
-          refuseModelCall: () => Effect.die("no model call reaches this listener")
+          refuseModelCall: () => Effect.die("no model call reaches this listener"),
+          refuseWriteCall: () => Effect.die("no write call reaches this listener")
         }),
         Effect.provide(InvocationCapabilities.layer)
       )

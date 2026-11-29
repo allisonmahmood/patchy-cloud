@@ -137,6 +137,14 @@ export const make = Effect.gen(function* () {
     // once it is read.
     const marked = request.headers["x-patchy-model-call"];
     const modelCall = isModelCall(marked) ? marked : undefined;
+    const writeMark = request.headers["x-patchy-write-call"];
+    const writeCall = GuestProtocol.writeOperations.find((op) => op === writeMark);
+    const beforeGateway = (failure: RuntimeFailure): RuntimeFailure => {
+      const reply = said(modelCall, failure);
+      return writeCall === undefined
+        ? reply
+        : { ...reply, details: { ...reply.details, applied: false } };
+    };
     /**
      * An answer given before the body is read. A model call's connection closes after it, so its
      * arguments, up to a mebibyte still arriving or never sent, are neither drained nor waited
@@ -147,11 +155,11 @@ export const make = Effect.gen(function* () {
         ? Effect.succeed(json(reply))
         : Effect.as(closeAfterAnswer, json(reply));
     if (request.method !== "POST" || request.url.split("?")[0] !== "/callback")
-      return yield* unread(said(modelCall, invalid));
+      return yield* unread(beforeGateway(invalid));
     const authorization = request.headers.authorization ?? "";
     if (!authorization.startsWith("Bearer "))
       return yield* unread(
-        said(modelCall, {
+        beforeGateway({
           ok: false,
           source: "patchy",
           code: "access_denied",
@@ -166,24 +174,20 @@ export const make = Effect.gen(function* () {
         processGeneration: request.headers["x-patchy-process-generation"]
       })
     );
-    if (identity._tag === "Failure") return yield* unread(said(modelCall, invalid));
+    if (identity._tag === "Failure") return yield* unread(beforeGateway(invalid));
     const resolved = yield* Effect.result(capabilities.resolve(token, identity.success));
-    if (resolved._tag === "Failure")
-      return yield* unread(said(modelCall, resolved.failure.failure));
+    if (resolved._tag === "Failure") return yield* unread(beforeGateway(resolved.failure.failure));
     const capability = resolved.success;
     // A marked call's refusals are kept once, said unsent, by the gateway; others as they were.
-    const stored = modelCall === undefined;
+    const stored = modelCall === undefined && writeCall === undefined;
     const refuse = (failure: RuntimeFailure, status: number) =>
-      modelCall === undefined
-        ? Effect.succeed(capabilities.rememberRefusal(capability, failure, status))
-        : gateway.refuseModelCall(capability, modelCall, failure, status);
+      writeCall !== undefined
+        ? gateway.refuseWriteCall(capability, writeCall, failure, status)
+        : modelCall === undefined
+          ? Effect.succeed(capabilities.rememberRefusal(capability, failure, status))
+          : gateway.refuseModelCall(capability, modelCall, failure, status);
     const countRefusal = capabilities.chargeCallback(capability, { stored });
-    if (countRefusal !== undefined)
-      return yield* unread(
-        modelCall === undefined
-          ? countRefusal
-          : yield* gateway.refuseModelCall(capability, modelCall, countRefusal, 429)
-      );
+    if (countRefusal !== undefined) return yield* unread(yield* refuse(countRefusal, 429));
     // A marked call is counted as one of its action's model call attempts and takes one of its
     // places for running ones before it is read, so a fifth is refused before it costs a read,
     // and one refused here still counts toward the action's attempts.
@@ -289,6 +293,7 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((callback) =>
           gateway.callback(token, identity.success, callback, {
             modelCall: marked,
+            writeCall: writeMark,
             ...(place === undefined ? {} : { place })
           })
         ),
@@ -307,9 +312,7 @@ export const make = Effect.gen(function* () {
               413
             ),
           CallbackBudgetExceeded: (error) =>
-            modelCall === undefined
-              ? Effect.succeed(error.failure)
-              : gateway.refuseModelCall(capability, modelCall, error.failure, 429)
+            stored ? Effect.succeed(error.failure) : refuse(error.failure, 429)
         }),
         // The place goes back with the request unless the call's work took it over.
         Effect.ensuring(Effect.sync(() => place?.release()))

@@ -160,7 +160,8 @@ it.live(
               return yield* gateway.callback(token, attempt, input, charged);
             }),
           admitModelCall: gateway.admitModelCall,
-          refuseModelCall: gateway.refuseModelCall
+          refuseModelCall: gateway.refuseModelCall,
+          refuseWriteCall: gateway.refuseWriteCall
         })
       );
       const source = yield* Effect.promise(

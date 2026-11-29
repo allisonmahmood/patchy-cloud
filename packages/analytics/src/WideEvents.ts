@@ -336,6 +336,14 @@ const modelFields = {
   outputTokens: Schema.optionalKey(Schema.NullOr(Schema.Number))
 };
 
+const integrationFields = {
+  integration: Schema.optionalKey(Schema.String),
+  operation: Schema.optionalKey(Schema.String),
+  access: Schema.optionalKey(Schema.Literals(["read", "write"])),
+  placeWaitMs: Schema.optionalKey(Schema.Number),
+  applied: Schema.optionalKey(Schema.Union([Schema.Literal(false), Schema.Literal("unknown")]))
+};
+
 /** Enrichment is local to the current event. Each emitter retains only its own fields. */
 export const EventFields = Schema.Struct({
   ...attribution,
@@ -355,7 +363,8 @@ export const EventFields = Schema.Struct({
   ...bindingMetrics,
   ...keepaliveMetrics,
   ...prewarmMetrics,
-  ...modelFields
+  ...modelFields,
+  ...integrationFields
 });
 export type EventFields = typeof EventFields.Type;
 
@@ -468,6 +477,17 @@ export const ModelEvent = Schema.Struct({
   ...modelFields
 });
 export type ModelEvent = typeof ModelEvent.Type;
+export const IntegrationEvent = Schema.Struct({
+  ...common,
+  type: Schema.Literal("integration"),
+  companyId: attribution.companyId,
+  patchId: attribution.patchId,
+  versionId: attribution.versionId,
+  viewerId: attribution.viewerId,
+  door: Schema.optionalKey(Schema.Literals(["published", "dev"])),
+  ...integrationFields
+});
+export type IntegrationEvent = typeof IntegrationEvent.Type;
 export const WideEvent = Schema.Union([
   RequestEvent,
   RerunEvent,
@@ -476,7 +496,8 @@ export const WideEvent = Schema.Union([
   BindingEvent,
   KeepaliveEvent,
   PrewarmEvent,
-  ModelEvent
+  ModelEvent,
+  IntegrationEvent
 ]);
 export type WideEvent = typeof WideEvent.Type;
 
@@ -613,7 +634,8 @@ const schemas = {
   binding: BindingEvent,
   keepalive: KeepaliveEvent,
   prewarm: PrewarmEvent,
-  model: ModelEvent
+  model: ModelEvent,
+  integration: IntegrationEvent
 };
 const bestEffort = (work: Effect.Effect<void>) =>
   work.pipe(
