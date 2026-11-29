@@ -54,6 +54,7 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import * as Operations from "./Operations.js";
+import type * as Source from "./Source.js";
 
 const decodeCall = Schema.decodeUnknownEffect(Schema.fromJsonString(DevModelCall), {
   onExcessProperty: "error"
@@ -234,25 +235,31 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
       correlationId: string
     ) {
       const named = { correlationId, operation: input.op } as const;
+      // The call's own record: the model it was for and what the provider counted, for its row.
+      const dispatch: Source.Attempt = { sent: false };
       const result = yield* Effect.exit(
-        dev(input, {
-          companyId: identity.company.id,
-          builder: {
-            userId: identity.user.id,
-            // Read in the same snapshot as the role and the provider's key, never stamped.
-            credential: tokens.valid({
-              id: identity.machine.id,
+        dev(
+          input,
+          {
+            companyId: identity.company.id,
+            builder: {
               userId: identity.user.id,
-              companyId: identity.company.id
-            })
+              // Read in the same snapshot as the role and the provider's key, never stamped.
+              credential: tokens.valid({
+                id: identity.machine.id,
+                userId: identity.user.id,
+                companyId: identity.company.id
+              })
+            },
+            guest: false,
+            authorityFirst: true,
+            // The token is read again with the role, not apart from it.
+            reauthorize: Effect.succeed({ guest: false }),
+            admit: today(identity.company.id, identity.user.id),
+            deadline
           },
-          guest: false,
-          authorityFirst: true,
-          // The token is read again with the role, not apart from it.
-          reauthorize: Effect.succeed({ guest: false }),
-          admit: today(identity.company.id, identity.user.id),
-          deadline
-        })
+          dispatch
+        )
       );
       if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
         return yield* Effect.failCause(result.cause);
@@ -283,7 +290,10 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devModels", (handlers) =>
           outcome: "body" in settled ? "success" : "failure",
           outcomeCode: "body" in settled ? null : settled.failure.code,
           durationMs: (yield* Clock.currentTimeMillis) - receivedAt,
-          rowCount: null
+          rowCount: null,
+          model: dispatch.model ?? null,
+          inputTokens: dispatch.usage?.inputTokens ?? null,
+          outputTokens: dispatch.usage?.outputTokens ?? null
         })
       );
       // Whatever the call did, its record couldn't be finished: its outcome is unknown.

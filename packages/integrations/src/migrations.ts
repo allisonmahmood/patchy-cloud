@@ -238,5 +238,28 @@ export const migrations: Migrations = {
     )`,
     `CREATE INDEX model_key_checks_company ON model_key_checks(company_id)`,
     `SET LOCAL lock_timeout TO DEFAULT`
+  ),
+  // Each model role's calls for one UTC day by the database's clock, as the Models page shows a
+  // role's last seven: every attempt Patchy recorded, those that returned no answer, and the
+  // tokens providers counted, null until one says. Never what was sent or what came back. A
+  // role's first call of a day drops its days older than the page shows, and its rows go with
+  // the role. A new table the release before this one never reads; a rollback leaves it unread.
+  //
+  // Its foreign key takes a lock on `connections` that blocks its writes, so, as
+  // `0045_model_roles` does, the step gives up after three seconds behind a long transaction.
+  "0051_model_role_days": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `CREATE TABLE model_role_days (
+      company_id TEXT NOT NULL,
+      role_id TEXT NOT NULL,
+      day DATE NOT NULL,
+      calls INTEGER NOT NULL CHECK (calls > 0),
+      failures INTEGER NOT NULL CHECK (failures >= 0 AND failures <= calls),
+      input_tokens BIGINT CHECK (input_tokens >= 0),
+      output_tokens BIGINT CHECK (output_tokens >= 0),
+      PRIMARY KEY (company_id, role_id, day),
+      FOREIGN KEY (company_id, role_id) REFERENCES connections(company_id, id) ON DELETE CASCADE
+    )`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };

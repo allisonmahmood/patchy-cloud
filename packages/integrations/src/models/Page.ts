@@ -1,9 +1,10 @@
 import { Analytics } from "@patchy/analytics";
 import { ModelRoleKind } from "@patchy/api";
 import type { RequireSession } from "@patchy/auth";
-import { Companies, Teams } from "@patchy/companies";
+import { Companies, Teams, type Users } from "@patchy/companies";
 import { idFor } from "@patchy/core";
 import { ContractLimits, Limits } from "@patchy/limits";
+import type { RuntimeLog } from "@patchy/runtime";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -292,13 +293,44 @@ const load = Effect.fn("ModelsPage.load")(function* (viewer: RequireSession.View
   );
   const usage = yield* store.usage(viewer.company.id);
   const checks = yield* store.keyChecks(viewer.company.id);
+  // Counts that can't be read leave the page and its changes working, saying so where they'd be.
+  const week = yield* store
+    .modelRoleWeek(viewer.company.id)
+    .pipe(Effect.orElseSucceed(() => "unavailable" as const));
   return {
     providers,
     roles,
     usage,
     checks,
+    week,
     now: yield* Clock.currentTimeMillis
   } satisfies ModelsView.Records;
+});
+
+/**
+ * What a role's calls dialog reads beyond the page's own records: the call log and the names of
+ * the people its calls ran as. Nameable here wherever the page's type is spelled out.
+ */
+export type CallsReaders = RuntimeLog.RuntimeLog | Users.Users;
+
+/** What a model role's calls keep, and never do, as its calls say under them. */
+const logged =
+  "Each keeps its model and the tokens its provider counted, never what was sent or what came back.";
+
+/** A role's calls over the page; an address naming no role is absent, as any dialog's is. */
+const callsPage = Effect.fn("ModelsPage.callsPage")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  id: string
+) {
+  const records = yield* load(viewer);
+  const role = records.roles.find((item) => item.id === id);
+  if (role === undefined) return yield* absent(viewer, id);
+  const people = (yield* ConnectionPage.directory(viewer))?.people ?? new Map<string, string>();
+  const calls = yield* ConnectionPage.recentCalls(viewer, role.id, people, logged);
+  return yield* page(viewer, undefined, {
+    html: ModelsView.callsDialog(role, records, calls),
+    records
+  });
 });
 
 /** The page, with a completed change's receipt or a refusal, and a dialog over it when it has one. */
@@ -563,6 +595,8 @@ export const read = Effect.fn("ModelsPage.read")(function* (
   if (target.kind === "connect") return yield* connectForm(viewer, target.provider, {});
   if (query.has("connect"))
     return { title: "Connect a provider", ...ModelsView.renderProviders(yield* load(viewer)) };
+  const calls = query.get("calls");
+  if (calls !== null) return yield* callsPage(viewer, calls);
   const action = dialogs.find((name) => query.has(name));
   // Opened afresh, a role's dialog suggests its models; someone no longer an admin when they
   // come gets what anyone not an admin gets.

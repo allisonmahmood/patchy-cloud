@@ -29,6 +29,7 @@ import {
   type Template
 } from "@patchy/core";
 import type { ModelRoleKind } from "@patchy/api";
+import type { RuntimeLog } from "@patchy/runtime";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as View from "../ConnectionsView.js";
 import * as Fields from "../Fields.js";
@@ -62,6 +63,8 @@ export interface Records {
   readonly usage: ReadonlyMap<string, ConnectionStore.Usage>;
   /** Each provider's last key check, by provider id. */
   readonly checks: ReadonlyMap<string, ConnectionStore.KeyCheck>;
+  /** Each role's last seven days of calls, by role id, or that they couldn't be read. */
+  readonly week: ReadonlyMap<string, ConnectionStore.RoleWeek> | "unavailable";
   /** When the page was read, for how long ago a key was checked. */
   readonly now: number;
 }
@@ -89,7 +92,8 @@ export interface Form {
   readonly cutOff?: ReadonlyArray<string>;
 }
 
-const plural = (count: number, one: string) => `${count} ${count === 1 ? one : `${one}s`}`;
+const plural = (count: number, one: string) =>
+  `${count.toLocaleString("en-US")} ${count === 1 ? one : `${one}s`}`;
 const code = (text: string) => `<code>${escapeHtml(text)}</code>`;
 
 /** A provider by its type, and by its name once it isn't the first of it: "OpenAI · backup". */
@@ -112,6 +116,34 @@ const roleStatus = (role: ConnectionStore.ModelsConnection) =>
     : role.role.provider?.status !== "connected"
       ? badge("Stopped")
       : dot("Connected", "success");
+
+/** Where a role's calls open, over the page at its own address. */
+export const callsPath = (id: string) => `${path}?calls=${encodeURIComponent(id)}`;
+
+/** A role's last seven days in words: its calls, those that failed, and its tokens. */
+const weekWords = (week: ConnectionStore.RoleWeek) => ({
+  calls: [
+    plural(week.calls, "call"),
+    ...(week.failures === 0 ? [] : [`${week.failures.toLocaleString("en-US")} failed`])
+  ].join(" · "),
+  tokens:
+    week.inputTokens === null && week.outputTokens === null
+      ? "Tokens unknown"
+      : `Tokens ${View.tokenCount(week.inputTokens)} in · ${View.tokenCount(week.outputTokens)} out`
+});
+
+/**
+ * A role's last seven days, in the column that held Used by, opening its calls; a role no call
+ * reached in them says so, and counts that couldn't be read say that instead.
+ */
+const weekCell = (records: Records, role: ConnectionStore.ModelsConnection) => {
+  if (records.week === "unavailable") return `<span class="muted">Couldn't be read</span>`;
+  const week = records.week.get(role.id);
+  if (week === undefined)
+    return `<a href="${escapeAttribute(callsPath(role.id))}">No calls in 7 days</a>`;
+  const words = weekWords(week);
+  return `<div class="row-main"><a href="${escapeAttribute(callsPath(role.id))}">${escapeHtml(words.calls)}</a><span class="row-desc">${escapeHtml(words.tokens)}</span></div>`;
+};
 
 const roleMenu = (role: ConnectionStore.ModelsConnection) =>
   menu({
@@ -140,7 +172,7 @@ const rolesTable = (
           { label: "Role" },
           { label: "Kind", nowrap: true },
           { label: "Model", nowrap: true },
-          { label: "Used by", hideOnPhone: true },
+          { label: "Last 7 days", hideOnPhone: true },
           { label: "Status", nowrap: true },
           { label: "Actions", hidden: true, align: "end" }
         ],
@@ -149,7 +181,7 @@ const rolesTable = (
           `<div class="cell-name" id="${idFor("role", role.id)}"><div class="row-main"><span class="strong">${escapeHtml(roleName(role))}</span>${role.description === "" ? "" : `<span class="row-desc">${escapeHtml(role.description)}</span>`}</div></div>`,
           escapeHtml(ProviderPage.kindLabel(role.role.kind)),
           code(role.role.model),
-          View.usedByCell(usageOf(records, role.id)),
+          weekCell(records, role),
           roleStatus(role),
           roleMenu(role)
         ])
@@ -232,6 +264,44 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
 
 const providerOffers = () => Models.providers.map(ProviderPage.providerOffer);
 
+/** The calls across every role the page shows, over the same seven days. */
+const weekTotal = (records: Records, week: ReadonlyMap<string, ConnectionStore.RoleWeek>) =>
+  records.roles.reduce((total, role) => total + (week.get(role.id)?.calls ?? 0), 0);
+
+/**
+ * A role's calls over the page: its last seven days, then its latest calls as every connection's
+ * Calls tab lists them, with each call's tokens beside it. Test and dev calls are among them,
+ * marked so; a role no call has reached says so.
+ */
+export const callsDialog = (
+  role: ConnectionStore.ModelsConnection,
+  records: Records,
+  calls: {
+    readonly list: ReadonlyArray<RuntimeLog.Call> | "unavailable";
+    readonly names: View.CallNames;
+    readonly logged: string;
+  }
+) => {
+  const week = records.week === "unavailable" ? undefined : records.week.get(role.id);
+  const summary =
+    records.week === "unavailable"
+      ? "Its last 7 days couldn't be read."
+      : week === undefined
+        ? "No calls in the last 7 days."
+        : (() => {
+            const words = weekWords(week);
+            return `Last 7 days: ${words.calls}. ${words.tokens}.`;
+          })();
+  return dialog({
+    id: "models-dialog",
+    title: `Calls to ${roleName(role)}`,
+    closeHref: path,
+    size: "lg",
+    body: `<p class="prose">${escapeHtml(summary)}</p>${View.callsTable(calls.list, calls.names, calls.logged, { tokens: true })}`,
+    foot: linkButton("Close", path, { autofocus: true })
+  });
+};
+
 /**
  * `/settings/integrations/models`: a section per provider, its roles under it, with the page's
  * one notice or receipt under its header. With nothing connected, the providers to connect in
@@ -253,7 +323,10 @@ export const renderPage = (input: {
       ? ["Nothing connected yet"]
       : [
           escapeHtml(plural(records.providers.length, "provider")),
-          escapeHtml(plural(records.roles.length, "role"))
+          escapeHtml(plural(records.roles.length, "role")),
+          ...(records.week === "unavailable" || records.roles.length === 0
+            ? []
+            : [escapeHtml(`${plural(weekTotal(records, records.week), "call")} in 7 days`)])
         ],
     ...(empty
       ? {}

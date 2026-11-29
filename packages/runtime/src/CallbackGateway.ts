@@ -516,7 +516,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         )
       );
       // A model call's dispatch, which its source marks as the request reaches the transport.
-      const dispatch = { sent: false };
+      const dispatch: NonNullable<Binding.Binding["Service"]["modelDispatch"]> = { sent: false };
       const effectivePrincipal = viewerAuthority(request.op)
         ? capability.binding.identity!.user.id
         : "patch";
@@ -725,7 +725,16 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
               durationMs: (yield* Clock.currentTimeMillis) - now,
               rowCount:
                 reply?.ok && "value" in reply ? (handler.rowCount?.(reply.value) ?? null) : null,
-              bytes: reply?.ok && "value" in reply ? (handler.bytes?.(reply.value) ?? null) : null
+              bytes: reply?.ok && "value" in reply ? (handler.bytes?.(reply.value) ?? null) : null,
+              // A model call keeps the model it was for and what its provider counted, answered
+              // or refused, as the call noted them; never what was sent or what came back.
+              ...(modelCall
+                ? {
+                    model: dispatch.model ?? null,
+                    inputTokens: dispatch.usage?.inputTokens ?? null,
+                    outputTokens: dispatch.usage?.outputTokens ?? null
+                  }
+                : {})
             })
             .pipe(Effect.interruptible, Effect.forkDetach);
           // Await only the fiber handle: a stuck SQL finalizer must not extend cleanup.

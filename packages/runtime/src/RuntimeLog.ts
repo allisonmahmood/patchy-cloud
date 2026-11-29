@@ -91,6 +91,10 @@ export class Call extends Schema.Class<Call>("RuntimeLog.Call")({
   rowCount: Schema.NullOr(Schema.Int),
   /** The bytes a call moved, for one whose size says what it did; null for the rest. */
   bytes: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  /** A model call's model, and the tokens its provider counted where it said; null otherwise. */
+  model: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  inputTokens: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  outputTokens: Schema.optionalKey(Schema.NullOr(Schema.Int)),
   sql: Schema.NullOr(Schema.String),
   correlationId: Schema.String,
   deadlineMs: Schema.Int
@@ -111,6 +115,10 @@ export class RuntimeLog extends Context.Service<
       readonly durationMs: number;
       readonly rowCount: number | null;
       readonly bytes?: number | null;
+      /** A model call's model and its provider's token counts, where it said. */
+      readonly model?: string | null;
+      readonly inputTokens?: number | null;
+      readonly outputTokens?: number | null;
     }) => Effect.Effect<void, SqlError>;
     readonly find: (input: {
       readonly companyId: string;
@@ -155,7 +163,8 @@ export const make = Effect.gen(function* () {
       AND at + deadline_ms * interval '1 millisecond' < to_timestamp(${now / 1_000})
       THEN 'unknown' ELSE outcome END AS outcome,
     outcome_code AS "outcomeCode", duration_ms AS "durationMs", row_count AS "rowCount", bytes, sql,
-    correlation_id AS "correlationId", deadline_ms AS "deadlineMs"`;
+    correlation_id AS "correlationId", deadline_ms AS "deadlineMs", model,
+    input_tokens AS "inputTokens", output_tokens AS "outputTokens"`;
   const known = sql`credential_kind IN ${sql.in(credentialKinds)}`;
   const findCall = SqlSchema.findOneOption({
     Request: Schema.Struct({
@@ -243,7 +252,8 @@ export const make = Effect.gen(function* () {
     yield* sql`
       UPDATE runtime_calls SET outcome = ${input.outcome}, duration_ms = ${input.durationMs},
         row_count = ${input.rowCount}, bytes = ${input.bytes ?? null},
-        outcome_code = ${input.outcomeCode ?? null}
+        outcome_code = ${input.outcomeCode ?? null}, model = ${input.model ?? null},
+        input_tokens = ${input.inputTokens ?? null}, output_tokens = ${input.outputTokens ?? null}
       WHERE correlation_id = ${input.correlationId} AND outcome = 'pending'`;
   });
 

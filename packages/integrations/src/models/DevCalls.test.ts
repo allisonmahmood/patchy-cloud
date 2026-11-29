@@ -1068,6 +1068,92 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
     );
 
     it.effect(
+      "count each call on its role's day and keep its model and tokens on its row, never what was sent or what came back",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const sql = yield* SqlClient.SqlClient;
+          logs.length = 0;
+          spans.length = 0;
+          const from = events.length;
+          const written = (yield* write(scene, scene.keys.owner, `${INPUT} answers here`)) as {
+            readonly text: string;
+            readonly usage: { readonly inputTokens: number; readonly outputTokens: number };
+          };
+          // The fake answers with the input's first words, in its own words around them.
+          assert.match(written.text, /^Read \d+ words, starting "input marker dev 4f1c/);
+          const failure = refusal(
+            yield* Effect.exit(write(scene, scene.keys.owner, `[fake:invalid] ${INPUT}`))
+          );
+          assert.deepStrictEqual([failure.code, failure.details?.sent], ["invalid_request", true]);
+          yield* attempt(scene.owner.user.id);
+          yield* attempt(scene.owner.user.id);
+          // Each call's row keeps its model and what its provider counted; the refusal counted none.
+          const rows = yield* sql<{
+            readonly outcome: string;
+            readonly model: string | null;
+            readonly inputTokens: number | null;
+            readonly outputTokens: number | null;
+          }>`SELECT outcome, model, input_tokens AS "inputTokens", output_tokens AS "outputTokens"
+            FROM runtime_calls WHERE user_id = ${scene.owner.user.id} ORDER BY at, id`;
+          assert.deepStrictEqual(rows, [
+            {
+              outcome: "success",
+              model: "gpt-5-mini",
+              inputTokens: written.usage.inputTokens,
+              outputTokens: written.usage.outputTokens
+            },
+            { outcome: "failure", model: "gpt-5-mini", inputTokens: null, outputTokens: null }
+          ]);
+          // The role's day counts both, apart from the calls, so it lands a moment later.
+          const day = yield* Effect.gen(function* () {
+            for (let look = 0; look < 500; look++) {
+              const [row] = yield* sql<{
+                readonly calls: number;
+                readonly failures: number;
+                readonly inputTokens: string | null;
+                readonly outputTokens: string | null;
+              }>`SELECT calls, failures, input_tokens::text AS "inputTokens",
+                  output_tokens::text AS "outputTokens"
+                FROM model_role_days WHERE role_id = ${scene.writer.id}`;
+              if (row !== undefined && row.calls === 2) return row;
+              yield* Effect.sleep("10 millis");
+            }
+            return assert.fail("The role's day never counted both calls.");
+          });
+          assert.deepStrictEqual(day, {
+            calls: 2,
+            failures: 1,
+            inputTokens: String(written.usage.inputTokens),
+            outputTokens: String(written.usage.outputTokens)
+          });
+          const said = [
+            ...(yield* sql<{ readonly row: unknown }>`SELECT to_jsonb(r) AS row
+              FROM runtime_calls r WHERE r.user_id = ${scene.owner.user.id}`),
+            ...(yield* sql<{ readonly row: unknown }>`SELECT to_jsonb(d) AS row
+              FROM model_role_days d WHERE d.company_id = ${scene.who.companyId}`)
+          ]
+            .map((row) => JSON.stringify(row.row))
+            .concat(
+              events.slice(from).map((event) => JSON.stringify(event)),
+              logs,
+              spans.map((span) =>
+                JSON.stringify({
+                  name: span.name,
+                  attributes: [...span.attributes],
+                  events: span.events
+                })
+              )
+            );
+          for (const line of said) {
+            assert.notInclude(line, INPUT);
+            assert.notInclude(line, "input marker dev 4f1c");
+            assert.notInclude(line, written.text);
+          }
+        })
+    );
+
+    it.effect(
       "keep the machine key, the input and the answer out of the dev path's spans, through a real dev callback",
       () =>
         Effect.gen(function* () {

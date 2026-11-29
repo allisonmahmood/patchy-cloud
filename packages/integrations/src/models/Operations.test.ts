@@ -9,6 +9,7 @@ import { Binding, Runtime } from "@patchy/runtime/core";
 import { ActionSlots, CallbackGateway, InvocationCapabilities, RuntimeLog } from "@patchy/runtime";
 import { OperatingLimits } from "@patchy/limits";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -351,6 +352,70 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
       assert.deepInclude(recorded[1], { roleId: scene.writer.id, modelKind: "text", sent: true });
       for (const event of recorded) assert.notInclude(JSON.stringify(event), INPUT);
     })
+  );
+
+  it.effect(
+    "count each attempt on its role's day, a refusal as a failure, the call never waiting on its count",
+    () =>
+      Effect.gen(function* () {
+        const scene = yield* setup();
+        const made = yield* handlers(ordinary);
+        yield* call(made, "models.generate", generateArgs(), scene.binding());
+        // Paused, the role refuses at its first check: nothing sent, still an attempt on it.
+        yield* scene.store.changeModels({
+          ...scene.who,
+          id: scene.triage.id,
+          change: { kind: "pause" }
+        });
+        const paused = refusal(
+          yield* Effect.exit(call(made, "models.decide", decideArgs, scene.binding()))
+        );
+        assert.strictEqual(paused.code, "access_denied");
+        // The counts land apart from the calls, a moment later.
+        const week = yield* Effect.gen(function* () {
+          for (let look = 0; look < 500; look++) {
+            const read = yield* scene.store.modelRoleWeek(scene.who.companyId);
+            if (read.has(scene.triage.id) && read.has(scene.writer.id)) return read;
+            yield* Effect.sleep("10 millis");
+          }
+          return assert.fail("The calls were never counted.");
+        });
+        assert.deepStrictEqual(week.get(scene.writer.id), {
+          calls: 1,
+          failures: 0,
+          inputTokens: 5,
+          outputTokens: 3
+        });
+        assert.deepStrictEqual(week.get(scene.triage.id), {
+          calls: 1,
+          failures: 1,
+          inputTokens: null,
+          outputTokens: null
+        });
+        // A count that fails, or doesn't end while the call runs, leaves the call as it was.
+        const held = yield* Deferred.make<void>();
+        for (const counted of [
+          Effect.fail(new ConnectionStore.ModelsUnavailable({})),
+          Deferred.await(held)
+        ])
+          assert.deepStrictEqual(
+            yield* Effect.flatMap(ConnectionStore.ConnectionStore, (real) =>
+              handlers(ordinary).pipe(
+                Effect.provideService(ConnectionStore.ConnectionStore, {
+                  ...real,
+                  countModelCall: () => counted
+                })
+              )
+            ).pipe(
+              Effect.flatMap((uncounted) =>
+                call(uncounted, "models.generate", generateArgs(), scene.binding())
+              )
+            ),
+            { text: "A short answer.", usage: { inputTokens: 5, outputTokens: 3 } }
+          );
+        yield* Deferred.succeed(held, undefined);
+        yield* settled;
+      })
   );
 
   it.effect(
@@ -1443,7 +1508,7 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
   );
 
   it.effect(
-    "keep markers in a successful and a refused answer out of the journal and the record",
+    "keep markers in a successful and a refused answer out of the journal, the record and the role's day, which keep the model and tokens",
     () =>
       Effect.gen(function* () {
         events.length = 0;
@@ -1481,13 +1546,40 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
         );
         const refusedReply = yield* declined.send("models.generate", generateArgs());
         assert.deepInclude(refusedReply, { ok: false, code: "model_refused" });
-        yield* settled;
+        // The rows' finish and the role's day, both written apart from the replies, a moment later.
+        const days = yield* Effect.gen(function* () {
+          for (let look = 0; look < 500; look++) {
+            const open = yield* sql`SELECT 1 FROM runtime_calls
+              WHERE company_id = ${scene.owner.company.id} AND outcome = 'pending'`;
+            const rows = yield* sql<{
+              readonly role_id: string;
+              readonly calls: number;
+              readonly failures: number;
+            }>`SELECT * FROM model_role_days
+              WHERE company_id = ${scene.owner.company.id}`;
+            if (open.length === 0 && rows[0]?.calls === 2) return rows;
+            yield* Effect.sleep("10 millis");
+          }
+          return assert.fail("The calls were never finished and counted.");
+        });
+        assert.deepInclude(days[0], { role_id: scene.writer.id, calls: 2, failures: 1 });
         const journal =
           yield* sql`SELECT * FROM runtime_calls WHERE company_id = ${scene.owner.company.id}`;
         assert.isAbove(journal.length, 1);
+        // Each row keeps the role's model and what the provider counted, the refusal's too.
+        assert.deepStrictEqual(
+          yield* sql`SELECT outcome, model, input_tokens AS "inputTokens",
+              output_tokens AS "outputTokens"
+            FROM runtime_calls WHERE company_id = ${scene.owner.company.id} ORDER BY at, id`,
+          [
+            { outcome: "success", model: "gpt-test", inputTokens: 5, outputTokens: 3 },
+            { outcome: "failure", model: "gpt-test", inputTokens: 5, outputTokens: 3 }
+          ]
+        );
         for (const line of [
           JSON.stringify(refusedReply),
           JSON.stringify(journal),
+          JSON.stringify(days),
           ...modelEvents().map((event) => JSON.stringify(event))
         ]) {
           for (const marker of [answerMarker, refusalMarker, INPUT, KEY])
