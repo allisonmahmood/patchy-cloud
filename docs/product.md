@@ -1862,7 +1862,8 @@ calls, mints and discovery, inside 8 for all of GitHub, which a person's own rea
 while they connect take too. One 15-second deadline covers the wait for a slot and
 every request after it. A call that waited loads the connection again: one moved
 to another installation meanwhile is refused, its next call admitted under that
-one, and a cooldown that began meanwhile refuses it before anything is sent.
+one, and a cooldown that began meanwhile refuses it, once the connection checks
+pass, before anything is sent.
 
 **When access ends, the mint says why.** A 404 means the App was uninstalled: the
 connection pauses as needing attention, and Reconnect, after it's reinstalled,
