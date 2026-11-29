@@ -220,7 +220,7 @@ export const ModelRole = Schema.Struct({
   handle: Slug,
   kind: Schema.Literals(["decision", "text"]),
   description: Schema.NonEmptyString,
-  /** The provider it's mapped to, OpenAI when left out; Anthropic doesn't decide. */
+  /** The provider it's mapped to, OpenAI when left out; Anthropic and Bedrock don't decide. */
   provider: Schema.optionalKey(Models.Provider),
   /**
    * The model id it's mapped to: on OpenAI a decision role's must be `gpt-6-luna`, the one that

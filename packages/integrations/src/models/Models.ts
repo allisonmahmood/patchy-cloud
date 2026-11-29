@@ -21,7 +21,7 @@ export const enabled = Config.Literals(["true", "false", ""], "PATCHY_MODELS").p
 );
 
 /** Every model provider this release can keep a key for; one integration literal each. */
-export const providers = ["openai", "anthropic", "azure-openai"] as const;
+export const providers = ["openai", "anthropic", "azure-openai", "bedrock"] as const;
 export const Provider = Schema.Literals(providers);
 export type Provider = typeof Provider.Type;
 
@@ -155,6 +155,36 @@ export const capabilities = {
       typedDocumentation:
         "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs"
     }
+  },
+  /** Amazon Bedrock has no decision endpoint, so it serves text roles alone. */
+  bedrock: {
+    text: {
+      /** Converse, at the Bedrock Runtime endpoint of the region an admin chose. */
+      endpoint: "POST https://bedrock-runtime.{region}.amazonaws.com/model/{modelId}/converse",
+      /**
+       * Each request signed with Signature Version 4 for service `bedrock` in that region, by an
+       * IAM user's long-term access key. Converse needs `bedrock:InvokeModel` on the model or
+       * inference profile and on the project; Patchy names none, so that is the account's
+       * default project. The check on connect needs `bedrock:ListFoundationModels` alone, so a
+       * key can pass it and still be refused a call.
+       */
+      credentials: "Region, an IAM user's access key id and secret access key, signed (SigV4)",
+      /**
+       * A base model's id, an inference profile's id, or either's ARN, as Converse takes them.
+       * `inferenceConfig.maxTokens` caps the answer.
+       */
+      models: "any",
+      /**
+       * No model gets a typed output natively: the documentation gives structured outputs'
+       * support on each model's own card, by model and endpoint, and some families need request
+       * fields of their own. A typed output asks for JSON in the instructions on every model and
+       * is checked on the host. Never a tool.
+       */
+      documentation:
+        "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_Converse.html",
+      typedDocumentation:
+        "https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html"
+    }
   }
 } as const satisfies {
   readonly [P in Provider]: { readonly [K in ModelRoleKind]?: Capability };
@@ -203,8 +233,8 @@ const encodeAzure = Schema.encodeSync(
 );
 /**
  * Azure OpenAI's credentials sealed as the store keeps them, from whatever name and key an admin
- * gave: it never throws, and the store refuses them (`takes`) unless they name a resource as Azure
- * does.
+ * gave: it never throws, and the store refuses them (`credentialsProblem`) unless they name a
+ * resource as Azure does.
  */
 export const azureCredentials = (value: {
   readonly resource: string;
@@ -215,9 +245,66 @@ export const readAzureCredentials = (sealed: Redacted.Redacted<string>) =>
   decodeAzure(Redacted.value(sealed));
 
 /**
- * Whether `credentials` are ones `provider` takes, before they are kept: Azure OpenAI's name a
- * resource as Azure does, with a key. OpenAI's and Anthropic's are a key, read only by the
- * provider.
+ * An AWS region code, such as `us-east-1` or `us-gov-west-1`: the form of every region Bedrock's
+ * endpoints page lists, each served at `bedrock-runtime.<region>.amazonaws.com`. An admin picks
+ * a region, never a host.
  */
-export const takes = (provider: Provider, credentials: Redacted.Redacted<string>): boolean =>
-  provider !== "azure-openai" || Option.isSome(readAzureCredentials(credentials));
+export const Region = Schema.String.check(Schema.isPattern(/^[a-z]{2}(-gov)?-[a-z]+-\d+$/));
+
+/**
+ * What an admin connects Amazon Bedrock with, sealed together as one provider's credentials: the
+ * region its calls go to, and an IAM user's long-term access key: its id (word characters, 16 to
+ * 128 of them, as IAM documents it, and never `ASIA`, the prefix of a temporary key from AWS STS,
+ * which needs a session token Patchy doesn't take) and a secret access key that isn't blank.
+ */
+export const BedrockCredentials = Schema.Struct({
+  region: Region,
+  accessKeyId: Schema.String.check(Schema.isPattern(/^(?!ASIA)\w{16,128}$/)),
+  secretAccessKey: Schema.String.check(Schema.isPattern(/\S/))
+});
+export type BedrockCredentials = typeof BedrockCredentials.Type;
+const decodeBedrock = Schema.decodeUnknownOption(Schema.fromJsonString(BedrockCredentials), {
+  onExcessProperty: "error"
+});
+/** The three values as typed, before anything checks them. */
+const BedrockFields = Schema.Struct({
+  region: Schema.String,
+  accessKeyId: Schema.String,
+  secretAccessKey: Schema.String
+});
+const encodeFields = Schema.encodeSync(Schema.fromJsonString(BedrockFields));
+const decodeKeyId = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ accessKeyId: Schema.String }))
+);
+
+/**
+ * Bedrock's three values as the one sealed string a provider keeps, as an admin typed them:
+ * nothing is checked here, so the store and the check on connect, which read them back, refuse
+ * any that aren't in AWS's form.
+ */
+export const bedrockCredentials = (fields: typeof BedrockFields.Type): Redacted.Redacted<string> =>
+  Redacted.make(encodeFields(fields));
+/** A provider's credentials as Bedrock's three values, or none when they aren't. */
+export const readBedrockCredentials = (credentials: Redacted.Redacted<string>) =>
+  decodeBedrock(Redacted.value(credentials));
+
+/**
+ * Why credentials aren't ones their provider takes, or undefined when they are, before they are
+ * kept and as the check on connect reads them. OpenAI's and Anthropic's are a key, read only by
+ * the provider. Azure OpenAI's name a resource as Azure does, with a key, or are `form`. Bedrock's
+ * are its three values, `temporary` for an access key from AWS STS and `form` for anything else.
+ */
+export const credentialsProblem = (
+  provider: Provider,
+  credentials: Redacted.Redacted<string>
+): "form" | "temporary" | undefined => {
+  if (provider === "azure-openai")
+    return Option.isSome(readAzureCredentials(credentials)) ? undefined : "form";
+  if (provider !== "bedrock" || Option.isSome(readBedrockCredentials(credentials)))
+    return undefined;
+  return Option.exists(decodeKeyId(Redacted.value(credentials)), ({ accessKeyId }) =>
+    accessKeyId.startsWith("ASIA")
+  )
+    ? "temporary"
+    : "form";
+};
