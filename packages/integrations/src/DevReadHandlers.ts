@@ -64,6 +64,8 @@ export const readHandlers = Effect.fn("Integrations.readHandlers")(function* <
             !("handle" in declaration)
           )
             return yield* Effect.fail(options.notDeclared());
+          // `args` are already decoded by `row.guest`, and the instance decodes them again
+          // with `wire.input`. A transforming input codec would need encoding before this.
           return yield* DevDoor.read(
             options.instance,
             {
