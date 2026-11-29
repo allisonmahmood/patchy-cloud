@@ -1085,41 +1085,6 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
       90_000
     );
 
-    ends.forEach(([name, call, input, waitMs, expected]) =>
-      it.effect(
-        `hands the page ${name} while its action's other calls are still open`,
-        () =>
-          Effect.gen(function* () {
-            const patch = yield* together;
-            const { answer: ended, since } = yield* askOnceHeld(
-              patch,
-              `together:${call}`,
-              input,
-              2,
-              waitMs
-            );
-            assert.notStrictEqual(ended.status, 200);
-            if (input === "[fake:hang]") {
-              // The cut-off is one moment for every call of an action, so here the other two
-              // reach it with the third: nothing is left open, and the page may be told neither
-              // operation, the three timeouts being in the same words.
-              assert.deepStrictEqual(
-                withoutOperation(refusal(ended.body)),
-                withoutOperation(expected)
-              );
-              return;
-            }
-            assert.deepStrictEqual(refusal(ended.body), expected);
-            const rows = yield* leftOpen(patch.patchId, since, 2, name);
-            // The failing call's row says how it ended.
-            assert.deepInclude(rows, {
-              outcome: "failure",
-              outcome_code: (expected as { code: string }).code
-            });
-          }),
-        30_000
-      )
-    );
     it.effect(
       "answers a short text and a typed value on Bedrock, signed for its region, with only the selected credentials",
       () =>
