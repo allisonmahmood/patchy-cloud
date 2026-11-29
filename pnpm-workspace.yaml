@@ -8,14 +8,15 @@ catalog:
   # (see .github/dependabot.yml). Only the Effect checker has its own release
   # line: it ships Effect-patched builds of exact TypeScript versions, so it
   # moves with `typescript` instead.
-  effect: 4.1.4
-  "@effect/ai-amazon-bedrock": 4.1.4
-  "@effect/ai-anthropic": 4.1.4
-  "@effect/ai-openai": 4.1.4
-  "@effect/platform-node": 4.1.4
-  "@effect/sql-pg": 4.1.4
-  "@effect/sql-pglite": 4.1.4
-  "@effect/vitest": 4.1.4
+  effect: 4.1.7
+  "@effect/ai-amazon-bedrock": 4.1.7
+  "@effect/ai-anthropic": 4.1.7
+  "@effect/ai-openai": 4.1.7
+  "@effect/ai-openai-compat": 4.1.7
+  "@effect/platform-node": 4.1.7
+  "@effect/sql-pg": 4.1.7
+  "@effect/sql-pglite": 4.1.7
+  "@effect/vitest": 4.1.7
   "@effect/tsgo": 0.68.1
 # Wait one day before resolving new releases so compromised versions have time to be removed.
 minimumReleaseAge: 1440
@@ -35,6 +36,7 @@ overrides:
   "@effect/ai-amazon-bedrock": "catalog:"
   "@effect/ai-anthropic": "catalog:"
   "@effect/ai-openai": "catalog:"
+  "@effect/ai-openai-compat": "catalog:"
   "@effect/platform-node": "catalog:"
   "@effect/sql-pg": "catalog:"
   "@effect/sql-pglite": "catalog:"

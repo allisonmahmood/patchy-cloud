@@ -108,6 +108,21 @@ const call = (env: Record<string, string>) =>
         signed
       )
     );
+    // OpenRouter names a model by its author and slug.
+    const routed = yield* Effect.exit(
+      source.generate(
+        { provider: "openrouter", model: "openai/gpt-5-mini" },
+        { input: "hello", maxOutputTokens: 16 },
+        dispatch
+      )
+    );
+    const routeDecided = yield* Effect.exit(
+      source.decide(
+        { provider: "openrouter", model: "typesafe/jev-1.14" },
+        { input: "hello", questions: { spam: { type: "yesNo", instructions: "It is spam." } } },
+        dispatch
+      )
+    );
     return {
       generated,
       written,
@@ -115,6 +130,8 @@ const call = (env: Record<string, string>) =>
       resourced,
       resourceDecided,
       conversed,
+      routed,
+      routeDecided,
       sent: dispatch.attempt.sent
     };
   }).pipe(
@@ -139,7 +156,9 @@ it.effect("without the fake's address, a dev instance's model calls go nowhere",
       value.decided,
       value.resourced,
       value.resourceDecided,
-      value.conversed
+      value.conversed,
+      value.routed,
+      value.routeDecided
     ];
     for (const exit of exits) {
       assert.isTrue(Exit.isFailure(exit));
@@ -169,7 +188,9 @@ it.effect("with the fake's loopback address, a dev instance calls only that", ()
       "http://127.0.0.1:9/v1/decisions",
       "http://127.0.0.1:9/openai/v1/responses",
       "http://127.0.0.1:9/openai/v1/decisions",
-      "http://127.0.0.1:9/model/anthropic.claude-3-sonnet-20240229-v1%3A0/converse"
+      "http://127.0.0.1:9/model/anthropic.claude-3-sonnet-20240229-v1%3A0/converse",
+      "http://127.0.0.1:9/api/v1/chat/completions",
+      "http://127.0.0.1:9/api/alpha/decisions"
     ]);
   })
 );
@@ -227,4 +248,27 @@ it.effect(
       assert.strictEqual(converse?.status, 200);
       assert.includeMembers([...converse!.headers], ["authorization", "x-amz-date"]);
     }).pipe(Effect.scoped)
+);
+
+it.effect("with the fake running, a dev instance's OpenRouter calls answer from its paths", () =>
+  Effect.gen(function* () {
+    const fake = yield* FakeModels.start();
+    const value = yield* call({ PATCHY_DEV_MODELS_URL: fake.url });
+    assert.isTrue(Exit.isSuccess(value.routed), String(value.routed));
+    if (Exit.isSuccess(value.routed))
+      assert.deepInclude(value.routed.value, { text: 'Read 1 words, starting "hello".' });
+    assert.isTrue(Exit.isSuccess(value.routeDecided), String(value.routeDecided));
+    if (Exit.isSuccess(value.routeDecided))
+      assert.deepStrictEqual(value.routeDecided.value.usage.outputTokens, 0);
+    const routed = fake.entries.filter((entry) => entry.path.startsWith("/api/"));
+    assert.deepStrictEqual(
+      routed.map((entry) => entry.path),
+      ["/api/v1/chat/completions", "/api/alpha/decisions"]
+    );
+    for (const entry of routed) {
+      assert.include(entry.headers, "authorization");
+      assert.notInclude(entry.headers, "http-referer");
+      assert.notInclude(entry.headers, "x-title");
+    }
+  }).pipe(Effect.scoped)
 );

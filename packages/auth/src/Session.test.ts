@@ -106,6 +106,20 @@ it.layer(configured())("Session", (it) => {
         handshakeFailed: false,
         cookies: []
       });
+      // Clerk signs more than session tokens with the same key: an OIDC id_token has no
+      // category, a JWT template has its own. Neither signs anyone in.
+      const otherKinds: ReadonlyArray<Record<string, string>> = [{}, { cat: "cl_B7d4PD222AAA" }];
+      for (const header of otherKinds) {
+        assert.deepStrictEqual(
+          yield* session.authenticate(request(signedInCookies(signSession({}, header)))),
+          {
+            status: "signed-out",
+            reason: "token-type-mismatch",
+            handshakeFailed: false,
+            cookies: []
+          }
+        );
+      }
     })
   );
 

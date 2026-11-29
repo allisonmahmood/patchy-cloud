@@ -225,6 +225,12 @@
       "rules": { "no-restricted-imports": "off" }
     },
     {
+      // Tests mark a value read only for its type with `void value`, and return nothing from a
+      // counting callback with `() => void count++`; no-unused-expressions refuses a bare read.
+      "files": ["**/*.test.ts", "**/*.types.ts"],
+      "rules": { "typescript/no-meaningless-void-operator": "off" }
+    },
+    {
       "files": [
         "apps/server/src/start.ts",
         "packages/integrations/live/pidgeonHarness.ts",

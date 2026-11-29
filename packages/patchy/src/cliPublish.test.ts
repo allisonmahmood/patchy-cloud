@@ -1174,7 +1174,12 @@ describe("patchy share", () => {
     const guests = new Map<string, typeof guest>();
     const instance = await stubInstance((request, respond) => {
       const base = `/api/patches/${patchId}/guests`;
-      if (request.method === "POST" && request.url === base) {
+      // Sharing names the integrations this CLI decodes, so a refusal names none it can't read.
+      if (
+        request.method === "POST" &&
+        request.url ===
+          `${base}?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels`
+      ) {
         expect(request.body).toEqual({ email: guest.email });
         guests.set(guest.userId, guest);
         return respond(200, { ok: true, patchId, address, guest });

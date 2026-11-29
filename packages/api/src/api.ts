@@ -24,6 +24,7 @@ import {
   DeviceLoginPoll,
   DeviceLoginStarted,
   Identity,
+  IntegrationList,
   LoggedOut,
   NotFound,
   NameTaken,
@@ -181,6 +182,14 @@ const queryFlag = Schema.Literals(["", "true", "false"]).pipe(
     encode: SchemaGetter.transform((value) => (value ? ("true" as const) : ("false" as const)))
   })
 );
+
+/** The integrations a caller decodes: the listing refuses a value that isn't one list. */
+const integrationsQuery = Schema.optionalKey(IntegrationList);
+/**
+ * The same, on a route that answered before callers named any: any value, so no existing request
+ * is refused for it, of which only a valid list opts a caller in (`decodesIntegration`).
+ */
+const decodesQuery = Schema.optionalKey(Schema.Union([Schema.String, Schema.Array(Schema.String)]));
 
 /** The route's paragraph in `docs/API.md`. */
 const describe = (description: string) => OpenApi.annotations({ description });
@@ -576,6 +585,7 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
     ),
     HttpApiEndpoint.post("addGuest", "/patches/:patchId/guests", {
       params: patchParams,
+      query: { integrations: decodesQuery },
       payload: GuestRequest,
       success: GuestShared,
       error: [...ownerRouteErrors, NotOnPatchy, AlreadyMember, GuestsUnavailable, PayloadTooLarge]
@@ -588,6 +598,13 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
           "the patch's own company answers 409 `already_member`. A version guests can't open answers " +
           '422 `guests_unavailable` with `reason`: `{ code: "tier", tier }`, ' +
           '`{ code: "shared_source", kind, alias }` or `{ code: "connection_blocked", integration, handle }`. ' +
+          "A model role's `connection_blocked` goes only to a caller whose integrations, named as " +
+          "on the connections listing, include `models`; any other, such as a CLI that doesn't " +
+          "name `models`, gets the same words as a 400 every CLI reads. A sharer who can't read the " +
+          "role gets a 400 whose words name no connection: anyone while the host's Models switch " +
+          "is off, and otherwise an owner outside its audience, an admin included, since this " +
+          "route goes by the audience alone. Any other integrations value, a " +
+          "repeated key or one past 200 characters included, names none and refuses nothing. " +
           "A retired or deleted patch answers `wrong_state`; a same-company non-owner answers 403 `not_owner`. " +
           "The JSON body is bounded at 1.5 MiB; an oversized declared body answers 413."
       )
@@ -687,15 +704,7 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
 export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLevel: true })
   .add(
     HttpApiEndpoint.get("listConnections", "/connections", {
-      query: {
-        all: Schema.optionalKey(queryFlag),
-        integrations: Schema.optionalKey(
-          Schema.String.check(
-            Schema.isPattern(/^[a-z0-9]+(?:,[a-z0-9]+)*$/),
-            Schema.isMaxLength(200)
-          )
-        )
-      },
+      query: { all: Schema.optionalKey(queryFlag), integrations: integrationsQuery },
       success: Connections,
       error: [ConnectionUnavailable, ...protectedErrors]
     }).annotateMerge(
@@ -703,11 +712,11 @@ export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLeve
         "List the caller's company connections, including disconnected ones, for any active member. " +
           "Connected entries carry a copy-ready add hint; disconnected entries carry reason " +
           "`not_connected` and a /settings/integrations hint. A model role is listed only while " +
-          "the host's Models switch is on. It is connected only while it and its provider are, " +
-          "and then its hint names models(handle) in patchy.config.ts and a refresh; otherwise " +
-          "it is disconnected, " +
-          "with reason `not_connected` and a hint saying why. No role's hint names an add or a " +
-          "page. A bare all or all=true also includes " +
+          "the host's Models switch is on, to the people its audience admits, with its `kind`, " +
+          "`decision` or `text`. It is connected only while it and its provider are, and then " +
+          "its hint is `patchy add models/<handle>`; a paused role, or one whose provider is " +
+          "paused or unknown to the host, is disconnected, with reason `not_connected` and a hint " +
+          "saying which. No answer names a role's provider. A bare all or all=true also includes " +
           "every offered integration's connected state. integrations names, comma-separated, the " +
           "integrations the caller decodes, such as postgres,posthog; only those connections and " +
           "offers are listed, and unknown names are ignored. Omitted, or the integrations=all that " +
@@ -728,6 +737,7 @@ export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLeve
     ),
     HttpApiEndpoint.get("getIntegrationConnection", "/connections/:integration/:handle", {
       params: { integration: Schema.String, handle: Schema.String },
+      query: { integrations: decodesQuery },
       success: ConnectionDetail,
       error: [ConnectionUnavailable, ...protectedErrors]
     }).annotateMerge(
@@ -736,7 +746,11 @@ export class ConnectionsGroup extends HttpApiGroup.make("connections", { topLeve
           "The current immutable snapshot includes its revision and ISO takenAt timestamp, " +
           "including when the connection is disconnected. A missing snapshot is null, never an " +
           "empty database. Unknown integrations, unknown handles and another company's connections " +
-          "answer the same 404, and so does a model role while the host's Models switch is off. " +
+          "answer the same 404, and so does a model role while the host's Models switch is off, " +
+          "outside the caller's audience, or to a caller whose integrations, named as on the " +
+          "listing, leave out `models`, such as a CLI that doesn't name `models`. Any other " +
+          "integrations value, a repeated key or one past 200 characters included, names none " +
+          "and refuses nothing. " +
           "A model role reads disconnected while it or its provider is paused. Never returns " +
           "credentials or business rows. Responses are private, no-store."
       )

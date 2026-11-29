@@ -2313,7 +2313,13 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           found.value.handle !== declaration.handle ||
           found.value.status !== "connected"
         ) {
-          return yield* new ConnectionNotConnected({});
+          // A role that is there but paused says so, as discovery does.
+          const paused =
+            Option.isSome(found) &&
+            found.value.integration === "models" &&
+            declaration.kind === "models" &&
+            found.value.handle === declaration.handle;
+          return yield* new ConnectionNotConnected(paused ? { role: "paused" } : {});
         }
         if (found.value.metadataRevision !== declaration.revision)
           return yield* new StaleGenerated({});
@@ -2341,7 +2347,10 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           const [provider] = yield* sql<{ readonly status: string }>`SELECT p.status
             FROM connections p WHERE p.company_id = ${companyId} AND p.id = ${providerId}
               AND ${knownProvider} FOR SHARE`;
-          if (provider?.status !== "connected") return yield* new ConnectionNotConnected({});
+          if (provider?.status !== "connected")
+            return yield* new ConnectionNotConnected({
+              role: provider === undefined ? "provider unavailable" : "provider paused"
+            });
         }
       },
       Effect.catchTags({ SqlError: safe("resolve").SqlError })
@@ -2466,8 +2475,15 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       return row?.integration === "models" ? row : undefined;
     });
 
-    /** Refuses a model the provider doesn't list for the kind, where it lists them. */
+    /**
+     * Refuses a model no role on the provider may name (`Models.ineligible`, with its reason), or
+     * one the provider doesn't list for the kind, where it lists them: the check a role's model
+     * meets when it is made, moved or edited.
+     */
     const servedModel = (provider: Models.Provider, kind: ModelRoleKind, model: string) => {
+      const unmapped = Models.ineligible(provider, model);
+      if (unmapped !== undefined)
+        return Effect.fail(new InvalidModelId({ provider, reason: unmapped }));
       const listed = Models.listedModels(provider, kind);
       return listed === undefined || listed.includes(model)
         ? Effect.void
