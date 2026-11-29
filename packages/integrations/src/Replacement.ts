@@ -97,5 +97,5 @@ export const check = Effect.fn("Replacement.check")(function* <E, R>(replacement
     expires: confirmed?.expires ?? (yield* Clock.currentTimeMillis) + lifetime,
     credentialRevision: connection.credentialRevision
   });
-  return yield* new ConnectionLosesReach({ before, after, missing, patches, confirmation });
+  return yield* new ConnectionLosesReach({ missing, patches, confirmation });
 });
