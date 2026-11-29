@@ -1014,6 +1014,54 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
       })
     );
 
+    it.effect("a builder who lost access is refused before waiting for a place", () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const minted = yield* mint(member, "No longer allowed");
+        const handlers = yield* PidgeonOperations.makeHandlers.pipe(
+          Effect.provide(Directory.layer)
+        );
+        const connection = { id: "conn_denied_early", handle: "denied-early" };
+        yield* PidgeonTest.seed({
+          companyId: DEV_SEED.companyId,
+          userId: DEV_SEED.userId,
+          ...connection,
+          inboxId: support.inboxId,
+          email: support.email,
+          key: deskKey
+        });
+        yield* sql`UPDATE connections SET audience_kind = 'teams' WHERE id = ${connection.id}`;
+        // Published reads take every place the inbox has, and Pidgeon holds them there.
+        const labels = PidgeonTest.route("GET", `/email/inboxes/${support.inboxId}/labels`);
+        const release = yield* Deferred.make<void>();
+        const before = heard().length;
+        mail.hold(labels, release, 4);
+        const now = yield* Clock.currentTimeMillis;
+        const holding = yield* Effect.forEach([1, 2, 3, 4], () =>
+          handlers["pidgeon.read"]
+            .run({ connection: "support", operation: "labels.list", input: {} })
+            .pipe(
+              Effect.provideService(Binding.Binding, publishedDesk(now)),
+              Effect.exit,
+              Effect.forkChild
+            )
+        );
+        while (heard().slice(before).filter(labels).length < 4) yield* Effect.sleep("10 millis");
+        const refused = yield* door(
+          { op: "pidgeon.read", connection, args: { operation: "threads.list", input: {} } },
+          `Bearer ${minted.token}`
+        ).pipe(Effect.timeoutOption("3 seconds"));
+        yield* Deferred.succeed(release, undefined);
+        for (const fiber of holding) yield* Fiber.join(fiber);
+        yield* sql`DELETE FROM connections WHERE id = ${connection.id}`;
+        if (Option.isNone(refused)) return assert.fail("The door kept the caller waiting.");
+        assert.deepInclude(refusal(refused.value.body), {
+          code: "access_denied",
+          details: { reason: "owner_cannot_use" }
+        });
+      })
+    );
+
     it.effect(
       "shared Pidgeon refusals survive access removal while a dev read waits",
       () =>

@@ -158,7 +158,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
 
     /**
      * One dev call as the token's person, logged before anything is checked and finished with
-     * its outcome: rate limited per person, refused while draining, rechecked once a slot is held,
+     * its outcome: rate limited per person, refused while draining, checked before it takes a place and again once it holds one,
      * bounded by the integration deadline. `run` is undefined for an operation dev doesn't read.
      */
     const devCall = Effect.fnUntraced(function* <A>(call: {
@@ -258,43 +258,59 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             Exit.isFailure(exit) ? record("failure", "source_unavailable") : Effect.void
           )
         );
-      // The same token, person, company and machine, once a slot is held and before the source hears.
-      const recheck = Authorization.identify("build").pipe(
-        Effect.provideService(HttpServerRequest.HttpServerRequest, request),
-        Effect.provideService(MachineTokens.MachineTokens, tokens),
-        Effect.flatMap(
-          (
-            current
-          ): Effect.Effect<
-            void,
-            | KeyRefused
-            | Runtime.AccessDenied
-            | Runtime.SourceUnavailable
-            | Access.ConnectionRemoved
-            | Access.OwnerCannotUse
-          > =>
-            Option.isSome(current) &&
-            current.value.user.id === identity.user.id &&
-            current.value.company.id === identity.company.id &&
-            current.value.machine.id === identity.machine.id
-              ? connections.canUse(identity.company.id, call.connection.id, identity.user.id).pipe(
-                  Effect.mapError((cause) =>
-                    sharedAccess && cause._tag === "ConnectionNotFound"
-                      ? new Access.ConnectionRemoved(fields)
-                      : new Runtime.SourceUnavailable({ cause })
-                  ),
-                  Effect.flatMap(
-                    (allowed): Effect.Effect<void, Runtime.AccessDenied | Access.OwnerCannotUse> =>
-                      allowed
-                        ? Effect.void
-                        : sharedAccess
-                          ? Effect.fail(new Access.OwnerCannotUse(fields))
-                          : Effect.fail(new Runtime.AccessDenied({}))
-                  )
-                )
-              : Effect.fail(new KeyRefused({}))
-        )
-      );
+      /**
+       * The same token, person, company and machine, and the person may still use the connection:
+       * before the call takes a place, and again once it holds one, before the source hears. Before
+       * the wait a connection that isn't there is left to the call, which says so in its own words.
+       */
+      const caller = (missing: "refuse" | "pass") =>
+        Authorization.identify("build").pipe(
+          Effect.provideService(HttpServerRequest.HttpServerRequest, request),
+          Effect.provideService(MachineTokens.MachineTokens, tokens),
+          Effect.flatMap(
+            (
+              current
+            ): Effect.Effect<
+              void,
+              | KeyRefused
+              | Runtime.AccessDenied
+              | Runtime.SourceUnavailable
+              | Access.ConnectionRemoved
+              | Access.OwnerCannotUse
+            > =>
+              Option.isSome(current) &&
+              current.value.user.id === identity.user.id &&
+              current.value.company.id === identity.company.id &&
+              current.value.machine.id === identity.machine.id
+                ? connections
+                    .canUse(identity.company.id, call.connection.id, identity.user.id)
+                    .pipe(
+                      Effect.catchTags({
+                        ConnectionNotFound: (cause) =>
+                          missing === "pass"
+                            ? Effect.succeed(true)
+                            : Effect.fail(
+                                sharedAccess
+                                  ? new Access.ConnectionRemoved(fields)
+                                  : new Runtime.SourceUnavailable({ cause })
+                              ),
+                        ConnectionStorageFailed: (cause) =>
+                          Effect.fail(new Runtime.SourceUnavailable({ cause }))
+                      }),
+                      Effect.flatMap(
+                        (
+                          allowed
+                        ): Effect.Effect<void, Runtime.AccessDenied | Access.OwnerCannotUse> =>
+                          allowed
+                            ? Effect.void
+                            : sharedAccess
+                              ? Effect.fail(new Access.OwnerCannotUse(fields))
+                              : Effect.fail(new Runtime.AccessDenied({}))
+                      )
+                    )
+                : Effect.fail(new KeyRefused({}))
+          )
+        );
       const run = Effect.gen(function* () {
         if (lookup._tag === "Failure")
           return yield* new Runtime.SourceUnavailable({ cause: lookup.failure });
@@ -311,6 +327,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             value: attempt.reason === "capacity" ? Limits.MAX_TRACKED_KEYS : settings.callsPerMinute
           });
         if (call.run === undefined) return yield* new Runtime.InvalidRequest({});
+        yield* caller("pass");
         return yield* call
           .run({
             companyId: identity.company.id,
@@ -318,7 +335,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             deadline: startedAt + settings.deadlineMs,
             alias: call.connection.handle,
             wait,
-            recheck
+            recheck: caller("refuse")
           })
           .pipe(
             Effect.provideService(PostHogSource.Source, posthogSource),
