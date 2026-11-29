@@ -552,7 +552,8 @@ it.live(
         assert.deepStrictEqual(yield* call(handler), { ok: true, value: "usr_dev" });
       assert.include(yield* refusal("demo.peek"), {
         code: "access_denied",
-        error: "A read-only action cannot write."
+        error:
+          "This action only reads, so it can't change anything. The patch's builder can make it a write action."
       });
       for (const handler of ["demo.peekSave", "agent.lookup", "demo.reach"])
         assert.strictEqual((yield* refusal(handler)).code, "access_denied", handler);
