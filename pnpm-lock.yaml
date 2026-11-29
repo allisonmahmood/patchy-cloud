@@ -14,6 +14,7 @@ overrides:
   effect: 4.1.4
   '@effect/ai-anthropic': 4.1.4
   '@effect/ai-openai': 4.1.4
+  '@effect/ai-openai-compat': 4.1.4
   '@effect/platform-node': 4.1.4
   '@effect/sql-pg': 4.1.4
   '@effect/sql-pglite': 4.1.4
@@ -468,6 +469,9 @@ importers:
         specifier: 4.1.4
         version: 4.1.4(effect@4.1.4)
       '@effect/ai-openai':
+        specifier: 4.1.4
+        version: 4.1.4(effect@4.1.4)
+      '@effect/ai-openai-compat':
         specifier: 4.1.4
         version: 4.1.4(effect@4.1.4)
       '@electric-sql/pglite':
@@ -1224,6 +1228,11 @@ packages:
 
   '@effect/ai-anthropic@4.1.4':
     resolution: {integrity: sha512-VDcsyL3k76HhF7YqH8z0gQ0bUybX4ti5RHv3JadDXZvEgNpvUT3p4YBssvKR2HAGa7NXr9yfmFedRilhQM7tdQ==}
+    peerDependencies:
+      effect: 4.1.4
+
+  '@effect/ai-openai-compat@4.1.4':
+    resolution: {integrity: sha512-Rmb6tcV/5zv7PFHvZt08eSqSI5G8JyEGOBeIwyKKz1mBes9WAgeYv7Kplzy5rBSWH1LtUA4CIuREzS7ovXDhRw==}
     peerDependencies:
       effect: 4.1.4
 
@@ -3489,6 +3498,10 @@ snapshots:
     optional: true
 
   '@effect/ai-anthropic@4.1.4(effect@4.1.4)':
+    dependencies:
+      effect: 4.1.4
+
+  '@effect/ai-openai-compat@4.1.4(effect@4.1.4)':
     dependencies:
       effect: 4.1.4
 
