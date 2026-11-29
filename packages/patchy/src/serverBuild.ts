@@ -105,6 +105,32 @@ interface AgentArea {
   tools: Readonly<Record<string, string>>;
 }
 
+/**
+ * The private entry a server bundle starts from: the repo's `server/` modules and `agent/` files
+ * handed to `guest`'s `createGuest` with the declared aliases. Publish and dev build it; a test may
+ * build it against the SDK's source.
+ */
+export const serverEntry = (
+  guest: string,
+  root: string,
+  modules: readonly string[],
+  agentFiles: readonly string[],
+  aliases: GuestAliases
+): string =>
+  [
+    `import { createGuest } from ${JSON.stringify(guest)};`,
+    ...modules.map(
+      (name, index) =>
+        `import * as module${index} from ${JSON.stringify(path.join(root, "server", `${name}.ts`))};`
+    ),
+    ...agentFiles.map(
+      (name, index) =>
+        `import * as agent${index} from ${JSON.stringify(path.join(root, "agent", `${name}.ts`))};`
+    ),
+    // Computed keys, so a file named __proto__ is a key rather than the object's prototype.
+    `export default createGuest({${modules.map((name, index) => `[${JSON.stringify(name)}]: module${index}`).join(",")}},${JSON.stringify(aliases.sharedStores)},{${agentFiles.map((name, index) => `[${JSON.stringify(name)}]: agent${index}`).join(",")}},${JSON.stringify(aliases.integrations)},${JSON.stringify(aliases.models)});`
+  ].join("\n");
+
 /** Publish and dev share their private entry, import checks and closed-module check. */
 const buildConfig = (
   root: string,
@@ -116,18 +142,14 @@ const buildConfig = (
   const entry = "\0patchy-server-entry";
   const input = path.join(root, ".patchy-server-entry.js");
   // Reuse the handler SDK's guest export instead of bundling its schemas a second time.
-  const guest = path.join(root, "node_modules/patchy/dist/server.js");
+  const source = serverEntry(
+    path.join(root, "node_modules/patchy/dist/server.js"),
+    root,
+    modules,
+    agent.files,
+    aliases
+  );
   const agentPaths = agent.files.map((name) => path.join(root, "agent", `${name}.ts`));
-  const source = [
-    `import { createGuest } from ${JSON.stringify(guest)};`,
-    ...modules.map(
-      (name, index) =>
-        `import * as module${index} from ${JSON.stringify(path.join(root, "server", `${name}.ts`))};`
-    ),
-    ...agentPaths.map((file, index) => `import * as agent${index} from ${JSON.stringify(file)};`),
-    // Computed keys, so a file named __proto__ is a key rather than the object's prototype.
-    `export default createGuest({${modules.map((name, index) => `[${JSON.stringify(name)}]: module${index}`).join(",")}},${JSON.stringify(aliases.sharedStores)},{${agent.files.map((name, index) => `[${JSON.stringify(name)}]: agent${index}`).join(",")}},${JSON.stringify(aliases.integrations)},${JSON.stringify(aliases.models)});`
-  ].join("\n");
   return {
     configFile: false,
     publicDir: false,
