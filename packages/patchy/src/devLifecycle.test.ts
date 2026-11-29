@@ -889,6 +889,7 @@ it.live(
       assert.deepStrictEqual(simulated, [
         {
           type: "simulated",
+          integration: "pidgeon",
           viewerId: identity.user.id,
           connection: "pidgeon/support",
           operation: "messages.send",

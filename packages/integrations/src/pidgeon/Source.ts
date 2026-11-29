@@ -376,7 +376,8 @@ export class Source extends Context.Service<
     readonly call: (
       token: Redacted.Redacted<string>,
       request: Request,
-      deadline: number
+      deadline: number,
+      dispatch?: (attempt: Effect.Effect<Answer, CallError>) => Effect.Effect<Answer, CallError>
     ) => Effect.Effect<Answer, CallError>;
     /**
      * Runs `effect` holding one of the inbox's slots. Waiting keeps a one-second reserve before
@@ -448,7 +449,8 @@ export const make = Effect.gen(function* () {
 
   const send = Effect.fn("Pidgeon.send")(function* (
     token: Redacted.Redacted<string>,
-    request: Request
+    request: Request,
+    dispatch?: (attempt: Effect.Effect<Answer, CallError>) => Effect.Effect<Answer, CallError>
   ) {
     const url = target(request);
     if (url === undefined) return yield* new Unavailable({ stage: "request" });
@@ -456,13 +458,12 @@ export const make = Effect.gen(function* () {
       HttpClientRequest.bearerToken(Redacted.value(token)),
       HttpClientRequest.acceptJson
     );
-    const response = yield* client
-      .execute(
-        request.body === undefined
-          ? prepared
-          : prepared.pipe(HttpClientRequest.bodyJsonUnsafe(request.body))
-      )
-      .pipe(
+    const outgoing =
+      request.body === undefined
+        ? prepared
+        : prepared.pipe(HttpClientRequest.bodyJsonUnsafe(request.body));
+    const attempt = Effect.gen(function* () {
+      const response = yield* client.execute(outgoing).pipe(
         Effect.mapError(
           (cause) => new Unavailable({ stage: "request", cause: Redacted.make(cause) })
         ),
@@ -471,27 +472,34 @@ export const make = Effect.gen(function* () {
         // Trace context stays inside Patchy.
         Effect.provideService(Tracer.DisablePropagation, true)
       );
-    if (response.status >= 300 && response.status < 400)
-      return yield* new Unavailable({ stage: "redirect", upstreamStatus: response.status });
-    // A 204, as a delete answers, has no body to read.
-    const text = response.status === 204 ? "" : yield* collect(response, MAX_BYTES);
-    return yield* classify(response.status, response.headers, text);
+      if (response.status >= 300 && response.status < 400)
+        return yield* new Unavailable({ stage: "redirect", upstreamStatus: response.status });
+      // A 204, as a delete answers, has no body to read.
+      const text = response.status === 204 ? "" : yield* collect(response, MAX_BYTES);
+      return yield* classify(response.status, response.headers, text);
+    });
+    return yield* dispatch === undefined ? attempt : dispatch(attempt);
   });
 
   const call = (
     token: Redacted.Redacted<string>,
     request: Request,
-    deadline: number
+    deadline: number,
+    dispatch?: (attempt: Effect.Effect<Answer, CallError>) => Effect.Effect<Answer, CallError>
   ): Effect.Effect<Answer, CallError> =>
     Effect.flatMap(Clock.currentTimeMillis, (now) => {
       // Past the deadline nothing is sent: a call then can't run after its caller gave up.
       if (deadline <= now) return Effect.fail(new Timeout({ milliseconds: 0 }));
       const milliseconds = Math.min(deadline - now, registry["integration.deadline"].default);
-      return send(token, request).pipe(
-        Effect.timeoutOrElse({
-          duration: milliseconds,
-          orElse: () => Effect.fail(new Timeout({ milliseconds }))
-        })
+      const bounded = (attempt: Effect.Effect<Answer, CallError>) =>
+        attempt.pipe(
+          Effect.timeoutOrElse({
+            duration: milliseconds,
+            orElse: () => Effect.fail(new Timeout({ milliseconds }))
+          })
+        );
+      return send(token, request, (attempt) =>
+        dispatch === undefined ? bounded(attempt) : dispatch(bounded(attempt))
       );
     });
 

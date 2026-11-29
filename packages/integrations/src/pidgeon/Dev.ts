@@ -1,44 +1,15 @@
-/**
- * Pidgeon's dev binding (ADR-0013). `patchy dev` reads the real inbox through the instance's dev
- * door, as the machine token's person, and simulates every write. A reply, send or triage is
- * checked as the host checks it, its arguments and the connection's access, then answered here
- * with a result whose new ids start `dev_`, and shown in dev's output. Nothing reaches the
- * instance or Pidgeon: nobody receives mail, and the next read doesn't show it. Test-mode keys
- * wouldn't do instead: their replies and triage land in the real conversations the team reads.
- */
-import {
-  type DeclarationMetadata,
-  pidgeonWire,
-  pidgeonReads,
-  type PidgeonReadOperation,
-  type PidgeonSent,
-  type PidgeonWriteOperation
-} from "@patchy/api";
+import { type DeclarationMetadata, pidgeonReads, type PidgeonReadOperation } from "@patchy/api";
 import { Cryptography } from "@patchy/core";
-import { Binding, Runtime } from "@patchy/runtime/core";
-import * as DateTime from "effect/DateTime";
+import { Runtime } from "@patchy/runtime/core";
+import type * as HttpClient from "effect/http/HttpClient";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { readHandlers } from "../DevReadHandlers.js";
-import * as DevDoor from "../DevDoor.js";
-import { ConnectionNotDeclared, ReadOnly, recorded } from "./Operations.js";
+import * as DevHandlers from "../DevHandlers.js";
+import type * as DevDoor from "../DevDoor.js";
+import { callDefinition, ConnectionNotDeclared } from "./Operations.js";
 
-/** A write dev answered itself, as dev's output shows it. Nothing reached Pidgeon. */
-export interface Simulated {
-  /** Whoever made the call: either local viewer. */
-  readonly viewerId: string;
-  /** `pidgeon/<handle>`. */
-  readonly connection: string;
-  readonly operation: PidgeonWriteOperation;
-  /**
-   * As recent calls name the call: a send's subject and recipients, a reply's message and CC, a
-   * triage's thread and status or label.
-   */
-  readonly summary: string;
-}
-
-/** Each read's answer held to that read's wire before the patch sees it. */
+export type Simulated = DevHandlers.Simulated;
 const answers: {
   readonly [K in PidgeonReadOperation]: (value: unknown) => Option.Option<typeof Schema.Json.Type>;
 } = {
@@ -48,90 +19,22 @@ const answers: {
   "messages.search": Schema.decodeUnknownOption(pidgeonReads["messages.search"].output),
   "labels.list": Schema.decodeUnknownOption(pidgeonReads["labels.list"].output)
 };
-
-/**
- * `pidgeon.read` and `pidgeon.write` for `patchy dev`. `connections` is generation's metadata for
- * the repo's Pidgeon declarations, whose snapshots say each connection's access; `simulated`
- * shows each write in dev's output.
- */
 export const handlers = Effect.fn("PidgeonDev.handlers")(function* (
   instance: DevDoor.Instance,
   connections: (typeof DeclarationMetadata.Type)["pidgeon"],
   simulated: (write: Simulated) => Effect.Effect<void>
-) {
-  const cryptography = yield* Cryptography.Cryptography;
-  /** A send or reply as Patchy answers one it sent, to no one. */
-  const sent = Effect.gen(function* (): Effect.fn.Return<typeof PidgeonSent.Type> {
-    return {
-      status: "sent",
-      messageId: yield* cryptography.internalId("dev"),
-      threadId: yield* cryptography.internalId("dev"),
-      replayed: false
-    };
+): Effect.fn.Return<
+  { readonly "pidgeon.read": Runtime.JsonHandler; readonly "pidgeon.write": Runtime.JsonHandler },
+  never,
+  Cryptography.Cryptography | HttpClient.HttpClient
+> {
+  return yield* DevHandlers.handlers(callDefinition, {
+    instance,
+    connections,
+    simulated,
+    writable: (snapshot) => snapshot.access === "send",
+    notDeclared: () => new ConnectionNotDeclared({}),
+    decode: (args, value) =>
+      answers[(args as { readonly operation: PidgeonReadOperation }).operation](value)
   });
-  const snapshots = new Map(
-    Object.values(connections).map(({ declaration, snapshot }) => [declaration.id, snapshot])
-  );
-  /** The declared Pidgeon connection an alias names, as a published patch's call finds it. */
-  const declared = Effect.fnUntraced(function* (alias: string) {
-    const binding = yield* Binding.Binding;
-    const declaration = binding.manifest.uses[alias];
-    if (!Object.hasOwn(binding.manifest.uses, alias) || declaration?.kind !== "pidgeon")
-      return yield* new ConnectionNotDeclared({});
-    return { binding, declaration };
-  });
-  return {
-    ...(yield* readHandlers(pidgeonWire, {
-      instance,
-      notDeclared: () => new ConnectionNotDeclared({}),
-      decode: (args, value) =>
-        answers[(args as { readonly operation: PidgeonReadOperation }).operation](value)
-    })),
-    "pidgeon.write": Runtime.handler(
-      {
-        kind: "integration",
-        access: pidgeonWire.operations.write.access,
-        argsLimitId: pidgeonWire.operations.write.argsLimitId,
-        input: pidgeonWire.operations.write.guest,
-        output: Schema.Json
-      },
-      Effect.fn("PidgeonDev.write")(function* (write) {
-        const { binding, declaration } = yield* declared(write.connection);
-        const snapshot = snapshots.get(declaration.id);
-        if (binding.identity === null || snapshot === undefined)
-          return yield* new Runtime.AccessDenied({});
-        // A read connection never changes anything in Pidgeon, in dev as published.
-        if (snapshot.access !== "send") return yield* new ReadOnly({});
-        const answer: typeof Schema.Json.Type =
-          write.operation === "messages.send" || write.operation === "messages.reply"
-            ? yield* sent
-            : write.operation === "threads.update"
-              ? // The thread as the change left it, as far as dev knows it without asking Pidgeon.
-                {
-                  id: write.input.id,
-                  subject: null,
-                  status: write.input.status,
-                  folder: "inbox",
-                  labels: [],
-                  messageCount: 0,
-                  unreadCount: 0,
-                  lastMessageAt: null,
-                  createdAt: DateTime.formatIso(yield* DateTime.now)
-                }
-              : {
-                  labels:
-                    write.operation === "threads.label"
-                      ? snapshot.labels.filter((label) => label.id === write.input.labelId)
-                      : []
-                };
-        yield* simulated({
-          viewerId: binding.identity.user.id,
-          connection: `pidgeon/${declaration.handle}`,
-          operation: write.operation,
-          summary: recorded.resource(write) ?? write.operation
-        });
-        return answer;
-      })
-    )
-  };
 });

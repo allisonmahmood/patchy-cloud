@@ -629,7 +629,8 @@ export default createGuest({desk:{answer, readOnly}}, [], {}, ["support"]);`)
         .pipe(Effect.flip);
       assert.deepInclude(Runtime.toFailure(readOnly), {
         code: "access_denied",
-        error: "A read-only action cannot write."
+        error:
+          "This action only reads, so it can't change anything. The patch's builder can make it a write action."
       });
       // Each read went to the instance with the key; no reply did, and each shows in dev's output.
       assert.deepStrictEqual(

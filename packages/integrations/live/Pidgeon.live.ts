@@ -8,7 +8,6 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as ConnectionStore from "../src/ConnectionStore.js";
-import * as Calls from "../src/pidgeon/Calls.js";
 import * as Keys from "../src/pidgeon/Keys.js";
 import * as Page from "../src/pidgeon/Page.js";
 import * as SqlConnectionStore from "../src/SqlConnectionStore.js";
@@ -167,9 +166,18 @@ describe.skipIf(Live.ADMIN_KEY === undefined)("Pidgeon, live in test mode", () =
             access: "send",
             test: true
           });
-          const credentials = yield* Calls.connect(who.companyId, connection).pipe(
-            Effect.provideService(ConnectionStore.ConnectionStore, store)
-          );
+          const credentials = yield* store
+            .poolCredentials(
+              who.companyId,
+              {
+                kind: "pidgeon",
+                id: connection.id,
+                handle: connection.handle,
+                revision: connection.metadataRevision
+              },
+              connection.credentialRevision
+            )
+            .pipe(Effect.flatMap(Source.parseCredentials));
           assert.deepStrictEqual(credentials, { inboxId: desk.id, key: Live.sender() });
           yield* store.test({ ...who, id: connection.id });
           assert.strictEqual(changes(), before);

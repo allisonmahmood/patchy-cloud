@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import { defineIntegration } from "../definition.js";
 import { generate } from "./Generate.js";
 import * as Keys from "./Keys.js";
-import { operations } from "./Operations.js";
+import { operations, callDefinition } from "./Operations.js";
 import * as Source from "./Source.js";
 
 const metadata = {
@@ -23,15 +23,14 @@ const metadata = {
   })
 };
 
-// Keep declaration emission pointed at the operation module's public types.
-export const pidgeon: {
+export const pidgeon: typeof callDefinition & {
   readonly name: "pidgeon";
   readonly modes: readonly ["company"];
   readonly credentials: typeof Source.Credentials;
-  readonly metadata?: typeof metadata;
-  readonly operations: typeof operations;
+  readonly metadata: typeof metadata;
   readonly generate: typeof generate;
 } = defineIntegration({
+  ...callDefinition,
   name: "pidgeon",
   modes: ["company"],
   credentials: Source.Credentials,

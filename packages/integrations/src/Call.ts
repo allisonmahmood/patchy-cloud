@@ -1,0 +1,362 @@
+import {
+  encodeRecent,
+  mapWireRows,
+  type IntegrationWire,
+  type WireCodec,
+  type RuntimeBodyLimitId
+} from "@patchy/api";
+import { Cryptography } from "@patchy/core";
+import { registry } from "@patchy/limits/registry";
+import { Binding, Runtime } from "@patchy/runtime/core";
+import * as Clock from "effect/Clock";
+import * as Effect from "effect/Effect";
+import * as Predicate from "effect/Predicate";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as Access from "./Access.js";
+import * as ConnectionStore from "./ConnectionStore.js";
+import { viewerRecheck, type Target } from "./definition.js";
+
+export interface CallContext {
+  readonly companyId: string;
+  readonly patchId: string | null;
+  readonly door: "published" | "dev";
+  readonly deadline: number;
+}
+export interface Recent {
+  readonly parts: (args: unknown) => ReadonlyArray<string | null>;
+  readonly rows: (value: unknown) => number | null;
+  readonly sql?: (args: unknown) => string | undefined;
+  readonly bytes?: (value: unknown) => number | null;
+}
+export interface Admitted<C, K> {
+  readonly connection: C;
+  readonly credentials: Effect.Effect<K, Runtime.RuntimeError>;
+}
+export interface Held<C, K, S> extends Admitted<C, K> {
+  readonly session: S;
+}
+export interface Row<C, K, S, I, E, R, P = void> {
+  readonly input: WireCodec;
+  readonly output: WireCodec;
+  readonly errors: Schema.Top;
+  readonly plan?: (snapshot: ConnectionStore.Metadata, input: I) => Effect.Effect<P, E, R>;
+  readonly run: (
+    held: Held<C, K, S>,
+    input: I,
+    context: CallContext,
+    plan: P
+  ) => Effect.Effect<unknown, E, R>;
+  readonly failure: (error: E) => Runtime.RuntimeError;
+  readonly recent: Recent;
+}
+export type Rows<W extends IntegrationWire, C, K, S, E, R, Snapshot, Plan = void> = {
+  readonly [P in keyof W["operations"]]: Row<
+    C,
+    K,
+    S,
+    W["operations"][P]["input"]["Type"],
+    E,
+    R,
+    Plan
+  > &
+    (W["operations"][P]["access"] extends "write"
+      ? {
+          readonly simulate: (
+            snapshot: Snapshot,
+            input: W["operations"][P]["input"]["Type"]
+          ) => Effect.Effect<unknown, E, Cryptography.Cryptography>;
+        }
+      : { readonly simulate?: never });
+};
+export const read = <C, K, S, I, E, R, P = void>(row: Row<C, K, S, I, E, R, P>) => row;
+export const write = <C, K, S, I, E, R, Snapshot, P = void>(
+  row: Row<C, K, S, I, E, R, P> & {
+    readonly simulate: (
+      snapshot: Snapshot,
+      input: I
+    ) => Effect.Effect<unknown, E, Cryptography.Cryptography>;
+  }
+) => row;
+
+export interface Integration<
+  W extends IntegrationWire,
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  E,
+  R,
+  HR,
+  Snapshot,
+  Plan = void
+> {
+  readonly wire: W;
+  readonly operations: Rows<W, C, K, S, E, R, Snapshot, Plan>;
+  readonly target: (display: C["display"]) => string;
+  readonly place?: (display: C["display"]) => string;
+  readonly writable?: (connection: C) => boolean;
+  readonly parseCredentials: (
+    secret: Redacted.Redacted<string>
+  ) => Effect.Effect<K, Runtime.RuntimeError>;
+  readonly hold: <A, E2, R2, DE>(
+    first: C,
+    deadline: number,
+    admit: Effect.Effect<Admitted<C, K>, Runtime.RuntimeError | DE>,
+    use: (held: Held<C, K, S>) => Effect.Effect<A, E2, R2>
+  ) => Effect.Effect<A, E2 | DE | Runtime.RuntimeError, R2 | HR>;
+}
+
+/** Request APIs supply their sender; capacity and admission order are shared. */
+export const slotted =
+  <C, K, S, HE extends Runtime.RuntimeError>(
+    withSlot: (
+      place: string,
+      deadline: number
+    ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | HE, R>,
+    place: (connection: C) => string,
+    session: (admitted: Admitted<C, K>, deadline: number) => S
+  ) =>
+  <A, E, R, DE>(
+    first: C,
+    deadline: number,
+    admit: Effect.Effect<Admitted<C, K>, Runtime.RuntimeError | DE>,
+    use: (held: Held<C, K, S>) => Effect.Effect<A, E, R>
+  ) =>
+    withSlot(
+      place(first),
+      deadline
+    )(
+      Effect.gen(function* () {
+        const admitted = yield* admit;
+        return yield* use({ ...admitted, session: session(admitted, deadline) });
+      })
+    );
+
+export const run = Effect.fn("Integrations.Call.run")(function* <
+  W extends IntegrationWire,
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  E,
+  R,
+  HR,
+  Snapshot,
+  Plan,
+  P extends keyof W["operations"] & string,
+  DE
+>(
+  integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
+  op: P,
+  target: Target<DE>,
+  input: W["operations"][P]["input"]["Type"],
+  context: CallContext
+) {
+  const store = yield* ConnectionStore.ConnectionStore;
+  const fields = {
+    label: integration.wire.label,
+    alias: target.alias ?? target.connection.handle,
+    door: context.door
+  };
+  const load = Effect.gen(function* () {
+    const found = yield* store.get(target.companyId, target.connection.id).pipe(
+      Effect.catchTags({
+        ConnectionNotFound: () => Effect.fail(new Access.ConnectionRemoved(fields)),
+        ConnectionStorageFailed: (cause) => Effect.fail(new Runtime.SourceUnavailable({ cause }))
+      }),
+      Effect.mapError((error) =>
+        Schema.is(Access.ConnectionRemoved)(error)
+          ? error
+          : new Runtime.SourceUnavailable({ cause: error })
+      )
+    );
+    if (
+      found.companyId !== target.companyId ||
+      found.integration !== integration.wire.name ||
+      found.mode !== "company" ||
+      found.handle !== target.connection.handle
+    )
+      return yield* new Access.ConnectionRemoved(fields);
+    return found as C;
+  });
+  const first = yield* load;
+  if (first.status !== "connected") return yield* new Access.ConnectionPaused(fields);
+  const row = integration.operations[op];
+  let planned: Plan | undefined;
+  if (row.plan !== undefined) {
+    const snapshot = yield* store
+      .snapshot(target.companyId, first.id, target.connection.revision ?? first.metadataRevision)
+      .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
+    planned = yield* row.plan(snapshot, input).pipe(Effect.mapError(row.failure));
+  }
+  const began = yield* Clock.currentTimeMillis;
+  let admitted = false;
+  const admit = Effect.gen(function* () {
+    admitted = true;
+    if (target.wait !== undefined)
+      target.wait.milliseconds = (yield* Clock.currentTimeMillis) - began;
+    yield* target.recheck;
+    const current = yield* load;
+    if (
+      integration.target(current.display) !== integration.target(first.display) ||
+      integration.place?.(current.display) !== integration.place?.(first.display)
+    )
+      return yield* new Access.ConnectionChanged(fields);
+    if (current.status !== "connected") return yield* new Access.ConnectionPaused(fields);
+    if (integration.wire.operations[op]!.access === "write" && !integration.writable?.(current))
+      return yield* new Access.ReadOnlyConnection(fields);
+    const credentials = yield* Effect.cached(
+      store
+        .poolCredentials(
+          target.companyId,
+          {
+            kind: integration.wire.name as Parameters<typeof store.poolCredentials>[1]["kind"],
+            id: current.id,
+            handle: current.handle,
+            revision: current.metadataRevision
+          } as Parameters<typeof store.poolCredentials>[1],
+          current.credentialRevision
+        )
+        .pipe(
+          Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
+          Effect.flatMap(integration.parseCredentials)
+        )
+    );
+    return { connection: current, credentials };
+  });
+  return yield* integration
+    .hold(first, target.deadline, admit, (held) =>
+      row.run(held, input, context, planned as Plan).pipe(
+        Effect.mapError(row.failure),
+        Effect.flatMap((value) =>
+          Schema.encodeUnknownEffect(row.output)(value).pipe(
+            Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+          )
+        )
+      )
+    )
+    .pipe(
+      Effect.ensuring(
+        Effect.gen(function* () {
+          if (!admitted && target.wait !== undefined)
+            target.wait.milliseconds = (yield* Clock.currentTimeMillis) - began;
+        })
+      )
+    );
+});
+
+const declarationFor = (binding: Binding.Binding["Service"], alias: string, name: string) => {
+  const declared = binding.manifest.uses[alias];
+  return Object.hasOwn(binding.manifest.uses, alias) &&
+    declared?.kind === name &&
+    "id" in declared &&
+    "handle" in declared
+    ? declared
+    : undefined;
+};
+export const published = Effect.fn("Integrations.Call.published")(function* <
+  W extends IntegrationWire,
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  E,
+  R,
+  HR,
+  Snapshot,
+  Plan,
+  P extends keyof W["operations"] & string
+>(
+  integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
+  op: P,
+  args: W["operations"][P]["guest"]["Type"],
+  notDeclared: () => Runtime.RuntimeError
+) {
+  const binding = yield* Binding.Binding;
+  const alias = (args as { readonly connection: string }).connection;
+  const declaration = declarationFor(binding, alias, integration.wire.name);
+  if (declaration === undefined) return yield* Effect.fail(notDeclared());
+  if (
+    binding.scope === "public" ||
+    binding.identity === null ||
+    binding.principal === null ||
+    binding.identity.company.id !== binding.companyId ||
+    binding.identity.user.id !== binding.principal.userId
+  )
+    return yield* new Runtime.AccessDenied({});
+  const store = yield* ConnectionStore.ConnectionStore;
+  const fields = { label: integration.wire.label, alias, door: "published" as const };
+  const owner = store.ownerCanUse(binding.companyId, binding.patchId, declaration.id).pipe(
+    Effect.catchTags({
+      ConnectionNotFound: () => Effect.fail(new Access.ConnectionRemoved(fields)),
+      ConnectionStorageFailed: (cause) => Effect.fail(new Runtime.SourceUnavailable({ cause }))
+    }),
+    Effect.flatMap((allowed) =>
+      allowed ? Effect.void : Effect.fail(new Access.OwnerCannotUse(fields))
+    )
+  );
+  yield* owner;
+  const deadline =
+    binding.deadline ?? (yield* Clock.currentTimeMillis) + registry["integration.deadline"].default;
+  const context: CallContext = {
+    companyId: binding.companyId,
+    patchId: binding.patchId,
+    door: "published",
+    deadline
+  };
+  return yield* run(
+    integration,
+    op,
+    {
+      companyId: binding.companyId,
+      connection: declaration,
+      alias,
+      deadline,
+      recheck: viewerRecheck(binding).pipe(Effect.andThen(owner)),
+      wait: binding.integrationWait
+    },
+    args,
+    context
+  );
+});
+
+export const handlers = <
+  W extends IntegrationWire,
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  E,
+  R,
+  HR,
+  Snapshot,
+  Plan
+>(
+  integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
+  provide: (
+    effect: Effect.Effect<
+      unknown,
+      Runtime.RuntimeError,
+      R | HR | ConnectionStore.ConnectionStore | Binding.Binding
+    >
+  ) => Effect.Effect<unknown, Runtime.RuntimeError, Binding.Binding>,
+  notDeclared: () => Runtime.RuntimeError
+) =>
+  mapWireRows<W["operations"], Runtime.JsonHandler>(integration.wire.operations, (wire, name) => {
+    const row = integration.operations[name];
+    return Runtime.handler(
+      {
+        kind: "integration",
+        access: wire.access,
+        argsLimitId: wire.argsLimitId as RuntimeBodyLimitId,
+        input: wire.guest,
+        output: row.output,
+        resource: (args) => encodeRecent(row.recent.parts(args)),
+        rowCount: row.recent.rows,
+        ...(row.recent.sql === undefined ? {} : { sql: row.recent.sql }),
+        ...(row.recent.bytes === undefined ? {} : { bytes: row.recent.bytes }),
+        connectionId: (args, binding) =>
+          Predicate.isObject(args) && typeof args.connection === "string"
+            ? (declarationFor(binding, args.connection, integration.wire.name)?.id ?? null)
+            : null
+      },
+      (args) => provide(published(integration, name, args, notDeclared))
+    );
+  });

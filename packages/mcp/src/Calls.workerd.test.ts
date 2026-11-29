@@ -317,7 +317,8 @@ it.layer(services, { excludeTestServices: true, timeout: 90_000 })(
           assert.deepStrictEqual(refusal(yield* read(ben, "forceRow")), {
             code: "access_denied",
             from: "patchy",
-            message: "A read-only action cannot write."
+            message:
+              "This action only reads, so it can't change anything. The patch's builder can make it a write action."
           });
 
           // The shared table's live check: its source retired, the whole read is refused.

@@ -1,6 +1,7 @@
+import { createServer, request as httpRequest } from "node:http";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { CURRENT_RELEASE, WIRE_VERSION } from "@patchy/api";
+import { CURRENT_RELEASE, WIRE_VERSION, decodeRecent } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Session } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
@@ -298,7 +299,9 @@ it.layer(tier1)("Pidgeon from a tier 2 action's callbacks", (it) => {
           patchIds: [patchId]
         });
         assert.includeMembers(
-          calls.map((recent) => recent.resource),
+          calls.map((recent) =>
+            recent.resource === null ? null : (decodeRecent(recent.resource) ?? recent.resource)
+          ),
           [
             "threads.list",
             `threads.get ${mail.threadId}`,
@@ -340,7 +343,8 @@ it.layer(tier1)("Pidgeon from a tier 2 action's callbacks", (it) => {
             assert.deepInclude(reply, {
               ok: false,
               code: "access_denied",
-              error: "A read-only action cannot write."
+              error:
+                "This action only reads, so it can't change anything. The patch's builder can make it a write action."
             });
           } else {
             assert.property(reply, "threads");
@@ -441,6 +445,170 @@ it.layer(tier2, { excludeTestServices: true, timeout: 60_000 })(
             });
           assert.strictEqual(requests.length, sentBefore);
         }),
+      60_000
+    );
+  }
+);
+
+const sendSource = `import { action, createGuest, t } from "patchy/server";
+const send = action({ args: { draft: t.text() }, result: t.json(), handler: async (ctx, { draft }) =>
+  ctx.connections.support.messages.send({ to: "ana@customer.example", subject: "Confirmation", text: "Received.", idempotencyKey: draft })
+});
+export default createGuest({ mail: { send } }, [], {}, ["support"]);`;
+const sendBinding = () => {
+  const viewer = {
+    user: { id: who.userId, name: "Dev", email: "dev@patchy.local" },
+    company: { id: who.companyId, name: "Patchy Dev", handle: "patchy-dev" },
+    admin: false
+  };
+  return Binding.Binding.of({
+    companyId: who.companyId,
+    patchId: "pidgeonoutcome",
+    versionId,
+    wireVersion: WIRE_VERSION,
+    scope: "company",
+    correlationId: "pidgeon-outcome",
+    principal: { userId: who.userId },
+    identity: viewer,
+    reauthorize: Effect.succeed(viewer),
+    manifest: {
+      manifestVersion: 1,
+      release: CURRENT_RELEASE,
+      tier: 2,
+      tables: {},
+      files: {},
+      uses,
+      handlers: {
+        "mail.send": { kind: "action", args: { draft: { kind: "text" } }, result: { kind: "json" } }
+      }
+    }
+  });
+};
+
+it.layer(tier2, { excludeTestServices: true, timeout: 60_000 })(
+  "published Pidgeon write outcomes",
+  (it) => {
+    it.effect(
+      "a lost draft response is false; a lost final send response is unknown, through workerd and the listener",
+      () =>
+        Effect.gen(function* () {
+          const { handlers: built, pidgeon, inbox } = yield* handlers;
+          const invoke = yield* RuntimeTest.invoker(built, sendBinding(), sendSource);
+          pidgeon.fault(PidgeonTest.route("POST", `/email/inboxes/${inbox}/drafts`), {
+            lost: true
+          });
+          const before = Runtime.toFailure(
+            yield* invoke("mail.send", { draft: "outcome-before-001" }).pipe(Effect.flip)
+          );
+          assert.deepInclude(before, { details: { applied: false } });
+          assert.strictEqual(
+            pidgeon.requests.filter(PidgeonTest.route("POST", /\/send$/)).length,
+            0
+          );
+          pidgeon.fault(PidgeonTest.route("POST", /\/send$/), { lost: true });
+          const after = Runtime.toFailure(
+            yield* invoke("mail.send", { draft: "outcome-after-0001" }).pipe(Effect.flip)
+          );
+          assert.deepInclude(after, {
+            code: "idempotency_conflict",
+            details: { reason: "unconfirmed", applied: "unknown" }
+          });
+          assert.strictEqual(
+            pidgeon.requests.filter(PidgeonTest.route("POST", /\/send$/)).length,
+            1
+          );
+          const rows = yield* (yield* RuntimeLog.RuntimeLog).recent({
+            companyId: who.companyId,
+            connectionId: support.id,
+            patchIds: ["pidgeonoutcome"]
+          });
+          assert.deepStrictEqual(rows.map((row) => row.outcome).sort(), ["failure", "unknown"]);
+          assert.strictEqual(pidgeon.sentFrom(inbox).length, 1);
+        }).pipe(Effect.scoped),
+      60_000
+    );
+  }
+);
+
+const loseSettledReply = (upstream: string) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      const server = createServer((incoming, outgoing) => {
+        const forwarded = httpRequest(
+          upstream,
+          { method: incoming.method, headers: incoming.headers },
+          (answer) => {
+            const chunks: Buffer[] = [];
+            answer.on("data", (chunk: Buffer) => chunks.push(chunk));
+            answer.on("end", () => {
+              if (incoming.headers["x-patchy-write-call"] === "pidgeon.write")
+                outgoing.socket?.destroy();
+              else {
+                outgoing.writeHead(answer.statusCode ?? 200, answer.headers);
+                outgoing.end(Buffer.concat(chunks));
+              }
+            });
+          }
+        );
+        forwarded.on("error", () => outgoing.socket?.destroy());
+        incoming.pipe(forwarded);
+      });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("No proxy address");
+      return { server, url: `http://127.0.0.1:${address.port}/callback` };
+    }),
+    ({ server }) =>
+      Effect.promise(
+        () =>
+          new Promise<void>((resolve) => {
+            server.closeAllConnections();
+            server.close(() => resolve());
+          })
+      )
+  ).pipe(Effect.map(({ url }) => url));
+
+it.layer(tier2, { excludeTestServices: true, timeout: 60_000 })(
+  "a downstream lost Pidgeon reply",
+  (it) => {
+    it.effect(
+      "the caller hears unknown while the already settled journal stays success",
+      () =>
+        Effect.gen(function* () {
+          const { handlers: built, pidgeon, inbox } = yield* handlers;
+          const invoke = yield* RuntimeTest.invoker(
+            built,
+            sendBinding(),
+            sendSource,
+            loseSettledReply
+          );
+          const reply = Runtime.toFailure(
+            yield* invoke("mail.send", { draft: "downstream-lost-01" }).pipe(Effect.flip)
+          );
+          assert.deepInclude(reply, { details: { applied: "unknown" } });
+          const log = yield* RuntimeLog.RuntimeLog;
+          const rows = yield* log.recent({
+            companyId: who.companyId,
+            connectionId: support.id,
+            patchIds: ["pidgeonoutcome"]
+          });
+          assert.strictEqual(rows.length, 1);
+          assert.deepInclude(rows[0], { outcome: "success", outcomeCode: null });
+          assert.strictEqual(
+            pidgeon.requests.filter(PidgeonTest.route("POST", /\/send$/)).length,
+            1
+          );
+          assert.strictEqual(pidgeon.sentFrom(inbox).length, 1);
+          const again = yield* log.recent({
+            companyId: who.companyId,
+            connectionId: support.id,
+            patchIds: ["pidgeonoutcome"]
+          });
+          assert.deepStrictEqual(again, rows);
+        }).pipe(Effect.scoped),
       60_000
     );
   }

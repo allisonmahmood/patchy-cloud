@@ -26,6 +26,7 @@ import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import { build } from "esbuild";
 import * as Local from "../../../execution/src/local.js";
 import type { PidgeonReader, PidgeonSender } from "../../../patchy/src/pidgeon.js";
@@ -190,13 +191,16 @@ export function pidgeonClient(
 export const invoker = Effect.fn("RuntimeTest.invoker")(function* (
   handlers: Readonly<Record<string, Runtime.Handler>>,
   binding: Binding.Binding["Service"],
-  source: string
+  source: string,
+  callbackProxy?: (url: string) => Effect.Effect<string, never, Scope.Scope>
 ) {
   yield* seedPatch(binding.patchId);
   const gateway = yield* CallbackGateway.make(handlers);
   const listener = yield* CallbackGatewayApi.listen().pipe(
     Effect.provideService(CallbackGateway.CallbackGateway, gateway)
   );
+  const callbackUrl =
+    callbackProxy === undefined ? listener.url : yield* callbackProxy(listener.url);
   const text = yield* bundle(source, "guest.ts");
   const guest: GuestProtocol.Bundle = {
     companyId: binding.companyId,
@@ -207,10 +211,10 @@ export const invoker = Effect.fn("RuntimeTest.invoker")(function* (
   };
   const executor = yield* Local.make({
     companyId: binding.companyId,
-    callbackUrls: [listener.url],
+    callbackUrls: [callbackUrl],
     environment: "test"
   }).pipe(Effect.provide(WideEvents.layerNoop));
-  const invocations = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
+  const invocations = yield* Invocation.make({ callbackUrl }).pipe(
     Effect.provideService(Executor.Executor, executor),
     Effect.provideService(ServerBundles.ServerBundles, { load: () => Effect.succeed(guest) })
   );
