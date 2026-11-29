@@ -1477,6 +1477,17 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         })
       );
     /**
+     * The admin check of a Models write: a check that can't complete is neither a pass nor a
+     * denial, so its page draws nothing of the company's, as after `stillAdmin`.
+     */
+    const modelsAdministrator = (input: { readonly companyId: string; readonly userId: string }) =>
+      administrator(input).pipe(
+        Effect.catchTags({
+          SqlError: (cause) =>
+            Effect.fail(new ConnectionStore.ConnectionAdministrationUnreadable({ cause }))
+        })
+      );
+    /**
      * A personal account's installation is exempt from the one-company claim only for its own
      * user: the person signed in to GitHub, by numeric id, is the account.
      */
@@ -2610,7 +2621,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         // A provider has no description, audience or guest setting of its own: its roles do.
         return yield* reportedTransaction(
           Effect.gen(function* () {
-            yield* administrator(input);
+            yield* modelsAdministrator(input);
             const inserted = yield* sql`INSERT INTO connections
               (id, company_id, integration, handle, description, mode, status, display, credentials,
                 key_id, credential_revision, metadata_revision, created_by)
@@ -2648,7 +2659,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         const now = yield* Clock.currentTimeMillis;
         return yield* reportedTransaction(
           Effect.gen(function* () {
-            yield* administrator(input);
+            yield* modelsAdministrator(input);
             // Its provider's lock keeps it from being deleted while the role is made.
             const provider = yield* providerOf(
               { companyId: input.companyId, id: input.providerId },
@@ -2731,7 +2742,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         const where = sql`WHERE id = ${input.id} AND company_id = ${input.companyId}`;
         const outcome = yield* reportedTransaction(
           Effect.gen(function* () {
-            yield* administrator(input);
+            yield* modelsAdministrator(input);
             // A statement that waited on the role's lock reads its mapping as it stood before the
             // wait, so the role is read again once locked.
             const role =
@@ -3023,7 +3034,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         if (!models) return yield* new ModelsUnavailable({});
         return yield* sql.withTransaction(
           Effect.gen(function* () {
-            yield* administrator(input);
+            yield* modelsAdministrator(input);
             // The provider's lock keeps a new key from landing between the comparison and the
             // write, so the outcome kept is the checked key's.
             const provider = yield* providerOf(input, true);
@@ -3151,7 +3162,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           return yield* new ConnectionStore.InvalidConnectionAudience({});
         const outcome = yield* reportedTransaction(
           Effect.gen(function* () {
-            yield* administrator(input);
+            yield* modelsAdministrator(input);
             // The role read again once locked, as a change that waited on its lock must.
             if ((yield* roleOf(input, true)) === undefined) return yield* notFound(input);
             const role = yield* roleOf(input);

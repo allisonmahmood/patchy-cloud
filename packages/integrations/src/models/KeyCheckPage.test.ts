@@ -274,26 +274,49 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         yield* promote;
         // Authority that can't be read again once the provider answers is neither granted nor
         // denied: a plain error, nothing of the company's, after a Check key, a connect and a
-        // role's suggestions alike.
+        // role's suggestions alike. `table` is the one made unreadable while the provider holds
+        // its answer: `users` fails the read after the wait, `companies` only the write's own,
+        // which locks the company's row first.
         const unreadable = <A extends { readonly status: number; readonly html: string }, E, R>(
-          request: Effect.Effect<A, E, R>
+          request: Effect.Effect<A, E, R>,
+          table: "users" | "companies" = "users"
         ) =>
           Effect.gen(function* () {
             const waiting = yield* held(fake, request);
-            yield* sql`ALTER TABLE users RENAME TO users_away`;
+            yield* sql.unsafe(`ALTER TABLE ${table} RENAME TO ${table}_away`);
             yield* waiting.release();
             const answered = yield* waiting.done.pipe(
-              Effect.ensuring(Effect.orDie(sql`ALTER TABLE users_away RENAME TO users`))
+              Effect.ensuring(Effect.orDie(sql.unsafe(`ALTER TABLE ${table}_away RENAME TO ${table}`)))
             );
-            assert.strictEqual(answered.status, 503);
-            assert.include(answered.html, "Company service unavailable");
-            assert.notInclude(answered.html, owner.company.name);
+            assert.strictEqual(answered.status, 503, table);
+            assert.include(answered.html, "Company service unavailable", table);
+            assert.notInclude(answered.html, owner.company.name, table);
           });
         yield* unreadable(post(record(openai.id, "check"), owner));
         yield* unreadable(
           post("/settings/integrations/connect/anthropic", owner, { key: "sk-ant-unread" })
         );
         yield* unreadable(Pages.read(dialog(router.id, "add-role"), owner.user));
+        // The read after the wait passing, the write's own failing: Check key, a connect, Replace
+        // key and a paused provider's Resume answer as unavailable too, and keep nothing.
+        const checkBefore = yield* lastCheck;
+        yield* unreadable(post(record(openai.id, "check"), owner), "companies");
+        yield* unreadable(
+          post("/settings/integrations/connect/anthropic", owner, { key: "sk-ant-locked" }),
+          "companies"
+        );
+        yield* unreadable(post(record(openai.id, "rotate"), owner, { key: "sk-locked" }), "companies");
+        yield* store.changeModels({ ...who, id: openai.id, change: { kind: "pause" } });
+        yield* unreadable(post(record(openai.id, "reconnect"), owner), "companies");
+        assert.deepStrictEqual(yield* lastCheck, checkBefore);
+        const providers = yield* store.providers(who.companyId);
+        assert.deepStrictEqual(
+          providers.map((provider) => provider.integration).sort(),
+          ["openai", "openrouter"]
+        );
+        assert.strictEqual(providers.find((provider) => provider.id === openai.id)?.status, "disconnected");
+        const key = yield* store.providerKey(who.companyId, openai.id);
+        assert.strictEqual(Redacted.value(key.credentials), "sk-checked");
       })
   );
 
