@@ -7,8 +7,9 @@
  * those bytes before anything decodes them as typed output, so a cut-off, a refusal or a partial
  * answer that looks complete is never returned as a success.
  *
- * Each adapter brings its provider's client and a `Reading`: how its 2xx answers are read, what
- * they say was counted, and which refusals are a spending limit. The rest is the same for all.
+ * Each adapter brings its provider's client, a `Reading`: how its 2xx answers are read, what they
+ * say was counted, and which refusals are a spending limit; and, where its provider takes the key
+ * otherwise than as a bearer token, its `Credential`. The rest is the same for all.
  */
 import type { ModelUsage } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
@@ -21,6 +22,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
@@ -68,6 +70,18 @@ export interface Reading<A> {
   /** Whether a refusal is the account's credit, spend or usage limit, which waiting doesn't clear. */
   readonly quota: (status: number, error: Wire<unknown, A>["error"]) => boolean;
 }
+
+/**
+ * How the key the caller's final check answered goes on the request, or why it can't go, which
+ * sends nothing.
+ */
+export type Credential = (
+  request: HttpClientRequest.HttpClientRequest,
+  key: Redacted.Redacted<string>
+) => Result.Result<HttpClientRequest.HttpClientRequest, Errors.CallError>;
+/** The key as a bearer token, the one credential: how OpenAI and Anthropic take it. */
+export const bearer: Credential = (request, key) =>
+  Result.succeed(HttpClientRequest.bearerToken(request, Redacted.value(key)));
 
 /** A token count as the provider said it, or null when it didn't say one Patchy can read. */
 export const tokens = (value: number | null | undefined): number | null =>
@@ -212,15 +226,20 @@ const collect = <E, A>(
 
 /**
  * The provider client's `transformClient`. Before dispatch: the bound on the request, the
- * caller's final check, which answers the key to send, then the floor on what is left of the
- * action, so a check that takes long can't send late. The key goes as a bearer token, the one
- * credential. Each request is owned by a scope that spans its answer's reading and aborts it on
- * the way out, so a stalled or oversized body never outlives the call or its permits. The
- * answer, a refusal's body included, which arrives as a failure holding an unread body after the
- * client's status filter, is read under its bound.
+ * caller's final check, which answers the key to send, the key put on the request by `credential`,
+ * a bearer token unless the adapter says otherwise, then the floor on what is left of the action,
+ * so a check that takes long can't send late. Each request is owned by a scope that spans its
+ * answer's reading and aborts it on the way out, so a stalled or oversized body never outlives
+ * the call or its permits. The answer, a refusal's body included, which arrives as a failure
+ * holding an unread body after the client's status filter, is read under its bound.
  */
 export const guarded =
-  <E, A>(wire: Wire<E, A>, dispatch: Source.Dispatch<E>, reading: Reading<A>) =>
+  <E, A>(
+    wire: Wire<E, A>,
+    dispatch: Source.Dispatch<E>,
+    reading: Reading<A>,
+    credential: Credential = bearer
+  ) =>
   (client: HttpClient.HttpClient): HttpClient.HttpClient =>
     client.pipe(
       HttpClient.mapRequestEffect((request) =>
@@ -238,12 +257,17 @@ export const guarded =
             wire.refused = error.value;
             return yield* Effect.fail(withheld(request));
           }
+          const keyed = credential(request, checked.value);
+          if (Result.isFailure(keyed)) {
+            wire.refused = keyed.failure;
+            return yield* Effect.fail(withheld(request));
+          }
           const left = dispatch.deadline - (yield* Clock.currentTimeMillis);
           if (left < FLOOR_MS) {
             wire.refused = new Errors.Timeout({ sent: false, milliseconds: Math.max(0, left) });
             return yield* Effect.fail(withheld(request));
           }
-          return HttpClientRequest.bearerToken(request, Redacted.value(checked.value));
+          return keyed.success;
         })
       ),
       HttpClient.withScope,

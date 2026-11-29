@@ -5,6 +5,9 @@
  * else of Patchy's: no storage directive, no trace headers, no previous response, no tool
  * definition, no reasoning state to carry forward. `Models.capabilities.openai` names the pages
  * each behaviour was read from.
+ *
+ * Its text calls serve any provider of OpenAI's Responses API (`generating`), each saying where
+ * its API is, how its key goes and how its answers read.
  */
 import type {
   ModelAnswer,
@@ -41,7 +44,7 @@ export const ORIGIN = "https://api.openai.com";
 const deciding: ReadonlyArray<string> = Models.capabilities.openai.decision.models;
 
 /** What a 2xx answer says of how it ended, read leniently from its bytes. */
-const Envelope = Schema.Struct({
+export const Envelope = Schema.Struct({
   status: Schema.optionalKey(Schema.NullOr(Schema.String)),
   incomplete_details: Schema.optionalKey(
     Schema.NullOr(Schema.Struct({ reason: Schema.optionalKey(Schema.NullOr(Schema.String)) }))
@@ -68,7 +71,7 @@ const Envelope = Schema.Struct({
     )
   )
 });
-type Envelope = typeof Envelope.Type;
+export type Envelope = typeof Envelope.Type;
 const decodeEnvelope = Schema.decodeUnknownOption(Schema.fromJsonString(Envelope));
 /** A refusal's body, `{ error: { type, code } }`, read leniently. */
 const ErrorBody = Schema.Struct({
@@ -89,12 +92,14 @@ const quota = new Set([
   "insufficient_quota"
 ]);
 
-const usageOf = (envelope: Envelope | undefined) => ({
+/** What a Responses answer says was counted. */
+export const usageOf = (envelope: Envelope | undefined) => ({
   inputTokens: Wire.tokens(envelope?.usage?.input_tokens),
   outputTokens: Wire.tokens(envelope?.usage?.output_tokens)
 });
 
-const reading: Wire.Reading<Envelope> = {
+/** How OpenAI's answers, usage and refusals read. */
+export const reading: Wire.Reading<Envelope> = {
   envelope: (body) => Option.getOrUndefined(decodeEnvelope(body)),
   usage: usageOf,
   refusal: (body) => {
@@ -113,7 +118,7 @@ const reading: Wire.Reading<Envelope> = {
  * refusal. An explicit refusal reports first, then the provider's filter, then a cut-off at
  * `maxOutputTokens`, then any other stop, a message that stopped short included.
  */
-const ending = (
+export const ending = (
   envelope: Envelope | undefined,
   maxOutputTokens: number
 ): Errors.CallError | undefined => {
@@ -173,21 +178,114 @@ const answerOf = (
 };
 
 /**
+ * Where a provider of OpenAI's Responses API is, and what it changes there: how its key goes on a
+ * request (a bearer token unless it says), how its answers, usage and refusals read, and how an
+ * answer ended. `A` is a 2xx answer as its `reading` reads it.
+ */
+export interface Responses<A extends Envelope> {
+  /** Its API, which `/responses` is under. */
+  readonly api: string;
+  readonly credential?: Wire.Credential;
+  readonly reading: Wire.Reading<A>;
+  readonly ending: (
+    envelope: A | undefined,
+    maxOutputTokens: number
+  ) => Errors.CallError | undefined;
+}
+
+/**
+ * The provider's client for one call, reading the wire through `wire`. It holds no key: the final
+ * check answers the one to send.
+ */
+const clientOf = <E, A extends Envelope>(
+  http: HttpClient.HttpClient,
+  serving: Responses<A>,
+  wire: Wire.Wire<E, A>,
+  dispatch: Source.Dispatch<E>
+) =>
+  OpenAiClient.layer({
+    apiUrl: serving.api,
+    transformClient: Wire.guarded(wire, dispatch, serving.reading, serving.credential)
+  }).pipe(Layer.provide(Wire.transport(http, dispatch.attempt)));
+
+/**
+ * Text calls on `serving`'s Responses API, over the process's HTTP client: one turn, the
+ * instructions as a system message and the input alone in the user turn, a typed output as
+ * structured output (strict `json_schema`).
+ */
+export const generating =
+  <A extends Envelope>(http: HttpClient.HttpClient, serving: Responses<A>) =>
+  <E>(
+    target: Source.Target,
+    args: typeof ModelsGenerateArgs.Type,
+    schema: Source.Output | undefined,
+    dispatch: Source.Dispatch<E>
+  ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
+    Effect.gen(function* () {
+      const prompt = [
+        ...(args.instructions === undefined
+          ? []
+          : [{ role: "system" as const, content: args.instructions }]),
+        { role: "user" as const, content: Wire.inputText(args.input) }
+      ];
+      const wire: Wire.Wire<E, A> = {};
+      // One turn on any model id: no developer role and no reasoning state to send back later.
+      const model = OpenAiLanguageModel.layer({
+        model: target.model,
+        config: { max_output_tokens: args.maxOutputTokens, reasoningModel: false }
+      }).pipe(Layer.provide(clientOf(http, serving, wire, dispatch)));
+      /** The answer's own ending decides first; only a completed one is read for its content. */
+      const finished = <X>(
+        exit: Exit.Exit<X, AiError.AiError>
+      ): Effect.Effect<X, Errors.CallError | E> => {
+        if (wire.status !== undefined) dispatch.attempt.usage = usageOf(wire.envelope);
+        const unread = Wire.unanswered(exit, wire, dispatch.attempt, serving.reading);
+        if (unread !== undefined) return Effect.fail(unread);
+        const ended = serving.ending(wire.envelope, args.maxOutputTokens);
+        if (ended !== undefined) return Effect.fail(ended);
+        if (Exit.isSuccess(exit)) return Effect.succeed(exit.value);
+        // A completed answer that didn't decode: the typed output's shape, or Patchy's reading.
+        const usage = usageOf(wire.envelope);
+        const error = Cause.findErrorOption(exit.cause);
+        return Effect.fail(
+          Option.isSome(error) && error.value.reason._tag === "StructuredOutputError"
+            ? new Errors.ShapeMismatch({ usage })
+            : new Errors.Unavailable({ reason: "answer", sent: true, usage })
+        );
+      };
+      const settle = <X>(effect: Effect.Effect<X, AiError.AiError, LanguageModel.LanguageModel>) =>
+        Wire.sending(
+          effect.pipe(
+            Effect.provide(model),
+            Effect.exit,
+            Effect.flatMap((exit): Effect.Effect<X, Errors.CallError | E> =>
+              Exit.isFailure(exit) && !Cause.hasFails(exit.cause)
+                ? Effect.orDie(Effect.failCause(exit.cause))
+                : finished(exit)
+            )
+          ),
+          dispatch
+        );
+      if (schema === undefined) {
+        const response = yield* settle(LanguageModel.generateText({ prompt }));
+        return { text: response.text, usage: usageOf(wire.envelope) } satisfies ModelsGenerated;
+      }
+      const response = yield* settle(
+        LanguageModel.generateObject({ prompt, schema, objectName: "output" })
+      );
+      return {
+        value: response.value as typeof Schema.Json.Type,
+        usage: usageOf(wire.envelope)
+      } satisfies ModelsGenerated;
+    });
+
+/**
  * OpenAI's adapter over the process's HTTP client, at `origin`. A published call passes the
  * host's admission queue before it gets here.
  */
 export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
-
-  /**
-   * The provider's client for one call, reading the wire through `wire`. It holds no key: the
-   * final check answers the one to send.
-   */
-  const client = <E>(wire: Wire.Wire<E, Envelope>, dispatch: Source.Dispatch<E>) =>
-    OpenAiClient.layer({
-      apiUrl: `${origin}/v1`,
-      transformClient: Wire.guarded(wire, dispatch, reading)
-    }).pipe(Layer.provide(Wire.transport(http, dispatch.attempt)));
+  const openai: Responses<Envelope> = { api: `${origin}/v1`, reading, ending };
 
   const decide = <E>(
     target: Source.Target,
@@ -212,7 +310,7 @@ export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
         DecisionModel.decideSettled(definition, { input: Wire.inputText(args.input) }).pipe(
           Effect.provide(
             OpenAiDecisionModel.layer({ model: target.model }).pipe(
-              Layer.provide(client(wire, dispatch))
+              Layer.provide(clientOf(http, openai, wire, dispatch))
             )
           ),
           Effect.mapError((error) => Wire.failure(error, wire, dispatch.attempt, reading))
@@ -232,69 +330,5 @@ export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
       return { answers, usage } satisfies ModelsDecided;
     });
 
-  const generate = <E>(
-    target: Source.Target,
-    args: typeof ModelsGenerateArgs.Type,
-    schema: Source.Output | undefined,
-    dispatch: Source.Dispatch<E>
-  ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
-    Effect.gen(function* () {
-      const prompt = [
-        ...(args.instructions === undefined
-          ? []
-          : [{ role: "system" as const, content: args.instructions }]),
-        { role: "user" as const, content: Wire.inputText(args.input) }
-      ];
-      const wire: Wire.Wire<E, Envelope> = {};
-      // One turn on any model id: no developer role and no reasoning state to send back later.
-      const model = OpenAiLanguageModel.layer({
-        model: target.model,
-        config: { max_output_tokens: args.maxOutputTokens, reasoningModel: false }
-      }).pipe(Layer.provide(client(wire, dispatch)));
-      /** The answer's own ending decides first; only a completed one is read for its content. */
-      const finished = <A>(
-        exit: Exit.Exit<A, AiError.AiError>
-      ): Effect.Effect<A, Errors.CallError | E> => {
-        if (wire.status !== undefined) dispatch.attempt.usage = usageOf(wire.envelope);
-        const unread = Wire.unanswered(exit, wire, dispatch.attempt, reading);
-        if (unread !== undefined) return Effect.fail(unread);
-        const ended = ending(wire.envelope, args.maxOutputTokens);
-        if (ended !== undefined) return Effect.fail(ended);
-        if (Exit.isSuccess(exit)) return Effect.succeed(exit.value);
-        // A completed answer that didn't decode: the typed output's shape, or Patchy's reading.
-        const usage = usageOf(wire.envelope);
-        const error = Cause.findErrorOption(exit.cause);
-        return Effect.fail(
-          Option.isSome(error) && error.value.reason._tag === "StructuredOutputError"
-            ? new Errors.ShapeMismatch({ usage })
-            : new Errors.Unavailable({ reason: "answer", sent: true, usage })
-        );
-      };
-      const settle = <A>(effect: Effect.Effect<A, AiError.AiError, LanguageModel.LanguageModel>) =>
-        Wire.sending(
-          effect.pipe(
-            Effect.provide(model),
-            Effect.exit,
-            Effect.flatMap((exit): Effect.Effect<A, Errors.CallError | E> =>
-              Exit.isFailure(exit) && !Cause.hasFails(exit.cause)
-                ? Effect.orDie(Effect.failCause(exit.cause))
-                : finished(exit)
-            )
-          ),
-          dispatch
-        );
-      if (schema === undefined) {
-        const response = yield* settle(LanguageModel.generateText({ prompt }));
-        return { text: response.text, usage: usageOf(wire.envelope) } satisfies ModelsGenerated;
-      }
-      const response = yield* settle(
-        LanguageModel.generateObject({ prompt, schema, objectName: "output" })
-      );
-      return {
-        value: response.value as typeof Schema.Json.Type,
-        usage: usageOf(wire.envelope)
-      } satisfies ModelsGenerated;
-    });
-
-  return { decide, generate } satisfies Source.Adapter;
+  return { decide, generate: generating(http, openai) } satisfies Source.Adapter;
 });
