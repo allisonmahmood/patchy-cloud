@@ -76,6 +76,12 @@ export interface Reading<A> {
    */
   readonly filtered?: (status: number, error: Wire<unknown, A>["error"]) => boolean;
   /**
+   * Whether a 401 or 403 is the provider denying access from where Patchy calls, such as its
+   * network rules or a suspended account, rather than refusing the key; none is unless the
+   * provider's reading says so.
+   */
+  readonly access?: (status: number, error: Wire<unknown, A>["error"]) => boolean;
+  /**
    * How many seconds a refusal says to wait, where the provider documents its own header;
    * `Retry-After` otherwise.
    */
@@ -377,7 +383,12 @@ const byStatus = <A>(
   if (reading.filtered?.(status, wire.error) === true) return new Errors.Refused({});
   if (reading.quota(status, wire.error)) return new Errors.RateLimited({ limit: "quota" });
   if (status === 401 || status === 403)
-    return new Errors.Unavailable({ reason: "key", sent: true, ...upstream, cause: redacted });
+    return new Errors.Unavailable({
+      reason: reading.access?.(status, wire.error) === true ? "access" : "key",
+      sent: true,
+      ...upstream,
+      cause: redacted
+    });
   if (status === 429)
     return new Errors.RateLimited({
       limit: "requests",

@@ -154,6 +154,8 @@ const reading: Wire.Reading<Envelope> = {
   quota: () => false,
   // A guardrail that blocks the input answers 400 with this code.
   filtered: (status, error) => status === 400 && error?.code === "content_filter",
+  // A 403 is the resource's network rules or its suspension; the key's own refusal is a 401.
+  access: (status) => status === 403,
   retryAfter: (headers, now) =>
     seconds(headers["retry-after-ms"]) ?? Wire.retryAfter(headers["retry-after"], now)
 };

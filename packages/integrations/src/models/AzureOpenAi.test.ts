@@ -269,36 +269,34 @@ describe("Azure OpenAI text calls", () => {
     })
   );
 
-  it.effect(
-    "reads the final answer, never the commentary before it, as typed or plain text",
-    () =>
-      Effect.gen(function* () {
-        // A preamble marked `commentary`, then the completed response marked `final_answer`.
-        const phased = (final: string) =>
-          json(
-            responses([], {
-              output: [
-                { ...message([textPart("Here is the plan.")]), id: "msg_0", phase: "commentary" },
-                { ...message([textPart(final)]), phase: "final_answer" }
-              ]
-            })
-          );
-        const plan = { team: "billing", summary: "Refund", tags: ["charge"] };
-        const typedCall = provider(() => phased(JSON.stringify(plan)));
-        assert.deepStrictEqual(
-          yield* (yield* typedCall.source).generate(
-            target,
-            generateArgs({ output: typed }),
-            yield* dispatch()
-          ),
-          { value: plan, usage: { inputTokens: 12, outputTokens: 7 } }
+  it.effect("reads the final answer, never the commentary before it, as typed or plain text", () =>
+    Effect.gen(function* () {
+      // A preamble marked `commentary`, then the completed response marked `final_answer`.
+      const phased = (final: string) =>
+        json(
+          responses([], {
+            output: [
+              { ...message([textPart("Here is the plan.")]), id: "msg_0", phase: "commentary" },
+              { ...message([textPart(final)]), phase: "final_answer" }
+            ]
+          })
         );
-        const plainCall = provider(() => phased("Order toner for floor 2."));
-        assert.deepStrictEqual(
-          yield* (yield* plainCall.source).generate(target, generateArgs(), yield* dispatch()),
-          { text: "Order toner for floor 2.", usage: { inputTokens: 12, outputTokens: 7 } }
-        );
-      })
+      const plan = { team: "billing", summary: "Refund", tags: ["charge"] };
+      const typedCall = provider(() => phased(JSON.stringify(plan)));
+      assert.deepStrictEqual(
+        yield* (yield* typedCall.source).generate(
+          target,
+          generateArgs({ output: typed }),
+          yield* dispatch()
+        ),
+        { value: plan, usage: { inputTokens: 12, outputTokens: 7 } }
+      );
+      const plainCall = provider(() => phased("Order toner for floor 2."));
+      assert.deepStrictEqual(
+        yield* (yield* plainCall.source).generate(target, generateArgs(), yield* dispatch()),
+        { text: "Order toner for floor 2.", usage: { inputTokens: 12, outputTokens: 7 } }
+      );
+    })
   );
 
   it.effect(
@@ -504,7 +502,9 @@ describe("Azure OpenAI text calls", () => {
         // A preamble alone is no final answer.
         [
           "commentary alone",
-          responses([], { output: [{ ...message([textPart("Let me check.")]), phase: "commentary" }] }),
+          responses([], {
+            output: [{ ...message([textPart("Let me check.")]), phase: "commentary" }]
+          }),
           generateArgs(),
           "source_unavailable",
           "answer"
@@ -701,10 +701,11 @@ describe("Azure OpenAI refusals", () => {
           undefined
         ],
         [
+          // A valid key from outside the resource's network rules, or a suspended resource.
           "network access or a suspended resource",
           json(error("403", "The resource has been temporarily blocked."), 403),
           "source_unavailable",
-          { sent: true, reason: "key", upstreamStatus: 403 },
+          { sent: true, reason: "access", upstreamStatus: 403 },
           undefined
         ],
         [
@@ -757,6 +758,25 @@ describe("Azure OpenAI refusals", () => {
         );
         assert.strictEqual(fake.sent.length, 1, `${name}: one request, never retried`);
       }
+    })
+  );
+
+  it.effect("tells an admin a 403 is the resource's network rules or state, not the key", () =>
+    Effect.gen(function* () {
+      const said = (status: number) =>
+        Effect.gen(function* () {
+          const fake = provider(() => json(error(String(status), "Denied."), status));
+          return failed(
+            yield* Effect.exit(
+              (yield* fake.source).generate(target, generateArgs(), yield* dispatch())
+            )
+          ).message;
+        });
+      const forbidden = yield* said(403);
+      assert.include(forbidden, "network rules");
+      assert.notInclude(forbidden, "replace");
+      // A 401 is still the key's.
+      assert.include(yield* said(401), "Ask an admin to replace it.");
     })
   );
 
