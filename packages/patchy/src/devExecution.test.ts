@@ -8,6 +8,7 @@ import {
   CURRENT_RELEASE,
   Identity,
   Upload,
+  integrationRows,
   runtimeBodyLimitId,
   runtimeOperations,
   type RuntimeStreamFrame
@@ -613,18 +614,12 @@ export default createGuest({desk:{answer, readOnly}}, [], {}, { support: "pidgeo
         .sort();
       const actual = Object.entries(resources.handlers).flatMap(([op, row]) => {
         if (row.kind !== "integration") return [];
+        // Model handlers write nothing; every other integration handler matches its wire row.
         assert.strictEqual(
           row.access,
-          runtimeOperations[op as keyof typeof runtimeOperations].kind === "integration" &&
-            [
-              "pidgeon.write",
-              "notion.create",
-              "notion.update",
-              "notion.trash",
-              "notion.restore"
-            ].includes(op)
-            ? "write"
-            : "read",
+          op.startsWith("models.")
+            ? "read"
+            : integrationRows.find((wire) => wire.op === op)?.access,
           op
         );
         assert.strictEqual(

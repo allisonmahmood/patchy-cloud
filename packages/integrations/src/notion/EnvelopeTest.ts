@@ -27,7 +27,11 @@ export const execute = Effect.fnUntraced(function* <P extends NotionWrite>(
     readonly deadline?: number;
   } = {}
 ): Effect.fn.Return<unknown, RuntimeFailure> {
-  const dispatch: WriteDispatch.State = { state: "undispatched", uncertain: false };
+  const dispatch: WriteDispatch.State = {
+    state: "undispatched",
+    uncertain: false,
+    unresolved: false
+  };
   const connection: typeof ConnectionStore.NotionConnection.Type = {
     id: "conn_notion",
     companyId: "com_notion",

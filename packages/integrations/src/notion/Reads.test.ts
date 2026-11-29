@@ -64,14 +64,19 @@ const page = (results: readonly unknown[], next: string | null = null) => ({
   next_cursor: next,
   has_more: next !== null
 });
+/** `send` with bytes to spare. */
+const spare = (
+  send: (request: HttpClientRequest.HttpClientRequest) => Effect.Effect<unknown, Refusal>
+) => Object.assign(send, { budget: { remaining: Infinity } });
 /** A sender that answers with `reply` and keeps every request it was handed. */
 const notion = (reply: (request: HttpClientRequest.HttpClientRequest) => unknown) => {
   const requests: HttpClientRequest.HttpClientRequest[] = [];
-  const send = (request: HttpClientRequest.HttpClientRequest) =>
+  const send = spare((request) =>
     Effect.sync(() => {
       requests.push(request);
       return reply(request);
-    });
+    })
+  );
   return { send, requests };
 };
 const body = (request: HttpClientRequest.HttpClientRequest) => {
@@ -80,7 +85,7 @@ const body = (request: HttpClientRequest.HttpClientRequest) => {
 };
 const list = (input: Omit<NotionListInput, "source">, saved = snapshot()) =>
   planList(saved, { source: "Tasks", ...input });
-const notFound = () => Effect.fail(new Refusal({ code: "not_found" }));
+const notFound = spare(() => Effect.fail(new Refusal({ code: "not_found" })));
 /** The call's deadline, as a list runs it: the test clock starts at 0. */
 const deadline = registry["integration.deadline"].default;
 
@@ -234,8 +239,9 @@ it.effect("lists a page with nothing cut in one request, however long Notion too
       )
     );
     // Past the time a completion may start: rows with nothing cut need none.
-    const slow = (request: HttpClientRequest.HttpClientRequest) =>
-      Effect.sleep("14 seconds").pipe(Effect.andThen(sent.send(request)));
+    const slow = spare((request) =>
+      Effect.sleep("14 seconds").pipe(Effect.andThen(sent.send(request)))
+    );
     const listed = yield* Effect.forkChild((yield* list({}))(slow, deadline));
     yield* TestClock.adjust(deadline);
     const { rows, cursor } = yield* Fiber.join(listed);
@@ -247,51 +253,79 @@ it.effect("lists a page with nothing cut in one request, however long Notion too
 );
 
 const relation = { id: "proj", name: "Project", type: "relation", relationTarget: otherId };
+/** A query's answer: `size` rows from `offset`, each with its relation cut. */
+const cutRows = (size: number, offset = 0) =>
+  page(
+    Array.from({ length: size }, (_, i) => ({
+      ...row({ ...rowFields, Project: { ...property("proj", "relation", []), has_more: true } }),
+      id: id(100 + offset + i)
+    })),
+    `after ${size}`
+  );
+/** One page of a cut relation's 100 references. */
+const references = (next: string | null) =>
+  page(
+    Array.from({ length: 100 }, () => ({ type: "relation", relation: { id: otherId } })),
+    next
+  );
+const answerBytes = (answer: unknown) => JSON.stringify(answer).length;
 /**
- * A Notion that takes 250 ms an answer and cuts every row's relation, which row `i` holds 100
- * references of per page for `pages(i)` pages. A query's cursor names how many rows it answered;
- * `shift` moves the rows a query answers, as edits in between would.
+ * A Notion that cuts every row's relation, which row `i` holds 100 references of per page for
+ * `pages(i)` pages, and takes `latency` milliseconds for each answer: 250 unless it says
+ * otherwise, by the request and how many queries came before. A query's cursor names how many rows
+ * it answered; `shift` moves the rows a query answers, as edits in between would. Answers are drawn
+ * from `bytes`, refused `too_large` past it, as the call's budget does.
  */
-const slowNotion = (pages: (row: number) => number, shift: (query: number) => number = () => 0) => {
+const slowNotion = (
+  pages: (row: number) => number,
+  options: {
+    readonly shift?: (query: number) => number;
+    readonly latency?: (request: HttpClientRequest.HttpClientRequest, query: number) => number;
+    readonly bytes?: number;
+  } = {}
+) => {
   const requests: HttpClientRequest.HttpClientRequest[] = [];
+  const budget = { remaining: options.bytes ?? Infinity };
   let queries = 0;
   let inFlight = 0;
   let most = 0;
+  const answer = (request: HttpClientRequest.HttpClientRequest) => {
+    const whole = /^\/pages\/(.+)\/properties\/proj$/.exec(request.url);
+    if (whole === null) {
+      const query = queries++;
+      return cutRows(body(request).page_size, options.shift?.(query) ?? 0);
+    }
+    const at = Number(UrlParams.getAll(request.urlParams, "start_cursor")[0] ?? 0);
+    const last = at + 1 >= pages(Number.parseInt(whole[1]!.slice(-12), 16) - 100);
+    return references(last ? null : String(at + 1));
+  };
   const send = (request: HttpClientRequest.HttpClientRequest) =>
     Effect.gen(function* () {
       requests.push(request);
       most = Math.max(most, ++inFlight);
-      yield* Effect.sleep("250 millis").pipe(
+      yield* Effect.sleep(options.latency?.(request, queries) ?? 250).pipe(
         Effect.ensuring(
           Effect.sync(() => {
             inFlight--;
           })
         )
       );
-      const whole = /^\/pages\/(.+)\/properties\/proj$/.exec(request.url);
-      if (whole !== null) {
-        const at = Number(UrlParams.getAll(request.urlParams, "start_cursor")[0] ?? 0);
-        const last = at + 1 >= pages(Number.parseInt(whole[1]!.slice(-12), 16) - 100);
-        return page(
-          Array.from({ length: 100 }, () => ({ type: "relation", relation: { id: otherId } })),
-          last ? null : String(at + 1)
-        );
-      }
-      const size: number = body(request).page_size;
-      const offset = shift(queries++);
-      return page(
-        Array.from({ length: size }, (_, i) => ({
-          ...row({
-            ...rowFields,
-            Project: { ...property("proj", "relation", []), has_more: true }
-          }),
-          id: id(100 + offset + i)
-        })),
-        `after ${size}`
-      );
+      const answered = answer(request);
+      const size = answerBytes(answered);
+      if (size > budget.remaining) return yield* new Refusal({ code: "too_large" });
+      budget.remaining -= size;
+      return answered;
     });
   const queried = () => requests.filter(({ method }) => method === "POST").map(body);
-  return { send, queried, most: () => most };
+  /** The rows whose cut relation was asked for, by index. */
+  const completed = () =>
+    new Set(
+      requests.flatMap(({ url }) => {
+        const whole = /^\/pages\/(.+)\/properties\/proj$/.exec(url);
+        return whole === null ? [] : [Number.parseInt(whole[1]!.slice(-12), 16) - 100];
+      })
+    );
+  return { send: Object.assign(send, { budget }), queried, completed, most: () => most };
 };
 /** A list of every row's relation, run to its end or to the call's deadline, whichever is first. */
 const listWithin = Effect.fnUntraced(function* (sent: ReturnType<typeof slowNotion>) {
@@ -351,10 +385,7 @@ it.effect("ends a page at the rows completed in time, its cursor continuing righ
 
 it.effect("refuses a page whose rows changed before Notion was asked where it ended", () =>
   Effect.gen(function* () {
-    const sent = slowNotion(
-      () => 20,
-      (query) => query
-    );
+    const sent = slowNotion(() => 20, { shift: (query) => query });
     const listed = yield* listWithin(sent);
     if (listed._tag === "Success") return assert.fail("Answered rows Notion no longer lists there");
     assert.include(listed.failure, { code: "source_unavailable", dataSource: "Tasks" });
@@ -373,6 +404,78 @@ it.effect("refuses a first row that can't be read whole in time, naming the prop
     assert.include(listed.failure.message, "fewer columns");
     // Nothing is asked again: no row completed to end the page at.
     assert.lengthOf(sent.queried(), 1);
+  })
+);
+
+it.effect("keeps time for a slower second query, ending the page at the rows completed", () =>
+  Effect.gen(function* () {
+    // The first query answers at once; asking again where the page ended takes 2.5 seconds.
+    const sent = slowNotion(() => 20, {
+      latency: (request, query) => (request.method === "POST" ? (query === 0 ? 50 : 2_500) : 250)
+    });
+    const listed = yield* listWithin(sent);
+    if (listed._tag === "Failure") return assert.fail(listed.failure.message);
+    assert.lengthOf(listed.success.rows, 6);
+    assert.equal(listed.success.cursor, "after 6");
+    assert.lengthOf(sent.queried(), 2);
+  })
+);
+
+it.effect("refuses a page Notion can't say where it ended in time, before the deadline", () =>
+  Effect.gen(function* () {
+    const sent = slowNotion(() => 20, {
+      latency: (request, query) => (request.method === "POST" ? (query === 0 ? 50 : 6_000) : 250)
+    });
+    const listed = yield* listWithin(sent);
+    if (listed._tag === "Success") return assert.fail("Answered a page without its cursor");
+    assert.include(listed.failure, { code: "too_large", dataSource: "Tasks" });
+    assert.include(listed.failure.message, "smaller limit");
+  })
+);
+
+it.effect(
+  "names the first row's cut column when a slow first query leaves no time to read it",
+  () =>
+    Effect.gen(function* () {
+      const sent = slowNotion(() => 1, {
+        latency: (request) => (request.method === "POST" ? 8_000 : 250)
+      });
+      const listed = yield* listWithin(sent);
+      if (listed._tag === "Success") return assert.fail("Answered without the first row whole");
+      assert.include(listed.failure, { code: "too_large", property: "Project" });
+      assert.lengthOf(sent.queried(), 1);
+    })
+);
+
+it.effect("starts no row past a stalled one, ending the page before it", () =>
+  Effect.gen(function* () {
+    // The second row's relation takes 25 seconds; every other row's one request.
+    const sent = slowNotion((index) => (index === 1 ? 100 : 1));
+    const listed = yield* listWithin(sent);
+    if (listed._tag === "Failure") return assert.fail(listed.failure.message);
+    assert.deepEqual(
+      listed.success.rows.map(({ id: rowId }) => rowId),
+      [id(100)]
+    );
+    assert.equal(listed.success.cursor, "after 1");
+    // Only the stalled row's own batch was read.
+    assert.deepEqual([...sent.completed()].sort(), [0, 1, 2]);
+  })
+);
+
+it.effect("ends the page at the rows completed when the call's bytes run out", () =>
+  Effect.gen(function* () {
+    // The first query, the same again kept for asking where the page ended, three rows' values,
+    // and less than a fourth's.
+    const first = answerBytes(cutRows(100));
+    const sent = slowNotion(() => 1, {
+      bytes: 2 * first + 3 * answerBytes(references(null)) + 100
+    });
+    const listed = yield* listWithin(sent);
+    if (listed._tag === "Failure") return assert.fail(listed.failure.message);
+    assert.lengthOf(listed.success.rows, 3);
+    assert.equal(listed.success.cursor, "after 3");
+    assert.deepEqual(sent.queried()[1], { ...sent.queried()[0], page_size: 3 });
   })
 );
 

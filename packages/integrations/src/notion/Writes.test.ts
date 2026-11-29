@@ -63,7 +63,7 @@ const snapshot: NotionSnapshot = {
   ],
   exclusions: []
 };
-/** A sender that answers with `reply` and keeps every request it was handed. */
+/** A sender that answers with `reply`, with bytes to spare, and keeps every request it was handed. */
 const notion = (reply: (request: HttpClientRequest.HttpClientRequest) => unknown) => {
   const requests: HttpClientRequest.HttpClientRequest[] = [];
   const send = (request: HttpClientRequest.HttpClientRequest) =>
@@ -72,7 +72,11 @@ const notion = (reply: (request: HttpClientRequest.HttpClientRequest) => unknown
       const answer = reply(request);
       return answer instanceof Source.Refusal ? Effect.fail(answer) : Effect.succeed(answer);
     });
-  return { send, requests, sent: () => requests.map(({ method, url }) => `${method} ${url}`) };
+  return {
+    send: Object.assign(send, { budget: { remaining: Infinity } }),
+    requests,
+    sent: () => requests.map(({ method, url }) => `${method} ${url}`)
+  };
 };
 const body = (request: HttpClientRequest.HttpClientRequest) => {
   if (request.body._tag !== "Uint8Array") throw new Error("Expected a JSON request");
@@ -319,7 +323,7 @@ it.effect("the shared envelope refuses a lowered write setting before decrypting
       }
     ).pipe(Effect.flip);
     assert.deepEqual(error.details, { reason: "read_only_connection", applied: false });
-    assert.deepEqual(observed, { state: "undispatched", uncertain: false });
+    assert.deepEqual(observed, { state: "undispatched", uncertain: false, unresolved: false });
     assert.deepEqual(fake.sent(), []);
   })
 );
@@ -340,7 +344,7 @@ it.effect("a failed ownership preflight leaves the write undispatched", () =>
       }
     ).pipe(Effect.flip);
     assert.equal(error.details?.applied, false);
-    assert.deepEqual(observed, { state: "undispatched", uncertain: false });
+    assert.deepEqual(observed, { state: "undispatched", uncertain: false, unresolved: false });
     assert.deepEqual(fake.sent(), [`GET /pages/${rowId}`]);
   })
 );
@@ -354,7 +358,7 @@ it.effect("a successful write stays pending so later response failures remain am
         observed = { ...state };
       }
     });
-    assert.deepEqual(observed, { state: "pending", uncertain: false });
+    assert.deepEqual(observed, { state: "pending", uncertain: false, unresolved: false });
     assert.deepEqual(fake.sent(), ["POST /pages"]);
   })
 );

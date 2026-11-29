@@ -17,7 +17,7 @@ The implementation paired with a wire row: planning against the declaration's sn
 _Avoid_: hook, callback registry
 
 **Call envelope**:
-`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Attio, PostHog, GitHub, IMAP and Postgres use it. Published input drops the declared alias before reaching the row.
+`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Notion, Attio, PostHog, GitHub, IMAP and Postgres use it. Published input drops the declared alias before reaching the row.
 _Avoid_: provider runner, transport
 
 **Place**:
@@ -33,7 +33,7 @@ The write dispatch marker around the one request that changes the outside system
 _Avoid_: retry, idempotency (the send ledger's guarantee)
 
 **Applied**:
-`details.applied` on every failed integration write: `false` means nothing changed; `"unknown"` means the write may have applied, including an earlier attempt with the same draft key. The sticky `uncertain` marker is set before recovering an earlier possibly sent request, and before anything can refuse a send whose draft key's row shows the same email may have left. Provider codes, details and recovery instructions remain the integration's.
+`details.applied` on every failed integration write: `false` means this call changed nothing; `"unknown"` means the write may have applied, including an earlier attempt with the same draft key. Earlier attempts count for refusals made inside the call envelope, so there `false` also rules them out. The door's viewer, declaration and owner refusals, and the gateway's refusals before the handler, describe only this call. The sticky `uncertain` marker is set before recovering an earlier possibly sent request, and before anything can refuse a send whose draft key's row shows the same email may have left or another attempt holding it under a live claim. While a ledger lookup for an earlier attempt is under way the call is unresolved, which also answers `"unknown"`. Provider codes, details and recovery instructions remain the integration's.
 _Avoid_: success (successful results keep their existing shape), sent (model calls' separate contract)
 
 **Recent calls parts**:
@@ -300,7 +300,7 @@ See **Runtime log** in [Runtime](../runtime/GLOSSARY.md); connection calls and a
 _Avoid_: audit trail, analytics event (a business moment, not a call)
 
 **Dev binding**:
-How `patchy dev` runs an integration's operations, chosen per integration ([ADR-0013](../../docs/adr/ADR-0013-dev-bindings-per-integration.md)). By default it is local, over fixtures or a fake, with no production credentials or business rows. An integration whose fixtures wouldn't resemble production reads the real connection instead, through a dev read, and simulates its writes; PostHog, Pidgeon, Attio, IMAP and GitHub do, Postgres keeps fixtures. A model role's is the real role, through a dev model call. Writes never run live in dev.
+How `patchy dev` runs an integration's operations, chosen per integration ([ADR-0013](../../docs/adr/ADR-0013-dev-bindings-per-integration.md)). By default it is local, over fixtures or a fake, with no production credentials or business rows. An integration whose fixtures wouldn't resemble production reads the real connection instead, through a dev read, and simulates its writes; PostHog, Pidgeon, Notion, Attio, IMAP and GitHub do, Postgres keeps fixtures. A model role's is the real role, through a dev model call. Writes never run live in dev.
 _Avoid_: Mock integration, production proxy
 
 **Dev model call**:
@@ -312,7 +312,7 @@ One live dev binding call: the instance runs a read the integration opts into on
 _Avoid_: Dev proxy, impersonated read
 
 **Simulated write**:
-A Pidgeon send, reply or triage in `patchy dev`, which never reaches the instance or Pidgeon. Dev checks its alias, viewer, arguments and the connection snapshot's access as of dev start, answers it with new ids starting `dev_`, and prints it in dev's output; nothing changes, so the next dev read doesn't show it. It keeps no **send ledger**.
+A Pidgeon send, reply or triage, or a Notion create, update, trash or restore, in `patchy dev`, which never reaches the instance or the provider. Dev checks its alias, viewer, arguments and the connection snapshot's access as of dev start, answers it with new ids starting `dev_`, and prints it in dev's output; nothing changes, so the next dev read doesn't show it. It keeps no **send ledger**.
 _Avoid_: dry run, fake send, test send (a test-mode key's send, which does land in Pidgeon)
 
 **Fixture**:

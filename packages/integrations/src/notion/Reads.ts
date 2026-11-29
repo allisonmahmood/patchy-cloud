@@ -22,7 +22,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Redacted from "effect/Redacted";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import { Refusal, shape } from "./Source.js";
+import { Refusal, shape, type Budget } from "./Source.js";
 
 /**
  * Each read is planned against the version's snapshot, where its arguments are checked and
@@ -35,11 +35,14 @@ type Json = Schema.Json;
 type DataSource = NotionSnapshot["dataSources"][number];
 type Property = DataSource["properties"][number];
 type Row = NotionListOutput["rows"][number];
-/** One request with the call's token, within its byte budget. */
-export type Send = (
-  request: HttpClientRequest.HttpClientRequest,
-  mutation?: true
-) => Effect.Effect<unknown, Refusal>;
+/**
+ * One request with the call's token. Its answer is drawn from `budget`, the bytes left to the call
+ * across every request it sends, and one past it is refused `too_large`.
+ */
+export interface Send {
+  (request: HttpClientRequest.HttpClientRequest, mutation?: true): Effect.Effect<unknown, Refusal>;
+  readonly budget: Budget;
+}
 /**
  * A call checked against its snapshot, ready to send. Bad arguments fail `invalid_request` with
  * nothing sent; a write naming an option the snapshot doesn't know is a refusal naming the known.
@@ -211,8 +214,15 @@ const isCut = (value: typeof RawProperty.Type) => {
   return (mentions?.length ?? 0) >= 25;
 };
 
-/** Time a list keeps past one more query as long as its first, to ask Notion where a page ended. */
+/**
+ * Time a list keeps to ask Notion where a page ended: as long as its first query took, and at
+ * least `REQUERY_FLOOR_MS`. Asking ends `REQUERY_SLACK_MS` before the call's deadline, so a page
+ * that can't say where it ended is refused in words before the call times out.
+ */
+const REQUERY_FLOOR_MS = 3_000;
 const REQUERY_SLACK_MS = 1_000;
+/** Rows whose cut values are read whole at once, inside the call's one slot. */
+const COMPLETING = 3;
 
 /** Every item of one property of one row, page after page; the call's byte budget bounds it. */
 const readWhole = Effect.fnUntraced(function* (send: Send, rowId: string, property: Property) {
@@ -384,9 +394,14 @@ export const planList = Effect.fnUntraced(function* (
         ...(input.cursor === undefined ? {} : { start_cursor: input.cursor })
       })
     );
-  const selectedIds = new Set(selected.map(({ id }) => id));
-  const hasCut = (raw: typeof RawRow.Type) =>
-    Object.values(raw.properties).some((value) => selectedIds.has(value.id) && isCut(value));
+  /** The first selected property Notion cut in `raw`, which reading the row whole starts with. */
+  const firstCut = (raw: typeof RawRow.Type) => {
+    const byId = new Map(Object.values(raw.properties).map((value) => [value.id, value]));
+    return selected.find((property) => {
+      const value = byId.get(property.id);
+      return value !== undefined && isCut(value);
+    });
+  };
 
   return Effect.fnUntraced(function* (
     send: Send,
@@ -413,45 +428,69 @@ export const planList = Effect.fnUntraced(function* (
     });
 
     const began = yield* Clock.currentTimeMillis;
+    const unspent = send.budget.remaining;
     const page = yield* rowsOf(input.limit ?? 100);
-    // Cut values are read whole, a request or more each, three rows at a time inside the call's
-    // slot. A completion starts, and runs, only while there's time left to ask Notion once more,
-    // as long as the first query took: a page that can't finish ends at the rows that did.
-    const stopAt = deadline - ((yield* Clock.currentTimeMillis) - began) - REQUERY_SLACK_MS;
-    let stopped = false;
-    let heavy: Property | undefined;
-    const completed = yield* Effect.forEach(
-      page.raws,
-      (raw, index) =>
-        Effect.gen(function* () {
-          if (stopped) return undefined;
-          if (!hasCut(raw)) return yield* row(send, snapshot, raw, selected);
-          const left = stopAt - (yield* Clock.currentTimeMillis);
-          const done =
-            left > 0
-              ? yield* row(send, snapshot, raw, selected, (property) => {
-                  if (index === 0) heavy = property;
-                }).pipe(Effect.timeoutOption(left))
-              : Option.none();
-          if (Option.isNone(done)) stopped = true;
-          return Option.getOrUndefined(done);
-        }),
-      { concurrency: 3 }
-    );
+    // Asking Notion again for fewer of the same rows answers no more than the first query did, so
+    // its bytes and its time are kept for that before any value is read whole.
+    const kept = unspent - send.budget.remaining;
+    const askBy = deadline - REQUERY_SLACK_MS;
+    const stopAt = askBy - Math.max((yield* Clock.currentTimeMillis) - began, REQUERY_FLOOR_MS);
+    send.budget.remaining -= kept;
+    // Cut values are read whole, a request or more each, a few rows at a time and in order. A row
+    // that can't be read whole in the time or bytes left ends the page at the rows before it, and
+    // no row after it starts. Rows with nothing cut need no request.
     const rows: Row[] = [];
-    for (const done of completed) {
-      if (done === undefined) break;
-      rows.push(done);
+    let heavy: Property | undefined;
+    for (let at = 0; rows.length === at && at < page.raws.length; at += COMPLETING) {
+      const left = stopAt - (yield* Clock.currentTimeMillis);
+      const batch = yield* Effect.forEach(
+        page.raws.slice(at, at + COMPLETING),
+        (raw, offset) =>
+          firstCut(raw) === undefined
+            ? Effect.asSome(row(send, snapshot, raw, selected))
+            : left <= 0
+              ? Effect.succeedNone
+              : row(send, snapshot, raw, selected, (property) => {
+                  if (at + offset === 0) heavy = property;
+                }).pipe(
+                  Effect.timeoutOption(left),
+                  Effect.catchTags({
+                    NotionRefusal: (error) =>
+                      error.code === "too_large" ? Effect.succeedNone : Effect.fail(error)
+                  })
+                ),
+        { concurrency: COMPLETING }
+      );
+      for (const done of batch) {
+        if (Option.isNone(done)) break;
+        rows.push(done.value);
+      }
     }
+    // Reads at once may overdraw what they were left; asking again still has what was kept.
+    send.budget.remaining = Math.max(send.budget.remaining, 0) + kept;
     if (rows.length === page.raws.length) return { rows, cursor: page.cursor };
-    // Never a row in part: a first row that can't be read whole names what to leave out.
-    if (rows.length === 0)
-      return yield* heavy === undefined
+    // Never a row in part: a first row that can't be read whole names what to leave out, the
+    // value it was reading or, if none could start, the first it would have.
+    if (rows.length === 0) {
+      const property = heavy ?? firstCut(page.raws[0]!);
+      return yield* property === undefined
         ? new Refusal({ code: "timeout" })
-        : new Refusal({ code: "too_large", property: heavy.name });
+        : new Refusal({ code: "too_large", property: property.name });
+    }
     // Notion is asked again for just the rows read whole, so its cursor continues right after
-    // them. Rows that moved meanwhile would leave that cursor elsewhere: try again.
-    const again = yield* rowsOf(rows.length);
+    // them. Rows that moved meanwhile would leave that cursor elsewhere: try again. A page Notion
+    // can't say where it ended in time is too large for one call.
+    const unended = new Refusal({ code: "too_large", dataSource: source.key });
+    const again = yield* rowsOf(rows.length).pipe(
+      Effect.timeoutOrElse({
+        duration: Math.max(0, askBy - (yield* Clock.currentTimeMillis)),
+        orElse: () => Effect.fail(unended)
+      }),
+      Effect.catchTags({
+        NotionRefusal: (error) =>
+          Effect.fail(error.code === "timeout" || error.code === "too_large" ? unended : error)
+      })
+    );
     if (
       again.raws.length !== rows.length ||
       again.raws.some((raw, index) => raw.id !== rows[index]!.id)
