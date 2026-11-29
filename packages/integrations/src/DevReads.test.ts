@@ -1,4 +1,5 @@
 import * as NotionSource from "./notion/Source.js";
+import * as NotionDouble from "./test/notion.js";
 import { readHandlers } from "./DevReadHandlers.js";
 import { attioWire, posthogWire, githubWire } from "@patchy/api";
 import * as GithubOperations from "./github/Operations.js";
@@ -305,7 +306,7 @@ const serve = (
         Layer.provideMerge(double.layer),
         Layer.provideMerge(mail.layer),
         Layer.provideMerge(workspace.layer),
-        Layer.provideMerge(NotionSource.layer),
+        Layer.provideMerge(NotionDouble.layer),
         Layer.provideMerge(imap),
         Layer.provideMerge(github)
       )
@@ -681,6 +682,62 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           yield* sql`UPDATE users SET deactivated_at = NULL WHERE id = ${member}`;
         }),
       30_000
+    );
+
+    it.effect("Notion dev access refusals explain how to recover", () =>
+      Effect.gen(function* () {
+        const store = yield* ConnectionStore.ConnectionStore;
+        const sql = yield* SqlClient.SqlClient;
+        for (const change of ["denied", "paused", "removed"] as const) {
+          const found = yield* store.connect({
+            companyId: DEV_SEED.companyId,
+            userId: DEV_SEED.userId,
+            integration: "notion",
+            handle: `notion-${change}`,
+            description: "Notion dev refusal",
+            credentials: NotionSource.connectSecret({
+              key: NotionDouble.internalToken,
+              access: "read"
+            })
+          });
+          if (change === "denied")
+            yield* sql`UPDATE connections SET audience_kind = 'teams' WHERE id = ${found.id}`;
+          else if (change === "paused")
+            yield* store.disconnect({
+              companyId: DEV_SEED.companyId,
+              userId: DEV_SEED.userId,
+              id: found.id
+            });
+          else yield* sql`DELETE FROM connections WHERE id = ${found.id}`;
+          const response = yield* door({
+            op: "notion.listPeople",
+            connection: { id: found.id, handle: found.handle },
+            args: { limit: 1 }
+          });
+          const refused = refusal(response.body);
+          assert.strictEqual(response.status, 403);
+          assert.deepInclude(refused, {
+            code: "access_denied",
+            details: {
+              reason:
+                change === "denied"
+                  ? "owner_cannot_use"
+                  : change === "paused"
+                    ? "connection_paused"
+                    : "connection_removed"
+            }
+          });
+          assert.include(refused.error, `Notion connection ${found.handle}`);
+          assert.include(
+            refused.error,
+            change === "denied"
+              ? "A company admin can give you access"
+              : change === "paused"
+                ? "/settings/integrations"
+                : "run patchy refresh"
+          );
+        }
+      })
     );
 
     it.effect(
