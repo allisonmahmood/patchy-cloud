@@ -230,7 +230,8 @@ export const capabilities = {
        * upstream's 4xx reaches the handler as `invalid_request`.
        */
       typed: "the endpoints whose supported parameters list structured_outputs",
-      listing: "GET https://openrouter.ai/api/v1/models",
+      /** Text models that serve Chat Completions, leaving out those that serve batches or media alone. */
+      listing: "GET https://openrouter.ai/api/v1/models?endpoints=/api/v1/chat/completions",
       documentation: "https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion",
       typedDocumentation: "https://openrouter.ai/docs/guides/features/structured-outputs"
     }
