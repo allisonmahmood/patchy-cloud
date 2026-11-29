@@ -767,8 +767,9 @@ export class ConnectionStore extends Context.Service<
     /**
      * What a model call is checked against, read together from one snapshot: the role, its
      * provider as this release reads it (none when it doesn't know its integration), whether the
-     * call's builder may build with the role, and, with `key`, the provider's key from that same
-     * read, decrypted for the one call about to be sent and never kept past it.
+     * call's builder may build with the role, and, with `key` for a builder who may, the
+     * provider's key from that same read, decrypted for the one call about to be sent and never
+     * kept past it.
      */
     readonly modelCall: (
       input: {

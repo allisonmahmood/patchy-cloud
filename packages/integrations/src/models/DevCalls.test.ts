@@ -1298,6 +1298,46 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
         })
     );
 
+    it.effect(
+      "answer a builder who lost the role while waiting as a missing role, even when its key can't be unsealed",
+      () =>
+        Effect.gen(function* () {
+          const scene = yield* setup();
+          const sql = yield* SqlClient.SqlClient;
+          const teams = yield* Teams.Teams;
+          const marker = `Lost and sealed ${scene.member.id}`;
+          const { holder, waiter } = yield* holdThenQueue(
+            scene,
+            write(scene, scene.keys.member, marker)
+          );
+          // The member leaves the role's audience while the call waits, and the keyring no longer
+          // holds the key the provider's credentials were sealed with.
+          const actor = { companyId: scene.who.companyId, actorId: scene.who.userId };
+          const team = yield* teams.create({ ...actor, name: "Admins" });
+          yield* teams.setMemberships({ ...actor, teamId: team.id, add: [scene.who.userId] });
+          yield* scene.connections.setAudience({
+            ...scene.who,
+            id: scene.writer.id,
+            audience: { kind: "teams", teamIds: [team.id] }
+          });
+          yield* sql`UPDATE connections SET key_id = 'key_gone' WHERE id = ${scene.provider.id}`;
+          yield* Fiber.interrupt(holder);
+          const lost = refusal(yield* Fiber.join(waiter));
+          // As the member's next call answers at its first check, where no key is read: as a
+          // missing role does.
+          const next = refusal(yield* Effect.exit(write(scene, scene.keys.member, "Asked after")));
+          const shown = (failure: ReturnType<typeof refusal>) => [
+            failure.code,
+            failure.error,
+            failure.details,
+            failure.operation
+          ];
+          assert.deepStrictEqual(shown(lost), shown(next));
+          assert.strictEqual(lost.code, "access_denied");
+          assert.strictEqual(sentWith(marker).length, 0);
+        })
+    );
+
     it.effect("read the machine key and the role at one moment, just before sending", () =>
       Effect.gen(function* () {
         const machines = yield* MachineTokens.MachineTokens;
