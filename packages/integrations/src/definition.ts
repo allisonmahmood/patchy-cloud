@@ -152,6 +152,14 @@ export const defineIntegration = <
     readonly operations: Operations;
     readonly generate: (declaration: Declaration, metadata: NoInfer<Metadata["Type"]>) => Generated;
     /**
+     * What patches rely on the connection to reach, by stable id: Replace key refuses a new key
+     * that misses any of the current snapshot's unless the admin confirms (`Replacement.check`).
+     * Absent: a replacement only has to point at the same target.
+     */
+    readonly reaches?: (
+      snapshot: NoInfer<Metadata["Type"]>
+    ) => ReadonlyArray<ConnectionStore.Reach>;
+    /**
      * The local binding over fixtures: how dev runs an integration by default (ADR-0013). Absent
      * when the wire table marks reads as live in dev.
      */

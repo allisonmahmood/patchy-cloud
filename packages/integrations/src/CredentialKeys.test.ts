@@ -146,9 +146,18 @@ it.effect("opens replacement confirmations only with the issuing instance's key 
       expires: (yield* Clock.currentTimeMillis) + Replacement.lifetime,
       credentialRevision: 1
     };
-    const seal = yield* Replacement.seal(issuer, identity, payload);
-    assert.deepEqual(yield* Replacement.open(issuer, identity, Redacted.value(seal)), payload);
-    const refusal = yield* Replacement.open(other, identity, Redacted.value(seal)).pipe(
+    const connection = { ...identity, credentialRevision: payload.credentialRevision };
+    const seal = yield* Replacement.seal(identity, payload).pipe(
+      Effect.provideService(CredentialKeys.CredentialKeys, issuer)
+    );
+    assert.deepEqual(
+      yield* Replacement.open(connection, Redacted.value(seal)).pipe(
+        Effect.provideService(CredentialKeys.CredentialKeys, issuer)
+      ),
+      payload
+    );
+    const refusal = yield* Replacement.open(connection, Redacted.value(seal)).pipe(
+      Effect.provideService(CredentialKeys.CredentialKeys, other),
       Effect.flip
     );
     assert.strictEqual(refusal.code, "invalid_replacement_confirmation");

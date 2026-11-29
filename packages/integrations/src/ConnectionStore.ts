@@ -549,14 +549,20 @@ export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>
 }
 export type ResolveError =
   ConnectionAccessDenied | ConnectionNotConnected | StaleGenerated | ConnectionStorageFailed;
-const ReachItems = Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String }));
+/** Something patches rely on a connection to reach, by a stable id, as Replace key compares it. */
+export const Reach = Schema.Struct({ id: Schema.String, name: Schema.String });
+export type Reach = typeof Reach.Type;
 
+/**
+ * A replacement whose discovery misses what the current snapshot reaches. The current credentials
+ * stay; `confirmation` is the sealed value Replace anyway submits (`Replacement.ts`).
+ */
 export class ConnectionLosesReach extends Schema.TaggedError<ConnectionLosesReach>()(
   "ConnectionLosesReach",
   {
-    before: ReachItems,
-    after: ReachItems,
-    missing: ReachItems,
+    before: Schema.Array(Reach),
+    after: Schema.Array(Reach),
+    missing: Schema.Array(Reach),
     patches: Schema.Array(Schema.String),
     confirmation: Schema.Redacted(Schema.String, { disallowJsonEncode: true })
   }
