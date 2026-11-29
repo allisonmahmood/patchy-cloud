@@ -110,6 +110,8 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
       // A free read accepting a key says nothing of calls.
       const page = yield* Pages.read(checked.location!, owner.user);
       assert.include(page.html, "Key accepted.");
+      // Pressed, its menu item says it is checking and turns away another press.
+      assert.include(page.html, 'data-pending="Checking key…">Check key</button>');
       assert.include(page.html, "Connected · Key accepted");
       assert.notInclude(page.html, "it works");
       assert.deepInclude(yield* lastCheck, { outcome: "ok" });
@@ -300,6 +302,30 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         const [paused] = yield* store.providers(who.companyId);
         assert.strictEqual(paused?.status, "disconnected");
       })
+  );
+
+  it.effect("a check counts once, in its bucket and its record, however often fetch sends it", () =>
+    Effect.gen(function* () {
+      const { owner, openai, lastCheck, fake } = yield* setup("key-dropped");
+      const bun = process.versions.bun !== undefined;
+      const limited = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.provideService(ContractLimits.overrides, { "models.checks.perMinute": 2 })
+        );
+      // One that answers, its connection kept for the next.
+      assert.strictEqual((yield* limited(post(record(openai.id, "check"), owner))).status, 303);
+      // The next is dropped before any answer: Bun's fetch reads once more, and is answered;
+      // Node's doesn't.
+      const before = fake.entries.length;
+      const dropped = yield* held(fake, limited(post(record(openai.id, "check"), owner)));
+      yield* dropped.release("drop");
+      assert.strictEqual((yield* dropped.done).status, bun ? 303 : 503);
+      assert.lengthOf(fake.entries.slice(before), bun ? 2 : 1);
+      assert.deepInclude(yield* lastCheck, { outcome: bun ? "ok" : "unavailable" });
+      // It was one check: the bucket's second, so a third is refused, sending nothing.
+      assert.strictEqual((yield* limited(post(record(openai.id, "check"), owner))).status, 429);
+      assert.lengthOf(fake.entries.slice(before), bun ? 2 : 1);
+    })
   );
 
   it.effect("checks and suggestions spend separate buckets, and a spent one sends nothing", () =>

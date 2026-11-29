@@ -199,7 +199,12 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
     id: idFor("provider-menu", provider.id),
     label: name,
     items: [
-      { kind: "post", label: "Check key", action: recordPath(provider.id, "check") },
+      {
+        kind: "post",
+        label: "Check key",
+        action: recordPath(provider.id, "check"),
+        pendingLabel: "Checking key…"
+      },
       { kind: "link", label: "Replace key…", href: dialogPath(provider.id, "rotate") },
       ...(connected
         ? [{ kind: "link" as const, label: "Pause…", href: dialogPath(provider.id, "disconnect") }]
