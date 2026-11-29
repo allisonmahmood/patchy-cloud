@@ -436,6 +436,8 @@ export const loadScenario = Effect.fn("loadScenario")(function* (worktree: strin
           {
             form: `which isn't how ${role.provider} names a model.`,
             search: "with :online, the variant that adds a web search to every call.",
+            openrouter:
+              "one of OpenRouter's own routers and tools under openrouter/: a role needs a provider's model.",
             router: "a router: a role needs one model, not a router."
           }[unmapped]
         }`

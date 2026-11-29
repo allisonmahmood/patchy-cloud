@@ -2240,7 +2240,7 @@ it.layer(layer)("Models", (it) => {
   );
 
   it.effect(
-    "refuses a router on a role made or moved onto OpenRouter, in any case, in words of its own",
+    "refuses OpenRouter's own names and a router on a role made or moved onto OpenRouter, in any case, each in words of its own",
     () =>
       Effect.gen(function* () {
         const { store, who, provider, role, roleNow } = yield* setup("models-router-routers");
@@ -2258,28 +2258,35 @@ it.layer(layer)("Models", (it) => {
             providerId: router.id,
             model
           });
-        // OpenRouter's own namespace, an author's `auto`, which Jev routes among that author's
-        // models, and the two routers others built, with a variant or not.
-        for (const model of [
-          "openrouter/auto",
-          "openrouter/auto-beta",
-          "openrouter/auto-code",
-          "openrouter/free",
-          "openrouter/pareto-code",
-          "openrouter/fusion",
-          "openrouter/fusion-flash",
-          "openrouter/fusion-flash:free",
-          "OpenRouter/Auto",
-          "openai/auto",
-          "Anthropic/AUTO",
-          "nvidia/switchyard",
-          "NVIDIA/Switchyard",
-          "typesafe/jev-router",
-          "typesafe/jev-router:nitro"
+        // OpenRouter's own namespace, its routers and tools alike; an author's `auto`, which Jev
+        // routes among that author's models; and the routers others built, with a variant or not.
+        for (const [model, words] of [
+          ...[
+            "openrouter/auto",
+            "openrouter/auto-beta",
+            "openrouter/auto-code",
+            "openrouter/free",
+            "openrouter/pareto-code",
+            "openrouter/fusion",
+            "openrouter/fusion-flash",
+            "openrouter/fusion-flash:free",
+            "openrouter/bodybuilder",
+            "OpenRouter/Auto"
+          ].map((model) => [model, "OpenRouter's own routers and tools"] as const),
+          ...[
+            "openai/auto",
+            "Anthropic/AUTO",
+            "nvidia/switchyard",
+            "NVIDIA/Switchyard",
+            "typesafe/jev-router",
+            "typesafe/jev-router:nitro",
+            "switchpoint/router",
+            "SwitchPoint/Router"
+          ].map((model) => [model, "one model, not a router"] as const)
         ]) {
           const made = yield* Effect.flip(make("routed", model));
           assert.strictEqual(made._tag, "InvalidModelId", model);
-          assert.include(made.message, "one model, not a router", model);
+          assert.include(made.message, words, model);
           assert.notInclude(made.message, ":online", model);
           const moved = yield* Effect.flip(
             store.changeModels({

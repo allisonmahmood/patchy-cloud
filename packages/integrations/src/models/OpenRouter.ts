@@ -8,8 +8,8 @@
  * sends `require_parameters` alone, so the cap binds, and it switches off the plugins OpenRouter
  * would otherwise apply: web search, Response Healing and context compression. OpenRouter sends
  * each request on to a provider hosting the model, by its own default routing and the key's own
- * settings. A model the store wouldn't map (`Models.ineligible`), one that searches the web or a
- * router, is never sent. Each behaviour's page is named in `Models.capabilities.openrouter`.
+ * settings. A model the store wouldn't map (`Models.ineligible`), one that searches the web, a name
+ * of OpenRouter's own or a router, is never sent. Each behaviour's page is named in `Models.capabilities.openrouter`.
  *
  * Patchy reads every answer itself, from the body's own fields as OpenRouter documents them, each
  * on its own; Effect's decoding of a text answer never decides. A text answer ends as its one
@@ -17,7 +17,7 @@
  * body reports is read as a refusal of the status its `code` gives, then `finish_reason`: `stop`
  * is an answer, read for its `content`, `content_filter` a refusal, `length` a cut-off at
  * `maxOutputTokens`, and any other stop `source_unavailable`; a finished answer holding a tool,
- * tool calls or a server tool that ran, is none. The answer is the message's `content` alone; the
+ * tool calls or an OpenRouter server tool that ran, is none. The answer is the message's `content` alone; the
  * reasoning a model returns beside it (`reasoning`, `reasoning_details`) is never returned or
  * recorded. A typed output goes as strict structured output and is checked on
  * the host, an undeclared field at any depth making it the wrong shape.
@@ -26,8 +26,9 @@
  * questions as asked, beside Effect's own checks: each answered once and nothing else, a `noul`
  * with its probability, a `choice` among the options with a probability for each option and
  * nothing else, a `score` within the levels with a probability for each level's index and nothing
- * else and any legend naming the levels asked, every probability and confidence from 0 to 1; a
- * question the model refused answers `null`.
+ * else, every probability from 0 to 1, and a refusal carrying none of those; a question the model
+ * refused answers `null`. Its `confidence` and a score's `legend`, which no answer returns, are
+ * passed over.
  *
  * A refusal reads by status and by the fields OpenRouter's errors carry in `error.metadata`, the
  * same for one by HTTP status and for an error a 200 reports: a 402 is the credits or the key's
@@ -220,44 +221,54 @@ const refusals = {
 
 // ---------- text ----------
 
+/*
+ * The reader's one rule, for text and decisions alike: an answer fails only when it positively
+ * shows what Patchy must not pass off as a plain answer (a refusal, a tool that was called or
+ * ran, an error), or when a field Patchy returns to the patch can't be read. A value that only
+ * says "nothing here" is nothing, however it is spelled (left out, null, empty). A field Patchy
+ * discards is ignored, whatever its shape. Every check below is one case of it.
+ */
+
 /** A Chat Completions answer as Patchy reads it, each field on its own. */
 interface Chat {
   /** The one choice's `finish_reason`, when it is a string. */
   readonly finish: string | undefined;
   /** An error the body reports, at its top or on its choice. */
   readonly error: Reported | undefined;
-  /** Whether the message says it refused. */
+  /** Whether the message says it refused: a refusal that is text. */
   readonly refused: boolean;
   /** The message's text: its `content` string, or its text parts in order. */
   readonly content: string | undefined;
   /**
    * Whether the answer holds what no finished answer can: a message that isn't the assistant's,
-   * a marker not of its documented type, an error with no status, or a tool, which Patchy never
-   * offers: tool calls, or a server tool that ran.
+   * a marker Patchy reads that can't be read, an error with no status, or a tool, which Patchy
+   * never offers: tool calls, or a server tool that ran.
    */
   readonly broken: boolean;
   readonly usage: ModelUsage;
 }
 
-/** A field left out, or a string, one of `allowed` where the reference lists its values. */
-const optionalText = (value: unknown, allowed?: ReadonlyArray<string>) =>
-  value === undefined || (typeof value === "string" && (allowed?.includes(value) ?? true));
-/** A media part's payload: an object with its `url`, and a `field` of the values listed. */
-const located = (value: unknown, field: string, allowed: ReadonlyArray<string>) =>
-  isRecord(value) && typeof value.url === "string" && optionalText(value[field], allowed);
+/** A field left out, or a string. */
+const optionalText = (value: unknown) => value === undefined || typeof value === "string";
+/**
+ * A media part's payload: an object with its `url`, and its open-ended `field` (OpenRouter's
+ * OpenAPI marks `detail` and `processing` `x-speakeasy-unknown-values: allow`) any string.
+ */
+const located = (value: unknown, field: string) =>
+  isRecord(value) && typeof value.url === "string" && optionalText(value[field]);
 /**
  * Whether a content part other than text is whole, as the reference gives each of its types: an
  * image's `image_url`, audio's `input_audio`, a video's `video_url` (the deprecated `input_video`
  * too) and a file's `file`. A part of any other type is none Patchy reads.
  */
 const wholeParts: Readonly<Record<string, (part: Readonly<Record<string, unknown>>) => boolean>> = {
-  image_url: (part) => located(part.image_url, "detail", ["auto", "low", "high", "original"]),
+  image_url: (part) => located(part.image_url, "detail"),
   input_audio: (part) =>
     isRecord(part.input_audio) &&
     typeof part.input_audio.data === "string" &&
     typeof part.input_audio.format === "string",
-  input_video: (part) => located(part.video_url, "processing", ["agentic", "static"]),
-  video_url: (part) => located(part.video_url, "processing", ["agentic", "static"]),
+  input_video: (part) => located(part.video_url, "processing"),
+  video_url: (part) => located(part.video_url, "processing"),
   file: (part) =>
     isRecord(part.file) &&
     ["file_data", "file_id", "filename"].every((field) =>
@@ -266,8 +277,9 @@ const wholeParts: Readonly<Record<string, (part: Readonly<Record<string, unknown
 };
 
 /**
- * A message's text: its `content` as a string, or, as a list of parts, its `text` parts in order,
- * passing over whole parts of the other documented types; none when a part isn't one.
+ * A message's text, which Patchy returns: its `content` as a string, or, as a list of parts, its
+ * `text` parts in order, passing over whole parts of the other documented types; none when a part
+ * isn't one.
  */
 const textOf = (content: unknown): string | undefined => {
   if (typeof content === "string") return content;
@@ -284,17 +296,23 @@ const textOf = (content: unknown): string | undefined => {
   return text;
 };
 
-/** Server-tool counts in usage, each documented as a whole number or null. */
-const toolCounts = ["tool_calls_executed", "tool_calls_requested", "web_search_requests"];
 /**
- * Whether an answer shows a server tool ran, or says so in a shape Patchy can't read: a
- * `reasoning.server_tool_call` record among the message's `reasoning_details`, the one place a
- * finished answer carries one, or `usage.server_tool_use_details` counting a call or a search.
+ * The usage counts of OpenRouter's own server tools. `web_search_requests` isn't one: the server
+ * tools page says a server-orchestrated search is counted in `tool_calls_requested` too, while
+ * "provider-native web search may still report `web_search_requests` without an OpenRouter
+ * server-tool invocation", the search of a model the admin chose.
+ */
+const toolCounts = ["tool_calls_requested", "tool_calls_executed"];
+/**
+ * Whether an answer shows an OpenRouter server tool ran, or says whether one did in a shape
+ * Patchy can't read: a `reasoning.server_tool_call` record among the message's
+ * `reasoning_details`, the one place a finished answer carries one, or
+ * `usage.server_tool_use_details` counting a call: any count but one left out, null or 0.
  */
 const tooled = (message: Readonly<Record<string, unknown>> | undefined, usage: unknown) => {
   const details = message?.reasoning_details;
   if (
-    details !== undefined &&
+    !unset(details) &&
     (!Array.isArray(details) ||
       details.some((entry) => isRecord(entry) && entry.type === "reasoning.server_tool_call"))
   )
@@ -302,11 +320,7 @@ const tooled = (message: Readonly<Record<string, unknown>> | undefined, usage: u
   const counted = isRecord(usage) ? usage.server_tool_use_details : undefined;
   if (unset(counted)) return false;
   return (
-    !isRecord(counted) ||
-    toolCounts.some((count) => {
-      const value = counted[count];
-      return !unset(value) && (typeof value !== "number" || value > 0);
-    })
+    !isRecord(counted) || toolCounts.some((count) => !unset(counted[count]) && counted[count] !== 0)
   );
 };
 
@@ -320,21 +334,18 @@ const chat: Wire.Reading<Chat> = {
     const choice = choices.length === 1 && isRecord(choices[0]) ? choices[0] : undefined;
     const message = choice !== undefined && isRecord(choice.message) ? choice.message : undefined;
     const errors = [reportedOf(whole.error), reportedOf(choice?.error)];
+    const refusal = message?.refusal;
+    const toolCalls = message?.tool_calls;
     return {
       finish: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined,
       error: errors.find((error) => error !== undefined && error !== "broken"),
-      refused: typeof message?.refusal === "string" && message.refusal !== "",
+      // A refusal left out, null or empty is none; tool calls left out, null or an empty list.
+      refused: typeof refusal === "string" && refusal !== "",
       content: textOf(message?.content),
-      // A refusal is text or null, null saying there is none; tool calls a list, left out or
-      // empty when there are none.
       broken:
-        (message !== undefined &&
-          (message.role !== "assistant" ||
-            (message.refusal !== undefined &&
-              message.refusal !== null &&
-              (typeof message.refusal !== "string" || message.refusal === "")) ||
-            (message.tool_calls !== undefined &&
-              !(Array.isArray(message.tool_calls) && message.tool_calls.length === 0)))) ||
+        (message !== undefined && message.role !== "assistant") ||
+        (!unset(refusal) && typeof refusal !== "string") ||
+        (!unset(toolCalls) && !(Array.isArray(toolCalls) && toolCalls.length === 0)) ||
         tooled(message, whole.usage) ||
         errors.includes("broken"),
       usage: usageOf(whole.usage, "prompt_tokens", "completion_tokens")
@@ -423,30 +434,18 @@ const covers = (probabilities: unknown, asked: ReadonlyArray<string>) =>
   Object.keys(probabilities).length === asked.length &&
   asked.every((key) => Object.hasOwn(probabilities, key) && probability(probabilities[key]));
 
-/**
- * Whether a score's `legend`, where it gives one, names each level asked by its index, as it was
- * sent, and nothing else; the reference gives it as an object, never null.
- */
-const legends = (legend: unknown, levels: ReadonlyArray<string>) =>
-  legend === undefined ||
-  (isRecord(legend) &&
-    Object.keys(legend).length === levels.length &&
-    levels.every((level, index) => legend[String(index)] === level));
-
-/** What an answer carries beside its type, none of which a refusal does. */
-const answering = ["noul", "choice", "score", "box", "probabilities", "confidence", "legend"];
+/** What an answer returns to the patch, none of which a refusal may carry. */
+const answering = ["noul", "choice", "score", "box", "probabilities"];
 /**
  * Whether one answer, as it came, answers its question as asked, in the guide's shapes: a
  * refusal, which "returns no value or probabilities"; a `noul` with its probability; a `choice` of
  * an option asked, with a probability for each option asked and nothing else; or a `score` within
- * the levels asked, with a probability for each level's index and nothing else, and any legend
- * naming the levels asked. A `confidence`, which the reference gives as a number of no stated
- * range and never null, is held to the unit interval Effect holds every provider's choice and
- * score to, a `noul`'s too.
+ * the levels asked, with a probability for each level's index and nothing else. By the reader's
+ * rule its `confidence` and a score's `legend` are passed over on every answer, a refusal's
+ * included: neither reaches the patch, and neither decides what does.
  */
 const answersAsAsked = (answer: Readonly<Record<string, unknown>>, question: ModelQuestion) => {
-  if (answer.type === "refusal") return answering.every((field) => !Object.hasOwn(answer, field));
-  if (answer.confidence !== undefined && !probability(answer.confidence)) return false;
+  if (answer.type === "refusal") return answering.every((field) => unset(answer[field]));
   switch (question.type) {
     case "yesNo":
       return answer.type === "noul" && probability(answer.noul);
@@ -468,8 +467,7 @@ const answersAsAsked = (answer: Readonly<Record<string, unknown>>, question: Mod
         covers(
           answer.probabilities,
           question.levels.map((_, index) => String(index))
-        ) &&
-        legends(answer.legend, question.levels)
+        )
       );
   }
 };
@@ -503,14 +501,14 @@ const numbers = (probabilities: Readonly<Record<string, unknown>>) =>
 
 /**
  * An answer as Effect's decision model takes it, a score's probabilities by its levels' labels;
- * none when it can't be read as one, which Effect settles as unanswered.
+ * none when it can't be read as one, which Effect settles as unanswered. Its confidence isn't
+ * given, so Effect's own check of one never sinks an answer over a field Patchy discards.
  */
 const providerAnswer = (
   answer: unknown,
   question: ModelQuestion
 ): DecisionModel.ProviderAnswer | undefined => {
   if (!isRecord(answer)) return undefined;
-  const confidence = typeof answer.confidence === "number" ? { confidence: answer.confidence } : {};
   const probabilities = isRecord(answer.probabilities) ? answer.probabilities : undefined;
   if (answer.type === "refusal") return { _tag: "Refusal" };
   if (answer.type === "noul" && typeof answer.noul === "number")
@@ -519,8 +517,7 @@ const providerAnswer = (
     return {
       _tag: "Classify",
       label: answer.choice,
-      probabilities: numbers(probabilities),
-      ...confidence
+      probabilities: numbers(probabilities)
     };
   if (
     answer.type === "score" &&
@@ -535,8 +532,7 @@ const providerAnswer = (
         Object.fromEntries(
           question.levels.map((level, index) => [level, probabilities[String(index)]])
         )
-      ),
-      ...confidence
+      )
     };
   return undefined;
 };

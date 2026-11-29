@@ -167,7 +167,10 @@ it.layer(Platform)("scenarios", (it) => {
         const misnamed = yield* Effect.flip(loadScenario(root, "unrouted"));
         expect(misnamed.message).toContain("isn't how openrouter names a model");
         // The store's rule whole: no router and no web search, in any case.
-        yield* write("auto", "OpenRouter/Auto", "openrouter", "text");
+        yield* write("own", "OpenRouter/Auto", "openrouter", "text");
+        const own = yield* Effect.flip(loadScenario(root, "own"));
+        expect(own.message).toContain("OpenRouter's own routers and tools");
+        yield* write("auto", "openai/auto", "openrouter", "text");
         const routed = yield* Effect.flip(loadScenario(root, "auto"));
         expect(routed.message).toContain("a role needs one model, not a router");
         yield* write("online", "openai/gpt-5-mini:ONLINE", "openrouter", "text");

@@ -270,17 +270,18 @@ export const isModelId = Schema.is(ModelId);
  * `liquid/lfm-2.5-2.6b:free`.
  */
 const authorAndSlug = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
-/** The routers others built that OpenRouter's Model Routing pages document, by author and slug. */
-const routers = new Set(["nvidia/switchyard", "typesafe/jev-router"]);
+/** The routers others built that OpenRouter documents or lists, by author and slug. */
+const routers = new Set(["nvidia/switchyard", "typesafe/jev-router", "switchpoint/router"]);
 /**
  * Why a model can't be a role's: an id its provider doesn't name a model by (`form`), on
  * OpenRouter not its author and slug; the variant that adds a web search to every call (`search`,
- * `:online`, alone or among others); or a router, which picks a different model, or adds tools,
- * for each call, while a role maps to one model (`router`): OpenRouter's whole `openrouter/`
- * namespace, any author's `auto`, which Jev routes among that author's models, and
- * `nvidia/switchyard` and `typesafe/jev-router`.
+ * `:online`, alone or among others); a name in OpenRouter's own `openrouter/` namespace, which
+ * holds its routers, tools and previews rather than a provider's model (`openrouter`); or a router,
+ * which picks a different model for each call while a role maps to one (`router`): any author's
+ * `auto`, which Jev routes among that author's models, and `nvidia/switchyard`,
+ * `typesafe/jev-router` and `switchpoint/router`.
  */
-export type Ineligible = "form" | "search" | "router";
+export type Ineligible = "form" | "search" | "openrouter" | "router";
 /**
  * Why `model` can't be a role's model on `provider`, or undefined when it can; OpenRouter's ids
  * are compared lowercased. The one rule, checked when the store makes or moves a role, when the
@@ -294,7 +295,8 @@ export const ineligible = (provider: Provider, model: string): Ineligible | unde
   const [base = "", ...variants] = model.toLowerCase().split(":");
   if (variants.includes("online")) return "search";
   const [author, slug] = base.split("/");
-  return author === "openrouter" || slug === "auto" || routers.has(base) ? "router" : undefined;
+  if (author === "openrouter") return "openrouter";
+  return slug === "auto" || routers.has(base) ? "router" : undefined;
 };
 
 /**

@@ -319,6 +319,26 @@ describe("OpenRouter text calls", () => {
               { type: "text", text: "Done" }
             ]
           ],
+          // A detail or a processing mode the reference doesn't list yet: OpenRouter's OpenAPI
+          // marks both open to new values.
+          [
+            "an image of a detail not listed",
+            [
+              { type: "image_url", image_url: { url: "https://x.example/a.png", detail: "max" } },
+              { type: "text", text: "Done" }
+            ]
+          ],
+          [
+            "a video of a processing not listed",
+            [
+              { type: "video_url", video_url: { url: "https://x.example/a.mp4", processing: "x" } },
+              {
+                type: "input_video",
+                video_url: { url: "https://x.example/a.mp4", processing: "y" }
+              },
+              { type: "text", text: "Done" }
+            ]
+          ],
           // Every other part the reference documents, each whole.
           [
             "a part of each other documented type",
@@ -359,18 +379,18 @@ describe("OpenRouter text calls", () => {
               ["an image with no address", { type: "image_url", image_url: {} }],
               ["an image whose address isn't text", { type: "image_url", image_url: { url: 1 } }],
               [
-                "an image of a detail not documented",
-                { type: "image_url", image_url: { url: "https://x.example/a.png", detail: "max" } }
+                "an image whose detail isn't text",
+                { type: "image_url", image_url: { url: "https://x.example/a.png", detail: 5 } }
               ],
               ["an image with no image", { type: "image_url" }],
               ["audio with no format", { type: "input_audio", input_audio: { data: "AAAA" } }],
               ["audio as text", { type: "input_audio", input_audio: "AAAA" }],
               ["an old video with no address", { type: "input_video", video_url: {} }],
               [
-                "a video of a processing not documented",
+                "a video whose processing isn't text",
                 {
                   type: "video_url",
-                  video_url: { url: "https://x.example/a.mp4", processing: "x" }
+                  video_url: { url: "https://x.example/a.mp4", processing: true }
                 }
               ],
               ["a video with no video", { type: "video_url" }],
@@ -423,6 +443,8 @@ describe("OpenRouter text calls", () => {
           "openai/auto",
           "nvidia/switchyard",
           "typesafe/jev-router",
+          "switchpoint/router",
+          "openrouter/bodybuilder",
           "gpt-5-mini"
         ]) {
           const call = yield* dispatch();
@@ -649,22 +671,6 @@ describe("OpenRouter text calls", () => {
           "source_unavailable",
           "answer"
         ],
-        // A marker present is of its documented type: tool calls a list, a refusal text, its
-        // absence null alone.
-        [
-          "tool calls that are null",
-          completion({ content: "Hi", tool_calls: null }),
-          generateArgs(),
-          "source_unavailable",
-          "answer"
-        ],
-        [
-          "an empty refusal",
-          completion({ content: "Hi", refusal: "" }),
-          generateArgs(),
-          "source_unavailable",
-          "answer"
-        ],
         // A server tool that ran, by its record among the reasoning details or by usage's
         // count of its calls, is a tool Patchy never offers.
         [
@@ -709,17 +715,45 @@ describe("OpenRouter text calls", () => {
           "source_unavailable",
           "answer"
         ],
+        // A count that isn't a whole number of none can't say no tool ran.
         [
-          "usage counting a web search",
+          "usage counting a server tool's calls below zero",
           completion(
             { content: "Hi" },
             {},
             {
               usage: {
                 ...documentedUsage(12, 7),
-                server_tool_use_details: { web_search_requests: 1 }
+                server_tool_use_details: { tool_calls_requested: -1 }
               }
             }
+          ),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "usage counting a server tool's calls as text",
+          completion(
+            { content: "Hi" },
+            {},
+            {
+              usage: {
+                ...documentedUsage(12, 7),
+                server_tool_use_details: { tool_calls_executed: "2" }
+              }
+            }
+          ),
+          generateArgs(),
+          "source_unavailable",
+          "answer"
+        ],
+        [
+          "server tool usage that isn't an object",
+          completion(
+            { content: "Hi" },
+            {},
+            { usage: { ...documentedUsage(12, 7), server_tool_use_details: "none" } }
           ),
           generateArgs(),
           "source_unavailable",
@@ -926,6 +960,62 @@ describe("OpenRouter text calls", () => {
   );
 
   it.effect(
+    "answers a finished reply whose markers say there is nothing there, however they spell it",
+    () =>
+      Effect.gen(function* () {
+        // A value that only says "nothing here" is nothing: no refusal, no tool calls, no
+        // reasoning, and no server tool, a provider's own web search included, which is the
+        // admin's choice of model.
+        const cases: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+          ["an empty refusal", completion({ content: "Done", refusal: "" })],
+          ["a refusal left out", completion({ content: "Done", refusal: undefined })],
+          ["tool calls that are null", completion({ content: "Done", tool_calls: null })],
+          ["no tool calls", completion({ content: "Done", tool_calls: [] })],
+          [
+            "reasoning details that are null",
+            completion({ content: "Done", reasoning_details: null })
+          ],
+          [
+            "usage counting only a provider's own web search",
+            completion(
+              { content: "Done" },
+              {},
+              {
+                usage: {
+                  ...documentedUsage(12, 7),
+                  server_tool_use_details: {
+                    tool_calls_requested: 0,
+                    tool_calls_executed: null,
+                    web_search_requests: 3
+                  }
+                }
+              }
+            )
+          ],
+          [
+            "server tool usage that is null",
+            completion(
+              { content: "Done" },
+              {},
+              { usage: { ...documentedUsage(12, 7), server_tool_use_details: null } }
+            )
+          ]
+        ];
+        for (const [name, body] of cases) {
+          const fake = provider(() => json(body));
+          const read = yield* Effect.exit(
+            (yield* fake.source).generate(target, generateArgs(), yield* dispatch())
+          );
+          assert.deepStrictEqual(
+            read,
+            Exit.succeed({ text: "Done", usage: { inputTokens: 12, outputTokens: 7 } }),
+            name
+          );
+        }
+      })
+  );
+
+  it.effect(
     "answers from OpenRouter's own fields where Effect's reading of the same body fails",
     () =>
       Effect.gen(function* () {
@@ -1128,26 +1218,76 @@ describe("OpenRouter decision calls", () => {
       })
   );
 
-  it.effect("takes an answer without the legend and confidence the reference leaves optional", () =>
-    Effect.gen(function* () {
-      const fake = provider(() =>
-        decisions({
-          team: { type: "choice", choice: "billing", probabilities: team.probabilities },
-          urgency: { type: "score", score: 1.1, probabilities: urgency.probabilities },
-          angry: { type: "noul", noul: 0.2 }
-        })
-      );
-      const answer = yield* (yield* fake.source).decide(deciding, decideArgs, yield* dispatch());
-      assert.deepStrictEqual(answer.answers, {
-        team: { choice: "billing", probabilities: { billing: 0.9, technical: 0.1 } },
-        urgency: {
-          level: "medium",
-          score: 1.1,
-          probabilities: { low: 0.1, medium: 0.7, high: 0.2 }
-        },
-        angry: { probability: 0.2 }
-      });
-    })
+  it.effect(
+    "takes an answer whatever its confidence and legend say, neither of which Patchy returns",
+    () =>
+      Effect.gen(function* () {
+        const expected = {
+          team: { choice: "billing", probabilities: { billing: 0.9, technical: 0.1 } },
+          urgency: {
+            level: "medium",
+            score: 1.1,
+            probabilities: { low: 0.1, medium: 0.7, high: 0.2 }
+          },
+          angry: { probability: 0.2 }
+        };
+        // Neither field reaches the patch, and neither decides what does: each is passed over,
+        // whatever its shape, a refusal's included.
+        const cases: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+          [
+            "none of either, as the reference leaves them",
+            {
+              team: { type: "choice", choice: "billing", probabilities: team.probabilities },
+              urgency: { type: "score", score: 1.1, probabilities: urgency.probabilities },
+              angry: { type: "noul", noul: 0.2 }
+            }
+          ],
+          ["a choice's confidence past 1", { team: { ...team, confidence: 1.5 } }],
+          ["a choice's confidence as text", { team: { ...team, confidence: "0.9" } }],
+          ["a choice's confidence that is null", { team: { ...team, confidence: null } }],
+          ["a scale's confidence below 0", { urgency: { ...urgency, confidence: -0.1 } }],
+          ["a scale's confidence that is null", { urgency: { ...urgency, confidence: null } }],
+          ["a yes-or-no confidence past 1", { angry: { ...angry, confidence: 1.2 } }],
+          ["a yes-or-no confidence that is null", { angry: { ...angry, confidence: null } }],
+          [
+            "a scale's legend of structured guidance",
+            {
+              urgency: {
+                ...urgency,
+                legend: { "0": { label: "low" }, "1": ["medium"], "2": "Blocking revenue" }
+              }
+            }
+          ],
+          [
+            "a scale's legend of other levels",
+            { urgency: { ...urgency, legend: { "0": "low", "1": "medium", "2": "urgent" } } }
+          ],
+          ["a scale's legend as a list", { urgency: { ...urgency, legend: ["low", "medium"] } }],
+          ["a scale's legend that is null", { urgency: { ...urgency, legend: null } }]
+        ];
+        for (const [name, given] of cases) {
+          const fake = provider(() => decisions({ ...answered, ...given }));
+          const answer = yield* (yield* fake.source).decide(
+            deciding,
+            decideArgs,
+            yield* dispatch()
+          );
+          assert.deepStrictEqual(answer.answers, expected, name);
+        }
+        // A refusal carrying a confidence or a legend, and nothing it answers, is a refusal.
+        for (const [name, refusal] of [
+          ["a refusal with a confidence", { type: "refusal", confidence: 0.9 }],
+          ["a refusal with a legend", { type: "refusal", legend: { "0": "low" } }]
+        ] as const) {
+          const fake = provider(() => decisions({ ...answered, urgency: refusal }));
+          const answer = yield* (yield* fake.source).decide(
+            deciding,
+            decideArgs,
+            yield* dispatch()
+          );
+          assert.deepStrictEqual(answer.answers, { ...expected, urgency: null }, name);
+        }
+      })
   );
 
   it.effect("answers null for a refused question while the others answer", () =>
@@ -1231,20 +1371,6 @@ describe("OpenRouter decision calls", () => {
               "a choice's probability that isn't a number",
               { team: { ...team, probabilities: { billing: "0.9", technical: 0.1 } } }
             ],
-            // A confidence, which the reference gives as a number and no range, is held to the
-            // unit interval Effect holds every provider's to, on a yes-or-no question too.
-            ["a choice's confidence past 1", { team: { ...team, confidence: 1.5 } }],
-            ["a choice's confidence that isn't a number", { team: { ...team, confidence: "0.9" } }],
-            ["a scale's confidence below 0", { urgency: { ...urgency, confidence: -0.1 } }],
-            ["a yes-or-no confidence past 1", { angry: { ...angry, confidence: 1.2 } }],
-            [
-              "a yes-or-no confidence that isn't a number",
-              { angry: { ...angry, confidence: "high" } }
-            ],
-            // The reference gives a confidence as a number, never null.
-            ["a choice's confidence that is null", { team: { ...team, confidence: null } }],
-            ["a scale's confidence that is null", { urgency: { ...urgency, confidence: null } }],
-            ["a yes-or-no confidence that is null", { angry: { ...angry, confidence: null } }],
             [
               "a scale's level not asked",
               { urgency: { ...urgency, probabilities: { ...urgency.probabilities, "3": 0 } } }
@@ -1261,24 +1387,6 @@ describe("OpenRouter decision calls", () => {
               "a scale's probability past 1",
               { urgency: { ...urgency, probabilities: { "0": 0.1, "1": 1.7, "2": 0.2 } } }
             ],
-            // A scale's legend, where it gives one, names the levels asked, each by its index.
-            [
-              "a scale's legend of another level",
-              { urgency: { ...urgency, legend: { "0": "low", "1": "medium", "2": "urgent" } } }
-            ],
-            [
-              "a scale's legend missing a level",
-              { urgency: { ...urgency, legend: { "0": "low", "1": "medium" } } }
-            ],
-            [
-              "a scale's legend with a level not asked",
-              { urgency: { ...urgency, legend: { ...urgency.legend, "3": "critical" } } }
-            ],
-            [
-              "a scale's legend as a list",
-              { urgency: { ...urgency, legend: ["low", "medium", "high"] } }
-            ],
-            ["a scale's legend that is null", { urgency: { ...urgency, legend: null } }],
             // A refusal carries no value and no probabilities.
             ["a refusal with a choice", { team: { type: "refusal", choice: "billing" } }],
             [
@@ -1287,7 +1395,10 @@ describe("OpenRouter decision calls", () => {
             ],
             ["a refusal with a score", { urgency: { type: "refusal", score: 1 } }],
             ["a refusal with a yes-or-no value", { angry: { type: "refusal", noul: 0.5 } }],
-            ["a refusal with a confidence", { angry: { type: "refusal", confidence: 0.9 } }],
+            [
+              "a refusal with a box",
+              { angry: { type: "refusal", box: { top: 0, bottom: 1, left: 0, right: 1 } } }
+            ],
             ["a scale's score past its top level", { urgency: { ...urgency, score: 2.5 } }],
             ["a scale's score below its lowest", { urgency: { ...urgency, score: -0.5 } }],
             ["a scale with no probabilities", { urgency: { type: "score", score: 1 } }],
