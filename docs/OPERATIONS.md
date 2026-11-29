@@ -282,7 +282,8 @@ lands, which can take longer. A count past the backlog, a cancelled one, or one
 the database refuses is lost and never the call: it is a `model_count` wide
 event with the company, the role and `code` `dropped`, `timeout` or `failed`,
 and no content, so a day that reads low shows why. When a host stops, the lane
-takes no more counts and drops those still waiting, each said `dropped`, so it
+takes no more counts, drops those still waiting, each said `dropped`, and cuts
+off the writes it holds, each said `interrupted`, which may have landed, so it
 never holds more than its writers' connections; a restart can lose a few counts. A company's first count of a role's day drops the
 company's days older than the Models page's 7, so a company keeps at most a
 week of rows a role, however long it has been quiet; a role's rows go with it.
@@ -304,16 +305,17 @@ Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`, its co
 `bedrock-runtime`. Egress that allows only the runtime host refuses Bedrock's key checks and
 suggestions. Each is bounded per company per host replica,
 `models.checks.perMinute` for an admin's key checks and `models.suggestions.perMinute` for
-suggestions. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
+suggestions. A role's test call is a model call on the same hosts as any, through the host's one
+admission queue, bounded by `models.test.calls.perMinute` per company per host replica. A draining host
+refuses one before reading its form, and again once its minute admits it, as it admits a patch's call. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
 test server to a loopback port nothing listens on (DEVELOPMENT's fake provider).
 Three process settings bound them on the host, read from `PATCHY_LIMITS_JSON`
 like every operating limit and left at their registry values in production:
 `models.outbound.host` (provider requests in flight in one server process, 32),
 `models.outbound.provider` (per provider record in one process, 16) and
 `models.queue.waiting` (calls waiting for both, 256). Every model call in a
-process passes the one admission queue they bound; today that is published
-actions' calls and `patchy dev`'s, and an admin's test call will join them when
-it lands. An execution task holds its model calls to
+process passes the one admission queue they bound: published actions' calls,
+`patchy dev`'s and admins' test calls. An execution task holds its model calls to
 `models.execution.inFlight` (32, its registry value) at its callback proxy. Its
 loader refuses a call framed with a file, or whose arguments pass
 `models.ingress.bytes`, before sending it; its proxy refuses a declared length

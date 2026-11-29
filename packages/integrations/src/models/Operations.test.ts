@@ -759,6 +759,7 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
     openai: (body: Record<string, unknown>) => ({
       error: {
         type: "invalid_request_error",
+        code: "invalid_api_key",
         message: `Incorrect API key provided: ${KEY}. You sent: ${JSON.stringify(body)}`
       }
     }),
