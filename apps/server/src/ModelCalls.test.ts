@@ -1058,7 +1058,19 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
               details: { sent: false }
             });
             assert.deepStrictEqual(paused.reached, []);
-            yield* store.changeModels({ ...who, id, change: { kind: "resume" } });
+            // A provider resumes on a passing check of its key, as the Models page asks one; a
+            // role as it is.
+            const key = id === claude.id ? yield* store.providerKey(who.companyId, id) : undefined;
+            yield* store.changeModels({
+              ...who,
+              id,
+              change: {
+                kind: "resume",
+                ...(key === undefined
+                  ? {}
+                  : { checked: { revision: key.credentialRevision, startedAt: key.startedAt } })
+              }
+            });
             const resumed = yield* called();
             assert.strictEqual(resumed.answered.status, 200);
             assert.deepStrictEqual(resumed.reached, [["/v1/messages", "claude-haiku-5-5"]]);

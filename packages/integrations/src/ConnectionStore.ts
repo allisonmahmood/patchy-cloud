@@ -450,6 +450,29 @@ export class ProviderDestinationUnreadable extends Schema.TaggedError<ProviderDe
     return `Patchy can't read which ${this.value} this provider calls, so Replace key can't keep it. Connect it as a new provider and move its roles there.`;
   }
 }
+/**
+ * A provider whose stored resource or region today's rules don't take, as one an older release
+ * took may not be: no new key can be sealed with it, so Replace key refuses.
+ */
+export class ProviderDestinationUnsupported extends Schema.TaggedError<ProviderDestinationUnsupported>()(
+  "ProviderDestinationUnsupported",
+  { value: Schema.Literals(["resource", "region"]), name: Schema.String }
+) {
+  readonly code = "provider_destination_unsupported";
+  readonly status = 409;
+  override get message() {
+    return `Patchy doesn't call the ${this.value} ${this.name} now, so Replace key can't keep it. Connect a new provider and move its roles there.`;
+  }
+}
+/** Why Replace key can't keep where a provider's calls go, or none when it can. */
+export const keptDestination = (destination: Models.Destination | undefined) =>
+  destination === undefined
+    ? undefined
+    : destination.name === undefined
+      ? new ProviderDestinationUnreadable({ value: destination.value })
+      : destination.supported
+        ? undefined
+        : new ProviderDestinationUnsupported({ value: destination.value, name: destination.name });
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
 export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>()(
   "RoleKindUnsupported",
@@ -522,6 +545,7 @@ export type ConnectionError =
   | ModelNotServed
   | ProviderDestinationFixed
   | ProviderDestinationUnreadable
+  | ProviderDestinationUnsupported
   | InvalidProviderCredentials
   | CredentialKeys.CredentialError
   | ProviderConnectionError;
@@ -590,6 +614,38 @@ export interface ProviderInput {
    * them, and for Bedrock, its three values as `Models.bedrockCredentials` does.
    */
   readonly credentials: Redacted.Redacted<string>;
+  /** Its key passed the provider's free check just now, which is kept as its last. */
+  readonly checked?: true;
+}
+/** How a provider key's last check ended: it works, or why the provider refused it. */
+export const KeyCheckOutcome = Schema.Literals([
+  "ok",
+  "key",
+  "permission",
+  "access",
+  "management",
+  "region",
+  "address",
+  "quota",
+  "rate",
+  "unavailable"
+]);
+export type KeyCheckOutcome = typeof KeyCheckOutcome.Type;
+/** A provider key's last check: when, and how it ended. */
+export interface KeyCheck {
+  readonly at: string;
+  readonly outcome: KeyCheckOutcome;
+}
+/**
+ * A provider's key as its check reads it, with the credential revision it was read at and the
+ * database's clock then, when its check started.
+ */
+export interface ProviderKey {
+  readonly integration: Models.Provider;
+  readonly status: "connected" | "disconnected";
+  readonly credentialRevision: number;
+  readonly startedAt: string;
+  readonly credentials: Redacted.Redacted<string>;
 }
 /** A role an admin makes from its provider: its handle and kind never change. */
 export interface RoleInput {
@@ -606,14 +662,32 @@ export interface RoleInput {
 }
 /** One change to a provider or a role. */
 export type ModelsChange =
-  /** Either; pausing a provider stops every role on it, and resuming starts them again. */
-  | { readonly kind: "pause" | "resume" | "delete" }
+  /** Either; pausing a provider stops every role on it. */
+  | { readonly kind: "pause" | "delete" }
+  /**
+   * Either; resuming a provider starts again its roles not paused on their own. A paused
+   * provider is resumed only with `checked`, the revision and start of its key's passing check
+   * (`providerKey`), and refused `connection_changed` without one, or unless that is still its
+   * revision and no check of it that started later has failed; the check is kept as its last. A
+   * connected one is returned as it is.
+   */
+  | {
+      readonly kind: "resume";
+      readonly checked?: { readonly revision: number; readonly startedAt: string };
+    }
   /**
    * A provider's new key, in the same form as on connect (Azure OpenAI's resource name or
    * Bedrock's region with it), refused for another resource or region than its own; a paused
-   * provider stays paused.
+   * provider stays paused. With `checked`, the new key passed the provider's check just now,
+   * kept as its last; without, the old key's last check goes with it.
    */
-  | { readonly kind: "replaceKey"; readonly credentials: Redacted.Redacted<string> }
+  | {
+      readonly kind: "replaceKey";
+      readonly credentials: Redacted.Redacted<string>;
+      readonly checked?: true;
+      /** The revision it began from, refused `connection_changed` once another key landed. */
+      readonly revision?: number;
+    }
   /**
    * A role's provider and model; patches that declare it follow from their next call. Refused
    * onto a provider that serves no role of its kind.
@@ -662,6 +736,11 @@ export interface ModelsChanged {
    * already has, none.
    */
   readonly affected: ReadonlyArray<string>;
+  /**
+   * What a resume left stopped, as its transaction found it under the locks: a provider's roles
+   * paused on their own, or a role's provider that is paused or this release doesn't know.
+   */
+  readonly stopped?: "roles" | "provider" | "unknown";
 }
 /** Runs with a Models change's commit; a refusal, a no-op or a rollback never runs it. */
 export type ModelsReport = (changed: ModelsChanged) => Effect.Effect<void>;
@@ -911,6 +990,41 @@ export class ConnectionStore extends Context.Service<
       companyId: string,
       id: string
     ) => Effect.Effect<ReadonlyArray<string>, ConnectionError>;
+    /** Each of the company's providers' last key check, by provider id; none for one never checked. */
+    readonly keyChecks: (
+      companyId: string
+    ) => Effect.Effect<ReadonlyMap<string, KeyCheck>, ConnectionError>;
+    /**
+     * A provider's key, opened, for its check alone, with the revision it was read at; only an
+     * admin's request asks. Nothing else reads it out of the store but a call's own read.
+     */
+    readonly providerKey: (
+      companyId: string,
+      id: string
+    ) => Effect.Effect<ProviderKey, ConnectionError>;
+    /**
+     * Keeps how a provider key's check ended as its last, rechecking the actor as an active admin
+     * first; refused `connection_changed` when its credential revision isn't `revision`, the one
+     * the check read, so the outcome of an older key is never shown as the current one's. Answers
+     * `overtaken`, keeping nothing, when a check of the same key that started later than
+     * `startedAt` is kept already.
+     */
+    readonly recordKeyCheck: (input: {
+      readonly companyId: string;
+      readonly userId: string;
+      readonly id: string;
+      readonly revision: number;
+      readonly startedAt: string;
+      readonly outcome: KeyCheckOutcome;
+    }) => Effect.Effect<"kept" | "overtaken", ConnectionError>;
+    /**
+     * Refuses `ConnectionAdministrationDenied` unless the actor is an active admin of the company
+     * now: read again after a wait on a provider, before anything else of the company's is read.
+     */
+    readonly stillAdmin: (
+      companyId: string,
+      userId: string
+    ) => Effect.Effect<void, ConnectionError>;
     /**
      * Where a provider's calls go that Replace key keeps, its Azure OpenAI resource or Bedrock
      * region, for its dialog to show; none for one whose key alone decides. Never its key.

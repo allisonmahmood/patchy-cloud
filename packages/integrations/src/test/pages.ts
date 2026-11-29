@@ -31,6 +31,9 @@ import type { Cryptography } from "@patchy/core";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import { NodeCryptography } from "@patchy/core";
 import * as PatchVisibilityTest from "./patchVisibility.js";
+import { Limits } from "@patchy/limits";
+import * as FakeModels from "../models/Fake.js";
+import * as ModelsSource from "../models/Source.js";
 
 /**
  * The connections pages as a signed-in person sees them, over a migrated database and `pidgeon`:
@@ -80,6 +83,16 @@ export const services = (
       )
     ),
     Layer.provideMerge(PatchVisibilityTest.layer),
+    // The model providers, a fake on loopback for the block, and the host's rate limits: what a
+    // key's check and a provider's list of models go through.
+    Layer.provideMerge(
+      Layer.unwrap(
+        Effect.gen(function* () {
+          return ModelsSource.layerAt((yield* FakeModels.Instance).url);
+        })
+      ).pipe(Layer.provideMerge(FakeModels.layer))
+    ),
+    Layer.provideMerge(Limits.layer),
     Layer.provideMerge(Teams.layer),
     Layer.provideMerge(Testing.layer()),
     Layer.provide(ConfigProvider.layer(config)),

@@ -243,6 +243,11 @@ behind a long transaction it fails, the host stops before it listens and ECS
 starts it again, rather than every connection read queueing behind it. A release
 reads only the provider integrations it knows: a role mapped to one it doesn't
 know is unavailable there, and nothing is made or remapped to that provider.
+A provider's last key check is a `model_key_checks` row, one per provider, holding the
+credential revision of the key it checked and when the check started, so an older check landing
+late never overwrites a newer one, and a key replaced since, by any release, leaves the row
+unread. Its migration, `0049_model_key_checks`, waits at most three seconds for `connections`'
+lock, as `0045_model_roles` does.
 `patchy dev`'s model calls are counted per company, person and UTC day, by the
 database's clock, in `model_dev_calls`, before the provider hears one; a person's
 days before yesterday are forgotten as their next call is counted, and their rows
@@ -256,9 +261,14 @@ Production's entrypoint reaches only `https://api.openai.com/v1`,
 Bedrock provider, `https://bedrock-runtime.<region>.amazonaws.com/model/<model>/converse` in the
 region its admin chose, and `https://openrouter.ai` (`/api/v1/chat/completions` and
 `/api/alpha/decisions`), so a host's egress needs those addresses, Azure's for any resource under
-`openai.azure.com`; Bedrock's check on connect, once the admin page calls it, adds
-`https://bedrock.<region>.amazonaws.com/foundation-models`. The execution service reaches nothing
-new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
+`openai.azure.com`. The Models page's key checks and a role's suggestions add free reads at the
+same hosts, OpenAI's and Anthropic's `GET /v1/models`, a resource's `GET /openai/v1/models`, and
+OpenRouter's `GET /api/v1/key` and `GET /api/v1/models/user`, and one at a host calls never use:
+Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`, its control plane, not
+`bedrock-runtime`. Egress that allows only the runtime host refuses Bedrock's key checks and
+suggestions. Each is bounded per company per host replica,
+`models.checks.perMinute` for an admin's key checks and `models.suggestions.perMinute` for
+suggestions. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
 test server to a loopback port nothing listens on (DEVELOPMENT's fake provider).
 Three process settings bound them on the host, read from `PATCHY_LIMITS_JSON`
 like every operating limit and left at their registry values in production:
