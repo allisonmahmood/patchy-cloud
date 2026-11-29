@@ -734,6 +734,19 @@ const until = (ready: () => boolean) =>
     }
   });
 
+/** Asks `ask` again, in real time, until its answer is `ready`. */
+const eventually = Effect.fnUntraced(function* <A, E, R>(
+  ask: Effect.Effect<A, E, R>,
+  ready: (answer: A) => boolean
+) {
+  for (let waited = 0; ; waited += 5) {
+    const answer = yield* ask;
+    if (ready(answer)) return answer;
+    if (waited > 10_000) return yield* Effect.die("It never happened.");
+    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 5)));
+  }
+});
+
 /**
  * One send connection over its own inbox, its writes made through the gateway as the page's
  * viewer, over a store `wrap` may make faulty. `refusal` answers a write's refusal as the guest
@@ -769,7 +782,7 @@ const outcomes = Effect.fn("PidgeonOutcomes.desk")(function* (
     Effect.provide(Layer.merge(pidgeon.layer, Directory.layer)),
     Effect.provideService(ConnectionStore.ConnectionStore, wrap(store))
   );
-  const call = yield* RuntimeTest.page(built, outcomePatch, versionId);
+  const { call, end } = yield* RuntimeTest.action(built, outcomePatch, versionId);
   const log = yield* RuntimeLog.RuntimeLog;
   const write = (operation: string, input: unknown) =>
     Effect.promise(() => call("pidgeon.write", { connection: "support", operation, input }));
@@ -795,7 +808,24 @@ const outcomes = Effect.fn("PidgeonOutcomes.desk")(function* (
   const sentDraft = () => sends()[0]!.path.split("/")[3]!;
   /** An admin pauses the connection. */
   const pause = store.disconnect({ ...who, id: connection.id });
-  return { pidgeon, inbox, mail, read, write, refusal, email, sends, sentDraft, pause };
+  /** The outcome journaled for the connection's newest call. */
+  const newest = log
+    .recent({ companyId: who.companyId, connectionId: connection.id, patchIds: [outcomePatch] })
+    .pipe(Effect.map((calls) => calls[0]?.outcome ?? "pending"));
+  return {
+    pidgeon,
+    inbox,
+    mail,
+    read,
+    write,
+    refusal,
+    email,
+    sends,
+    sentDraft,
+    pause,
+    end,
+    newest
+  };
 });
 
 it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUses)))(
@@ -1090,6 +1120,99 @@ it.layer(callbacks(RuntimeTest.versions(outcomePatch, versionId, () => outcomeUs
         yield* TestClock.adjust(20_000);
         const { reply, outcome } = yield* Fiber.join(waiting);
         assert.deepInclude(reply, { code: "timeout", details: { applied: "unknown" } });
+        assert.strictEqual(outcome, "unknown");
+        assert.lengthOf(desk.sends(), 1);
+      })
+    );
+
+    it.effect("a replay fenced while its ledger lookup is still cleaning up is unknown", () =>
+      Effect.gen(function* () {
+        const claiming = yield* Deferred.make<void>();
+        const cleanup = yield* Deferred.make<void>();
+        let stall = false;
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            // As in the cut-off case, only the claim would see the earlier attempt's row.
+            readDraft: (key) => (stall ? Effect.succeed(undefined) : store.readDraft(key)),
+            // The claim never answers, and its cleanup outlasts the action's end.
+            claimDraft: (input) =>
+              stall
+                ? Deferred.succeed(claiming, undefined).pipe(
+                    Effect.andThen(Effect.never),
+                    Effect.onInterrupt(() => Deferred.await(cleanup))
+                  )
+                : store.claimDraft(input)
+          })
+        );
+        desk.pidgeon.fault(PidgeonTest.route("POST", /\/send$/), { lost: true });
+        yield* desk.refusal("messages.send", desk.email("fenced-lookup-1"));
+        stall = true;
+        const replay = yield* desk
+          .write("messages.send", desk.email("fenced-lookup-1"))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(claiming);
+        yield* desk.end("deadline");
+        // The fenced call is answered while its claim is still cleaning up.
+        const reply = decodeFailure(yield* Fiber.join(replay));
+        yield* Deferred.succeed(cleanup, undefined);
+        assert.deepInclude(reply, { code: "access_denied", details: { applied: "unknown" } });
+        assert.strictEqual(
+          yield* eventually(desk.newest, (outcome) => outcome !== "pending"),
+          "unknown"
+        );
+        assert.lengthOf(desk.sends(), 1);
+      })
+    );
+
+    it.effect("a replay that peeked while another call held its draft is unknown", () =>
+      Effect.gen(function* () {
+        const drafted = yield* Deferred.make<void>();
+        const sending = yield* Deferred.make<void>();
+        const peeked = yield* Deferred.make<void>();
+        const admit = yield* Deferred.make<void>();
+        let barrier = false;
+        const desk = yield* outcomes((store) =>
+          ConnectionStore.ConnectionStore.of({
+            ...store,
+            // The first call holds its `drafted` row's claim until it is let record `sending`.
+            recordDraft: (change) =>
+              change.state === "sending"
+                ? Deferred.succeed(drafted, undefined).pipe(
+                    Effect.andThen(Deferred.await(sending)),
+                    Effect.andThen(store.recordDraft(change))
+                  )
+                : store.recordDraft(change),
+            // The replay's load after its peek waits until it is let through.
+            get: (companyId, id) => {
+              if (!barrier) return store.get(companyId, id);
+              barrier = false;
+              return Deferred.succeed(peeked, undefined).pipe(
+                Effect.andThen(Deferred.await(admit)),
+                Effect.andThen(store.get(companyId, id))
+              );
+            }
+          })
+        );
+        const first = yield* desk
+          .write("messages.send", desk.email("in-flight-01"))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(drafted);
+        barrier = true;
+        const replay = yield* desk
+          .refusal("messages.send", desk.email("in-flight-01"))
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(peeked);
+        // The first call sends while the replay waits, and then an admin pauses the connection.
+        yield* Deferred.succeed(sending, undefined);
+        assert.deepInclude(yield* Fiber.join(first), { status: "sent", replayed: false });
+        yield* desk.pause;
+        yield* Deferred.succeed(admit, undefined);
+        const { reply, outcome } = yield* Fiber.join(replay);
+        assert.deepInclude(reply, {
+          code: "access_denied",
+          details: { reason: "connection_paused", applied: "unknown" }
+        });
         assert.strictEqual(outcome, "unknown");
         assert.lengthOf(desk.sends(), 1);
       })

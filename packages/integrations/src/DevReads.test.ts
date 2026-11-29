@@ -1136,35 +1136,41 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           args: {}
         });
         assert.strictEqual(unknown.status, 400);
-        // The attachment route serves only staging, so its oversized body is still that call.
+        // The attachment route serves only staging, so a body it refuses, oversized or
+        // malformed, is still that call.
         const url = `${yield* origin}/api/connections/dev-attachment`;
-        const attachment = yield* Effect.promise(async (signal) => {
-          const response = await fetch(url, {
-            method: "POST",
-            headers: {
-              authorization: `Bearer ${DEV_SEED.token}`,
-              "content-type": "application/json"
-            },
-            body: JSON.stringify({
-              op: "imap.stageAttachment",
-              connection: { id: desks.support.id, handle: desks.support.handle },
-              args: { padding: "x".repeat(registry["runtime.imap.bytes"].default + 1) }
-            }),
-            signal
+        const attachment = (args: unknown) =>
+          Effect.promise(async (signal) => {
+            const response = await fetch(url, {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${DEV_SEED.token}`,
+                "content-type": "application/json"
+              },
+              body: JSON.stringify({
+                op: "imap.stageAttachment",
+                connection: { id: desks.support.id, handle: desks.support.handle },
+                args
+              }),
+              signal
+            });
+            return response.status;
           });
-          return response.status;
-        });
-        assert.strictEqual(attachment, 413);
+        assert.strictEqual(
+          yield* attachment({ padding: "x".repeat(registry["runtime.imap.bytes"].default + 1) }),
+          413
+        );
+        assert.strictEqual(yield* attachment({ uid: "not a number" }), 400);
         const recorded = yield* Effect.gen(function* () {
           while (true) {
             const found = integrationEvents
               .slice(before)
               .filter((event) => event.type === "integration" && event.door === "dev");
-            if (found.length >= 5) return found;
+            if (found.length >= 6) return found;
             yield* Effect.sleep("10 millis");
           }
         }).pipe(Effect.timeout("1 second"));
-        assert.lengthOf(recorded, 5);
+        assert.lengthOf(recorded, 6);
         assert.deepInclude(recorded[2], {
           operation: "github.listRepos",
           outcome: "failure",
@@ -1182,6 +1188,11 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           operation: "imap.stageAttachment",
           outcome: "failure",
           code: "too_large"
+        });
+        assert.deepInclude(recorded[5], {
+          operation: "imap.stageAttachment",
+          outcome: "failure",
+          code: "invalid_request"
         });
         assert.deepInclude(recorded[0], {
           type: "integration",

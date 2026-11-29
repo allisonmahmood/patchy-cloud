@@ -101,9 +101,10 @@ export const versions = (
 
 /**
  * One action's callbacks in miniature: each client call is one gateway callback for the loaded
- * version, as the seeded viewer, answering a success's value or the refusal itself.
+ * version, as the seeded viewer, answering a success's value or the refusal itself. `end` ends the
+ * action, as its return or deadline does.
  */
-export const page = Effect.fn("RuntimeTest.page")(function* (
+export const action = Effect.fn("RuntimeTest.action")(function* (
   handlers: Readonly<Record<string, Runtime.Handler>>,
   patchId: string,
   versionId: string,
@@ -145,8 +146,18 @@ export const page = Effect.fn("RuntimeTest.page")(function* (
         .callback(capability.token, capability.attempt, decodeCallback({ op, args }))
         .pipe(Effect.map((reply) => (reply.ok && "value" in reply ? reply.value : reply)))
     );
-  return call;
+  const end = (reason: InvocationCapabilities.EndReason) =>
+    capabilities.end(capability.token, reason);
+  return { call, end };
 });
+
+/** `action`'s callbacks alone. */
+export const page = (
+  handlers: Readonly<Record<string, Runtime.Handler>>,
+  patchId: string,
+  versionId: string,
+  readOnly = false
+) => action(handlers, patchId, versionId, readOnly).pipe(Effect.map(({ call }) => call));
 
 /** A Pidgeon declaration's generated client, bundled and loaded as a page loads it. */
 export function pidgeonClient(

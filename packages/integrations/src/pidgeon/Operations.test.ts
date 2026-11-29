@@ -737,7 +737,7 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
         replayed: false
       });
       // The gateway reads this after a replay fails, however it fails: the email left before.
-      const dispatch = { state: "undispatched" as const, uncertain: false };
+      const dispatch = { state: "undispatched" as const, uncertain: false, unresolved: false };
       assert.deepInclude(
         yield* call("pidgeon.write", "messages.reply", input, {
           binding: binding(send, { integrationDispatch: dispatch })

@@ -56,7 +56,10 @@ export class Binding extends Context.Service<
     /** One integration write callback's dispatch facts, independent of its action and siblings. */
     readonly integrationDispatch?: {
       state: "undispatched" | "pending" | "refused";
+      /** Sticky: an earlier attempt may have sent. */
       uncertain: boolean;
+      /** A lookup of earlier attempts hasn't answered yet, so none can be ruled out. */
+      unresolved: boolean;
     };
     /** Time this callback spent waiting for its integration place. */
     readonly integrationWait?: { milliseconds: number };

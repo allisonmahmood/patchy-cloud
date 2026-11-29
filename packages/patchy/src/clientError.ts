@@ -291,7 +291,11 @@ type NotionDetails<C extends ErrorCode> = C extends "shape_mismatch" | "too_larg
         ? { readonly rowId?: string }
         : Readonly<Record<string, unknown>>;
 
-/** A failed integration write says whether its effect may have happened, including earlier attempts. */
+/**
+ * A failed integration write says whether its effect may have happened. Inside the call envelope
+ * that includes earlier attempts with the same draft key; a refusal before it, such as a read-only
+ * action or an owner who lost access, speaks for this call only.
+ */
 export type ErrorDetails<
   C extends ErrorCode,
   O extends string = string

@@ -319,7 +319,7 @@ it.effect("the shared envelope refuses a lowered write setting before decrypting
       }
     ).pipe(Effect.flip);
     assert.deepEqual(error.details, { reason: "read_only_connection", applied: false });
-    assert.deepEqual(observed, { state: "undispatched", uncertain: false });
+    assert.deepEqual(observed, { state: "undispatched", uncertain: false, unresolved: false });
     assert.deepEqual(fake.sent(), []);
   })
 );
@@ -340,7 +340,7 @@ it.effect("a failed ownership preflight leaves the write undispatched", () =>
       }
     ).pipe(Effect.flip);
     assert.equal(error.details?.applied, false);
-    assert.deepEqual(observed, { state: "undispatched", uncertain: false });
+    assert.deepEqual(observed, { state: "undispatched", uncertain: false, unresolved: false });
     assert.deepEqual(fake.sent(), [`GET /pages/${rowId}`]);
   })
 );
