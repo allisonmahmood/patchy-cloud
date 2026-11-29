@@ -1781,6 +1781,54 @@ it.layer(layer)("Models", (it) => {
   );
 
   it.effect(
+    "refuses a model whose variant adds a web search on a role made or moved onto OpenRouter, and takes one whose variant doesn't",
+    () =>
+      Effect.gen(function* () {
+        const { store, who, provider, role, roleNow } = yield* setup("models-router-online");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: routerKey
+        });
+        const make = (handle: string, model: string) =>
+          store.createRole({
+            ...who,
+            handle,
+            kind: "text",
+            description: "",
+            providerId: router.id,
+            model
+          });
+        for (const model of [
+          "openai/gpt-5-mini:online",
+          "liquid/lfm-2.5-2.6b:free:online",
+          "openai/gpt-5-mini:online:nitro"
+        ]) {
+          const made = yield* Effect.flip(make("searching", model));
+          assert.strictEqual(made._tag, "InvalidModelId", model);
+          assert.include(made.message, ":online", model);
+          const moved = yield* Effect.flip(
+            store.changeModels({
+              ...who,
+              id: role.id,
+              change: { kind: "remap", providerId: router.id, model }
+            })
+          );
+          assert.strictEqual(moved._tag, "InvalidModelId", model);
+        }
+        assert.deepInclude((yield* roleNow).role, { providerId: provider.id, model: "gpt-5-mini" });
+        // A catalog entry, or a variant that only routes, is the admin's to choose.
+        for (const [handle, model] of [
+          ["free", "liquid/lfm-2.5-2.6b:free"],
+          ["fast", "openai/gpt-5-mini:nitro"],
+          ["cheap", "openai/gpt-5-mini:floor"],
+          ["exact", "openai/gpt-5-mini:exacto"]
+        ] as const)
+          assert.deepInclude((yield* make(handle, model)).role, { model });
+      })
+  );
+
+  it.effect(
     "a CLI reads a role on OpenRouter exactly as one on OpenAI: no answer names a provider",
     () =>
       Effect.gen(function* () {

@@ -433,7 +433,7 @@ export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("Invali
   readonly status = 400;
   override get message() {
     return this.provider === "openrouter"
-      ? "Use the model's id as OpenRouter names it, its author and slug, as in openai/gpt-5-mini."
+      ? "Use the model's id as OpenRouter names it, its author and slug, as in openai/gpt-5-mini, without :online, the variant that adds a web search."
       : "Use the model's id as its provider names it, with no spaces and at most 200 characters.";
   }
 }

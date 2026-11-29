@@ -183,14 +183,19 @@ export const capabilities = {
     text: {
       endpoint: "POST https://openrouter.ai/api/v1/chat/completions",
       credentials: "API key, as a bearer token",
-      /** Any model its list gives, text models by default; `max_completion_tokens` caps it. */
+      /**
+       * Any model its list gives, text models by default. `max_tokens` caps it, and
+       * `provider.require_parameters` routes it only to an endpoint that takes every parameter
+       * sent, since under default routing an endpoint ignores one it doesn't take; most endpoints
+       * the pages show advertise `max_tokens`, some `max_completion_tokens` alone. A model none of
+       * whose endpoints takes them answers 503 or 404, `source_unavailable` or `invalid_request`.
+       */
       models: "any",
       /**
-       * Structured outputs are supported per endpoint, and an endpoint ignores a parameter it
-       * doesn't support, so a typed output always goes as structured output (`response_format`,
-       * strict `json_schema`) and is checked on the host: an endpoint that ignored it answers
-       * text that is no value of the output, `shape_mismatch`. OpenRouter documents no schema
-       * limits of its own; an upstream's 4xx reaches the handler as `invalid_request`.
+       * Structured outputs are supported per endpoint, so a typed output always goes as structured
+       * output (`response_format`, strict `json_schema`), sent only to an endpoint that takes it,
+       * and is checked on the host. OpenRouter documents no schema limits of its own; an
+       * upstream's 4xx reaches the handler as `invalid_request`.
        */
       typed: "the endpoints whose supported parameters list structured_outputs",
       listing: "GET https://openrouter.ai/api/v1/models",
@@ -228,9 +233,18 @@ export const isModelId = Schema.is(ModelId);
  * `liquid/lfm-2.5-2.6b:free`.
  */
 const authorAndSlug = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._:@+-]*$/;
-/** Whether `model` names a model of `provider`'s: a `ModelId`, on OpenRouter its author and slug. */
+/**
+ * Whether an OpenRouter model id carries `:online`, the variant that adds a web search to the
+ * request, alone or among others such as `:free:online`.
+ */
+export const searching = (model: string): boolean => model.split(":").slice(1).includes("online");
+/**
+ * Whether `model` names a model of `provider`'s: a `ModelId`, on OpenRouter its author and slug,
+ * never with the variant that searches the web.
+ */
 export const names = (provider: Provider, model: string): boolean =>
-  isModelId(model) && (provider !== "openrouter" || authorAndSlug.test(model));
+  isModelId(model) &&
+  (provider !== "openrouter" || (authorAndSlug.test(model) && !searching(model)));
 
 /**
  * An Azure OpenAI resource's name, which Azure makes the subdomain of its address,
