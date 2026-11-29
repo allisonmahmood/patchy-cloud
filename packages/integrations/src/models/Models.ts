@@ -195,11 +195,20 @@ export const AzureCredentials = Schema.Struct({
 });
 export type AzureCredentials = typeof AzureCredentials.Type;
 const azureJson = Schema.fromJsonString(AzureCredentials);
-const encodeAzure = Schema.encodeSync(azureJson);
 const decodeAzure = Schema.decodeUnknownOption(azureJson, { onExcessProperty: "error" });
-/** Azure OpenAI's credentials as the store seals them. */
-export const azureCredentials = (value: AzureCredentials): Redacted.Redacted<string> =>
-  Redacted.make(encodeAzure(value));
+/** The two fields as given, unchecked, so an admin's typo reaches the store's refusal. */
+const encodeAzure = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Struct({ resource: Schema.String, key: Schema.String }))
+);
+/**
+ * Azure OpenAI's credentials sealed as the store keeps them, from whatever name and key an admin
+ * gave: it never throws, and the store refuses them (`takes`) unless they name a resource as Azure
+ * does.
+ */
+export const azureCredentials = (value: {
+  readonly resource: string;
+  readonly key: string;
+}): Redacted.Redacted<string> => Redacted.make(encodeAzure(value));
 /** Sealed Azure OpenAI credentials as they read, or none when they aren't. */
 export const readAzureCredentials = (sealed: Redacted.Redacted<string>) =>
   decodeAzure(Redacted.value(sealed));

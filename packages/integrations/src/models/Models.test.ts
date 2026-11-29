@@ -1253,12 +1253,12 @@ it.layer(layer)("Models", (it) => {
       })
   );
 
-  /** An Azure OpenAI resource's credentials, as the connect form would seal them. */
+  /**
+   * An Azure OpenAI resource's credentials as the connect form will seal what an admin typed,
+   * whatever it is: the store alone decides whether they're kept.
+   */
   const azure = (resource: string, key = "azure-resource-key") =>
     Models.azureCredentials({ resource, key });
-  /** Credentials as an admin might type them, sealed as they came. */
-  const typed = (resource: string, key = "azure-resource-key") =>
-    Redacted.make(JSON.stringify({ resource, key }));
 
   it.effect(
     "an admin connects Azure OpenAI by resource name and key and maps a text and a decision role to its deployments",
@@ -1379,20 +1379,20 @@ it.layer(layer)("Models", (it) => {
   );
 
   it.effect(
-    "refuses an Azure OpenAI resource Azure wouldn't name, or a typed host, keeping nothing",
+    "refuses an Azure OpenAI resource Azure wouldn't name, or a typed host, sealed as the form seals it, keeping nothing",
     () =>
       Effect.gen(function* () {
         const { store, who, reports, report } = yield* setup("models-azure-names");
         const refused = [
-          typed("juniper-ai.openai.azure.com"),
-          typed("https://juniper-ai.openai.azure.com"),
-          typed("juniper-ai/openai"),
-          typed("juniper_ai"),
-          typed("-juniper"),
-          typed("juniper-"),
-          typed("j"),
-          typed(`j${"a".repeat(63)}x`),
-          typed("juniper-ai", ""),
+          azure("juniper-ai.openai.azure.com"),
+          azure("https://juniper-ai.openai.azure.com"),
+          azure("juniper-ai/openai"),
+          azure("juniper_ai"),
+          azure("-juniper"),
+          azure("juniper-"),
+          azure("j"),
+          azure(`j${"a".repeat(63)}x`),
+          azure("juniper-ai", ""),
           Redacted.make(JSON.stringify({ resource: "juniper-ai", key: "k", endpoint: "x" })),
           Redacted.make("azure-resource-key")
         ];
@@ -1401,6 +1401,7 @@ it.layer(layer)("Models", (it) => {
             store.connectProvider({ ...who, provider: "azure-openai", credentials }, report)
           );
           assert.strictEqual(error._tag, "InvalidProviderCredentials");
+          assert.strictEqual("code" in error ? error.code : undefined, "invalid_credentials");
           assert.include(error.message, "https://<name>.openai.azure.com");
         }
         assert.deepStrictEqual(
@@ -1428,7 +1429,7 @@ it.layer(layer)("Models", (it) => {
             { ...who, id: kept!.id, change: { kind: "replaceKey", credentials } },
             report
           );
-        const error = yield* Effect.flip(replace(typed("juniper-ai.openai.azure.com")));
+        const error = yield* Effect.flip(replace(azure("juniper-ai.openai.azure.com")));
         assert.strictEqual(error._tag, "InvalidProviderCredentials");
         const unchanged = (yield* store.providers(who.companyId)).find(
           (item) => item.id === kept!.id
