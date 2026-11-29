@@ -984,10 +984,11 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
         !resident.loading &&
         resident.invocations.size === 0 &&
         child !== undefined &&
-        child.oldSpaceMiB !== oldSpaceCapMiB(limit("execution.process.rss"))
+        (residents.get(versionKey(resident.binding)) !== resident ||
+          child.oldSpaceMiB !== oldSpaceCapMiB(limit("execution.process.rss")))
       )
-        // A company override moved the RSS limit since it started, so its heap cap no longer
-        // fits. Replaced between calls, never during one; the next call binds a fresh process.
+        // Set aside for a replacement, or on a heap cap a company override has since moved: it
+        // goes between calls, never during one, even if the limit moved back meanwhile.
         yield* terminate(resident, "evicted");
       else if (
         !resident.loading &&
@@ -1038,7 +1039,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     yield* terminate(resident, outOfHeap ? "memory" : cause);
   });
 
-  const bind = Effect.fn("Supervisor.bind")(function* (input: Management.BindRequest) {
+  const bindOnce = Effect.fnUntraced(function* (input: Management.BindRequest) {
     const request = yield* decodeBind(input).pipe(
       Effect.mapError(
         (cause) => new SupervisorError({ operation: "bind", reason: "protocol", cause })
@@ -1228,10 +1229,22 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
         return resident;
       })
     );
-    if (resident === undefined) return { bindingEpoch: request.bindingEpoch };
+    if (resident === undefined) return { reply: { bindingEpoch: request.bindingEpoch } };
     yield* Deferred.await(resident.ready);
     yield* checkEpoch(request.bindingEpoch, "bind");
-    return { bindingEpoch, binding: resident.binding, processGeneration: resident.generation };
+    return {
+      resident,
+      reply: { bindingEpoch, binding: resident.binding, processGeneration: resident.generation }
+    };
+  });
+  const bind = Effect.fn("Supervisor.bind")(function* (input: Management.BindRequest) {
+    const first = yield* bindOnce(input);
+    // A worker still loading when an override moved the RSS limit comes up on the old heap cap.
+    // Binding once more drains it and starts the replacement.
+    const child = first.resident?.process;
+    if (child !== undefined && child.oldSpaceMiB !== oldSpaceCapMiB(limit("execution.process.rss")))
+      return (yield* bindOnce(input)).reply;
+    return first.reply;
   });
 
   return Supervisor.of({
@@ -1350,12 +1363,16 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
             Effect.catchTags({
               ExecutionError: (cause) =>
                 Effect.gen(function* () {
-                  uncertain = cause.reason === "transport";
-                  // A heap abort reaches the caller as the process loss it is, as the watchdog's
-                  // kill would; the attempt stays registered for the process report.
+                  // A process that dies mid-reply fails the call as transport, or as protocol once
+                  // its head was read. A heap abort reaches the caller as the process loss it is,
+                  // as the watchdog's kill would, and the attempt stays registered for its report.
                   const child = resident.process;
                   const outOfHeap =
-                    uncertain && child !== undefined ? yield* heapExhausted(child) : false;
+                    (cause.reason === "transport" || cause.reason === "protocol") &&
+                    child !== undefined
+                      ? yield* heapExhausted(child)
+                      : false;
+                  uncertain = cause.reason === "transport" || outOfHeap;
                   return yield* new SupervisorError({
                     operation: "invoke",
                     reason: outOfHeap ? "process_killed" : cause.reason,

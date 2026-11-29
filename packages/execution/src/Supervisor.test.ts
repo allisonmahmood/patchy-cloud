@@ -1013,14 +1013,160 @@ it.live.skipIf(process.platform !== "linux")(
         outcome: "returned",
         reply: { ok: true, value: "alive" }
       });
+      // The limit moves back while the old process still runs: the replacement drains in turn.
+      const third = yield* supervisor.bind({
+        companyId,
+        bindingEpoch: 1,
+        bundle: bundle("ver_cap"),
+        operatingLimits: { "execution.process.rss": 512 * 1024 ** 2 },
+        configRevision: { deploymentRevision: "override", overrideRevision: "2" }
+      });
+      expect(yield* capOf(supervisor, third)).toBe(320);
       for (const call of [running, nested])
         expect(yield* Fiber.join(call)).toMatchObject({
           outcome: "returned",
           reply: { ok: true, value: "held" }
         });
-      // The drained process goes once its calls end.
+      // A set-aside process goes once its calls end, though its cap fits the limit again.
+      for (const generation of [first.processGeneration!, second.processGeneration!])
+        expect((yield* reportFor(supervisor, generation)).cause).toBe("evicted");
+      expect((yield* bind(supervisor, "ver_cap")).processGeneration).toBe(third.processGeneration);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live.skipIf(process.platform !== "linux")(
+  "answers a bind that arrives during a load moving the heap cap with a process on the new cap",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
+      });
+      // An initializer that computes for a while (workerd's clock stands still while it does), so
+      // the second bind finds the first still loading.
+      const slow = `let spin = 0;
+for (let i = 0; i < 1e9; i++) spin ^= i;
+${source}`;
+      const loading = yield* Effect.forkChild(bind(supervisor, "ver_slow", slow));
+      yield* Effect.sleep(100);
+      const overridden = yield* supervisor.bind({
+        companyId: "com_supervisor",
+        bindingEpoch: 1,
+        bundle: bundle("ver_slow", slow),
+        operatingLimits: { "execution.process.rss": 768 * 1024 ** 2 },
+        configRevision: { deploymentRevision: "override", overrideRevision: "1" }
+      });
+      expect(yield* capOf(supervisor, overridden)).toBe(576);
+      expect(yield* capOf(supervisor, yield* Fiber.join(loading))).toBe(576);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
+  "refuses busy for a cap's replacement while the old process holds the only residency slot",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener((_request, response) => {
+        setTimeout(() => {
+          response.setHeader("content-type", "application/json");
+          response.end(JSON.stringify({ ok: true, value: "held" }));
+        }, 400);
+      });
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: {
+          ...largeAggregate,
+          "execution.probe.interval": 25,
+          "execution.residency.processes": 1
+        }
+      });
+      const first = yield* bind(supervisor, "ver_tight");
+      const running = yield* Effect.forkChild(
+        supervisor.invoke(invocation(first, host.url, "callback"))
+      );
+      yield* Effect.sleep(50);
+      // Both generations count toward residency, so the replacement waits for the old one.
+      expect(
+        yield* supervisor
+          .bind({
+            companyId: "com_supervisor",
+            bindingEpoch: 1,
+            bundle: bundle("ver_tight"),
+            operatingLimits: { "execution.process.rss": 768 * 1024 ** 2 },
+            configRevision: { deploymentRevision: "override", overrideRevision: "1" }
+          })
+          .pipe(Effect.flip)
+      ).toMatchObject({ reason: "busy" });
+      expect(yield* Fiber.join(running)).toMatchObject({ outcome: "returned" });
       expect((yield* reportFor(supervisor, first.processGeneration!)).cause).toBe("evicted");
-      expect((yield* bind(supervisor, "ver_cap")).processGeneration).toBe(second.processGeneration);
+      expect((yield* bind(supervisor, "ver_tight")).processGeneration).not.toBe(
+        first.processGeneration
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
+  "fails a call whose reply breaks off after its head as process_killed when the heap ran out",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      // The reply head arrives at once and its body breaks off once the process is gone, as when
+      // a process dies mid-reply: the body read fails as protocol, before V8's line is read.
+      const workers = (yield* WorkerHttp.WorkerHttp).pipe(
+        HttpClient.transform((response, request) =>
+          new URL(request.url).pathname !== "/invoke"
+            ? response
+            : Effect.gen(function* () {
+                const gone = Promise.withResolvers<void>();
+                yield* Effect.forkDetach(
+                  response.pipe(Effect.exit, Effect.andThen(Effect.sync(() => gone.resolve())))
+                );
+                const body = new ReadableStream<Uint8Array>({
+                  async pull() {
+                    await gone.promise;
+                    throw new Error("The connection closed mid-reply.");
+                  }
+                });
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(body, {
+                    status: 200,
+                    headers: { "content-type": "application/json" }
+                  })
+                );
+              })
+        )
+      );
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: {
+          ...largeAggregate,
+          "execution.probe.interval": 2_000,
+          "execution.process.rss": 384 * 1024 ** 2
+        }
+      }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
+      const loaded = yield* bind(supervisor, "ver_heap_truncated");
+      const result = yield* supervisor
+        .invoke(invocation(loaded, host.url, "heap", { deadline: Date.now() + 30_000 }))
+        .pipe(Effect.result);
+      expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "process_killed" } });
+      const report = yield* reportFor(supervisor, loaded.processGeneration!);
+      expect(report.cause).toBe("memory");
+      expect(report.invocations).toEqual([
+        expect.objectContaining({ processGeneration: loaded.processGeneration })
+      ]);
     }).pipe(
       Effect.scoped,
       Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
