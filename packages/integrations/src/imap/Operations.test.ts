@@ -548,6 +548,52 @@ it.layer(fixture)("IMAP reads", (it) => {
     );
   }
 
+  it.effect("a queued call opens the rotated revision and subsequent calls reuse it", () =>
+    Effect.gen(function* () {
+      let held = true;
+      const releases: Array<() => void> = [];
+      const { store, connection, call, logins, decryptions } = yield* setup("rotate-pooled", {
+        limits: { "imap.calls.concurrent": 1 },
+        before: (line) =>
+          held && /^\S+ UID SEARCH/.test(line)
+            ? new Promise<void>((resolve) => releases.push(resolve))
+            : undefined
+      });
+      yield* call("listFolders", {});
+      const running = yield* Effect.forkChild(call("listMessages", { folder: "INBOX" }));
+      yield* until(() => releases.length === 1);
+      const queued = yield* Effect.forkChild(call("listFolders", {}));
+      yield* TestClock.withLive(Effect.sleep("100 millis"));
+      const rotated = yield* store.rotate({
+        ...who,
+        id: connection.id,
+        credentials: Source.credentials({
+          host,
+          port: 993,
+          security: "tls",
+          username: "invoices@example.test",
+          password: "the-replaced-password"
+        })
+      });
+      assert.strictEqual(rotated.credentialRevision, connection.credentialRevision + 1);
+      const before = logins();
+      const keys = decryptions();
+      held = false;
+      for (const release of releases) release();
+      yield* Fiber.join(running);
+      yield* Fiber.join(queued);
+      assert.strictEqual(
+        logins(),
+        before + 1,
+        "The old pooled login must not be lent after rotation"
+      );
+      assert.strictEqual(decryptions(), keys + 1);
+      yield* call("listFolders", {});
+      assert.strictEqual(logins(), before + 1);
+      assert.strictEqual(decryptions(), keys + 1);
+    })
+  );
+
   it.effect("sends nothing when the caller is refused once the call holds its gates", () =>
     Effect.gen(function* () {
       const { served, call } = yield* setup("recheck");

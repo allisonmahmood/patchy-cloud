@@ -1,4 +1,4 @@
-import { imapWire } from "@patchy/api";
+import { imapWire, encodeRecent } from "@patchy/api";
 import * as Call from "../Call.js";
 import * as Access from "../Access.js";
 /**
@@ -551,18 +551,12 @@ const hold: Call.Integration<
 
 /** One read on the mailbox its door admitted, through a session from the pool. */
 export const atMailbox = <K extends ImapRead, E>(target: Target<E>, name: K, input: Inputs[K]) =>
-  Effect.gen(function* () {
-    // Refused before any session: refs to another connection, or one folder under two values.
-    if (name === "getMessages")
-      yield* Effect.fromResult(
-        Results.planGetMessages((input as Inputs["getMessages"]).refs, target.connection.id)
-      );
-    return yield* Call.run(callDefinition, name, target, input, {
-      companyId: target.companyId,
-      patchId: null,
-      door: "dev",
-      deadline: target.deadline
-    });
+  Call.run(callDefinition, name, target, input, {
+    companyId: target.companyId,
+    patchId: null,
+    door: "dev",
+    alias: target.alias ?? target.connection.handle,
+    deadline: target.deadline
   });
 
 type StageInput = typeof imapStageAttachment.input.Type;
@@ -620,6 +614,7 @@ export const downloadAttachment = <E>(
       companyId: target.companyId,
       patchId: null,
       door: "dev",
+      alias: target.alias ?? target.connection.handle,
       deadline: target.deadline
     }
   ).pipe(
@@ -673,18 +668,13 @@ const stageDownloaded = (found: Downloaded) =>
       filename: found.filename
     }).pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
   });
-type Downloaded = {
-  readonly bytes: Uint8Array;
-  readonly contentType: string;
-  readonly filename: string | null;
-};
-const decodeDownloaded = Schema.decodeUnknownEffect(
-  Schema.Struct({
-    bytes: Schema.Uint8Array,
-    contentType: Schema.String,
-    filename: Schema.NullOr(Schema.String)
-  })
-);
+const Downloaded = Schema.Struct({
+  bytes: Schema.Uint8Array,
+  contentType: FileContentType,
+  filename: Schema.NullOr(Schema.String)
+});
+type Downloaded = typeof Downloaded.Type;
+const decodeDownloaded = Schema.decodeUnknownEffect(Downloaded);
 
 export const stageAttachmentAt = <E>(
   target: Target<E>,
@@ -757,7 +747,7 @@ export const operations = {
     Needs
   >({
     // The handler stages after hold releases the mailbox; the dev byte door consumes this download.
-    output: Schema.Unknown,
+    output: Downloaded,
     tracksEffect: true,
     plan: (_snapshot, input, context) =>
       input.ref.connection === context.connectionId ? Effect.void : Effect.fail(new ForeignRef({})),
@@ -798,15 +788,38 @@ export const makeHandlers = Effect.gen(function* () {
       Effect.provideService(Cryptography.Cryptography, cryptography),
       Effect.provideService(FileStaging.FileStaging, staging)
     );
-  const handlers = Call.handlers(callDefinition, provide, () => new ConnectionNotDeclared({}));
-  const stage = handlers["imap.stageAttachment"]!;
+  const { stageAttachment: download, ...reads } = operations;
+  const readWire = { ...imapWire, operations: imapReads };
+  const readDefinition: Call.Integration<
+    typeof readWire,
+    Connection,
+    Credentials,
+    Sessions.Session,
+    typeof Errors.Type,
+    Needs,
+    Sessions.Sessions | ConnectionStore.ConnectionStore,
+    unknown
+  > = {
+    ...callDefinition,
+    wire: readWire,
+    operations: reads
+  };
+  const handlers = Call.handlers(readDefinition, provide, () => new ConnectionNotDeclared({}));
   return {
     ...handlers,
     "imap.stageAttachment": Runtime.handler(
       {
-        ...stage,
         kind: "integration",
-        access: "read",
+        access: imapWire.operations.stageAttachment.access,
+        tracksEffect: download.tracksEffect,
+        resource: (args) => encodeRecent(download.recent.parts(args)),
+        rowCount: download.recent.rows,
+        bytes: download.recent.bytes,
+        connectionId: (args, binding) => {
+          if (!Predicate.isObject(args) || typeof args.connection !== "string") return null;
+          const declaration = binding.manifest.uses[args.connection];
+          return declaration?.kind === "imap" ? declaration.id : null;
+        },
         argsLimitId: imapWire.operations.stageAttachment.argsLimitId,
         input: imapWire.operations.stageAttachment.guest,
         output: imapStageAttachment.output

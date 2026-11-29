@@ -35,27 +35,18 @@ import * as Source from "./Source.js";
  * it: the same credential revision and the same count of successes.
  */
 
-/** Which repository of which connection a call is for, and until when it waits. */
-export interface Target {
-  readonly companyId: string;
-  readonly id: string;
-  readonly repository: string;
-  readonly deadline: number;
-}
-
-/** A token that may read the repository, by id; `fresh` when this call minted it. */
-export interface Reach {
+/** An installation token for the connection's set; `fresh` when this call minted it. */
+interface Reach {
   readonly connectionId: string;
   readonly credentialRevision: number;
   readonly installationId: number;
-  readonly repositoryId: number;
   readonly token: Redacted.Redacted<string>;
   readonly fresh: boolean;
 }
 
 /**
- * GitHub refused a read's token, with a 401 or a 403 that isn't a limit answer: `call` drops a
- * cached one and reads once more with one minted then. Never leaves `call`.
+ * GitHub refused a read's token, with a 401 or a 403 that isn't a limit answer: `read` drops a
+ * cached one and reads once more with one minted then. Never leaves `read`.
  */
 export class TokenRefused extends Schema.TaggedError<TokenRefused>()("GithubTokenRefused", {
   upstreamStatus: Schema.Int
@@ -153,11 +144,6 @@ export class Access extends Context.Service<
   Access,
   {
     /**
-     * An administrative token lookup for a connection and repository. Runtime operation rows use
-     * `read` with the connection already admitted by Call.run.
-     */
-    readonly reach: (target: Target) => Effect.Effect<Reach, ReachError>;
-    /**
      * A read under the envelope's already-held slot and current admitted connection, with a
      * token for the connection's set. When GitHub refuses a cached token, it's dropped and
      * `body` runs once more with one minted then; a refused fresh token ends the call
@@ -181,11 +167,6 @@ export class Access extends Context.Service<
       E | Source.RateLimited | Runtime.SourceUnavailable | Source.Busy | Source.Timeout,
       R
     >;
-    /**
-     * Forgets a token a read found refused (a 401, or a 403 that isn't a limit answer), so the
-     * next `reach` mints a new one.
-     */
-    readonly drop: (reach: Reach) => Effect.Effect<void>;
     /**
      * Writes the installation's cooldown after a limit answer, only ever later: every host then
      * refuses its calls until `retryAt` without asking GitHub. In its own statement, so a refused
@@ -261,7 +242,7 @@ const Row = Schema.Struct({
 
 /** A cached token: what it was minted for, and when it stops being used. */
 interface Cached {
-  readonly reach: Omit<Reach, "repositoryId" | "fresh">;
+  readonly reach: Omit<Reach, "fresh">;
   readonly until: number;
 }
 
@@ -689,7 +670,7 @@ export const make = Effect.gen(function* () {
         yield* WideEvents.enrich({ githubMint: "cached" });
         return {
           attempt: current,
-          reach: { ...cached.reach, repositoryId: asked?.id ?? 0, fresh: false } satisfies Reach,
+          reach: { ...cached.reach, fresh: false } satisfies Reach,
           repository: asked
         };
       }
@@ -710,19 +691,12 @@ export const make = Effect.gen(function* () {
           connectionId: current.id,
           credentialRevision: minted.attempt.credentialRevision,
           installationId: minted.attempt.display.installationId,
-          repositoryId: found?.id ?? 0,
           token: minted.token,
           fresh: true
         } satisfies Reach,
         repository: found
       };
     });
-
-  const reach = Effect.fn("GithubAccess.reach")(function* (target: Target) {
-    return yield* admitted(target, target.deadline, connected, (current) =>
-      Effect.map(reachIn(current, target.repository, false), (found) => found.reach)
-    );
-  });
 
   /** A read's view of what `reachIn` found, its requests guarded by the installation. */
   const readingOf = (found: Effect.Success<ReturnType<typeof reachIn>>): Reading => {
@@ -989,10 +963,8 @@ export const make = Effect.gen(function* () {
     });
 
   return Access.of({
-    reach,
     read: readHeld,
     withSlot,
-    drop,
     cooldown,
     check,
     discover,
