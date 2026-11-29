@@ -105,7 +105,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.strictEqual(form.status, 200);
         assert.include(form.html, "Connect OpenAI");
         assert.include(form.html, "Calls spend on this key, and Patchy sets no spend ceiling.");
-        assert.include(form.html, "OpenAI keeps a text call's state for 30 days");
+        assert.include(
+          form.html,
+          "OpenAI keeps text response application state for at least 30 days by default"
+        );
         assert.include(form.html, `<a class="ph-parent" href="${models}">`);
         assert.notInclude(form.html, "Name it");
         assert.notInclude(form.html, "Test and connect");
@@ -356,7 +359,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
           audience: "teams",
           teamIds: team.id
         };
-        const warned = yield* Pages.send(record(role!.id, "edit"), Pages.post(owner.user, edit));
+        const warned = yield* Pages.send(
+          record(role!.id, "edit"),
+          Pages.post(owner.user, { ...Pages.hidden(editing.html), ...edit })
+        );
         assert.strictEqual(warned.status, 409);
         const warnedHtml = yield* Effect.promise(() => warned.text());
         assert.include(warnedHtml, "These patches stop reaching it on their next call");
@@ -366,7 +372,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
 
         const saved = yield* Pages.send(
           record(role!.id, "edit"),
-          Pages.post(owner.user, { ...edit, acknowledged: "1" })
+          Pages.post(owner.user, { ...Pages.hidden(warnedHtml), ...edit })
         );
         assert.strictEqual(saved.status, 303);
         const [edited] = yield* rolesOf(owner);
@@ -411,7 +417,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         // Pausing the provider names the patches that get an error, then stops every role on it.
         const asked = yield* Pages.read(record(openai.id, "disconnect"), owner.user);
         assert.include(asked.html, "Pause OpenAI?");
-        assert.include(asked.html, "These patches get an error on their next call:");
+        assert.include(asked.html, "This live patch uses it, and calls stop until you resume it:");
         assert.include(asked.html, "reply-desk");
         assert.strictEqual(
           (yield* Pages.send(record(openai.id, "disconnect"), Pages.post(owner.user))).status,

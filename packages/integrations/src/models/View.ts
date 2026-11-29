@@ -7,6 +7,7 @@ import {
   dialog,
   dot,
   emptyState,
+  escapeAttribute,
   escapeHtml,
   facts,
   field,
@@ -17,6 +18,7 @@ import {
   prefixInput,
   productMark,
   radio,
+  refusal,
   row,
   rows,
   section,
@@ -79,16 +81,6 @@ const rolesOn = (records: Records, providerId: string) =>
   records.roles.filter((role) => role.role.providerId === providerId);
 const providerOf = (records: Records, role: ConnectionStore.ModelsConnection) =>
   records.providers.find((provider) => provider.id === role.role.providerId);
-
-/** The live patches a paused provider stops: those of its roles that aren't paused themselves. */
-const stoppedBy = (records: Records, provider: ConnectionStore.ModelProvider) =>
-  [
-    ...new Set(
-      rolesOn(records, provider.id)
-        .filter((role) => role.status === "connected")
-        .flatMap((role) => usageOf(records, role.id).usedBy)
-    )
-  ].sort();
 
 /** A role's state: Paused by its own Pause, Stopped while its provider is paused or unknown. */
 const roleStatus = (role: ConnectionStore.ModelsConnection) =>
@@ -248,26 +240,34 @@ export const renderProviders = (records: Records): Template =>
 
 // ---------- dialogs over the page ----------
 
-/** A refusal at its field when the dialog has that field, else above its actions, in focus. */
+/** A refusal at its field when the dialog shows that field, else above its actions, in focus. */
 const placed = (notice: View.Notice | undefined, shown: ReadonlyArray<View.Field>) =>
   notice?.field !== undefined && !shown.includes(notice.field)
     ? { ...notice, field: undefined }
     : notice;
 const refusalBlock = (notice: View.Notice | undefined) =>
-  notice === undefined || notice.field !== undefined
-    ? ""
-    : `<div tabindex="-1" autofocus>${View.feedback(notice)}</div>`;
+  notice === undefined || notice.field !== undefined ? "" : refusal(View.feedback(notice));
 const cancel = (autofocus: boolean) => linkButton("Cancel", path, { kind: "quiet", autofocus });
+/** A protocol field the form sends back as drawn, such as the revision an Edit was drawn from. */
+const hiddenField = (name: string, value: string) =>
+  `<input type="hidden" name="${escapeAttribute(name)}" value="${escapeAttribute(value)}">`;
+/** At most this many patches by name in a dialog; the rest are counted. */
+const LISTED = 10;
 const patchRows = (patches: ReadonlyArray<string>) =>
-  rows(
-    patches.map((patch) => row({ name: patch, href: `/patches/${encodeURIComponent(patch)}` })),
+  `${rows(
+    patches
+      .slice(0, LISTED)
+      .map((patch) => row({ name: patch, href: `/patches/${encodeURIComponent(patch)}` })),
     true
-  );
-/** Who gets an error once it stops: the live patches by name, or that none uses it now. */
-const affected = (patches: ReadonlyArray<string>) =>
+  )}${patches.length > LISTED ? `<p class="meta">${escapeHtml(`And ${patches.length - LISTED} more.`)}</p>` : ""}`;
+/**
+ * The live patches a Pause stops, by the rule its event reports: those that use the record and
+ * reach it now, or that none does.
+ */
+const stops = (patches: ReadonlyArray<string>) =>
   patches.length === 0
     ? `<p class="meta">No live patch uses it now.</p>`
-    : `<p>These patches get an error on their next call:</p>${patchRows(patches)}`;
+    : `<p>${escapeHtml(`${patches.length === 1 ? "This live patch uses" : `These ${patches.length} live patches use`} it, and calls stop until you resume it:`)}</p>${patchRows(patches)}`;
 
 const shell = (spec: {
   readonly action: Action;
@@ -287,34 +287,52 @@ const shell = (spec: {
     foot: spec.foot
   });
 
-/** Pause a provider: its roles stop at once and keep everything, and who gets an error. */
+/** A record already paused: nothing for Pause to stop, and the way back. */
+const alreadyPaused = (id: string, name: string) =>
+  shell({
+    action: "disconnect",
+    id,
+    title: `${name} is paused`,
+    form: false,
+    body: `<p class="prose">It's paused already, so Pause would change nothing.</p>`,
+    foot: linkButton("Close", path, { autofocus: true })
+  });
+
+/**
+ * Pause a provider: its roles stop at once and keep everything, naming the live patches whose
+ * calls stop, as the change's own event will.
+ */
 export const pauseProvider = (
-  records: Records,
   provider: ConnectionStore.ModelProvider,
+  reached: ReadonlyArray<string>,
   form: Form
 ) => {
   const name = providerName(provider);
+  if (provider.status === "disconnected") return alreadyPaused(provider.id, name);
   const notice = form.notice;
   return shell({
     action: "disconnect",
     id: provider.id,
     title: `Pause ${name}?`,
-    body: `<p class="prose">Its roles stop at once. Its key and every setting are kept, and Resume starts them again.</p>${affected(stoppedBy(records, provider))}${refusalBlock(notice)}`,
-    foot: `${cancel(notice === undefined)}${button(`Pause ${name}`, { kind: "danger" })}`
+    body: `<p class="prose">Its roles stop at once. Its key and every setting are kept, and Resume starts them again.</p>${stops(reached)}${refusalBlock(notice)}`,
+    foot: `${cancel(notice === undefined)}${button(`Pause ${name}`, { kind: "danger", pendingLabel: "Pausing…" })}`
   });
 };
 
-/** Pause a role: patches that use it get an error until it resumes. */
-export const pauseRole = (role: ConnectionStore.ModelsConnection, records: Records, form: Form) => {
+/** Pause a role: the live patches whose calls stop until it resumes. */
+export const pauseRole = (
+  role: ConnectionStore.ModelsConnection,
+  reached: ReadonlyArray<string>,
+  form: Form
+) => {
+  if (role.status === "disconnected") return alreadyPaused(role.id, roleName(role));
   const notice = form.notice;
   return shell({
     action: "disconnect",
     id: role.id,
     title: `Pause ${roleName(role)}?`,
-    body: `<p class="prose">Patches that use it get an error until you resume it. Its settings are kept.</p>${affected(
-      role.role.provider?.status === "connected" ? usageOf(records, role.id).usedBy : []
-    )}${refusalBlock(notice)}`,
-    foot: `${cancel(notice === undefined)}${button(`Pause ${roleName(role)}`, { kind: "danger" })}`
+    body: `<p class="prose">Its settings are kept, and Resume starts it again.</p>${stops(reached)}${refusalBlock(notice)}`,
+    foot: `${cancel(notice === undefined)}${button(`Pause ${roleName(role)}`, { kind: "danger", pendingLabel: "Pausing…" })}`
   });
 };
 
@@ -347,7 +365,7 @@ export const deleteProvider = (
     id: provider.id,
     title: `Delete ${name}?`,
     body: `<p class="prose">No role uses it. Patchy forgets its key. This can't be undone.</p>${refusalBlock(form.notice)}`,
-    foot: `${cancel(form.notice === undefined)}${button(`Delete ${name}`, { kind: "danger-solid" })}`
+    foot: `${cancel(form.notice === undefined)}${button(`Delete ${name}`, { kind: "danger-solid", pendingLabel: "Deleting…" })}`
   });
 };
 
@@ -385,11 +403,14 @@ export const deleteRole = (
     id: role.id,
     title: `Delete ${roleName(role)}?`,
     body: `<p class="prose">No stored patch version declares it. Patchy forgets the role and frees its name. This can't be undone.</p>${refusalBlock(form.notice)}`,
-    foot: `${cancel(form.notice === undefined)}${button(`Delete ${roleName(role)}`, { kind: "danger-solid" })}`
+    foot: `${cancel(form.notice === undefined)}${button(`Delete ${roleName(role)}`, { kind: "danger-solid", pendingLabel: "Deleting…" })}`
   });
 };
 
-/** Replace key: the provider's own connect fields; a paused one stays paused. */
+/**
+ * Replace key: the provider's own connect fields, for the same account or resource; a paused one
+ * stays paused.
+ */
 export const replaceKey = (provider: ConnectionStore.ModelProvider, form: Form) => {
   const page = ProviderPage.pages[provider.integration];
   const fields = page.connect.paste.fields;
@@ -402,35 +423,41 @@ export const replaceKey = (provider: ConnectionStore.ModelProvider, form: Form) 
     id: provider.id,
     title: `Replace the key for ${providerName(provider)}`,
     body: `<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
-    foot: `${cancel(false)}${button("Replace key", { kind: "primary" })}`
+    foot: `${cancel(false)}${button("Replace key", { kind: "primary", pendingLabel: "Replacing…" })}`
   });
 };
 
-/** A role's model, by the provider's word for it, with what a kind there takes. */
-const modelField = (
-  provider: Models.Provider,
-  submitted: Fields.Submitted,
-  notice: View.Notice | undefined,
-  /** It is the dialog's first field to type in, as Edit's is. */
-  focus = false
-) => {
-  const words = ProviderPage.pages[provider].model;
-  const error = Fields.errorAt("model", notice);
+/**
+ * A role's model, by its provider's word for it, with what it takes there: the decision sentence
+ * only where the role is, or may be, a decision role. On no provider yet, a plain model field.
+ */
+const modelField = (spec: {
+  readonly provider: Models.Provider | undefined;
+  readonly decision: boolean;
+  readonly submitted: Fields.Submitted;
+  readonly notice: View.Notice | undefined;
+}) => {
+  const words =
+    spec.provider === undefined ? { label: "Model" } : ProviderPage.pages[spec.provider].model;
+  const hint = [words.hint, spec.decision ? words.decision : undefined]
+    .filter((part) => part !== undefined)
+    .join(" ");
+  const error = Fields.errorAt("model", spec.notice);
   return field({
     id: "role-model",
     label: words.label,
-    ...(words.hint === undefined ? {} : { hint: words.hint }),
+    ...(hint === "" ? {} : { hint }),
     ...(error === undefined ? {} : { error }),
     control: (aria) =>
       input(aria, {
         name: "model",
-        value: submitted.model ?? "",
+        value: spec.submitted.model ?? "",
         required: true,
         maxlength: 200,
         mono: true,
         exact: true,
         autocomplete: "off",
-        autofocus: error !== undefined || (focus && notice === undefined)
+        autofocus: error !== undefined
       })
   });
 };
@@ -464,7 +491,10 @@ const guestsField = (checked: boolean) =>
     })
   });
 
-/** Who can build with a role, and its guest block, as any connection's forms ask them. */
+/**
+ * Who can build with a role, and its guest block, as any connection's forms ask them; refused,
+ * the audience takes the focus.
+ */
 const access = (input: {
   readonly company: string;
   readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
@@ -473,21 +503,14 @@ const access = (input: {
   readonly notice: View.Notice | undefined;
 }) => {
   const error = Fields.errorAt("audience", input.notice);
-  return `${View.audienceFields({
+  const audience = View.audienceFields({
     company: input.company,
     teams: input.teams,
     chosen: input.audience,
     ...(error === undefined ? {} : { error })
-  })}${guestsField(input.blockGuests)}`;
+  });
+  return `${error === undefined ? audience : Fields.focused(audience)}${guestsField(input.blockGuests)}`;
 };
-
-const roleFields: ReadonlyArray<View.Field> = [
-  "handle",
-  "kind",
-  "description",
-  "model",
-  "audience"
-];
 
 /**
  * Add role, from a provider's section: its name and kind, which never change, a description, its
@@ -501,12 +524,29 @@ export const addRole = (input: {
 }) => {
   const { provider, form } = input;
   const submitted = form.submitted ?? {};
-  const notice = placed(form.notice, roleFields);
+  const notice = placed(form.notice, ["handle", "kind", "description", "model", "audience"]);
   const kinds = ProviderPage.kindsOf(provider.integration);
   // A provider of one kind has it chosen; of two, the admin chooses, since it can't change.
   const chosen = submitted.kind ?? (kinds.length === 1 ? kinds[0] : undefined);
   const handleError = Fields.errorAt("handle", notice);
   const kindError = Fields.errorAt("kind", notice);
+  const kind = choiceGroup({
+    id: "role-kind",
+    legend: "Kind",
+    ...(kindError === undefined ? {} : { error: kindError }),
+    choices: (aria) =>
+      kinds
+        .map((each) =>
+          radio({
+            name: "kind",
+            value: each,
+            label: ProviderPage.kindLabel(each),
+            checked: chosen === each,
+            aria
+          })
+        )
+        .join("")
+  });
   return shell({
     action: "add-role",
     id: provider.id,
@@ -514,7 +554,7 @@ export const addRole = (input: {
     body: `${field({
       id: "role-handle",
       label: "Name",
-      hint: "It can't change later.",
+      hint: "Its name and kind can't change later.",
       ...(handleError === undefined ? {} : { error: handleError }),
       control: (aria) =>
         prefixInput(aria, {
@@ -525,43 +565,34 @@ export const addRole = (input: {
           maxlength: 32,
           pattern: "[a-z0-9][a-z0-9\\-]{1,30}[a-z0-9]",
           autocomplete: "off",
+          exact: true,
           width: "md",
           autofocus: handleError !== undefined || notice === undefined
         })
-    })}${choiceGroup({
-      id: "role-kind",
-      legend: "Kind",
-      hint: "It can't change later.",
-      ...(kindError === undefined ? {} : { error: kindError }),
-      choices: (aria) =>
-        kinds
-          .map((kind) =>
-            radio({
-              name: "kind",
-              value: kind,
-              label: ProviderPage.kindLabel(kind),
-              checked: chosen === kind,
-              aria
-            })
-          )
-          .join("")
-    })}${descriptionField(submitted, notice)}${modelField(provider.integration, submitted, notice)}${access(
+    })}${kindError === undefined ? kind : Fields.focused(kind)}${descriptionField(submitted, notice)}${modelField(
       {
-        company: input.company,
-        teams: input.teams,
-        audience: form.audience ?? { kind: "company", teamIds: [] },
-        blockGuests: submitted.blockGuests === "1",
+        provider: provider.integration,
+        decision: kinds.includes("decision"),
+        submitted,
         notice
       }
-    )}${refusalBlock(notice)}`,
-    foot: `${cancel(false)}${button("Add role", { kind: "primary" })}`
+    )}${access({
+      company: input.company,
+      teams: input.teams,
+      audience: form.audience ?? { kind: "company", teamIds: [] },
+      blockGuests: submitted.blockGuests === "1",
+      notice
+    })}${refusalBlock(notice)}`,
+    foot: `${cancel(false)}${button("Add role", { kind: "primary", pendingLabel: "Adding…" })}`
   });
 };
 
 /**
  * Edit a role: its name and kind shown fixed; its provider, model, description, audience and
- * guests editable; and the live patches that follow from their next call. A narrower audience
- * that cuts patches off says which, to save again past.
+ * guests editable; and the live patches that follow from their next call. A role whose provider
+ * isn't among the company's that serve its kind, such as one this server doesn't know, offers no
+ * provider until one is chosen. A narrower audience that cuts patches off says which, to save
+ * again past; the form carries the revision it was drawn from and what its warning showed.
  */
 export const editRole = (input: {
   readonly role: ConnectionStore.ModelsConnection;
@@ -569,52 +600,69 @@ export const editRole = (input: {
   readonly company: string;
   readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   /** What the form holds: the role as it stands, or what a refused save sent. */
-  readonly form: Form & { readonly submitted: Fields.Submitted };
+  readonly form: Form & {
+    readonly submitted: Fields.Submitted;
+    readonly revision: string;
+    /** The audience and patches a cut-off warning showed, as Save anyway sends them back. */
+    readonly acknowledged?: string;
+  };
 }) => {
   const { role, records, form } = input;
   const submitted = form.submitted;
-  const notice = placed(form.notice, roleFields);
-  // Any provider of the company's that serves the role's kind, its own first among them.
+  const notice = placed(form.notice, ["provider", "model", "description", "audience"]);
   const eligible = records.providers.filter((provider) =>
     Models.serves(provider.integration, role.role.kind)
   );
-  const chosen =
-    eligible.find((provider) => provider.id === submitted.providerId) ??
-    providerOf(records, role) ??
-    eligible[0];
+  const mapped = eligible.some((provider) => provider.id === role.role.providerId);
+  const chosen = eligible.find((provider) => provider.id === submitted.providerId);
+  const providerError = Fields.errorAt("provider", notice);
+  const provider = field({
+    id: "role-provider",
+    label: "Provider",
+    ...(providerError === undefined ? {} : { error: providerError }),
+    control: (aria) =>
+      select(aria, {
+        name: "providerId",
+        choices: [
+          ...(mapped ? [] : [{ value: "", label: "Choose a provider" }]),
+          ...eligible.map((each) => ({
+            value: each.id,
+            label: `${providerName(each)}${each.status === "connected" ? "" : " (paused)"}`
+          }))
+        ],
+        value: chosen?.id ?? "",
+        // Its first field, unless something refused or warned has the focus.
+        autofocus: notice === undefined && form.cutOff === undefined
+      })
+  });
   const following = usageOf(records, role.id).usedBy;
   return shell({
     action: "edit",
     id: role.id,
     title: `Edit ${roleName(role)}`,
-    body: `${facts([
+    body: `${hiddenField("revision", form.revision)}${facts([
       ["Name", code(roleName(role))],
       ["Kind", escapeHtml(ProviderPage.kindLabel(role.role.kind))]
-    ])}${field({
-      id: "role-provider",
-      label: "Provider",
-      control: (aria) =>
-        select(aria, {
-          name: "providerId",
-          choices: eligible.map((provider) => ({
-            value: provider.id,
-            label: `${providerName(provider)}${provider.status === "connected" ? "" : " (paused)"}`
-          })),
-          ...(chosen === undefined ? {} : { value: chosen.id })
-        })
-    })}${chosen === undefined ? "" : modelField(chosen.integration, submitted, notice, true)}${descriptionField(submitted, notice)}${access(
-      {
-        company: input.company,
-        teams: input.teams,
-        audience: form.audience ?? { kind: "company", teamIds: [] },
-        blockGuests: submitted.blockGuests === "1",
-        notice
-      }
-    )}${
+    ])}${providerError === undefined ? provider : Fields.focused(provider)}${modelField({
+      provider: chosen?.integration,
+      decision: role.role.kind === "decision",
+      submitted,
+      notice
+    })}${descriptionField(submitted, notice)}${access({
+      company: input.company,
+      teams: input.teams,
+      audience: form.audience ?? { kind: "company", teamIds: [] },
+      blockGuests: submitted.blockGuests === "1",
+      notice
+    })}${
       following.length === 0
         ? `<p class="meta">No live patch uses it now.</p>`
         : `<p>These patches follow the change from their next call:</p>${patchRows(following)}`
-    }${form.cutOff === undefined ? refusalBlock(notice) : `${View.cutOffWarning(form.cutOff)}<input type="hidden" name="acknowledged" value="1">`}`,
-    foot: `${cancel(false)}${button(form.cutOff === undefined ? "Save" : "Save anyway", { kind: "primary" })}`
+    }${
+      form.cutOff === undefined || form.acknowledged === undefined
+        ? refusalBlock(notice)
+        : `${refusal(View.cutOffWarning(form.cutOff))}${hiddenField("acknowledged", form.acknowledged)}`
+    }`,
+    foot: `${cancel(false)}${button(form.cutOff === undefined ? "Save" : "Save anyway", { kind: "primary", pendingLabel: "Saving…" })}`
   });
 };

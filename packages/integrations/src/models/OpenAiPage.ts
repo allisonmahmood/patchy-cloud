@@ -33,11 +33,11 @@ export const page: ProviderPage.ProviderPage = {
       devReads: true,
       cannot: ["Nothing sent to a model, or answered, is kept by Patchy"],
       caveat:
-        "The key's own data policy applies: OpenAI keeps a text call's state for 30 days unless the organization or project has zero data retention."
+        "The key's own data policy applies: OpenAI keeps text response application state for at least 30 days by default, unless the organization or project has zero data retention."
     },
     checks: false
   },
   credentials: (form) => Redacted.make((form.key ?? "").trim()),
   // OpenAI's Decisions guide: "gpt-6-luna is the only currently supported model."
-  model: { label: "Model", hint: "A decision role takes gpt-6-luna." }
+  model: { label: "Model", decision: "A decision role takes gpt-6-luna." }
 };

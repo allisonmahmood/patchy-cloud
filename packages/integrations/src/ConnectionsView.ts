@@ -156,6 +156,7 @@ export type Field =
   | "secretAccessKey"
   | "model"
   | "kind"
+  | "provider"
   | "audience";
 
 export type View = "all" | "attention" | "paused" | "unused";

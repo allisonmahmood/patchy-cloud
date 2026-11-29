@@ -4,6 +4,7 @@ import type { RequireSession } from "@patchy/auth";
 import { Teams } from "@patchy/companies";
 import { idFor } from "@patchy/core";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as ConnectFrame from "../ConnectFrame.js";
 import * as ConnectionPage from "../ConnectionPage.js";
@@ -48,7 +49,6 @@ const results = {
 type Result = keyof typeof results;
 const isResult = Schema.is(Schema.Literals(Object.keys(results) as Array<Result>));
 const isKind = Schema.is(ModelRoleKind);
-const isDescription = Schema.is(ConnectionStore.Description);
 const decodeRole = Schema.decodeUnknownEffect(
   Schema.Struct({
     handle: Schema.String,
@@ -58,8 +58,25 @@ const decodeRole = Schema.decodeUnknownEffect(
   })
 );
 const decodeEdit = Schema.decodeUnknownEffect(
-  Schema.Struct({ providerId: Schema.String, description: Schema.String, model: Schema.String })
+  Schema.Struct({
+    revision: Schema.String,
+    providerId: Schema.String,
+    description: Schema.String,
+    model: Schema.String
+  })
 );
+/** What a cut-off warning showed, as Save anyway sends it back: the audience and the patches. */
+const Acknowledged = Schema.fromJsonString(
+  Schema.Struct({ audience: ConnectionStore.Audience, patches: Schema.Array(Schema.String) })
+);
+const encodeAcknowledged = Schema.encodeSync(Acknowledged);
+const decodeAcknowledged = Schema.decodeUnknownOption(Acknowledged);
+/** An Add role or Edit sent without a field it has: neither takes credentials. */
+const incompleteRole: View.Notice = {
+  message: "Complete the form and submit it again.",
+  code: "invalid_request",
+  status: 422
+};
 
 /** What a member, or anyone at an address that names nothing, gets: no such page. */
 const absent = (viewer: RequireSession.Viewer["Service"], id = "models") =>
@@ -159,8 +176,9 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
   viewer: RequireSession.Viewer["Service"],
   id: string,
   action: Exclude<ModelsView.Action, "reconnect">,
-  form: ModelsView.Form & { readonly status?: number } = {}
+  form: ModelsView.Form & { readonly status?: number; readonly acknowledged?: string } = {}
 ) {
+  const store = yield* ConnectionStore.ConnectionStore;
   const records = yield* load(viewer);
   const provider = records.providers.find((item) => item.id === id);
   const role = records.roles.find((item) => item.id === id);
@@ -185,7 +203,11 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
         case "rotate":
           return ModelsView.replaceKey(provider, form);
         case "disconnect":
-          return ModelsView.pauseProvider(records, provider, form);
+          return ModelsView.pauseProvider(
+            provider,
+            yield* store.pauseReaches(viewer.company.id, provider.id),
+            form
+          );
         case "delete":
           return ModelsView.deleteProvider(records, provider, form);
         case "edit":
@@ -194,17 +216,13 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
     if (role !== undefined)
       switch (action) {
         case "edit": {
-          const audience =
-            form.audience ??
-            (yield* (yield* ConnectionStore.ConnectionStore)
-              .audience(viewer.company.id, role.id)
-              .pipe(
-                Effect.map((current) =>
-                  current.kind === "company"
-                    ? { kind: "company", teamIds: [] }
-                    : { kind: "teams", teamIds: current.teamIds }
-                )
-              ));
+          const drawn = yield* store.roleForEdit(viewer.company.id, role.id);
+          // A role on a provider that can't serve it here, such as one this server doesn't
+          // know, carries neither provider nor model into the form: the admin chooses both.
+          const mapped = records.providers.some(
+            (item) =>
+              item.id === role.role.providerId && Models.serves(item.integration, role.role.kind)
+          );
           return ModelsView.editRole({
             role,
             records,
@@ -212,18 +230,29 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
             teams: yield* teams(),
             form: {
               ...form,
-              audience,
+              audience:
+                form.audience ??
+                (drawn.audience.kind === "company"
+                  ? { kind: "company", teamIds: [] }
+                  : { kind: "teams", teamIds: drawn.audience.teamIds }),
               submitted: form.submitted ?? {
-                providerId: role.role.providerId,
-                model: role.role.model,
+                providerId: mapped ? role.role.providerId : "",
+                model: mapped ? role.role.model : "",
                 description: role.description,
                 blockGuests: role.blockGuests ? "1" : ""
-              }
+              },
+              // A refused save keeps the revision it was drawn from, so it stays refused if stale.
+              revision: form.submitted?.revision ?? drawn.revision,
+              ...(form.acknowledged === undefined ? {} : { acknowledged: form.acknowledged })
             }
           });
         }
         case "disconnect":
-          return ModelsView.pauseRole(role, records, form);
+          return ModelsView.pauseRole(
+            role,
+            yield* store.pauseReaches(viewer.company.id, role.id),
+            form
+          );
         case "delete":
           return ModelsView.deleteRole(role, records, form);
         case "add-role":
@@ -388,15 +417,24 @@ const act = Effect.fn("ModelsPage.act")(function* (
   const refused = (notice: View.Notice) =>
     kind === "reconnect"
       ? page(viewer, notice)
-      : dialogPage(viewer, id, kind, {
-          submitted,
-          audience,
-          // One a record now refuses for what it holds, such as a role a patch just declared,
-          // draws that dialog's own words for it rather than the refusal's again.
-          ...(notice.code === "connection_in_use" || notice.code === "provider_in_use"
-            ? { status: notice.status }
-            : { notice })
-        });
+      : notice.code === "connection_changed"
+        ? // Saved over by someone else since it was drawn: the form as the role is now.
+          dialogPage(viewer, id, kind, { notice })
+        : dialogPage(viewer, id, kind, {
+            submitted,
+            audience,
+            // One a record now refuses for what it holds, such as a role a patch just declared,
+            // draws that dialog's own words for it rather than the refusal's again.
+            ...(notice.code === "connection_in_use" || notice.code === "provider_in_use"
+              ? { status: notice.status }
+              : {
+                  // Edit shows its kind fixed: a provider that can't serve it is the choice at fault.
+                  notice:
+                    kind === "edit" && notice.field === "kind"
+                      ? { ...notice, field: "provider" }
+                      : notice
+                })
+          });
   if (form === null) return yield* refused(ConnectionPage.unreadable);
   const store = yield* ConnectionStore.ConnectionStore;
   const input = { companyId: viewer.company.id, userId: viewer.user.id, id };
@@ -459,14 +497,18 @@ const act = Effect.fn("ModelsPage.act")(function* (
         );
         return landed("add-role", idFor("role", role.id));
       }
-      case "edit":
-        return yield* edit(viewer, id, form, audience, report);
+      case "edit": {
+        const saved = yield* edit(viewer, id, form, audience, report);
+        return "refused" in saved ? yield* refused(saved.refused) : saved;
+      }
     }
   }).pipe(
     Effect.catch((error) =>
       refused(
         error._tag === "SchemaError"
-          ? ConnectionPage.incomplete
+          ? kind === "add-role" || kind === "edit"
+            ? incompleteRole
+            : ConnectionPage.incomplete
           : error._tag === "SqlError"
             ? { message: "Company service unavailable.", code: "source_unavailable", status: 503 }
             : refusal(error)
@@ -476,9 +518,10 @@ const act = Effect.fn("ModelsPage.act")(function* (
 });
 
 /**
- * Edit's save. Everything the store refuses for what was typed is refused before anything
- * changes, so a save lands whole or not at all; then the audience, which can warn, then the
- * rest, each of which changes nothing when it already holds.
+ * Edit's save: the store saves all of it in one transaction, from the revision the form was drawn
+ * from, or refuses it whole. Changing the provider to another type asks for its model there,
+ * since a model id means nothing to another provider. A narrower audience that cuts off live
+ * patches warns first, naming them; Save anyway confirms that warning alone.
  */
 const edit = Effect.fn("ModelsPage.edit")(function* (
   viewer: RequireSession.Viewer["Service"],
@@ -488,44 +531,67 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   report: ConnectionStore.ModelsReport
 ) {
   const store = yield* ConnectionStore.ConnectionStore;
-  const input = { companyId: viewer.company.id, userId: viewer.user.id, id };
+  const fields = yield* decodeEdit(form);
+  const chosen = audienceOf(audience);
+  if (chosen === undefined) return yield* new ConnectionStore.InvalidConnectionAudience({});
   const records = yield* load(viewer);
   const role = records.roles.find((item) => item.id === id);
   if (role === undefined) return yield* absent(viewer, id);
-  const fields = yield* decodeEdit(form);
+  const target = records.providers.find((item) => item.id === fields.providerId);
+  if (target === undefined)
+    return {
+      refused: {
+        message: "Choose the provider it maps to.",
+        code: "invalid_request",
+        status: 422,
+        field: "provider"
+      } satisfies View.Notice
+    };
   const model = fields.model.trim();
-  const chosen = audienceOf(audience);
-  const target = records.providers.find((provider) => provider.id === fields.providerId);
-  if (chosen === undefined) return yield* new ConnectionStore.InvalidConnectionAudience({});
-  if (!isDescription(fields.description))
-    return yield* new ConnectionStore.InvalidConnectionDescription({});
-  if (!Models.isModelId(model)) return yield* new ConnectionStore.InvalidModelId({});
-  if (target === undefined) return yield* absent(viewer, fields.providerId);
-  if (!Models.serves(target.integration, role.role.kind))
-    return yield* new ConnectionStore.RoleKindUnsupported({ kind: role.role.kind });
-  // Narrowing that cuts off live patches says which, and saves once asked again.
-  const cutOff = yield* store
-    .setAudience({ ...input, audience: chosen, acknowledged: form.acknowledged === "1" })
-    .pipe(
-      Effect.as(undefined),
-      Effect.catchTags({ ConnectionCutsOff: (refused) => Effect.succeed(refused.patches) })
-    );
-  if (cutOff !== undefined)
-    return yield* dialogPage(viewer, id, "edit", {
-      submitted: ConnectionPage.submittedOf(form),
-      audience,
-      cutOff,
-      status: 409
-    });
-  if (fields.description !== role.description)
-    yield* store.describe({ ...input, description: fields.description });
-  const block = form.blockGuests === "1";
-  if (block !== role.blockGuests) yield* store.blockGuests({ ...input, block });
-  yield* store.changeModels(
-    { ...input, change: { kind: "remap", providerId: target.id, model } },
-    report
+  const before = records.providers.find((item) => item.id === role.role.providerId);
+  if (before?.integration !== target.integration && model === role.role.model)
+    return {
+      refused: {
+        message: `Give its ${ProviderPage.pages[target.integration].model.label.toLowerCase()} on ${ModelsView.providerName(target)}: ${model} is how ${before === undefined ? "its old provider" : ModelsView.providerName(before)} names it.`,
+        code: "invalid_model_id",
+        status: 422,
+        field: "model"
+      } satisfies View.Notice
+    };
+  const acknowledged = Option.getOrUndefined(
+    decodeAcknowledged(typeof form.acknowledged === "string" ? form.acknowledged : "")
   );
-  return landed("edit", idFor("role", id));
+  return yield* store
+    .editRole(
+      {
+        companyId: viewer.company.id,
+        userId: viewer.user.id,
+        id,
+        revision: fields.revision,
+        providerId: target.id,
+        model,
+        description: fields.description,
+        audience: chosen,
+        blockGuests: form.blockGuests === "1",
+        ...(acknowledged === undefined ? {} : { acknowledged })
+      },
+      report
+    )
+    .pipe(
+      Effect.as(landed("edit", idFor("role", id))),
+      Effect.catchTags({
+        // Warned, nothing saved: the form again with the patches it would stop, and what Save
+        // anyway must send back to confirm exactly this.
+        ConnectionCutsOff: (warned) =>
+          dialogPage(viewer, id, "edit", {
+            submitted: ConnectionPage.submittedOf(form),
+            audience,
+            cutOff: warned.patches,
+            acknowledged: encodeAcknowledged({ audience: chosen, patches: warned.patches }),
+            status: 409
+          })
+      })
+    );
 });
 
 /** Runs an admin's change; a refusal re-renders where it came from. */

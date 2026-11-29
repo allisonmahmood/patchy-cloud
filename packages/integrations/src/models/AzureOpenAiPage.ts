@@ -44,7 +44,7 @@ export const page: ProviderPage.ProviderPage = {
       devReads: true,
       cannot: ["Nothing sent to a model, or answered, is kept by Patchy"],
       caveat:
-        "The resource's own data policy applies: Azure keeps response data for 30 days by default, and doesn't use prompts or completions to train foundation models without permission."
+        "The resource's own data policy applies: Azure keeps response data for 30 days by default, doesn't use prompts or completions to train foundation models without permission, and its abuse monitoring may keep flagged prompts and completions for human review."
     },
     checks: false
   },
@@ -57,6 +57,8 @@ export const page: ProviderPage.ProviderPage = {
   // Its decisions guide supports gpt-6-luna deployments only, which a deployment's name can't show.
   model: {
     label: "Deployment",
-    hint: "The deployment's name in Azure. A decision role takes a gpt-6-luna deployment."
+    hint: "The deployment's name in Azure.",
+    decision:
+      "A decision role takes a gpt-6-luna deployment, in a region Azure's decisions guide lists, which East US 2 isn't."
   }
 };

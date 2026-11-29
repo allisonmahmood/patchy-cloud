@@ -28,8 +28,11 @@ export interface ProviderPage {
    * a typo reads under its field, never as a failure.
    */
   readonly credentials: (form: Fields.Submitted) => Redacted.Redacted<string>;
-  /** What a role's model is called on it, and what a kind of role there takes, where it says. */
-  readonly model: { readonly label: string; readonly hint?: string };
+  /**
+   * What a role's model is called on it, what it is, and what a decision role there takes, which
+   * a form shows only where the role is, or may be, a decision role.
+   */
+  readonly model: { readonly label: string; readonly hint?: string; readonly decision?: string };
 }
 
 export const pages: { readonly [P in Models.Provider]: ProviderPage } = {

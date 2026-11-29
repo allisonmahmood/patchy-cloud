@@ -118,6 +118,19 @@ export const read = Effect.fn(function* (path: string, user: Users.User) {
   const response = yield* send(path, { headers: { cookie: cookie(user) } });
   return { status: response.status, html: yield* Effect.promise(() => response.text()), response };
 });
+/** The hidden fields a drawn form carries, as a browser sends them back with it. */
+export const hidden = (html: string): Record<string, string> =>
+  Object.fromEntries(
+    [...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)">/g)].map((match) => [
+      match[1]!,
+      match[2]!
+        .replaceAll("&quot;", '"')
+        .replaceAll("&#39;", "'")
+        .replaceAll("&lt;", "<")
+        .replaceAll("&gt;", ">")
+        .replaceAll("&amp;", "&")
+    ])
+  );
 export const follow = Effect.fn(function* (response: Response, user: Users.User) {
   assert.strictEqual(response.status, 303);
   return yield* read(response.headers.get("location")!, user);
