@@ -245,8 +245,8 @@ test("a name's hint follows what is typed, and a pressed submit says Testing… 
       await route.fulfill({ response: await page.request.get(`${instance.origin}/~ui/flow`) });
     else await route.fulfill({ status: 303, headers: { location: "/~ui/flow" } });
   });
-  const pressed = await page.evaluate(() => {
-    const button = document.querySelector<HTMLButtonElement>("button[data-pending]")!;
+  const submit = page.getByRole("button", { name: "Test and connect", exact: true });
+  const pressed = await submit.evaluate((button: HTMLButtonElement) => {
     const sent: Array<boolean> = [];
     document.addEventListener("submit", (event) => sent.push(!event.defaultPrevented));
     const width = button.getBoundingClientRect().width;
@@ -287,8 +287,9 @@ test("a short label holds room for its pending one, so pressing it moves nothing
     route.request().method() === "POST" ? route.fulfill({ status: 204 }) : route.fallback()
   );
   await page.goto(`${instance.origin}/~ui`);
-  const test = page.locator("form button[data-pending]");
-  await expect(test).toHaveAccessibleName("Test");
+  // The gallery's own Test button in its form, not any other with a pending label on the page.
+  const test = page.locator("form").getByRole("button", { name: "Test", exact: true });
+  await expect(test).toHaveAttribute("data-pending", "Testing…");
   const pressed = await test.evaluate((button: HTMLButtonElement) => {
     const before = button.getBoundingClientRect();
     button.click();
