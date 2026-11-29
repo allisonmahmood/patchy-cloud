@@ -183,7 +183,10 @@ export const layer = (metadata: ReadonlyArray<DevConnection> = []) => {
       modelCall: unavailable,
       connectProvider: unavailable,
       createRole: unavailable,
-      changeModels: unavailable
+      changeModels: unavailable,
+      pauseReaches: unavailable,
+      roleForEdit: unavailable,
+      editRole: unavailable
     })
   );
 };

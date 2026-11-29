@@ -251,8 +251,16 @@ export type AnalyticsCatalogue = Catalogue<{
     readonly recordId: string;
     /** The provider's integration, such as `openai`, or `models` for a role. */
     readonly integration: string;
+    /** `edited` is a role's Edit that kept its mapping: its description, audience or guests. */
     readonly change:
-      "connected" | "created" | "paused" | "resumed" | "deleted" | "key_replaced" | "remapped";
+      | "connected"
+      | "created"
+      | "paused"
+      | "resumed"
+      | "deleted"
+      | "key_replaced"
+      | "remapped"
+      | "edited";
     /** The live patches whose next call the change reaches, by name. */
     readonly affected: ReadonlyArray<string>;
   };

@@ -31,9 +31,10 @@ import * as GithubConnection from "./github/Connection.js";
 import type * as GithubSource from "./github/Source.js";
 import * as Models from "./models/Models.js";
 
+/** One line of at most 500 characters, with no NUL, which Postgres text can't hold. */
 export const Description = Schema.String.check(
   Schema.isMaxLength(500),
-  Schema.makeFilter((value) => !/[\r\n]/.test(value))
+  Schema.makeFilter((value) => !/[\r\n\0]/.test(value))
 );
 /** Who may build patches with a connection: everyone in the company, or the people on its teams. */
 export const Audience = Schema.Union([
@@ -387,7 +388,7 @@ export class ConnectionAdministrationDenied extends Schema.TaggedError<Connectio
   readonly code = "access_denied";
   readonly status = 403;
   override get message() {
-    return "Only an admin can change connection audiences.";
+    return "Only an admin can make this change.";
   }
 }
 /**
@@ -596,12 +597,40 @@ export type ModelsChange =
    * onto a provider that serves no role of its kind.
    */
   | { readonly kind: "remap"; readonly providerId: string; readonly model: string };
+/**
+ * An admin's Edit of a role, all of it saved together or none: `revision` is the role as the
+ * form was drawn from it (`roleForEdit`), so a save after another admin's is refused. A Save anyway
+ * names the audience and the live patches its warning showed, and confirms only those.
+ */
+export interface RoleEdit extends Identity {
+  readonly revision: string;
+  readonly providerId: string;
+  readonly model: string;
+  readonly description: string;
+  readonly audience: Audience;
+  readonly blockGuests: boolean;
+  readonly acknowledged?: { readonly audience: Audience; readonly patches: ReadonlyArray<string> };
+}
+/** A role as its Edit is drawn: its audience, and the revision a save names. */
+export interface RoleForEdit {
+  readonly role: ModelsConnection;
+  readonly audience: Audience;
+  readonly revision: string;
+}
 /** A provider's or role's change, as its commit reports it. */
 export interface ModelsChanged {
   readonly id: string;
   readonly integration: Models.Provider | "models";
+  /** `edited` is a role's Edit that kept its mapping: its description, audience or guests. */
   readonly change:
-    "connected" | "created" | "paused" | "resumed" | "deleted" | "key_replaced" | "remapped";
+    | "connected"
+    | "created"
+    | "paused"
+    | "resumed"
+    | "deleted"
+    | "key_replaced"
+    | "remapped"
+    | "edited";
   /**
    * The live patches whose next call the change reaches, by name. A pause or resume names those
    * whose role it makes unavailable or available again: a provider's, those of its roles that
@@ -618,7 +647,8 @@ export type ModelsReport = (changed: ModelsChanged) => Effect.Effect<void>;
  * Callers authorize company membership and admin actions before entering this service. Its
  * connection reads and changes reach only the public integrations it knows, never a provider. A
  * role, while Models is on, is read, described, given an audience and blocked to guests as any
- * connection is; it is made, remapped, paused, resumed and deleted only by the Models methods.
+ * connection is; it is made, edited, remapped, paused, resumed and deleted only by the Models
+ * methods, each of which also rechecks its actor as an active admin under the company's lock.
  */
 export class ConnectionStore extends Context.Service<
   ConnectionStore,
@@ -849,6 +879,31 @@ export class ConnectionStore extends Context.Service<
       input: RoleInput,
       report?: ModelsReport
     ) => Effect.Effect<ModelsConnection, ConnectionError>;
+    /**
+     * The live patches a Pause of this provider or role would stop, by the rule its change
+     * reports: none for one paused already; a provider's, those of its roles not paused
+     * themselves; a role's, its own while its provider serves it.
+     */
+    readonly pauseReaches: (
+      companyId: string,
+      id: string
+    ) => Effect.Effect<ReadonlyArray<string>, ConnectionError>;
+    /** A role as its Edit is drawn, with the revision a save of that form names. */
+    readonly roleForEdit: (
+      companyId: string,
+      id: string
+    ) => Effect.Effect<RoleForEdit, ConnectionError>;
+    /**
+     * An admin's Edit of a role, in one transaction under the company's, the role's and both
+     * providers' locks, refused whole for anything it would refuse: a stale form, a provider
+     * gone or of another kind, a team that isn't the company's, an audience that cuts off live
+     * patches unless confirmed for exactly those. Reported once, as `remapped` when its mapping
+     * moved and `edited` otherwise; a save that changes nothing reports nothing.
+     */
+    readonly editRole: (
+      input: RoleEdit,
+      report?: ModelsReport
+    ) => Effect.Effect<ModelsConnection, ConnectionError | ConnectionCutsOff>;
     /**
      * Changes a provider or a role under its lock and answers what it reaches. Deleting a provider
      * is refused while a role points at it, and a role while a stored version declares it, as for
