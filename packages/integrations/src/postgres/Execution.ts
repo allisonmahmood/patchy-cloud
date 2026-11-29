@@ -1,5 +1,6 @@
 import type { PostgresDeclaration, PostgresParameter } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -8,7 +9,8 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
+import type * as Call from "../Call.js";
+import { Runtime } from "@patchy/runtime/core";
 import * as Pg from "pg";
 import * as ConnectionStore from "../ConnectionStore.js";
 import type { ViewerRefusal } from "../definition.js";
@@ -101,6 +103,9 @@ export interface QueryInput {
   /** The caller checked again once the call holds a backend, before anything is sent. */
   readonly recheck?: Effect.Effect<void, ExecutionError>;
 }
+export interface Session {
+  readonly query: (text: string, parameters: ReadonlyArray<typeof PostgresParameter.Type>) => Effect.Effect<QueryResult, ExecutionError>;
+}
 export interface QueryResult {
   readonly fields: ReadonlyArray<{ readonly name: string; readonly dataTypeID: number }>;
   readonly rows: ReadonlyArray<ReadonlyArray<unknown>>;
@@ -109,7 +114,13 @@ export interface QueryResult {
 export class Execution extends Context.Service<
   Execution,
   {
-    readonly query: (input: QueryInput) => Effect.Effect<QueryResult, ExecutionError>;
+    readonly hold: <A, E, R, DE>(
+      first: typeof ConnectionStore.PostgresConnection.Type,
+      deadline: number,
+      admit: Effect.Effect<Call.Admitted<typeof ConnectionStore.PostgresConnection.Type, typeof SourceClient.Settings.Type>, Runtime.RuntimeError | DE>,
+      use: (held: Call.Held<typeof ConnectionStore.PostgresConnection.Type, typeof SourceClient.Settings.Type, Session>) => Effect.Effect<A, E, R>
+    ) => Effect.Effect<A, E | DE | Runtime.RuntimeError, R>;
+
   }
 >()("@patchy/integrations/postgres/Execution") {}
 
@@ -326,10 +337,6 @@ interface Entry {
   readonly id: string;
   readonly revision: number;
   readonly scope: Scope.Closeable;
-  readonly credentials: Effect.Effect<
-    typeof SourceClient.Settings.Type,
-    ExecutionError | ConnectionStore.ConnectionChanged
-  >;
   settings: typeof SourceClient.Settings.Type | undefined;
   client: Pg.Client | undefined;
   idle: boolean;
@@ -393,9 +400,9 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
   yield* Effect.addFinalizer(() =>
     Effect.forEach(entries, (entry) => close(entry), { discard: true })
   );
-  const live = Effect.fn("Postgres.liveConnection")(function* (input: QueryInput) {
+  const live = Effect.fn("Postgres.liveConnection")(function* (first: typeof ConnectionStore.PostgresConnection.Type) {
     const connection = yield* store
-      .get(input.companyId, input.declaration.id)
+      .get(first.companyId, first.id)
       .pipe(
         Effect.mapError((cause) =>
           cause._tag === "ConnectionNotFound"
@@ -403,19 +410,20 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
             : new SourceUnavailable({ stage: "access", cause: Redacted.make(cause) })
         )
       );
-    if (connection.handle !== input.declaration.handle || connection.status !== "connected")
+    if (connection.integration !== "postgres" || connection.handle !== first.handle || connection.status !== "connected")
       return yield* new AccessDenied({});
     return connection;
   });
-  const acquire = Effect.fn("Postgres.checkout")((input: QueryInput) =>
+  const acquire = <DE>(first: typeof ConnectionStore.PostgresConnection.Type,
+    admit: Effect.Effect<Call.Admitted<typeof ConnectionStore.PostgresConnection.Type, typeof SourceClient.Settings.Type>, Runtime.RuntimeError | DE>) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         while (true) {
           const version = changed;
-          const current = yield* restore(live(input));
+          const current = yield* restore(live(first));
           for (const entry of entries) {
             if (
-              entry.companyId === input.companyId &&
+              entry.companyId === first.companyId &&
               entry.id === current.id &&
               entry.idle &&
               (entry.revision !== current.credentialRevision ||
@@ -426,7 +434,7 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
           let entry: Entry | undefined;
           for (const item of entries) {
             if (
-              item.companyId === input.companyId &&
+              item.companyId === first.companyId &&
               item.id === current.id &&
               item.revision === current.credentialRevision &&
               item.idle
@@ -440,11 +448,9 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
             yield* stopTimer(entry);
           } else {
             let count = 0;
-            let credentials: Entry["credentials"] | undefined;
             for (const item of entries)
-              if (item.companyId === input.companyId && item.id === current.id) {
+              if (item.companyId === first.companyId && item.id === current.id) {
                 count++;
-                if (item.revision === current.credentialRevision) credentials = item.credentials;
               }
             if (count >= limits.maxPerConnection) {
               yield* restore(wait(version));
@@ -464,60 +470,14 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
               yield* close(unused);
               continue;
             }
-            const { companyId, declaration } = input;
-            const revision = current.credentialRevision;
-            if (credentials === undefined) {
-              const gate = yield* Semaphore.make(1);
-              let settings: typeof SourceClient.Settings.Type | undefined;
-              credentials = gate.withPermits(1)(
-                Effect.gen(function* () {
-                  if (settings !== undefined) return settings;
-                  const secret = yield* store
-                    .poolCredentials(companyId, declaration, revision)
-                    .pipe(
-                      Effect.mapError((cause) =>
-                        cause._tag === "ConnectionNotConnected" ||
-                        cause._tag === "ConnectionNotFound"
-                          ? new AccessDenied({})
-                          : cause._tag === "ConnectionChanged"
-                            ? cause
-                            : new SourceUnavailable({
-                                stage: "credentials",
-                                cause: Redacted.make(cause)
-                              })
-                      )
-                    );
-                  settings = yield* Source.parseCredentials(secret).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new SourceUnavailable({
-                          stage: "credentials",
-                          cause: Redacted.make(cause)
-                        })
-                    )
-                  );
-                  return settings;
-                })
-              );
-            }
-            // Share successful decryption, not a caller's cached interruption, across the revision pool.
-            // Recheck capacity after constructing the gate so reservation remains atomic.
-            count = 0;
-            for (const item of entries)
-              if (item.companyId === input.companyId && item.id === current.id) {
-                count++;
-                if (item.revision === current.credentialRevision) credentials = item.credentials;
-              }
-            if (count >= limits.maxPerConnection || entries.size >= limits.maxBackends) continue;
             entry = {
-              companyId: input.companyId,
+              companyId: first.companyId,
               id: current.id,
               revision: current.credentialRevision,
               scope: Scope.makeUnsafe(),
               client: undefined,
               idle: false,
               timer: undefined,
-              credentials,
               settings: undefined
             };
             entries.add(entry);
@@ -526,9 +486,10 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
           const ready = yield* restore(
             Effect.gen(function* () {
               // The caller and the patch's owner, once the call holds its backend.
-              yield* input.recheck ?? Effect.void;
+              const admitted = yield* admit;
+              if (admitted.connection.credentialRevision !== reserved.revision) return undefined;
               if (reserved.client === undefined) {
-                const settings = yield* reserved.credentials;
+                const settings = yield* admitted.credentials;
                 reserved.settings = settings;
                 // Override the captured context's Scope nearest acquisition, including a hung connect.
                 reserved.client = yield* open(settings).pipe(
@@ -541,25 +502,26 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
                 );
               }
               // Connection creation and queueing can race a rotation, retarget or disconnect.
-              const latest = yield* live(input);
+              const latest = yield* live(first);
               if (latest.credentialRevision !== reserved.revision)
-                return yield* new ConnectionStore.ConnectionChanged({});
-              return reserved;
+                return undefined;
+              return { reserved, admitted };
             })
           ).pipe(
-            Effect.onExit((exit) => (Exit.isFailure(exit) ? close(reserved) : Effect.void)),
-            Effect.catchTags({ ConnectionChanged: () => Effect.void })
+            Effect.onExit((exit) => (Exit.isFailure(exit) || exit.value === undefined ? close(reserved) : Effect.void))
           );
           if (ready !== undefined) return ready;
         }
       })
-    )
-  );
-  const query = Effect.fn("Postgres.execute")((input: QueryInput) =>
-    Effect.acquireUseRelease(
-      Effect.interruptible(acquire(input)),
-      (entry) => runStatement(nativeTransport(entry.client!), input.text, input.parameters, limits),
-      (entry, exit) =>
+    );
+  const hold: Execution["Service"]["hold"] = (first, deadline, admit, use) => Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    return yield* Effect.acquireUseRelease(
+      Effect.interruptible(acquire(first, admit)),
+      ({ reserved, admitted }) => use({ ...admitted, session: {
+        query: (text, parameters) => runStatement(nativeTransport(reserved.client!), text, parameters, limits)
+      } }),
+      ({ reserved: entry }, exit) =>
         Exit.isFailure(exit)
           ? close(entry)
           : Effect.gen(function* () {
@@ -577,15 +539,15 @@ export const makeWithClient = Effect.fn("Postgres.makeWithClient")(function* <R>
             })
     ).pipe(
       Effect.timeoutOrElse({
-        duration: limits.deadlineMs,
+        duration: Math.max(1, Math.min(limits.deadlineMs, deadline - now)),
         orElse: () =>
           Effect.fail(
             new Timeout({ milliseconds: limits.deadlineMs, limitId: "integration.deadline" })
           )
       })
-    )
-  );
-  return Execution.of({ query });
+    );
+  });
+  return Execution.of({ hold });
 });
 
 export const make = Effect.fn("Postgres.make")(function* (limits: Limits = specLimits) {

@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import { defineIntegration } from "../definition.js";
 import { Snapshot } from "@patchy/api/postgres-snapshot";
 import * as Source from "./Source.js";
-import { operations } from "./Operations.js";
+import { operations, callDefinition } from "./Operations.js";
 import { generate } from "./Generate.js";
 import { dev } from "./Dev.js";
 
@@ -16,8 +16,7 @@ const metadata = {
   })
 };
 
-// Keep declaration emission pointed at the operation module's public types.
-export const postgres: {
+export const postgres: typeof callDefinition & {
   readonly name: "postgres";
   readonly modes: readonly ["company"];
   readonly credentials: typeof Source.Credentials;
@@ -26,6 +25,7 @@ export const postgres: {
   readonly generate: typeof generate;
   readonly dev?: typeof dev;
 } = defineIntegration({
+  ...callDefinition,
   name: "postgres",
   modes: ["company"],
   credentials: Source.Credentials,

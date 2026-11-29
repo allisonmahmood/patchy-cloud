@@ -126,13 +126,14 @@ export interface Lease<E> {
   readonly deadline: number;
   /** Once the call holds its gates: the caller and the connection again, and the login now. */
   readonly admit: Effect.Effect<
-    { readonly credentialRevision: number; readonly settings: ImapSource.Settings },
+    { readonly credentialRevision: number; readonly settings: Effect.Effect<ImapSource.Settings, E> },
     E
   >;
   /** Once a new session is logged in, before anything else is sent: the caller and connection. */
   readonly opened: Effect.Effect<void, E>;
   /** Whether a call's failure left its last command finished, so its session can go back. */
   readonly reusable: (error: unknown) => boolean;
+  readonly openError: (error: ImapSource.OpenError) => Effect.Effect<never, E>;
 }
 
 export class Sessions extends Context.Service<
@@ -147,7 +148,7 @@ export class Sessions extends Context.Service<
       use: (session: Session) => Effect.Effect<A, E2, R>
     ) => Effect.Effect<
       A,
-      E | E2 | Busy | SessionLost | ImapSource.OpenError | ImapSource.Timeout,
+      E | E2 | Busy | SessionLost | ImapSource.Timeout,
       R
     >;
     /**
@@ -419,7 +420,7 @@ export const make = Effect.gen(function* () {
                       : yield* checkout(key, admitted.credentialRevision);
                     const entry = Option.isSome(found)
                       ? found.value
-                      : yield* open(key, admitted.credentialRevision, admitted.settings, restore);
+                      : yield* open(key, admitted.credentialRevision, yield* admitted.settings, restore).pipe(Effect.catch(lease.openError));
                     entry.meter.received = 0;
                     entry.meter.limit = limits.callBytes;
                     entry.meter.limitId = "imap.call.bytes";

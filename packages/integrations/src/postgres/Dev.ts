@@ -439,33 +439,19 @@ export const dev = (
             Effect.mapError((cause) => new FixtureInitialization({ path: fixturePath, cause }))
           );
       const semaphore = yield* Semaphore.make(1);
-      const query = Effect.fn("Postgres.Dev.query")(
-        function* (query: Execution.QueryInput) {
-          if (
-            query.declaration.id !== fixture.connectionId ||
-            query.declaration.handle !== fixture.handle
-          )
+      const hold: Execution.Execution["Service"]["hold"] = (first, deadline, admit, use) =>
+        Effect.gen(function* () {
+          if (first.id !== fixture.connectionId || first.handle !== fixture.handle)
             return yield* new Execution.AccessDenied({});
+          const held = yield* admit;
           if (!current.alive) current = yield* open(false);
-          return yield* Execution.runStatement(
-            current.transport,
-            query.text,
-            query.parameters,
-            limits
-          );
-        },
-        semaphore.withPermits(1),
-        Effect.timeoutOrElse({
+          return yield* use({ ...held, session: {
+            query: (text, parameters) => Execution.runStatement(current.transport, text, parameters, limits)
+          } });
+        }).pipe(semaphore.withPermits(1), Effect.timeoutOrElse({
           duration: limits.deadlineMs,
-          orElse: () =>
-            Effect.fail(
-              new Execution.Timeout({
-                milliseconds: limits.deadlineMs,
-                limitId: "integration.deadline"
-              })
-            )
-        })
-      );
-      return Execution.Execution.of({ query });
+          orElse: () => Effect.fail(new Execution.Timeout({ milliseconds: limits.deadlineMs, limitId: "integration.deadline" }))
+        }));
+      return Execution.Execution.of({ hold });
     })
   );

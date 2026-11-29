@@ -119,6 +119,9 @@ const setup = (handle: string, options: Setup = {}) =>
       Effect.provide(source),
       Effect.provideService(ContractLimits.overrides, options.limits ?? {})
     );
+    let decryptions = 0;
+    const counted = { ...store, poolCredentials: (...args: Parameters<typeof store.poolCredentials>) =>
+      Effect.suspend(() => { decryptions++; return store.poolCredentials(...args); }) };
     const call = <K extends ImapRead>(
       name: K,
       input: Parameters<typeof Operations.atMailbox<K, Runtime.AccessDenied>>[2],
@@ -137,12 +140,12 @@ const setup = (handle: string, options: Setup = {}) =>
           input
         )
       ).pipe(
-        Effect.provideService(ConnectionStore.ConnectionStore, store),
+        Effect.provideService(ConnectionStore.ConnectionStore, counted),
         Effect.provideService(Sessions.Sessions, sessions),
         Effect.provideService(ContractLimits.overrides, options.limits ?? {})
       );
     const logins = () => served.commands.filter((line) => line.startsWith("AUTH")).length;
-    return { served, store, connection, mailbox, mailboxes, call, logins };
+    return { served, store, connection, mailbox, mailboxes, call, logins, decryptions: () => decryptions };
   });
 
 /** What a mail client would send to change a mailbox: none of it ever leaves Patchy. */
@@ -443,6 +446,42 @@ it.layer(fixture)("IMAP reads", (it) => {
       assert.include(JSON.stringify(recorded), '"imapPauseFailed":true');
       const unpaused = yield* store.get(who.companyId, connection.id);
       assert.isTrue(unpaused.integration === "imap" && unpaused.display.paused === undefined);
+    })
+  );
+
+  it.effect("reuses listFolders without decrypting and rechecks its caller after waiting", () =>
+    Effect.gen(function* () {
+      let hold = true;
+      const releases: Array<() => void> = [];
+      const { served, call, logins, decryptions } = yield* setup("envelope-first", {
+        limits: { "imap.calls.concurrent": 1 },
+        before: (line) => hold && /^\S+ UID SEARCH/.test(line)
+          ? new Promise<void>((resolve) => releases.push(resolve)) : undefined
+      });
+      yield* call("listFolders", {});
+      const loginCount = logins();
+      const keys = decryptions();
+      yield* call("listFolders", {});
+      assert.strictEqual(logins(), loginCount);
+      assert.strictEqual(decryptions(), keys);
+      const occupying = yield* Effect.forkChild(call("listMessages", { folder: "INBOX" }));
+      yield* until(() => releases.length === 1);
+      let checks = 0;
+      let allowed = true;
+      const waiting = yield* Effect.forkChild(Effect.flip(call("listFolders", {}, {
+        recheck: Effect.suspend(() => { checks++; return allowed ? Effect.void : Effect.fail(new Runtime.AccessDenied({})); })
+      })));
+      yield* TestClock.withLive(Effect.sleep("100 millis"));
+      assert.strictEqual(checks, 0);
+      const lists = served.lines.filter((line) => line.startsWith("LIST")).length;
+      allowed = false;
+      hold = false;
+      for (const release of releases) release();
+      yield* Fiber.join(occupying);
+      assert.strictEqual((yield* Fiber.join(waiting)).code, "access_denied");
+      assert.strictEqual(checks, 1);
+      assert.strictEqual(served.lines.filter((line) => line.startsWith("LIST")).length, lists);
+      assert.strictEqual(decryptions(), keys);
     })
   );
 

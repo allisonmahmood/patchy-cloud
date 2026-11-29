@@ -22,6 +22,7 @@ export interface CallContext {
   readonly companyId: string;
   readonly patchId: string | null;
   readonly door: "published" | "dev";
+  readonly revision?: number;
   readonly deadline: number;
 }
 export interface Recent {
@@ -44,6 +45,7 @@ export interface PlanContext {
 }
 export interface Row<C, K, S, I, E, R, P = void> {
   readonly output: WireCodec;
+  readonly tracksEffect?: true;
   readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>;
   readonly plan?: (
     snapshot: ConnectionStore.Metadata,
@@ -248,7 +250,7 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   });
   return yield* integration
     .hold(first, target.deadline, admit, (held) =>
-      row.run(held, input, context, planned as Plan).pipe(
+      row.run(held, input, { ...context, revision: target.connection.revision ?? first.metadataRevision }, planned as Plan).pipe(
         Effect.mapError(row.failure),
         Effect.flatMap((value) =>
           row
@@ -368,6 +370,7 @@ export const handlers = <
       {
         kind: "integration",
         access: wire.access,
+        ...(row.tracksEffect === undefined ? {} : { tracksEffect: row.tracksEffect }),
         argsLimitId: wire.argsLimitId as RuntimeBodyLimitId,
         input: wire.guest,
         output: Schema.Unknown,
