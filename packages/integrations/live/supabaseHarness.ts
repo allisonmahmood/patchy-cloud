@@ -10,7 +10,8 @@
  * A suite reaches it through the real `Source` and `SourceClient` with `network(live)`, which
  * resolves `SUPABASE_HOST` to a public stand-in address, dials the container instead and trusts
  * the run's CA for that host alone; `credentials` writes the connection string an admin would
- * paste, and `asPostgres` runs setup SQL as the dashboard's `postgres` role.
+ * paste, `asPostgres` runs setup SQL as the dashboard's `postgres` role, `postgresSession` holds
+ * one such login open, and `clear` removes what a suite set up.
  */
 import { execFile } from "node:child_process";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -90,23 +91,55 @@ const client = (live: LiveSupabase) =>
     connectionTimeoutMillis: 5_000
   });
 
+/**
+ * One login as `postgres`, held for the scope, for statements that must share a session, such as
+ * a transaction that holds a row lock while Patchy waits on it.
+ */
+export const postgresSession = (live: LiveSupabase) =>
+  Effect.acquireRelease(
+    Effect.promise(async () => {
+      const admin = client(live);
+      await admin.connect();
+      return admin;
+    }),
+    (admin) => Effect.promise(() => admin.end())
+  ).pipe(
+    Effect.map(
+      (admin) =>
+        (statement: string, parameters: Array<unknown> = []) =>
+          Effect.promise(
+            async () => (await admin.query<Record<string, unknown>>(statement, parameters)).rows
+          )
+    )
+  );
+
 /** Runs `statement`, which may hold several, as `postgres`, as the dashboard's SQL editor does. */
 export const asPostgres = (
   live: LiveSupabase,
   statement: string,
   parameters: Array<unknown> = []
 ) =>
-  Effect.acquireUseRelease(
-    Effect.promise(async () => {
-      const admin = client(live);
-      await admin.connect();
-      return admin;
-    }),
-    (admin) =>
-      Effect.promise(
-        async () => (await admin.query<Record<string, unknown>>(statement, parameters)).rows
-      ),
-    (admin) => Effect.promise(() => admin.end())
+  postgresSession(live).pipe(
+    Effect.flatMap((run) => run(statement, parameters)),
+    Effect.scoped
+  );
+
+/**
+ * Removes what a suite set up from the connect page's snippets: its tables, and the `patchy` role
+ * with its grants. Suites share one container, so each starts from Supabase's own state. The
+ * dashboard's `postgres` can't `DROP OWNED BY` a role it created, so the tables go first.
+ */
+export const clear = (live: LiveSupabase) =>
+  asPostgres(
+    live,
+    `DROP TABLE IF EXISTS public.orders, public.customers, public.audit_log CASCADE;
+    DROP FUNCTION IF EXISTS public.record_order_change();
+    DO $$ BEGIN
+      IF EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'patchy') THEN
+        REVOKE ALL ON SCHEMA public FROM patchy;
+        DROP ROLE patchy;
+      END IF;
+    END $$;`
   );
 
 const docker = async (...args: string[]) => (await run("docker", args)).stdout.trim();

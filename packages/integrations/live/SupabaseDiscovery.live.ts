@@ -3,12 +3,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { inject } from "vitest";
-import type { Snapshot } from "@patchy/api/postgres-snapshot";
+import { hiddenFrom, type Snapshot } from "@patchy/api/postgres-snapshot";
 import * as Page from "../src/postgres/Page.js";
 import * as Source from "../src/postgres/Source.js";
 import * as SourceClient from "../src/postgres/SourceClient.js";
 import * as SourceNetwork from "../src/postgres/SourceNetwork.js";
-import { asPostgres, credentials, network } from "./supabaseHarness.js";
+import { asPostgres, clear, credentials, network } from "./supabaseHarness.js";
 
 /**
  * Supabase's own Postgres image (`supabaseHarness.ts`), set up as the connect page tells an admin
@@ -35,6 +35,7 @@ const snippet = (label: string) => {
 /** What discovery found, as the connections page and a reader say it. */
 const seen = (snapshot: typeof Snapshot.Type) => ({
   page: Page.reads(snapshot).summary,
+  rowSecurity: Page.reads(snapshot).caveats?.flatMap((caveat) => caveat.lines) ?? [],
   relations: snapshot.relations.map((relation) => ({
     relation: `${relation.schema}.${relation.name}`,
     kind: relation.kind,
@@ -75,12 +76,21 @@ const publicTables = (snapshot: typeof Snapshot.Type) =>
   snapshot.relations
     .filter((relation) => relation.schema === "public")
     .map((relation) => relation.name);
+/** Whether discovery says row security hides every row of `public.orders` from the role. */
+const ordersHidden = (snapshot: typeof Snapshot.Type) => {
+  const orders = snapshot.relations.find(
+    (relation) => relation.schema === "public" && relation.name === "orders"
+  );
+  if (orders === undefined) return assert.fail("Discovery didn't find public.orders.");
+  return hiddenFrom(snapshot, orders, "select");
+};
 
 it.layer(services, { excludeTestServices: true, timeout: 120_000 })(
   "Supabase's Postgres, set up from the connect page",
   (it) => {
     it.effect("connects the safer role, the same role without a policy, then the open role", () =>
       Effect.gen(function* () {
+        yield* clear(live);
         yield* asPostgres(
           live,
           `CREATE TABLE public.orders (id serial PRIMARY KEY, item text NOT NULL, total numeric(10, 2));
@@ -115,11 +125,23 @@ it.layer(services, { excludeTestServices: true, timeout: 120_000 })(
         const safer = yield* connectAs("safer", "patchy");
         assert.deepStrictEqual(publicTables(safer.snapshot), ["customers", "orders"]);
         assert.deepStrictEqual(safer.rows, { orders: 2, customers: 2 });
+        assert.isFalse(ordersHidden(safer.snapshot));
+        assert.deepStrictEqual(Page.reads(safer.snapshot).caveats, [
+          { title: "Row security", lines: ["orders: rows filtered by its policies"] }
+        ]);
 
-        // Without its policy, row level security hides every row, and discovery can't tell.
+        // Without its policy, row level security hides every row, and discovery says so.
         yield* asPostgres(live, "DROP POLICY patchy ON public.orders");
         const hidden = yield* connectAs("safer without the orders policy", "patchy");
-        assert.deepStrictEqual(hidden.snapshot, safer.snapshot);
+        assert.isTrue(ordersHidden(hidden.snapshot));
+        const page = Page.reads(hidden.snapshot);
+        assert.include(page.summary, "1 table hides every row from this role.");
+        assert.deepStrictEqual(page.caveats, [
+          {
+            title: "Row security",
+            lines: ["orders: every row hidden; no policy lets this role read"]
+          }
+        ]);
         assert.deepStrictEqual(hidden.rows, { orders: 0, customers: 2 });
 
         yield* asPostgres(
@@ -132,6 +154,8 @@ it.layer(services, { excludeTestServices: true, timeout: 120_000 })(
         yield* asPostgres(live, snippet("Supabase, open"));
         const open = yield* connectAs("open", "patchy");
         assert.includeMembers(publicTables(open.snapshot), ["customers", "orders"]);
+        assert.isTrue(open.snapshot.bypassRowSecurity);
+        assert.isFalse(ordersHidden(open.snapshot));
         assert.deepStrictEqual(open.rows, { orders: 2, customers: 2 });
       })
     );
