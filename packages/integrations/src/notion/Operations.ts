@@ -190,6 +190,8 @@ export const callDefinition: Call.Integration<
   parseCredentials: (secret) => Source.parseCredentials(secret).pipe(Effect.mapError(failure)),
   hold: Effect.fnUntraced(function* (first, deadline, admit, use) {
     const source = yield* Source.Source;
+    // Live dev reads carry no Binding. Only a published write marks its dispatch, and only
+    // published calls write.
     const binding = yield* Effect.serviceOption(Binding.Binding);
     const budget = { remaining: yield* ContractLimits.get("notion.response.bytes") };
     const hold = Call.slotted<Connection, Credentials, Send, Runtime.RuntimeError>(
@@ -207,11 +209,11 @@ export const callDefinition: Call.Integration<
           return yield* source.send(Redacted.make(credentials.key), request, {
             deadline,
             budget,
-            ...(mutation === true
+            ...(mutation === true && Option.isSome(binding)
               ? {
                   dispatch: (attempt: Effect.Effect<unknown, Source.Refusal>) =>
                     WriteDispatch.once(attempt, { decided: Source.decided }).pipe(
-                      Effect.provideService(Binding.Binding, Option.getOrThrow(binding))
+                      Effect.provideService(Binding.Binding, binding.value)
                     )
                 }
               : {})
