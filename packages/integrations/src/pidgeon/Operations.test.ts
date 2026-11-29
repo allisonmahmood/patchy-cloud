@@ -1546,6 +1546,23 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
         "messages.reply msg_valid cc valid@customer.example"
       );
       assert.isNull(resource("not an object"));
+      // Only declared operations, Pidgeon ids, statuses and addresses are shown, each on its own.
+      assert.isNull(resource({ operation: "messages.delete", input: { id: "msg_1" } }));
+      assert.strictEqual(
+        resource({ operation: "threads.update", input: { id: "thr 1; DROP", status: "waiting" } }),
+        "threads.update waiting"
+      );
+      assert.strictEqual(
+        resource({ operation: "threads.update", input: { id: "thr_1", status: "<b>gone</b>" } }),
+        "threads.update thr_1"
+      );
+      assert.strictEqual(
+        resource({
+          operation: "messages.send",
+          input: { to: ["not an address", "sam@customer.example"], subject: "Hi" }
+        }),
+        "messages.send “Hi” to sam@customer.example"
+      );
     })
   );
 

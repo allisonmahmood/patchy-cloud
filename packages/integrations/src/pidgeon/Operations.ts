@@ -23,6 +23,9 @@ import {
   PidgeonDevRead,
   type PidgeonSnapshot,
   type PidgeonWriteInput,
+  PidgeonEmail,
+  PidgeonId,
+  PidgeonThreadStatus,
   pidgeonFolders,
   pidgeonReads,
   pidgeonThreadStatuses,
@@ -969,10 +972,23 @@ const writeOne = <K extends PidgeonWriteOperation>(
 ) => writes[name](context, input);
 
 const MAX_RECORD = 500;
-const text = (value: unknown, max = 128): string =>
-  typeof value === "string" ? value.slice(0, max) : "";
+const isPidgeonId = Schema.is(PidgeonId);
+const isAddress = Schema.is(PidgeonEmail);
+const isStatus = Schema.is(PidgeonThreadStatus);
+/** Each part of a Recent calls line is checked on its own: a bad one is null, and dropped. */
+const operationName = (value: unknown) =>
+  typeof value === "string" &&
+  (Object.hasOwn(pidgeonReads, value) || Object.hasOwn(pidgeonWrites, value))
+    ? value
+    : null;
+const idOf = (value: unknown) => (isPidgeonId(value) ? value : null);
 const addresses = (value: unknown): ReadonlyArray<string> =>
-  Array.isArray(value) ? value.filter(Predicate.isString).map((item) => item.slice(0, 320)) : [];
+  Array.isArray(value) ? value.filter(isAddress) : [];
+/** At most `max` characters, cut by code point, with an ellipsis when cut. */
+const clipped = (value: string, max: number) => {
+  const characters = Array.from(value);
+  return characters.length > max ? `${characters.slice(0, max - 1).join("")}…` : value;
+};
 export type Connection = Extract<ConnectionStore.Connection, { readonly integration: "pidgeon" }>;
 export interface Sender {
   /**
@@ -1012,16 +1028,18 @@ const project = (error: Failure): Runtime.RuntimeError => {
 };
 const recent: Call.Recent = {
   parts: (args) => {
-    if (!Predicate.isObject(args) || typeof args.operation !== "string") return [];
-    const name = args.operation.slice(0, 40);
+    if (!Predicate.isObject(args)) return [];
+    const name = operationName(args.operation);
+    if (name === null) return [];
     const input = Predicate.isObject(args.input) ? args.input : {};
-    const id = text(input.id);
+    const id = idOf(input.id);
     if (name === "messages.send" || name === "messages.reply") {
-      const subject = text(input.subject, 500);
-      const head =
+      const second =
         name === "messages.send"
-          ? `${name} “${subject.length > 150 ? `${subject.slice(0, 149)}…` : subject}”`
-          : `${name} ${id}`;
+          ? typeof input.subject === "string"
+            ? `“${clipped(input.subject, 150)}”`
+            : null
+          : id;
       const recipients = [
         ...addresses(name === "messages.send" ? input.to : []).map((address, index) => ({
           address,
@@ -1034,8 +1052,8 @@ const recent: Call.Recent = {
           group: "cc"
         }))
       ];
-      const parts = [name, name === "messages.send" ? head.slice(name.length + 1) : id];
-      let length = head.length;
+      const listed: Array<string> = [];
+      let length = name.length + (second === null ? 0 : second.length + 1);
       for (const [index, recipient] of recipients.entries()) {
         const separator = recipient.first ? ` ${recipient.group} ` : ", ";
         const left = recipients.length - index - 1;
@@ -1046,24 +1064,26 @@ const recent: Call.Recent = {
             (left === 0 ? 0 : ` +${left} more`.length) >
           MAX_RECORD
         ) {
-          parts.push(`+${recipients.length - index} more`);
+          listed.push(`+${recipients.length - index} more`);
           break;
         }
-        if (recipient.first) parts.push(recipient.group);
-        else parts[parts.length - 1] += ",";
-        parts.push(recipient.address);
+        if (recipient.first) listed.push(recipient.group);
+        else listed[listed.length - 1] += ",";
+        listed.push(recipient.address);
         length += separator.length + recipient.address.length;
       }
-      return parts;
+      return [name, second, ...listed];
     }
     switch (name) {
       case "threads.update":
-        return [name, id, text(input.status, 32)];
+        return [name, id, isStatus(input.status) ? input.status : null];
       case "threads.label":
       case "threads.unlabel":
-        return [name, id, text(input.labelId)];
-      case "threads.list":
-        return [name, typeof input.labelId === "string" ? `label ${text(input.labelId)}` : null];
+        return [name, id, idOf(input.labelId)];
+      case "threads.list": {
+        const label = idOf(input.labelId);
+        return [name, label === null ? null : `label ${label}`];
+      }
       case "threads.get":
       case "messages.get":
         return [name, id];
