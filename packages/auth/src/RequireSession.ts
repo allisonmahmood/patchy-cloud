@@ -208,56 +208,102 @@ export const resolveViewer = Effect.gen(function* () {
   });
 });
 
+/**
+ * Who a page lets in, where not every signed-in person: those `admits` passes. Anyone else, and
+ * anyone without a user here or deactivated, gets `otherwise`.
+ */
+interface Gate {
+  readonly admits: (viewer: Viewer["Service"]) => boolean;
+  readonly otherwise: HttpServerResponse.HttpServerResponse;
+}
+
+/** The signed-in person's page for `app`, from their claims; with a gate, only for those it admits. */
+const signedInPage = <E, R>(
+  app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  returnTo: string | undefined,
+  terms: "prompt" | "pass",
+  sidebar: boolean,
+  gate?: Gate
+) =>
+  Effect.gen(function* () {
+    const viewer = yield* resolveViewer;
+    if (
+      gate !== undefined &&
+      (viewer === null || HttpServerResponse.isHttpServerResponse(viewer) || !gate.admits(viewer))
+    )
+      return gate.otherwise;
+    if (HttpServerResponse.isHttpServerResponse(viewer)) return viewer;
+    if (!viewer) {
+      const session = yield* Session.Session;
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const path = returnTo ?? returnPath(request.url, session.publicBaseUrl) ?? "/join";
+      return HttpServerResponse.redirect(`/join?return=${encodeURIComponent(path)}`, {
+        status: 303,
+        headers: { "cache-control": "private, no-store" }
+      });
+    }
+    yield* WideEvents.enrich({ viewerId: viewer.user.id, companyId: viewer.company.id });
+    const session = yield* Session.Session;
+    // A receipt waiting for this page waits on through the prompt, for the page it goes on to.
+    if (terms === "prompt") {
+      const prompt = yield* TermsPrompt.prompt(session, viewer.user);
+      if (prompt !== null) return prompt;
+    }
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const receipt = Receipt.take(request.cookies, {
+      userId: viewer.user.id,
+      publicBaseUrl: session.publicBaseUrl
+    });
+    const response = yield* Effect.provideService(app, Viewer, {
+      ...viewer,
+      ...(sidebar ? { pins: yield* (yield* Pins)(viewer) } : {}),
+      receipt: receipt.text,
+      page:
+        request.method === "GET"
+          ? (returnPath(request.url, session.publicBaseUrl) ?? undefined)
+          : undefined
+    });
+    // A receipt waits through redirects and fragments for the page that shows it; one that
+    // isn't this person's is cleared at once.
+    const shown = response.headers[RECEIPT_SHOWN] !== undefined;
+    return withCookies(
+      HttpServerResponse.removeHeader(response, RECEIPT_SHOWN),
+      shown || receipt.text === undefined ? receipt.clear : []
+    );
+  });
+
 const viewerPage = <E, R>(
   app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
   returnTo: string | undefined,
   terms: "prompt" | "pass",
   sidebar = true
+) => withSession(signedInPage(app, returnTo, terms, sidebar), returnTo);
+
+/**
+ * `withViewer` for an address only some signed-in people may reach, in one pass: `app` for those
+ * `admits` passes; `otherwise`, as it is and with no cookie, for everyone else, whether signed
+ * out, a browser Clerk is setting up, without a user here, deactivated or turned away. Only a
+ * session the browser holds being renewed, and a verified return, follow their handshake, so
+ * someone holding a session can still be asked to renew it before an answer.
+ */
+export const withViewerOr = <E, R>(
+  app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>,
+  admits: (viewer: Viewer["Service"]) => boolean,
+  otherwise: HttpServerResponse.HttpServerResponse
 ) =>
-  withSession(
-    Effect.gen(function* () {
-      const viewer = yield* resolveViewer;
-      if (HttpServerResponse.isHttpServerResponse(viewer)) return viewer;
-      if (!viewer) {
-        const session = yield* Session.Session;
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const path = returnTo ?? returnPath(request.url, session.publicBaseUrl) ?? "/join";
-        return HttpServerResponse.redirect(`/join?return=${encodeURIComponent(path)}`, {
-          status: 303,
-          headers: { "cache-control": "private, no-store" }
-        });
-      }
-      yield* WideEvents.enrich({ viewerId: viewer.user.id, companyId: viewer.company.id });
-      const session = yield* Session.Session;
-      // A receipt waiting for this page waits on through the prompt, for the page it goes on to.
-      if (terms === "prompt") {
-        const prompt = yield* TermsPrompt.prompt(session, viewer.user);
-        if (prompt !== null) return prompt;
-      }
-      const request = yield* HttpServerRequest.HttpServerRequest;
-      const receipt = Receipt.take(request.cookies, {
-        userId: viewer.user.id,
-        publicBaseUrl: session.publicBaseUrl
-      });
-      const response = yield* Effect.provideService(app, Viewer, {
-        ...viewer,
-        ...(sidebar ? { pins: yield* (yield* Pins)(viewer) } : {}),
-        receipt: receipt.text,
-        page:
-          request.method === "GET"
-            ? (returnPath(request.url, session.publicBaseUrl) ?? undefined)
-            : undefined
-      });
-      // A receipt waits through redirects and fragments for the page that shows it; one that
-      // isn't this person's is cleared at once.
-      const shown = response.headers[RECEIPT_SHOWN] !== undefined;
-      return withCookies(
-        HttpServerResponse.removeHeader(response, RECEIPT_SHOWN),
-        shown || receipt.text === undefined ? receipt.clear : []
-      );
-    }),
-    returnTo
-  );
+  Effect.gen(function* () {
+    const { result, cookies, handshake } = yield* admission;
+    if (HttpServerResponse.isHttpServerResponse(result))
+      return handshake === "session" || handshake === "completed"
+        ? withCookies(result, cookies)
+        : otherwise;
+    const response = yield* Effect.provideService(
+      signedInPage(app, undefined, "prompt", true, { admits, otherwise }),
+      SignedIn,
+      result
+    );
+    return response === otherwise ? otherwise : withCookies(response, cookies);
+  });
 
 /**
  * A signed-in person's page: their viewer for `app`, or the way in first. A page load in a

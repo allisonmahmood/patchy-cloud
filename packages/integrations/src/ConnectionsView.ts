@@ -180,7 +180,13 @@ export const connectionPath = (id: string, action = "") =>
   `${indexPath}/${encodeURIComponent(id)}${action ? `/${action}` : ""}`;
 /** The Models page, where admins connect providers and add roles; it exists only while Models is on. */
 export const modelsPath = `${indexPath}/models`;
-/** A provider's or role's dialog over the Models page. */
+/**
+ * A provider's or role's dialog over the Models page, at the page's own address, so a host
+ * without Models answers it as it answers the page.
+ */
+export const modelsDialogPath = (id: string, action: string) =>
+  `${modelsPath}?${action}=${encodeURIComponent(id)}`;
+/** Where a provider's or role's dialog posts its change. */
 export const modelsRecordPath = (id: string, action: string) =>
   `${modelsPath}/${encodeURIComponent(id)}/${action}`;
 /** A role's row on the Models page. */

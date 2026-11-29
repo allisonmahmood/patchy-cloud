@@ -272,11 +272,11 @@ const fromThisSite = Effect.gen(function* () {
 /**
  * The Models page and its providers' connect pages, which exist only while the switch is on, so
  * a host with it off has no route a host without Models lacks; their static paths come before
- * the `:id` and `:integration` routes above. The page and the connect pages answer anyone who
- * can't use them as those routes would. The addresses under the page, which nothing answers on
- * a host without Models, answer anyone but an active admin of the company, and any post from
- * elsewhere, with `notFound`, the server's own answer for an address that doesn't exist. The
- * launch checks the switch's value first.
+ * the `:id` and `:integration` routes above. The page, its dialogs and the connect pages answer
+ * anyone who can't use them as those routes would. The posts under the page, which nothing
+ * answers on a host without Models, answer anyone but an active admin of the company, and any
+ * post from elsewhere, with `notFound`, the server's own answer for an address that doesn't
+ * exist. The launch checks the switch's value first.
  */
 export const modelsRoutes = (
   notFound: HttpServerResponse.HttpServerResponse
@@ -303,48 +303,34 @@ export const modelsRoutes = (
   HttpRouter.use((router) =>
     Effect.gen(function* () {
       if (!(yield* Models.enabled.pipe(Effect.orDie))) return;
-      const page = (target: (params: Params) => ModelsPage.Target) =>
-        serve((viewer, params, query) => ModelsPage.read(viewer, target(params), query));
+      const page = (target: ModelsPage.Target) =>
+        serve((viewer, _params, query) => ModelsPage.read(viewer, target, query));
       const change = (submitted: (params: Params) => ModelsPage.Change) =>
         serve((viewer, params) => ModelsPage.submit(viewer, submitted(params)));
       /**
-       * An address under the page: an active admin of the company gets it; anyone else, as on a
-       * host without Models, `notFound`, before a sign-in could start for a post from elsewhere.
-       * A session that must refresh first does, then asks again.
+       * A post under the page: an active admin of the company's, from this site, is the change;
+       * any other is `notFound`, as on a host without Models, before a sign-in could start.
        */
       const forAdmins = <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
         Effect.gen(function* () {
-          const request = yield* HttpServerRequest.HttpServerRequest;
-          if (request.method === "POST" && !(yield* fromThisSite)) return notFound;
-          const { result, handshake } = yield* RequireSession.admission;
-          if (HttpServerResponse.isHttpServerResponse(result))
-            return handshake === undefined ? notFound : yield* RequireSession.withViewer(app);
-          const viewer = yield* RequireSession.resolveViewer.pipe(
-            Effect.provideService(RequireSession.SignedIn, result)
+          if (!(yield* fromThisSite)) return notFound;
+          return yield* RequireSession.withViewerOr(
+            app,
+            (viewer) => viewer.role === "admin",
+            notFound
           );
-          if (
-            viewer === null ||
-            HttpServerResponse.isHttpServerResponse(viewer) ||
-            viewer.role !== "admin"
-          )
-            return notFound;
-          return yield* RequireSession.withViewer(app);
         });
+      // Its dialogs are queries on the page itself, so they answer anyone else as the page does.
       yield* router.add(
         "GET",
         ModelsView.path,
-        errors(RequireSession.withViewer(page(() => ({ kind: "index" }))))
-      );
-      yield* router.add(
-        "GET",
-        ModelsView.providersPath,
-        errors(forAdmins(page(() => ({ kind: "providers" }))))
+        errors(RequireSession.withViewer(page({ kind: "index" })))
       );
       for (const provider of Models.providers) {
         yield* router.add(
           "GET",
           `${ConnectionsView.cataloguePath}/${provider}`,
-          errors(RequireSession.withViewer(page(() => ({ kind: "connect", provider }))))
+          errors(RequireSession.withViewer(page({ kind: "connect", provider })))
         );
         yield* router.add(
           "POST",
@@ -356,22 +342,18 @@ export const modelsRoutes = (
           )
         );
       }
-      for (const action of ["add-role", "rotate", "disconnect", "delete", "edit"] as const) {
-        yield* router.add(
-          "GET",
-          `${ModelsView.path}/:id/${action}`,
-          errors(forAdmins(page((params) => ({ kind: "dialog", id: params.id ?? "", action }))))
-        );
+      for (const action of [
+        "add-role",
+        "rotate",
+        "disconnect",
+        "reconnect",
+        "delete",
+        "edit"
+      ] as const)
         yield* router.add(
           "POST",
           `${ModelsView.path}/:id/${action}`,
           errors(forAdmins(change((params) => ({ kind: action, id: params.id ?? "" }))))
         );
-      }
-      yield* router.add(
-        "POST",
-        `${ModelsView.path}/:id/reconnect`,
-        errors(forAdmins(change((params) => ({ kind: "reconnect", id: params.id ?? "" }))))
-      );
     })
   );

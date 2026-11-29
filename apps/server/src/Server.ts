@@ -67,7 +67,7 @@ import {
   ConnectionStore,
   ConnectionsApi,
   connectionPath,
-  modelsRecordPath,
+  modelsDialogPath,
   modelsRolePath,
   DevReads,
   SqlConnectionStore,
@@ -349,7 +349,7 @@ const teamReach = Layer.effect(
               audienceHref: !admin
                 ? null
                 : role
-                  ? modelsRecordPath(connection.id, "edit")
+                  ? modelsDialogPath(connection.id, "edit")
                   : connectionPath(connection.id, "audience"),
               usedBy: (usage.get(connection.id)?.usedBy ?? []).flatMap((name) => {
                 const patch = live.get(name);

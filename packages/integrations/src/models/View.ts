@@ -43,8 +43,10 @@ import * as ProviderPage from "./ProviderPage.js";
 export type Action = "add-role" | "rotate" | "disconnect" | "reconnect" | "delete" | "edit";
 
 export const path = View.modelsPath;
-/** The providers Patchy can keep a key for, to connect another. */
-export const providersPath = `${path}/connect`;
+/** The providers Patchy can keep a key for, to connect another, at the page's own address. */
+export const providersPath = `${path}?connect`;
+/** Where a dialog opens, and where its form posts. */
+const dialogPath = View.modelsDialogPath;
 const recordPath = View.modelsRecordPath;
 
 /** The company's Models records, read once for a page. */
@@ -95,12 +97,12 @@ const roleMenu = (role: ConnectionStore.ModelsConnection) =>
     id: idFor("role-menu", role.id),
     label: roleName(role),
     items: [
-      { kind: "link", label: "Edit…", href: recordPath(role.id, "edit") },
+      { kind: "link", label: "Edit…", href: dialogPath(role.id, "edit") },
       role.status === "connected"
-        ? { kind: "link", label: "Pause…", href: recordPath(role.id, "disconnect") }
+        ? { kind: "link", label: "Pause…", href: dialogPath(role.id, "disconnect") }
         : { kind: "post", label: "Resume", action: recordPath(role.id, "reconnect") },
       { kind: "rule" },
-      { kind: "link", label: "Delete…", href: recordPath(role.id, "delete"), danger: true }
+      { kind: "link", label: "Delete…", href: dialogPath(role.id, "delete"), danger: true }
     ]
   });
 
@@ -141,7 +143,7 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
   const connected = provider.status === "connected";
   const actions = `${
     connected
-      ? linkButton("Add role", recordPath(provider.id, "add-role"), {
+      ? linkButton("Add role", dialogPath(provider.id, "add-role"), {
           size: "sm",
           ariaLabel: `Add a role on ${name}`
         })
@@ -150,12 +152,12 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
     id: idFor("provider-menu", provider.id),
     label: name,
     items: [
-      { kind: "link", label: "Replace key…", href: recordPath(provider.id, "rotate") },
+      { kind: "link", label: "Replace key…", href: dialogPath(provider.id, "rotate") },
       ...(connected
-        ? [{ kind: "link" as const, label: "Pause…", href: recordPath(provider.id, "disconnect") }]
+        ? [{ kind: "link" as const, label: "Pause…", href: dialogPath(provider.id, "disconnect") }]
         : []),
       { kind: "rule" },
-      { kind: "link", label: "Delete…", href: recordPath(provider.id, "delete"), danger: true }
+      { kind: "link", label: "Delete…", href: dialogPath(provider.id, "delete"), danger: true }
     ]
   })}`;
   return section({
@@ -360,7 +362,7 @@ export const deleteProvider = (
       body: `<p class="prose">${escapeHtml(new ConnectionStore.ProviderInUse({ roles: roles.map((role) => role.handle) }).message)}</p>`,
       foot: `${linkButton("Close", path, { autofocus: true })}${
         provider.status === "connected"
-          ? linkButton(`Pause ${name}…`, recordPath(provider.id, "disconnect"))
+          ? linkButton(`Pause ${name}…`, dialogPath(provider.id, "disconnect"))
           : ""
       }`
     });
@@ -398,7 +400,7 @@ export const deleteRole = (
       body: `<p class="prose">${escapeHtml(declaredBy(usage))}</p>`,
       foot: `${linkButton("Close", path, { autofocus: true })}${
         role.status === "connected"
-          ? linkButton(`Pause ${roleName(role)}…`, recordPath(role.id, "disconnect"))
+          ? linkButton(`Pause ${roleName(role)}…`, dialogPath(role.id, "disconnect"))
           : ""
       }`
     });

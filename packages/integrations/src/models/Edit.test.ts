@@ -19,6 +19,8 @@ import * as Models from "./Models.js";
  */
 
 const models = "/settings/integrations/models";
+/** A dialog over the page, and the address it posts to. */
+const dialog = (id: string, action: string) => `${models}?${action}=${encodeURIComponent(id)}`;
 const record = (id: string, action: string) => `${models}/${encodeURIComponent(id)}/${action}`;
 
 type Owner = Effect.Success<ReturnType<typeof Pages.createCompany>>;
@@ -168,7 +170,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           id: role.id,
           audience: { kind: "teams", teamIds: [kept.id] }
         });
-        const drawn = yield* Pages.read(record(role.id, "edit"), owner.user);
+        const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user);
         // Another admin deletes the team this edit grants, holding it until released: the edit
         // checks the team, removes the old grant, then waits to grant the new one.
         const release = yield* inFlight(
@@ -216,21 +218,23 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
               if (!interleaved) {
                 interleaved = true;
                 const before = yield* store.roleForEdit(companyId, id);
-                yield* store.editRole({
-                  ...who,
-                  id,
-                  revision: before.revision,
-                  providerId: role.role.providerId,
-                  model: "gpt-5-mini",
-                  description: "Saved by another admin",
-                  audience: { kind: "company" },
-                  blockGuests: true
-                });
+                yield* store
+                  .editRole({
+                    ...who,
+                    id,
+                    revision: before.revision,
+                    providerId: role.role.providerId,
+                    model: "gpt-5-mini",
+                    description: "Saved by another admin",
+                    audience: { kind: "company" },
+                    blockGuests: true
+                  })
+                  .pipe(Effect.orDie);
               }
               return yield* store.roleForEdit(companyId, id);
             })
         });
-        const drawn = yield* Pages.read(record(role.id, "edit"), owner.user).pipe(
+        const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user).pipe(
           Effect.provideService(ConnectionStore.ConnectionStore, racing)
         );
         assert.strictEqual(valueOf(drawn.html, "role-description"), "Saved by another admin");
@@ -258,8 +262,8 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
   it.effect("a form drawn before another admin's save is refused as stale, changing nothing", () =>
     Effect.gen(function* () {
       const { owner, main, role, roleNow } = yield* setup("edit-stale");
-      const first = yield* Pages.read(record(role.id, "edit"), owner.user);
-      const second = yield* Pages.read(record(role.id, "edit"), owner.user);
+      const first = yield* Pages.read(dialog(role.id, "edit"), owner.user);
+      const second = yield* Pages.read(dialog(role.id, "edit"), owner.user);
       const save = (html: string, description: string) =>
         Pages.send(
           record(role.id, "edit"),
@@ -278,7 +282,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
       assert.include(redrawn, "connection_changed");
       assert.strictEqual((yield* roleNow).description, "From the first form");
       // Drawn again as the role now stands, with the revision a save of it names.
-      const fresh = yield* Pages.read(record(role.id, "edit"), owner.user);
+      const fresh = yield* Pages.read(dialog(role.id, "edit"), owner.user);
       assert.strictEqual(valueOf(redrawn, "role-description"), "From the first form");
       assert.strictEqual(hidden(redrawn).revision, hidden(fresh.html).revision);
       assert.notStrictEqual(hidden(redrawn).revision, hidden(second.html).revision);
@@ -296,7 +300,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           name: "Support"
         });
         const save = Effect.fn(function* (fields: Record<string, string>) {
-          const drawn = yield* Pages.read(record(role.id, "edit"), owner.user);
+          const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user);
           const response = yield* Pages.send(
             record(role.id, "edit"),
             Pages.post(owner.user, {
@@ -354,7 +358,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           audience: "teams",
           teamIds: teamId
         });
-        const drawn = yield* Pages.read(record(role.id, "edit"), owner.user);
+        const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user);
         const warned = yield* Pages.send(
           record(role.id, "edit"),
           Pages.post(owner.user, { ...hidden(drawn.html), ...fields(first.id) })
@@ -410,7 +414,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           audience: "teams",
           teamIds: team.id
         };
-        const drawn = yield* Pages.read(record(role.id, "edit"), owner.user);
+        const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user);
         const warned = yield* Pages.send(
           record(role.id, "edit"),
           Pages.post(owner.user, { ...hidden(drawn.html), ...fields })
@@ -450,7 +454,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           model: "gpt-6-luna"
         });
         const move = Effect.fn(function* (providerId: string) {
-          const drawn = yield* Pages.read(record(decision.id, "edit"), owner.user);
+          const drawn = yield* Pages.read(dialog(decision.id, "edit"), owner.user);
           const fields = {
             providerId,
             model: "gpt-6-luna",
@@ -503,7 +507,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           providerId: azure.id,
           model: "gpt-6-luna"
         });
-        const drawn = yield* Pages.read(record(decision.id, "edit"), owner.user);
+        const drawn = yield* Pages.read(dialog(decision.id, "edit"), owner.user);
         const send = (providerId: string) =>
           Pages.send(
             record(decision.id, "edit"),
@@ -576,7 +580,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
       Effect.gen(function* () {
         const { owner, main, role } = yield* setup("edit-gone-team");
         yield* declare(owner, "notes-desk", role);
-        const drawn = yield* Pages.read(record(role.id, "edit"), owner.user);
+        const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user);
         const refused = yield* Pages.send(
           record(role.id, "edit"),
           Pages.post(owner.user, {

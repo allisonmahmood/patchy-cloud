@@ -21,16 +21,14 @@ import * as ModelsView from "./View.js";
  * no such page, as on a host without Models.
  */
 
-/** A page to read. */
+/**
+ * A page to read: the Models page, where `?connect` or `?<action>=<id>` opens a dialog over it, so
+ * a host without Models answers those as it answers the page; or a provider's connect page.
+ */
 export type Target =
-  | { readonly kind: "index" }
-  | { readonly kind: "providers" }
-  | { readonly kind: "connect"; readonly provider: Models.Provider }
-  | {
-      readonly kind: "dialog";
-      readonly id: string;
-      readonly action: Exclude<ModelsView.Action, "reconnect">;
-    };
+  { readonly kind: "index" } | { readonly kind: "connect"; readonly provider: Models.Provider };
+
+const dialogs = ["add-role", "rotate", "disconnect", "delete", "edit"] as const;
 
 /** A change an admin submits. */
 export type Change =
@@ -358,20 +356,13 @@ export const read = Effect.fn("ModelsPage.read")(function* (
           lookup: { integration: target.provider, handle: "" }
         })
       : absent(viewer);
+  if (target.kind === "connect") return yield* connectForm(viewer, target.provider, {});
+  if (query.has("connect"))
+    return { title: "Connect a provider", ...ModelsView.renderProviders(yield* load(viewer)) };
+  const action = dialogs.find((name) => query.has(name));
+  if (action !== undefined) return yield* dialogPage(viewer, query.get(action) ?? "", action);
   const key = query.get("result");
-  switch (target.kind) {
-    case "index":
-      return yield* page(
-        viewer,
-        key !== null && isResult(key) ? { message: results[key] } : undefined
-      );
-    case "providers":
-      return { title: "Connect a provider", ...ModelsView.renderProviders(yield* load(viewer)) };
-    case "connect":
-      return yield* connectForm(viewer, target.provider, {});
-    case "dialog":
-      return yield* dialogPage(viewer, target.id, target.action);
-  }
+  return yield* page(viewer, key !== null && isResult(key) ? { message: results[key] } : undefined);
 });
 
 /** Where a change lands: the page, at the record it changed, with its receipt. */

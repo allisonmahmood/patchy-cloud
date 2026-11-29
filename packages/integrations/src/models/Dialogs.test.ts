@@ -14,6 +14,8 @@ import * as Models from "./Models.js";
  */
 
 const models = "/settings/integrations/models";
+/** A dialog over the page, and the address it posts to. */
+const dialog = (id: string, action: string) => `${models}?${action}=${encodeURIComponent(id)}`;
 const record = (id: string, action: string) => `${models}/${encodeURIComponent(id)}/${action}`;
 
 type Owner = Effect.Success<ReturnType<typeof Pages.createCompany>>;
@@ -147,7 +149,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
     Effect.gen(function* () {
       const { owner, openai, anthropic, role } = yield* setup("dialogs-provider");
       const decision = yield* role("sorter", "decision", openai.id, "gpt-6-luna");
-      const drawn = yield* Pages.read(record(decision.id, "edit"), owner.user);
+      const drawn = yield* Pages.read(dialog(decision.id, "edit"), owner.user);
       const refused = yield* submit(record(decision.id, "edit"), owner, {
         ...Pages.hidden(drawn.html),
         providerId: anthropic.id,
@@ -196,7 +198,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         // A role paused itself stops nothing more when its provider pauses.
         yield* store.changeModels({ ...who, id: resting.id, change: { kind: "pause" } });
         const asked = dialogOf(
-          (yield* Pages.read(record(openai.id, "disconnect"), owner.user)).html
+          (yield* Pages.read(dialog(openai.id, "disconnect"), owner.user)).html
         );
         const desks = Array.from(
           { length: 12 },
@@ -224,13 +226,13 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         );
         // A role on the paused provider stops nothing more by its own pause, and says so.
         const asking = dialogOf(
-          (yield* Pages.read(record(busy.id, "disconnect"), owner.user)).html
+          (yield* Pages.read(dialog(busy.id, "disconnect"), owner.user)).html
         );
         assert.include(asking, "Its provider is paused already, so pausing it stops nothing now.");
         assert.notInclude(asking, "No live patch declares it");
         // Asked again, it says it's paused already.
         const again = dialogOf(
-          (yield* Pages.read(record(openai.id, "disconnect"), owner.user)).html
+          (yield* Pages.read(dialog(openai.id, "disconnect"), owner.user)).html
         );
         assert.include(again, "paused already");
         assert.notInclude(again, "live patches declare it");
@@ -242,14 +244,14 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
     () =>
       Effect.gen(function* () {
         const { owner, openai, azure, role } = yield* setup("dialogs-hints");
-        const adding = yield* Pages.read(record(azure.id, "add-role"), owner.user);
+        const adding = yield* Pages.read(dialog(azure.id, "add-role"), owner.user);
         assert.include(adding.html, "The deployment's name in Azure.");
         assert.include(adding.html, "which East US 2 isn");
         const text = yield* role("notes", "text", openai.id, "gpt-5-mini");
-        const editingText = yield* Pages.read(record(text.id, "edit"), owner.user);
+        const editingText = yield* Pages.read(dialog(text.id, "edit"), owner.user);
         assert.notInclude(editingText.html, "A decision role takes");
         const decision = yield* role("sorter", "decision", openai.id, "gpt-6-luna");
-        const editingDecision = yield* Pages.read(record(decision.id, "edit"), owner.user);
+        const editingDecision = yield* Pages.read(dialog(decision.id, "edit"), owner.user);
         assert.include(editingDecision.html, "A decision role takes gpt-6-luna.");
       })
   );
@@ -259,7 +261,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
     () =>
       Effect.gen(function* () {
         const { owner, openai } = yield* setup("dialogs-add");
-        const adding = yield* Pages.read(record(openai.id, "add-role"), owner.user);
+        const adding = yield* Pages.read(dialog(openai.id, "add-role"), owner.user);
         assert.match(adding.html, /name="handle"[^>]*autocapitalize="none"/);
         assert.lengthOf(adding.html.match(/can.t change later/g) ?? [], 1);
         assert.include(adding.html, 'data-pending="Adding…"');
@@ -294,7 +296,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         const page = yield* Pages.read(models, owner.user);
         const apart = page.html.slice(page.html.indexOf("On a provider this server doesn"));
         assert.include(apart, "models/stranded");
-        const drawn = yield* Pages.read(record("conn_dialogs_stranded", "edit"), owner.user);
+        const drawn = yield* Pages.read(dialog("conn_dialogs_stranded", "edit"), owner.user);
         assert.match(drawn.html, /<option value="" selected>Choose a provider<\/option>/);
         assert.match(drawn.html, /id="role-model"[^>]*value=""/);
         const refused = yield* submit(record("conn_dialogs_stranded", "edit"), owner, {

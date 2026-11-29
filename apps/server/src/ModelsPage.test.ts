@@ -23,29 +23,42 @@ const cookieFor = (person: {
 }) => signedInCookies(signSession({ ...person, azp: origin }));
 const owner = cookieFor({ sub: DEV_SEED.clerkUserId, email: DEV_SEED.email, name: "Owner" });
 
-/** Who asks: a person's cookie, or no one signed in; and whether the post is this site's. */
+/**
+ * Who asks: a person's cookie, or no one signed in; whether the post is this site's; and whether
+ * it is a browser's page load, which Clerk's development instance sets up with a handshake.
+ */
 interface Asker {
   readonly cookie?: string;
   readonly crossSite?: boolean;
+  readonly navigation?: boolean;
 }
 /** What came back, by what kind of page it is. */
-type Answer = "public 404" | "missing connection" | "sign-in door" | "cross-site refusal" | "page";
-const kindOf = (html: string): Answer =>
-  html.includes("This page isn't available")
-    ? "public 404"
-    : html.includes("This connection could not be found.")
-      ? "missing connection"
-      : html.includes("Sign in to Patchy")
-        ? "sign-in door"
-        : html.includes("Submit this form from this Patchy instance.")
-          ? "cross-site refusal"
-          : "page";
+type Answer =
+  | "public 404"
+  | "missing connection"
+  | "sign-in door"
+  | "cross-site refusal"
+  | "browser handshake"
+  | "page";
+const kindOf = (status: number, html: string): Answer =>
+  status === 307
+    ? "browser handshake"
+    : html.includes("This page isn't available")
+      ? "public 404"
+      : html.includes("This connection could not be found.")
+        ? "missing connection"
+        : html.includes("Sign in to Patchy")
+          ? "sign-in door"
+          : html.includes("Submit this form from this Patchy instance.")
+            ? "cross-site refusal"
+            : "page";
 const ask = Effect.fn(function* (asker: Asker, method: "GET" | "POST", path: string) {
   const headers: Record<string, string> = {
     ...(asker.cookie === undefined ? {} : { cookie: asker.cookie }),
     ...(method === "POST"
       ? { origin: asker.crossSite === true ? "https://elsewhere.example" : origin }
-      : {})
+      : {}),
+    ...(asker.navigation === true ? { accept: "text/html", "sec-fetch-dest": "document" } : {})
   };
   const request =
     method === "GET"
@@ -53,7 +66,13 @@ const ask = Effect.fn(function* (asker: Asker, method: "GET" | "POST", path: str
       : HttpClientRequest.post(path).pipe(HttpClientRequest.bodyUrlParams({}));
   const response = yield* send(request.pipe(HttpClientRequest.setHeaders(headers)));
   const html = yield* response.text;
-  return { status: response.status, answer: kindOf(html), html };
+  return {
+    status: response.status,
+    answer: kindOf(response.status, html),
+    html,
+    location: response.headers.location,
+    cookies: response.headers["set-cookie"]
+  };
 });
 const read = (path: string) => ask({ cookie: owner }, "GET", path);
 
@@ -120,50 +139,73 @@ const unauthorized = Effect.fn(function* (prefix: string) {
   const records = yield* seed(prefix);
   const asMember = { cookie: yield* member(`${prefix}-member`) };
   const signedOut = {};
+  const browser = { navigation: true };
   const crossSite = { cookie: owner, crossSite: true };
   const nested = ["add-role", "rotate", "disconnect", "delete", "edit"] as const;
+  // The page and its dialogs, which are queries on it, answer as the `:id` route there does.
+  const asPage = (path: string) =>
+    [
+      [asMember, "GET", path, "missing connection"],
+      [signedOut, "GET", path, "sign-in door"],
+      [browser, "GET", path, "browser handshake"]
+    ] as const;
   const rows: Array<readonly [Asker, "GET" | "POST", string, Answer]> = [
-    [asMember, "GET", "/settings/integrations/models", "missing connection"],
-    [signedOut, "GET", "/settings/integrations/models", "sign-in door"],
-    [asMember, "GET", "/settings/integrations/models/connect", "public 404"],
-    [signedOut, "GET", "/settings/integrations/models/connect", "public 404"],
+    ...asPage("/settings/integrations/models"),
+    ...asPage("/settings/integrations/models?connect"),
     ...[records.provider, records.role, "conn_never_made"].flatMap((id) => [
-      ...nested.flatMap((action) =>
-        [asMember, signedOut].flatMap((asker) => [
-          [asker, "GET", `/settings/integrations/models/${id}/${action}`, "public 404"] as const,
-          [asker, "POST", `/settings/integrations/models/${id}/${action}`, "public 404"] as const
-        ])
-      ),
-      [asMember, "POST", `/settings/integrations/models/${id}/reconnect`, "public 404"] as const,
-      [signedOut, "POST", `/settings/integrations/models/${id}/reconnect`, "public 404"] as const,
-      [crossSite, "POST", `/settings/integrations/models/${id}/disconnect`, "public 404"] as const
+      ...nested.flatMap((action) => [
+        ...asPage(`/settings/integrations/models?${action}=${id}`),
+        ...[asMember, signedOut, browser, crossSite].map(
+          (asker) =>
+            [asker, "POST", `/settings/integrations/models/${id}/${action}`, "public 404"] as const
+        )
+      ]),
+      ...[asMember, signedOut, browser, crossSite].map(
+        (asker) =>
+          [asker, "POST", `/settings/integrations/models/${id}/reconnect`, "public 404"] as const
+      )
     ]),
-    ...["openai", "anthropic", "azure-openai", "bedrock"].flatMap((provider) => [
-      [
-        asMember,
-        "GET",
-        `/settings/integrations/connect/${provider}`,
-        "missing connection"
-      ] as const,
-      [
-        asMember,
-        "POST",
-        `/settings/integrations/connect/${provider}`,
-        "missing connection"
-      ] as const,
-      [signedOut, "GET", `/settings/integrations/connect/${provider}`, "sign-in door"] as const,
-      [
-        crossSite,
-        "POST",
-        `/settings/integrations/connect/${provider}`,
-        "cross-site refusal"
-      ] as const
-    ])
+    ...["openai", "anthropic", "azure-openai", "bedrock"].flatMap((provider) => {
+      const path = `/settings/integrations/connect/${provider}`;
+      return [
+        [asMember, "GET", path, "missing connection"] as const,
+        [asMember, "POST", path, "missing connection"] as const,
+        [signedOut, "GET", path, "sign-in door"] as const,
+        [signedOut, "POST", path, "sign-in door"] as const,
+        [browser, "GET", path, "browser handshake"] as const,
+        [crossSite, "POST", path, "cross-site refusal"] as const
+      ];
+    })
   ];
+  const statuses: Record<Answer, number> = {
+    "public 404": 404,
+    "missing connection": 404,
+    "sign-in door": 401,
+    "cross-site refusal": 403,
+    "browser handshake": 307,
+    page: 200
+  };
   for (const [asker, method, path, expected] of rows) {
     const got = yield* ask(asker, method, path);
-    const who = asker === asMember ? "member" : asker === signedOut ? "signed out" : "cross-site";
-    assert.strictEqual(got.answer, expected, `${who} ${method} ${path}`);
+    const who =
+      asker === asMember
+        ? "member"
+        : asker === signedOut
+          ? "signed out"
+          : asker === browser
+            ? "browser"
+            : "cross-site";
+    const label = `${who} ${method} ${path}`;
+    assert.strictEqual(got.answer, expected, label);
+    assert.strictEqual(got.status, statuses[expected], label);
+    // The public 404 is one fixed page: no redirect and no cookie, as the fallback answers. A
+    // browser Clerk would set up gets it too, so a signed-out post can't tell the switch is on.
+    if (expected === "public 404") {
+      assert.isUndefined(got.location, label);
+      assert.isUndefined(got.cookies, label);
+    }
+    if (expected === "browser handshake")
+      assert.match(got.location ?? "", /^https:\/\/clerk\./, label);
   }
   // None of it changed anything.
   assert.deepStrictEqual(yield* records.statuses, [
@@ -186,7 +228,7 @@ it.layer(manual(server()))("the Models page on the real server", (it) => {
       );
       // Asking to delete the team offers the role's Edit, where its audience changes.
       const asked = yield* read(`/settings/company/teams?team=${team.id}&view=delete`);
-      assert.include(asked.html, `href="/settings/integrations/models/${role}/edit"`);
+      assert.include(asked.html, `href="/settings/integrations/models?edit=${role}"`);
       assert.notInclude(asked.html, "can be changed once Models is on");
       assert.strictEqual((yield* read("/settings/integrations/models")).status, 200);
     })
@@ -221,7 +263,7 @@ it.layer(manual(server()))("the Models page on the real server", (it) => {
         assert.notInclude(own.html, "theirs-triage");
         for (const action of ["edit", "disconnect", "delete"] as const) {
           assert.strictEqual(
-            (yield* ask(outsider, "GET", `/settings/integrations/models/${records.role}/${action}`))
+            (yield* ask(outsider, "GET", `/settings/integrations/models?${action}=${records.role}`))
               .status,
             404
           );

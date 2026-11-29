@@ -16,6 +16,8 @@ import * as Pages from "../test/pages.js";
 
 const models = "/settings/integrations/models";
 const connectPath = (provider: string) => `/settings/integrations/connect/${provider}`;
+/** A dialog over the page, and the address it posts to. */
+const dialog = (id: string, action: string) => `${models}?${action}=${encodeURIComponent(id)}`;
 const record = (id: string, action: string) => `${models}/${encodeURIComponent(id)}/${action}`;
 
 type Owner = Effect.Success<ReturnType<typeof Pages.createCompany>>;
@@ -130,7 +132,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         const page = yield* Pages.read(`${models}?result=connect`, owner.user);
         assert.include(page.html, '<span class="row-name">OpenAI</span>');
         assert.include(page.html, "Provider connected.");
-        assert.include(page.html, `href="${record(openai.id, "add-role")}"`);
+        assert.include(page.html, `href="${dialog(openai.id, "add-role")}"`);
         assert.notInclude(page.html, "sk-models-page-key");
 
         yield* connect(owner, "anthropic", { key: "sk-ant-models-page" });
@@ -158,7 +160,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         // A second OpenAI key asks for a name beside its key, and refuses the first one's.
         const second = yield* Pages.read(connectPath("openai"), owner.user);
         assert.include(second.html, 'id="connection-handle"');
-        assert.include(second.html, `<a class="ph-parent" href="${models}/connect">`);
+        assert.include(second.html, `<a class="ph-parent" href="${models}?connect">`);
         const taken = yield* Pages.send(
           connectPath("openai"),
           Pages.post(owner.user, { key: "sk-second", handle: "main" })
@@ -181,7 +183,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
           "connected openai []"
         ]);
         // Connect a provider lists them again, with how many of each the company has.
-        const providers = yield* Pages.read(`${models}/connect`, owner.user);
+        const providers = yield* Pages.read(`${models}?connect`, owner.user);
         assert.include(providers.html, "Decision and text roles · 2 connected");
       })
   );
@@ -226,7 +228,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.notInclude(page.html, values.secretAccessKey);
         // Bedrock serves text roles alone.
         const [bedrock] = yield* providersOf(owner);
-        const offered = yield* Pages.read(record(bedrock!.id, "add-role"), owner.user);
+        const offered = yield* Pages.read(dialog(bedrock!.id, "add-role"), owner.user);
         assert.include(offered.html, 'value="text"');
         assert.notInclude(offered.html, 'value="decision"');
       })
@@ -247,10 +249,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
 
         // Anthropic has no decision models, so its dialog offers text alone, and the store
         // refuses a decision role there under Kind.
-        const offered = yield* Pages.read(record(anthropic.id, "add-role"), owner.user);
+        const offered = yield* Pages.read(dialog(anthropic.id, "add-role"), owner.user);
         assert.include(offered.html, 'value="text"');
         assert.notInclude(offered.html, 'value="decision"');
-        const both = yield* Pages.read(record(openai.id, "add-role"), owner.user);
+        const both = yield* Pages.read(dialog(openai.id, "add-role"), owner.user);
         assert.include(both.html, 'value="decision"');
         assert.include(both.html, "A decision role takes gpt-6-luna.");
         const refusedKind = yield* Pages.send(
@@ -344,7 +346,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
           audience: { kind: "company" }
         });
         yield* declare(owner, "request-desk", role!);
-        const editing = yield* Pages.read(record(role!.id, "edit"), owner.user);
+        const editing = yield* Pages.read(dialog(role!.id, "edit"), owner.user);
         assert.include(editing.html, "Edit models/triage");
         assert.include(editing.html, `<option value="${backup.id}">OpenAI · backup</option>`);
         assert.notInclude(editing.html, `value="${anthropic.id}"`);
@@ -415,7 +417,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         yield* declare(owner, "reply-desk", used);
 
         // Pausing the provider names the patches that get an error, then stops every role on it.
-        const asked = yield* Pages.read(record(openai.id, "disconnect"), owner.user);
+        const asked = yield* Pages.read(dialog(openai.id, "disconnect"), owner.user);
         assert.include(asked.html, "Pause OpenAI?");
         assert.include(asked.html, "This live patch declares it:");
         assert.include(asked.html, "reply-desk");
@@ -438,10 +440,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.strictEqual((yield* providersOf(owner))[0]!.status, "connected");
 
         // A provider roles use names them, and Delete is refused with nothing gone.
-        const providerInUse = yield* Pages.read(record(openai.id, "delete"), owner.user);
+        const providerInUse = yield* Pages.read(dialog(openai.id, "delete"), owner.user);
         assert.include(providerInUse.html, "OpenAI is in use");
         assert.include(providerInUse.html, "models/spare, models/writer use this provider");
-        assert.include(providerInUse.html, `href="${record(openai.id, "disconnect")}"`);
+        assert.include(providerInUse.html, `href="${dialog(openai.id, "disconnect")}"`);
         assert.notInclude(providerInUse.html, "Delete OpenAI</button>");
         const refusedProvider = yield* Pages.send(
           record(openai.id, "delete"),
@@ -451,10 +453,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.lengthOf(yield* providersOf(owner), 1);
 
         // A role a patch declares names it and offers Pause; one nothing declares goes.
-        const roleInUse = yield* Pages.read(record(used.id, "delete"), owner.user);
+        const roleInUse = yield* Pages.read(dialog(used.id, "delete"), owner.user);
         assert.include(roleInUse.html, "models/writer is in use");
         assert.include(roleInUse.html, "Used by reply-desk, so it can't be deleted.");
-        assert.include(roleInUse.html, `href="${record(used.id, "disconnect")}"`);
+        assert.include(roleInUse.html, `href="${dialog(used.id, "disconnect")}"`);
         const refusedRole = yield* Pages.send(record(used.id, "delete"), Pages.post(owner.user));
         assert.strictEqual(refusedRole.status, 409);
         assert.lengthOf(yield* rolesOf(owner), 2);
@@ -499,17 +501,17 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
           providerId: openai.id,
           model: "gpt-5-mini"
         });
-        // Every address and method the page adds, for a known and an unknown record: the page and
-        // the connect pages as missing ones, everything under the page as no address at all.
+        // Every address and method the page adds, for a known and an unknown record: the page, its
+        // dialogs and the connect pages as missing ones, the posts under the page as no address.
         const missingConnection = "This connection could not be found.";
         const noAddress = "This page isn't available";
         const rows: Array<readonly ["GET" | "POST", string, string]> = [
           ["GET", models, missingConnection],
-          ["GET", `${models}/connect`, noAddress],
+          ["GET", `${models}?connect`, missingConnection],
           ...[openai.id, role.id, "conn_never_made"].flatMap((id) => [
             ...(["add-role", "rotate", "disconnect", "delete", "edit"] as const).flatMap(
               (action) => [
-                ["GET", record(id, action), noAddress] as const,
+                ["GET", dialog(id, action), missingConnection] as const,
                 ["POST", record(id, action), noAddress] as const
               ]
             ),
