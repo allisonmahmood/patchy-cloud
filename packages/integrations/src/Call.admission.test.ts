@@ -10,6 +10,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as Access from "./Access.js";
@@ -126,6 +127,7 @@ const cases: ReadonlyArray<Case> = [
       Attio.callDefinition,
       "listMembers",
       { connection: "connection" },
+      Schema.decodeUnknownEffect(Attio.callDefinition.wire.operations.listMembers.input),
       () => new Runtime.InvalidRequest({})
     ),
     connection: attio,
@@ -155,7 +157,13 @@ const cases: ReadonlyArray<Case> = [
     published: Call.published(
       PostHog.callDefinition,
       "query",
-      { connection: "connection", name: "count", query: "SELECT 1", shape: {} },
+      {
+        connection: "connection",
+        name: "count",
+        query: "SELECT 1",
+        shape: { count: { kind: "integer" } }
+      },
+      Schema.decodeUnknownEffect(PostHog.callDefinition.wire.operations.query.input),
       () => new Runtime.InvalidRequest({})
     ),
     connection: posthog,
@@ -166,7 +174,7 @@ const cases: ReadonlyArray<Case> = [
         PostHog.callDefinition,
         "query",
         target,
-        { name: "count", query: "SELECT 1", shape: {} },
+        { name: "count", query: "SELECT 1", shape: { count: { kind: "integer" } } },
         {
           companyId: fields.companyId,
           patchId: null,
@@ -183,6 +191,7 @@ const cases: ReadonlyArray<Case> = [
       Github.callDefinition,
       "listRepos",
       { connection: "connection" },
+      Schema.decodeUnknownEffect(Github.callDefinition.wire.operations.listRepos.input),
       () => new Runtime.InvalidRequest({})
     ),
     connection: github,
