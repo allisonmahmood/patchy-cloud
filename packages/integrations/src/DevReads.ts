@@ -134,11 +134,9 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
     );
 
     /**
-     * One dev call as the token's person, logged before anything is checked and finished with
-     * its outcome: rate limited per person, refused while draining, checked before it takes a place and again once it holds one,
-     * bounded by the integration deadline. `run` is undefined for an operation dev doesn't read.
+     * A dev call's `integration` event: one per call, refusals included. An operation no wire
+     * table registers is named `unknown`, so a caller's strings never become its dimensions.
      */
-    /** A dev call's `integration` event: one per call, refusals included. */
     const integrationEvent = (
       identity: CurrentIdentity["Service"],
       op: string,
@@ -146,25 +144,38 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       placeWaitMs: number,
       outcome: "success" | "failure",
       code?: string
-    ) =>
-      Option.isNone(wide)
-        ? Effect.void
-        : wide.value.withEvent(
-            {
-              type: "integration",
-              companyId: identity.company.id,
-              viewerId: identity.user.id,
-              integration: op.slice(0, op.indexOf(".")),
-              operation: op,
-              access: integrationRows.find((row) => row.op === op)?.access ?? "read",
-              door: "dev",
-              placeWaitMs,
-              startedAt,
-              outcome,
-              ...(code === undefined ? {} : { code })
-            },
-            Effect.void
-          );
+    ) => {
+      if (Option.isNone(wide)) return Effect.void;
+      const row = integrationRows.find((row) => row.op === op);
+      return wide.value.withEvent(
+        {
+          type: "integration",
+          companyId: identity.company.id,
+          viewerId: identity.user.id,
+          integration: row === undefined ? "unknown" : row.op.slice(0, row.op.indexOf(".")),
+          operation: row?.op ?? "unknown",
+          access: row?.access ?? "read",
+          door: "dev",
+          placeWaitMs,
+          startedAt,
+          outcome,
+          ...(code === undefined ? {} : { code })
+        },
+        Effect.void
+      );
+    };
+    /** A body over its operation's bound, refused before it is a dev call, still counted once. */
+    const tooLarge = (op: string) =>
+      Effect.gen(function* () {
+        const startedAt = yield* Clock.currentTimeMillis;
+        yield* integrationEvent(yield* CurrentIdentity, op, startedAt, 0, "failure", "too_large");
+      });
+    /**
+     * One dev call as the token's person, logged before anything is checked and finished with
+     * its outcome: rate limited per person, refused while draining, checked before it takes a
+     * place and again once it holds one, bounded by the integration deadline. `run` is undefined
+     * for an operation dev doesn't read.
+     */
     const devCall = Effect.fnUntraced(function* <A>(call: {
       readonly op: string;
       readonly connection: { readonly id: string; readonly handle: string };
@@ -381,16 +392,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       const limitId = runtimeBodyLimitId(input.op);
       const maxBytes = sizes.get(limitId) ?? (yield* ContractLimits.get(limitId));
       if (byteLength > maxBytes) {
-        // Refused before it is a dev call, but an operation dev reads is still counted once.
-        if (isLive(input.op))
-          yield* integrationEvent(
-            yield* CurrentIdentity,
-            input.op,
-            yield* Clock.currentTimeMillis,
-            0,
-            "failure",
-            "too_large"
-          );
+        if (isLive(input.op)) yield* tooLarge(input.op);
         return yield* new Runtime.TooLarge({ maxBytes, limitId });
       }
       const operation = isLive(input.op) ? runners[input.op] : undefined;
@@ -420,7 +422,10 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       const request = yield* Scope.Scope;
       const imapBytes =
         sizes.get("runtime.imap.bytes") ?? (yield* ContractLimits.get("runtime.imap.bytes"));
-      const { text } = yield* RuntimeApi.readText(imapBytes, "runtime.imap.bytes");
+      // This route serves only attachment staging, so a body over its bound is still that call.
+      const { text } = yield* RuntimeApi.readText(imapBytes, "runtime.imap.bytes").pipe(
+        Effect.tapErrorTag("TooLarge", () => tooLarge("imap.stageAttachment"))
+      );
       const input = yield* decodeAttachment(text).pipe(
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
       );

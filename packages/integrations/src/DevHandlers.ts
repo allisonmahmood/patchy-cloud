@@ -57,7 +57,8 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
       // Every write row simulates and no read row does (`Call.Rows`): reads are the read builder's.
       if (simulate === undefined)
         return (reads as Readonly<Record<string, Runtime.JsonHandler>>)[wire.op]!;
-      const decodeInput = Schema.decodeUnknownEffect(wire.input);
+      // Checked against the input's type side: the gateway already decoded the arguments.
+      const validate = Schema.decodeUnknownEffect(Schema.toType(wire.input));
       return Runtime.handler(
         {
           kind: "integration",
@@ -69,9 +70,6 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
         Effect.fnUntraced(function* (write) {
           // The alias only routes the call: `simulate` gets the operation's own input.
           const { connection: alias, ...rest } = write;
-          const input = yield* decodeInput(rest).pipe(
-            Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
-          );
           const binding = yield* Binding.Binding;
           const declaration = binding.manifest.uses[alias];
           if (
@@ -88,6 +86,9 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
             binding.identity.user.id !== binding.principal.userId
           )
             return yield* new Runtime.AccessDenied({});
+          const input = yield* validate(rest).pipe(
+            Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
+          );
           const fields = { label: integration.wire.label, alias, door: "dev" as const };
           const snapshot = snapshots.get(declaration.id);
           if (snapshot === undefined) return yield* new Access.ConnectionRemoved(fields);

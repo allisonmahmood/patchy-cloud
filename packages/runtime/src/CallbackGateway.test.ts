@@ -741,7 +741,7 @@ it.layer(
   );
 
   it.effect(
-    "fenced integration reads record failure and only staging keeps action effect tracking",
+    "a fenced integration read records failure; fenced staging stays tracked and records unknown",
     () =>
       Effect.gen(function* () {
         const capabilities = yield* InvocationCapabilities.make;
@@ -786,14 +786,15 @@ it.layer(
             !tracksEffect
           );
           assert.include(yield* Fiber.join(callback), { ok: false, code: "access_denied" });
-          // Settling awaits only the tracked read, so wait for the other's journal.
+          // Settling awaits only the tracked staging call, so wait for the read's journal.
           yield* Deferred.await(journaled);
+          // Staging cut off after it started may have created its upload.
           assert.include(
             yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }),
-            {
-              outcome: "failure",
-              outcomeCode: "source_unavailable"
-            }
+            tracksEffect
+              ? { outcome: "unknown", outcomeCode: "unknown_outcome" }
+              : { outcome: "failure", outcomeCode: "source_unavailable" },
+            op
           );
         }
       }).pipe(Effect.scoped)

@@ -623,9 +623,9 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                       status: trusted.status,
                       ...(operation === undefined ? {} : { integrationOperation: operation })
                     });
-                  // Or one the execution task itself gave this attempt's model call, from the
-                  // record its loader and proxy keep, which the guest never writes; as above,
-                  // the same refusal given two operations names neither.
+                  // Or one the execution task itself gave this attempt's model or write call,
+                  // from the record its loader and proxy keep, which the guest never writes; as
+                  // above, the same refusal given two operations names neither.
                   const given = (observed.refusals ?? []).filter(
                     (entry) => canonicalArgs(entry.failure) === relayed
                   );
