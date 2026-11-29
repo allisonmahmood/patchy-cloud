@@ -226,6 +226,17 @@ it.layer(admission.pipe(Layer.provideMerge(Pages.services(PidgeonSource.layer)))
           triage.id,
           "Anthropic doesn't serve decision roles. Edit moves it to a provider that does."
         );
+        // On a provider this release doesn't know.
+        yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
+            status, display, credentials, key_id, credential_revision, metadata_revision, created_by)
+          VALUES ('conn_test_future', ${who.companyId}, 'future-provider', 'main', '', 'company',
+            'connected', '{}', '', '', 1, 1, ${who.userId})`;
+        yield* sql`UPDATE model_roles SET provider_id = 'conn_test_future'
+          WHERE connection_id = ${triage.id}`;
+        yield* blocked(
+          triage.id,
+          "Its provider isn't one this server knows. Edit moves it to one that is."
+        );
         yield* store.changeModels({ ...who, id: openai.id, change: { kind: "pause" } });
         yield* blocked(
           notes.id,
