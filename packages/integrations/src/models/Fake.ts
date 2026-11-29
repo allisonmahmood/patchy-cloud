@@ -1,15 +1,18 @@
 // @effect-diagnostics nodeBuiltinImport:off globalDate:off globalTimers:off globalJsonInEffect:off -- a plain loopback HTTP server, answering as a provider does.
 /**
- * A fake OpenAI, Anthropic and Amazon Bedrock for dev instances, tests and load runs, on one
- * loopback origin at each provider's documented paths, in the shapes its documentation gives and
- * its adapter's tests hold. OpenAI's `POST /v1/responses` and `POST /v1/decisions`: usage with its detail objects, a
+ * A fake OpenAI, Anthropic, Azure OpenAI and Amazon Bedrock for dev instances, tests and load runs,
+ * on one loopback origin at each provider's documented paths, in the shapes its documentation
+ * gives and its adapter's tests hold. OpenAI's `POST /v1/responses` and `POST /v1/decisions`: usage with its detail objects, a
  * decision's output tokens counted 0, a stop in `incomplete_details.reason`, a refusal as its own
  * content part, documented error bodies and quota codes, and `max_output_tokens` refused below
  * 16. Anthropic's `POST /v1/messages`: `anthropic-version` and `max_tokens` required, a thinking
  * block with no text before the answer as Claude 5 models return by default, the stop in
  * `stop_reason`, a refusal as an answer with `stop_details`, `{ type: "error", error }` bodies
  * with the spend cap's code, and an overload as 529. A typed call answers the schema in
- * `output_config.format`, or the one a system block asks for as JSON. Bedrock's Converse,
+ * `output_config.format`, or the one a system block asks for as JSON. Azure OpenAI's
+ * `POST /openai/v1/responses`, OpenAI's answers with the guardrail results Azure adds in
+ * `content_filters`, and `POST /openai/v1/decisions` for any deployment, the key required in
+ * `api-key`, and Azure's `{ error: { code, message } }` bodies. Bedrock's Converse,
  * `POST /model/{modelId}/converse`, and ListFoundationModels, `GET /foundation-models`, for every
  * region: a request must carry a Signature Version 4 `Authorization` for service `bedrock` in its
  * documented shape, which the fake checks without any secret; the stop in `stopReason`, a
@@ -30,16 +33,18 @@
  * - `[fake:trickle=<ms>]`: the usual answer, its body sent a few bytes at a time over that long.
  * - `[fake:hang]`: no answer, the connection held open; `[fake:drop]`: the connection closed once
  *   the request is read.
- * - `[fake:rate]` and `[fake:quota]`: 429 for the rate, with `retry-after: 7` (Bedrock's
- *   `ThrottlingException` has none), and for the account's credit or spend cap, which Bedrock
- *   doesn't have; `[fake:key]` 401 (Bedrock's 403 `UnrecognizedClientException`); `[fake:invalid]`
- *   400; `[fake:overloaded]` OpenAI's 503 with `retry-after: 2`, Anthropic's 529, Bedrock's 503.
+ * - `[fake:rate]` and `[fake:quota]`: 429 for the rate, with `retry-after: 7` (Azure's
+ *   `retry-after-ms: 7000`; Bedrock's `ThrottlingException` has none), and for the account's
+ *   credit or spend cap, which neither Azure's pages nor Bedrock give; `[fake:key]` 401
+ *   (Bedrock's 403 `UnrecognizedClientException`); `[fake:invalid]` 400; `[fake:overloaded]`
+ *   OpenAI's 503 with `retry-after: 2`, Anthropic's 529, Azure's and Bedrock's 503.
+ * - `[fake:blocked]`: on Azure, the 400 `content_filter` for an input its guardrails blocked.
  * - `[fake:refuse]`: a text call's refusal (on Bedrock its guardrail's), a decision's last
  *   question refused.
  * - `[fake:filter]`, `[fake:truncate]` and `[fake:stop]`: a text call stopped for its content
- *   (on Anthropic a refusal after some text, on Bedrock `content_filtered`), at its token cap with
- *   usage at the cap, and for another reason (`max_messages`, `pause_turn`,
- *   `malformed_model_output`).
+ *   (on Anthropic a refusal after some text, on Azure with a blocked completion result, on Bedrock
+ *   `content_filtered`), at its token cap with usage at the cap, and for another reason
+ *   (`max_messages`, `pause_turn`, `malformed_model_output`).
  * - `[fake:short]`: stopped at its token cap with usage below the cap; `[fake:atcap]`:
  *   complete with usage equal to it. A client that reads a cut-off from the token count instead of
  *   the stop reason gets both wrong.
@@ -378,6 +383,26 @@ const respondMessages = (body: MessagesBody, mode: string) => {
   };
 };
 
+/** One of Azure's guardrail results, as an answer's `content_filters` holds it. */
+const guardrail = (source: "prompt" | "completion", blocked: boolean) => ({
+  source_type: source,
+  blocked,
+  content_filter_results: {
+    hate: { filtered: blocked, severity: blocked ? "high" : "safe" },
+    self_harm: { filtered: false, severity: "safe" },
+    sexual: { filtered: false, severity: "safe" },
+    violence: { filtered: false, severity: "safe" },
+    jailbreak: { detected: false, filtered: false },
+    task_adherence: { detected: false, filtered: false }
+  },
+  content_filter_offsets: { check_offset: 0, start_offset: 0, end_offset: 0 }
+});
+/** An answer to Azure's `POST /openai/v1/responses`: OpenAI's, with Azure's guardrail results. */
+const respondAzure = (body: ResponsesBody, mode: string) => ({
+  ...respond(body, mode),
+  content_filters: [guardrail("prompt", false), guardrail("completion", mode === "filter")]
+});
+
 interface ConverseBody {
   readonly system?: ReadonlyArray<Block>;
   readonly messages?: ReadonlyArray<{
@@ -492,7 +517,7 @@ interface Failure {
   readonly headers?: Readonly<Record<string, string>>;
   readonly body: Json;
 }
-type Provider = "openai" | "anthropic" | "bedrock";
+type Provider = "openai" | "anthropic" | "azure-openai" | "bedrock";
 /** Anthropic's error body, as its documentation gives it. */
 const anthropicError = (type: string, message: string, details?: Json): Json => ({
   type: "error",
@@ -574,6 +599,38 @@ const failures = {
     key: { status: 401, body: anthropicError("authentication_error", "Invalid API key.") },
     invalid: { status: 400, body: anthropicError("invalid_request_error", "Invalid request.") },
     overloaded: { status: 529, body: anthropicError("overloaded_error", "Overloaded") }
+  },
+  "azure-openai": {
+    rate: {
+      status: 429,
+      headers: { "retry-after-ms": "7000" },
+      body: { error: { code: "429", message: "Rate limit is exceeded. Try again in 7 seconds." } }
+    },
+    key: {
+      status: 401,
+      body: {
+        error: {
+          code: "401",
+          message:
+            "Access denied due to invalid subscription key or wrong API endpoint. Make sure to provide a valid key for an active subscription and use a correct regional API endpoint for your resource."
+        }
+      }
+    },
+    invalid: { status: 400, body: { error: { code: null, message: "Invalid request." } } },
+    overloaded: {
+      status: 503,
+      body: { error: { code: "ServiceUnavailable", message: "The service is unavailable." } }
+    },
+    blocked: {
+      status: 400,
+      body: {
+        error: {
+          code: "content_filter",
+          message:
+            "The response was filtered due to the prompt triggering content management policy."
+        }
+      }
+    }
   },
   bedrock: {
     rate: bedrockError(429, "ThrottlingException", "Too many requests, please wait."),
@@ -674,16 +731,25 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
           const url = req.url ?? "";
           const provider: Provider = url.startsWith("/v1/messages")
             ? "anthropic"
-            : url.startsWith("/model/") || url.startsWith("/foundation-models")
-              ? "bedrock"
-              : "openai";
+            : url.startsWith("/openai/")
+              ? "azure-openai"
+              : url.startsWith("/model/") || url.startsWith("/foundation-models")
+                ? "bedrock"
+                : "openai";
           const signed = provider === "bedrock" ? signer(req) : undefined;
           const answer = () => {
             if (provider === "bedrock" && signed === undefined) {
               const refused = bedrockError(403, "IncompleteSignature", "Signature is incomplete.");
               return reply(refused.status, refused.body, refused.headers);
             }
-            if (provider !== "bedrock" && !/^Bearer \S+$/.test(req.headers.authorization ?? "")) {
+            // Azure takes the key in `api-key`, OpenAI and Anthropic as a bearer token, and
+            // Bedrock's request carries its signature instead, checked above.
+            const keyed =
+              provider === "bedrock" ||
+              (provider === "azure-openai"
+                ? /^\S+$/.test(String(req.headers["api-key"] ?? ""))
+                : /^Bearer \S+$/.test(req.headers.authorization ?? ""));
+            if (!keyed) {
               const refused = failures[provider].key;
               return reply(refused.status, refused.body);
             }
@@ -726,15 +792,8 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
               const unknown = bedrockError(404, "UnknownOperationException", "Unknown operation.");
               return reply(unknown.status, unknown.body, unknown.headers);
             }
-            if (req.method === "POST" && req.url === "/v1/decisions") {
-              if (body.model !== "gpt-6-luna")
-                return reply(400, {
-                  error: {
-                    message: "The model does not support decisions.",
-                    type: "invalid_request_error",
-                    param: "model"
-                  }
-                });
+            /** A Decisions answer, as OpenAI's reference and Azure's guide show one. */
+            const decided = () => {
               const input =
                 typeof body.input === "string" ? body.input : JSON.stringify(body.input);
               const questions = Array.isArray(body.questions) ? (body.questions as Question[]) : [];
@@ -745,6 +804,25 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                 model: "gpt-6-luna",
                 usage: usage(tokens(input), 0)
               });
+            };
+            // The v1 API's text and decisions paths, with no `api-version`. A deployment's name
+            // is the admin's own, so any decides here.
+            if (provider === "azure-openai")
+              return req.method === "POST" && req.url === "/openai/v1/responses"
+                ? reply(200, respondAzure(body as ResponsesBody, mode))
+                : req.method === "POST" && req.url === "/openai/v1/decisions"
+                  ? decided()
+                  : reply(404, { error: { code: "404", message: "Resource not found" } });
+            if (req.method === "POST" && req.url === "/v1/decisions") {
+              if (body.model !== "gpt-6-luna")
+                return reply(400, {
+                  error: {
+                    message: "The model does not support decisions.",
+                    type: "invalid_request_error",
+                    param: "model"
+                  }
+                });
+              return decided();
             }
             if (req.method === "POST" && req.url === "/v1/responses") {
               const cap = body.max_output_tokens;

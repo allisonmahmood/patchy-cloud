@@ -129,7 +129,7 @@ it.layer(Platform)("scenarios", (it) => {
   );
 
   it.effect(
-    "takes a patch's model roles from its models, and only OpenAI's gpt-6-luna to decide",
+    "takes a patch's model roles from its models, and only OpenAI's gpt-6-luna to decide there",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -154,6 +154,9 @@ it.layer(Platform)("scenarios", (it) => {
         yield* write("claude", "gpt-6-luna", "anthropic");
         const unserved = yield* Effect.flip(loadScenario(root, "claude"));
         expect(unserved.message).toContain("on anthropic, which has no decision models");
+        // On Azure OpenAI a decision role names the admin's own deployment.
+        yield* write("azure", "juniper-decider", "azure-openai");
+        expect((yield* loadScenario(root, "azure")).scenario.models).toHaveLength(1);
         yield* write("aws", "gpt-6-luna", "bedrock");
         const converse = yield* Effect.flip(loadScenario(root, "aws"));
         expect(converse.message).toContain("on bedrock, which has no decision models");

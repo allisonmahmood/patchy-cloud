@@ -21,7 +21,7 @@ export const enabled = Config.Literals(["true", "false", ""], "PATCHY_MODELS").p
 );
 
 /** Every model provider this release can keep a key for; one integration literal each. */
-export const providers = ["openai", "anthropic", "bedrock"] as const;
+export const providers = ["openai", "anthropic", "azure-openai", "bedrock"] as const;
 export const Provider = Schema.Literals(providers);
 export type Provider = typeof Provider.Type;
 
@@ -113,6 +113,49 @@ export const capabilities = {
       typedDocumentation: "https://platform.claude.com/docs/en/build-with-claude/structured-outputs"
     }
   },
+  /**
+   * Azure OpenAI serves both kinds at the company's own resource, whose name makes the address.
+   * Its generated v1 OpenAPI document leaves the decisions path out; the Decisions guide shows it.
+   */
+  "azure-openai": {
+    decision: {
+      endpoint: "POST https://{resource}.openai.azure.com/openai/v1/decisions",
+      credentials: "The resource's name and one of its keys, the key in the api-key header",
+      /**
+       * A deployment's name. The guide supports `gpt-6-luna` deployments alone, in the regions
+       * where it is available save East US 2, and a deployment's name doesn't say which model it
+       * serves, so a decision is sent to any: one that can't decide, or a region without the
+       * endpoint, is Azure's to refuse. Microsoft gives no decisions-specific status for either,
+       * so its answer reads as any refusal does: a key, filter or rate refusal by its own code,
+       * and an otherwise unclassified 4xx, such as a 400 or 404, as `invalid_request`.
+       */
+      models: "any",
+      documentation: "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/decisions"
+    },
+    text: {
+      endpoint: "POST https://{resource}.openai.azure.com/openai/v1/responses",
+      credentials: "The resource's name and one of its keys, the key in the api-key header",
+      /**
+       * A deployment's name, which the admin chose in Azure, stands in for the model. The v1 API
+       * lists no deployments, and Azure Resource Manager's listing is addressed by subscription
+       * and resource group, which the resource's name and key don't give, so no name is suggested
+       * or checked when a role is saved.
+       */
+      models: "any",
+      /**
+       * Structured outputs are documented for listed models and versions, and a deployment's name
+       * doesn't say which model it serves, so a typed output always goes as structured output
+       * (`text.format`, strict `json_schema`), within the documented 100 object properties. As on
+       * OpenAI, a deployment that refuses the format is the provider's to refuse, and a 4xx
+       * reaches the handler as `invalid_request`: a role has no setting for it, and one request
+       * per call leaves no second try another way.
+       */
+      typed: "the models and versions listed for structured outputs",
+      documentation: "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses",
+      typedDocumentation:
+        "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/structured-outputs"
+    }
+  },
   /** Amazon Bedrock has no decision endpoint, so it serves text roles alone. */
   bedrock: {
     text: {
@@ -169,6 +212,39 @@ export const ModelId = Schema.String.check(
 export const isModelId = Schema.is(ModelId);
 
 /**
+ * An Azure OpenAI resource's name, which Azure makes the subdomain of its address,
+ * `https://<name>.openai.azure.com`: 2 to 64 letters, digits and hyphens, starting and ending with
+ * a letter or a digit. An admin names the resource, never a host.
+ */
+export const AzureResource = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])$/)
+);
+/** Azure OpenAI's credentials, sealed together: the resource's name and one of its keys. */
+export const AzureCredentials = Schema.Struct({
+  resource: AzureResource,
+  key: Schema.NonEmptyString
+});
+export type AzureCredentials = typeof AzureCredentials.Type;
+const azureJson = Schema.fromJsonString(AzureCredentials);
+const decodeAzure = Schema.decodeUnknownOption(azureJson, { onExcessProperty: "error" });
+/** The two fields as given, unchecked, so an admin's typo reaches the store's refusal. */
+const encodeAzure = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Struct({ resource: Schema.String, key: Schema.String }))
+);
+/**
+ * Azure OpenAI's credentials sealed as the store keeps them, from whatever name and key an admin
+ * gave: it never throws, and the store refuses them (`credentialsProblem`) unless they name a
+ * resource as Azure does.
+ */
+export const azureCredentials = (value: {
+  readonly resource: string;
+  readonly key: string;
+}): Redacted.Redacted<string> => Redacted.make(encodeAzure(value));
+/** Sealed Azure OpenAI credentials as they read, or none when they aren't. */
+export const readAzureCredentials = (sealed: Redacted.Redacted<string>) =>
+  decodeAzure(Redacted.value(sealed));
+
+/**
  * An AWS region code, such as `us-east-1` or `us-gov-west-1`: the form of every region Bedrock's
  * endpoints page lists, each served at `bedrock-runtime.<region>.amazonaws.com`. An admin picks
  * a region, never a host.
@@ -213,14 +289,17 @@ export const readBedrockCredentials = (credentials: Redacted.Redacted<string>) =
   decodeBedrock(Redacted.value(credentials));
 
 /**
- * Why credentials aren't in their provider's form, or undefined when they are, as the store and
- * the check on connect read them: any key for OpenAI and Anthropic; for Bedrock its three values,
- * `temporary` for an access key from AWS STS and `form` for anything else.
+ * Why credentials aren't ones their provider takes, or undefined when they are, before they are
+ * kept and as the check on connect reads them. OpenAI's and Anthropic's are a key, read only by
+ * the provider. Azure OpenAI's name a resource as Azure does, with a key, or are `form`. Bedrock's
+ * are its three values, `temporary` for an access key from AWS STS and `form` for anything else.
  */
 export const credentialsProblem = (
   provider: Provider,
   credentials: Redacted.Redacted<string>
 ): "form" | "temporary" | undefined => {
+  if (provider === "azure-openai")
+    return Option.isSome(readAzureCredentials(credentials)) ? undefined : "form";
   if (provider !== "bedrock" || Option.isSome(readBedrockCredentials(credentials)))
     return undefined;
   return Option.exists(decodeKeyId(Redacted.value(credentials)), ({ accessKeyId }) =>

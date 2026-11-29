@@ -2601,8 +2601,8 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         const change = input.change;
         if (change.kind === "remap" && !Models.isModelId(change.model))
           return yield* new InvalidModelId({});
-        // A new key is checked and sealed before any lock is held, bound to its provider's
-        // integration.
+        // A new key is checked, then sealed bound to its provider's integration, before any lock
+        // is held.
         const encrypted =
           change.kind === "replaceKey"
             ? yield* Effect.gen(function* () {

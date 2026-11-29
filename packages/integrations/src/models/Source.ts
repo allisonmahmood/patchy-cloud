@@ -1,10 +1,10 @@
 // @effect-diagnostics schemaInFunctionBody:off -- A typed output's shape is the call's own, so its schema is built per call.
 /**
  * Model providers behind one Patchy service: decisions on Effect's `DecisionModel.decideSettled`,
- * text on `LanguageModel`, one adapter per provider (`OpenAi.ts`, `Anthropic.ts`, `Bedrock.ts`),
- * each at its provider's own address, fixed or in the region an admin chose, with the company's
- * credentials and nothing else of Patchy's. A call goes to the adapter of the provider its role is
- * mapped to.
+ * text on `LanguageModel`, one adapter per provider (`OpenAi.ts`, `Anthropic.ts`,
+ * `AzureOpenAi.ts`, `Bedrock.ts`), each at its provider's own address: one fixed address, the
+ * company's resource there, or the region an admin chose, with the company's credentials and
+ * nothing else of Patchy's. A call goes to the adapter of the provider its role is mapped to.
  *
  * Patchy owns how a call finishes, on the one wire every adapter sends over (`Wire.ts`): one
  * request per call, never retried or redirected, sent only after the caller's last check, and
@@ -29,6 +29,7 @@ import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { registry } from "@patchy/limits/registry";
 import * as Anthropic from "./Anthropic.js";
+import * as AzureOpenAi from "./AzureOpenAi.js";
 import * as Bedrock from "./Bedrock.js";
 import * as Errors from "./Errors.js";
 import type * as Models from "./Models.js";
@@ -174,12 +175,13 @@ export interface Adapter {
 }
 
 /**
- * Each provider's origin, where production reaches it: one address, or Bedrock's pattern that its
- * credentials' region fills. No admin types a host.
+ * Each provider's origin, where production reaches it: one address, or a pattern its credentials
+ * fill, the company's resource for Azure OpenAI and the region for Bedrock. No admin types a host.
  */
 const origins: { readonly [P in Models.Provider]: string } = {
   openai: OpenAi.ORIGIN,
   anthropic: Anthropic.ORIGIN,
+  "azure-openai": AzureOpenAi.ORIGIN,
   bedrock: Bedrock.ORIGIN
 };
 
@@ -196,6 +198,7 @@ const makeWith = Effect.fn("ModelsSource.make")(function* (
   const adapters: { readonly [P in Models.Provider]: Adapter } = {
     openai: yield* OpenAi.make(at("openai")),
     anthropic: yield* Anthropic.make(at("anthropic")),
+    "azure-openai": yield* AzureOpenAi.make(at("azure-openai")),
     bedrock: yield* Bedrock.make(at("bedrock"))
   };
   return Source.of({

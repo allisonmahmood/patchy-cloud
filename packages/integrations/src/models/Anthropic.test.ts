@@ -649,7 +649,7 @@ describe("Anthropic text calls", () => {
           })
       } as const;
       for (const model of [target, { provider: "openai", model: "gpt-test" } as const]) {
-        const fake = provider(() => answers[model.provider]({ id: "x" }));
+        const fake = provider(() => answers[model.provider as keyof typeof answers]({ id: "x" }));
         const error = failed(
           yield* Effect.exit(
             (yield* fake.source).generate(model, generateArgs({ output }), yield* dispatch())

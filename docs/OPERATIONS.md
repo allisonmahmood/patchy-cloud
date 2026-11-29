@@ -225,9 +225,10 @@ servers turn it on. Any other value, `1` or `yes` included, stops the server at
 launch. Turned off again after roles were made, it hides them but keeps their
 team grants: a team a role names can't be deleted, and its delete says so.
 
-A provider is a connection of its provider's own integration, `openai`, `anthropic` or
-`bedrock`, holding the company's key, sealed under this keyring; Bedrock's is an AWS region
-with an access key id and secret access key, sealed together. A role is a `models`
+A provider is a connection of its provider's own integration, `openai`, `anthropic`,
+`azure-openai` or `bedrock`, holding the company's key, sealed under this keyring; an Azure
+OpenAI one holds its resource's name with the key, and a Bedrock one is an AWS region with an
+access key id and secret access key, sealed together. A role is a `models`
 connection whose mapping to a provider and a model id is a `model_roles` row;
 its foreign key keeps a provider a role points at from being deleted. The
 migration that adds it waits at most three seconds for `connections`' lock:
@@ -238,11 +239,13 @@ know is unavailable there, and nothing is made or remapped to that provider.
 
 With the switch on, a published action's model calls run on the host (ADR-0016).
 Production's entrypoint reaches only `https://api.openai.com/v1`,
-`https://api.anthropic.com/v1/messages` and, for a Bedrock provider,
-`https://bedrock-runtime.<region>.amazonaws.com/model/<model>/converse` in the region its
-admin chose, so a host's egress needs those addresses; Bedrock's check on connect, once the
-admin page calls it, adds `https://bedrock.<region>.amazonaws.com/foundation-models`. The execution service reaches nothing new. The dev
-runner's entrypoint sends them to its fake provider on loopback instead, and the
+`https://api.anthropic.com/v1/messages`, a company's Azure OpenAI resource at
+`https://<resource>.openai.azure.com/openai/v1` (`/responses` and `/decisions`) and, for a
+Bedrock provider, `https://bedrock-runtime.<region>.amazonaws.com/model/<model>/converse` in the
+region its admin chose, so a host's egress needs those addresses, Azure's for any resource under
+`openai.azure.com`; Bedrock's check on connect, once the admin page calls it, adds
+`https://bedrock.<region>.amazonaws.com/foundation-models`. The execution service reaches nothing
+new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
 test server to a loopback port nothing listens on (DEVELOPMENT's fake provider).
 Three process settings bound them on the host, read from `PATCHY_LIMITS_JSON`
 like every operating limit and left at their registry values in production:

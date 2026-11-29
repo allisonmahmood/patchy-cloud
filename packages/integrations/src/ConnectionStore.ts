@@ -416,9 +416,10 @@ export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("Invali
   }
 }
 /**
- * A provider's credentials not in its form: for Amazon Bedrock, a region in AWS's form, an access
- * key id and a secret access key (`form`), and a long-term key, not a temporary one from AWS STS
- * (`temporary`). Nothing was kept.
+ * Credentials a provider doesn't take, refused before anything is kept or sent (`form`): an Azure
+ * OpenAI resource named other than Azure names one, a host typed in its place, or no key; for Amazon
+ * Bedrock, anything but a region in AWS's form, an access key id and a secret access key. Or, for
+ * Bedrock, a temporary key from AWS STS rather than a long-term one (`temporary`).
  */
 export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProviderCredentials>()(
   "InvalidProviderCredentials",
@@ -427,7 +428,9 @@ export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProvid
   readonly code = "invalid_credentials";
   readonly status = 400;
   override get message() {
-    if (this.provider !== "bedrock") return "These aren't credentials this provider takes.";
+    if (this.provider === "azure-openai")
+      return "Give the Azure OpenAI resource's name, as in https://<name>.openai.azure.com: 2 to 64 letters, digits and hyphens, starting and ending with a letter or digit, never a host. Then one of the resource's keys.";
+    if (this.provider !== "bedrock") return "This provider doesn't take these credentials.";
     return this.reason === "temporary"
       ? "Amazon Bedrock needs an IAM user's long-term access key, whose id starts with AKIA. This one starts with ASIA, a temporary key from AWS STS, which needs a session token Patchy doesn't take."
       : "Amazon Bedrock takes an AWS region code such as us-east-1, never a host, and an IAM user's access key id and secret access key.";
@@ -463,8 +466,8 @@ export type ConnectionError =
   | ModelsUnavailable
   | ProviderInUse
   | InvalidModelId
-  | InvalidProviderCredentials
   | RoleKindUnsupported
+  | InvalidProviderCredentials
   | CredentialKeys.CredentialError
   | PostgresSource.SourceError
   | PostHogSource.SourceError
