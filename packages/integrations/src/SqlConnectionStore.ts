@@ -2469,8 +2469,15 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       return row?.integration === "models" ? row : undefined;
     });
 
-    /** Refuses a model the provider doesn't list for the kind, where it lists them. */
+    /**
+     * Refuses a model no role on the provider may name (`Models.ineligible`, with its reason), or
+     * one the provider doesn't list for the kind, where it lists them: the check a role's model
+     * meets when it is made, moved or edited.
+     */
     const servedModel = (provider: Models.Provider, kind: ModelRoleKind, model: string) => {
+      const unmapped = Models.ineligible(provider, model);
+      if (unmapped !== undefined)
+        return Effect.fail(new InvalidModelId({ provider, reason: unmapped }));
       const listed = Models.listedModels(provider, kind);
       return listed === undefined || listed.includes(model)
         ? Effect.void

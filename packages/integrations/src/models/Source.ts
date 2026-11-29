@@ -2,9 +2,10 @@
 /**
  * Model providers behind one Patchy service: decisions on Effect's `DecisionModel.decideSettled`,
  * text on `LanguageModel`, one adapter per provider (`OpenAi.ts`, `Anthropic.ts`,
- * `AzureOpenAi.ts`, `Bedrock.ts`), each at its provider's own address: one fixed address, the
- * company's resource there, or the region an admin chose, with the company's credentials and
- * nothing else of Patchy's. A call goes to the adapter of the provider its role is mapped to.
+ * `AzureOpenAi.ts`, `Bedrock.ts`, `OpenRouter.ts`), each at its provider's own address: one fixed
+ * address, the company's resource there, or the region an admin chose, with the company's
+ * credentials and nothing else of Patchy's. A call goes to the adapter of the provider its role is
+ * mapped to.
  *
  * Patchy owns how a call finishes, on the one wire every adapter sends over (`Wire.ts`): one
  * request per call, never retried or redirected, sent only after the caller's last check, and
@@ -34,6 +35,7 @@ import * as Bedrock from "./Bedrock.js";
 import * as Errors from "./Errors.js";
 import type * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
+import * as OpenRouter from "./OpenRouter.js";
 import * as Wire from "./Wire.js";
 
 const OUTPUT_DEPTH = registry["models.output.depth"].default;
@@ -182,7 +184,8 @@ const origins: { readonly [P in Models.Provider]: string } = {
   openai: OpenAi.ORIGIN,
   anthropic: Anthropic.ORIGIN,
   "azure-openai": AzureOpenAi.ORIGIN,
-  bedrock: Bedrock.ORIGIN
+  bedrock: Bedrock.ORIGIN,
+  openrouter: OpenRouter.ORIGIN
 };
 
 /**
@@ -199,7 +202,8 @@ const makeWith = Effect.fn("ModelsSource.make")(function* (
     openai: yield* OpenAi.make(at("openai")),
     anthropic: yield* Anthropic.make(at("anthropic")),
     "azure-openai": yield* AzureOpenAi.make(at("azure-openai")),
-    bedrock: yield* Bedrock.make(at("bedrock"))
+    bedrock: yield* Bedrock.make(at("bedrock")),
+    openrouter: yield* OpenRouter.make(at("openrouter"))
   };
   return Source.of({
     decide: (target, args, dispatch) => adapters[target.provider].decide(target, args, dispatch),
