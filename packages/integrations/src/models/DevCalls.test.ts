@@ -1649,7 +1649,8 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
           });
           // A stub instance in front of the door: a refused key, the per-address limit, an
           // older host without the route, each as the instance answers them and as something
-          // else in front could; an answer in no wire; redirects; and one that never comes.
+          // else in front could; an answer in no wire; redirects; a 421, which Node's fetch
+          // would answer by sending the call again; and one that never comes.
           const answers: Record<
             string,
             | {
@@ -1685,6 +1686,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             older: { status: 404, body: JSON.stringify({ ok: false, error: "Not found." }) },
             other404: { status: 404, body: JSON.stringify({ ok: false, error: "No such page." }) },
             proxy: { status: 502, body: "<html>Bad gateway</html>" },
+            misdirected: { status: 421, body: "<html>Misdirected Request</html>" },
             moved: {
               status: 307,
               body: "",
@@ -1698,7 +1700,10 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             silent: "hang"
           };
           let answering = "key";
+          // How many requests each answer was given.
+          const heard: Record<string, number> = {};
           const stubUrl = yield* serve((response) => {
+            heard[answering] = (heard[answering] ?? 0) + 1;
             const answer = answers[answering]!;
             if (answer === "hang") return;
             response.writeHead(answer.status, {
@@ -1735,9 +1740,14 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             proxy: ["source_unavailable", undefined],
             moved: ["source_unavailable", undefined],
             movedForGood: ["source_unavailable", undefined],
+            misdirected: ["source_unavailable", undefined],
             silent: ["timeout", undefined]
           });
-          // Neither redirect was followed: the other origin heard nothing.
+          // Each call was sent once, and neither redirect was followed.
+          assert.deepStrictEqual(
+            heard,
+            Object.fromEntries(Object.keys(answers).map((name) => [name, 1]))
+          );
           assert.deepStrictEqual(elsewhere, []);
           // Nothing listening: whether a request left is unknown, so it says nothing either way.
           const closed = refusal(

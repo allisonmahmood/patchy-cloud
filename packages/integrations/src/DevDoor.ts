@@ -275,19 +275,50 @@ export const read = Effect.fn("DevDoor.read")(function* <A>(
  * `decode`, or the refusal the instance sent, which says whether anything was sent. The caller
  * bounds the request by its action's deadline; the instance by `payload.expiresAt` too. Untraced,
  * its HTTP request included, as the provider's request is: a span's exit would keep the bearer,
- * the input and the model's answer. Never follows a redirect, which would resend the call, its
- * input included, to wherever it points; a redirect leaves it unknown whether anything was sent.
+ * the input and the model's answer. Sent once: it never follows a redirect, which would resend
+ * the call, its input included, to wherever it points, and its body can't be replayed, as Node's
+ * fetch replays one after a 421; a redirect leaves it unknown whether anything was sent.
  */
 export const model = Effect.fnUntraced(function* <A>(
   instance: Instance,
   payload: DevModelCall,
   decode: (value: unknown) => Option.Option<A>
 ) {
+  const fetch = yield* FetchHttpClient.Fetch;
   return yield* post(DEV_MODEL_PATH, instance, payload, decode).pipe(
+    Effect.provideService(FetchHttpClient.Fetch, once(fetch)),
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
     Effect.withTracerEnabled(false)
   );
 });
+
+/**
+ * `fetch` with a buffered body sent as a one-shot stream of the same bytes, with its length
+ * declared: the request is the same on the wire, but fetch has no source to send it from again.
+ * Node's replays a body it holds on a new connection when an answer is 421 Misdirected Request.
+ */
+const once =
+  (fetch: typeof globalThis.fetch): typeof globalThis.fetch =>
+  (input, init) => {
+    const body = init?.body;
+    if (typeof body !== "string" && !(body instanceof Uint8Array)) return fetch(input, init);
+    const bytes = typeof body === "string" ? new TextEncoder().encode(body) : body;
+    const headers = new Headers(init?.headers);
+    headers.set("content-length", String(bytes.byteLength));
+    // A stream body is sent half-duplex: the whole request goes before the answer is read.
+    const sent: RequestInit & { readonly duplex: "half" } = {
+      ...init,
+      headers,
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes);
+          controller.close();
+        }
+      }),
+      duplex: "half"
+    };
+    return fetch(input, sent);
+  };
 
 /** `payload` posted to the door at `path` with this machine's key, answered in its wire. */
 const post = Effect.fnUntraced(function* <A>(
