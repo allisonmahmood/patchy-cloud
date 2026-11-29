@@ -43,6 +43,11 @@ const results = {
   rotate: "Key replaced.",
   disconnect: "Paused.",
   reconnect: "Resumed.",
+  // What a Resume leaves stopped, read before it.
+  "reconnect-kept": "Resumed. Its roles paused on their own stay paused.",
+  "reconnect-stopped": "Resumed. It stays stopped until its provider resumes.",
+  "reconnect-unplaced":
+    "Resumed. It stays stopped until Edit moves it to a provider this server knows.",
   delete: "Deleted."
 } as const;
 type Result = keyof typeof results;
@@ -370,6 +375,29 @@ export const read = Effect.fn("ModelsPage.read")(function* (
   return yield* page(viewer, key !== null && isResult(key) ? { message: results[key] } : undefined);
 });
 
+/**
+ * What a Resume of `id` would leave stopped, for its receipt: a provider's roles paused on their
+ * own, or a role's provider that is paused or this server doesn't know.
+ */
+const resumed = Effect.fn("ModelsPage.resumed")(function* (
+  viewer: RequireSession.Viewer["Service"],
+  id: string
+) {
+  const records = yield* load(viewer);
+  const role = records.roles.find((item) => item.id === id);
+  if (role === undefined)
+    return records.roles.some(
+      (item) => item.role.providerId === id && item.status === "disconnected"
+    )
+      ? "reconnect-kept"
+      : "reconnect";
+  return role.role.provider === null
+    ? "reconnect-unplaced"
+    : role.role.provider.status !== "connected"
+      ? "reconnect-stopped"
+      : "reconnect";
+});
+
 /** Where a change lands: the page, at the record it changed, with its receipt. */
 const landed = (result: Result, anchor?: string): ConnectionPage.Page => ({
   title: "Models",
@@ -451,12 +479,18 @@ const act = Effect.fn("ModelsPage.act")(function* (
     switch (kind) {
       case "disconnect":
       case "reconnect": {
-        // Committed, it lands at what it changed, which its answer names: nothing more is read.
+        // What a Resume leaves stopped is read before it, for its receipt alone: unread, it
+        // says only that it resumed. Committed, it lands at what it changed, which its answer
+        // names: nothing more is read.
+        const result =
+          kind === "disconnect"
+            ? kind
+            : yield* resumed(viewer, id).pipe(Effect.orElseSucceed(() => "reconnect" as const));
         const changed = yield* store.changeModels(
           { ...input, change: { kind: kind === "disconnect" ? "pause" : "resume" } },
           report
         );
-        return landed(kind, idFor(changed.integration === "models" ? "role" : "provider", id));
+        return landed(result, idFor(changed.integration === "models" ? "role" : "provider", id));
       }
       case "delete":
         yield* store.changeModels({ ...input, change: { kind: "delete" } }, report);

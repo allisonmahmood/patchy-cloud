@@ -316,12 +316,16 @@ export const pauseProvider = (
     action: "disconnect",
     id: provider.id,
     title: `Pause ${name}?`,
-    body: `<p class="prose">Its roles stop from their next call. Its key and every setting are kept, and Resume starts them again.</p>${reaches(reached)}${refusalBlock(notice)}`,
+    body: `<p class="prose">Its roles stop from their next call. Its key and every setting are kept. Resume starts again those of its roles not paused on their own.</p>${reaches(reached)}${refusalBlock(notice)}`,
     foot: `${cancel(notice === undefined)}${button(`Pause ${name}`, { kind: "danger", pendingLabel: "Pausing…" })}`
   });
 };
 
-/** Pause a role: the live patches that declare it, refused from their next call until it resumes. */
+/**
+ * Pause a role: the live patches that declare it, refused from their next call until it resumes;
+ * or, on a provider that is paused or this server doesn't know, that it stops nothing now and
+ * what its Resume would leave it.
+ */
 export const pauseRole = (
   role: ConnectionStore.ModelsConnection,
   reached: ReadonlyArray<string>,
@@ -333,10 +337,12 @@ export const pauseRole = (
     action: "disconnect",
     id: role.id,
     title: `Pause ${roleName(role)}?`,
-    body: `<p class="prose">Its settings are kept, and Resume starts it again.</p>${
-      role.role.provider?.status === "connected"
-        ? reaches(reached)
-        : `<p class="meta">Its provider is paused already, so pausing it stops nothing now.</p>`
+    body: `${
+      role.role.provider === null
+        ? `<p class="prose">Its settings are kept. This server doesn't know its provider, so it calls nothing now. Resumed, it stays stopped until Edit moves it to a provider this server knows.</p>`
+        : role.role.provider.status !== "connected"
+          ? `<p class="prose">Its settings are kept. Its provider is paused already, so pausing it stops nothing now. Resumed, it stays stopped until its provider resumes.</p>`
+          : `<p class="prose">Its settings are kept, and Resume starts it again.</p>${reaches(reached)}`
     }${refusalBlock(notice)}`,
     foot: `${cancel(notice === undefined)}${button(`Pause ${roleName(role)}`, { kind: "danger", pendingLabel: "Pausing…" })}`
   });

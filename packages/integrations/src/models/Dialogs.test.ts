@@ -230,12 +230,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         });
         // Where calls go can't be read: Replace key refuses, and says to connect a new provider.
         for (const [provider, value, fields, credentials] of [
-          [
-            unread,
-            "region",
-            key,
-            Models.bedrockCredentials({ region: "eu-west-1", ...key })
-          ],
+          [unread, "region", key, Models.bedrockCredentials({ region: "eu-west-1", ...key })],
           [
             azure,
             "resource",
@@ -254,7 +249,11 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
           assert.strictEqual(posted.status, 409, provider.integration);
           assert.include(posted.html, "provider_destination_unreadable");
           const refused = yield* Effect.flip(
-            store.changeModels({ ...who, id: provider.id, change: { kind: "replaceKey", credentials } })
+            store.changeModels({
+              ...who,
+              id: provider.id,
+              change: { kind: "replaceKey", credentials }
+            })
           );
           assert.deepInclude(refused, { _tag: "ProviderDestinationUnreadable", value });
         }
@@ -281,15 +280,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
       });
       assert.strictEqual(refused.status, 400);
       assert.include(errorAt(refused.html, "role-provider") ?? "", "no decision models");
-      // The select the refusal is about takes the focus itself, so the reason is read first.
-      assert.match(
-        refused.html,
-        /<select[^>]*id="role-provider"[^>]*aria-invalid="true"[^>]*autofocus/
-      );
-      assert.notMatch(
-        refused.html,
-        /<div tabindex="-1" autofocus><div class="fieldset">[^]*?id="role-provider"/
-      );
+      // The select the refusal is about takes the focus itself, first in the dialog, so the
+      // reason is read first.
+      const first = dialogOf(refused.html).match(/<[^<>]*\sautofocus[\s>=][^<>]*>?/)?.[0] ?? "";
+      assert.match(first, /^<select[^>]*id="role-provider"[^>]*aria-invalid="true"/);
     })
   );
 
@@ -317,6 +311,12 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         const resting = yield* role("resting", "text", openai.id, "gpt-5-mini");
         yield* declare(owner, "desk", 12, busy);
         yield* declare(owner, "quiet", 1, resting);
+        // On a running provider, a role's Pause says nothing of its provider being paused.
+        const running = dialogOf(
+          (yield* Pages.read(dialog(busy.id, "disconnect"), owner.user)).html
+        );
+        assert.include(running, "These 12 live patches declare it:");
+        assert.notInclude(running, "paused already");
         // A role paused itself stops nothing more when its provider pauses.
         yield* store.changeModels({ ...who, id: resting.id, change: { kind: "pause" } });
         const asked = dialogOf(
@@ -401,7 +401,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
     "a role left on a provider this server doesn't know is listed apart, and Edit asks for a provider and model",
     () =>
       Effect.gen(function* () {
-        const { owner, who } = yield* setup("dialogs-unknown");
+        const { owner, store, who, openai } = yield* setup("dialogs-unknown");
         // As a rollback leaves one: a provider of an integration this release doesn't ship.
         const sql = yield* SqlClient.SqlClient;
         yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
@@ -432,6 +432,87 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         });
         assert.strictEqual(refused.status, 422);
         assert.include(errorAt(refused.html, "role-provider") ?? "", "Choose the provider");
+        // Its Pause names its state as it is, not as a paused provider.
+        const pausing = dialogOf(
+          (yield* Pages.read(dialog("conn_dialogs_stranded", "disconnect"), owner.user)).html
+        );
+        assert.include(pausing, "This server doesn't know its provider, so it calls nothing now.");
+        assert.notInclude(pausing, "paused already");
+        // Chosen, a provider and model save it there, asked nothing more.
+        const recovered = yield* submit(record("conn_dialogs_stranded", "edit"), owner, {
+          ...Pages.hidden(refused.html),
+          providerId: openai.id,
+          model: "gpt-5-mini",
+          description: "",
+          audience: "company"
+        });
+        assert.strictEqual(recovered.status, 303);
+        const now = yield* store.get(who.companyId, "conn_dialogs_stranded");
+        assert.deepInclude(now.integration === "models" ? now.role : {}, {
+          providerId: openai.id,
+          model: "gpt-5-mini"
+        });
+        const after = yield* Pages.read(models, owner.user);
+        assert.notInclude(after.html, "On a provider this server doesn");
       })
+  );
+
+  it.effect("each Pause and Resume says what it changes, and a stopped role says why", () =>
+    Effect.gen(function* () {
+      const { owner, store, who, openai, role } = yield* setup("dialogs-resume");
+      const notes = yield* role("notes", "text", openai.id, "gpt-5-mini");
+      const resting = yield* role("resting", "text", openai.id, "gpt-5-mini");
+      const running = yield* role("running", "text", openai.id, "gpt-5-mini");
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
+          status, display, credentials, key_id, credential_revision, metadata_revision,
+          created_by)
+        VALUES ('conn_resume_future', ${who.companyId}, 'openrouter', 'main', '', 'company',
+          'connected', '{}', '', '', 1, 1, ${who.userId})`;
+      yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
+          status, display, credentials, key_id, credential_revision, metadata_revision,
+          created_by)
+        VALUES ('conn_resume_stranded', ${who.companyId}, 'models', 'stranded', '', 'company',
+          'disconnected', '{}', '', '', 1, 1, ${who.userId})`;
+      yield* sql`INSERT INTO model_roles (connection_id, company_id, kind, provider_id, model)
+        VALUES ('conn_resume_stranded', ${who.companyId}, 'text', 'conn_resume_future',
+          'openrouter/some-model')`;
+      /** The receipt the page shows after `id`'s Resume. */
+      const resume = Effect.fn(function* (id: string) {
+        const response = yield* Pages.send(record(id, "reconnect"), Pages.post(owner.user));
+        assert.strictEqual(response.status, 303, id);
+        const landed = yield* Pages.read(response.headers.get("location") ?? "", owner.user);
+        return landed.html;
+      });
+      // A provider's Resume starts again only its roles not paused on their own.
+      const asked = dialogOf((yield* Pages.read(dialog(openai.id, "disconnect"), owner.user)).html);
+      assert.include(asked, "Resume starts again those of its roles not paused on their own.");
+      yield* store.changeModels({ ...who, id: resting.id, change: { kind: "pause" } });
+      yield* store.changeModels({ ...who, id: notes.id, change: { kind: "pause" } });
+      yield* store.changeModels({ ...who, id: openai.id, change: { kind: "pause" } });
+      // A role resumed while its provider is paused stays stopped, and says so.
+      const pausing = dialogOf(
+        (yield* Pages.read(dialog(running.id, "disconnect"), owner.user)).html
+      );
+      assert.include(pausing, "Resumed, it stays stopped until its provider resumes.");
+      assert.include(
+        yield* resume(notes.id),
+        "Resumed. It stays stopped until its provider resumes."
+      );
+      assert.include(
+        yield* resume(openai.id),
+        "Resumed. Its roles paused on their own stay paused."
+      );
+      // With none paused on its own, a provider's Resume says nothing more.
+      yield* store.changeModels({ ...who, id: openai.id, change: { kind: "pause" } });
+      yield* store.changeModels({ ...who, id: resting.id, change: { kind: "resume" } });
+      const plain = yield* resume(openai.id);
+      assert.include(plain, "Resumed.");
+      assert.notInclude(plain, "stay paused");
+      assert.include(
+        yield* resume("conn_resume_stranded"),
+        "Resumed. It stays stopped until Edit moves it to a provider this server knows."
+      );
+    })
   );
 });
