@@ -301,8 +301,8 @@ const alreadyPaused = (id: string, name: string) =>
   });
 
 /**
- * Pause a provider: its roles stop at once and keep everything, naming the live patches whose
- * calls stop, as the change's own event will.
+ * Pause a provider: its roles' next calls are refused and everything is kept, naming the live
+ * patches that declare them, as the change's own event will.
  */
 export const pauseProvider = (
   provider: ConnectionStore.ModelProvider,
@@ -316,12 +316,12 @@ export const pauseProvider = (
     action: "disconnect",
     id: provider.id,
     title: `Pause ${name}?`,
-    body: `<p class="prose">Its roles stop at once. Its key and every setting are kept, and Resume starts them again.</p>${reaches(reached)}${refusalBlock(notice)}`,
+    body: `<p class="prose">Its roles stop from their next call. Its key and every setting are kept, and Resume starts them again.</p>${reaches(reached)}${refusalBlock(notice)}`,
     foot: `${cancel(notice === undefined)}${button(`Pause ${name}`, { kind: "danger", pendingLabel: "Pausing…" })}`
   });
 };
 
-/** Pause a role: the live patches whose calls stop until it resumes. */
+/** Pause a role: the live patches that declare it, refused from their next call until it resumes. */
 export const pauseRole = (
   role: ConnectionStore.ModelsConnection,
   reached: ReadonlyArray<string>,

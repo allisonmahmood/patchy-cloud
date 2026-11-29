@@ -233,6 +233,8 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
           { length: 12 },
           (_, index) => `desk-${String(index + 1).padStart(2, "0")}`
         );
+        // A call already under way finishes: the next one is refused.
+        assert.include(asked, "Its roles stop from their next call.");
         assert.include(asked, "These 12 live patches declare it:");
         assert.deepStrictEqual(
           [
