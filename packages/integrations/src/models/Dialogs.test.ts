@@ -157,8 +157,12 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
       });
       assert.strictEqual(refused.status, 400);
       assert.include(errorAt(refused.html, "role-provider") ?? "", "no decision models");
-      // Its refused group takes the focus, so the reason is read first.
+      // The select the refusal is about takes the focus itself, so the reason is read first.
       assert.match(
+        refused.html,
+        /<select[^>]*id="role-provider"[^>]*aria-invalid="true"[^>]*autofocus/
+      );
+      assert.notMatch(
         refused.html,
         /<div tabindex="-1" autofocus><div class="fieldset">[^]*?id="role-provider"/
       );
@@ -194,26 +198,42 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         const asked = dialogOf(
           (yield* Pages.read(record(openai.id, "disconnect"), owner.user)).html
         );
-        assert.include(asked, "These 12 live patches use it");
-        assert.include(asked, "desk-10");
-        assert.notInclude(asked, "desk-11");
+        const desks = Array.from(
+          { length: 12 },
+          (_, index) => `desk-${String(index + 1).padStart(2, "0")}`
+        );
+        assert.include(asked, "These 12 live patches declare it:");
+        assert.deepStrictEqual(
+          [
+            ...asked.matchAll(
+              /<span class="row-name"><a class="row-link" href="\/patches\/([^"]+)">/g
+            )
+          ].map((match) => match[1]),
+          desks.slice(0, 10)
+        );
         assert.include(asked, "And 2 more.");
         assert.notInclude(asked, "quiet-01");
-        // Its event names the same patches.
+        // Its event names the same patches, all of them.
         yield* Pages.send(record(openai.id, "disconnect"), Pages.post(owner.user));
         const paused = Pages.events.findLast(
           (event) => event.name === "models.changed" && event.companyId === who.companyId
         );
-        assert.strictEqual(
-          paused?.name === "models.changed" ? paused.properties.affected.length : 0,
-          12
+        assert.deepStrictEqual(
+          paused?.name === "models.changed" ? paused.properties.affected : [],
+          desks
         );
+        // A role on the paused provider stops nothing more by its own pause, and says so.
+        const asking = dialogOf(
+          (yield* Pages.read(record(busy.id, "disconnect"), owner.user)).html
+        );
+        assert.include(asking, "Its provider is paused already, so pausing it stops nothing now.");
+        assert.notInclude(asking, "No live patch declares it");
         // Asked again, it says it's paused already.
         const again = dialogOf(
           (yield* Pages.read(record(openai.id, "disconnect"), owner.user)).html
         );
         assert.include(again, "paused already");
-        assert.notInclude(again, "live patches use it");
+        assert.notInclude(again, "live patches declare it");
       })
   );
 
@@ -249,6 +269,43 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         assert.notInclude(incomplete.html, "Credentials");
         // A general refusal sits in core's refusal wrapper, in focus.
         assert.include(incomplete.html, '<div class="refusal" tabindex="-1" autofocus>');
+      })
+  );
+  it.effect(
+    "a role left on a provider this server doesn't know is listed apart, and Edit asks for a provider and model",
+    () =>
+      Effect.gen(function* () {
+        const { owner, who } = yield* setup("dialogs-unknown");
+        // As a rollback leaves one: a provider of an integration this release doesn't ship.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
+            status, display, credentials, key_id, credential_revision, metadata_revision,
+            created_by)
+          VALUES ('conn_dialogs_future', ${who.companyId}, 'openrouter', 'main', '', 'company',
+            'connected', '{}', '', '', 1, 1, ${who.userId})`;
+        yield* sql`INSERT INTO connections (id, company_id, integration, handle, description, mode,
+            status, display, credentials, key_id, credential_revision, metadata_revision,
+            created_by)
+          VALUES ('conn_dialogs_stranded', ${who.companyId}, 'models', 'stranded', '', 'company',
+            'connected', '{}', '', '', 1, 1, ${who.userId})`;
+        yield* sql`INSERT INTO model_roles (connection_id, company_id, kind, provider_id, model)
+          VALUES ('conn_dialogs_stranded', ${who.companyId}, 'text', 'conn_dialogs_future',
+            'openrouter/some-model')`;
+        const page = yield* Pages.read(models, owner.user);
+        const apart = page.html.slice(page.html.indexOf("On a provider this server doesn"));
+        assert.include(apart, "models/stranded");
+        const drawn = yield* Pages.read(record("conn_dialogs_stranded", "edit"), owner.user);
+        assert.match(drawn.html, /<option value="" selected>Choose a provider<\/option>/);
+        assert.match(drawn.html, /id="role-model"[^>]*value=""/);
+        const refused = yield* submit(record("conn_dialogs_stranded", "edit"), owner, {
+          ...Pages.hidden(drawn.html),
+          providerId: "",
+          model: "gpt-5-mini",
+          description: "",
+          audience: "company"
+        });
+        assert.strictEqual(refused.status, 422);
+        assert.include(errorAt(refused.html, "role-provider") ?? "", "Choose the provider");
       })
   );
 });

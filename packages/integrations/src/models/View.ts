@@ -261,13 +261,13 @@ const patchRows = (patches: ReadonlyArray<string>) =>
     true
   )}${patches.length > LISTED ? `<p class="meta">${escapeHtml(`And ${patches.length - LISTED} more.`)}</p>` : ""}`;
 /**
- * The live patches a Pause stops, by the rule its event reports: those that use the record and
- * reach it now, or that none does.
+ * The live patches a Pause reaches, by the rule its event reports: those whose current version
+ * declares the record while it serves them, whatever their owners may still build with.
  */
-const stops = (patches: ReadonlyArray<string>) =>
+const reaches = (patches: ReadonlyArray<string>) =>
   patches.length === 0
-    ? `<p class="meta">No live patch uses it now.</p>`
-    : `<p>${escapeHtml(`${patches.length === 1 ? "This live patch uses" : `These ${patches.length} live patches use`} it, and calls stop until you resume it:`)}</p>${patchRows(patches)}`;
+    ? `<p class="meta">No live patch declares it now.</p>`
+    : `<p>${escapeHtml(patches.length === 1 ? "This live patch declares it:" : `These ${patches.length} live patches declare it:`)}</p>${patchRows(patches)}`;
 
 const shell = (spec: {
   readonly action: Action;
@@ -314,7 +314,7 @@ export const pauseProvider = (
     action: "disconnect",
     id: provider.id,
     title: `Pause ${name}?`,
-    body: `<p class="prose">Its roles stop at once. Its key and every setting are kept, and Resume starts them again.</p>${stops(reached)}${refusalBlock(notice)}`,
+    body: `<p class="prose">Its roles stop at once. Its key and every setting are kept, and Resume starts them again.</p>${reaches(reached)}${refusalBlock(notice)}`,
     foot: `${cancel(notice === undefined)}${button(`Pause ${name}`, { kind: "danger", pendingLabel: "Pausing…" })}`
   });
 };
@@ -331,7 +331,11 @@ export const pauseRole = (
     action: "disconnect",
     id: role.id,
     title: `Pause ${roleName(role)}?`,
-    body: `<p class="prose">Its settings are kept, and Resume starts it again.</p>${stops(reached)}${refusalBlock(notice)}`,
+    body: `<p class="prose">Its settings are kept, and Resume starts it again.</p>${
+      role.role.provider?.status === "connected"
+        ? reaches(reached)
+        : `<p class="meta">Its provider is paused already, so pausing it stops nothing now.</p>`
+    }${refusalBlock(notice)}`,
     foot: `${cancel(notice === undefined)}${button(`Pause ${roleName(role)}`, { kind: "danger", pendingLabel: "Pausing…" })}`
   });
 };
@@ -605,6 +609,8 @@ export const editRole = (input: {
     readonly revision: string;
     /** The audience and patches a cut-off warning showed, as Save anyway sends them back. */
     readonly acknowledged?: string;
+    /** The provider a redraw asked the model on, so the same answer sent back stands. */
+    readonly modelFor?: string;
   };
 }) => {
   const { role, records, form } = input;
@@ -631,8 +637,10 @@ export const editRole = (input: {
           }))
         ],
         value: chosen?.id ?? "",
-        // Its first field, unless something refused or warned has the focus.
-        autofocus: notice === undefined && form.cutOff === undefined
+        // Its first field, and the one a refusal of the provider is about; else what was
+        // refused or warned has the focus.
+        autofocus:
+          providerError !== undefined || (notice === undefined && form.cutOff === undefined)
       })
   });
   const following = usageOf(records, role.id).usedBy;
@@ -640,10 +648,12 @@ export const editRole = (input: {
     action: "edit",
     id: role.id,
     title: `Edit ${roleName(role)}`,
-    body: `${hiddenField("revision", form.revision)}${facts([
-      ["Name", code(roleName(role))],
-      ["Kind", escapeHtml(ProviderPage.kindLabel(role.role.kind))]
-    ])}${providerError === undefined ? provider : Fields.focused(provider)}${modelField({
+    body: `${hiddenField("revision", form.revision)}${form.modelFor === undefined ? "" : hiddenField("modelFor", form.modelFor)}${facts(
+      [
+        ["Name", code(roleName(role))],
+        ["Kind", escapeHtml(ProviderPage.kindLabel(role.role.kind))]
+      ]
+    )}${provider}${modelField({
       provider: chosen?.integration,
       decision: role.role.kind === "decision",
       submitted,

@@ -2131,13 +2131,16 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     );
     const liveOwners = SqlSchema.findAll({
       Request: Schema.Struct({ companyId: Schema.String, id: Schema.String }),
-      Result: Schema.Struct({ name: Schema.String, ownerId: Schema.String }),
-      execute: ({ companyId, id }) => sql`SELECT DISTINCT p.name, p.owner_user_id AS "ownerId"
+      Result: Schema.Struct({ id: Schema.String, name: Schema.String, ownerId: Schema.String }),
+      execute: ({ companyId, id }) => sql`SELECT DISTINCT p.id, p.name, p.owner_user_id AS "ownerId"
         FROM ${declarations(companyId)} AND ${live} AND v.id = p.current_version_id
           AND declaration.value->>'id' = ${id}
         ORDER BY p.name`
     });
-    /** The live patches declaring the connection whose owners `current` admits and `next` doesn't. */
+    /**
+     * The live patches declaring the connection whose owners `current` admits and `next` doesn't,
+     * by id and name.
+     */
     const cutOff = Effect.fn("ConnectionStore.cutOff")(function* (
       companyId: string,
       id: string,
@@ -2155,7 +2158,7 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           const owner = teams.get(patch.ownerId) ?? [];
           return Teams.admits(current, owner) && !Teams.admits(next, owner);
         })
-        .map((patch) => patch.name);
+        .map((patch) => ({ id: patch.id, name: patch.name }));
     });
     const setAudience = Effect.fn("ConnectionStore.setAudience")(
       function* (
@@ -2191,7 +2194,10 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
             // A publish holds the company row while it checks build access, so this sees it.
             const stopped = yield* cutOff(input.companyId, input.id, previous, selected);
             if (stopped.length > 0 && input.acknowledged !== true)
-              return yield* new ConnectionStore.ConnectionCutsOff({ patches: stopped });
+              return yield* new ConnectionStore.ConnectionCutsOff({
+                patches: stopped.map((patch) => patch.name),
+                ids: stopped.map((patch) => patch.id)
+              });
             yield* sql`DELETE FROM connection_team_grants WHERE connection_id = ${input.id}`;
             // The grant's foreign key refuses a team that isn't the company's, or was just deleted.
             for (const teamId of ids)
@@ -2833,10 +2839,16 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     const roleForEdit = Effect.fn("ConnectionStore.roleForEdit")(
       function* (companyId: string, id: string) {
         if (!models) return yield* new ModelsUnavailable({});
-        const role = yield* roleOf({ companyId, id });
-        if (role === undefined) return yield* notFound({ companyId, id });
-        const current = yield* audience(companyId, id);
-        return { role, audience: current, revision: revisionOf(role, current) };
+        // The role and its audience from one snapshot, so the revision names what is drawn.
+        return yield* sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY`;
+            const role = yield* roleOf({ companyId, id });
+            if (role === undefined) return yield* notFound({ companyId, id });
+            const current = yield* audience(companyId, id);
+            return { role, audience: current, revision: revisionOf(role, current) };
+          })
+        );
       },
       Effect.catchTags(safe("models"))
     );
@@ -2887,9 +2899,15 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
               const confirmed =
                 input.acknowledged !== undefined &&
                 sameAudience(input.acknowledged.audience, next) &&
-                sameIds(input.acknowledged.patches, stopped);
+                sameIds(
+                  input.acknowledged.ids,
+                  stopped.map((patch) => patch.id)
+                );
               if (stopped.length > 0 && !confirmed)
-                return yield* new ConnectionStore.ConnectionCutsOff({ patches: stopped });
+                return yield* new ConnectionStore.ConnectionCutsOff({
+                  patches: stopped.map((patch) => patch.name),
+                  ids: stopped.map((patch) => patch.id)
+                });
               yield* sql`DELETE FROM connection_team_grants WHERE connection_id = ${input.id}`;
               // A team deleted since the check above is refused by the grant's foreign key.
               for (const teamId of teamIds ?? [])

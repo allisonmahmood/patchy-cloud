@@ -417,7 +417,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         // Pausing the provider names the patches that get an error, then stops every role on it.
         const asked = yield* Pages.read(record(openai.id, "disconnect"), owner.user);
         assert.include(asked.html, "Pause OpenAI?");
-        assert.include(asked.html, "This live patch uses it, and calls stop until you resume it:");
+        assert.include(asked.html, "This live patch declares it:");
         assert.include(asked.html, "reply-desk");
         assert.strictEqual(
           (yield* Pages.send(record(openai.id, "disconnect"), Pages.post(owner.user))).status,

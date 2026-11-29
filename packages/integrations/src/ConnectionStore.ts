@@ -397,7 +397,12 @@ export class ConnectionAdministrationDenied extends Schema.TaggedError<Connectio
  */
 export class ConnectionCutsOff extends Schema.TaggedError<ConnectionCutsOff>()(
   "ConnectionCutsOff",
-  { patches: Schema.Array(Schema.String) }
+  {
+    /** By name, as the warning shows them. */
+    patches: Schema.Array(Schema.String),
+    /** By id, as a confirmation names them: a name can pass to another patch. */
+    ids: Schema.Array(Schema.String)
+  }
 ) {
   readonly code = "connection_cuts_off";
   readonly status = 409;
@@ -639,7 +644,8 @@ export interface RoleEdit extends Identity {
   readonly description: string;
   readonly audience: Audience;
   readonly blockGuests: boolean;
-  readonly acknowledged?: { readonly audience: Audience; readonly patches: ReadonlyArray<string> };
+  /** What the warning it answers showed: the audience, and the live patches it stops, by id. */
+  readonly acknowledged?: { readonly audience: Audience; readonly ids: ReadonlyArray<string> };
 }
 /** A role as its Edit is drawn: its audience, and the revision a save names. */
 export interface RoleForEdit {

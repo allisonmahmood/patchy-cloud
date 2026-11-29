@@ -67,7 +67,7 @@ const decodeEdit = Schema.decodeUnknownEffect(
 );
 /** What a cut-off warning showed, as Save anyway sends it back: the audience and the patches. */
 const Acknowledged = Schema.fromJsonString(
-  Schema.Struct({ audience: ConnectionStore.Audience, patches: Schema.Array(Schema.String) })
+  Schema.Struct({ audience: ConnectionStore.Audience, ids: Schema.Array(Schema.String) })
 );
 const encodeAcknowledged = Schema.encodeSync(Acknowledged);
 const decodeAcknowledged = Schema.decodeUnknownOption(Acknowledged);
@@ -179,7 +179,12 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
   viewer: RequireSession.Viewer["Service"],
   id: string,
   action: Exclude<ModelsView.Action, "reconnect">,
-  form: ModelsView.Form & { readonly status?: number; readonly acknowledged?: string } = {}
+  form: ModelsView.Form & {
+    readonly status?: number;
+    readonly acknowledged?: string;
+    /** The provider a redraw asked for the role's model on, as a confirmation sends it back. */
+    readonly modelFor?: string;
+  } = {}
 ) {
   const store = yield* ConnectionStore.ConnectionStore;
   const records = yield* load(viewer);
@@ -219,15 +224,14 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
     if (role !== undefined)
       switch (action) {
         case "edit": {
+          // Every value the form holds, and the revision a save of it names, from one read.
           const drawn = yield* store.roleForEdit(viewer.company.id, role.id);
+          const current = drawn.role;
           // A role on a provider that can't serve it here, such as one this server doesn't
           // know, carries neither provider nor model into the form: the admin chooses both.
-          const mapped = records.providers.some(
-            (item) =>
-              item.id === role.role.providerId && Models.serves(item.integration, role.role.kind)
-          );
+          const mapped = mappedHere(records, current);
           return ModelsView.editRole({
-            role,
+            role: current,
             records,
             company: viewer.company.name,
             teams: yield* teams(),
@@ -239,14 +243,15 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
                   ? { kind: "company", teamIds: [] }
                   : { kind: "teams", teamIds: drawn.audience.teamIds }),
               submitted: form.submitted ?? {
-                providerId: mapped ? role.role.providerId : "",
-                model: mapped ? role.role.model : "",
-                description: role.description,
-                blockGuests: role.blockGuests ? "1" : ""
+                providerId: mapped ? current.role.providerId : "",
+                model: mapped ? current.role.model : "",
+                description: current.description,
+                blockGuests: current.blockGuests ? "1" : ""
               },
               // A refused save keeps the revision it was drawn from, so it stays refused if stale.
               revision: form.submitted?.revision ?? drawn.revision,
-              ...(form.acknowledged === undefined ? {} : { acknowledged: form.acknowledged })
+              ...(form.acknowledged === undefined ? {} : { acknowledged: form.acknowledged }),
+              ...(form.modelFor === undefined ? {} : { modelFor: form.modelFor })
             }
           });
         }
@@ -446,14 +451,12 @@ const act = Effect.fn("ModelsPage.act")(function* (
     switch (kind) {
       case "disconnect":
       case "reconnect": {
-        yield* store.changeModels(
+        // Committed, it lands at what it changed, which its answer names: nothing more is read.
+        const changed = yield* store.changeModels(
           { ...input, change: { kind: kind === "disconnect" ? "pause" : "resume" } },
           report
         );
-        const anchor = (yield* store.providers(viewer.company.id)).some((item) => item.id === id)
-          ? idFor("provider", id)
-          : idFor("role", id);
-        return landed(kind, anchor);
+        return landed(kind, idFor(changed.integration === "models" ? "role" : "provider", id));
       }
       case "delete":
         yield* store.changeModels({ ...input, change: { kind: "delete" } }, report);
@@ -502,7 +505,17 @@ const act = Effect.fn("ModelsPage.act")(function* (
       }
       case "edit": {
         const saved = yield* edit(viewer, id, form, audience, report);
-        return "refused" in saved ? yield* refused(saved.refused) : saved;
+        if (!("refused" in saved)) return saved;
+        // Asked for its model on another provider: the form again, carrying which, so the same
+        // answer sent back stands.
+        return "modelFor" in saved
+          ? yield* dialogPage(viewer, id, "edit", {
+              submitted,
+              audience,
+              notice: saved.refused,
+              modelFor: saved.modelFor
+            })
+          : yield* refused(saved.refused);
       }
     }
   }).pipe(
@@ -538,8 +551,11 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
   const chosen = audienceOf(audience);
   if (chosen === undefined) return yield* new ConnectionStore.InvalidConnectionAudience({});
   const records = yield* load(viewer);
-  const role = records.roles.find((item) => item.id === id);
-  if (role === undefined) return yield* absent(viewer, id);
+  const drawn = yield* store.roleForEdit(viewer.company.id, id);
+  const role = drawn.role;
+  // Whatever the store would refuse first is refused first: a stale form, then a provider that
+  // can't serve the role's kind, before this page asks anything of its own.
+  if (fields.revision !== drawn.revision) return yield* new ConnectionStore.ConnectionChanged({});
   const target = records.providers.find((item) => item.id === fields.providerId);
   if (target === undefined)
     return {
@@ -550,16 +566,28 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
         field: "provider"
       } satisfies View.Notice
     };
+  if (!Models.serves(target.integration, role.role.kind))
+    return yield* new ConnectionStore.RoleKindUnsupported({ kind: role.role.kind });
   const model = fields.model.trim();
+  // Moving to another type of provider with the model unchanged asks once whether that is its
+  // name there too; sent back for the same provider, the answer stands. A role on a provider
+  // this host doesn't know had its model cleared from the form already.
   const before = records.providers.find((item) => item.id === role.role.providerId);
-  if (before?.integration !== target.integration && model === role.role.model)
+  if (
+    before !== undefined &&
+    mappedHere(records, role) &&
+    before.integration !== target.integration &&
+    model === role.role.model &&
+    form.modelFor !== target.id
+  )
     return {
       refused: {
-        message: `Give its ${ProviderPage.pages[target.integration].model.label.toLowerCase()} on ${ModelsView.providerName(target)}: ${model} is how ${before === undefined ? "its old provider" : ModelsView.providerName(before)} names it.`,
+        message: `Is ${model} the ${ProviderPage.pages[target.integration].model.label.toLowerCase()} name on ${ModelsView.providerName(target)} too? Save again to keep it, or change it.`,
         code: "invalid_model_id",
         status: 422,
         field: "model"
-      } satisfies View.Notice
+      } satisfies View.Notice,
+      modelFor: target.id
     };
   const acknowledged = Option.getOrUndefined(
     decodeAcknowledged(typeof form.acknowledged === "string" ? form.acknowledged : "")
@@ -590,12 +618,18 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
             submitted: ConnectionPage.submittedOf(form),
             audience,
             cutOff: warned.patches,
-            acknowledged: encodeAcknowledged({ audience: chosen, patches: warned.patches }),
+            acknowledged: encodeAcknowledged({ audience: chosen, ids: warned.ids }),
             status: 409
           })
       })
     );
 });
+
+/** Whether a role's provider is one of the company's here that can serve its kind. */
+const mappedHere = (records: ModelsView.Records, role: ConnectionStore.ModelsConnection) =>
+  records.providers.some(
+    (item) => item.id === role.role.providerId && Models.serves(item.integration, role.role.kind)
+  );
 
 /** Runs an admin's change; a refusal re-renders where it came from. */
 export const submit = Effect.fn("ModelsPage.submit")(function* (

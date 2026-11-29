@@ -6,9 +6,11 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
+import { idFor } from "@patchy/core";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
+import * as Models from "./Models.js";
 
 /**
  * A role's Edit and every Models write, as an admin makes them while other people's changes land:
@@ -57,14 +59,15 @@ const setup = Effect.fn(function* (handle: string) {
   return { owner, store, who, main, backup, role, roleNow, changes };
 });
 
-/** A live patch of the owner's whose current version declares `role`. */
+/** A live patch of the owner's whose current version declares `role`, by `id` where given. */
 const declare = Effect.fn(function* (
   owner: Owner,
   name: string,
-  role: { readonly id: string; readonly handle: string }
+  role: { readonly id: string; readonly handle: string },
+  id?: string
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const patchId = `${owner.company.handle}-${name}`;
+  const patchId = id ?? `${owner.company.handle}-${name}`;
   const versionId = `${patchId}-v1`;
   const manifest = JSON.stringify({
     uses: { assist: { kind: "models", handle: role.handle, id: role.id, revision: 1 } }
@@ -83,17 +86,22 @@ const declare = Effect.fn(function* (
 
 const hidden = Pages.hidden;
 
-/** Until another session of this database waits on a lock, as a write forked behind one does. */
-const someoneWaits = Effect.gen(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  for (let attempt = 0; attempt < 10_000; attempt++) {
-    const [row] = yield* sql<{ readonly waiting: number }>`SELECT count(*)::int AS waiting
-      FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`;
-    if ((row?.waiting ?? 0) > 0) return;
-    yield* Effect.yieldNow;
-  }
-  return yield* Effect.die("nothing waited on the lock");
-});
+/** Until a statement of this database matching `pattern` waits on a lock: this write's own. */
+const waitsOn = (pattern: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (let attempt = 0; attempt < 10_000; attempt++) {
+      const [row] = yield* sql<{ readonly waiting: number }>`SELECT count(*)::int AS waiting
+        FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'
+          AND query LIKE ${pattern}`;
+      if ((row?.waiting ?? 0) > 0) return;
+      yield* Effect.yieldNow;
+    }
+    return yield* Effect.die(`nothing like ${pattern} waited on a lock`);
+  });
+/** The value a drawn form's input holds, by its id. */
+const valueOf = (html: string, id: string) =>
+  html.match(new RegExp(`id="${id}"[^>]*value="([^"]*)"`))?.[1];
 
 /** Runs `change` in a transaction of its own and holds it, uncommitted, until `release` runs. */
 const inFlight = Effect.fn(function* (
@@ -140,43 +148,109 @@ const demotedAdmin = Effect.fn(function* (owner: Owner) {
 
 it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models write", (it) => {
   it.effect(
-    "an edit lands whole or not at all: a provider deleted while it saves leaves the role as it was",
+    "an edit lands whole or not at all: refused after its first write, it leaves the role as it was",
     () =>
       Effect.gen(function* () {
-        const { owner, store, who, backup, role, roleNow } = yield* setup("edit-whole");
-        const team = yield* (yield* Teams.Teams).create({
+        const { owner, store, who, role, roleNow } = yield* setup("edit-whole");
+        const teams = yield* Teams.Teams;
+        const kept = yield* teams.create({
           companyId: who.companyId,
           actorId: who.userId,
-          name: "Support"
+          name: "Kept"
+        });
+        const going = yield* teams.create({
+          companyId: who.companyId,
+          actorId: who.userId,
+          name: "Going"
+        });
+        yield* store.setAudience({
+          ...who,
+          id: role.id,
+          audience: { kind: "teams", teamIds: [kept.id] }
         });
         const drawn = yield* Pages.read(record(role.id, "edit"), owner.user);
-        // Another admin's delete of the target provider, holding its lock until released.
+        // Another admin deletes the team this edit grants, holding it until released: the edit
+        // checks the team, removes the old grant, then waits to grant the new one.
         const release = yield* inFlight(
           Effect.gen(function* () {
             const sql = yield* SqlClient.SqlClient;
-            yield* sql`DELETE FROM connections WHERE id = ${backup.id}`;
+            yield* sql`DELETE FROM company_teams WHERE id = ${going.id}`;
           })
         );
         const saving = yield* Pages.send(
           record(role.id, "edit"),
           Pages.post(owner.user, {
             ...hidden(drawn.html),
-            providerId: backup.id,
+            providerId: role.role.providerId,
             model: "gpt-5-mini",
             description: "Writes every note",
             audience: "teams",
-            teamIds: team.id,
+            teamIds: going.id,
             blockGuests: "1"
           })
         ).pipe(Effect.forkChild);
-        yield* someoneWaits;
+        yield* waitsOn("%INSERT INTO connection_team_grants%");
         yield* release;
         const response = yield* Fiber.join(saving);
-        assert.notStrictEqual(response.status, 303);
-        const after = yield* roleNow;
-        assert.deepInclude(after, { description: "Writes notes", blockGuests: false });
+        assert.strictEqual(response.status, 422);
+        // The grant it removed is back, and nothing else of it landed.
+        assert.deepInclude(yield* roleNow, { description: "Writes notes", blockGuests: false });
         assert.deepStrictEqual(yield* store.audience(who.companyId, role.id), {
-          kind: "company"
+          kind: "teams",
+          teamIds: [kept.id]
+        });
+      })
+  );
+
+  it.effect(
+    "an Edit is drawn from one read: a save landing between its reads shows, and isn't overwritten",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, role, roleNow } = yield* setup("edit-snapshot");
+        // Another admin's save lands as the dialog is being drawn, after its other reads.
+        let interleaved = false;
+        const racing = ConnectionStore.ConnectionStore.of({
+          ...store,
+          roleForEdit: (companyId, id) =>
+            Effect.gen(function* () {
+              if (!interleaved) {
+                interleaved = true;
+                const before = yield* store.roleForEdit(companyId, id);
+                yield* store.editRole({
+                  ...who,
+                  id,
+                  revision: before.revision,
+                  providerId: role.role.providerId,
+                  model: "gpt-5-mini",
+                  description: "Saved by another admin",
+                  audience: { kind: "company" },
+                  blockGuests: true
+                });
+              }
+              return yield* store.roleForEdit(companyId, id);
+            })
+        });
+        const drawn = yield* Pages.read(record(role.id, "edit"), owner.user).pipe(
+          Effect.provideService(ConnectionStore.ConnectionStore, racing)
+        );
+        assert.strictEqual(valueOf(drawn.html, "role-description"), "Saved by another admin");
+        assert.match(drawn.html, /name="blockGuests" value="1" checked/);
+        // Sent back as drawn, it changes nothing the other admin saved.
+        const response = yield* Pages.send(
+          record(role.id, "edit"),
+          Pages.post(owner.user, {
+            ...hidden(drawn.html),
+            providerId: role.role.providerId,
+            model: "gpt-5-mini",
+            description: valueOf(drawn.html, "role-description") ?? "",
+            audience: "company",
+            blockGuests: "1"
+          })
+        );
+        assert.strictEqual(response.status, 303);
+        assert.deepInclude(yield* roleNow, {
+          description: "Saved by another admin",
+          blockGuests: true
         });
       })
   );
@@ -200,8 +274,14 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
       assert.strictEqual((yield* save(first.html, "From the first form")).status, 303);
       const stale = yield* save(second.html, "From the second form");
       assert.strictEqual(stale.status, 409);
-      assert.include(yield* Effect.promise(() => stale.text()), "connection_changed");
+      const redrawn = yield* Effect.promise(() => stale.text());
+      assert.include(redrawn, "connection_changed");
       assert.strictEqual((yield* roleNow).description, "From the first form");
+      // Drawn again as the role now stands, with the revision a save of it names.
+      const fresh = yield* Pages.read(record(role.id, "edit"), owner.user);
+      assert.strictEqual(valueOf(redrawn, "role-description"), "From the first form");
+      assert.strictEqual(hidden(redrawn).revision, hidden(fresh.html).revision);
+      assert.notStrictEqual(hidden(redrawn).revision, hidden(second.html).revision);
     })
   );
 
@@ -313,6 +393,184 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
   );
 
   it.effect(
+    "Save anyway names patches by id: a renamed patch and a new one under its old name warn again",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, main, role } = yield* setup("edit-ids");
+        const team = yield* (yield* Teams.Teams).create({
+          companyId: who.companyId,
+          actorId: who.userId,
+          name: "Elsewhere"
+        });
+        yield* declare(owner, "notes-desk", role);
+        const fields = {
+          providerId: main.id,
+          model: "gpt-5-mini",
+          description: "Writes notes",
+          audience: "teams",
+          teamIds: team.id
+        };
+        const drawn = yield* Pages.read(record(role.id, "edit"), owner.user);
+        const warned = yield* Pages.send(
+          record(role.id, "edit"),
+          Pages.post(owner.user, { ...hidden(drawn.html), ...fields })
+        );
+        assert.strictEqual(warned.status, 409);
+        const warning = yield* Effect.promise(() => warned.text());
+        // The warned patch is renamed and retired; another patch takes its old name and the role.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE patches SET name = 'notes-desk-old', retired_at = now()
+          WHERE id = ${`${owner.company.handle}-notes-desk`}`;
+        yield* declare(owner, "notes-desk", role, `${owner.company.handle}-lookalike`);
+        const confirmed = yield* Pages.send(
+          record(role.id, "edit"),
+          Pages.post(owner.user, { ...hidden(warning), ...fields })
+        );
+        assert.strictEqual(confirmed.status, 409);
+        assert.deepStrictEqual(yield* store.audience(who.companyId, role.id), { kind: "company" });
+      })
+  );
+
+  it.effect(
+    "moving to another type of provider asks for its model there once, then takes the same spelling",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, main } = yield* setup("edit-spelling");
+        const azure = yield* store.connectProvider({
+          ...who,
+          provider: "azure-openai",
+          credentials: Models.azureCredentials({ resource: "juniper-ai", key: "azure-spelling" })
+        });
+        const decision = yield* store.createRole({
+          ...who,
+          handle: "sorter",
+          kind: "decision",
+          description: "",
+          providerId: azure.id,
+          model: "gpt-6-luna"
+        });
+        const move = Effect.fn(function* (providerId: string) {
+          const drawn = yield* Pages.read(record(decision.id, "edit"), owner.user);
+          const fields = {
+            providerId,
+            model: "gpt-6-luna",
+            description: "",
+            audience: "company"
+          };
+          const asked = yield* Pages.send(
+            record(decision.id, "edit"),
+            Pages.post(owner.user, { ...hidden(drawn.html), ...fields })
+          );
+          assert.strictEqual(asked.status, 422);
+          const html = yield* Effect.promise(() => asked.text());
+          assert.include(html, 'id="role-model-error"');
+          const saved = yield* Pages.send(
+            record(decision.id, "edit"),
+            Pages.post(owner.user, { ...hidden(html), ...fields })
+          );
+          assert.strictEqual(saved.status, 303);
+          const now = yield* store.get(who.companyId, decision.id);
+          assert.deepInclude(now.integration === "models" ? now.role : {}, {
+            providerId,
+            model: "gpt-6-luna"
+          });
+        });
+        yield* move(main.id);
+        yield* move(azure.id);
+      })
+  );
+
+  it.effect(
+    "asking for the model never hides a stale form or a provider that can't serve the role",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, main } = yield* setup("edit-asks-last");
+        const azure = yield* store.connectProvider({
+          ...who,
+          provider: "azure-openai",
+          credentials: Models.azureCredentials({ resource: "juniper-ai", key: "azure-asks" })
+        });
+        const anthropic = yield* store.connectProvider({
+          ...who,
+          provider: "anthropic",
+          credentials: Redacted.make("sk-ant-asks")
+        });
+        const decision = yield* store.createRole({
+          ...who,
+          handle: "sorter",
+          kind: "decision",
+          description: "",
+          providerId: azure.id,
+          model: "gpt-6-luna"
+        });
+        const drawn = yield* Pages.read(record(decision.id, "edit"), owner.user);
+        const send = (providerId: string) =>
+          Pages.send(
+            record(decision.id, "edit"),
+            Pages.post(owner.user, {
+              ...hidden(drawn.html),
+              providerId,
+              model: "gpt-6-luna",
+              description: "",
+              audience: "company"
+            })
+          );
+        // Anthropic has no decisions: its own refusal, not a question about the model.
+        const unserved = yield* send(anthropic.id);
+        assert.strictEqual(unserved.status, 400);
+        assert.include(yield* Effect.promise(() => unserved.text()), "role_kind_unsupported");
+        // Saved over meanwhile, the form is stale, whatever else it asks.
+        const latest = yield* store.roleForEdit(who.companyId, decision.id);
+        yield* store.editRole({
+          ...who,
+          id: decision.id,
+          revision: latest.revision,
+          providerId: azure.id,
+          model: "gpt-6-luna",
+          description: "Sorts requests",
+          audience: { kind: "company" },
+          blockGuests: false
+        });
+        const stale = yield* send(main.id);
+        assert.strictEqual(stale.status, 409);
+        assert.include(yield* Effect.promise(() => stale.text()), "connection_changed");
+      })
+  );
+
+  it.effect("a Pause or Resume that committed answers as landed, though a later read fails", () =>
+    Effect.gen(function* () {
+      const { owner, store, who, main } = yield* setup("edit-landed");
+      const failing = ConnectionStore.ConnectionStore.of({
+        ...store,
+        providers: () =>
+          Effect.fail(
+            new ConnectionStore.ConnectionStorageFailed({
+              operation: "providers",
+              cause: Redacted.make(new Error("storage down after the commit"))
+            })
+          )
+      });
+      for (const [action, status] of [
+        ["disconnect", "disconnected"],
+        ["reconnect", "connected"]
+      ] as const) {
+        const response = yield* Pages.send(record(main.id, action), Pages.post(owner.user)).pipe(
+          Effect.provideService(ConnectionStore.ConnectionStore, failing)
+        );
+        assert.strictEqual(response.status, 303, action);
+        assert.strictEqual(
+          response.headers.get("location"),
+          `${models}?result=${action}#${idFor("provider", main.id)}`
+        );
+        assert.strictEqual(
+          (yield* store.providers(who.companyId)).find((item) => item.id === main.id)?.status,
+          status
+        );
+      }
+    })
+  );
+
+  it.effect(
     "a team that's gone is refused at the audience on the first save, not warned about",
     () =>
       Effect.gen(function* () {
@@ -338,21 +596,42 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
   );
 
   it.effect(
-    "every Models write by someone no longer an admin is refused in its own transaction, changing nothing",
+    "every Models write by someone demoted while it waits is refused in its own transaction, changing nothing",
     () =>
       Effect.gen(function* () {
         const { owner, store, who, main, backup, role, roleNow } = yield* setup("edit-demoted");
         const former = yield* demotedAdmin(owner);
         const as = { companyId: who.companyId, userId: former.id };
+        const sql = yield* SqlClient.SqlClient;
+        /**
+         * Runs `write` as `former`, an admin when it starts; another transaction holding the
+         * company's row demotes them while the write waits for that row, then commits.
+         */
+        const raced = <A, E>(write: Effect.Effect<A, E>) =>
+          Effect.gen(function* () {
+            yield* sql`UPDATE users SET role = 'admin' WHERE id = ${former.id}`;
+            const release = yield* inFlight(
+              Effect.gen(function* () {
+                yield* sql`SELECT id FROM companies WHERE id = ${who.companyId} FOR UPDATE`;
+                yield* sql`UPDATE users SET role = 'member' WHERE id = ${former.id}`;
+              })
+            );
+            const fiber = yield* Effect.flip(write).pipe(Effect.forkChild);
+            yield* waitsOn("%FROM companies WHERE id%FOR NO KEY UPDATE%");
+            yield* release;
+            return yield* Fiber.join(fiber);
+          });
+        const drawn = yield* store.roleForEdit(who.companyId, role.id);
+        yield* store.changeModels({ ...who, id: backup.id, change: { kind: "pause" } });
         const refusals = [
-          yield* Effect.flip(
+          yield* raced(
             store.connectProvider({
               ...as,
               provider: "anthropic",
               credentials: Redacted.make("sk-ant-former")
             })
           ),
-          yield* Effect.flip(
+          yield* raced(
             store.createRole({
               ...as,
               handle: "former",
@@ -362,52 +641,51 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
               model: "gpt-5-mini"
             })
           ),
-          ...(yield* Effect.forEach(
-            [
-              { id: main.id, change: { kind: "pause" } },
-              { id: role.id, change: { kind: "pause" } },
-              { id: backup.id, change: { kind: "delete" } },
-              {
-                id: main.id,
-                change: { kind: "replaceKey", credentials: Redacted.make("sk-former") }
-              },
-              { id: role.id, change: { kind: "remap", providerId: backup.id, model: "gpt-5" } }
-            ] as const,
-            (write) => Effect.flip(store.changeModels({ ...as, ...write }))
-          )),
-          yield* Effect.flip(
-            Effect.flatMap(store.roleForEdit(who.companyId, role.id), (drawn) =>
-              store.editRole({
-                ...as,
-                id: role.id,
-                revision: drawn.revision,
-                providerId: backup.id,
-                model: "gpt-5-mini",
-                description: "Changed by someone no longer an admin",
-                audience: { kind: "company" },
-                blockGuests: true
-              })
-            )
+          yield* raced(store.changeModels({ ...as, id: main.id, change: { kind: "pause" } })),
+          yield* raced(store.changeModels({ ...as, id: backup.id, change: { kind: "resume" } })),
+          yield* raced(store.changeModels({ ...as, id: role.id, change: { kind: "pause" } })),
+          yield* raced(store.changeModels({ ...as, id: role.id, change: { kind: "delete" } })),
+          yield* raced(
+            store.changeModels({
+              ...as,
+              id: main.id,
+              change: { kind: "replaceKey", credentials: Redacted.make("sk-former") }
+            })
+          ),
+          yield* raced(
+            store.changeModels({
+              ...as,
+              id: role.id,
+              change: { kind: "remap", providerId: backup.id, model: "gpt-5" }
+            })
+          ),
+          yield* raced(
+            store.editRole({
+              ...as,
+              id: role.id,
+              revision: drawn.revision,
+              providerId: backup.id,
+              model: "gpt-5-mini",
+              description: "Changed by someone no longer an admin",
+              audience: { kind: "company" },
+              blockGuests: true
+            })
           )
         ];
-        for (const refused of refusals)
-          assert.strictEqual(refused._tag, "ConnectionAdministrationDenied");
-        // Resume, as a paused provider would need.
-        yield* store.changeModels({ ...who, id: main.id, change: { kind: "pause" } });
-        assert.strictEqual(
-          (yield* Effect.flip(
-            store.changeModels({ ...as, id: main.id, change: { kind: "resume" } })
-          ))._tag,
-          "ConnectionAdministrationDenied"
-        );
-        const providers = yield* store.providers(who.companyId);
         assert.deepStrictEqual(
-          providers.map((item) => `${item.handle} ${item.status} ${item.credentialRevision}`),
+          refusals.map((refused) => refused._tag),
+          refusals.map(() => "ConnectionAdministrationDenied")
+        );
+        assert.deepStrictEqual(
+          (yield* store.providers(who.companyId)).map(
+            (item) => `${item.handle} ${item.status} ${item.credentialRevision}`
+          ),
           [
-            `backup connected ${backup.credentialRevision}`,
-            `main disconnected ${main.credentialRevision + 1}`
+            `backup disconnected ${backup.credentialRevision + 1}`,
+            `main connected ${main.credentialRevision}`
           ]
         );
+        assert.deepInclude(yield* roleNow, { description: "Writes notes", status: "connected" });
         assert.deepInclude((yield* roleNow).role, { providerId: main.id, model: "gpt-5-mini" });
         assert.lengthOf(
           (yield* store.list(who.companyId)).filter((row) => row.integration === "models"),
