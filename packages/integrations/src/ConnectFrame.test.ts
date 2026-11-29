@@ -109,6 +109,16 @@ describe("the connect frame", () => {
     expect(html).toMatch(/href="\/settings\/integrations">Cancel<\/a>/);
   });
 
+  it("draws an existing integration's connect page byte for byte as main did before its new slots", async () => {
+    // Rendered by main's own frame files at 2d414f89 and kept as they came.
+    for (const [name, page] of [
+      ["attio", AttioPage],
+      ["imap", ImapPage],
+      ["postgres", PostgresPage]
+    ] as const)
+      await expect(draw(page)).toMatchFileSnapshot(`./__baseline__/connect-${name}.html`);
+  });
+
   it("leaves out Name it where patches never name it, and says Connect where nothing is tested", () => {
     const spec: ConnectFrame.ConnectSpec = {
       paste: AttioPage.connect.paste,
