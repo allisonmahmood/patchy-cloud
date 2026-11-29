@@ -2024,9 +2024,13 @@ company's key, under its account's own limits and data policy, which each
 provider's connect page states in that provider's terms.
 
 **The Models page.** Admins manage both at `/settings/integrations/models`,
-reached from Connect an integration: each provider a section with its state, Add
-role or Resume, and Replace key, Pause and Delete, over a table of its roles with
-Edit, Pause or Resume and Delete. An Azure OpenAI provider is the company's own
+reached from Connect an integration: each provider a section with its state and
+when its key was last checked, Add role or Resume, and Check key, Replace key,
+Pause and Delete, over a table of its roles with Edit, Pause or Resume and Delete.
+A key is checked, by a free read its provider gives, on connect, on Replace key and
+with Check key, and Resume checks it first, leaving a provider whose key is
+refused paused. Add role and Edit suggest the models the provider lists, as advice:
+a save never asks the provider about its model. An Azure OpenAI provider is the company's own
 resource there, by name, never a typed host; a Bedrock one is an AWS region and an
 IAM user's access key id and secret access key; Replace key keeps the resource or
 region. Pausing a provider stops every role on it at once, and Resume brings back
