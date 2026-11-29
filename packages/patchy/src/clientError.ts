@@ -45,8 +45,8 @@ export type RelationIdentifier = { readonly schema: string; readonly name: strin
 type ColumnReason = "missing" | "duplicate" | "type" | "null" | "value" | "row_width";
 /**
  * Details follow the integration an operation belongs to. Postgres's are the default, so code
- * that narrows on the code alone keeps its types; PostHog's, Pidgeon's, Attio's, IMAP's and
- * GitHub's need its operation or integration.
+ * that narrows on the code alone keeps its types; PostHog's, Pidgeon's, Attio's, IMAP's,
+ * GitHub's and a model call's need its operation or integration.
  */
 type PostHogOperation = `posthog.${string}`;
 type PidgeonOperation = `pidgeon.${string}`;
@@ -286,7 +286,7 @@ export type Errors<C extends ErrorCode, O extends string = string> = {
   [K in C]: PatchyError<K, O>;
 }[C];
 /** The integrations whose refusals carry their own details. */
-type Integration = "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github";
+type Integration = "postgres" | "posthog" | "pidgeon" | "attio" | "imap" | "github" | "models";
 /**
  * An integration or one of its operations. Each names exactly one integration, so the details
  * it narrows to are never a guess.

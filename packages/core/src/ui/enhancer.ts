@@ -19,9 +19,10 @@ export const uiScriptTag = `<script defer src="${uiScriptPath}"></script>`;
  * - **Show** for a secret field reveals its button and toggles the mask.
  * - **A hint's live part** (`HintEcho`) follows what its field holds as it is typed, or its
  *   fallback while the field is empty.
- * - **Pending**: a pressed submit with a pending label (`button`'s `pendingLabel`) says it in its
- *   face, static and at the same width, with `aria-disabled`, and its form turns away another submit
- *   until the page answers. A submit a page's own script handles, by preventing it, is left
+ * - **Pending**: a pressed submit with a pending label (`button`'s `pendingLabel`, or a menu
+ *   item's) says it in its face, static and at the same width, with `aria-disabled`, and its form
+ *   turns away another submit until the page answers. A submit named by `aria-label`, as a menu
+ *   item is ("Check key, OpenAI"), is named by the pending label in its place while it waits. A submit a page's own script handles, by preventing it, is left
  *   alone, and a page restored from the back-forward cache is as it was before the press. The
  *   server's own guards are still what stop a repeat.
  * - **Disclosures**: a fragment naming something inside a `<details>` opens it.
@@ -76,16 +77,24 @@ export const uiScript = `(() => {
     // The face holds the label; the button already holds room for the pending one, and keeps its
     // width when the pending label is the shorter.
     const face = pressed.querySelector(":scope > span") ?? pressed;
-    pending.set(form, { pressed, face, html: face.innerHTML, width: pressed.style.minWidth });
+    const named = pressed.getAttribute("aria-label");
+    pending.set(form, { pressed, face, html: face.innerHTML, width: pressed.style.minWidth, named });
     pressed.style.minWidth = pressed.getBoundingClientRect().width + "px";
+    // A name that starts with what the face said starts with the pending label instead; one
+    // that doesn't, or a face with no words, is named by the pending label alone.
+    if (named !== null) {
+      const visible = (face.textContent ?? "").trim();
+      pressed.setAttribute("aria-label", visible !== "" && named.startsWith(visible) ? label + named.slice(visible.length) : label);
+    }
     face.textContent = label;
     pressed.setAttribute("aria-disabled", "true");
   });
   addEventListener("pageshow", (event) => {
     if (!event.persisted) return;
-    for (const { pressed, face, html, width } of pending.values()) {
+    for (const { pressed, face, html, width, named } of pending.values()) {
       face.innerHTML = html;
       pressed.style.minWidth = width;
+      if (named !== null) pressed.setAttribute("aria-label", named);
       pressed.removeAttribute("aria-disabled");
     }
     pending.clear();
