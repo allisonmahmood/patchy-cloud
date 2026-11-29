@@ -85,6 +85,8 @@ export interface Entry {
   closedEarly: boolean;
   readonly headers: ReadonlyArray<string>;
   readonly bodyKeys: ReadonlyArray<string>;
+  /** The model a body names, where it names one; Bedrock and Azure name theirs in the path. */
+  readonly model?: string;
 }
 
 export interface Fake {
@@ -944,7 +946,8 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             status: "held",
             closedEarly: false,
             headers: Object.keys(req.headers).sort(),
-            bodyKeys: Object.keys(body).sort()
+            bodyKeys: Object.keys(body).sort(),
+            ...(typeof body.model === "string" ? { model: body.model } : {})
           };
           entries.push(entry);
           open++;
