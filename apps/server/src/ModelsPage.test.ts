@@ -57,8 +57,10 @@ const ask = Effect.fn(function* (asker: Asker, method: "GET" | "POST", path: str
 });
 const read = (path: string) => ask({ cookie: owner }, "GET", path);
 
+/** The server with its company service beside it, for the people the test signs in as. */
 const manual = <A, E, R>(layer: Layer.Layer<A, E, R>) =>
-  layer.pipe(
+  Companies.layer.pipe(
+    Layer.provideMerge(layer),
     Layer.provideMerge(NodeCryptography.layer),
     // Pages answer forms with a redirect, which the test reads instead of following.
     Layer.provideMerge(Layer.succeed(FetchHttpClient.RequestInit)({ redirect: "manual" }))
