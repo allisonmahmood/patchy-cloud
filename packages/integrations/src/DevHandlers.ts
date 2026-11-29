@@ -1,4 +1,10 @@
-import { mapWireRows, type IntegrationWire, type RuntimeBodyLimitId } from "@patchy/api";
+import {
+  encodeRecent,
+  decodeRecent,
+  mapWireRows,
+  type IntegrationWire,
+  type RuntimeBodyLimitId
+} from "@patchy/api";
 import { Cryptography } from "@patchy/core";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
@@ -96,11 +102,7 @@ export const handlers = Effect.fn("Integrations.DevHandlers.handlers")(function*
             viewerId: binding.identity.user.id,
             connection: `${integration.wire.name}/${declaration.handle}`,
             operation: args.operation ?? wire.op,
-            summary:
-              row.recent
-                .parts(write)
-                .filter((part) => part !== null)
-                .join(" ") || wire.op
+            summary: decodeRecent(encodeRecent(row.recent.parts(write))) || wire.op
           });
           return answer;
         })

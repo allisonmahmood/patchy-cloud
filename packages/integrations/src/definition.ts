@@ -139,7 +139,7 @@ export const defineIntegration = <
   Dev,
   DevError,
   DevRequirements,
-  Extra extends object = {}
+  Extra extends object = object
 >(
   definition: {
     readonly name: Name;
@@ -172,5 +172,5 @@ export const defineIntegration = <
               : unknown;
           };
         }
-      : {})
+      : unknown)
 ) => definition;

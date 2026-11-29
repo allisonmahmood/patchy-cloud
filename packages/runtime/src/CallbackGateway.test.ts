@@ -796,7 +796,7 @@ it.layer(
       const log = yield* RuntimeLog.RuntimeLog;
       for (const scenario of ["before", "lost", "decided", "encoded", "recovery"] as const) {
         let correlationId = "";
-        const failure = new Runtime.SourceUnavailable({});
+        const failure = new Runtime.SourceUnavailable({ cause: "test failure" });
         const gateway = yield* CallbackGateway.make({
           "example.write": {
             kind: "integration",

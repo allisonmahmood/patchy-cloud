@@ -1,4 +1,4 @@
-import { pidgeonWire } from "@patchy/api";
+import { pidgeonWire, encodeRecent } from "@patchy/api";
 /**
  * The operations patch code calls on one Pidgeon inbox. Each is a request Patchy builds, with the
  * connection's inbox filled in, and a result decoded from Pidgeon's answer into the wire's fields
@@ -957,72 +957,6 @@ const text = (value: unknown, max = 128): string =>
   typeof value === "string" ? value.slice(0, max) : "";
 const addresses = (value: unknown): ReadonlyArray<string> =>
   Array.isArray(value) ? value.filter(Predicate.isString).map((item) => item.slice(0, 320)) : [];
-/** `head to a, b cc c`, cut to 500 characters with "+N more" for the recipients left out. */
-const withRecipients = (
-  head: string,
-  to: ReadonlyArray<string>,
-  cc: ReadonlyArray<string>
-): string => {
-  const parts = [
-    ...to.map((address, index) => `${index === 0 ? " to " : ", "}${address}`),
-    ...cc.map((address, index) => `${index === 0 ? " cc " : ", "}${address}`)
-  ];
-  let record = head.slice(0, MAX_RECORD);
-  for (const [index, part] of parts.entries()) {
-    const left = parts.length - index - 1;
-    if ((record + part + (left === 0 ? "" : ` +${left} more`)).length > MAX_RECORD)
-      return `${record} +${parts.length - index} more`;
-    record += part;
-  }
-  return record;
-};
-
-/**
- * How a call reads in recent calls: its operation and the ids it named; a send's subject and
- * recipients, a reply's message and CC, a triage's status or label. Never a body or search text.
- * It runs on arguments not yet checked, so it reads them defensively.
- */
-export const recorded = {
-  resource: (args: unknown): string | null => {
-    if (!Predicate.isObject(args) || !Predicate.isString(args.operation)) return null;
-    const input = Predicate.isObject(args.input) ? args.input : {};
-    const name = args.operation.slice(0, 40);
-    const id = text(input.id);
-    switch (name) {
-      case "messages.send": {
-        const subject = text(input.subject, 500);
-        return withRecipients(
-          `${name} “${subject.length > 150 ? `${subject.slice(0, 149)}…` : subject}”`,
-          addresses(input.to),
-          addresses(input.cc)
-        );
-      }
-      case "messages.reply":
-        return withRecipients(`${name} ${id}`, [], addresses(input.cc));
-      case "threads.update":
-        return `${name} ${id} ${text(input.status, 32)}`;
-      case "threads.label":
-      case "threads.unlabel":
-        return `${name} ${id} ${text(input.labelId)}`;
-      case "threads.list":
-        return Predicate.isString(input.labelId) ? `${name} label ${text(input.labelId)}` : name;
-      case "threads.get":
-      case "messages.get":
-        return `${name} ${id}`;
-      default:
-        return name;
-    }
-  },
-  rowCount: (value: unknown): number | null => {
-    if (!Predicate.isObject(value)) return null;
-    for (const key of ["threads", "messages", "hits", "labels"] as const) {
-      const items = value[key];
-      if (Array.isArray(items)) return items.length;
-    }
-    return null;
-  }
-};
-
 export type Connection = Extract<ConnectionStore.Connection, { readonly integration: "pidgeon" }>;
 export interface Sender {
   readonly call: (
@@ -1068,16 +1002,39 @@ const recent: Call.Recent = {
         name === "messages.send"
           ? `${name} “${subject.length > 150 ? `${subject.slice(0, 149)}…` : subject}”`
           : `${name} ${id}`;
-      const full = withRecipients(
-        head,
-        name === "messages.send" ? addresses(input.to) : [],
-        addresses(input.cc)
-      );
-      return [
-        name,
-        name === "messages.send" ? head.slice(name.length + 1) : id,
-        full.slice(head.length).trim()
+      const recipients = [
+        ...addresses(name === "messages.send" ? input.to : []).map((address, index) => ({
+          address,
+          first: index === 0,
+          group: "to"
+        })),
+        ...addresses(input.cc).map((address, index) => ({
+          address,
+          first: index === 0,
+          group: "cc"
+        }))
       ];
+      const parts = [name, name === "messages.send" ? head.slice(name.length + 1) : id];
+      let length = head.length;
+      for (const [index, recipient] of recipients.entries()) {
+        const separator = recipient.first ? ` ${recipient.group} ` : ", ";
+        const left = recipients.length - index - 1;
+        if (
+          length +
+            separator.length +
+            recipient.address.length +
+            (left === 0 ? 0 : ` +${left} more`.length) >
+          MAX_RECORD
+        ) {
+          parts.push(`+${recipients.length - index} more`);
+          break;
+        }
+        if (recipient.first) parts.push(recipient.group);
+        else parts[parts.length - 1] += ",";
+        parts.push(recipient.address);
+        length += separator.length + recipient.address.length;
+      }
+      return parts;
     }
     switch (name) {
       case "threads.update":
@@ -1094,7 +1051,14 @@ const recent: Call.Recent = {
         return [name];
     }
   },
-  rows: recorded.rowCount
+  rows: (value) => {
+    if (!Predicate.isObject(value)) return null;
+    for (const key of ["threads", "messages", "hits", "labels"] as const) {
+      const items = value[key];
+      if (Array.isArray(items)) return items.length;
+    }
+    return null;
+  }
 };
 class ChangeUnconfirmed extends Schema.TaggedError<ChangeUnconfirmed>()(
   "PidgeonChangeUnconfirmed",
@@ -1106,6 +1070,14 @@ class ChangeUnconfirmed extends Schema.TaggedError<ChangeUnconfirmed>()(
     return "Pidgeon didn't confirm the change; making it again is safe.";
   }
 }
+const encodeSimulated = {
+  "messages.send": Schema.encodeUnknownEffect(pidgeonWrites["messages.send"].output),
+  "messages.reply": Schema.encodeUnknownEffect(pidgeonWrites["messages.reply"].output),
+  "threads.update": Schema.encodeUnknownEffect(pidgeonWrites["threads.update"].output),
+  "threads.label": Schema.encodeUnknownEffect(pidgeonWrites["threads.label"].output),
+  "threads.unlabel": Schema.encodeUnknownEffect(pidgeonWrites["threads.unlabel"].output)
+};
+const decodeDevRead = Schema.decodeUnknownEffect(PidgeonDevRead, { onExcessProperty: "error" });
 const simulate = Effect.fn("Pidgeon.simulate")(function* (
   snapshot: PidgeonSnapshot,
   write: PidgeonWrite
@@ -1137,9 +1109,7 @@ const simulate = Effect.fn("Pidgeon.simulate")(function* (
                 ? snapshot.labels.filter((label) => label.id === write.input.labelId)
                 : []
           };
-  return yield* Schema.encodeEffect(
-    pidgeonWrites[write.operation].output as Schema.Codec<unknown, Json>
-  )(value);
+  return yield* encodeSimulated[write.operation](value);
 });
 export const operations: Call.Rows<
   typeof pidgeonWire,
@@ -1226,9 +1196,10 @@ export const devReads: {
   readonly [pidgeonWire.operations.read.op]: DevRead<Source.Source | Cryptography.Cryptography>;
 } = {
   "pidgeon.read": {
-    ...recorded,
+    resource: (args) => encodeRecent(recent.parts(args)),
+    rowCount: recent.rows,
     run: (target, args) =>
-      Schema.decodeUnknownEffect(PidgeonDevRead, { onExcessProperty: "error" })(args).pipe(
+      decodeDevRead(args).pipe(
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause })),
         Effect.flatMap((input) =>
           Call.run(callDefinition, "read", target, input, {

@@ -17,6 +17,20 @@ import * as Access from "./Access.js";
 import * as ConnectionStore from "./ConnectionStore.js";
 import { viewerRecheck, type Target } from "./definition.js";
 
+const isRemoved = Schema.is(Access.ConnectionRemoved);
+const encoders = new WeakMap<
+  WireCodec,
+  (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>
+>();
+const encoder = (output: WireCodec) => {
+  let encode = encoders.get(output);
+  if (encode === undefined) {
+    encode = Schema.encodeUnknownEffect(output);
+    encoders.set(output, encode);
+  }
+  return encode;
+};
+
 export interface CallContext {
   readonly companyId: string;
   readonly patchId: string | null;
@@ -164,9 +178,7 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
         ConnectionStorageFailed: (cause) => Effect.fail(new Runtime.SourceUnavailable({ cause }))
       }),
       Effect.mapError((error) =>
-        Schema.is(Access.ConnectionRemoved)(error)
-          ? error
-          : new Runtime.SourceUnavailable({ cause: error })
+        isRemoved(error) ? error : new Runtime.SourceUnavailable({ cause: error })
       )
     );
     if (
@@ -228,7 +240,7 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
       row.run(held, input, context, planned as Plan).pipe(
         Effect.mapError(row.failure),
         Effect.flatMap((value) =>
-          Schema.encodeUnknownEffect(row.output)(value).pipe(
+          encoder(row.output)(value).pipe(
             Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
           )
         )

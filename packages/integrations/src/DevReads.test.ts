@@ -1,4 +1,4 @@
-import { liveDevRows } from "@patchy/api";
+import { liveDevRows, encodeRecent } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
 // @effect-diagnostics nodeBuiltinImport:off -- A stub answers on a real socket, as a proxy would.
 import { createHash } from "node:crypto";
@@ -1121,7 +1121,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             patchId: null,
             versionId: null,
             op: "pidgeon.read",
-            resource: "threads.get thr_1",
+            resource: encodeRecent(["threads.get", "thr_1"]),
             connectionId: support.id,
             outcome: "success",
             rowCount: 2
@@ -1135,7 +1135,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           assert.deepInclude(failure, { code: "not_found", operation: "pidgeon.read" });
           assert.isTrue(isPatchyError(decodeError(failure), "not_found", "pidgeon"));
           assert.deepInclude((yield* devCalls)[0], {
-            resource: "messages.get msg_held",
+            resource: encodeRecent(["messages.get", "msg_held"]),
             outcomeCode: "not_found"
           });
         }),
@@ -1230,6 +1230,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             ]
           );
           assert.deepStrictEqual(simulated[0], {
+            integration: "pidgeon",
             viewerId: owner.user.id,
             connection: "pidgeon/support",
             operation: "messages.send",
