@@ -539,7 +539,10 @@ export interface ProviderInput {
   readonly userId: string;
   readonly provider: Models.Provider;
   readonly handle?: string;
-  /** Its key; for Bedrock, its three values as `Models.bedrockCredentials` seals them. */
+  /**
+   * Its key; for Azure OpenAI, its resource's name and key as `Models.azureCredentials` seals
+   * them, and for Bedrock, its three values as `Models.bedrockCredentials` does.
+   */
   readonly credentials: Redacted.Redacted<string>;
 }
 /** A role an admin makes from its provider: its handle and kind never change. */
@@ -557,8 +560,8 @@ export type ModelsChange =
   /** Either; pausing a provider stops every role on it, and resuming starts them again. */
   | { readonly kind: "pause" | "resume" | "delete" }
   /**
-   * A provider's new key, in the same form as on connect (Bedrock's region with it); a paused
-   * provider stays paused.
+   * A provider's new key, in the same form as on connect (Azure OpenAI's resource name or
+   * Bedrock's region with it); a paused provider stays paused.
    */
   | { readonly kind: "replaceKey"; readonly credentials: Redacted.Redacted<string> }
   /**
