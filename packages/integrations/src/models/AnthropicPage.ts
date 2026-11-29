@@ -39,6 +39,5 @@ export const page: ProviderPage.ProviderPage = {
     checks: false
   },
   credentials: (form) => Redacted.make((form.key ?? "").trim()),
-  refusedAt: "key",
   model: { label: "Model" }
 };

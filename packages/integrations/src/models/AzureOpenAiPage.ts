@@ -54,7 +54,6 @@ export const page: ProviderPage.ProviderPage = {
       resource: (form.resource ?? "").trim(),
       key: (form.key ?? "").trim()
     }),
-  refusedAt: "resource",
   // Its decisions guide supports gpt-6-luna deployments only, which a deployment's name can't show.
   model: {
     label: "Deployment",

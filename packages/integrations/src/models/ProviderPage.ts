@@ -5,6 +5,7 @@ import * as View from "../ConnectionsView.js";
 import type * as Fields from "../Fields.js";
 import * as AnthropicPage from "./AnthropicPage.js";
 import * as AzureOpenAiPage from "./AzureOpenAiPage.js";
+import * as BedrockPage from "./BedrockPage.js";
 import * as Models from "./Models.js";
 import * as OpenAiPage from "./OpenAiPage.js";
 
@@ -23,11 +24,10 @@ export interface ProviderPage {
   readonly connect: ConnectFrame.ConnectSpec;
   /**
    * Its connect fields as the credentials the store seals, whatever was typed: the store is what
-   * refuses ones the provider doesn't take, so a typo reads as a refusal, never a failure.
+   * refuses ones the provider doesn't take, naming the value at fault, which is a field's name, so
+   * a typo reads under its field, never as a failure.
    */
   readonly credentials: (form: Fields.Submitted) => Redacted.Redacted<string>;
-  /** The field the store's refusal of its credentials reads under. */
-  readonly refusedAt: View.Field;
   /** What a role's model is called on it, and what a kind of role there takes, where it says. */
   readonly model: { readonly label: string; readonly hint?: string };
 }
@@ -35,7 +35,8 @@ export interface ProviderPage {
 export const pages: { readonly [P in Models.Provider]: ProviderPage } = {
   openai: OpenAiPage.page,
   anthropic: AnthropicPage.page,
-  "azure-openai": AzureOpenAiPage.page
+  "azure-openai": AzureOpenAiPage.page,
+  bedrock: BedrockPage.page
 };
 
 /** Models as the Integrations catalogue offers it to admins: Connect opens its own page. */

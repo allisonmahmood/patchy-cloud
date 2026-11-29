@@ -434,20 +434,30 @@ export class InvalidModelId extends Schema.TaggedError<InvalidModelId>()("Invali
   }
 }
 /**
- * Credentials a provider doesn't take, refused before anything is kept or sent: an Azure OpenAI
- * resource named other than Azure names one, a host typed in its place, or a key no header can
- * carry, such as none, or one with a space.
+ * Credentials a provider doesn't take, refused before anything is kept or sent (`form`): a key no
+ * request header can carry, such as none or one with a space; an Azure OpenAI resource named other
+ * than Azure names one, or a host typed in its place; for Amazon Bedrock, anything but a region in
+ * AWS's form, an access key id and a secret access key. Or, for Bedrock, a temporary key from AWS
+ * STS rather than a long-term one (`temporary`). `value` is the one at fault, for its field.
  */
 export class InvalidProviderCredentials extends Schema.TaggedError<InvalidProviderCredentials>()(
   "InvalidProviderCredentials",
-  { provider: Models.Provider }
+  {
+    provider: Models.Provider,
+    reason: Schema.Literals(["form", "temporary"]),
+    value: Schema.Literals(["key", "resource", "region", "accessKeyId", "secretAccessKey"])
+  }
 ) {
   readonly code = "invalid_credentials";
   readonly status = 400;
   override get message() {
-    return this.provider === "azure-openai"
-      ? "Give the Azure OpenAI resource's name, as in https://<name>.openai.azure.com: 2 to 64 letters, digits and hyphens, starting and ending with a letter or digit, never a host. Then one of the resource's keys, with no spaces."
-      : "Paste the key as the provider shows it: up to 512 characters, with no spaces.";
+    if (this.provider === "azure-openai")
+      return "Give the Azure OpenAI resource's name, as in https://<name>.openai.azure.com: 2 to 64 letters, digits and hyphens, starting and ending with a letter or digit, never a host. Then one of the resource's keys, with no spaces.";
+    if (this.provider !== "bedrock")
+      return "Paste the key as the provider shows it: up to 512 characters, with no spaces.";
+    return this.reason === "temporary"
+      ? "Amazon Bedrock needs an IAM user's long-term access key, whose id starts with AKIA. This one starts with ASIA, a temporary key from AWS STS, which needs a session token Patchy doesn't take."
+      : "Amazon Bedrock takes an AWS region code such as us-east-1, never a host, and an IAM user's access key id and secret access key.";
   }
 }
 /** A role of a kind its provider serves none of, such as a decision role on Anthropic. */
@@ -553,6 +563,10 @@ export interface ProviderInput {
   readonly userId: string;
   readonly provider: Models.Provider;
   readonly handle?: string;
+  /**
+   * Its key; for Azure OpenAI, its resource's name and key as `Models.azureCredentials` seals
+   * them, and for Bedrock, its three values as `Models.bedrockCredentials` does.
+   */
   readonly credentials: Redacted.Redacted<string>;
 }
 /** A role an admin makes from its provider: its handle and kind never change. */
@@ -572,7 +586,10 @@ export interface RoleInput {
 export type ModelsChange =
   /** Either; pausing a provider stops every role on it, and resuming starts them again. */
   | { readonly kind: "pause" | "resume" | "delete" }
-  /** A provider's new key; a paused provider stays paused. */
+  /**
+   * A provider's new key, in the same form as on connect (Azure OpenAI's resource name or
+   * Bedrock's region with it); a paused provider stays paused.
+   */
   | { readonly kind: "replaceKey"; readonly credentials: Redacted.Redacted<string> }
   /**
    * A role's provider and model; patches that declare it follow from their next call. Refused
@@ -815,7 +832,10 @@ export class ConnectionStore extends Context.Service<
         readonly key: boolean;
       } & ModelBuilder
     ) => Effect.Effect<ModelCall, ConnectionError>;
-    /** Keeps a provider's key, sealed as every connection's credentials are. Nothing is called. */
+    /**
+     * Keeps a provider's key, sealed as every connection's credentials are, once they are in its
+     * provider's form (`Models.credentialsProblem`). Nothing is called.
+     */
     readonly connectProvider: (
       input: ProviderInput,
       report?: ModelsReport

@@ -35,6 +35,7 @@ export * as GithubConnection from "./github/Connection.js";
 export * as GithubOperations from "./github/Operations.js";
 export * as Models from "./models/Models.js";
 export * as ModelsSource from "./models/Source.js";
+export * as ModelsBedrock from "./models/Bedrock.js";
 export * as ModelsAdmission from "./models/Admission.js";
 export * as ModelsOperations from "./models/Operations.js";
 export * as ModelsDevCalls from "./models/DevCalls.js";

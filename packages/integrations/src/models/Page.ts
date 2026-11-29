@@ -84,10 +84,13 @@ const fieldOf = (code: string | undefined): View.Field | undefined =>
           : code === "invalid_connection_audience"
             ? "audience"
             : undefined;
-/** A store refusal as the page shows it, at its field where it has one. */
+/**
+ * A store refusal as the page shows it, at its field where it has one: credentials at the value
+ * the store found at fault, which each provider's form names a field after.
+ */
 const refusal = (error: ConnectionStore.ConnectionError): View.Notice => {
   const notice = ConnectionPage.refusal(error);
-  const field = fieldOf(notice.code);
+  const field = error._tag === "InvalidProviderCredentials" ? error.value : fieldOf(notice.code);
   return field === undefined ? notice : { ...notice, field };
 };
 
@@ -368,17 +371,8 @@ const connect = Effect.fn("ModelsPage.connect")(function* (
     );
     return landed("connect", idFor("provider", connected.id));
   }).pipe(
-    Effect.catch((error) => {
-      const notice = ConnectionPage.refusal(error);
-      // A key or resource the store refused reads under its field, a name under Name.
-      const field =
-        notice.code === "invalid_credentials"
-          ? words.refusedAt
-          : fieldOf(notice.code) === "handle"
-            ? ("handle" as const)
-            : undefined;
-      return refused(field === undefined ? notice : { ...notice, field });
-    })
+    // A value the store refused reads under its field, a name under Name.
+    Effect.catch((error) => refused(refusal(error)))
   );
 });
 

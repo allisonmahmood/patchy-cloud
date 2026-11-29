@@ -152,6 +152,8 @@ export type Field =
   | "username"
   | "password"
   | "resource"
+  | "accessKeyId"
+  | "secretAccessKey"
   | "model"
   | "kind"
   | "audience";

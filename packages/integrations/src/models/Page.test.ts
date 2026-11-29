@@ -184,6 +184,52 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
   );
 
   it.effect(
+    "connects Amazon Bedrock by region and access key, each refusal under the value at fault",
+    () =>
+      Effect.gen(function* () {
+        const owner = yield* Pages.createCompany("models-page-bedrock");
+        const form = yield* Pages.read(connectPath("bedrock"), owner.user);
+        assert.include(form.html, "Connect Amazon Bedrock");
+        assert.include(form.html, "bedrock:InvokeModel");
+        assert.include(form.html, "the account's default project");
+        assert.include(form.html, "An AWS budget only alerts");
+        for (const id of [
+          "connection-region",
+          "connection-accessKeyId",
+          "connection-secretAccessKey"
+        ])
+          assert.include(form.html, `id="${id}"`);
+        const values = {
+          region: "eu-west-1",
+          accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+          secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+        };
+        for (const [field, fields] of [
+          ["region", { ...values, region: "bedrock-runtime.eu-west-1.amazonaws.com" }],
+          ["accessKeyId", { ...values, accessKeyId: "ASIAIOSFODNN7EXAMPLE" }],
+          ["accessKeyId", { ...values, accessKeyId: "AKIA" }],
+          ["secretAccessKey", { ...values, secretAccessKey: " " }]
+        ] as const) {
+          const refused = yield* Pages.send(connectPath("bedrock"), Pages.post(owner.user, fields));
+          assert.strictEqual(refused.status, 400, field);
+          const html = yield* Effect.promise(() => refused.text());
+          assert.include(html, `id="connection-${field}-error"`, field);
+          assert.notInclude(html, values.secretAccessKey);
+        }
+        assert.lengthOf(yield* providersOf(owner), 0);
+        yield* connect(owner, "bedrock", values);
+        const page = yield* Pages.read(models, owner.user);
+        assert.include(page.html, '<span class="row-name">Amazon Bedrock</span>');
+        assert.notInclude(page.html, values.secretAccessKey);
+        // Bedrock serves text roles alone.
+        const [bedrock] = yield* providersOf(owner);
+        const offered = yield* Pages.read(record(bedrock!.id, "add-role"), owner.user);
+        assert.include(offered.html, 'value="text"');
+        assert.notInclude(offered.html, 'value="decision"');
+      })
+  );
+
+  it.effect(
     "adds roles of the kinds a provider serves with their audience and guests, and edits one past a warning",
     () =>
       Effect.gen(function* () {

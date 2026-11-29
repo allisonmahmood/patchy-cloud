@@ -38,7 +38,6 @@ export const page: ProviderPage.ProviderPage = {
     checks: false
   },
   credentials: (form) => Redacted.make((form.key ?? "").trim()),
-  refusedAt: "key",
   // OpenAI's Decisions guide: "gpt-6-luna is the only currently supported model."
   model: { label: "Model", hint: "A decision role takes gpt-6-luna." }
 };
