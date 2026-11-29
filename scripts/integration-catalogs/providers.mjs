@@ -26,7 +26,7 @@ export const renderProviders = (entries) => {
   files.set(
     "packages/integrations/src/DiscoveryCatalog.ts",
     header +
-      `${imports}\nexport const deadlineIds = {${entries.map((e) => `${e.name}: ${e.symbol}.discoveryDeadlineId`).join(", ")}} as const;\nexport const devSharedAccess: Readonly<Record<string,boolean>> = {${entries.map((e) => `${e.name}: ${e.symbol}.devSharedAccess`).join(", ")}};\n`
+      `${imports}\nexport const deadlineIds = {${entries.map((e) => `${e.name}: ${e.symbol}.discoveryDeadlineId`).join(", ")}} as const;\n`
   );
   files.set(
     "packages/integrations/src/RuntimeCatalog.ts",

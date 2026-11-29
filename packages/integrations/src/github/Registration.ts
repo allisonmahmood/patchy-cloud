@@ -39,6 +39,7 @@ export const discoveryDeadlineId = "integration.deadline" as const;
 import type * as ConnectionModule from "./Connection.js";
 import type * as Access from "./Access.js";
 import type * as Source from "./Source.js";
+import type * as Facets from "../IntegrationFacets.js";
 export type ConnectionError =
   ConnectionModule.ConnectError | Access.CheckError | Source.UserError | Source.SignInFailed;
 
@@ -56,4 +57,8 @@ export const columns = (sql: SqlClient.SqlClient): Statement.Fragment => sql`,
    AND i.installation_id = (connections.display->>'installationId')::bigint) AS "suspendedAt"`;
 
 /** Preserve this provider's released dev-door refusal wording. */
-export const devSharedAccess = true;
+
+export type Facet = Facets.Satisfies<
+  Facets.Registration<"github">,
+  typeof import("./Registration.js")
+>;

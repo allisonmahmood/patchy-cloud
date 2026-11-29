@@ -31,6 +31,7 @@ export const SnapshotDetail = Schema.Struct({
 export const discoveryDeadlineId = "imap.test.deadline" as const;
 
 import * as Source from "./Source.js";
+import type * as Facets from "../IntegrationFacets.js";
 export type ConnectionError = Source.InspectError | Source.ConnectionPaused;
 
 export const credentialsReady = (connection: typeof Connection.Type) =>
@@ -51,4 +52,8 @@ export const describeDetail = (
 export const columns: (sql: SqlClient.SqlClient) => Statement.Fragment = (sql) => sql``;
 
 /** Preserve this provider's released dev-door refusal wording. */
-export const devSharedAccess = true;
+
+export type Facet = Facets.Satisfies<
+  Facets.Registration<"imap">,
+  typeof import("./Registration.js")
+>;

@@ -1,4 +1,3 @@
-import { devSharedAccess } from "./DiscoveryCatalog.js";
 import * as ImapSessions from "./imap/Sessions.js";
 import * as ImapOperations from "./imap/Operations.js";
 import {
@@ -60,29 +59,6 @@ export class KeyRefused extends Schema.TaggedError<KeyRefused>()("DevReadKeyRefu
   readonly status = 401;
   override get message() {
     return "This machine's key stopped working while the read waited: it expired or was revoked, or its person was deactivated. Run `patchy login`, then `patchy dev stop` and `patchy dev`.";
-  }
-}
-
-/** No such connection in the token's company; another company's answers the same. */
-export class ConnectionNotFound extends Schema.TaggedError<ConnectionNotFound>()(
-  "DevReadConnectionNotFound",
-  { connection: Schema.String, cause: ConnectionStore.ConnectionNotFound }
-) {
-  readonly code = "access_denied" as const;
-  readonly status = 403;
-  override get message() {
-    return `Your company has no connection ${this.connection} by the id this repo was generated with. Restart \`patchy dev\` to pick up connection changes.`;
-  }
-}
-
-export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConnected>()(
-  "DevReadConnectionNotConnected",
-  { connection: Schema.String, cause: ConnectionStore.ConnectionNotConnected }
-) {
-  readonly code = "access_denied" as const;
-  readonly status = 403;
-  override get message() {
-    return `The connection ${this.connection} is paused. Ask a company administrator to resume it at /settings/integrations.`;
   }
 }
 
@@ -148,7 +124,6 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
         | ((
             target: Target<
               | KeyRefused
-              | Runtime.AccessDenied
               | Runtime.SourceUnavailable
               | Access.ConnectionRemoved
               | Access.OwnerCannotUse
@@ -171,13 +146,11 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       const identity = yield* CurrentIdentity;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const integration = call.op.slice(0, call.op.indexOf("."));
-      const named = `${integration}/${call.connection.handle}`;
       const fields = {
         label: integrationLabels[call.op] ?? integration,
         alias: call.connection.handle,
         door: "dev" as const
       };
-      const sharedAccess = devSharedAccess[integration] ?? false;
       const access = integrationRows.find((row) => row.op === call.op)?.access ?? "read";
       const wait = { milliseconds: 0 };
       // Attribute the call only to a connection of the token's company: another company's id is
@@ -240,7 +213,6 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
           ): Effect.Effect<
             void,
             | KeyRefused
-            | Runtime.AccessDenied
             | Runtime.SourceUnavailable
             | Access.ConnectionRemoved
             | Access.OwnerCannotUse
@@ -251,17 +223,12 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             current.value.machine.id === identity.machine.id
               ? connections.canUse(identity.company.id, call.connection.id, identity.user.id).pipe(
                   Effect.mapError((cause) =>
-                    sharedAccess && cause._tag === "ConnectionNotFound"
+                    cause._tag === "ConnectionNotFound"
                       ? new Access.ConnectionRemoved(fields)
                       : new Runtime.SourceUnavailable({ cause })
                   ),
-                  Effect.flatMap(
-                    (allowed): Effect.Effect<void, Runtime.AccessDenied | Access.OwnerCannotUse> =>
-                      allowed
-                        ? Effect.void
-                        : sharedAccess
-                          ? Effect.fail(new Access.OwnerCannotUse(fields))
-                          : Effect.fail(new Runtime.AccessDenied({}))
+                  Effect.flatMap((allowed) =>
+                    allowed ? Effect.void : Effect.fail(new Access.OwnerCannotUse(fields))
                   )
                 )
               : Effect.fail(new KeyRefused({}))
@@ -295,18 +262,8 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
           .pipe(
             Effect.provide(integrationContext),
             Effect.catchTags({
-              ConnectionNotFound: (cause) =>
-                Effect.fail(
-                  sharedAccess
-                    ? new Access.ConnectionRemoved(fields)
-                    : new ConnectionNotFound({ connection: named, cause })
-                ),
-              ConnectionNotConnected: (cause) =>
-                Effect.fail(
-                  sharedAccess
-                    ? new Access.ConnectionPaused(fields)
-                    : new ConnectionNotConnected({ connection: named, cause })
-                )
+              ConnectionNotFound: () => Effect.fail(new Access.ConnectionRemoved(fields)),
+              ConnectionNotConnected: () => Effect.fail(new Access.ConnectionPaused(fields))
             })
           );
       }).pipe(

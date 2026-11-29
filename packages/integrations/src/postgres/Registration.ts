@@ -33,6 +33,7 @@ export const SnapshotDetail = Schema.Struct({
 export const discoveryDeadlineId = "integration.deadline" as const;
 
 import type * as Source from "./Source.js";
+import type * as Facets from "../IntegrationFacets.js";
 export type ConnectionError = Source.SourceError;
 
 export const credentialsReady: (connection: typeof Connection.Type) => Effect.Effect<void> = () =>
@@ -45,4 +46,8 @@ export const describeDetail = (
 export const columns: (sql: SqlClient.SqlClient) => Statement.Fragment = (sql) => sql``;
 
 /** Preserve this provider's released dev-door refusal wording. */
-export const devSharedAccess = false;
+
+export type Facet = Facets.Satisfies<
+  Facets.Registration<"postgres">,
+  typeof import("./Registration.js")
+>;

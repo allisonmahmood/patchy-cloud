@@ -15,12 +15,3 @@ export const deadlineIds = {
   github: Github.discoveryDeadlineId,
   notion: Notion.discoveryDeadlineId
 } as const;
-export const devSharedAccess: Readonly<Record<string, boolean>> = {
-  postgres: Postgres.devSharedAccess,
-  posthog: PostHog.devSharedAccess,
-  pidgeon: Pidgeon.devSharedAccess,
-  attio: Attio.devSharedAccess,
-  imap: Imap.devSharedAccess,
-  github: Github.devSharedAccess,
-  notion: Notion.devSharedAccess
-};

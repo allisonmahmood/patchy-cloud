@@ -32,6 +32,7 @@ export const SnapshotDetail = Schema.Struct({
 export const discoveryDeadlineId = "notion.discovery.deadline" as const;
 
 import type * as Source from "./Source.js";
+import type * as Facets from "../IntegrationFacets.js";
 export type ConnectionError = Source.Refusal;
 
 export const credentialsReady: (connection: typeof Connection.Type) => Effect.Effect<void> = () =>
@@ -44,4 +45,8 @@ export const describeDetail = (
 export const columns: (sql: SqlClient.SqlClient) => Statement.Fragment = (sql) => sql``;
 
 /** Preserve this provider's released dev-door refusal wording. */
-export const devSharedAccess = true;
+
+export type Facet = Facets.Satisfies<
+  Facets.Registration<"notion">,
+  typeof import("./Registration.js")
+>;
