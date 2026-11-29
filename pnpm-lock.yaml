@@ -11,15 +11,15 @@ catalogs:
       version: 8.1.1
 
 overrides:
-  effect: 4.1.4
-  '@effect/ai-amazon-bedrock': 4.1.4
-  '@effect/ai-anthropic': 4.1.4
-  '@effect/ai-openai': 4.1.4
-  '@effect/ai-openai-compat': 4.1.4
-  '@effect/platform-node': 4.1.4
-  '@effect/sql-pg': 4.1.4
-  '@effect/sql-pglite': 4.1.4
-  '@effect/vitest': 4.1.4
+  effect: 4.1.7
+  '@effect/ai-amazon-bedrock': 4.1.7
+  '@effect/ai-anthropic': 4.1.7
+  '@effect/ai-openai': 4.1.7
+  '@effect/ai-openai-compat': 4.1.7
+  '@effect/platform-node': 4.1.7
+  '@effect/sql-pg': 4.1.7
+  '@effect/sql-pglite': 4.1.7
+  '@effect/vitest': 4.1.7
   '@effect/tsgo': 0.68.1
 
 patchedDependencies:
@@ -34,17 +34,17 @@ importers:
         specifier: 8.1.2
         version: 8.1.2
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/sql-pg':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@effect/tsgo':
         specifier: 0.68.1
         version: 0.68.1
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@oxlint/plugins':
         specifier: 1.93.0
         version: 1.93.0
@@ -64,8 +64,8 @@ importers:
         specifier: runtime:1.4.4
         version: runtime:1.4.4
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
       embedded-postgres:
         specifier: 18.6.0-beta.19
         version: 18.6.0-beta.19
@@ -134,8 +134,8 @@ importers:
   apps/server:
     dependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../../packages/analytics
@@ -194,12 +194,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -207,15 +207,15 @@ importers:
   packages/analytics:
     dependencies:
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
       posthog-node:
         specifier: ^5.69.0
         version: 5.69.0
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -226,8 +226,8 @@ importers:
         specifier: workspace:*
         version: link:../limits
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
 
   packages/auth:
     dependencies:
@@ -253,15 +253,15 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       tough-cookie:
         specifier: ^6.1.0
         version: 6.1.0
@@ -290,15 +290,15 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -306,14 +306,14 @@ importers:
   packages/company-database:
     dependencies:
       '@effect/sql-pg':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@effect/sql-pglite':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@electric-sql/pglite':
-        specifier: 0.5.16
-        version: 0.5.16
+        specifier: 0.5.17
+        version: 0.5.17
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../analytics
@@ -330,15 +330,15 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -349,15 +349,15 @@ importers:
         specifier: ^3.1167.0
         version: 3.1167.0
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -371,8 +371,8 @@ importers:
         specifier: ^3.2.1
         version: 3.2.1
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
       parse5:
         specifier: 'catalog:'
         version: 8.1.1
@@ -393,8 +393,8 @@ importers:
         specifier: ^3.1167.0
         version: 3.1167.0
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../analytics
@@ -414,15 +414,15 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
       workerd:
         specifier: 1.20261112.1
         version: 1.20261112.1
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       es-module-lexer:
         specifier: 3.0.4
         version: 3.0.4
@@ -451,15 +451,15 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -467,20 +467,20 @@ importers:
   packages/integrations:
     dependencies:
       '@effect/ai-amazon-bedrock':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@effect/ai-anthropic':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@effect/ai-openai':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@effect/ai-openai-compat':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@electric-sql/pglite':
-        specifier: 0.5.16
-        version: 0.5.16
+        specifier: 0.5.17
+        version: 0.5.17
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../analytics
@@ -503,8 +503,8 @@ importers:
         specifier: workspace:*
         version: link:../runtime
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
       imapflow:
         specifier: 2.11.0
         version: 2.11.0
@@ -513,11 +513,11 @@ importers:
         version: 8.23.1
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@patchy/sql':
         specifier: workspace:*
         version: link:../sql
@@ -534,12 +534,12 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -577,15 +577,15 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@patchy/company-database':
         specifier: workspace:*
         version: link:../company-database
@@ -644,12 +644,12 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@patchy/auth':
         specifier: workspace:*
         version: link:../auth
@@ -660,8 +660,8 @@ importers:
   packages/patchy:
     dependencies:
       '@electric-sql/pglite':
-        specifier: 0.5.16
-        version: 0.5.16
+        specifier: 0.5.17
+        version: 0.5.17
       '@preact/signals':
         specifier: 2.11.4
         version: 2.11.4(preact@11.2.0)
@@ -679,14 +679,14 @@ importers:
         specifier: 8.1.2
         version: 8.1.2
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/sql-pglite':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../analytics
@@ -742,8 +742,8 @@ importers:
         specifier: ^3.2.1
         version: 3.2.1
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
       ignore:
         specifier: ^7.0.11
         version: 7.0.14
@@ -805,15 +805,15 @@ importers:
         specifier: workspace:*
         version: link:../runtime
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@patchy/company-database':
         specifier: workspace:*
         version: link:../company-database
@@ -848,15 +848,15 @@ importers:
         specifier: workspace:*
         version: link:../runtime
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@patchy/auth':
         specifier: workspace:*
         version: link:../auth
@@ -870,11 +870,11 @@ importers:
   packages/runtime:
     dependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/sql-pg':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../analytics
@@ -894,12 +894,12 @@ importers:
         specifier: workspace:*
         version: link:../sql
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@patchy/companies':
         specifier: workspace:*
         version: link:../companies
@@ -931,15 +931,15 @@ importers:
         specifier: workspace:*
         version: link:../patches
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@patchy/analytics':
         specifier: workspace:*
         version: link:../analytics
@@ -974,15 +974,15 @@ importers:
         specifier: workspace:*
         version: link:../patches
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       '@patchy/company-database':
         specifier: workspace:*
         version: link:../company-database
@@ -1005,15 +1005,15 @@ importers:
   packages/sql:
     dependencies:
       '@effect/sql-pg':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -1021,8 +1021,8 @@ importers:
   scripts/dev:
     dependencies:
       '@effect/platform-node':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(redis@6.2.1)
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(redis@6.2.1)
       '@patchy/auth':
         specifier: workspace:*
         version: link:../../packages/auth
@@ -1060,8 +1060,8 @@ importers:
         specifier: ^1.65.0
         version: 1.65.0
       effect:
-        specifier: 4.1.4
-        version: 4.1.4
+        specifier: 4.1.7
+        version: 4.1.7
       embedded-postgres:
         specifier: 18.6.0-beta.19
         version: 18.6.0-beta.19
@@ -1070,8 +1070,8 @@ importers:
         version: 2.11.0
     devDependencies:
       '@effect/vitest':
-        specifier: 4.1.4
-        version: 4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
+        specifier: 4.1.7
+        version: 4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))
       vitest:
         specifier: ^5.1.0
         version: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
@@ -1230,48 +1230,48 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@effect/ai-amazon-bedrock@4.1.4':
-    resolution: {integrity: sha512-B1t8Gc+ynL1XZ2zILlyXi9SNtVBSCgRR9M9r8qpYhM36ucoPViRB6b9necSbrUeXXFCKMbjBdI93yeO+ao9gBw==}
+  '@effect/ai-amazon-bedrock@4.1.7':
+    resolution: {integrity: sha512-2IB5HAd5awQdHpNhhjIKFTxL0YKd0IFgc4UhLvVg4slcZRJ0Im18zpekK8Iy14QlOiXzPdcBL41xwY40Q6c6CA==}
     peerDependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/ai-anthropic@4.1.4':
-    resolution: {integrity: sha512-VDcsyL3k76HhF7YqH8z0gQ0bUybX4ti5RHv3JadDXZvEgNpvUT3p4YBssvKR2HAGa7NXr9yfmFedRilhQM7tdQ==}
+  '@effect/ai-anthropic@4.1.7':
+    resolution: {integrity: sha512-odUQu7hztoh0vY0towxMI9nX9VroJUQf0nKtHVdXPMFatctr2k4mF2D0kyBhXKh3RoV0fpSDK2bwFUYJjFYVyQ==}
     peerDependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/ai-openai-compat@4.1.4':
-    resolution: {integrity: sha512-Rmb6tcV/5zv7PFHvZt08eSqSI5G8JyEGOBeIwyKKz1mBes9WAgeYv7Kplzy5rBSWH1LtUA4CIuREzS7ovXDhRw==}
+  '@effect/ai-openai-compat@4.1.7':
+    resolution: {integrity: sha512-wsnzIC0KwTC8QP3kaqawEylbggOj8cmIdKTz0RoAbdWatLFZ8fb9tyr7JR3xvTpFcBQdMPmZxb5tTm3Icqw/Dg==}
     peerDependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/ai-openai@4.1.4':
-    resolution: {integrity: sha512-xodZLHmt1N7Ziw94jr0nTfG/fgyMZioYKS85fyy2L1kscNurWGllaDaTQyHUSYd8wghqMoc8vV3XPei0+c9NIQ==}
+  '@effect/ai-openai@4.1.7':
+    resolution: {integrity: sha512-SJ58q25RMTMSG8hQZ4G/nZ9f/2ap8LONo1H1tPEAusXFcebCXbHF47Zm5lvUY6tFRYWrlAaJTWmt/zJ3L0IwxA==}
     peerDependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/platform-node-shared@4.1.4':
-    resolution: {integrity: sha512-DWdfphHGOFJNj/mYadgpT3jIm8aRXDcPrQiGXFBH4p2H4XmA7iYMrPsI8NxVgZ7kNX0q1+FGJZJama0tINHRAg==}
+  '@effect/platform-node-shared@4.1.7':
+    resolution: {integrity: sha512-EDnlB5zL6EW0ahVAeQAUtpuMHc/0yruMLKBsX3nC4Zn3PuG4McWv2A6Rvdk2OUSFM/OFTCclt3sKWNCvk3pEUw==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/platform-node@4.1.4':
-    resolution: {integrity: sha512-h7QExTPq/RfYtHP/8tMlgfBvqYsuJKhxfkU6w0+NaF/ihqQ8Y3GH9t28ltupQjoqMM7P6W5gy8rOji7F0qVrmg==}
+  '@effect/platform-node@4.1.7':
+    resolution: {integrity: sha512-+hWmfkd5QtfeDKdCnyf+Vs/XK6lnNCfwXWMXWb6YOAyhAQC6qBvHNR5Tx6Lkk8l33eL8xAalHexXF64jL8ABiQ==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
-      effect: 4.1.4
+      effect: 4.1.7
       redis: '>=5.1.0 <7.0.0'
 
-  '@effect/sql-pg@4.1.4':
-    resolution: {integrity: sha512-DHsmpIfJeCYiJVk3JwMQFAWaQAmKV/elUbBCjHFP7qeZtJ8dViUV/y/AHdUaZ+OmMwtr8J7ZXA7AlsKZ9hPiQA==}
+  '@effect/sql-pg@4.1.7':
+    resolution: {integrity: sha512-rVt9TItjhfxC7IURYpSD7J9tq4Ylvd2WgJO5zqMecnps4TgFjsUIAg+/T87dwLjV0nLlhKexlfpRAxrOEt4jhg==}
     peerDependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/sql-pglite@4.1.4':
-    resolution: {integrity: sha512-tkQjtcNLjdBlhdlPbEjtEDZ8EKVprecNarBs6J/4FsFJDOmxPSYprKGlFT2R1awAEPgLpPOjjQ5B6S96xnQtqw==}
+  '@effect/sql-pglite@4.1.7':
+    resolution: {integrity: sha512-k68BCOvk3hIlxBELo/ecnWYmZsaaUqRapL/XR26jOjiDO7hcYe51hNALerr7XYPl6JR634J+4Pw80xShrLbPRg==}
     peerDependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
   '@effect/tsgo-darwin-arm64@0.68.1':
     resolution: {integrity: sha512-G1jbH4HY07ZmiaZDeDshbIbl1Uqk5xPe5he0xYlOsoostQo94ockJQ5NpGRzSzMCMyypXRw91JYMcLWkFjv8Xw==}
@@ -1312,14 +1312,14 @@ packages:
     resolution: {integrity: sha512-/5zgc4EzB3ca9w8M09C8hNZcKChWVw29lIiBGfeLAz+TYFUETp2XqOSdT+GZIJlQlr0roFpQsdvJCq0RUPvNog==}
     hasBin: true
 
-  '@effect/vitest@4.1.4':
-    resolution: {integrity: sha512-AKpZ6zKihCRhY7hDbiQ2yp/krw+afIkxDRjFMwwzMiyhd0iYk0WaHa9J6GGC7TUF/C7HP2dZyMVq5xC0Qm/2/g==}
+  '@effect/vitest@4.1.7':
+    resolution: {integrity: sha512-4Rj7db3Zol7HtCkuQ2KZ26KrbIWIKAS2rpvH5s3drB1sMZh93nSaK6zXZ6EOtMtWl2CM/flz7tJ8ADaMCRHUWw==}
     peerDependencies:
-      effect: 4.1.4
+      effect: 4.1.7
       vitest: '>=5.0.0 <6.0.0'
 
-  '@electric-sql/pglite@0.5.16':
-    resolution: {integrity: sha512-Nj8KcIsJL748W408U2N8q4+9IlONdpRIU8MJypIAAINMJ5nqKyqpX7Mgg/5XKkXiAib3AoZGR6hnJFlrlLBrcg==}
+  '@electric-sql/pglite@0.5.17':
+    resolution: {integrity: sha512-8SvKjiUjaU+0O0dbxjOfN+jXz14TEqDWbwDkYOW1aQ11y/ph2JvFVI27ABBo5nfw+ZfSqy4hKCNlbnbB1TDE+g==}
 
   '@embedded-postgres/darwin-arm64@18.6.0-beta.19':
     resolution: {integrity: sha512-FHuiAR1sQUw8J6M+UVFlzd1D8oP4rlL+16Zgd1STqCCzWmO6dFjXBCEQ2I1JaGVQKOE85NlCjNNKuy8RiIrsqw==}
@@ -2587,8 +2587,8 @@ packages:
       oxc-resolver:
         optional: true
 
-  effect@4.1.4:
-    resolution: {integrity: sha512-Tgrv/9FN+TZYyOn8XSli+fVqAfwDrDAkiX5Uu9vztINb675VTQdhD0gWI5Kzvhlh9QqzjZvw72iugqw5pwoghQ==}
+  effect@4.1.7:
+    resolution: {integrity: sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing==}
 
   embedded-postgres@18.6.0-beta.19:
     resolution: {integrity: sha512-EInqEn8wqfzbP0+mpdPNdu4CrzgMEzU6dg/mYsjgGXpXqf9oqtwq7CRXDV8295+tN7ONecrsaOm3knWk+xtRsg==}
@@ -3138,8 +3138,8 @@ packages:
   undici-types@6.21.0:
     resolution: {integrity: sha512-iwDZqg0QAGrg9Rav5H4n0M64c3mkR59cJ6wQp+7C4nI0gsmExaedaYLNO44eT4AtBBwjbTiGPMlt2Md0T9H9JQ==}
 
-  undici@8.12.4:
-    resolution: {integrity: sha512-8Mx+uNKKER2bA4AdtedkqRbwUCIJFr2nJckXRe5yrDqzePqwLP7VNcctN8/XdmDSbF7mS+jJKIszlL+vbam1VA==}
+  undici@8.14.0:
+    resolution: {integrity: sha512-MqM6wqORYo0jb1WFUwFKZTFWFz6VeBMPj9op5Hq+RvlrQjISQCyLEfx5+/iqOLWC/LL1HliJ5t0NP1BgYpXeVQ==}
     engines: {node: '>=22.19.0'}
 
   vite-plugin-singlefile@2.3.4:
@@ -3506,49 +3506,49 @@ snapshots:
   '@cloudflare/workerd-windows-64@1.20261112.1':
     optional: true
 
-  '@effect/ai-amazon-bedrock@4.1.4(effect@4.1.4)':
+  '@effect/ai-amazon-bedrock@4.1.7(effect@4.1.7)':
     dependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/ai-anthropic@4.1.4(effect@4.1.4)':
+  '@effect/ai-anthropic@4.1.7(effect@4.1.7)':
     dependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/ai-openai-compat@4.1.4(effect@4.1.4)':
+  '@effect/ai-openai-compat@4.1.7(effect@4.1.7)':
     dependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/ai-openai@4.1.4(effect@4.1.4)':
+  '@effect/ai-openai@4.1.7(effect@4.1.7)':
     dependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/platform-node-shared@4.1.4(effect@4.1.4)':
+  '@effect/platform-node-shared@4.1.7(effect@4.1.7)':
     dependencies:
       '@types/ws': 8.18.2
-      effect: 4.1.4
+      effect: 4.1.7
       ws: 8.23.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.1.4(effect@4.1.4)(redis@6.2.1)':
+  '@effect/platform-node@4.1.7(effect@4.1.7)(redis@6.2.1)':
     dependencies:
-      '@effect/platform-node-shared': 4.1.4(effect@4.1.4)
-      effect: 4.1.4
+      '@effect/platform-node-shared': 4.1.7(effect@4.1.7)
+      effect: 4.1.7
       redis: 6.2.1
-      undici: 8.12.4
+      undici: 8.14.0
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@effect/sql-pg@4.1.4(effect@4.1.4)':
+  '@effect/sql-pg@4.1.7(effect@4.1.7)':
     dependencies:
-      effect: 4.1.4
+      effect: 4.1.7
 
-  '@effect/sql-pglite@4.1.4(effect@4.1.4)':
+  '@effect/sql-pglite@4.1.7(effect@4.1.7)':
     dependencies:
-      '@electric-sql/pglite': 0.5.16
-      effect: 4.1.4
+      '@electric-sql/pglite': 0.5.17
+      effect: 4.1.7
 
   '@effect/tsgo-darwin-arm64@0.68.1':
     optional: true
@@ -3581,12 +3581,12 @@ snapshots:
       '@effect/tsgo-win32-arm64': 0.68.1
       '@effect/tsgo-win32-x64': 0.68.1
 
-  '@effect/vitest@4.1.4(effect@4.1.4)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))':
+  '@effect/vitest@4.1.7(effect@4.1.7)(vitest@5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)))':
     dependencies:
-      effect: 4.1.4
+      effect: 4.1.7
       vitest: 5.1.0(@types/node@22.20.5)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
 
-  '@electric-sql/pglite@0.5.16': {}
+  '@electric-sql/pglite@0.5.17': {}
 
   '@embedded-postgres/darwin-arm64@18.6.0-beta.19':
     optional: true
@@ -4270,7 +4270,7 @@ snapshots:
 
   dts-resolver@3.0.0: {}
 
-  effect@4.1.4: {}
+  effect@4.1.7: {}
 
   embedded-postgres@18.6.0-beta.19:
     dependencies:
@@ -4795,7 +4795,7 @@ snapshots:
 
   undici-types@6.21.0: {}
 
-  undici@8.12.4: {}
+  undici@8.14.0: {}
 
   vite-plugin-singlefile@2.3.4(rollup@4.64.10)(vite@8.3.8(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
