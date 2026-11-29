@@ -1,5 +1,7 @@
+import { connectionChangedReason, type IntegrationAccessReason } from "@patchy/api";
 import * as Schema from "effect/Schema";
 
+type Reason = { readonly reason: IntegrationAccessReason };
 const fields = {
   label: Schema.String,
   alias: Schema.String,
@@ -11,7 +13,7 @@ export class ReadOnlyConnection extends Schema.TaggedError<ReadOnlyConnection>()
 ) {
   readonly code = "access_denied" as const;
   readonly status = 403;
-  readonly details = { reason: "read_only_connection" } as const;
+  readonly details = { reason: "read_only_connection" } as const satisfies Reason;
   override get message() {
     return this.door === "dev"
       ? `The ${this.label} connection ${this.alias} only reads as of when patchy dev started. If an admin changed it, restart patchy dev.`
@@ -24,7 +26,7 @@ export class ConnectionPaused extends Schema.TaggedError<ConnectionPaused>()(
 ) {
   readonly code = "access_denied" as const;
   readonly status = 403;
-  readonly details = { reason: "connection_paused" } as const;
+  readonly details = { reason: "connection_paused" } as const satisfies Reason;
   override get message() {
     return `The ${this.label} connection ${this.alias} is paused, so nothing was sent. A company admin can resume it at /settings/integrations.`;
   }
@@ -35,7 +37,7 @@ export class ConnectionRemoved extends Schema.TaggedError<ConnectionRemoved>()(
 ) {
   readonly code = "access_denied" as const;
   readonly status = 403;
-  readonly details = { reason: "connection_removed" } as const;
+  readonly details = { reason: "connection_removed" } as const satisfies Reason;
   override get message() {
     return this.door === "dev"
       ? `This patch's ${this.label} connection ${this.alias} no longer exists. Declare another connection and run patchy refresh.`
@@ -48,7 +50,7 @@ export class OwnerCannotUse extends Schema.TaggedError<OwnerCannotUse>()(
 ) {
   readonly code = "access_denied" as const;
   readonly status = 403;
-  readonly details = { reason: "owner_cannot_use" } as const;
+  readonly details = { reason: "owner_cannot_use" } as const satisfies Reason;
   override get message() {
     return this.door === "dev"
       ? `You can no longer use the ${this.label} connection ${this.alias}. A company admin can give you access.`
@@ -61,9 +63,25 @@ export class ConnectionChanged extends Schema.TaggedError<ConnectionChanged>()(
 ) {
   readonly code = "source_unavailable" as const;
   readonly status = 503;
-  readonly details = { reason: "connection_changed" } as const;
+  readonly details = { reason: connectionChangedReason } as const;
   override get message() {
     return `The ${this.label} connection ${this.alias} changed while this call waited, so nothing was sent. Try again.`;
+  }
+}
+/**
+ * The declaration names a snapshot revision its connection never had. Snapshots outlive their
+ * connection, so this is never a removed connection.
+ */
+export class RevisionNotFound extends Schema.TaggedError<RevisionNotFound>()(
+  "IntegrationRevisionNotFound",
+  { ...fields, revision: Schema.Int }
+) {
+  readonly code = "access_denied" as const;
+  readonly status = 403;
+  override get message() {
+    return this.door === "dev"
+      ? `The ${this.label} connection ${this.alias} has no snapshot at the revision this repo was generated from. Run patchy refresh.`
+      : `This patch's ${this.label} connection ${this.alias} has no snapshot at the revision the patch was built from, so nothing was sent. The patch's builder can run patchy refresh and publish again.`;
   }
 }
 export const Errors = Schema.Union([
@@ -71,5 +89,6 @@ export const Errors = Schema.Union([
   ConnectionPaused,
   ConnectionRemoved,
   OwnerCannotUse,
-  ConnectionChanged
+  ConnectionChanged,
+  RevisionNotFound
 ]);

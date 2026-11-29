@@ -157,16 +157,8 @@ export class Access extends Context.Service<
       repository: string | null,
       body: (reading: Reading) => Effect.Effect<A, E | TokenRefused>
     ) => Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | Runtime.RuntimeError>;
-    readonly withSlot: (
-      place: string,
-      deadline: number
-    ) => <A, E, R>(
-      effect: Effect.Effect<A, E, R>
-    ) => Effect.Effect<
-      A,
-      E | Source.RateLimited | Runtime.SourceUnavailable | Source.Busy | Source.Timeout,
-      R
-    >;
+    /** One of the installation `place` names' slots, and one of GitHub's; see `Source.withSlot`. */
+    readonly withSlot: Source.Source["Service"]["withSlot"];
     /**
      * Writes the installation's cooldown after a limit answer, only ever later: every host then
      * refuses its calls until `retryAt` without asking GitHub. In its own statement, so a refused
@@ -267,15 +259,21 @@ export const make = Effect.gen(function* () {
       credential_revision AS "credentialRevision", metadata_revision AS "metadataRevision"
       FROM connections WHERE company_id = ${companyId} AND id = ${id} AND integration = 'github'`
   });
-  /** The connection as it stands now, its credentials opened. */
-  const load = Effect.fn("GithubAccess.load")(function* (input: {
+  /** The connection's row as it stands now, its credentials still sealed. */
+  const peek = Effect.fn("GithubAccess.peek")(function* (input: {
     readonly companyId: string;
     readonly id: string;
   }) {
     const found = yield* rowOf(input).pipe(Effect.mapError(stored));
     if (Option.isNone(found)) return yield* new Missing({});
-    const row = found.value;
-    const display = yield* decodeDisplay(row.display).pipe(Effect.mapError(stored));
+    const display = yield* decodeDisplay(found.value.display).pipe(Effect.mapError(stored));
+    return { ...found.value, display };
+  });
+  /** A peeked row, its credentials opened. */
+  const open = Effect.fn("GithubAccess.open")(function* (
+    input: { readonly companyId: string; readonly id: string },
+    row: Effect.Success<ReturnType<typeof peek>>
+  ) {
     const opened = yield* keys.decrypt(
       { companyId: input.companyId, id: input.id, integration: "github" },
       { credentials: row.credentials, keyId: row.keyId }
@@ -287,10 +285,13 @@ export const make = Effect.gen(function* () {
       status: row.status,
       credentialRevision: row.credentialRevision,
       metadataRevision: row.metadataRevision,
-      display,
+      display: row.display,
       sealed
     } satisfies Loaded;
   });
+  /** The connection as it stands now, its credentials opened. */
+  const load = (input: { readonly companyId: string; readonly id: string }) =>
+    Effect.flatMap(peek(input), (row) => open(input, row));
 
   const cooldown = (installationId: number, retryAt: number) =>
     sql`INSERT INTO github_installations (installation_id, cooldown_until)
@@ -614,7 +615,7 @@ export const make = Effect.gen(function* () {
   });
 
   /** Refuses a connection that isn't connected: what a call and a Refresh need. */
-  const connected = (loaded: Loaded) =>
+  const connected = (loaded: { readonly status: Loaded["status"] }) =>
     loaded.status === "connected" ? Effect.void : Effect.fail(new NotConnected({}));
 
   /**
@@ -729,19 +730,6 @@ export const make = Effect.gen(function* () {
   const refused = (error: TokenRefused) =>
     new Source.Unavailable({ stage: "status", upstreamStatus: error.upstreamStatus });
 
-  const withSlot =
-    (place: string, deadline: number) =>
-    <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-      Effect.gen(function* () {
-        const installationId = Number(place);
-        const cooled = cooling(installationId).pipe(
-          Effect.mapError((error) =>
-            isRateLimited(error) ? error : new Runtime.SourceUnavailable({ cause: error })
-          )
-        );
-        yield* cooled;
-        return yield* source.withSlot(place, deadline)(cooled.pipe(Effect.andThen(effect)));
-      });
   const readHeld = <A, E>(
     held: Call.Admitted<
       Extract<ConnectionStore.Connection, { integration: "github" }>,
@@ -760,14 +748,15 @@ export const make = Effect.gen(function* () {
       return yield* Effect.catchIf(once, isTokenRefused, () =>
         Effect.gen(function* () {
           // The cached token is refused: drop it, and read once more with one minted now, for
-          // the connection as it stands now.
+          // the connection as it stands now. Its key is opened only once it's still connected,
+          // to the same installation.
           yield* drop(first.reach);
           yield* WideEvents.enrich({ githubTokenReplaced: true });
-          const reloaded = yield* load({ companyId: current.companyId, id: current.id });
-          yield* connected(reloaded);
-          if (reloaded.display.installationId !== current.display.installationId)
+          const row = yield* peek(current);
+          yield* connected(row);
+          if (row.display.installationId !== current.display.installationId)
             return yield* new Source.Unavailable({ stage: "request" });
-          const again = yield* reachIn(reloaded, repository, true);
+          const again = yield* reachIn(yield* open(current, row), repository, true);
           return yield* Effect.catchIf(body(readingOf(again)), isTokenRefused, (error) =>
             Effect.fail(refused(error))
           );
@@ -964,7 +953,7 @@ export const make = Effect.gen(function* () {
 
   return Access.of({
     read: readHeld,
-    withSlot,
+    withSlot: source.withSlot,
     cooldown,
     check,
     discover,
