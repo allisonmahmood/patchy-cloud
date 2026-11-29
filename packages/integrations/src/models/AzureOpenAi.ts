@@ -15,7 +15,7 @@
  * guardrails (content filters) are its refusals: a blocked input answers 400 `content_filter`, a
  * blocked output stops `incomplete` for `content_filter`, and any of the answer's
  * `content_filters` saying `blocked` is a refusal too. Its 429 is its rate limit, waited out by
- * `retry-after-ms`; Azure documents no credit or spend refusal.
+ * `retry-after-ms`; its quota and error pages give no credit or spend refusal.
  */
 import type { HandlerSchema, ModelsDecided } from "@patchy/api";
 import * as Effect from "effect/Effect";

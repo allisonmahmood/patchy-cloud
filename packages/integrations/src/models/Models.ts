@@ -122,9 +122,10 @@ export const capabilities = {
       endpoint: "POST https://{resource}.openai.azure.com/openai/v1/responses",
       credentials: "The resource's name and one of its keys, the key in the api-key header",
       /**
-       * A deployment's name, which the admin chose in Azure, stands in for the model. Azure lists
-       * deployments only through Azure Resource Manager, which takes Microsoft Entra ID and not
-       * the resource's key, so no name is suggested or checked when a role is saved.
+       * A deployment's name, which the admin chose in Azure, stands in for the model. The v1 API
+       * lists no deployments, and Azure Resource Manager's listing is addressed by subscription
+       * and resource group, which the resource's name and key don't give, so no name is suggested
+       * or checked when a role is saved.
        */
       models: "any",
       /**

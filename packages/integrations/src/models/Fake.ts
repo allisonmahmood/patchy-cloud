@@ -28,7 +28,8 @@
  * - `[fake:hang]`: no answer, the connection held open; `[fake:drop]`: the connection closed once
  *   the request is read.
  * - `[fake:rate]` and `[fake:quota]`: 429 for the rate, with `retry-after: 7` (Azure's
- *   `retry-after-ms: 7000`), and for the account's credit or spend cap, which Azure has none of;
+ *   `retry-after-ms: 7000`), and for the account's credit or spend cap, which Azure's pages give
+ *   none of;
  *   `[fake:key]` 401; `[fake:invalid]` 400; `[fake:overloaded]` OpenAI's 503 with
  *   `retry-after: 2`, Anthropic's 529, Azure's 503.
  * - `[fake:blocked]`: on Azure, the 400 `content_filter` for an input its guardrails blocked.

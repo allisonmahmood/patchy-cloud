@@ -72,7 +72,7 @@ export interface Reading<A> {
   readonly quota: (status: number, error: Wire<unknown, A>["error"]) => boolean;
   /**
    * Whether a refusal is the provider's content filter blocking the request, which Patchy reads
-   * as the model's refusal; none is, where the provider documents no such refusal.
+   * as the model's refusal; none is unless the provider's reading says so.
    */
   readonly filtered?: (status: number, error: Wire<unknown, A>["error"]) => boolean;
   /**

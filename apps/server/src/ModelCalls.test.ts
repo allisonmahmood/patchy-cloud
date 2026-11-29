@@ -501,7 +501,7 @@ const anthropicEnds: ReadonlyArray<readonly [string, Kind, string, number, unkno
 
 /**
  * Every way a text call on Azure OpenAI can end that a page sees, asked of the fake in Azure's own
- * shapes: OpenAI's endings for text but out of credit, which Azure has no refusal for, its rate
+ * shapes: OpenAI's endings for text but out of credit, which Azure's pages give no refusal for, its rate
  * limit waited out by `retry-after-ms`, an input its guardrails blocked, the provider failing its
  * 503, which advises no retry, and too large an answer a text's.
  */

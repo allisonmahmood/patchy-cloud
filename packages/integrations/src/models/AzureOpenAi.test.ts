@@ -696,7 +696,7 @@ describe("Azure OpenAI refusals", () => {
             "source_unavailable",
             { sent: true, reason: "provider", upstreamStatus: 500 }
           ],
-          // Azure documents no credit or spend refusal: a 429 is its rate limit, whatever it says.
+          // Azure's pages give no credit or spend refusal: a 429 is its rate limit, whatever it says.
           [
             json(
               { error: { code: "insufficient_quota", type: "insufficient_quota", message: "" } },
