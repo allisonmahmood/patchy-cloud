@@ -233,8 +233,9 @@ const dispatch = (modules: Modules, agentFiles: Modules) => {
 /**
  * Worker entry for server bundles, without importing privileged Workers APIs. The build passes
  * `server/` modules by name and `agent/` files by filename stem; the files fold into `agent`.
- * Shared stores and Pidgeon, Attio, IMAP and GitHub connections come by alias, since their clients
- * differ from a table's and a Postgres connection's; model roles by alias with their kind.
+ * Shared stores come by alias, and integration connections and model roles by alias with their
+ * kind, since their clients differ from a table's. An alias is looked up as an own property only,
+ * so one named like an object builtin (`constructor`) still gets its connection's client.
  *
  * Modules that break the handler contract, such as a name two agent files export, are refused
  * by answering every request with the refusal. A throw here would reach inspection only as a
@@ -386,14 +387,14 @@ export function createGuest(
               connections: names((connection) =>
                 Object.hasOwn(models, connection)
                   ? createModelsClient(connection, models[connection]!, scheduler)
-                  : integrations[connection] === undefined
-                    ? connectionClient(call, connection, invalidRequest)
-                    : createIntegrationClient(
-                        integrations[connection],
+                  : Object.hasOwn(integrations, connection)
+                    ? createIntegrationClient(
+                        integrations[connection]!,
                         connection,
                         call,
                         invalidRequest
                       )
+                    : connectionClient(call, connection, invalidRequest)
               ),
               run: names((module) =>
                 names(
