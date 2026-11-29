@@ -746,7 +746,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.include(page, "2 calls in 7 days");
         assert.include(page, `<a ${calls(writer.id)}>2 calls · 1 failed</a>`);
         // The one call neither side was reported for, said once.
-        assert.include(page, "Tokens 1,200 in · 340 out, unknown for 1 call");
+        assert.include(page, "Tokens 1,200 in · 340 out, each unknown for 1 call");
         // Its menu opens the same calls, wherever its row's count isn't.
         assert.match(
           page,
@@ -765,7 +765,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.include(opened.html, "Calls to models/week-writer");
         assert.include(
           opened.html,
-          "Last 7 days: 2 calls · 1 failed. Tokens 1,200 in · 340 out, unknown for 1 call."
+          "Last 7 days: 2 calls · 1 failed. Tokens 1,200 in · 340 out, each unknown for 1 call."
         );
         assert.include(opened.html, '<h3 class="section-title">Latest calls</h3>');
         assert.include(opened.html, 'aria-label="Calls"');
@@ -896,6 +896,24 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
       assert.include(
         (yield* Pages.read(models, owner.user)).html,
         "Tokens 4 in (unknown for 1 call) · 5 out"
+      );
+      // One call that reported only its input and another only its output: as many unknown on
+      // each side, said once, and never as calls missing both.
+      const split = yield* role("split");
+      for (const [inputTokens, outputTokens] of [
+        [9, null],
+        [null, 7]
+      ] as const)
+        yield* store.countModelCall({
+          companyId: owner.company.id,
+          roleId: split.id,
+          failed: false,
+          inputTokens,
+          outputTokens
+        });
+      assert.include(
+        (yield* Pages.read(dialog(split.id, "calls"), owner.user)).html,
+        "Last 7 days: 2 calls. Tokens 9 in · 7 out, each unknown for 1 call."
       );
       // A call ten days ago and none since: the week says none, and the list says it is the
       // latest calls, whenever they were.

@@ -306,16 +306,16 @@ Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`, its co
 suggestions. Each is bounded per company per host replica,
 `models.checks.perMinute` for an admin's key checks and `models.suggestions.perMinute` for
 suggestions. A role's test call is a model call on the same hosts as any, through the host's one
-admission queue, bounded by `models.test.calls.perMinute` per company per host replica. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
+admission queue, bounded by `models.test.calls.perMinute` per company per host replica. A draining host
+refuses one before reading its form, and again once its minute admits it, as it admits a patch's call. The execution service reaches nothing new. The dev runner's entrypoint sends them to its fake provider on loopback instead, and the
 test server to a loopback port nothing listens on (DEVELOPMENT's fake provider).
 Three process settings bound them on the host, read from `PATCHY_LIMITS_JSON`
 like every operating limit and left at their registry values in production:
 `models.outbound.host` (provider requests in flight in one server process, 32),
 `models.outbound.provider` (per provider record in one process, 16) and
 `models.queue.waiting` (calls waiting for both, 256). Every model call in a
-process passes the one admission queue they bound; today that is published
-actions' calls and `patchy dev`'s, and an admin's test call will join them when
-it lands. An execution task holds its model calls to
+process passes the one admission queue they bound: published actions' calls,
+`patchy dev`'s and admins' test calls. An execution task holds its model calls to
 `models.execution.inFlight` (32, its registry value) at its callback proxy. Its
 loader refuses a call framed with a file, or whose arguments pass
 `models.ingress.bytes`, before sending it; its proxy refuses a declared length

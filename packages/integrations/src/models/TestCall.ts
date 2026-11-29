@@ -10,7 +10,9 @@
  * The dialog's confirmation is of what it showed, the provider record, the model and the key's
  * revision, compared in the call's first check before it takes anything. It counts against
  * `models.test.calls.perMinute` per company per host replica only once that check passes, so a
- * role that can't run, or changed since, spends nothing. The page gives it its deadline, an
+ * role that can't run, or changed since, spends nothing. Past the minute, a host that began
+ * draining since the page looked refuses it, as the runtime admits a patch's. The page gives it
+ * its deadline, an
  * action's time from when the request arrived, never one a client gave, and writes its row in
  * recent calls around it, an admin's call from no patch, with the model and tokens `attempt`
  * kept: the receipt is drawn from that row.
@@ -19,6 +21,7 @@ import type { ModelRoleKind } from "@patchy/api";
 import { ContractLimits, Limits } from "@patchy/limits";
 import { Runtime } from "@patchy/runtime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import type * as ConnectionStore from "../ConnectionStore.js";
 import * as Errors from "./Errors.js";
 import * as Operations from "./Operations.js";
@@ -79,17 +82,23 @@ export const run = Effect.fn("ModelsTestCall.run")(function* (
           limit: perMinute,
           window: "1 minute"
         });
-        if (minute.allowed) return yield* call.begin;
-        return yield* minute.reason === "capacity"
-          ? new Runtime.RateLimited({
-              retryAfterSeconds: minute.retryAfterSeconds,
-              limitId: "rate.trackedKeys",
-              value: Limits.MAX_TRACKED_KEYS
-            })
-          : new Errors.TestCallsSpent({
-              value: perMinute,
-              retryAfterSeconds: minute.retryAfterSeconds
-            });
+        if (!minute.allowed)
+          return yield* minute.reason === "capacity"
+            ? new Runtime.RateLimited({
+                retryAfterSeconds: minute.retryAfterSeconds,
+                limitId: "rate.trackedKeys",
+                value: Limits.MAX_TRACKED_KEYS
+              })
+            : new Errors.TestCallsSpent({
+                value: perMinute,
+                retryAfterSeconds: minute.retryAfterSeconds
+              });
+        // Past its minute, as a patch's call is past its own, a host that began draining since
+        // the page's first look takes no new call.
+        const runtime = yield* Effect.serviceOption(Runtime.Runtime);
+        if (Option.isSome(runtime) && (yield* runtime.value.draining))
+          return yield* new Runtime.Draining();
+        return yield* call.begin;
       }),
       deadline: call.deadline,
       confirmed: call.confirmed

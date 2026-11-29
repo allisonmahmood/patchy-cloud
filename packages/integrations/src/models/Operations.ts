@@ -237,6 +237,7 @@ const call = <A extends { readonly usage: ModelUsage }>(
     )
       return yield* new Errors.Unavailable({ reason: "connection_changed", sent: false });
     attempt.model = first.role.role.model;
+    attempt.provider = { integration: provider.integration, handle: provider.handle };
     yield* WideEvents.enrich({
       providerId: provider.id,
       provider: provider.integration,

@@ -685,12 +685,15 @@ const testLanded = (id: string, correlationId: string): ConnectionPage.Page => (
   redirect: `${ModelsView.path}?${new URLSearchParams({ result: "test", call: correlationId }).toString()}#${idFor("role", id)}`
 });
 
+/** What a test call a draining host turned away says, whenever the host saw it draining. */
+const drainingWords = "This server is shutting down, so nothing was sent. Try again in a moment.";
+
 /** A test call a draining host turns away, drawn from nothing of the company's. */
 const drainingTest: ConnectionPage.Page = {
   title: "Models",
   body: View.feedback({
     title: "The test call failed",
-    message: "This server is shutting down, so nothing was sent. Try again in a moment.",
+    message: drainingWords,
     code: new Runtime.Draining().code,
     status: 503,
     next: { href: ModelsView.path, label: "Back to Models" }
@@ -733,9 +736,10 @@ const editRole = (id: string) => ({ href: View.modelsDialogPath(id, "edit"), lab
 
 /**
  * A test call's refusal in its own words, for the admin looking at the role: what happened, and
- * what on this page fixes it. A provider's failure names the provider the call was confirmed for,
- * which its first check held it to, and offers Replace key only while that provider still holds
- * the key that was refused; the rest is read against the role as it now stands, so a role
+ * what on this page fixes it. A provider's failure names the provider the call read the role on,
+ * the one its form confirmed, by the name `attempt` kept, and offers Replace key only while that
+ * provider still holds the key that was refused; the rest is read against the role as it now
+ * stands, so a role
  * deleted while the call ran says so and is offered nothing. Any refusal whose request may have
  * gone, `details.sent` anything but `false`, says it may have been charged, which no message says
  * itself. `Errors.ts`'s words are a patch viewer's; these are the test call's.
@@ -744,11 +748,14 @@ const testRefusal = (
   error: Runtime.RuntimeError,
   records: ModelsView.Records,
   id: string,
-  confirmed: NonNullable<ReturnType<typeof confirmationOf>>
+  confirmed: NonNullable<ReturnType<typeof confirmationOf>>,
+  attempt: ModelsSource.Attempt
 ): View.Notice => {
   const role = records.roles.find((item) => item.id === id);
   const provider = records.providers.find((item) => item.id === confirmed.providerId);
-  const named = provider === undefined ? "The provider" : ModelsView.providerName(provider);
+  // As the call read it, so a provider deleted while the call was out keeps its name.
+  const target = attempt.provider ?? provider;
+  const named = target === undefined ? "The provider" : ModelsView.providerName(target);
   const details = "details" in error ? error.details : undefined;
   const sent = details !== undefined && "sent" in details ? details.sent : undefined;
   const reason = "reason" in error && typeof error.reason === "string" ? error.reason : undefined;
@@ -799,7 +806,7 @@ const testRefusal = (
                   }
                 }
               : {
-                  message: `${named} didn't accept the key the call was sent with, and the role or its key changed while the call ran. Run a test call again to try them as they are now.`
+                  message: `${named} didn't accept the key the call was sent with, and the role, its provider or its key changed while the call ran. Run a test call again to try them as they are now.`
                 };
           case "access":
             return {
@@ -868,10 +875,13 @@ const testRefusal = (
               : "The model didn't answer within the test call's time, so Patchy closed the connection."
         };
       case "busy":
-        return {
-          message:
-            "Too many model calls are running on this server, so nothing was sent. Try again shortly."
-        };
+        // The host's queue names the limit it was full at; a host that began draining, none.
+        return "limitId" in error && typeof error.limitId === "string"
+          ? {
+              message:
+                "Too many model calls are running on this server, so nothing was sent. Try again shortly."
+            }
+          : { message: drainingWords };
       case "invalid_request":
         return {
           message: `${named} refused the request as invalid, which can mean its model doesn't take it.${role === undefined ? "" : " Edit the role to check its model."}`,
@@ -1165,7 +1175,9 @@ const act = Effect.fn("ModelsPage.act")(function* (
         if (Result.isSuccess(outcome))
           return row.unsaved ? yield* refused(unrecorded) : testLanded(id, correlationId);
         if (changed(outcome.failure)) return yield* redraw;
-        return yield* refused(testRefusal(outcome.failure, yield* load(viewer), id, confirmed));
+        return yield* refused(
+          testRefusal(outcome.failure, yield* load(viewer), id, confirmed, attempt)
+        );
       }
       case "rotate": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);

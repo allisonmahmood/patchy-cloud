@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { ContractLimits } from "@patchy/limits";
+import { ContractLimits, Limits } from "@patchy/limits";
 import { LoadedVersions, Runtime, RuntimeLog } from "@patchy/runtime";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -56,8 +56,8 @@ const admission = Layer.effect(
     )
   )
 );
-/** Whether the host is draining. */
-const drain = { on: false };
+/** Whether the host is draining; `asked`, when set, settles the next time a door asks. */
+const drain: { on: boolean; asked?: Deferred.Deferred<void> } = { on: false };
 const runtime = Layer.effect(
   Runtime.Runtime,
   Effect.map(
@@ -68,7 +68,17 @@ const runtime = Layer.effect(
         identity: () => Effect.fail(new Runtime.AccessDenied({}))
       }
     ),
-    (real) => Runtime.Runtime.of({ ...real, draining: Effect.sync(() => drain.on) })
+    (real) =>
+      Runtime.Runtime.of({
+        ...real,
+        draining: Effect.suspend(() => {
+          const { on, asked } = drain;
+          drain.asked = undefined;
+          return asked === undefined
+            ? Effect.succeed(on)
+            : Effect.as(Deferred.succeed(asked, undefined), on);
+        })
+      })
   )
 ).pipe(
   Layer.provide(
@@ -457,7 +467,7 @@ it.layer(
         );
         assert.include(
           replaced.html,
-          "OpenAI didn't accept the key the call was sent with, and the role or its key changed while the call ran."
+          "OpenAI didn't accept the key the call was sent with, and the role, its provider or its key changed while the call ran."
         );
         assert.notInclude(replaced.html, ">Replace key</a>");
         // The role moved to another provider while it ran: named by the one it was sent to.
@@ -487,6 +497,81 @@ it.layer(
           (yield* made.run(limited.id)).html,
           "OpenAI · recharge is limiting this key's requests for now. Try again shortly. It may have been charged."
         );
+        // Its provider deleted while it ran, the role moved off it first: named as the call read
+        // it, not as a provider the page no longer has.
+        const brief = yield* store.connectProvider({
+          ...who,
+          provider: "openai",
+          handle: "brief",
+          credentials: Redacted.make("sk-brief"),
+          checked: true
+        });
+        const short = yield* store.createRole({
+          ...who,
+          handle: "short",
+          kind: "text",
+          description: "",
+          providerId: brief.id,
+          model: "gpt-5-mini"
+        });
+        const deleted = yield* whileRunning(
+          made,
+          shown(short.id),
+          short.id,
+          Effect.andThen(
+            sql`UPDATE model_roles SET provider_id = ${anthropic.id}, model = 'claude-haiku-5-5'
+              WHERE connection_id = ${short.id}`,
+            store.changeModels({ ...who, id: brief.id, change: { kind: "delete" } })
+          ),
+          "key"
+        );
+        assert.include(
+          deleted.html,
+          "OpenAI · brief didn't accept the key the call was sent with, and the role, its provider or its key changed while the call ran."
+        );
+        assert.lengthOf(
+          (yield* store.providers(who.companyId)).filter((item) => item.id === brief.id),
+          0
+        );
+      }).pipe(
+        // Several test calls in the company's minute.
+        Effect.provideService(ContractLimits.overrides, { "models.test.calls.perMinute": 20 })
+      )
+  );
+
+  it.effect(
+    "the host's own key limit refuses a test call, sending nothing and writing no row",
+    () =>
+      Effect.gen(function* () {
+        const { notes, run, fake } = yield* setup("test-tracked");
+        const limits = yield* Limits.Limits;
+        const read = fake.entries.length;
+        // The host can track no more keys, for the test call's bucket alone.
+        const full = yield* run(notes.id).pipe(
+          Effect.provideService(
+            Limits.Limits,
+            Limits.Limits.of({
+              consume: (options) =>
+                options.key.startsWith("models.test.calls:")
+                  ? Effect.succeed<Limits.ConsumeResult>({
+                      allowed: false,
+                      reason: "capacity",
+                      remaining: 0,
+                      retryAfterSeconds: 3
+                    })
+                  : limits.consume(options)
+            })
+          )
+        );
+        assert.strictEqual(full.status, 429);
+        assert.include(
+          full.html,
+          "This server is handling too many requests to count this one, so nothing was sent. Try again shortly."
+        );
+        assert.include(full.html, "<code>rate_limited</code>");
+        assert.notInclude(full.html, "may have been charged");
+        assert.lengthOf(fake.entries, read);
+        assert.lengthOf(yield* rows(notes.id), 0);
       })
   );
 
@@ -851,6 +936,60 @@ it.layer(
         assert.lengthOf(fake.entries, read);
         assert.lengthOf(yield* rows(notes.id), 0);
         assert.lengthOf(countsOf(notes.id), 0);
+      })
+  );
+  it.effect(
+    "a host that begins draining while its form arrives refuses it at admission, as it does a patch's call",
+    () =>
+      Effect.gen(function* () {
+        const { owner, notes, shown, fake } = yield* setup("test-drain-late");
+        const fields = yield* shown(notes.id);
+        const read = fake.entries.length;
+        const asked = yield* Deferred.make<void>();
+        drain.asked = asked;
+        // A form that arrives when the test sends it.
+        let send: (text: string) => void = () => {};
+        const body = new ReadableStream<Uint8Array>({
+          start: (controller) => {
+            send = (text) => {
+              controller.enqueue(new TextEncoder().encode(text));
+              controller.close();
+            };
+          }
+        });
+        const base = Pages.post(owner.user);
+        const headers = new Headers(base.headers);
+        headers.set("content-type", "application/x-www-form-urlencoded");
+        // Node's fetch takes a streamed body only half duplex, which `RequestInit` doesn't name.
+        const init: RequestInit & { readonly duplex: "half" } = {
+          ...base,
+          headers,
+          body,
+          duplex: "half"
+        };
+        const posting = yield* Effect.forkChild(
+          Effect.gen(function* () {
+            const response = yield* Pages.send(record(notes.id, "test"), init);
+            return { status: response.status, html: yield* Effect.promise(() => response.text()) };
+          })
+        );
+        // The page has looked and found the host taking calls; then it begins draining, and
+        // then the form arrives.
+        yield* Deferred.await(asked);
+        drain.on = true;
+        send(new URLSearchParams(fields).toString());
+        const late = yield* Fiber.join(posting).pipe(
+          Effect.ensuring(Effect.sync(() => void (drain.on = false)))
+        );
+        assert.strictEqual(late.status, 503);
+        assert.include(
+          late.html,
+          "This server is shutting down, so nothing was sent. Try again in a moment."
+        );
+        assert.include(late.html, "<code>busy</code>");
+        assert.notInclude(late.html, "Too many model calls");
+        assert.lengthOf(fake.entries, read);
+        assert.lengthOf(yield* rows(notes.id), 0);
       })
   );
 });

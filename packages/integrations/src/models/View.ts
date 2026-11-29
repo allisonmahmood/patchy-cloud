@@ -137,8 +137,9 @@ const sideWords = (week: ConnectionStore.RoleWeek, side: "in" | "out") => {
 };
 
 /**
- * A role's last seven days in words: its calls, those that failed, and each side's tokens; the
- * calls neither side was reported for said once, when they are the same calls for both.
+ * A role's last seven days in words: its calls, those that failed, and each side's tokens; when
+ * each side went unreported for as many calls, that number is said once. Not that they were the
+ * same calls: the counts can't tell.
  */
 const weekWords = (week: ConnectionStore.RoleWeek) => ({
   calls: [
@@ -149,7 +150,7 @@ const weekWords = (week: ConnectionStore.RoleWeek) => ({
     week.inputUnreported === week.calls && week.outputUnreported === week.calls
       ? "Tokens unknown"
       : week.inputUnreported === week.outputUnreported && week.inputUnreported > 0
-        ? `Tokens ${View.tokenCount(week.inputTokens)} in · ${View.tokenCount(week.outputTokens)} out, unknown for ${plural(week.inputUnreported, "call")}`
+        ? `Tokens ${View.tokenCount(week.inputTokens)} in · ${View.tokenCount(week.outputTokens)} out, each unknown for ${plural(week.inputUnreported, "call")}`
         : `Tokens ${sideWords(week, "in")} · ${sideWords(week, "out")}`
 });
 
