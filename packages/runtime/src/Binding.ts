@@ -49,9 +49,15 @@ export class Binding extends Context.Service<
     readonly modelPool?: Effect.Effect<void, RuntimeError>;
     /**
      * A model call's dispatch, set only on a model call's binding: its source marks it sent as
-     * the request reaches the transport. The gateway reads it as it journals the call, so one
-     * interrupted before then is a known failure, nothing sent, not an unknown outcome.
+     * the request reaches the transport, and the call notes the model it was for and what the
+     * provider counted. The gateway reads it as it journals the call, so one interrupted before
+     * then is a known failure, nothing sent, not an unknown outcome, and the call's row keeps
+     * its model and tokens.
      */
-    readonly modelDispatch?: { sent: boolean };
+    readonly modelDispatch?: {
+      sent: boolean;
+      model?: string;
+      usage?: { readonly inputTokens: number | null; readonly outputTokens: number | null };
+    };
   }
 >()("@patchy/runtime/Binding") {}

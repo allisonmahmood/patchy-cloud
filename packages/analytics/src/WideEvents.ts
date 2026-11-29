@@ -470,6 +470,18 @@ export const ModelEvent = Schema.Struct({
   ...modelFields
 });
 export type ModelEvent = typeof ModelEvent.Type;
+/**
+ * A model role's day count that didn't land: dropped for a full backlog (`code` `dropped`), past
+ * its deadline (`timeout`), or refused by the database (`failed`). Counts only, never content; the
+ * call it counted had already settled.
+ */
+export const ModelCountEvent = Schema.Struct({
+  ...common,
+  type: Schema.Literal("model_count"),
+  companyId: attribution.companyId,
+  roleId: modelFields.roleId
+});
+export type ModelCountEvent = typeof ModelCountEvent.Type;
 export const WideEvent = Schema.Union([
   RequestEvent,
   RerunEvent,
@@ -478,7 +490,8 @@ export const WideEvent = Schema.Union([
   BindingEvent,
   KeepaliveEvent,
   PrewarmEvent,
-  ModelEvent
+  ModelEvent,
+  ModelCountEvent
 ]);
 export type WideEvent = typeof WideEvent.Type;
 
@@ -615,7 +628,8 @@ const schemas = {
   binding: BindingEvent,
   keepalive: KeepaliveEvent,
   prewarm: PrewarmEvent,
-  model: ModelEvent
+  model: ModelEvent,
+  model_count: ModelCountEvent
 };
 const bestEffort = (work: Effect.Effect<void>) =>
   work.pipe(

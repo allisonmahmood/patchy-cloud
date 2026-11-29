@@ -186,6 +186,8 @@ export const layer = (metadata: ReadonlyArray<DevConnection> = []) => {
       changeModels: unavailable,
       pauseReaches: unavailable,
       providerDestination: unavailable,
+      countModelCall: unavailable,
+      modelRoleWeek: unavailable,
       keyChecks: unavailable,
       providerKey: unavailable,
       recordKeyCheck: unavailable,

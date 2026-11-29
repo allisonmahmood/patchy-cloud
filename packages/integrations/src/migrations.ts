@@ -238,5 +238,34 @@ export const migrations: Migrations = {
     )`,
     `CREATE INDEX model_key_checks_company ON model_key_checks(company_id)`,
     `SET LOCAL lock_timeout TO DEFAULT`
+  ),
+  // Each model role's calls for one UTC day by the database's clock, as the Models page shows a
+  // role's last seven: every attempt Patchy counted, those that returned no answer, the tokens
+  // providers reported in and out, and, for each side, how many calls a provider reported no
+  // count for. Never what was sent or what came back. A company's first call of a role's day drops the company's days older
+  // than the page shows, and a role's rows go with it, through its `model_roles` row, so no row
+  // names anything but a role. A new table the release before this one never reads; a rollback
+  // leaves it unread.
+  //
+  // Its foreign key takes a lock on `model_roles` that blocks its writes, so, as
+  // `0045_model_roles` does for `connections`, the step gives up after three seconds behind a
+  // long transaction.
+  "0050_model_role_days": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `CREATE TABLE model_role_days (
+      company_id TEXT NOT NULL,
+      role_id TEXT NOT NULL REFERENCES model_roles(connection_id) ON DELETE CASCADE,
+      day DATE NOT NULL,
+      calls INTEGER NOT NULL CHECK (calls > 0),
+      failures INTEGER NOT NULL CHECK (failures >= 0 AND failures <= calls),
+      input_tokens BIGINT NOT NULL CHECK (input_tokens >= 0),
+      output_tokens BIGINT NOT NULL CHECK (output_tokens >= 0),
+      input_unreported INTEGER NOT NULL
+        CHECK (input_unreported >= 0 AND input_unreported <= calls),
+      output_unreported INTEGER NOT NULL
+        CHECK (output_unreported >= 0 AND output_unreported <= calls),
+      PRIMARY KEY (company_id, role_id, day)
+    )`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };
