@@ -40,7 +40,6 @@ const FILES_CAP = 3_000;
 const PAGES_CAP = 100_000;
 const LIMIT = 30;
 
-type Json = typeof Schema.Json.Type;
 type Inputs = { readonly [K in GithubRead]: (typeof githubReads)[K]["input"]["Type"] };
 type Outputs = { readonly [K in GithubRead]: (typeof githubReads)[K]["output"]["Type"] };
 
@@ -63,7 +62,6 @@ export const Errors = Schema.Union([
 ]);
 
 const encoder = new TextEncoder();
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
 // ---------- reading GitHub's answers ----------
@@ -435,34 +433,14 @@ const reads: {
     })
 };
 
-/** Each result through its own wire schema, so nothing outside it leaves the host. */
-const outputs: {
-  readonly [K in GithubRead]: (value: Outputs[K]) => Effect.Effect<Json, Schema.SchemaError>;
-} = {
-  listRepos: Schema.encodeEffect(githubReads.listRepos.output),
-  getRepo: Schema.encodeEffect(githubReads.getRepo.output),
-  listWorkflows: Schema.encodeEffect(githubReads.listWorkflows.output),
-  listRuns: Schema.encodeEffect(githubReads.listRuns.output),
-  getRun: Schema.encodeEffect(githubReads.getRun.output),
-  listJobs: Schema.encodeEffect(githubReads.listJobs.output),
-  getJobLog: Schema.encodeEffect(githubReads.getJobLog.output),
-  listChecks: Schema.encodeEffect(githubReads.listChecks.output),
-  listPulls: Schema.encodeEffect(githubReads.listPulls.output),
-  getPull: Schema.encodeEffect(githubReads.getPull.output),
-  listPullFiles: Schema.encodeEffect(githubReads.listPullFiles.output),
-  listPullReviews: Schema.encodeEffect(githubReads.listPullReviews.output)
-};
-const result = <K extends GithubRead>(name: K, value: Outputs[K]) =>
-  outputs[name](value).pipe(
-    Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
-    Effect.flatMap((encoded) =>
-      encoder.encode(encodeJson(encoded)).byteLength > MAX_RESULT
-        ? Effect.fail(
-            new Runtime.TooLarge({ maxBytes: MAX_RESULT, limitId: "runtime.result.bytes" })
-          )
-        : Effect.succeed(encoded)
-    )
-  );
+/**
+ * The result, held to the bound its wire encoding must fit. Its operation's wire schema encodes it
+ * once, after the row, so nothing outside the schema leaves the host.
+ */
+const bounded = <A>(value: A) =>
+  encoder.encode(JSON.stringify(value)).byteLength > MAX_RESULT
+    ? Effect.fail(new Runtime.TooLarge({ maxBytes: MAX_RESULT, limitId: "runtime.result.bytes" }))
+    : Effect.succeed(value);
 
 const isRepoName = Schema.is(GithubRepoName);
 /** The array a read answers rows in, if it answers any. */
@@ -534,7 +512,7 @@ const row = <N extends GithubRead>(
     RowFailure,
     Cryptography.Cryptography
   >({
-    output: Schema.Json,
+    output: githubReads[name].output,
     run: (held, input, context) =>
       Effect.gen(function* () {
         const cryptography = yield* Cryptography.Cryptography;
@@ -564,10 +542,10 @@ const row = <N extends GithubRead>(
                   })
                 )
             }),
-            Effect.flatMap((value) => result(name, value)),
+            Effect.flatMap(bounded),
             Effect.catchIf(
               (error) => repository === null && isRepositoryNotFound(error),
-              () => result("listRepos", { ok: true, repositories: [], complete: true })
+              () => bounded({ ok: true, repositories: [], complete: true })
             )
           );
       }),

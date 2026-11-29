@@ -77,8 +77,8 @@ export const Errors = Schema.Union([
 const isError = Schema.is(Errors);
 const MAX_RESULT = registry["runtime.result.bytes"].default;
 const ATTRIBUTES_PAGE = 500;
-type Json = typeof Schema.Json.Type;
 type Inputs = { readonly [K in AttioRead]: (typeof attioReads)[K]["input"]["Type"] };
+type Outputs = { readonly [K in AttioRead]: (typeof attioReads)[K]["output"]["Type"] };
 type Where = Values.Where;
 
 /** The scope each kind of read needs, from Patchy's own table: Attio names scopes only in prose. */
@@ -91,7 +91,6 @@ const scopes = {
 } as const;
 const segment = (value: string) => encodeURIComponent(value);
 const encoder = new TextEncoder();
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 
 // ---------- Attio's refusals, named for where the call was ----------
 
@@ -250,27 +249,25 @@ const besideCheck = Effect.fnUntraced(function* (
 // ---------- results ----------
 
 /**
- * The result through its operation's wire schema, so nothing outside it leaves the host, held to
- * the decoded bound; `advice` says what to ask for instead.
+ * The result, held to the decoded bound its wire encoding must fit; `advice` says what to ask for
+ * instead. Its operation's wire schema encodes it once, after the row, so nothing outside the
+ * schema leaves the host.
  */
-const result = <A, I extends Json>(output: Schema.Codec<A, I>, advice: TooLarge["advice"]) => {
-  const encode = Schema.encodeEffect(output);
-  return (value: A) =>
-    Effect.flatMap(
-      Effect.mapError(encode(value), (cause) => new Runtime.SourceUnavailable({ cause })),
-      (encoded) =>
-        encoder.encode(encodeJson(encoded)).byteLength > MAX_RESULT
-          ? Effect.fail(new TooLarge({ limitId: "runtime.result.bytes", advice }))
-          : Effect.succeed(encoded)
-    );
-};
-const results = {
-  listRecords: result(attioReads.listRecords.output, "limit"),
-  getRecord: result(attioReads.getRecord.output, "none"),
-  getManyRecords: result(attioReads.getManyRecords.output, "ids"),
-  listEntries: result(attioReads.listEntries.output, "limit"),
-  getEntry: result(attioReads.getEntry.output, "none"),
-  listMembers: result(attioReads.listMembers.output, "none")
+const result =
+  (advice: TooLarge["advice"]) =>
+  <A>(value: A) =>
+    encoder.encode(JSON.stringify(value)).byteLength > MAX_RESULT
+      ? Effect.fail(new TooLarge({ limitId: "runtime.result.bytes", advice }))
+      : Effect.succeed(value);
+const results: {
+  readonly [K in AttioRead]: (value: Outputs[K]) => Effect.Effect<Outputs[K], TooLarge>;
+} = {
+  listRecords: result("limit"),
+  getRecord: result("none"),
+  getManyRecords: result("ids"),
+  listEntries: result("limit"),
+  getEntry: result("none"),
+  listMembers: result("none")
 };
 
 /** Every row is empty on every attribute the call asked to be empty, or nothing is returned. */
@@ -292,9 +289,9 @@ interface ReadContext {
   readonly binding: Query.Binding;
 }
 /** An operation checked against the snapshot, ready to send once the call holds its slot. */
-type Prepared = Effect.Effect<
-  | { readonly send: (workspace: Workspace) => Effect.Effect<Json, Failure> }
-  | { readonly done: Json },
+type Prepared<K extends AttioRead = AttioRead> = Effect.Effect<
+  | { readonly send: (workspace: Workspace) => Effect.Effect<Outputs[K], Failure> }
+  | { readonly done: Outputs[K] },
   InvalidRequest | InvalidCursor | Runtime.SourceUnavailable | TooLarge,
   Cryptography.Cryptography
 >;
@@ -374,7 +371,9 @@ const page = Effect.fnUntraced(function* <Row>(
   return (yield* readable(rows(yield* success(answer, of)))).data;
 });
 
-const prepare: { readonly [K in AttioRead]: (call: ReadContext, input: Inputs[K]) => Prepared } = {
+const prepare: {
+  readonly [K in AttioRead]: (call: ReadContext, input: Inputs[K]) => Prepared<K>;
+} = {
   listRecords: (call, input) =>
     Effect.gen(function* () {
       const read = objectRead(yield* objectOf(call.snapshot, input.object));
@@ -570,7 +569,7 @@ const row = <N extends AttioRead>(
     Cryptography.Cryptography,
     Planned
   >({
-    output: Schema.Json,
+    output: attioReads[name].output,
     plan: (metadata, input, context) => {
       if (metadata.integration !== "attio" || context.revision === undefined)
         return Effect.fail(new Runtime.InvalidRequest({}));
