@@ -604,11 +604,7 @@ it.layer(services)("GitHub reads", (it) => {
                 const result = yield* Fiber.join(waiting);
                 assert.strictEqual(result._tag, "Failure");
                 if (result._tag !== "Failure") return;
-                if (
-                  result.failure.code === "connection_not_found" ||
-                  result.failure.code === "connection_not_connected"
-                )
-                  return assert.fail("A raw connection refusal escaped the runnable row.");
+                // A raw store refusal can't escape the runnable row: its type no longer admits one.
                 const failure = Runtime.toFailure(result.failure);
                 assert.strictEqual(failure.code, "access_denied");
                 assert.deepInclude(failure.details, {

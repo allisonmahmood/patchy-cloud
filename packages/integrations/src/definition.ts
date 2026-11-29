@@ -89,14 +89,7 @@ export interface DevRead<R> {
   readonly run: <E extends Runtime.RuntimeError>(
     target: Target<E>,
     args: unknown
-  ) => Effect.Effect<
-    unknown,
-    | Runtime.RuntimeError
-    | ConnectionStore.ConnectionNotFound
-    | ConnectionStore.ConnectionNotConnected
-    | E,
-    R | ConnectionStore.ConnectionStore
-  >;
+  ) => Effect.Effect<unknown, Runtime.RuntimeError | E, R | ConnectionStore.ConnectionStore>;
 }
 
 /** Schemas determine the handler contract, never the other way around. */
