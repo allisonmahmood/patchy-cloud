@@ -6,9 +6,9 @@
   "type": "module",
   "engines": {
     "node": ">=22.22.0",
-    "pnpm": "12.20.0"
+    "pnpm": "12.24.0"
   },
-  "packageManager": "pnpm@12.20.0",
+  "packageManager": "pnpm@12.24.0",
   "scripts": {
     "integrations:generate": "node scripts/generate-integration-catalogs.mjs",
     "integrations:check": "node scripts/generate-integration-catalogs.mjs --check",
@@ -57,7 +57,7 @@
     "@playwright/test": "^1.65.1",
     "@types/node": "^22",
     "@types/pg": "^8.23.1",
-    "bun": "runtime:1.4.4",
+    "bun": "runtime:1.4.5",
     "effect": "catalog:",
     "embedded-postgres": "18.7.0-beta.19",
     "esbuild": "0.28.2",
