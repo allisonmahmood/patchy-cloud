@@ -58,10 +58,15 @@ const sourceOf = (fake: Fake.Fake, used: Array<string>) =>
     Effect.provide([tripwire(used), NodeCryptography.layer])
   );
 
+/**
+ * A call's dispatch for `sealed`: where it goes, read as the store reads a stored address, and a
+ * final check that answers it.
+ */
 const dispatch = (sealed: Redacted.Redacted<string>) =>
   Effect.map(Clock.currentTimeMillis, (now) => ({
     deadline: now + 20_000,
     attempt: { sent: false } as Source.Attempt,
+    destination: Effect.succeed(Models.destinationOf("openai-compatible", sealed)?.name),
     beforeSend: Effect.succeed(sealed)
   }));
 
@@ -575,6 +580,17 @@ describe("an OpenAI-compatible provider", () => {
               choices: [{ ...choice, message: { ...choice.message, refusal: "", tool_calls: [] } }]
             }
           ],
+          // An error that says nothing, however a serializer spells it, at the top or on the choice.
+          ...[null, false, "", [], {}].flatMap((nothing) => [
+            [
+              `an error of ${JSON.stringify(nothing)} beside it`,
+              { ...answer, error: nothing }
+            ] as const,
+            [
+              `an error of ${JSON.stringify(nothing)} on its choice`,
+              { ...answer, choices: [{ ...choice, error: nothing }] }
+            ] as const
+          ]),
           // A whole number of seconds no date reaches: Effect's client throws building one from it.
           ["a creation time past any date", { ...answer, created: 9_000_000_000_000_000 }],
           ["no id, creation time or model", { choices: answer.choices, usage: answer.usage }]
@@ -711,6 +727,7 @@ describe("an OpenAI-compatible provider", () => {
           const sending = {
             deadline: now + Wire.CUTOFF_MS + 2_500,
             attempt: { sent: false } as Source.Attempt,
+            destination: Effect.succeed(address),
             beforeSend: Effect.succeed(credentials())
           };
           const error = failed(

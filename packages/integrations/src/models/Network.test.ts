@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Headers from "effect/http/Headers";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { execFile } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -471,11 +472,24 @@ describe("the pinned dial an OpenAI-compatible provider is reached through", () 
                 : undefined;
               if (error?.reason._tag === "InvalidUrlError") refused.push(host);
             }
+            // Effect's constructors write every header name in lower case; a request built by
+            // hand can hold `Host` as it was spelled, and is refused all the same.
+            const plain = HttpClientRequest.get(`${admitted.base}/ok`);
+            const spelled: HttpClientRequest.HttpClientRequest = Object.assign(
+              Object.create(Object.getPrototypeOf(plain) as object) as object,
+              plain,
+              { headers: Headers.fromRecordUnsafe({ Host: WRONG }) }
+            );
+            const mixed = yield* Effect.exit(client.execute(spelled));
+            const mixedError = Exit.isFailure(mixed)
+              ? Option.getOrUndefined(Cause.findErrorOption(mixed.cause))
+              : undefined;
+            if (mixedError?.reason._tag === "InvalidUrlError") refused.push("Host");
             const ok = yield* client.execute(HttpClientRequest.get(`${admitted.base}/ok`));
             return { refused, status: ok.status };
           })
         ).pipe(Effect.provide(network(made, { [HOST]: [["127.0.0.1"]] }, [])));
-        assert.lengthOf(sent.refused, 10);
+        assert.lengthOf(sent.refused, 11);
         assert.strictEqual(sent.status, 200);
         // The one request under the base, and nothing else, reached a listener, its server name
         // and Host the admitted name.

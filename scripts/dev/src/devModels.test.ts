@@ -206,6 +206,8 @@ const compatCall = (env: Record<string, string>, address: string) =>
     const dispatch = {
       deadline: (yield* Clock.currentTimeMillis) + 30_000,
       attempt: { sent: false },
+      // Where it goes, as the door reads the provider's address, then the final check's key.
+      destination: Effect.succeed(address),
       beforeSend: Effect.succeed(
         Models.openAiCompatibleCredentials({ address, key: "sk-stored-key" })
       )

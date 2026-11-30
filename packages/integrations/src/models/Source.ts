@@ -80,8 +80,8 @@ export interface Dispatch<E> {
   /**
    * Where the call goes, read without the final check: an OpenAI-compatible provider's address,
    * which its dial resolves and admits first, so the final check is still the last thing before
-   * the request; none where its stored address can't be read. A caller that gives none, a test's
-   * or the key check's, has its address read from what its final check answers.
+   * the request; none where its stored address can't be read. Every call to an OpenAI-compatible
+   * provider gives it, and its adapter sends none without it; no other provider reads it.
    */
   readonly destination?: Effect.Effect<string | undefined, E>;
 }

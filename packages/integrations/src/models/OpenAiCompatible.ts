@@ -8,14 +8,14 @@
  *
  * Every request goes through the pinned dial (`Network.ts`) and nothing else. Where the call
  * goes is learnt first, from the caller's read of the provider's address for the key its first
- * check read, and admitted, its name resolved once and every answer checked; then the caller's
+ * check read, and admitted, its name resolved once and every answer checked. Then the caller's
  * final check, the last thing before the request, answers the credentials, which go only if their
- * address is the one admitted. A read or an admission that fails asks the final check before it
- * answers, so a refusal of the caller's authority or the provider's state is never masked by one
- * about the network; then
- * the one client `Network.client` builds for that address sends the request. The key is sealed
- * with the address it was checked at, so it goes to no other. Every answer is asked for
- * uncompressed, and one that comes compressed anyway is no answer Patchy reads.
+ * address is the one admitted, and the one client `Network.client` builds for that address sends
+ * the request. A read or an admission that fails asks the final check before it answers, so a
+ * refusal of the caller's authority or the provider's state is never masked by one about the
+ * network. The key is sealed with the address it was checked at, so it goes to no other. Every
+ * answer is asked for uncompressed, and one that comes compressed anyway is no answer Patchy
+ * reads.
  *
  * Patchy reads every answer itself, from the body's own fields as the protocol's reference gives
  * them; Effect's decoding never decides. A gateway is the company's own software, so an answer that
@@ -27,11 +27,10 @@
  * reports reads as the provider's failure whatever reason is beside it, then `finish_reason`:
  * `stop` is an answer, read for its `content`, unless the body holds what no plain answer can (a
  * message that isn't the assistant's, a tool call), `length` a cut-off at `maxOutputTokens`,
- * `content_filter` a refusal, and any other stop `source_unavailable`. A
- * defect Effect's client raises on an answer Patchy reads itself doesn't end the call. A refusal
- * reads by its
- * status as the key check reads it: a 401 is the key, a 403 a permission the key lacks, a 429 a
- * rate unless OpenAI's own quota codes say it is a spending limit.
+ * `content_filter` a refusal, and any other stop `source_unavailable`. A defect Effect's client
+ * raises on an answer Patchy reads itself doesn't end the call. A refusal reads by its status as
+ * the key check reads it: a 401 is the key, a 403 a permission the key lacks, a 429 a rate unless
+ * OpenAI's own quota codes say it is a spending limit.
  */
 import type { ModelUsage, ModelsDecided, ModelsGenerateArgs, ModelsGenerated } from "@patchy/api";
 import * as OpenAiCompatClient from "@effect/ai-openai-compat/OpenAiClient";
@@ -99,6 +98,17 @@ interface Chat {
   readonly usage: ModelUsage;
 }
 
+/**
+ * Whether a field says something, by the reader's rule: left out, null, false, or an empty string,
+ * list or object only says "nothing here", however it is spelled.
+ */
+const said = (value: unknown) =>
+  !ChatCompletions.unset(value) &&
+  value !== false &&
+  value !== "" &&
+  !(Array.isArray(value) && value.length === 0) &&
+  !(isRecord(value) && Object.keys(value).length === 0);
+
 /** Whether an answer came as it was asked, uncompressed: one compressed anyway isn't read. */
 const uncompressed = (headers: Readonly<Record<string, string>>) => {
   const encoding = (headers["content-encoding"] ?? "").trim().toLowerCase();
@@ -115,8 +125,7 @@ const chat: Wire.Reading<Chat> = {
       refused: answer.refused,
       content: answer.content,
       broken: answer.broken,
-      errored:
-        !ChatCompletions.unset(answer.body.error) || !ChatCompletions.unset(answer.choice?.error),
+      errored: said(answer.body.error) || said(answer.choice?.error),
       usage: answer.usage
     };
   },
@@ -177,10 +186,6 @@ const unreached = (refused: Network.AddressRefused): Errors.CallError =>
   });
 /** A stored address Patchy can't read, refused before anything is sent. */
 const unreadable = unreached(new Network.AddressRefused({ reason: "form" }));
-
-/** Where sealed credentials send a call, read as stored, by no rule of today's form. */
-const addressOf = (sealed: Redacted.Redacted<string>) =>
-  Models.destinationOf("openai-compatible", sealed)?.name;
 
 /**
  * A typed output as the JSON Schema the model is asked in its instructions to match, by Effect's
@@ -243,12 +248,12 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
         createResponse: (payload) =>
           Effect.scoped(
             Effect.gen(function* () {
-              // Where it goes, from the caller's read of the address; a caller with none to give,
-              // a test's, has it read from what its final check answers, asked again below.
-              const asked = dispatch.destination === undefined;
-              const learnt = yield* Effect.exit(
-                dispatch.destination ?? Effect.map(dispatch.beforeSend, addressOf)
-              );
+              // Where it goes, from the caller's read of the address; every caller gives one.
+              if (dispatch.destination === undefined)
+                return yield* Effect.die(
+                  new Error("An OpenAI-compatible call is sent only where its caller read it goes.")
+                );
+              const learnt = yield* Effect.exit(dispatch.destination);
               /**
                * Refused before the final check ran: the final check is asked first, and its own
                * refusal, a provider paused or moved or the caller's access gone, is the answer;
@@ -256,8 +261,7 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
                */
               const refusedBefore = (refusal: Errors.CallError | E) =>
                 Effect.gen(function* () {
-                  if (asked || Option.isSome(yield* Wire.check(wire, dispatch)))
-                    wire.refused = refusal;
+                  if (Option.isSome(yield* Wire.check(wire, dispatch))) wire.refused = refusal;
                   return yield* Effect.fail(withheld());
                 });
               if (Exit.isFailure(learnt)) {
@@ -375,14 +379,13 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
     Effect.scoped(
       Effect.gen(function* () {
         const started = yield* Clock.currentTimeMillis;
-        const address = addressOf(credentials);
         const read = Models.readOpenAiCompatibleCredentials(credentials);
-        if (address === undefined || Option.isNone(read))
+        if (Option.isNone(read))
           return yield* new Check.KeyCheckRefused({
             provider: "openai-compatible",
             reason: "address"
           });
-        const admitted = yield* admit(address).pipe(
+        const admitted = yield* admit(read.value.address).pipe(
           Effect.timeoutOrElse({
             duration: ms,
             orElse: () =>

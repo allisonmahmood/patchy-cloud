@@ -238,7 +238,11 @@ export const pinned =
  * checked, so a dot segment that would climb out of the base is seen.
  */
 const within = (admitted: Admitted, request: HttpClientRequest.HttpClientRequest) => {
-  if (request.headers["host"] !== undefined || !URL.canParse(request.url)) return false;
+  if (
+    Object.keys(request.headers).some((name) => name.toLowerCase() === "host") ||
+    !URL.canParse(request.url)
+  )
+    return false;
   const url = new URL(request.url);
   const base = new URL(admitted.base);
   const path = base.pathname.replace(/\/+$/, "");

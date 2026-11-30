@@ -58,6 +58,7 @@ import * as DevCalls from "./DevCalls.js";
 import * as Fake from "./Fake.js";
 import * as Models from "./Models.js";
 import * as Network from "./Network.js";
+import * as Operations from "./Operations.js";
 import * as Source from "./Source.js";
 
 /**
@@ -681,6 +682,25 @@ const waiting = (scene: Scene, providerId = scene.provider.id) =>
     }
     return assert.fail("The call never waited in the queue.");
   });
+/**
+ * A span as a leak test reads it: its name, attributes, events by name and attributes (their
+ * times are bigints, which JSON can't carry), and how it ended.
+ */
+const spanText = (span: Tracer.NativeSpan) =>
+  JSON.stringify({
+    name: span.name,
+    attributes: Object.fromEntries(span.attributes),
+    events: span.events.map(([name, , attributes]) => ({ name, attributes })),
+    status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+  });
+/** A failure as it renders: its cause pretty-printed, and its own `cause` field however shown. */
+const renderedFailure = (exit: Exit.Exit<unknown, unknown>): ReadonlyArray<string> => {
+  if (Exit.isSuccess(exit)) return [];
+  const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+  const own =
+    typeof error === "object" && error !== null && "cause" in error ? error.cause : undefined;
+  return [Cause.pretty(exit.cause), String(own), Cause.pretty(Cause.die(own))];
+};
 /** A request whose body carries `marker` reached the transport. */
 const arrived = (marker: string) =>
   Probes.use(({ arrivals }) => next(arrivals, (arrival) => arrival.body.includes(marker)));
@@ -1102,22 +1122,51 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             [["/v1/chat/completions", 401]]
           );
           yield* attempt(scene.owner.user.id);
+          // The same call as the door runs it on the host, for the failure as it renders there,
+          // its own cause included, which the wire error the builder gets drops.
+          const machines = yield* MachineTokens.MachineTokens;
+          // Its count goes nowhere here: the door's own call above was counted.
+          const dev = yield* Operations.makeDev.pipe(
+            Effect.provideService(Counts.Counts, Counts.Counts.of({ count: () => Effect.void }))
+          );
+          const hosted = yield* Effect.exit(
+            dev(
+              {
+                op: "models.generate",
+                connection: { id: writing.id, handle: "echoing-writer" },
+                args: { input: `Refund ticket ${inputMark}`, maxOutputTokens: 64 },
+                expiresAt: now() + 30_000
+              },
+              {
+                companyId: scene.who.companyId,
+                builder: {
+                  userId: scene.owner.user.id,
+                  credential: machines.valid({
+                    id: scene.machines.owner,
+                    userId: scene.owner.user.id,
+                    companyId: scene.who.companyId
+                  })
+                },
+                guest: false,
+                authorityFirst: true,
+                reauthorize: Effect.succeed({ guest: false }),
+                admit: Effect.void,
+                deadline: now() + 30_000
+              }
+            )
+          );
+          assert.deepInclude(refusal(hosted), { code: "source_unavailable" });
+          assert.lengthOf(fake.entries, sent + 2);
           const rows = yield* sql<{ readonly row: unknown }>`SELECT to_jsonb(r) AS row
             FROM runtime_calls r WHERE r.user_id = ${scene.owner.user.id}`;
           const said = [
             JSON.stringify(failure),
+            ...renderedFailure(hosted),
             ...rows.map((row) => JSON.stringify(row.row)),
             ...(yield* days(scene.owner.user.id)).map((row) => JSON.stringify(row)),
             ...events.slice(from).map((event) => JSON.stringify(event)),
             ...logs,
-            ...spans.map((span) =>
-              JSON.stringify({
-                name: span.name,
-                attributes: [...span.attributes],
-                events: span.events,
-                status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
-              })
-            )
+            ...spans.map(spanText)
           ];
           assert.isAbove(rows.length, 0);
           assert.isAbove(spans.length, 0);
@@ -1261,14 +1310,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "120 seconds" })(
             ...(yield* days(scene.owner.user.id)).map((row) => JSON.stringify(row)),
             ...events.slice(from).map((event) => JSON.stringify(event)),
             ...logs,
-            ...spans.map((span) =>
-              JSON.stringify({
-                name: span.name,
-                attributes: [...span.attributes],
-                events: span.events,
-                status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
-              })
-            )
+            ...spans.map(spanText)
           ];
           assert.isAbove(rows.length, 0);
           assert.isAbove(spans.length, 0);

@@ -348,10 +348,9 @@ it.layer(Pages.services(PidgeonSource.layer))(
               Pages.hidden(page.html)
             );
           const rotating = yield* drawn("rotate");
-          // The revision it was drawn at, which every change of its key or address moves, and no
-          // address: where its calls go is read again with that revision, from one row.
+          // The revision and the address it was drawn at, both compared with one read of them.
+          assert.deepInclude(rotating, { destination: address });
           assert.property(rotating, "credentialRevision");
-          assert.notProperty(rotating, "destination");
           const moving = yield* drawn("readdress");
           // Another admin moves it meanwhile.
           yield* store.changeModels({
@@ -397,6 +396,22 @@ it.layer(Pages.services(PidgeonSource.layer))(
           });
           assert.strictEqual(replaced.status, 409);
           assert.lengthOf(fake.entries, sent);
+          // A form at the current revision for another address, as one drawn before a restore
+          // that handed the revision out again would be: the revision alone can't tell, the
+          // address does, and nothing is sent.
+          for (const action of ["rotate", "readdress"] as const) {
+            const current = yield* drawn(action);
+            const restored = yield* post(record(provider.id, action), owner, {
+              ...current,
+              destination: address,
+              ...(action === "readdress" ? { address } : {}),
+              key: "sk-restored"
+            });
+            assert.strictEqual(restored.status, 409, action);
+            assert.include(restored.html, "It changed since it was shown", action);
+          }
+          assert.lengthOf(fake.entries, sent);
+          assert.deepInclude(yield* stored(store, who.companyId, provider.id), { key: "sk-new" });
         })
     );
 
@@ -691,10 +706,18 @@ it.layer(Pages.services(PidgeonSource.layer))(
           assert.deepInclude((yield* store.keyChecks(who.companyId)).get(provider.id), {
             outcome: "address"
           });
-          assert.include(
-            (yield* Pages.read(models, owner.user)).html,
-            "Key refused just now: Patchy can't dial its address"
-          );
+          // Its row says no key was sent, never that one was refused.
+          const row = (yield* Pages.read(models, owner.user)).html;
+          assert.include(row, "Key not sent just now: Patchy can't dial its address");
+          assert.notInclude(row, "Key refused");
+          // Resume answers as Check key does, and it stays paused.
+          yield* store.changeModels({ ...who, id: provider.id, change: { kind: "pause" } });
+          const resuming = yield* post(record(provider.id, "reconnect"), owner);
+          assert.include(resuming.html, "It stays paused");
+          assert.include(resuming.html, "so its key wasn't sent");
+          assert.include(resuming.html, changeAddress);
+          assert.notInclude(resuming.html, "resolve to a public address, which is all");
+          assert.strictEqual((yield* store.providers(who.companyId))[0]?.status, "disconnected");
           assert.lengthOf(fake.entries, sent);
           // Change address gives it one, and it answers again.
           assert.strictEqual(
@@ -761,21 +784,26 @@ it.layer(Pages.services(PidgeonSource.layer))(
           });
           const drawn = (yield* Pages.read(dialog(role.id, "test"), owner.user)).html;
           const called = yield* observed(post(record(role.id, "test"), owner, Pages.hidden(drawn)));
+          // Check key on the key that is echoed, so its outcome is kept beside the provider.
+          const checking = yield* observed(post(record(provider.id, "check"), owner));
           assert.deepStrictEqual(
             fake.entries.slice(sent).map((entry) => [entry.path, entry.status]),
             [
               ["/v1/models", 401],
               ["/v1/models", 401],
-              ["/v1/chat/completions", 401]
+              ["/v1/chat/completions", 401],
+              ["/v1/models", 401]
             ]
           );
           const sql = yield* SqlClient.SqlClient;
           const rows = yield* sql`SELECT * FROM runtime_calls WHERE user_id = ${who.userId}`;
           const checks = yield* store.keyChecks(who.companyId);
+          assert.deepInclude(checks.get(provider.id), { outcome: "key" });
           for (const [name, kept] of [
             ["connect", connect.html],
             ["rotate", rotate.html],
             ["test call", called.html],
+            ["check key", checking.html],
             ["wide events", json(Pages.wideEvents)],
             ["events", json(Pages.events)],
             ["call rows", json(rows)],

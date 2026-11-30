@@ -318,9 +318,10 @@ export const check = <E, A>(wire: Wire<E, A>, dispatch: Source.Dispatch<E>) =>
  * so a check that takes long can't send late. With `"signed"`, the provider's client has already
  * signed the request with what the final check answered (`check`, run by the adapter once the
  * request is prepared), so only the bound and the floor are checked here, after the signing. Its
- * two callers are Bedrock's: Converse, whose adapter runs `check` before it signs, and the check
- * on connect, which signs with the credentials it was handed and just read, for an admin who has
- * no role, call or stored key yet for a final check to read again.
+ * callers are Bedrock's Converse, whose adapter runs `check` before it signs; Bedrock's check on
+ * connect, which signs with the credentials it was handed and just read, for an admin who has no
+ * role, call or stored key yet for a final check to read again; and an OpenAI-compatible call,
+ * whose adapter runs `check` last before it builds the client its key goes through.
  * Each request is owned by a scope that spans its answer's reading and aborts it on the way out,
  * so a stalled or oversized body never outlives the call or its permits. The answer, a refusal's
  * body included, which arrives as a failure holding an unread body after the client's status

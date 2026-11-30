@@ -653,10 +653,6 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
 export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
 
-  /**
-   * Whether the wire holds a 2xx answer read whole under its bound: then Patchy's reading decides
-   * how the call ended, whatever Effect made of the same body.
-   */
   const generate = <E>(
     target: Source.Target,
     args: typeof ModelsGenerateArgs.Type,

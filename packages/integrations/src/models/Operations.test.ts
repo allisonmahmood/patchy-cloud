@@ -11,10 +11,12 @@ import { OperatingLimits } from "@patchy/limits";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
@@ -383,6 +385,26 @@ const refusal = <A>(exit: Exit.Exit<A, Runtime.RuntimeError>) => {
 const modelEvents = () =>
   events.filter((event): event is WideEvents.ModelEvent => event.type === "model");
 const settled = Effect.yieldNow;
+
+/**
+ * A span as a leak test reads it: its name, attributes, events by name and attributes (their
+ * times are bigints, which JSON can't carry), and how it ended.
+ */
+const spanText = (span: Tracer.NativeSpan) =>
+  JSON.stringify({
+    name: span.name,
+    attributes: Object.fromEntries(span.attributes),
+    events: span.events.map(([name, , attributes]) => ({ name, attributes })),
+    status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+  });
+/** A failure as it renders: its cause pretty-printed, and its own `cause` field however shown. */
+const renderedFailure = (exit: Exit.Exit<unknown, unknown>): ReadonlyArray<string> => {
+  if (Exit.isSuccess(exit)) return [];
+  const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+  const own =
+    typeof error === "object" && error !== null && "cause" in error ? error.cause : undefined;
+  return [Cause.pretty(exit.cause), String(own), Cause.pretty(Cause.die(own))];
+};
 
 it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (it) => {
   it.effect("answer a decision and a text through a role, recorded without what was said", () =>
@@ -873,14 +895,7 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
             JSON.stringify(failure),
             ...modelEvents().map((event) => JSON.stringify(event)),
             ...logs,
-            ...spans.map((span) =>
-              JSON.stringify({
-                name: span.name,
-                attributes: [...span.attributes],
-                events: span.events,
-                status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
-              })
-            )
+            ...spans.map(spanText)
           ];
           assert.isAbove(said.length, 1);
           for (const line of said) {
@@ -891,11 +906,12 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
     );
 
   it.effect(
-    "keep the key and the input out of the refusal, events, logs with their annotations and spans, on an OpenAI-compatible gateway that echoes both",
+    "keep the key and the input out of the refusal and its cause, the event, the journal row, logs with their annotations and spans, on an OpenAI-compatible gateway that echoes both",
     () =>
       Effect.gen(function* () {
         events.length = 0;
         const scene = yield* setup({ writer: "openai-compatible" });
+        const sql = yield* SqlClient.SqlClient;
         const fake = yield* Fake.Instance;
         const logs: string[] = [];
         const spans: Tracer.NativeSpan[] = [];
@@ -914,51 +930,59 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
           Effect.provideService(Source.Source, source)
         );
         const sent = fake.entries.length;
-        const failure = refusal(
-          yield* Effect.exit(
-            call(made, "models.generate", generateArgs(), scene.binding()).pipe(
-              Effect.withTracer(tracer),
-              Effect.provide(
-                Logger.layer(
-                  [
-                    Logger.make(
-                      (options) =>
-                        void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
-                    )
-                  ],
-                  { mergeWithExisting: true }
-                )
+        const exit = yield* Effect.exit(
+          call(made, "models.generate", generateArgs(), scene.binding()).pipe(
+            Effect.withTracer(tracer),
+            Effect.provide(
+              Logger.layer(
+                [
+                  Logger.make(
+                    (options) =>
+                      void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                  )
+                ],
+                { mergeWithExisting: true }
               )
             )
           )
         );
+        const failure = refusal(exit);
         assert.strictEqual(failure.code, "source_unavailable");
         assert.deepStrictEqual(failure.details, { sent: true, reason: "key", upstreamStatus: 401 });
-        // The gateway heard the call and refused it, saying the key and the request back.
+        // And through the host's callback gateway, as an action makes it, its row journaled.
+        const action = yield* relay(scene, { sent: [], source: Effect.succeed(source) });
+        const reply = yield* action.send("models.generate", generateArgs());
+        assert.isTrue(yield* action.settle);
+        // The gateway heard both calls and refused each, saying the key and the request back.
         assert.deepStrictEqual(
           fake.entries.slice(sent).map((entry) => [entry.path, entry.status]),
-          [["/v1/chat/completions", 401]]
+          [
+            ["/v1/chat/completions", 401],
+            ["/v1/chat/completions", 401]
+          ]
         );
         yield* settled;
+        const recorded = modelEvents().filter((event) => event.companyId === scene.who.companyId);
+        const rows = yield* sql<{ readonly row: unknown }>`SELECT to_jsonb(r) AS row
+          FROM runtime_calls r WHERE r.company_id = ${scene.who.companyId}`;
+        assert.isAbove(recorded.length, 0);
+        assert.isAbove(rows.length, 0);
+        assert.isAbove(spans.length, 0);
         const said = [
           JSON.stringify(failure),
-          ...modelEvents().map((event) => JSON.stringify(event)),
+          // The failure as it renders, its own cause included, which the wire error drops.
+          ...renderedFailure(exit),
+          JSON.stringify(reply),
+          ...recorded.map((event) => JSON.stringify(event)),
+          ...rows.map((row) => JSON.stringify(row.row)),
           ...logs,
-          ...spans.map((span) =>
-            JSON.stringify({
-              name: span.name,
-              attributes: [...span.attributes],
-              events: span.events,
-              status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
-            })
-          )
+          ...spans.map(spanText)
         ];
-        assert.isAbove(spans.length, 0);
         for (const line of said) {
           assert.notInclude(line, KEY);
           assert.notInclude(line, INPUT);
         }
-      })
+      }).pipe(Effect.scoped)
   );
 
   it.effect(
@@ -1148,14 +1172,7 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
           JSON.stringify(failure),
           ...modelEvents().map((event) => JSON.stringify(event)),
           ...logs,
-          ...spans.map((span) =>
-            JSON.stringify({
-              name: span.name,
-              attributes: [...span.attributes],
-              events: span.events,
-              status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
-            })
-          )
+          ...spans.map(spanText)
         ];
         assert.isAbove(said.length, 1);
         for (const line of said)

@@ -296,20 +296,12 @@ const call = <A extends { readonly usage: ModelUsage }>(
         // answers `connection_changed` here, its new name never resolved.
         const changed = new Errors.Unavailable({ reason: "connection_changed", sent: false });
         const destination = store.providerDestination(caller.companyId, provider.id).pipe(
-          Effect.map((found): Option.Option<string | undefined> =>
-            found.credentialRevision === provider.credentialRevision
-              ? Option.some(found.destination?.name)
-              : Option.none()
-          ),
-          Effect.catchTag("ConnectionNotFound", () =>
-            Effect.succeed(Option.none<string | undefined>())
-          ),
+          Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(undefined) }),
           Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
-          Effect.flatMap(
-            Option.match({
-              onNone: () => Effect.fail(changed),
-              onSome: (name) => Effect.succeed(name)
-            })
+          Effect.flatMap((found) =>
+            found !== undefined && found.credentialRevision === provider.credentialRevision
+              ? Effect.succeed(found.destination?.name)
+              : Effect.fail(changed)
           )
         );
         return yield* send(

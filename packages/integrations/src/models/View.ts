@@ -245,13 +245,11 @@ const checked = (
     ? ""
     : check.outcome === "ok"
       ? ` · Key accepted ${ago(check.at, now)}`
-      : ` · Key refused ${ago(check.at, now)}: ${
-          // An OpenAI-compatible provider has an address in place of a resource or region: one
-          // that resolves to nothing or to no public address, or that Patchy can't read.
-          check.outcome === "address" && provider.integration === "openai-compatible"
-            ? "Patchy can't dial its address"
-            : failed[check.outcome]
-        }`;
+      : // An OpenAI-compatible provider's address that resolves to nothing or to no public
+        // address, or that Patchy can't read: its key was never sent, so it wasn't refused.
+        check.outcome === "address" && provider.integration === "openai-compatible"
+        ? ` · Key not sent ${ago(check.at, now)}: Patchy can't dial its address`
+        : ` · Key refused ${ago(check.at, now)}: ${failed[check.outcome]}`;
 
 /**
  * One provider: a row with its mark, its type, its state and its key's last check, Add role or
@@ -736,12 +734,12 @@ export const deleteRole = (
 };
 
 /**
- * What a key's dialog showed, sent back with its form: the revision of the key it was drawn at,
- * read with where its calls go, so the change is refused, nothing sent, once the key or where its
- * calls go has changed since, since every change of either moves it.
+ * What a key's dialog showed, sent back with its form: the revision of the key it was drawn at
+ * and where its calls went, read together, so the change is refused, nothing sent, once either has
+ * changed since.
  */
 const shown = (at: ConnectionStore.ProviderDestination) =>
-  hiddenField("credentialRevision", String(at.credentialRevision));
+  `${hiddenField("credentialRevision", String(at.credentialRevision))}${hiddenField("destination", at.destination?.name ?? "")}`;
 
 /**
  * Replace key: the provider's own connect fields, but for where its calls go, its resource,
