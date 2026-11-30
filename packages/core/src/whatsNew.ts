@@ -60,6 +60,21 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 48,
+    date: "2026-11-30",
+    through: "f915af4f8deee072e116550d6411353af1e83922",
+    changes: [],
+    behindTheScenes: [
+      "Tools' server code runs on a newer version of its engine, which clears memory before a busy tool reaches its limit. Patchy's own libraries, Node and Bun moved to their latest releases.",
+      "Signing in is stricter about which tokens count as a session.",
+      "The coming AI models work grew: an admin page for model providers and roles, key checks and usage, more providers and real model calls while building a tool. It's still switched off."
+    ],
+    patchChanges: [
+      "Tier 2 repos move to workerd 1.20261128.1 (V8 15.9) at refresh. The wire version, compatibility date and flags are unchanged; run the handlers once in `pnpm patchy dev` after refreshing.",
+      "A tier 2 process's JavaScript heap is now capped at about 320 MiB of live objects, 192 MiB below the 512 MiB process limit. A handler that held more than that at once, which could finish before, now ends as out of memory; read rows in pages or files in parts instead of holding them whole. Churning many large ArrayBuffers also costs more CPU on this engine, so check such handlers against their deadlines."
+    ]
+  },
+  {
     id: 47,
     date: "2026-11-28",
     through: "6742dc629b5fee5b905bbce015c1ba2aef3eb025",
