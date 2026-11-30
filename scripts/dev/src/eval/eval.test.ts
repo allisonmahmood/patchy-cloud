@@ -1603,11 +1603,14 @@ describe("the model-role tasks", () => {
     ).toBe(true);
   });
 
-  it("finds an answer as a whole word, whatever its case or separators", () => {
+  it("finds an answer by its words, as a page's labels show them", () => {
     expect(carries('{"team":"Billing","urgency":"low"}', "billing")).toBe(true);
     expect(carries("Team: General support", "general_support")).toBe(true);
+    expect(carries("Account & access · Low", "account_access")).toBe(true);
+    expect(carries("Technical", "tech")).toBe(true);
     expect(carries('{"lowConfidence":true}', "low")).toBe(false);
     expect(carries("Shown below", "low")).toBe(false);
+    expect(carries("Account settings", "account_access")).toBe(false);
     expect(carries('{"team":"technical"}', "billing")).toBe(false);
   });
 

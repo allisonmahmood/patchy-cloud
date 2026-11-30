@@ -129,17 +129,27 @@ export const said = (calls: ReadonlyArray<ModelCall>) =>
     .map((call) => `${call.call} on models/${call.role}: ${call.code ?? call.outcome}`)
     .join(", ") || "none";
 
-/** `text` as matching reads it: lowercased, with `_`, `-` and runs of space as one space. */
-const plain = (text: string) => text.toLowerCase().replace(/[\s_-]+/g, " ");
+/** The words of `text` as matching reads them: lowercased letters and digits, every other mark a break. */
+const wordsIn = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
-/** Whether `text` carries `answer` as a whole word or words, whatever its case or separators. */
+/**
+ * Whether `text` carries `answer`: each of its words in `text`, whatever its case or separators,
+ * whole, or as the start of a word four letters on, either way, so a key such as `account_access`
+ * shows as "Account & access" and `tech` as "Technical", as a page's labels show them.
+ */
 export const carries = (text: string, answer: string) => {
-  const wanted = plain(answer)
-    .trim()
-    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const wanted = wordsIn(answer);
+  const seen = wordsIn(text);
   return (
-    wanted !== "" &&
-    new RegExp(`(^|[^\\p{L}\\p{N}])${wanted}($|[^\\p{L}\\p{N}])`, "u").test(plain(text))
+    wanted.length > 0 &&
+    wanted.every((word) =>
+      seen.some(
+        (each) =>
+          each === word ||
+          (Math.min(each.length, word.length) >= 4 &&
+            (each.startsWith(word) || word.startsWith(each)))
+      )
+    )
   );
 };
 
