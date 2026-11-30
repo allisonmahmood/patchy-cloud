@@ -36,12 +36,12 @@ this machine: each platform's install line, a Node switch, an earlier install
 moving, setup's links, a saved key and a file publish against a stub, and the
 old-Node refusal), `tier2-smoke` (the packed tier 2 journey), `browser` (tier 1
 and 2 pages in desktop Chromium) and `browser-firefox` (the same pages in Firefox). CI runs `install` on Linux, macOS and Windows against
-one release packed on Linux, switching between Node 22.22.0 and 26.11.1. Locally
+one release packed on Linux, switching between Node 22.22.0 and 26.13.1. Locally
 it needs only Node and the release `pnpm --filter patchy build` packs, and it
 uses this Node for both sides, so its switch changes only the npm prefix; pass
 `--node-a` and `--node-b` to switch Nodes too. It keeps
 going after a failure and prints a summary. CI also runs `pnpm test` on Node
-22.22.0, 24.20.0 and 26.11.1, `cli-smoke` again on Node 26.11.1, and `clerk-live`
+22.22.0, 24.22.3 and 26.13.1, `cli-smoke` again on Node 26.13.1, and `clerk-live`
 on pushes to `main` and same-repository PRs. The server those suites start runs on
 Bun, as production runs it; the CLI runs on Node, as people run it. CI's `server-image`
 job, in `server-image.yml`, builds the production image and runs it with
