@@ -83,14 +83,14 @@ These are contract limits, fixed for this release, except the model pool's, whic
 - `maxOutputTokens` is an integer from 16 to 4000 (`models.generate.maxOutputTokens`).
 - A typed output is at most 5 levels below its root object (`models.output.depth`) and 500 parts in all (`models.output.nodes`), counting the root, every field, element and nullable, and each enum value.
 - A call's arguments are at most 1 MiB encoded (`models.ingress.bytes`), and the request Patchy would send, instructions, input, questions and schema together, at most 1 MiB (`models.request.bytes`); past either it is refused `too_large`, nothing sent. An answer past 1 MiB (`models.answer.bytes`) is refused `too_large` with `sent: true`, none of it returned.
-- An action joins the model pool with its first model call that passes its checks and is admitted, and stays until it ends: 4 such actions per person, across their patches, pages and agent, and 24 per company, on each host replica (`tier2.models.viewer`, `tier2.models.company`), within one across companies (`tier2.models.replica`). A call can wait for capacity before it is sent; `busy` refuses it for capacity, nothing sent, naming the limit in `limitId`, with `retryAfter` 1 when it was refused without waiting. Only a draining host in `patchy dev` gives `busy` with `retryAfter` and no `limitId`.
+- An action joins the model pool with its first model call that passes its checks and is admitted, and stays until it ends: 4 such actions per person, across their patches, pages and agent, and 24 per company, on each host replica (`tier2.models.viewer`, `tier2.models.company`), within one across companies (`tier2.models.replica`); outside the pool, one page still has 2 actions in flight per viewer per patch (`tier2.actions.viewer`). A call can wait for capacity before it is sent; `busy` refuses it for capacity, nothing sent, naming the limit in `limitId`, with `retryAfter` 1 when it was refused without waiting. Only a draining host in `patchy dev` gives `busy` with `retryAfter` and no `limitId`.
 - `patchy dev` makes at most 200 model calls a UTC day per company and person, across every repo (`models.dev.calls.daily`), counting each that passes its first checks, so one can count without reaching the provider; and 60 a minute per person on each host replica (`models.dev.calls.perMinute`), counted before the request is checked. Past either it is refused `rate_limited` with `retryAfter`, nothing sent. Published patches don't count against them.
 
 <!-- generated-limits:end -->
 
 ## Rows
 
-A call per row runs four at a time, so four workers can take a batch's rows in turn, each row keeping its own outcome:
+Inside one action, a call per row runs four at a time, so four workers in that action can take a batch's rows in turn, each row keeping its own outcome:
 
 ```ts
 /** A refusal Patchy sent back, read without the page's client; undefined for anything else. */
@@ -123,6 +123,7 @@ await Promise.all(
 
 - One row's refusal doesn't stop the others, and keeps its `details.sent`. Each worker builds a row's input only when it takes the row. The client also holds calls past four unsent, so `Promise.allSettled(rows.map(...))` runs four at a time too, with every input built at once.
 - A batch is bounded by its action: its calls, its callback budgets and its deadline, as **Bounds** says. While the action runs, a row whose call is made too late is refused `timeout` with `sent: false`; if the action reaches its own deadline, its caller gets no row outcomes but `handler_timeout` or `unknown_outcome`, as `../patchy-server/SKILL.md` says; calls still queued are never sent, and earlier ones may already have been charged.
+- The four are one action's calls, not four actions. A page that starts an action per row has 2 in flight per viewer per patch (`tier2.actions.viewer`) until they join the model pool; a third started before then is refused `busy` before its handler runs, so its row makes no call and has no outcome but that refusal.
 
 ## Refusals and what was sent
 
