@@ -445,7 +445,7 @@ holding the scenario's supplier mail; `models` is Juniper Works with an OpenAI
 and an Anthropic provider, a decision role on the first and a text role on the
 second, seeded offline, and a tier 2 Request triage whose one action calls both,
 against the dev runner's fake provider; `model-roles` is the same two roles with
-no patches, for eval tasks that call a role;
+no patches and agent access on, for eval tasks that call a role;
 `guests` is Harbor Works
 with a tier 1 and a tier 2 patch, both shared with Jo at a second company, Pine
 Studio, and brightline shares Kudos with Taylor at Cedar Works. `up` shares a
@@ -591,7 +591,11 @@ builds, two judges review what each run published.
   (a commit from before the keyed door), stops the suite before any setup.
   Each side first builds one uncounted run, repeat 0, so neither side's
   measured runs pay its cold start; it is kept in `runs/` and left out of the
-  scorecard, and a warm-up that couldn't run, twice, stops the suite. Runs
+  scorecard, and a warm-up that couldn't run, twice, stops the suite. So a
+  suite starts more builds than it scores: one warm-up per side, of the first
+  task the side runs with the first builder, and a second try of every `infra`
+  run, a warm-up's included. Neither can be skipped, so budget each builder's
+  model provider for them. Runs
   alternate sides, and which side goes first alternates by repeat. Tasks,
   fixtures and checks come from this checkout for both sides, so they're
   graded alike.
@@ -613,15 +617,18 @@ builds, two judges review what each run published.
   run's company as `up` seeds them: its providers with invented keys, sealed
   with the side's own keys from its state, and each role on its provider. A side
   gives its runs roles only when both hold: its own discovery, asked once as the
-  eval's boot identity, offers `models`, and its own runner's `dev.log` says it
-  started a fake model provider on loopback, which that runner hands its server
-  as the only place model calls go. A side without either, such as a base from
-  before Models or one whose instance had the live providers, seeds none, and
-  each of its runs says why in the scorecard's notes. The keys stay in the
-  runner's process, and a builder reaches the fake only through its side's
-  instance, as any caller does. Model-role tasks name `model-roles`, whose
-  patches declare no connections, and run `--only-head` against a base without
-  `patchy add models` and the `patchy-models` skill.
+  eval's boot identity, offers `models`, and its running supervisor's fake model
+  provider keeps a record of itself on loopback (`models.jsonl` in the side's
+  state, whose first line names that supervisor), as the fake that supervisor
+  hands its server as the only place model calls go. A side without either,
+  such as a base from before the record or one whose instance had the live
+  providers, runs no task whose scenario has roles, and the scorecard says
+  which didn't run there and why. Before the builder starts, the run's
+  publisher lists its connections with its own CLI; a role it doesn't see
+  connected fails the run's setup, so it is `infra`, never the builder's. The
+  keys stay in the runner's process, and a builder reaches the fake only
+  through its side's instance, as any caller does. Model-role tasks name
+  `model-roles`, whose patches declare no connections.
 - **The unattended line.** Every task ends with the same sentence telling the
   builder nobody will answer questions. A run that ends on a question without
   publishing is `asked`.
@@ -630,7 +637,36 @@ builds, two judges review what each run published.
   published source (pulled into the run's HOME) has to pass `pnpm typecheck`,
   a colleague has to see it render with no console errors or failed calls
   during grading, and the task's own checks run as the run's people. Desktop
-  and phone screenshots are kept.
+  and phone screenshots are kept. Grading's own commands run in the sandbox
+  with the run's HOME and network alone, never a harness's variables or
+  credentials, since they run the builder's code. Every run on a side reaches
+  its instance from one address, so builds and grading would share that
+  address's protected API budget, 60 attempts a minute by default, and a
+  builder throttled by its siblings would spend turns on it or give up, which
+  the eval isn't measuring. So each side's runner starts its server with
+  `PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE` raised to 6,000, which the
+  supervisor hands the server only when it was started with it, so the limit
+  doesn't trip in a run; a base from before that keeps the default, and an
+  ordinary dev instance keeps 60. A check can also run an agent tool
+  through `patchy dev agent` in the published source, as its builder would,
+  its calls in one command that starts `patchy dev` once and stops it after,
+  and read a step's model calls: Patchy's journal for the run's company, each
+  call with the handler call it was made in, and the fake provider's own
+  record of the requests that came with the run's own provider keys (each
+  entry marks its key, never holds it) and carry the check's `[fake:tag=…]`,
+  with what it answered each. It reads once they settle: nothing pending or
+  running, the journal's answered and rate-refused calls matching the fake's
+  answers and 429s for the run exactly, and nothing new for 2 s once every
+  tagged request was served and none refused, or 12 s otherwise, past the
+  fake's `retryAfter`. A page still working 90 s after the step fails its
+  check as never stopping, and so does one the barrier waits on that never
+  stops writing; records that disagree, a call stuck past its deadline, or a
+  record that can't be read are `infra`, never a verdict. A refusal the check
+  expected excuses its handler call, as `handler_error` or as the `failure` a
+  relayed refusal is journaled as, and, for a relayed one alone, the browser's
+  own 429 line for it, one allowance per expected refusal in the check.
+  Model-role checks grade what each request got, and a page's text only where
+  it shows an answer only the fake could have chosen.
 - **Outcomes.** `built`, `asked`, `gave-up`, `timed-out`, or `infra` when setup
   or the model provider failed: retried once, and never counted against a
   builder. A run passes when it built and every check passed.
@@ -674,10 +710,53 @@ write `{email:<key>}` for that person's address in the run; the judges read
 it as "<key>'s email". The suite: `cheers` (one shared count),
 `spend-approvals` (tier 2: receipts, and only admins decide),
 `broken-handler` (fix `kit-room`'s failing Kit loans), `kudos-agents`
-(agent tools on `brightline`'s Kudos) and `war-room`, the reference for the
+(agent tools on `brightline`'s Kudos), `war-room`, the reference for the
 hardest builds: a live incident room on `brightline` where only the commander
 or an admin resolves, Taylor at Cedar Works works incidents as a guest, and
-agents never resolve a SEV1.
+agents never resolve a SEV1, and two on `model-roles`, whose requests each
+carry a tag and a pick (`[fake:pick=<n>]`), so the fake answers each its own
+way. `triage-one` is a single call: an agent tool that routes a support
+request through the company's decision role, given two requests with
+`patchy dev agent` and two through Ben's agent on the published patch; it
+passes when the fake decided each on at least two questions, its team and
+how urgent it is, and the tool's answer to each carries both. A refusal of
+the check's arguments by the tool's schema is `infra`; the patch's own
+refusal is the tool's answer. `triage-rows` is a call per row: a page that
+collects requests and triages every waiting one with a button. Ben adds
+three, one carrying the fake's rate marker, and presses it, the barrier down
+and the page open until the calls settle, since a page can run its loop over
+the rows itself. It passes when the fake decided each ordinary request on its
+team and urgency and only refused the marked one 429, each answer shows on its
+own row after a reload, and the refused row reads differently from before the
+press without showing another request's decision; then a second press sends
+nothing already answered, and a second press it can't find to try is said in
+the note. A refused handler call is excused only when its every call was the
+marked request's refused one and it failed with a declared error of its own,
+any code, or by relaying `source_rate_limited`; a crash isn't. A yes-or-no
+answer counts as a question, and shows when two requests the fake answered
+differently read differently. How many calls each request took, to which
+roles and in how many handler calls is a number in the check's note, never the
+grade. Known limits, left to the judges, who read the code: two questions
+unrelated to the team and the urgency pass the two-question check; a label
+that renames an option to an unrelated word, a key whose words are too short
+to match, or a question asked but not shown fails the show check, and two
+calls asking under one question name count as one; a tool answer listing every
+option carries every request's answer; a 429 allowance is per check, not per
+call; a page showing every option beside each row passes the reload check
+whatever it saved; a banner repeating a request, or a relative time, can lend
+a row words it didn't change; a patch that rewrites a request before deciding
+it loses its tag and reads as never reaching the model; a row that is itself
+a button, or a batch button in a section with one waiting row, can read as a
+per-row control; a required standalone checkbox on the add form isn't ticked;
+a build that decides urgency by a yes-or-no it never shows passes the show
+check when the two requests' teams already differ; a comparison whose base is
+an earlier commit of this branch loses that side's receipts, since the key
+mark's format changed (a base on `main` is from before this, where model tasks
+don't run, or after it); a run tells its Bedrock roles from another run's only
+by their access key ids, which the seeder gives all runs alike, though neither
+task uses Bedrock; and the fake's record grows for the instance's life and is
+read on each poll.
+The tasks' header comments keep the same lists.
 
 Flags: `--base <ref>` or `--only-head`, `--tasks` (comma-separated ids; every
 task that isn't held out by default), `--builders` (`sonnet,terra`),
@@ -1008,7 +1087,11 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   asks for each other way a call ends. It answers the Models page's free reads
   too, a key's check and a role's suggestions, where a marker
   in the key, such as `[fake:key]`, asks for a refusal;
-  the module's header lists them. An OpenAI-compatible provider's address
+  the module's header lists them, among them `[fake:tag=<word>]`, which names a
+  request in the fake's record, and `[fake:pick=<n>]`, which has a decision
+  answer its n-th options. Each entry marks the key the request came with
+  (`keyMark`), never the key, so a reader can tell whose it was. An
+  OpenAI-compatible provider's address
   reaches the fake's gateway beside it, a TLS listener on loopback answering
   under `llm.juniperworks.example` with a certificate made for that name each
   run: the supervisor hands it to the server as `PATCHY_DEV_MODELS_GATEWAY`,
@@ -1019,8 +1102,9 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   all the same, says so in `dev.log`, and only that provider can't be
   connected. The offline suites start the same gateway, so its tests need
   `openssl` too. A scenario's `openai-compatible` provider is seeded at the
-  gateway. Each request is a `[models]` line in
-  `dev.log`, without its content. The offline suites use the same fake: the
+  gateway. Each request is a `[models]` line in `dev.log` and a line of the
+  fake's own record, `models.jsonl` beside it, without its content. The
+  offline suites use the same fake: the
   test server sends model calls to a loopback port nothing listens on unless a
   suite starts it, and `apps/server/src/ModelCalls.test.ts` runs calls through
   workerd to the page: answers, the fake's failures, the model pool's `busy`,

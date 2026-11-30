@@ -38,7 +38,10 @@ import { PG_FLAGS, PG_PASSWORD, PG_USER } from "./postgres.js";
 import { directLoopback } from "./directLoopback.js";
 import { bun, realNode } from "./runtimes.js";
 import { loadScenario, seedScenario } from "./scenario.js";
-import { FAILED, FAKE_PROVIDER, layout, logLine, writeEnv, writePlan } from "./state.js";
+import { FAILED, FakeServed, FakeStart, layout, logLine, writeEnv, writePlan } from "./state.js";
+
+const encodeFakeStart = Schema.encodeSync(Schema.fromJsonString(FakeStart));
+const encodeFakeServed = Schema.encodeSync(Schema.fromJsonString(FakeServed));
 
 /** The fake's gateway as the server reads it from `PATCHY_DEV_MODELS_GATEWAY`. */
 const encodeGateway = Schema.encodeSync(
@@ -153,13 +156,30 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
   yield* say(`supervisor pid=${process.pid} worktree=${plan.worktree}`);
 
   // The fake model provider, on loopback in this process, so the server's model calls never
-  // reach a real one. Each request it answers is a line, without its content.
+  // reach a real one. Each request it settles is a `[models]` line, without its content, and a
+  // line of its own record, `models.jsonl`, which `pnpm dev eval` reads (`fakeRecord`): the record
+  // starts with this supervisor and the fake's address, so it never speaks for another start.
   // Its OpenAI-compatible gateway listens beside it, over TLS under `FakeModels.GATEWAY_HOST`.
+  const served = yield* Queue.unbounded<string>();
   const watched = {
-    onEntry: (entry: FakeModels.Entry) =>
+    onEntry: (entry: FakeModels.Entry) => {
       enqueue("models")(
         `${entry.path} ${entry.mode || "answer"} status=${entry.status} ms=${entry.durationMs ?? "-"} closedEarly=${entry.closedEarly}`
-      )
+      );
+      Queue.offerUnsafe(
+        served,
+        encodeFakeServed({
+          at: entry.at,
+          path: entry.path,
+          mode: entry.mode,
+          status: entry.status,
+          ...(entry.tag === undefined ? {} : { tag: entry.tag }),
+          ...(entry.key === undefined ? {} : { key: entry.key }),
+          ...(entry.answers === undefined ? {} : { answers: entry.answers }),
+          ...(entry.offered === undefined ? {} : { offered: entry.offered })
+        })
+      );
+    }
   };
   // Its gateway needs OpenSSL for the certificate it answers with; without it the instance starts
   // all the same, and an OpenAI-compatible provider's address resolves to nothing here.
@@ -171,9 +191,16 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
         ).pipe(Effect.andThen(FakeModels.start(watched)))
     })
   );
-  // `pnpm dev eval` reads this line (`sideFake`) as its proof that this instance's model calls
-  // go to the fake, so its wording is `FAKE_PROVIDER` and a test pins it.
-  yield* say(`${FAKE_PROVIDER}${models.url}`);
+  yield* say(`fake model provider ${models.url}`);
+  yield* fs.writeFileString(
+    files.modelsRecord,
+    `${encodeFakeStart({ supervisor: process.pid, url: models.url })}\n`
+  );
+  const record = yield* fs.open(files.modelsRecord, { flag: "a" });
+  yield* Stream.fromQueue(served).pipe(
+    Stream.runForEach((line) => record.writeAll(encoder.encode(`${line}\n`))),
+    Effect.forkScoped
+  );
 
   // Postgres: initdb once per state dir, then a normal start/stop pair. The
   // durability flags are off because a dev database is disposable.
@@ -248,6 +275,11 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
     PATH: Config.String("PATH"),
     HOME: Config.String("HOME").pipe(Config.withDefault(plan.stateDir))
   });
+  // The protected API's per-address budget, when the runner was started with one: `pnpm dev eval`
+  // raises it for its sides, whose sandboxed runs all reach the instance from one address.
+  const apiRateLimit = yield* Config.option(
+    Config.Int("PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE")
+  );
   // Dev personas need no Clerk keys; only a `--clerk` instance reads them.
   const personas = signInOf(plan) === "personas";
   const devEnvFile = yield* developerEnvFile(inherited.HOME);
@@ -343,6 +375,9 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
           ...(models.gateway === undefined
             ? {}
             : { PATCHY_DEV_MODELS_GATEWAY: encodeGateway(models.gateway) }),
+          ...(Option.isSome(apiRateLimit)
+            ? { PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE: String(apiRateLimit.value) }
+            : {}),
           // Bun's outbound request limit raised past its 256, which production leaves alone: the
           // local executor's invokes and callbacks share this one process with the server's own.
           BUN_CONFIG_MAX_HTTP_REQUESTS: "512",

@@ -81,10 +81,20 @@
  *   organization on hold, `organization_on_hold`; `[fake:window]`: a text call stopped at the
  *   model's context window, `model_context_window_exceeded`.
  *
+ * Two more change nothing of how a request ends, so either goes beside any of those: `[fake:tag=<word>]`
+ * names the request in its record, so a check can tell which request each call carried, and
+ * `[fake:pick=<n>]` has a decision answer each choice with its n-th option and each scale at its
+ * n-th level, counting from 1 and wrapping, and each yes-or-no yes for an odd n and no for an
+ * even one, instead of leaning on the input's words.
+ *
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
- * the caller closed it before the answer, and its header names and body keys.
+ * the caller closed it before the answer, its header names and body keys, its tag, a mark of the
+ * key it came with (`keyMark`, never the key), and for a decision it answered, which option,
+ * level or yes-or-no each question got out of those it offered.
  */
 import { execFile } from "node:child_process";
+// oxlint-disable-next-line no-restricted-imports -- the fake is plain Node outside any Effect runtime, and marks each key with a digest synchronously as a request arrives.
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createTlsServer } from "node:https";
@@ -123,6 +133,14 @@ export interface Entry {
   readonly socket: number;
   /** The `Accept-Encoding` it asked with, where it named one. */
   readonly encoding?: string;
+  /** Its `[fake:tag=<word>]`, where its text carries one. */
+  readonly tag?: string;
+  /** The `keyMark` of the key it came with, in any form the fake takes one (`presentedKey`). */
+  readonly key?: string;
+  /** A decision's answers, set once it is answered: each choice's option and each scale's level, by question. */
+  answers?: Readonly<Record<string, string>>;
+  /** A decision's offered options and levels, set beside its answers, by question. */
+  offered?: Readonly<Record<string, ReadonlyArray<string>>>;
 }
 
 export interface Fake {
@@ -222,10 +240,16 @@ type Answered =
     }
   | { readonly type: "predicate"; readonly name: string; readonly probability: number };
 
+/**
+ * Each question's answer: leaning on the input's words, or with `pick`, a `[fake:pick=<n>]`'s n,
+ * on each choice's n-th option and each scale's n-th level, wrapping, and yes for an odd n and no
+ * for an even one. 0 is no pick.
+ */
 const decide = (
   input: string,
   questions: ReadonlyArray<Question>,
-  refuse: boolean
+  refuse: boolean,
+  pick = 0
 ): ReadonlyArray<Answered> =>
   questions.map((question, index): Answered => {
     if (refuse && index === questions.length - 1) return { type: "refusal", name: question.name };
@@ -234,7 +258,8 @@ const decide = (
         shares(input, `${choice.value} ${choice.description}`)
       );
       const best = Math.max(...scores);
-      const at = best === 0 ? 0 : scores.indexOf(best);
+      const at =
+        pick > 0 ? (pick - 1) % question.choices.length : best === 0 ? 0 : scores.indexOf(best);
       const probabilities = lean(question.choices.length, at);
       return {
         type: "choice",
@@ -250,7 +275,10 @@ const decide = (
     if (question.type === "score") {
       const last = question.levels.length - 1;
       const hits = wordsOf(input).filter((word) => urgent.includes(word)).length;
-      const at = Math.min(last, hits === 0 ? 0 : hits === 1 ? Math.ceil(last / 2) : last);
+      const at =
+        pick > 0
+          ? (pick - 1) % question.levels.length
+          : Math.min(last, hits === 0 ? 0 : hits === 1 ? Math.ceil(last / 2) : last);
       const probabilities = lean(question.levels.length, at);
       return {
         type: "score",
@@ -267,8 +295,16 @@ const decide = (
     return {
       type: "predicate",
       name: question.name,
-      // A statement's short words, "this" or "that", say nothing of whether it holds.
-      probability: shares(input, question.instructions, 5) > 0 ? 0.8 : 0.1
+      // A pick answers yes for an odd n and no for an even one; else a statement's short words,
+      // "this" or "that", say nothing of whether it holds.
+      probability:
+        pick > 0
+          ? pick % 2 === 1
+            ? 0.9
+            : 0.1
+          : shares(input, question.instructions, 5) > 0
+            ? 0.8
+            : 0.1
     };
   });
 
@@ -1211,11 +1247,74 @@ const crowdedDecisionModels: ReadonlyArray<readonly [string, ReadonlyArray<strin
   (_, n) => [`typesafe/jev-${n}`, ["/api/alpha/decisions"]] as const
 );
 
+/**
+ * A mark of a key, never the key: the first 64 bits of its SHA-256, as 16 hex digits. An eval
+ * marks a run's own provider keys the same way, so the fake's record says which run each request
+ * belongs to, and no two runs' keys share a mark.
+ */
+export const keyMark = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 16);
+
+/**
+ * The key a request came with, in whichever form the fake takes one: a bearer token (OpenAI,
+ * Anthropic, OpenRouter, an OpenAI-compatible gateway), Azure's `api-key`, or the access key id
+ * a Bedrock signature names.
+ */
+const presentedKey = (req: IncomingMessage) => {
+  const authorization = req.headers.authorization ?? "";
+  return (
+    /^Bearer (\S+)$/.exec(authorization)?.[1] ??
+    (String(req.headers["api-key"] ?? "") || undefined) ??
+    /Credential=([^/,\s]+)\//.exec(authorization)?.[1]
+  );
+};
+
+/** The markers that only name or steer a request, never how it ends: see `notesOf`. */
+const NOTES = new Set(["tag", "pick"]);
+
 /** The marker a request's text carries, and its argument: `[fake:delay=500]` is delay, 500. */
 const markerOf = (raw: string) => {
-  const found = /\[fake:([a-z]+)(?:=(\d+))?\]/.exec(raw);
-  return { mode: found?.[1] ?? "", argument: found?.[2] === undefined ? 0 : Number(found[2]) };
+  for (const found of raw.matchAll(/\[fake:([a-z]+)(?:=(\d+))?\]/g))
+    if (!NOTES.has(found[1]!))
+      return { mode: found[1]!, argument: found[2] === undefined ? 0 : Number(found[2]) };
+  return { mode: "", argument: 0 };
 };
+
+/** A request's `[fake:tag=<word>]` and `[fake:pick=<n>]`, 0 for none. */
+const notesOf = (raw: string) => ({
+  tag: /\[fake:tag=([a-z0-9-]{1,40})\]/.exec(raw)?.[1],
+  pick: Number(/\[fake:pick=(\d{1,3})\]/.exec(raw)?.[1] ?? 0)
+});
+
+/** What a decision answered, by question, and what each question offered, for its entry. */
+const answeredOf = (questions: ReadonlyArray<Question>, answers: ReadonlyArray<Answered>) => ({
+  answers: Object.fromEntries(
+    answers.flatMap((answer) =>
+      answer.type === "choice"
+        ? [[answer.name, answer.choice]]
+        : answer.type === "score"
+          ? [
+              [
+                answer.name,
+                answer.probabilities.reduce((top, each) =>
+                  each.probability > top.probability ? each : top
+                ).label
+              ]
+            ]
+          : answer.type === "predicate"
+            ? [[answer.name, answer.probability >= 0.5 ? "yes" : "no"]]
+            : []
+    )
+  ),
+  offered: Object.fromEntries(
+    questions.flatMap((question) =>
+      question.type === "choice"
+        ? [[question.name, question.choices.map((choice) => choice.value)]]
+        : question.type === "score"
+          ? [[question.name, question.levels.map((level) => level.label)]]
+          : [[question.name, ["yes", "no"]]]
+    )
+  )
+});
 
 /**
  * Starts the fake on a free loopback port for the scope, and with `gateway`, an OpenAI-compatible
@@ -1297,6 +1396,8 @@ const serve = (
           );
           let mode = marked.mode;
           const argument = marked.argument;
+          const notes = notesOf(raw);
+          const presented = presentedKey(req);
           const entry: Entry = {
             at: Date.now(),
             socket: socketOf(req),
@@ -1309,7 +1410,9 @@ const serve = (
             closedEarly: false,
             headers: Object.keys(req.headers).sort(),
             bodyKeys: Object.keys(body).sort(),
-            ...(typeof body.model === "string" ? { model: body.model } : {})
+            ...(typeof body.model === "string" ? { model: body.model } : {}),
+            ...(notes.tag === undefined ? {} : { tag: notes.tag }),
+            ...(presented === undefined ? {} : { key: keyMark(presented) })
           };
           entries.push(entry);
           open++;
@@ -1521,7 +1624,8 @@ const serve = (
               const input =
                 typeof body.input === "string" ? body.input : JSON.stringify(body.input);
               const questions = Array.isArray(body.questions) ? (body.questions as Question[]) : [];
-              const answers = decide(input, questions, mode === "refuse");
+              const answers = decide(input, questions, mode === "refuse", notes.pick);
+              Object.assign(entry, answeredOf(questions, answers));
               return reply(200, {
                 answers:
                   mode === "huge" ? [...answers, { padding: "x".repeat(1024 * 1024) }] : answers,
@@ -1581,9 +1685,10 @@ const serve = (
                 return reply(404, openRouterError(404, "Resource not found"));
               const state =
                 typeof body.state === "string" ? body.state : JSON.stringify(body.state);
-              const answers = openRouterAnswers(
-                decide(state, openRouterQuestions(body.questions), mode === "refuse")
-              );
+              const questions = openRouterQuestions(body.questions);
+              const answered = decide(state, questions, mode === "refuse", notes.pick);
+              Object.assign(entry, answeredOf(questions, answered));
+              const answers = openRouterAnswers(answered);
               return reply(200, {
                 id: `gen-dec-fake-${Date.now()}`,
                 model: typeof body.model === "string" ? body.model : "",
