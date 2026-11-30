@@ -26,6 +26,7 @@ import { describe, expect } from "vitest";
 import { Terms, Users } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
 import { CredentialKeys } from "@patchy/integrations";
+import { keyMark } from "@patchy/integrations/models-fake";
 import * as Testing from "@patchy/sql/testing";
 import { claudeEnv } from "../claudeSignIn.js";
 import { realNode } from "../runtimes.js";
@@ -39,13 +40,25 @@ import {
   retireRun,
   rolesMissing,
   runHandle,
+  runKeyMarks,
   seedRun,
   seedRunModels,
   sideFake,
   sideKeys,
   sideModels
 } from "./fixtures.js";
-import { devAnswer, pickTarget } from "./grade.js";
+import {
+  checkResult,
+  devAnswer,
+  NeverStopped,
+  pastDeadline,
+  pickTarget,
+  quietAfter,
+  quietNeeded,
+  type RecordCounts,
+  type RecordsRead,
+  unsettled
+} from "./grade.js";
 import { codexConfig, readSignIns } from "./home.js";
 import { metricsOf } from "./metrics.js";
 import { among, isPublic, openNetwork, serverNameOf } from "./network.js";
@@ -62,6 +75,8 @@ import {
 } from "./scorecard.js";
 import { stage } from "./stage.js";
 import cheers from "./tasks/cheers.js";
+import { unarguable } from "./tasks/triageOne.js";
+import { AT_ONCE, OPENER, refusedRowWrong, TRIAGES } from "./tasks/triageRows.js";
 import {
   carries,
   decisionsEach,
@@ -75,7 +90,9 @@ import { checkDoor, modelsOn, pinnedTo } from "./suite.js";
 import {
   countFollows,
   countsBeside,
+  isGraderTrouble,
   type JournaledCall,
+  type ModelRecords,
   type ServedRequest,
   wordsFor
 } from "./task.js";
@@ -1279,7 +1296,11 @@ describe("what a run is", () => {
 });
 
 describe("the model-role tasks", () => {
-  /** A decision on `models/triage` made from the published patch, in handler call `invocation`. */
+  /**
+   * A decision on `models/triage` from the published patch, in handler call `invocation`, as the
+   * journal writes one: answered, or failed with the provider's refusal (`code`); its handler call
+   * `handled` as the runtime settles it, `failure` when it relayed a refusal.
+   */
   const decided = (
     invocation: string,
     code: string | null = null,
@@ -1291,11 +1312,11 @@ describe("the model-role tasks", () => {
     role: "triage",
     call: "decide",
     via: "published",
-    outcome: code === null ? "success" : "handler_error",
+    outcome: code === null ? "success" : "failure",
     code,
     invocation: {
       id: invocation,
-      handler: "triageAll",
+      handler: "triageOne",
       viewer: "usr_ben",
       startedAt: "2026-11-29T10:00:00.000Z",
       ...handled
@@ -1318,24 +1339,26 @@ describe("the model-role tasks", () => {
         ? { team: ["billing", "technical"], urgency: ["low", "high"] }
         : {}
   });
-  const refusedOwn = { outcome: "handler_error", code: "source_rate_limited" };
-  const journal = [decided("i1"), decided("i2"), decided("i3", "source_rate_limited", refusedOwn)];
+  const relayed = { outcome: "failure", code: "source_rate_limited" };
+  const journal = [decided("i1"), decided("i2"), decided("i3", "source_rate_limited", relayed)];
   const press = (
     calls: ReadonlyArray<JournaledCall> = journal,
     fake: ReadonlyArray<ServedRequest> = [served("r1"), served("r2"), served("r3", 429)]
   ) => rowsVerdict({ journal: calls, served: fake }, ["r1", "r2"], "r3");
   const own = {
     viewer: "usr_ben",
-    handler: "triageAll",
+    handler: "triageOne",
     code: "source_rate_limited",
     at: "2026-11-29T10:00:00.000Z"
   };
 
   it("passes a press on what each request got, however many calls and handler calls it took", () => {
+    // An action per row that lets the refusal reach the page: its handler call relays it.
     expect(press()).toMatchObject({ wrong: null, expected: [own] });
     expect(
-      press([decided("i1"), decided("i1"), decided("i2", "source_rate_limited", refusedOwn)])
+      press([decided("i1"), decided("i1"), decided("i2", "source_rate_limited", relayed)])
     ).toMatchObject({ wrong: null, expected: [own] });
+    // One action over every row, catching the refusal: nothing failed, nothing to excuse.
     expect(
       press([decided("i1"), decided("i1"), decided("i1", "source_rate_limited")])
     ).toMatchObject({ wrong: null, expected: [] });
@@ -1352,38 +1375,61 @@ describe("the model-role tasks", () => {
     expect(apart.recorded).toContain("r1: 3 calls, decision 200 and decision 200 and text 200");
   });
 
-  it("fails a press that leaves a request undecided or answers the marked one", () => {
+  it("fails a press that leaves a request out, decides half of one, or answers the marked one", () => {
     expect(press(undefined, [served("r2"), served("r3", 429)]).wrong).toMatch(
       /r1 never reached the model/
     );
     expect(
       press(undefined, [served("r1", 200, {}, "text"), served("r2"), served("r3", 429)]).wrong
     ).toMatch(/r1 reached the model but was never decided/);
+    expect(
+      press(undefined, [served("r1", 200, { team: "billing" }), served("r2"), served("r3", 429)])
+        .wrong
+    ).toMatch(/r1 was decided only on team: billing/);
     expect(press(undefined, [served("r1"), served("r2")]).wrong).toMatch(
       /rate marker \(r3\) never reached/
     );
     expect(press(undefined, [served("r1"), served("r2"), served("r3")]).wrong).toMatch(
-      /rate marker \(r3\) was answered/
+      /rate marker \(r3\) wasn't only refused for its rate/
     );
   });
 
   it("excuses only the marked request's own refusal, once for its handler call", () => {
-    // A refusal its handler hid behind another code, or that failed beside answered calls, isn't.
-    const hidden = { outcome: "handler_error", code: "handler_failed" };
+    // One its handler hid behind another code, or that failed beside answered calls, isn't.
+    const hidden = { outcome: "failure", code: "handler_failed" };
     expect(ownRefusals([decided("i1"), decided("i3", "source_rate_limited", hidden)])).toEqual([]);
     expect(
-      ownRefusals([
-        decided("i1", null, refusedOwn),
-        decided("i1", "source_rate_limited", refusedOwn)
-      ])
+      ownRefusals([decided("i1", null, relayed), decided("i1", "source_rate_limited", relayed)])
     ).toEqual([]);
-    // Its decision and its text call refused in one handler call: excused once.
+    // Raised as the handler's own declared error, or relayed; and its decision and its text call
+    // refused in one handler call, excused once.
     expect(
       ownRefusals([
-        decided("i3", "source_rate_limited", refusedOwn),
-        { ...decided("i3", "source_rate_limited", refusedOwn), role: "writer", call: "generate" }
+        decided("i3", "source_rate_limited", {
+          outcome: "handler_error",
+          code: "source_rate_limited"
+        })
       ])
     ).toEqual([own]);
+    expect(
+      ownRefusals([
+        decided("i3", "source_rate_limited", relayed),
+        { ...decided("i3", "source_rate_limited", relayed), role: "writer", call: "generate" }
+      ])
+    ).toEqual([own]);
+  });
+
+  it("excuses the browser's own 429 line once for each rate refusal the check expected", () => {
+    const line429 =
+      "Failed to load resource: the server responded with a status of 429 (Too Many Requests)";
+    expect(checkResult("triage", { ok: true }, [line429], 0, 1)).toMatchObject({ status: "pass" });
+    expect(checkResult("triage", { ok: true }, [line429, line429], 0, 1)).toMatchObject({
+      status: "fail"
+    });
+    expect(checkResult("triage", { ok: true }, [line429])).toMatchObject({ status: "fail" });
+    expect(
+      checkResult("triage", { ok: true }, ["TypeError: rows is undefined"], 0, 1)
+    ).toMatchObject({ status: "fail" });
   });
 
   it("passes a tool on each request's decision made the way it was called, with the calls as a number", () => {
@@ -1408,17 +1454,54 @@ describe("the model-role tasks", () => {
     expect(
       decisionsEach({ journal: [dev(), dev()], served: [served("d1")] }, "dev", ["d1", "d2"]).wrong
     ).toMatch(/d2 never reached the model/);
+    expect(
+      decisionsEach(
+        { journal: [dev(), dev()], served: [served("d1", 200, { team: "billing" }), both[1]!] },
+        "dev",
+        ["d1", "d2"]
+      ).wrong
+    ).toMatch(/d1 was decided only on team: billing/);
   });
 
-  it("picks the tool that triages, of either kind, and fills what it takes", () => {
+  it("tells a schema's refusal of the check's arguments apart from the patch's own refusal", () => {
+    expect(
+      unarguable({ ok: false, code: "invalid_args", message: "request: required", from: "patchy" })
+    ).toBe(true);
+    expect(
+      unarguable({
+        ok: false,
+        code: "invalid_args",
+        message: "That isn't a request.",
+        from: "patch"
+      })
+    ).toBe(false);
+    expect(unarguable({ ok: false, code: "local", message: "The arguments aren't JSON." })).toBe(
+      true
+    );
+    expect(unarguable({ ok: false, code: "source_rate_limited", message: "Rate limited." })).toBe(
+      false
+    );
+  });
+
+  it("picks the tool that triages, of either kind, and fills what it needs", () => {
     const tool = (name: string, kind: "read" | "change", description = "") =>
       ({ name, kind, description, args: {} }) as const;
-    // A change that triages over a read that lists, and never a list while another candidate exists.
+    // A change that triages over a read that lists, by name or by what it says it does.
     expect(
       triageTool([tool("listRecentTriages", "read"), tool("triageRequest", "change")])?.name
     ).toBe("triageRequest");
+    expect(
+      triageTool([
+        tool("triageLog", "read", "Lists the requests triaged today."),
+        tool("triageRequest", "change", "Triage a support request.")
+      ])?.name
+    ).toBe("triageRequest");
+    expect(triageTool([tool("budgetTriage", "read"), tool("getTriages", "read")])?.name).toBe(
+      "budgetTriage"
+    );
     expect(triageTool([tool("triage", "change"), tool("triage", "read")])?.kind).toBe("read");
     expect(triageTool([tool("listRecentTriages", "read")])?.name).toBe("listRecentTriages");
+    // The best-named text field and what's required; optional ids and addresses left alone.
     expect(
       triageArgs(
         {
@@ -1426,7 +1509,8 @@ describe("the model-role tasks", () => {
           properties: {
             subject: { type: "string" },
             request: { type: "string" },
-            team: { type: "string" },
+            requesterEmail: { type: "string" },
+            ticketId: { type: "string" },
             tags: { type: "array", items: { type: "string" } },
             channel: { type: "string", enum: ["email", "chat"] }
           },
@@ -1434,7 +1518,89 @@ describe("the model-role tasks", () => {
         },
         "Help"
       )
-    ).toEqual({ subject: "Help", request: "Help", tags: ["Help"], channel: "email" });
+    ).toEqual({ request: "Help", tags: ["Help"], channel: "email" });
+    expect(
+      triageArgs(
+        {
+          type: "object",
+          properties: { details: { type: "string" }, replyTo: { type: "string" } },
+          required: ["details", "replyTo"]
+        },
+        "Help"
+      )
+    ).toEqual({ details: "Help", replyTo: "Help" });
+  });
+
+  it("reads a page's controls by whole words: never a filter, never a triage control as the opener", () => {
+    for (const name of ["Triage all", "Triage waiting (3)", "Run triage", "Process queue"])
+      expect(TRIAGES.test(name), name).toBe(true);
+    for (const name of ["Triaged", "Untriaged", "Unprocessed", "Sort queue"])
+      expect(TRIAGES.test(name), name).toBe(false);
+    expect(AT_ONCE.findIndex((words) => words.test("Triage all (3)"))).toBe(0);
+    expect(AT_ONCE.findIndex((words) => words.test("Triage row 1"))).toBe(-1);
+    for (const name of ["New request", "+ Add", "Create ticket", "Submit a request"])
+      expect(OPENER.test(name), name).toBe(true);
+    for (const name of ["Triage new requests", "Untriaged requests", "Requests"])
+      expect(OPENER.test(name), name).toBe(false);
+  });
+
+  it("asks of the refused row only that it says something happened, in words of its own", () => {
+    const others = [
+      { team: "billing", urgency: "low" },
+      { team: "technical", urgency: "high" }
+    ];
+    expect(refusedRowWrong("Waiting", "Failed: rate limited, try again", others)).toBeNull();
+    expect(refusedRowWrong("Waiting", "Contact support: try again shortly", others)).toBeNull();
+    expect(refusedRowWrong("Waiting  ", " Waiting", others)).toMatch(/reads just as it did/);
+    expect(refusedRowWrong("Waiting", "Triaged billing low", others)).toMatch(
+      /team: billing, urgency: low, another request's decision/
+    );
+  });
+
+  it("settles on the page's quiet, and says whose failure a step that never settles is", () => {
+    const read = (
+      records: ModelRecords,
+      counts: Partial<RecordCounts> = {},
+      running = 0
+    ): RecordsRead => ({
+      records,
+      counts: {
+        journalAnswered: records.journal.filter((call) => call.outcome === "success").length,
+        journalRefused: records.journal.filter((call) => call.code === "source_rate_limited")
+          .length,
+        fakeAnswered: records.served.filter((each) => each.status === 200).length,
+        fakeRefused: records.served.filter((each) => each.status === 429).length,
+        ...counts
+      },
+      running
+    });
+    const answered = { journal: [decided("i1")], served: [served("r1")] };
+    const refused = {
+      journal: [decided("i1"), decided("i3", "source_rate_limited", relayed)],
+      served: [served("r1"), served("r3", 429)]
+    };
+    expect(unsettled(read(answered))).toBeNull();
+    expect(unsettled(read(answered, {}, 1))).toMatchObject({ by: "page" });
+    expect(unsettled(read(answered, { fakeAnswered: 0 }))).toMatchObject({ by: "records" });
+    expect(unsettled(read(refused, { fakeRefused: 2 }))).toMatchObject({ by: "records" });
+    // Short once every request was served, long while one isn't or once one was refused.
+    expect(quietNeeded(read(answered), ["r1"])).toBe(2_000);
+    expect(quietNeeded(read(answered), ["r1", "r2"])).toBe(12_000);
+    expect(quietNeeded(read(refused), ["r1", "r3"])).toBe(12_000);
+    // A settled poll after a busy one counts from itself, and only settled polls carry on.
+    const busy = quietAfter(undefined, "same", false, 1_000);
+    const first = quietAfter(busy, "same", true, 1_500);
+    expect(first.from).toBe(1_500);
+    expect(quietAfter(first, "same", true, 4_000).from).toBe(1_500);
+    expect(quietAfter(first, "changed", true, 4_000).from).toBe(4_000);
+    // The page still working, or still changing, is its own failure; records at odds aren't.
+    expect(pastDeadline({ by: "page", why: "1 action was still running" })).toBeInstanceOf(
+      NeverStopped
+    );
+    expect(pastDeadline(null)).toBeInstanceOf(NeverStopped);
+    expect(
+      isGraderTrouble(pastDeadline({ by: "records", why: "a model call was still pending" }))
+    ).toBe(true);
   });
 
   it("finds an answer as a whole word, whatever its case or separators", () => {
@@ -1471,7 +1637,8 @@ describe("the model-role tasks", () => {
       expect(devAnswer({ exitCode: 2, stdout: "", stderr })).toEqual({
         ok: false,
         code: "source_rate_limited",
-        message: "Rate limited."
+        message: "Rate limited.",
+        from: "patchy"
       });
     expect(devAnswer({ exitCode: 90, stdout: "", stderr: "no patchy.json here\n" })).toMatchObject({
       code: "dev_not_started",
@@ -1557,13 +1724,20 @@ it.layer(
         expect(second.filter((role) => firstProviders.has(role.providerId))).toEqual([]);
         // A side's own keys open each provider's key, an invented one no provider would take: the
         // side's instance sends every model call to its loopback fake (`devModels.test.ts`).
+        const opened: Array<string> = [];
         for (const role of first) {
           const key = yield* keys.decrypt(
             { companyId: role.companyId, id: role.providerId, integration: role.provider },
             { credentials: role.credentials, keyId: role.keyId }
           );
           expect(Redacted.value(key)).toMatch(/^sk-dev-/);
+          opened.push(keyMark(Redacted.value(key)));
         }
+        // The run's key marks are those keys' as the fake marks what it receives, and another run's differ.
+        expect([...(yield* runKeyMarks(scenario, "mdls01"))].sort()).toEqual([...opened].sort());
+        expect(
+          (yield* runKeyMarks(scenario, "mdls02")).filter((mark) => opened.includes(mark))
+        ).toEqual([]);
         // Seeding a run again changes nothing: no new provider, no new key.
         yield* seedRunModels(scenario, "mdls01", side);
         expect(yield* rolesOf("mdls01")).toEqual(first);
@@ -1661,12 +1835,20 @@ it.layer(
           outcome: "handler_error",
           code: "source_rate_limited"
         });
-        // The fake's own record: the requests carrying one of the check's tags from its start
-        // count; another tag's, an untagged one's and an earlier one's don't, though every
-        // request it answered from then counts against the journal.
+        // The fake's own record: the run's requests (its key's mark) carrying one of the check's
+        // tags from its start are served; another tag's, an untagged one's and an earlier one's
+        // aren't, though each of the run's from then counts against the journal; another run's
+        // never counts at all.
         const from = DateTime.toEpochMillis(since);
         const entry = (fields: Record<string, unknown>) =>
-          line({ at: from + 1_000, path: "/v1/decisions", mode: "", status: 200, ...fields });
+          line({
+            at: from + 1_000,
+            path: "/v1/decisions",
+            mode: "",
+            status: 200,
+            key: "0a1b2c3d",
+            ...fields
+          });
         const answered = {
           answers: { team: "billing", urgency: "low" },
           offered: { team: ["billing", "technical"], urgency: ["low", "high"] }
@@ -1679,6 +1861,8 @@ it.layer(
             entry({}),
             entry({ tag: "mdls06a", ...answered }),
             entry({ tag: "mdls06b", mode: "rate", status: 429 }),
+            entry({ tag: "mdls06a", key: "ffffffff", ...answered }),
+            entry({ tag: "mdls06b", key: "ffffffff", mode: "rate", status: 429 }),
             '{"at": 1, "path": "/v1/decisi'
           ].join("\n");
         const clone = yield* fs.makeTempDirectoryScoped();
@@ -1687,10 +1871,13 @@ it.layer(
         const record = path.join(plan.stateDir, "models.jsonl");
         yield* fs.writeFileString(record, recordOf(2));
 
-        const { records, fakeAnswered } = yield* modelRecords(clone, companyId, since, [
-          "mdls06a",
-          "mdls06b"
-        ]);
+        const { records, counts } = yield* modelRecords(
+          clone,
+          companyId,
+          since,
+          ["mdls06a", "mdls06b"],
+          ["0a1b2c3d"]
+        );
         expect(
           records.journal.map(({ role, call, via, outcome, code, invocation }) => [
             role,
@@ -1724,10 +1911,17 @@ it.layer(
           { tag: "mdls06a", kind: "decision", status: 200, mode: "", ...answered },
           { tag: "mdls06b", kind: "decision", status: 429, mode: "rate", answers: {}, offered: {} }
         ]);
-        expect(fakeAnswered).toBe(3);
+        expect(counts).toEqual({
+          journalAnswered: 2,
+          journalRefused: 1,
+          fakeAnswered: 3,
+          fakeRefused: 1
+        });
         // A record an earlier supervisor started speaks for none of this one's requests.
         yield* fs.writeFileString(record, recordOf(1));
-        const stale = yield* Effect.flip(modelRecords(clone, companyId, since, ["mdls06a"]));
+        const stale = yield* Effect.flip(
+          modelRecords(clone, companyId, since, ["mdls06a"], ["0a1b2c3d"])
+        );
         expect(stale._tag).toBe("FakeRecordUnreadable");
       }).pipe(Effect.scoped)
   );

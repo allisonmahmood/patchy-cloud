@@ -202,6 +202,24 @@ describe("a deliberate step", () => {
     expect(isGraderTrouble(await ended)).toBe(true);
   });
 
+  it("fails the step, not the grading, when a page it lowered for never stops writing", async () => {
+    const { page, send, answer } = fakePage();
+    const barrier = await raiseBarrier(page, HANDLERS);
+    let writing: ReturnType<typeof setInterval> | undefined;
+    const ended = barrier
+      .deliberately(async () => {
+        writing = setInterval(() => {
+          void send(APPROVE).then(({ request }) => setTimeout(() => answer(request), 50));
+        }, 500);
+      })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(76_000);
+    clearInterval(writing);
+    const error = await ended;
+    expect(isGraderTrouble(error)).toBe(false);
+    expect((error as Error).message).toMatch(/kept sending writes .* it never stopped/);
+  });
+
   it("waits 2 s after the last held write, and never lowers while a page keeps trying to write", async () => {
     const { page, send } = fakePage();
     const barrier = await raiseBarrier(page, HANDLERS);

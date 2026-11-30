@@ -32,6 +32,7 @@ import {
   randomId,
   retireRun,
   rolesMissing,
+  runKeyMarks,
   seedRun,
   seedRunModels,
   sideDatabase,
@@ -155,6 +156,14 @@ const runOne = Effect.fn("Eval.runOne")(function* (
   const setUp = yield* Effect.gen(function* () {
     const identities = yield* seedRun(scenario, run).pipe(Effect.provideContext(side.database));
     yield* seedRunModels(scenario, run, side.models).pipe(Effect.provideContext(side.database));
+    // The marks of the run's own provider keys, which scope the fake's record to this run.
+    const modelKeys =
+      "keys" in side.models && (scenario.models ?? []).length > 0
+        ? yield* runKeyMarks(scenario, run).pipe(
+            Effect.provideContext(side.database),
+            Effect.provideContext(side.models.keys)
+          )
+        : [];
     const spec = yield* prepareHome({
       template: side.template,
       home,
@@ -177,7 +186,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
       );
       if (missing !== null) return yield* new RolesMissing({ detail: missing });
     }
-    return { identities, spec, staged };
+    return { identities, spec, staged, modelKeys };
   }).pipe(Effect.result);
   if (setUp._tag === "Failure") {
     yield* Console.error(`  ${label.padEnd(24)}  setup failed: ${setUp.failure.message}`);
@@ -194,7 +203,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
       screenshots: []
     } satisfies RunRecord;
   }
-  const { identities, spec, staged } = setUp.success;
+  const { identities, spec, staged, modelKeys } = setUp.success;
   // The run's own credential files, read after every tool call and at the end, as the trial
   // reads CLI state: a token a harness refreshes, logs and replaces is still redacted.
   const collect = Effect.gen(function* () {
@@ -224,7 +233,8 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     door: { apiUrl: side.apiUrl, key: suite.doorKey },
     staged,
     secrets: suite.seen,
-    clone: side.clone
+    clone: side.clone,
+    modelKeys
   }).pipe(Effect.provideContext(side.database));
   // The grader's own trouble gets one more try before the run counts as infrastructure.
   const first = yield* grading;

@@ -472,14 +472,9 @@ const SENDS = [/submit/i, /send/i, /save/i, /create/i, /request/i, /add/i, /done
  * The part of the page a form lives in, the innermost one holding every field
  * the check chose and a button that sends it, and that button: its most
  * specific name first (`names`, or the usual ones), the last of them, since a
- * dialog's comes after the page's own. With `disabled`, a button still
- * disabled counts, for a form whose button waits until it is filled.
+ * dialog's comes after the page's own.
  */
-export const formAround = async (
-  frame: FrameLocator,
-  names: ReadonlyArray<RegExp> = SENDS,
-  options: { readonly disabled?: boolean } = {}
-) => {
+export const formAround = async (frame: FrameLocator, names: ReadonlyArray<RegExp> = SENDS) => {
   const chosen = await frame.locator(`[${CHOSEN}]`).count();
   for (const name of names) {
     const holders = frame
@@ -495,8 +490,7 @@ export const formAround = async (
       }
     if (scope === undefined) continue;
     for (const send of (await scope.getByRole("button", { name }).all()).reverse())
-      if ((await send.isVisible()) && (options.disabled === true || (await send.isEnabled())))
-        return { scope, send };
+      if ((await send.isVisible()) && (await send.isEnabled())) return { scope, send };
   }
   return undefined;
 };

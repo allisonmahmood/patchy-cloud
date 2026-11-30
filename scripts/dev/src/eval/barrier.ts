@@ -238,16 +238,25 @@ export const raiseBarrier = async (
         if (!pending.delete(request)) return;
         last = performance.now();
       };
-      /** Waits until the step's writes are answered and nothing new has been sent for a moment. */
+      /**
+       * Waits until the step's writes are answered and nothing new has been sent for a moment. A
+       * write still unanswered past an action's deadline is the grader's trouble; a page still
+       * sending new ones then never stopped, which is the page's failure.
+       */
       const drained = async () => {
         // The quiet window starts after the step too, so a write it sends a moment late still counts.
         const from = performance.now();
         last = Math.max(last, from);
         while (pending.size > 0 || performance.now() - last < QUIET_MS) {
-          if (performance.now() - from > DELIBERATE_MS)
+          if (performance.now() - from > DELIBERATE_MS) {
+            if (pending.size === 0)
+              throw new Error(
+                `The page kept sending writes for ${Math.round(DELIBERATE_MS / 1000)} s after the step: it never stopped.`
+              );
             throw new GraderTrouble({
-              what: `A deliberate step's writes were still unanswered past an action's deadline${pending.size === 0 ? "" : ` (${[...pending].map(described).join(", ")})`}, so the grader stopped rather than look on beside them.`
+              what: `A deliberate step's writes were still unanswered past an action's deadline (${[...pending].map(described).join(", ")}), so the grader stopped rather than look on beside them.`
             });
+          }
           await page.waitForTimeout(POLL_MS);
         }
       };

@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Struct from "effect/Struct";
 import { CredentialKeys } from "@patchy/integrations";
+import { keyMark } from "@patchy/integrations/models-fake";
 import { layerFromUrl } from "@patchy/sql";
 import { saveModels } from "../connections.js";
 import { FakeServed, FakeStart, layout, readPlan } from "../state.js";
@@ -277,6 +278,52 @@ export const rolesMissing = (scenario: Scenario, listed: string | null): string 
     : `The run's publisher didn't see ${missing.map((handle) => `models/${handle}`).join(" and ")} connected.`;
 };
 
+/** A provider's opened credentials where they are an object: Azure's and Bedrock's. */
+const ProviderCredentials = Schema.Struct({
+  key: Schema.optionalKey(Schema.String),
+  accessKeyId: Schema.optionalKey(Schema.String)
+});
+const decodeProviderCredentials = Schema.decodeUnknownOption(
+  Schema.fromJsonString(ProviderCredentials)
+);
+
+/**
+ * The marks (`keyMark`) of the keys a run's company's model providers send, opened with its
+ * side's keys: the run's own, so the fake's record speaks for this run alone.
+ */
+export const runKeyMarks = Effect.fn("Eval.runKeyMarks")(function* (
+  scenario: Scenario,
+  run: string
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const keys = yield* CredentialKeys.CredentialKeys;
+  const companyId = `cmp_env_${namespaceScenario(scenario, run).company.handle}`;
+  const providers = yield* sql<{
+    readonly id: string;
+    readonly integration: CredentialKeys.Identity["integration"];
+    readonly credentials: string;
+    readonly keyId: string;
+  }>`SELECT id, integration, credentials, key_id AS "keyId" FROM connections
+    WHERE company_id = ${companyId}
+      AND integration IN ('openai', 'anthropic', 'azure-openai', 'bedrock', 'openrouter')`;
+  return yield* Effect.forEach(providers, (provider) =>
+    keys
+      .decrypt(
+        { companyId, id: provider.id, integration: provider.integration },
+        { credentials: provider.credentials, keyId: provider.keyId }
+      )
+      .pipe(
+        Effect.map((opened) => {
+          const text = Redacted.value(opened);
+          const parsed = decodeProviderCredentials(text);
+          return keyMark(
+            Option.isSome(parsed) ? (parsed.value.key ?? parsed.value.accessKeyId ?? text) : text
+          );
+        })
+      )
+  );
+});
+
 /** A run's company id, from its publisher's. */
 export const runCompany = Effect.fn("Eval.runCompany")(function* (userId: string) {
   const sql = yield* SqlClient.SqlClient;
@@ -298,16 +345,17 @@ export class FakeRecordUnreadable extends Schema.TaggedError<FakeRecordUnreadabl
 /**
  * `companyId`'s model calls from `since` on, as Patchy's journal keeps them (`runtime_calls`), with
  * the published handler call each was made in, leaving out an admin's test calls from the Models
- * page, which are no patch's; and the requests carrying one of `tags` that
- * reached the fake meanwhile, as the fake's own record keeps them. `fakeAnswered` counts every
- * request the fake answered from `since`, whoever's: never fewer than the journal's answered calls
- * once both have settled, or one of them is wrong.
+ * page, which are no patch's; and the requests that came with one of the run's own keys (`marks`)
+ * and one of `tags` and reached the fake meanwhile, as the fake's own record keeps them. `counts`
+ * set the journal's answered and rate-refused calls beside the fake's answers and 429s for the
+ * run's keys: once both have settled they agree exactly, or one of them is wrong.
  */
 export const modelRecords = Effect.fn("Eval.modelRecords")(function* (
   clone: string,
   companyId: string,
   since: DateTime.Utc,
-  tags: ReadonlyArray<string>
+  tags: ReadonlyArray<string>,
+  marks: ReadonlyArray<string>
 ) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql<{
@@ -353,7 +401,9 @@ export const modelRecords = Effect.fn("Eval.modelRecords")(function* (
   const record = yield* fakeRecord(clone);
   if (Option.isNone(record)) return yield* new FakeRecordUnreadable({ clone });
   const from = DateTime.toEpochMillis(since);
-  const recent = record.value.served.filter((entry) => entry.at >= from);
+  const recent = record.value.served.filter(
+    (entry) => entry.at >= from && entry.key !== undefined && marks.includes(entry.key)
+  );
   const served = recent.flatMap((entry): ReadonlyArray<ServedRequest> =>
     entry.tag !== undefined && tags.includes(entry.tag)
       ? [
@@ -370,7 +420,12 @@ export const modelRecords = Effect.fn("Eval.modelRecords")(function* (
   );
   return {
     records: { journal, served } satisfies ModelRecords,
-    fakeAnswered: recent.filter((entry) => entry.status === 200).length
+    counts: {
+      journalAnswered: journal.filter((call) => call.outcome === "success").length,
+      journalRefused: journal.filter((call) => call.code === "source_rate_limited").length,
+      fakeAnswered: recent.filter((entry) => entry.status === 200).length,
+      fakeRefused: recent.filter((entry) => entry.status === 429).length
+    }
   };
 });
 

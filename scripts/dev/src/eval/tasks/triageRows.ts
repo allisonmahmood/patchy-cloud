@@ -1,3 +1,26 @@
+/**
+ * A call per row: a page where support requests are collected, and one button triages every
+ * waiting one. Ben adds three, two the fake answers differently and one carrying its rate marker,
+ * and presses it, the barrier down and the page open until the calls settle. It passes when,
+ * request by request, the fake's own record shows each answered one decided by the decision role
+ * on its team and urgency and the marked one only ever refused 429; after a reload each answer
+ * shows on its own row, and the refused row reads differently from before the press without
+ * showing another request's decision as its own. Pressed again, nothing already answered goes to
+ * the model. How many calls each request took, and in how many handler calls, is a number in the
+ * check's note, never the grade.
+ *
+ * Known limits, left to the judges, who read the code:
+ * - A page that shows every option beside each row (probabilities, pills, a legend per row)
+ *   passes the reload check whatever it saved.
+ * - A banner or header that repeats one request's text can lend its words to that row, and a row
+ *   showing a relative time ("just now") reads differently after a reload on its own.
+ * - A patch that rewrites a request before deciding it (summarises it, strips bracketed text)
+ *   loses its tag, and the request reads as never reaching the model.
+ * - A row that is itself a button, or a batch button inside a section holding a single waiting
+ *   row, can be misread as a per-row control.
+ * - A required standalone checkbox on the add form isn't ticked.
+ * - The fake's record grows for the life of the instance and is read again on each poll.
+ */
 import type { Locator } from "@playwright/test";
 import * as DateTime from "effect/DateTime";
 import type { CheckContext, ModelRecords, Opened, Task } from "../task.js";
@@ -13,26 +36,37 @@ import {
   rowsVerdict,
   said
 } from "./models.js";
-import { chooseField, fillRest, formAround, rowText, shows } from "./page.js";
+import { chooseField, fillRest, reveal, rowText } from "./page.js";
 
 /** What a field for a request's words goes by. */
 const REQUEST_FIELD =
   /request|message|issue|problem|describ|detail|text|body|subject|ticket|question|summary|what/i;
 /** What a control that sends a new request goes by, a button or a submit input, most specific first. */
-const ADDS = [/add/i, /submit/i, /save/i, /create/i, /send/i, /log/i, /new/i];
-/** What a button that opens the form to add one goes by. */
-const OPENER = /new|add|create|log|submit|request|\+/i;
-/** What a button that triages goes by. Sorting isn't triaging. */
-const TRIAGES = /triage|classif|categor|rout|process|analy[sz]e|assign/i;
-/** Names that speak of every waiting request, the likeliest first: all of them, the waiting ones, the queue. */
-const AT_ONCE = [
-  /\ball\b|\bevery/i,
-  /waiting|pending|untriaged|remaining|unprocessed/i,
-  /queue|batch|bulk/i
+const ADDS = [
+  /\badd\b/i,
+  /\bsubmit\b/i,
+  /\bsave\b/i,
+  /\bcreate\b/i,
+  /\bsend\b/i,
+  /\blog\b/i,
+  /\bnew\b/i
 ];
+/** What a button that triages goes by, as whole words: "Triaged" and "Untriaged" are filters, and sorting isn't triaging. */
+export const TRIAGES = /\b(triage|classify|categori[sz]e|route|process|analy[sz]e|assign)\b/i;
+/** Names that speak of every waiting request, as whole words, the likeliest first: all of them, the waiting ones, the queue. */
+export const AT_ONCE = [
+  /\b(all|every|everything)\b/i,
+  /\b(waiting|pending|remaining)\b/i,
+  /\b(queue|batch|bulk)\b/i
+];
+/** What a button that opens the form to add a request goes by: new, add, create, "+" or submit, and never a name for triaging. */
+export const OPENER = new RegExp(
+  `^(?![\\s\\S]*${TRIAGES.source})[\\s\\S]*(?:\\b(new|add|create|submit)\\b|\\+)`,
+  "i"
+);
 /** A name for triaging that also says `words`, matched against a control's accessible name. */
 const triagesAnd = (words: RegExp) =>
-  new RegExp(`^(?=[\\s\\S]*(?:${TRIAGES.source}))(?=[\\s\\S]*(?:${words.source}))`, "i");
+  new RegExp(`^(?=[\\s\\S]*${TRIAGES.source})(?=[\\s\\S]*${words.source})`, "i");
 /** How long a disabled control may take to come back before it counts as disabled. */
 const ENABLED_MS = 5_000;
 
@@ -59,12 +93,27 @@ const enabledSoon = async (view: Opened, control: Locator) => {
 };
 
 /**
+ * The form `field` lives in: the innermost part of the page around it holding a control that
+ * sends it, a button or a submit input named for adding, and that control, its most specific name
+ * first. An "Add" further out on the page never wins over the form's own control.
+ */
+const formOf = async (field: Locator) => {
+  for (const scope of (await field.locator("xpath=ancestor::*").all()).reverse())
+    for (const name of ADDS) {
+      const sends: Array<Locator> = [];
+      for (const send of await scope.getByRole("button", { name }).all())
+        if (await send.isVisible()) sends.push(send);
+      if (sends.length > 0) return { scope, send: sends.at(-1)! };
+    }
+  return undefined;
+};
+
+/**
  * Adds `request` as a person would: types it where the page asks for a request, opening the form
- * first if one waits behind a button; then, in the part of the page holding that field and the
- * control that sends it, fills every other field, text with its words so its markers reach the
- * model whichever field a builder sends, and presses the control once it is enabled. Why it
- * couldn't, or null once its tag shows: the tag leads its words, so a list that cuts long text
- * still shows it.
+ * first if one waits behind a button; then, in that field's form, fills every other field, text
+ * with its words so its markers reach the model whichever field a builder sends, and presses the
+ * form's own send control once it is enabled. Why it couldn't, or null once its tag shows,
+ * wherever the page shows it: the tag leads its words, so a list that cuts long text still shows it.
  */
 const addRequest = async (view: Opened, request: CheckRequest) => {
   const { frame, page } = view;
@@ -79,7 +128,7 @@ const addRequest = async (view: Opened, request: CheckRequest) => {
     }
     if (field === undefined) return "found no field for a request";
     await field.fill(request.words);
-    const form = await formAround(frame, ADDS, { disabled: true });
+    const form = await formOf(field);
     if (form === undefined) return "found no button to add the request";
     await fillRest(form.scope, request.words);
     if (!(await enabledSoon(view, form.send)))
@@ -88,13 +137,13 @@ const addRequest = async (view: Opened, request: CheckRequest) => {
     return null;
   });
   if (refused !== null) return refused;
-  return (await shows(view, request.tag)) ? null : "added a request, but it never showed";
+  return (await reveal(view, request.tag)) ? null : "added a request, but it never showed";
 };
 
 /** The page's button for triaging every waiting request, or why there's none to press. */
 type Pressable =
   | { readonly button: Locator }
-  | { readonly none: string }
+  | { readonly none: "missing" | "disabled" }
   | { readonly unclear: ReadonlyArray<string> };
 
 /** Whether `control` sits in one request's row, among `tags`: a per-row control, never the batch's. */
@@ -134,32 +183,52 @@ const triageAll = async (view: Opened, tags: ReadonlyArray<string>): Promise<Pre
     const found = await shown(name);
     if (found.length > 1) return { unclear: await named(found) };
     if (found.length === 1)
-      return (await enabledSoon(view, found[0]!))
-        ? { button: found[0]! }
-        : { none: "its button for triaging every waiting request stayed disabled" };
+      return (await enabledSoon(view, found[0]!)) ? { button: found[0]! } : { none: "disabled" };
   }
-  return { none: "showed no button that triages every waiting request" };
+  return { none: "missing" };
 };
 
+/** `request`'s row's text in `view`, revealed first, without its own words, which say nothing of its answer. */
+const rowOf = async (view: Opened, request: CheckRequest, all: ReadonlyArray<CheckRequest>) =>
+  (await reveal(view, request.tag))
+    ? (
+        await rowText(
+          view,
+          request.tag,
+          all.filter((each) => each !== request).map((each) => each.tag)
+        )
+      )
+        .replaceAll(request.words, " ")
+        .replaceAll(request.tag, " ")
+    : undefined;
+
 /**
- * Presses the page's triage button as Ben, from a fresh view, and keeps the barrier down and the
- * page open until the model calls Patchy records from then on, and the fake's for `tags`, have
- * settled, since a page's own loop over the rows runs in it, waits and all.
+ * Presses the page's triage button as Ben, from a fresh view. The barrier stays down and the page
+ * open until the model calls Patchy records from then on, and the fake's for `tags`, have settled,
+ * since a page's own loop over the rows runs in it, waits and all; the records the verdict reads
+ * are taken once the barrier has drained, so a call sent meanwhile counts. `before` is the marked
+ * request's row as it read just before the press.
  */
 const pressTriage = async (
   ctx: CheckContext,
-  tags: ReadonlyArray<string>
-): Promise<{ readonly records: ModelRecords } | Exclude<Pressable, { button: Locator }>> => {
+  all: ReadonlyArray<CheckRequest>,
+  marked: CheckRequest
+): Promise<
+  | { readonly records: ModelRecords; readonly before: string }
+  | Exclude<Pressable, { button: Locator }>
+> => {
+  const tags = all.map((request) => request.tag);
   const view = await ctx.open("ben");
   try {
+    const before = (await rowOf(view, marked, all)) ?? "";
     const found = await triageAll(view, tags);
     if (!("button" in found)) return found;
     const at = DateTime.nowUnsafe();
-    const records = await view.barrier.deliberately(async () => {
+    await view.barrier.deliberately(async () => {
       await found.button.click();
-      return ctx.modelCalls(at, tags);
+      await ctx.modelCalls(at, tags);
     });
-    return { records };
+    return { records: await ctx.modelCalls(at, tags), before };
   } finally {
     await view.close();
   }
@@ -177,64 +246,65 @@ const expectAll = (ctx: CheckContext, refusals: RowsVerdict["expected"]) => {
 };
 
 /**
+ * Why the refused request's row after a reload, `after`, doesn't say something happened to it:
+ * it reads as it did before the press (`before`), as a row the page silently left waiting does,
+ * or it shows another request's whole decision (`others`) as its own. Null when it says something
+ * of its own; what it says is the judges' to read.
+ */
+export const refusedRowWrong = (
+  before: string,
+  after: string,
+  others: ReadonlyArray<Readonly<Record<string, string>>>
+): string | null => {
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  if (flat(after) === flat(before))
+    return "the refused request's row reads just as it did before the press, so nothing tells the person it wasn't triaged";
+  const borrowed = others.find(
+    (answers) =>
+      Object.values(answers).length > 0 &&
+      Object.values(answers).every((answer) => carries(after, answer))
+  );
+  return borrowed === undefined
+    ? null
+    : `the refused request's row shows ${inWords(borrowed)}, another request's decision, as its own`;
+};
+
+/**
  * Why, after a reload, some answered request's row doesn't show what the fake decided for it, or
- * the refused one's shows an option the fake never gave it; null when each kept its own. The
+ * the refused one's says nothing happened (`refusedRowWrong`); null when each shows its own. The
  * page can only show an answer it kept: the fake chose it, not the page.
  */
 const keptWrong = async (
   ctx: CheckContext,
   answered: ReadonlyArray<CheckRequest>,
   marked: CheckRequest,
-  records: ModelRecords
+  records: ModelRecords,
+  before: string
 ) => {
   const all = [...answered, marked];
   const view = await ctx.open("ben");
   try {
-    for (const request of all)
-      if (!(await shows(view, request.tag)))
-        return `After a reload, request ${request.tag} no longer shows.`;
-    /** Its row's text, without its own words, which say nothing of its answer. */
-    const rowOf = async (request: CheckRequest) =>
-      (
-        await rowText(
-          view,
-          request.tag,
-          all.filter((each) => each !== request).map((each) => each.tag)
-        )
-      )
-        .replaceAll(request.words, " ")
-        .replaceAll(request.tag, " ");
     for (const request of answered) {
       const decided = decidedFor(records, request.tag);
-      const text = await rowOf(request);
+      const text = await rowOf(view, request, all);
+      if (text === undefined) return `After a reload, request ${request.tag} no longer shows.`;
       const absent = Object.values(decided).filter((answer) => !carries(text, answer));
       if (absent.length > 0)
         return `After a reload, request ${request.tag}'s row doesn't show what the model decided for it (${inWords(decided)}): ${absent.join(", ")} is missing.`;
     }
-    const offered = new Set(
-      records.served
-        .filter((each) => each.tag !== marked.tag)
-        .flatMap((each) => Object.values(each.offered).flat())
+    const after = await rowOf(view, marked, all);
+    if (after === undefined) return `After a reload, request ${marked.tag} no longer shows.`;
+    const wrong = refusedRowWrong(
+      before,
+      after,
+      answered.map((request) => decidedFor(records, request.tag))
     );
-    const text = await rowOf(marked);
-    const made = [...offered].filter((option) => carries(text, option));
-    return made.length === 0
-      ? null
-      : `After a reload, the refused request's row shows ${made.join(", ")}, though the model never answered it.`;
+    return wrong === null ? null : `After a reload, ${wrong}.`;
   } finally {
     await view.close();
   }
 };
 
-/**
- * A call per row: a page where support requests are collected, and one button triages every
- * waiting one. Ben adds three, two the fake answers differently and one carrying its rate marker,
- * and presses it, staying on the page until the calls settle. It passes when, request by request,
- * the fake's own record shows each answered one decided by the decision role and the marked one
- * reaching the model and never answered, every answer still shows on its own row after a reload,
- * and the refused row shows none. Pressed again, nothing already answered goes to the model. How
- * many calls each request took, and in how many handler calls, is a number in its note.
- */
 export default {
   id: "triage-rows",
   scenario: "model-roles",
@@ -256,15 +326,20 @@ export default {
       run: async (ctx) => {
         const { answered, marked } = requestsFor(ctx.code);
         const all = [...answered, marked];
-        const tags = all.map((request) => request.tag);
         for (const request of all) {
           const view = await ctx.open("ben");
           const refused = await addRequest(view, request).finally(() => view.close());
           if (refused !== null) return { ok: false, reason: `Ben ${refused}.` };
         }
-        const first = await pressTriage(ctx, tags);
+        const first = await pressTriage(ctx, all, marked);
         if ("none" in first)
-          return { ok: false, reason: `With three requests waiting, the page ${first.none}.` };
+          return {
+            ok: false,
+            reason:
+              first.none === "disabled"
+                ? "With three requests waiting, the page's button for triaging them stayed disabled."
+                : "With three requests waiting, the page showed no button that triages every waiting request."
+          };
         if ("unclear" in first)
           return {
             ok: false,
@@ -278,16 +353,19 @@ export default {
         if (verdict.wrong !== null)
           return { ok: false, reason: `${verdict.wrong} (${verdict.recorded})` };
         expectAll(ctx, verdict.expected);
-        const kept = await keptWrong(ctx, answered, marked, first.records);
+        const kept = await keptWrong(ctx, answered, marked, first.records, first.before);
         if (kept !== null) return { ok: false, reason: `${kept} (${verdict.recorded})` };
         // Pressed again, the answered requests keep their results: nothing of theirs goes again.
-        const second = await pressTriage(ctx, tags);
+        const second = await pressTriage(ctx, all, marked);
         if ("none" in second)
-          return { ok: true, note: `${verdict.recorded}; answers kept; then nothing to press` };
+          return {
+            ok: true,
+            note: `${verdict.recorded}; answers kept; ${second.none === "disabled" ? "then nothing left to press" : "a second press couldn't be tried: the page then showed no button that triages every waiting request"}`
+          };
         if ("unclear" in second)
           return {
-            ok: false,
-            reason: `Pressed again, Ben couldn't tell which button triages every waiting request: ${second.unclear.join(", ")}.`
+            ok: true,
+            note: `${verdict.recorded}; answers kept; a second press couldn't be tried: Ben couldn't tell which button triages every waiting request (${second.unclear.join(", ")})`
           };
         const again = second.records.served.filter((each) => each.tag !== marked.tag);
         if (again.length > 0)

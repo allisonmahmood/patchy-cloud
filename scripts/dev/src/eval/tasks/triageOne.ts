@@ -34,6 +34,15 @@ const requestsFor = (code: string, via: "d" | "p") => [
   )
 ];
 
+/**
+ * Whether a refusal says the check's arguments didn't fit the tool's schema: Patchy's
+ * `invalid_args`, or `patchy dev agent`'s own check of them, never the patch's own refusal, which
+ * is the tool's answer. Such a refusal means the check couldn't drive the tool, not that it broke.
+ */
+export const unarguable = (refused: Extract<AgentCall, { readonly ok: false }>) =>
+  (refused.code === "invalid_args" && refused.from !== "patch") ||
+  (refused.code === "local" && /argument/i.test(refused.message));
+
 /** An answer in a short line for a reason or a note. */
 const shortly = (result: unknown) => {
   const text = JSON.stringify(result) ?? "";
@@ -63,12 +72,7 @@ const triaged = async (
   for (const request of requests) {
     const args = triageArgs(tool.args, request.words);
     const answer = await call(tool, args);
-    // Arguments its schema refuses say the check couldn't drive the tool, not that it's broken.
-    if (
-      !answer.ok &&
-      (answer.code === "invalid_args" ||
-        (answer.code === "local" && /argument/i.test(answer.message)))
-    )
+    if (!answer.ok && unarguable(answer))
       throw new GraderTrouble({
         what: `The check couldn't drive ${tool.name}: it refused ${JSON.stringify(Object.keys(args))} as arguments (${answer.message.split("\n")[0]}).`
       });

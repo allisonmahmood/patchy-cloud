@@ -90,7 +90,13 @@ export interface JsonSchema {
 /** What a tool call answered: its result, or the refusal a person's agent would read. */
 export type AgentCall =
   | { readonly ok: true; readonly result: unknown }
-  | { readonly ok: false; readonly code: string; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      /** Who refused, where the answer says: `patch` for the patch's own code, `patchy` for Patchy. */
+      readonly from?: string;
+    };
 
 /**
  * One model call of the run's company, as Patchy recorded it: the role by its handle

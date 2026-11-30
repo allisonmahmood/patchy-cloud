@@ -37,6 +37,8 @@ export const FakeServed = Schema.Struct({
   mode: Schema.String,
   status: Schema.Union([Schema.Number, Schema.Literals(["dropped", "held"])]),
   tag: Schema.optionalKey(Schema.String),
+  /** `Fake.keyMark` of the key it came with: which run's provider sent it. */
+  key: Schema.optionalKey(Schema.String),
   answers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   offered: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String)))
 });

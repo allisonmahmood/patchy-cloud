@@ -15,7 +15,7 @@ import * as Source from "./Source.js";
  */
 describe("the fake model provider's tag and pick", () => {
   it.live(
-    "records each request by its tag with its picked answer, and leaves its ending to the other markers",
+    "records each request by its tag and key's mark with its picked answer, and leaves its ending to the other markers",
     () =>
       Effect.gen(function* () {
         const fake = yield* Fake.start();
@@ -71,6 +71,9 @@ describe("the fake model provider's tag and pick", () => {
           team: ["billing", "technical"],
           urgency: ["low", "normal", "high"]
         });
+        // Each names the key it came with by its mark alone: never the key.
+        assert.isTrue(fake.entries.every((entry) => entry.key === Fake.keyMark("sk-dev-check")));
+        assert.notInclude(JSON.stringify(fake.entries), "sk-dev-check");
       }).pipe(Effect.scoped)
   );
 });

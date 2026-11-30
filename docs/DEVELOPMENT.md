@@ -640,14 +640,20 @@ builds, two judges review what each run published.
   builder would, in one command that starts `patchy dev` and stops it after,
   and read a step's model calls: Patchy's journal for the run's company, each
   call with the handler call it was made in, and the fake provider's own
-  record of the requests carrying the check's `[fake:tag=…]`, with what it
-  answered each. It reads once they settle: nothing pending or running, the
-  journal's answered calls all in the fake's record, and nothing new for 2 s
-  once every tagged request was served, or 12 s before then, past the fake's
-  `retryAfter`. Records that haven't settled in 90 s, or can't be read, are
-  `infra`, never a verdict. Model-role checks grade what each request got,
-  and a page's text only where it shows an answer only the fake could have
-  chosen.
+  record of the requests that came with the run's own provider keys (each
+  entry marks its key, never holds it) and carry the check's `[fake:tag=…]`,
+  with what it answered each. It reads once they settle: nothing pending or
+  running, the journal's answered and rate-refused calls matching the fake's
+  answers and 429s for the run exactly, and nothing new for 2 s once every
+  tagged request was served and none refused, or 12 s otherwise, past the
+  fake's `retryAfter`. A page still working 90 s after the step fails its
+  check as never stopping, and so does one the barrier waits on that never
+  stops writing; records that disagree, a call stuck past its deadline, or a
+  record that can't be read are `infra`, never a verdict. A refusal the check
+  expected excuses its handler call, as `handler_error` or as the `failure` a
+  relayed refusal is journaled as, and the browser's own 429 line for it.
+  Model-role checks grade what each request got, and a page's text only where
+  it shows an answer only the fake could have chosen.
 - **Outcomes.** `built`, `asked`, `gave-up`, `timed-out`, or `infra` when setup
   or the model provider failed: retried once, and never counted against a
   builder. A run passes when it built and every check passed.
@@ -699,18 +705,30 @@ carry a tag and a pick (`[fake:pick=<n>]`), so the fake answers each its own
 way. `triage-one` is a single call: an agent tool that routes a support
 request through the company's decision role, given two requests with
 `patchy dev agent` and two through Ben's agent on the published patch; it
-passes when the fake decided each and the tool's answer to each carries that
-request's decision. `triage-rows` is a call per row: a page that collects
-requests and triages every waiting one with a button. Ben adds three, one
-carrying the fake's rate marker, and presses it, the barrier down and the page
-open until the calls settle, since a page can run its loop over the rows
-itself. It passes when the fake decided each ordinary request and only refused
-the marked one, each answer shows on its own row after a reload while the
-refused row shows none of the options, and a second press sends nothing
-already answered. A refused handler call is excused only when it made no
-other call and failed with `source_rate_limited` itself. How many calls each
+passes when the fake decided each on at least two questions, its team and
+how urgent it is, and the tool's answer to each carries both. A refusal of
+the check's arguments by the tool's schema is `infra`; the patch's own
+refusal is the tool's answer. `triage-rows` is a call per row: a page that
+collects requests and triages every waiting one with a button. Ben adds
+three, one carrying the fake's rate marker, and presses it, the barrier down
+and the page open until the calls settle, since a page can run its loop over
+the rows itself. It passes when the fake decided each ordinary request on its
+team and urgency and only refused the marked one 429, each answer shows on its
+own row after a reload, and the refused row reads differently from before the
+press without showing another request's decision; then a second press sends
+nothing already answered, and a second press it can't find to try is said in
+the note. A refused handler call is excused only when its every call was
+refused and it failed with `source_rate_limited` itself. How many calls each
 request took, to which roles and in how many handler calls is a number in the
-check's note, never the grade.
+check's note, never the grade. Known limits, left to the judges, who read the
+code: a page showing every option beside each row passes the reload check
+whatever it saved; a banner repeating a request, or a relative time, can lend
+a row words it didn't change; a patch that rewrites a request before deciding
+it loses its tag and reads as never reaching the model; a row that is itself
+a button, or a batch button in a section with one waiting row, can read as a
+per-row control; a required standalone checkbox on the add form isn't ticked;
+and the fake's record grows for the instance's life and is read on each poll.
+`triage-rows`' header comment keeps the same list.
 
 Flags: `--base <ref>` or `--only-head`, `--tasks` (comma-separated ids; every
 task that isn't held out by default), `--builders` (`sonnet,terra`),
@@ -1043,7 +1061,9 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   in the key, such as `[fake:key]`, asks for a refusal;
   the module's header lists them, among them `[fake:tag=<word>]`, which names a
   request in the fake's record, and `[fake:pick=<n>]`, which has a decision
-  answer its n-th options. An OpenAI-compatible provider's address
+  answer its n-th options. Each entry marks the key the request came with
+  (`keyMark`), never the key, so a reader can tell whose it was. An
+  OpenAI-compatible provider's address
   reaches the fake's gateway beside it, a TLS listener on loopback answering
   under `llm.juniperworks.example` with a certificate made for that name each
   run: the supervisor hands it to the server as `PATCHY_DEV_MODELS_GATEWAY`,

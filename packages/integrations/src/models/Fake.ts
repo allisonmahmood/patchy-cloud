@@ -87,8 +87,9 @@
  * n-th level, counting from 1 and wrapping, instead of leaning on the input's words.
  *
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
- * the caller closed it before the answer, its header names and body keys, its tag, and for a
- * decision it answered, which option or level each question got out of those it offered.
+ * the caller closed it before the answer, its header names and body keys, its tag, a mark of the
+ * key it came with (`keyMark`, never the key), and for a decision it answered, which option or
+ * level each question got out of those it offered.
  */
 import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -131,6 +132,8 @@ export interface Entry {
   readonly encoding?: string;
   /** Its `[fake:tag=<word>]`, where its text carries one. */
   readonly tag?: string;
+  /** The `keyMark` of the bearer or `api-key` key it came with, where it came with one. */
+  readonly key?: string;
   /** A decision's answers, set once it is answered: each choice's option and each scale's level, by question. */
   answers?: Readonly<Record<string, string>>;
   /** A decision's offered options and levels, set beside its answers, by question. */
@@ -1232,6 +1235,17 @@ const crowdedDecisionModels: ReadonlyArray<readonly [string, ReadonlyArray<strin
   (_, n) => [`typesafe/jev-${n}`, ["/api/alpha/decisions"]] as const
 );
 
+/**
+ * A mark of a key, never the key: FNV-1a over its text, as 8 hex digits, which say nothing a key
+ * could be read from. An eval marks a run's own provider keys the same way, so the fake's record
+ * says which run each request belongs to.
+ */
+export const keyMark = (key: string) => {
+  let hash = 0x811c9dc5;
+  for (const char of key) hash = Math.imul(hash ^ char.codePointAt(0)!, 0x01000193) >>> 0;
+  return hash.toString(16).padStart(8, "0");
+};
+
 /** The markers that only name or steer a request, never how it ends: see `notesOf`. */
 const NOTES = new Set(["tag", "pick"]);
 
@@ -1359,6 +1373,9 @@ const serve = (
           let mode = marked.mode;
           const argument = marked.argument;
           const notes = notesOf(raw);
+          const presented =
+            /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1] ??
+            (String(req.headers["api-key"] ?? "") || undefined);
           const entry: Entry = {
             at: Date.now(),
             socket: socketOf(req),
@@ -1372,7 +1389,8 @@ const serve = (
             headers: Object.keys(req.headers).sort(),
             bodyKeys: Object.keys(body).sort(),
             ...(typeof body.model === "string" ? { model: body.model } : {}),
-            ...(notes.tag === undefined ? {} : { tag: notes.tag })
+            ...(notes.tag === undefined ? {} : { tag: notes.tag }),
+            ...(presented === undefined ? {} : { key: keyMark(presented) })
           };
           entries.push(entry);
           open++;

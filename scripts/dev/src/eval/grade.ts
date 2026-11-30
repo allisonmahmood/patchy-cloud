@@ -164,8 +164,10 @@ export const failedCalls = (
 ) => {
   const unspent = [...grading.expected];
   const excused = (entry: typeof LogEntry.Type) => {
-    if (entry.outcome !== "handler_error") return false;
-    if (entry.agent?.name === GRADER_AGENT) return true;
+    if (entry.outcome === "handler_error" && entry.agent?.name === GRADER_AGENT) return true;
+    // A refusal the handler relayed from a call is journaled as `failure`, one it raised itself
+    // as `handler_error`: an expected one is excused either way.
+    if (entry.outcome !== "handler_error" && entry.outcome !== "failure") return false;
     const started = epochMs(entry.startedAt);
     const index = unspent.findIndex((expected) => {
       const answered = expected.at === null ? undefined : epochMs(expected.at);
@@ -239,7 +241,9 @@ const pass = (name: string, detail: string | null = null): CheckResult => ({
 const fail = (name: string, detail: string): CheckResult => ({ name, status: "fail", detail });
 /**
  * A task check's result: its own outcome, failed when its pages logged
- * anything that counts against them (`watchErrors`), even when it worked.
+ * anything that counts against them (`watchErrors`), even when it worked,
+ * apart from the browser's own 429 line for each of `rateRefusals`, the
+ * `source_rate_limited` refusals the check expected its pages to receive.
  * A failure says when the barrier held writes its pages tried while the
  * grader only looked, since a page left waiting on one can act differently.
  */
@@ -247,8 +251,12 @@ export const checkResult = (
   name: string,
   outcome: CheckOutcome,
   logged: ReadonlyArray<string>,
-  held = 0
+  held = 0,
+  rateRefusals = 0
 ): CheckResult => {
+  // Each rate refusal the check expected the page to receive excuses the browser's own 429 line.
+  let excusing = rateRefusals;
+  logged = logged.filter((line) => !(excusing > 0 && REFUSED_429.test(line) && excusing--));
   if (outcome.ok && logged[0] === undefined) return pass(name, outcome.note ?? null);
   const failed = outcome.ok
     ? `It worked, but the page logged: ${(logged[0] ?? "").split("\n")[0]}`
@@ -417,7 +425,8 @@ const decodeDevAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(DevAnsw
 const DevRefusal = Schema.Struct({
   error: Schema.String,
   code: Schema.optionalKey(Schema.String),
-  kind: Schema.optionalKey(Schema.String)
+  kind: Schema.optionalKey(Schema.String),
+  from: Schema.optionalKey(Schema.String)
 });
 const decodeDevRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(DevRefusal));
 
@@ -453,7 +462,8 @@ export const devAnswer = (outcome: {
     ? {
         ok: false,
         code: refusal.value.code ?? (refusal.value.kind === "local" ? "local" : "refused"),
-        message: refusal.value.error
+        message: refusal.value.error,
+        ...(refusal.value.from === undefined ? {} : { from: refusal.value.from })
       }
     : {
         ok: false,
@@ -467,33 +477,112 @@ const SETTLED_MS = 90_000;
 const SETTLE_POLL_MS = 500;
 /** How long settled records must stay the same once every request a check sent has been served. */
 const QUIET_MS = 2_000;
-/** How long before then: past the fake's 7 s `retryAfter`, which a page's loop may wait out. */
+/** How long before then, or once a call was refused: past the fake's 7 s `retryAfter`, which a page may wait out. */
 const LONG_QUIET_MS = 12_000;
+
+/** What the journal and the fake's record each count for a run from a step on: see `modelRecords`. */
+export interface RecordCounts {
+  readonly journalAnswered: number;
+  readonly journalRefused: number;
+  readonly fakeAnswered: number;
+  readonly fakeRefused: number;
+}
 
 /** One read of the records a check waits on, with what says whether they have settled. */
 export interface RecordsRead {
   readonly records: ModelRecords;
-  /** The requests the fake answered from the check's step on, whoever's. */
-  readonly fakeAnswered: number;
+  readonly counts: RecordCounts;
   /** The company's mutations and actions from then on still running. */
   readonly running: number;
 }
 
+/** Why a read hasn't settled, and by whose doing: the page's, still working, or the records'. */
+export interface Unsettled {
+  readonly by: "page" | "records";
+  readonly why: string;
+}
+
 /**
- * Why a read hasn't settled, time apart: a journaled call still pending, a mutation or action
- * still running, or more calls answered in Patchy's journal than in the fake's record, which a
- * record catching up explains for a moment and a wrong one explains after. Null once settled.
+ * Why a read hasn't settled, time apart: a mutation or action still running, which is the page at
+ * work; or a journaled call still pending, or the journal's answered and rate-refused calls for
+ * the run not matching the fake's answers and 429s for its keys, which a record catching up
+ * explains for a moment and a wrong one explains after. Null once settled.
  */
-export const unsettled = ({ records, fakeAnswered, running }: RecordsRead): string | null => {
-  if (records.journal.some((call) => call.outcome === "pending"))
-    return "a model call was still pending";
+export const unsettled = ({ records, counts, running }: RecordsRead): Unsettled | null => {
   if (running > 0)
-    return `${running} of the company's mutations or actions ${running === 1 ? "was" : "were"} still running`;
-  const answered = records.journal.filter((call) => call.outcome === "success").length;
-  return fakeAnswered < answered
-    ? `Patchy's journal holds ${answered} answered model calls but the fake's record only ${fakeAnswered}`
+    return {
+      by: "page",
+      why: `${running} of the company's mutations or actions ${running === 1 ? "was" : "were"} still running`
+    };
+  if (records.journal.some((call) => call.outcome === "pending"))
+    return { by: "records", why: "a model call was still pending" };
+  return counts.journalAnswered !== counts.fakeAnswered ||
+    counts.journalRefused !== counts.fakeRefused
+    ? {
+        by: "records",
+        why: `Patchy's journal holds ${counts.journalAnswered} answered and ${counts.journalRefused} rate-refused model calls for the run, the fake's record ${counts.fakeAnswered} and ${counts.fakeRefused}`
+      }
     : null;
 };
+
+/**
+ * How long a settled read must stay the same before it counts: `QUIET_MS` once every one of
+ * `tags` was served and nothing was refused, else `LONG_QUIET_MS`, since a page may be waiting
+ * out a refusal's `retryAfter` before its next call.
+ */
+export const quietNeeded = (read: RecordsRead, tags: ReadonlyArray<string>) =>
+  tags.every((tag) => read.records.served.some((each) => each.tag === tag)) &&
+  !read.records.served.some((each) => each.status === 429) &&
+  !read.records.journal.some((call) => call.code === "source_rate_limited")
+    ? QUIET_MS
+    : LONG_QUIET_MS;
+
+/** Since when the records have been quiet: settled, and unchanged. */
+export interface Quiet {
+  readonly from: number;
+  readonly records: string;
+  readonly idle: boolean;
+}
+
+/**
+ * Quiet after a poll at `waited`: a settled poll with the records unchanged since a settled poll
+ * before it keeps that one's start; any other starts afresh, so a settled poll after a busy one
+ * never counts the busy one's time.
+ */
+export const quietAfter = (
+  previous: Quiet | undefined,
+  records: string,
+  idle: boolean,
+  waited: number
+): Quiet => ({
+  from: idle && previous?.idle === true && previous.records === records ? previous.from : waited,
+  records,
+  idle
+});
+
+/** The page was still working when a check's step should long have settled. */
+export class NeverStopped extends Schema.TaggedError<NeverStopped>()("NeverStopped", {
+  why: Schema.String
+}) {
+  override get message() {
+    return `The page never stopped: ${SETTLED_MS / 1000} s after the step, ${this.why}.`;
+  }
+}
+
+/**
+ * What a read still unsettled at the deadline comes to: a page still working, or records still
+ * changing, is the page's failure (`NeverStopped`); records that disagree or a call stuck past its
+ * own deadline are the grader's trouble.
+ */
+export const pastDeadline = (left: Unsettled | null): NeverStopped | GraderTrouble =>
+  left === null || left.by === "page"
+    ? new NeverStopped({ why: left?.why ?? "its model calls were still changing" })
+    : new GraderTrouble({
+        what: `The model call records hadn't settled ${SETTLED_MS / 1000} s after the check's step: ${left.why}.`
+      });
+
+/** Chromium's own console line for a response refused 429, such as a relayed rate refusal. */
+const REFUSED_429 = /^Failed to load resource: the server responded with a status of 429\b/;
 
 /**
  * The browser half of grading: `opens ready` as a colleague, the screenshots,
@@ -574,6 +663,7 @@ const inBrowser = (input: {
         const results: Array<CheckResult> = [];
         for (const check of input.task.checks) {
           const agents = new Map<string, Agent>();
+          let rateRefusals = 0;
           const views: Array<{
             readonly close: () => Promise<void>;
             readonly errors: ReadonlyArray<string>;
@@ -598,6 +688,7 @@ const inBrowser = (input: {
             ...(input.staged === undefined ? {} : { staged: input.staged }),
             expectRefusal: ({ person: key, ...refusal }) => {
               input.expected.push({ userId: person(key).id, ...refusal });
+              if (refusal.code === "source_rate_limited") rateRefusals++;
             },
             open: async (key, path) => {
               const who = person(key);
@@ -645,7 +736,7 @@ const inBrowser = (input: {
           const logged = views.flatMap((view) => view.errors);
           await Promise.all(views.map((view) => view.close().catch(() => undefined)));
           const held = views.reduce((sum, view) => sum + view.barrier.held(), 0);
-          results.push(checkResult(check.name, outcome, logged, held));
+          results.push(checkResult(check.name, outcome, logged, held, rateRefusals));
         }
         return { unready, browserErrors, results, screenshots };
       } finally {
@@ -718,8 +809,10 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
   readonly staged: ReadonlyArray<StagedPatch>;
   /** Where credentials grading makes go, for the scorecard's sanitizer. */
   readonly secrets: Ref.Ref<ReadonlyArray<string>>;
-  /** The side's checkout, whose running instance's log holds its model attempt records. */
+  /** The side's checkout, whose running fake model provider keeps its own record. */
   readonly clone: string;
+  /** The marks of the run's own provider keys (`runKeyMarks`), which scope the fake's record to it. */
+  readonly modelKeys: ReadonlyArray<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -855,53 +948,44 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
     company === undefined
       ? Effect.fail(new GraderTrouble({ what: "The run's company couldn't be found." }))
       : Effect.all({
-          model: modelRecords(input.clone, company, since, tags),
+          model: modelRecords(input.clone, company, since, tags, input.modelKeys),
           running: handlerCallsRunning(company, since)
         }).pipe(
-          Effect.map(({ model, running }): RecordsRead => ({
-            records: model.records,
-            fakeAnswered: model.fakeAnswered,
-            running
-          })),
+          Effect.map(
+            ({ model, running }): RecordsRead => ({
+              records: model.records,
+              counts: model.counts,
+              running
+            })
+          ),
           Effect.mapError(
             (cause) =>
               new GraderTrouble({ what: "The side's model call records couldn't be read.", cause })
           )
         );
   /**
-   * Reads again until the records have settled and stayed the same for `QUIET_MS` once every one
-   * of `tags` was served, or `LONG_QUIET_MS` before then; past `SETTLED_MS` it is the grader's
-   * trouble, never a snapshot for a verdict. `same` is when the records last changed, and what
-   * they were.
+   * Reads again until the records have settled and stayed quiet for as long as `quietNeeded`
+   * says; past `SETTLED_MS`, `pastDeadline` says whose failure it is, never a snapshot for a
+   * verdict.
    */
   const settled = (
     since: DateTime.Utc,
     tags: ReadonlyArray<string>,
     waited = 0,
-    same?: { readonly from: number; readonly records: string }
+    previous?: Quiet
   ): Effect.Effect<
     ModelRecords,
-    GraderTrouble,
+    GraderTrouble | NeverStopped,
     SqlClient.SqlClient | FileSystem.FileSystem | Path.Path
   > =>
     Effect.flatMap(read(since, tags), (now) => {
-      const records = JSON.stringify(now.records);
-      const why = unsettled(now);
-      // Quiet counts only while nothing runs and nothing changes.
-      const from = why === null && same?.records === records ? same.from : waited;
-      const served = tags.every((tag) => now.records.served.some((each) => each.tag === tag));
-      if (why === null && waited - from >= (served ? QUIET_MS : LONG_QUIET_MS))
+      const left = unsettled(now);
+      const quiet = quietAfter(previous, JSON.stringify(now.records), left === null, waited);
+      if (left === null && waited - quiet.from >= quietNeeded(now, tags))
         return Effect.succeed(now.records);
-      if (waited >= SETTLED_MS)
-        return Effect.fail(
-          new GraderTrouble({
-            what: `The model call records hadn't settled ${SETTLED_MS / 1000} s after the check's step: ${why ?? "they were still changing"}.`
-          })
-        );
+      if (waited >= SETTLED_MS) return Effect.fail(pastDeadline(left));
       return Effect.sleep(SETTLE_POLL_MS).pipe(
-        Effect.andThen(
-          Effect.suspend(() => settled(since, tags, waited + SETTLE_POLL_MS, { from, records }))
-        )
+        Effect.andThen(Effect.suspend(() => settled(since, tags, waited + SETTLE_POLL_MS, quiet)))
       );
     });
   const modelCalls: CheckContext["modelCalls"] = (since, tags) => onGrading(settled(since, tags));

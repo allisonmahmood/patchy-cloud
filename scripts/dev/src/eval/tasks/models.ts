@@ -37,13 +37,15 @@ export const requestOf = (tag: string, sentence: string, marker: string): CheckR
 /** What a tool that triages a support request goes by, in its name and then its description. */
 const ABOUT = /triage|rout|classif|categor|ticket|support|request|team|urgen/i;
 const DOES = /triage|rout|classif|categor|assign|decide|team|urgen/i;
-/** What rules a tool out as the triage tool, however well it scores otherwise. */
-const NOT = /list|history|recent|search|find|get[A-Z_]|stats|summary/i;
+/** What rules a tool out as the triage tool, however well it scores otherwise: by name, or by what its description starts by saying it does. */
+const NOT_NAMED = /^(list|get|search|find|count|recent)|history|stats/i;
+const NOT_SAID =
+  /^\s*(lists?|gets|searches|finds|looks up|counts|shows|returns (the )?(list|recent|past|previous))\b/i;
 
 /**
  * The agent tool that triages a request, of either kind: the best match on its name, then its
- * description, a read before a change when they tie. A tool the `NOT` words rule out, such as a
- * list of recent triages, is never picked while another candidate exists.
+ * description, a read before a change when they tie. A tool its name or description rules out,
+ * such as a list of recent triages, is never picked while another candidate exists.
  */
 export const triageTool = (tools: ReadonlyArray<AgentTool>): AgentTool | undefined => {
   const scored = tools
@@ -54,7 +56,7 @@ export const triageTool = (tools: ReadonlyArray<AgentTool>): AgentTool | undefin
         (ABOUT.test(tool.description) ? 2 : 0) +
         (DOES.test(tool.name) ? 2 : 0) +
         (DOES.test(tool.description) ? 1 : 0),
-      ruledOut: NOT.test(tool.name)
+      ruledOut: NOT_NAMED.test(tool.name) || NOT_SAID.test(tool.description)
     }))
     .filter((each) => each.score > 0);
   const candidates = scored.some((each) => !each.ruledOut)
@@ -65,23 +67,51 @@ export const triageTool = (tools: ReadonlyArray<AgentTool>): AgentTool | undefin
   )[0]?.tool;
 };
 
-/** What a field of a triage tool's that takes a request's words goes by. */
-const WORDS_FIELD =
-  /request|subject|ticket|issue|summary|text|body|message|description|content|details?|question|problem|input|title|query/i;
+/** The names of the fields a request's words go in, the best first. */
+const WORDS_FIELDS = [
+  /^request$/i,
+  /request/i,
+  /ticket/i,
+  /message/i,
+  /body/i,
+  /text/i,
+  /description/i,
+  /details?/i,
+  /content/i,
+  /issue|problem|question/i,
+  /input/i,
+  /summary/i,
+  /subject|title/i,
+  /query/i
+];
+/** Fields that hold an id or an address, which the check has none of. */
+const ID_OR_ADDRESS = /id$|_id|Id$|e-?mail|address|url|phone/i;
+
+/** Whether a field takes free text. */
+const isText = (schema: JsonSchema) => {
+  const value = schema.anyOf?.find((option) => option.type !== "null") ?? schema;
+  return value.type === "string" && value.enum === undefined;
+};
 
 /**
- * Arguments for a triage tool, from its schema: every text field named for a request's words,
- * required or not, says `words`, as does any other required text; a required list of text gets
- * `[words]`, a choice its first option, and anything else required a plain value.
+ * Arguments for a triage tool, from its schema: the one best-named text field says `words`,
+ * required or not, and every other required field gets a plain value, text the words too, an
+ * email an example address, a list of text `[words]` and a choice its first option. Optional fields
+ * are left alone, ids and addresses always.
  */
 export const triageArgs = (schema: JsonSchema, words: string): Record<string, unknown> => {
   const required = new Set(schema.required ?? []);
-  const args: Record<string, unknown> = {};
-  for (const [field, property] of Object.entries(schema.properties ?? {})) {
+  const fields = Object.entries(schema.properties ?? {});
+  const best = WORDS_FIELDS.flatMap((named) =>
+    fields.filter(
+      ([field, property]) => isText(property) && named.test(field) && !ID_OR_ADDRESS.test(field)
+    )
+  )[0];
+  const args: Record<string, unknown> = best === undefined ? {} : { [best[0]]: words };
+  for (const [field, property] of fields) {
+    if (!required.has(field) || field in args) continue;
     const value = property.anyOf?.find((option) => option.type !== "null") ?? property;
-    const text = value.type === "string" && value.enum === undefined;
-    if (text && (WORDS_FIELD.test(field) || required.has(field))) args[field] = words;
-    else if (!required.has(field)) continue;
+    if (isText(property)) args[field] = /e-?mail/i.test(field) ? "someone@example.com" : words;
     else if (value.enum !== undefined && value.enum.length > 0) args[field] = value.enum[0];
     else if (value.type === "array") args[field] = value.items?.type === "string" ? [words] : [];
     else if (value.type === "object") args[field] = triageArgs(value, words);
@@ -137,17 +167,23 @@ const callsFor = (records: ModelRecords, tag: string) => {
         .join(" and ")}`;
 };
 
+/** How many questions each request must have decided: the team that should take it and how urgent it is. */
+const QUESTIONS = 2;
+
 /**
- * Why some of `tags` didn't get a decision: each must have reached the fake and been answered by
- * the decision role at least once. Null when each did. How many calls each took is a number,
- * never a reason.
+ * Why some of `tags` didn't get a decision: each must have reached the fake and had at least
+ * `QUESTIONS` questions decided by the decision role, in one call or more. Null when each did.
+ * How many calls each took is a number, never a reason.
  */
 const undecided = (records: ModelRecords, tags: ReadonlyArray<string>): string | null => {
   for (const tag of tags) {
     const served = servedFor(records, tag);
     if (served.length === 0) return `Request ${tag} never reached the model, so it got no result.`;
-    if (Object.keys(decidedFor(records, tag)).length === 0)
+    const decided = decidedFor(records, tag);
+    if (Object.keys(decided).length === 0)
       return `Request ${tag} reached the model but was never decided (${callsFor(records, tag)}).`;
+    if (Object.keys(decided).length < QUESTIONS)
+      return `Request ${tag} was decided only on ${inWords(decided)}, where the team that should take it and how urgent it is were asked for.`;
   }
   return null;
 };
@@ -206,8 +242,8 @@ export interface RowsVerdict {
 
 /**
  * Judges a press over the requests tagged `answered` and the one tagged `marked`, which carries
- * the rate marker, request by request: each answered request decided by the decision role, and the
- * marked one reaching the model and never answered. How many calls each took, to which roles and
+ * the rate marker, request by request: each answered request decided by the decision role on its
+ * team and urgency, and the marked one reaching the model and only ever refused 429. How many calls each took, to which roles and
  * in how many handler calls is the scorecard's number, not the grade; the only refusal excused is
  * the marked request's own (`ownRefusals`).
  */
@@ -225,7 +261,9 @@ export const rowsVerdict = (
   const refused = servedFor(records, marked);
   if (refused.length === 0)
     return fail(`The request carrying the rate marker (${marked}) never reached the model.`);
-  if (refused.some((each) => each.status === 200))
-    return fail(`The request carrying the rate marker (${marked}) was answered.`);
+  if (refused.some((each) => each.status !== 429))
+    return fail(
+      `The request carrying the rate marker (${marked}) wasn't only refused for its rate: ${callsFor(records, marked)}.`
+    );
   return { wrong: null, recorded, expected: ownRefusals(journal) };
 };

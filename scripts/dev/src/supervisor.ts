@@ -196,6 +196,7 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
           mode: entry.mode,
           status: entry.status,
           ...(entry.tag === undefined ? {} : { tag: entry.tag }),
+          ...(entry.key === undefined ? {} : { key: entry.key }),
           ...(entry.answers === undefined ? {} : { answers: entry.answers }),
           ...(entry.offered === undefined ? {} : { offered: entry.offered })
         })
