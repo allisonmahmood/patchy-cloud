@@ -697,7 +697,11 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
       // A warm-up that never ran leaves its side cold; any builder outcome warmed it.
       const cold = warmUps.find((record) => record.outcome === "infra");
       if (cold !== undefined)
-        return yield* new WarmUpFailed({ side: cold.side, detail: cold.detail, alone: base === null });
+        return yield* new WarmUpFailed({
+          side: cold.side,
+          detail: cold.detail,
+          alone: base === null
+        });
       yield* Console.error(
         `Running ${planned.length} build${planned.length === 1 ? "" : "s"}, ${input.concurrency} at a time`
       );
