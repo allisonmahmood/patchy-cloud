@@ -278,7 +278,7 @@ export const rolesMissing = (scenario: Scenario, listed: string | null): string 
     : `The run's publisher didn't see ${missing.map((handle) => `models/${handle}`).join(" and ")} connected.`;
 };
 
-/** A provider's opened credentials where they are an object: Azure's and Bedrock's. */
+/** A provider's opened credentials where they are an object: Azure's, Bedrock's and an OpenAI-compatible one's. */
 const ProviderCredentials = Schema.Struct({
   key: Schema.optionalKey(Schema.String),
   accessKeyId: Schema.optionalKey(Schema.String)
@@ -305,7 +305,8 @@ export const runKeyMarks = Effect.fn("Eval.runKeyMarks")(function* (
     readonly keyId: string;
   }>`SELECT id, integration, credentials, key_id AS "keyId" FROM connections
     WHERE company_id = ${companyId}
-      AND integration IN ('openai', 'anthropic', 'azure-openai', 'bedrock', 'openrouter')`;
+      AND integration IN ('openai', 'anthropic', 'azure-openai', 'bedrock', 'openrouter',
+        'openai-compatible')`;
   return yield* Effect.forEach(providers, (provider) =>
     keys
       .decrypt(

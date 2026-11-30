@@ -156,35 +156,13 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
   yield* say(`supervisor pid=${process.pid} worktree=${plan.worktree}`);
 
   // The fake model provider, on loopback in this process, so the server's model calls never
-<<<<<<< HEAD
-  // reach a real one. Each request it answers is a line, without its content.
-  // Its OpenAI-compatible gateway listens beside it, over TLS under `FakeModels.GATEWAY_HOST`.
-  const watched = {
-    onEntry: (entry: FakeModels.Entry) =>
-      enqueue("models")(
-        `${entry.path} ${entry.mode || "answer"} status=${entry.status} ms=${entry.durationMs ?? "-"} closedEarly=${entry.closedEarly}`
-      )
-  };
-  // Its gateway needs OpenSSL for the certificate it answers with; without it the instance starts
-  // all the same, and an OpenAI-compatible provider's address resolves to nothing here.
-  const models = yield* FakeModels.start({ ...watched, gateway: true }).pipe(
-    Effect.catchTags({
-      ModelsFakeCertificatesFailed: () =>
-        say(
-          "the OpenAI-compatible gateway needs openssl, which didn't answer; such a provider can't be connected here"
-        ).pipe(Effect.andThen(FakeModels.start(watched)))
-    })
-  );
-  // `pnpm dev eval` reads this line (`sideFake`) as its proof that this instance's model calls
-  // go to the fake, so its wording is `FAKE_PROVIDER` and a test pins it.
-  yield* say(`${FAKE_PROVIDER}${models.url}`);
-=======
   // reach a real one. Each request it settles is a `[models]` line, without its content, and a
   // line of its own record, `models.jsonl`, which `pnpm dev eval` reads (`fakeRecord`): the record
   // starts with this supervisor and the fake's address, so it never speaks for another start.
+  // Its OpenAI-compatible gateway listens beside it, over TLS under `FakeModels.GATEWAY_HOST`.
   const served = yield* Queue.unbounded<string>();
-  const models = yield* FakeModels.start({
-    onEntry: (entry) => {
+  const watched = {
+    onEntry: (entry: FakeModels.Entry) => {
       enqueue("models")(
         `${entry.path} ${entry.mode || "answer"} status=${entry.status} ms=${entry.durationMs ?? "-"} closedEarly=${entry.closedEarly}`
       );
@@ -202,7 +180,17 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
         })
       );
     }
-  });
+  };
+  // Its gateway needs OpenSSL for the certificate it answers with; without it the instance starts
+  // all the same, and an OpenAI-compatible provider's address resolves to nothing here.
+  const models = yield* FakeModels.start({ ...watched, gateway: true }).pipe(
+    Effect.catchTags({
+      ModelsFakeCertificatesFailed: () =>
+        say(
+          "the OpenAI-compatible gateway needs openssl, which didn't answer; such a provider can't be connected here"
+        ).pipe(Effect.andThen(FakeModels.start(watched)))
+    })
+  );
   yield* say(`fake model provider ${models.url}`);
   yield* fs.writeFileString(
     files.modelsRecord,
@@ -213,7 +201,6 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
     Stream.runForEach((line) => record.writeAll(encoder.encode(`${line}\n`))),
     Effect.forkScoped
   );
->>>>>>> a619ba54 (fix(dev): model-role checks grade what each request got, from the fake's own record)
 
   // Postgres: initdb once per state dir, then a normal start/stop pair. The
   // durability flags are off because a dev database is disposable.
