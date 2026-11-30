@@ -1744,8 +1744,8 @@ it.live("counts the runtime's own fetches at once, unless a count is given", () 
   )
 );
 
-it("reads the runtime's fetches at once as Bun 1.4.4 does, and none under Node", () => {
-  // Measured: the fetches Bun 1.4.4 runs at once under each value.
+it("reads the runtime's fetches at once as Bun 1.4.5 does, and none under Node", () => {
+  // Measured: the fetches Bun 1.4.5 runs at once under each value, as 1.4.4 did.
   const measured: Record<string, number> = {
     "": 256,
     "2": 2,
@@ -1775,11 +1775,11 @@ it("reads the runtime's fetches at once as Bun 1.4.4 does, and none under Node",
     "2a": 256
   };
   for (const [setting, fetches] of Object.entries(measured))
-    expect([setting, Supervisor.runtimeFetches({ bun: "1.4.4", setting })]).toEqual([
+    expect([setting, Supervisor.runtimeFetches({ bun: "1.4.5", setting })]).toEqual([
       setting,
       fetches
     ]);
-  expect(Supervisor.runtimeFetches({ bun: "1.4.4", setting: undefined })).toBe(256);
+  expect(Supervisor.runtimeFetches({ bun: "1.4.5", setting: undefined })).toBe(256);
   expect(Supervisor.runtimeFetches({ bun: undefined, setting: "2" })).toBe(
     Number.POSITIVE_INFINITY
   );

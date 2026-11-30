@@ -54,7 +54,7 @@ const decodeTouch = Schema.decodeUnknownEffect(Management.TouchRequest, strict);
 const bunFetches = 256;
 /**
  * How many fetches the runtime runs at once, queueing the rest. Under Bun: 256, or
- * `BUN_CONFIG_MAX_HTTP_REQUESTS` read as Bun 1.4.4 reads it, Zig's `parseInt(u16, value, 10)`,
+ * `BUN_CONFIG_MAX_HTTP_REQUESTS` read as Bun 1.4.5 reads it, Zig's `parseInt(u16, value, 10)`,
  * so one leading `+` and underscores between digits, then 1 to 65535; Bun warns about anything
  * else and keeps 256, as this does. Under Node, whose fetch queues nothing, there is no count.
  */
