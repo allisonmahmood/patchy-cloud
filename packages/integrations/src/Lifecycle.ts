@@ -76,31 +76,36 @@ export class Persistence extends Context.Service<
   }
 >()("@patchy/integrations/Lifecycle/Persistence") {}
 
-export interface Lifecycle {
+/**
+ * One integration's connect, rotate, test, discover and reconnect. The store calls it with any
+ * stored connection; one written for its own integration's connections takes `Current` narrowed,
+ * and `narrowed` adapts it.
+ */
+export interface Lifecycle<Current extends StoredConnection = StoredConnection> {
   readonly connect: (
     input: Store.ConnectInput,
     report?: (connection: Store.Connection) => Effect.Effect<void>
   ) => Effect.Effect<Store.Connection, Failure>;
   readonly rotate: (
     input: Store.CredentialsInput,
-    current: StoredConnection
+    current: Current
   ) => Effect.Effect<Store.Connection, Failure>;
   readonly test: (
     input: Store.Identity,
-    current: StoredConnection
+    current: Current
   ) => Effect.Effect<Store.Connection | void, Failure>;
   readonly discover: (
     input: Store.Identity,
-    current: StoredConnection,
+    current: Current,
     credentials?: Redacted.Redacted<string>
   ) => Effect.Effect<Store.Connection, Failure>;
   readonly reconnect: (
     input: Store.Identity,
-    current: StoredConnection
+    current: Current
   ) => Effect.Effect<Store.Connection | void, Failure>;
   readonly confirmed?: (
     input: Store.Identity,
-    current: StoredConnection,
+    current: Current,
     confirmation: Replacement.Confirmation
   ) => Effect.Effect<Store.Connection, Failure>;
   readonly deleting?: (input: Store.Identity) => Effect.Effect<
@@ -124,34 +129,6 @@ export const services = Effect.gen(function* () {
 });
 
 type Of<K extends Integration> = Extract<StoredConnection, { readonly integration: K }>;
-/** A lifecycle written for one integration's stored connections, as `narrowed` takes it. */
-export interface Narrowed<K extends Integration> extends Pick<
-  Lifecycle,
-  "connect" | "deleting" | "deleted" | "pauseLogin"
-> {
-  readonly rotate: (
-    input: Store.CredentialsInput,
-    current: Of<K>
-  ) => Effect.Effect<Store.Connection, Failure>;
-  readonly test: (
-    input: Store.Identity,
-    current: Of<K>
-  ) => Effect.Effect<Store.Connection | void, Failure>;
-  readonly discover: (
-    input: Store.Identity,
-    current: Of<K>,
-    credentials?: Redacted.Redacted<string>
-  ) => Effect.Effect<Store.Connection, Failure>;
-  readonly reconnect: (
-    input: Store.Identity,
-    current: Of<K>
-  ) => Effect.Effect<Store.Connection | void, Failure>;
-  readonly confirmed?: (
-    input: Store.Identity,
-    current: Of<K>,
-    confirmation: Replacement.Confirmation
-  ) => Effect.Effect<Store.Connection, Failure>;
-}
 /** A catalog dispatches only to its matching connection; keep that assertion at the adapter. */
 const forConnection = <const K extends Integration, A, E, R>(
   kind: K,
@@ -164,7 +141,7 @@ const forConnection = <const K extends Integration, A, E, R>(
 /** `kind`'s lifecycle as the catalog calls it: another integration's connection is a changed one. */
 export const narrowed = <const K extends Integration>(
   kind: K,
-  { rotate, test, discover, reconnect, confirmed, ...rest }: Narrowed<K>
+  { rotate, test, discover, reconnect, confirmed, ...rest }: Lifecycle<Of<K>>
 ): Lifecycle => ({
   ...rest,
   rotate: (input, current) => forConnection(kind, current, (c) => rotate(input, c)),
