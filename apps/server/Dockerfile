@@ -1,4 +1,4 @@
-FROM node:24-slim@sha256:6642ef280aebc09c4541bee0b15c9f89f0f3f3c247ddee79ae1d37eddfdcbbaa AS builder
+FROM node:24-slim@sha256:e0e989b967dacc279681ed81774b2ce9eeebbb0efb8e0c427573235bebf1eda1 AS builder
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
@@ -23,7 +23,7 @@ RUN SOURCE_DATE_EPOCH="$SOURCE_DATE_EPOCH" REVISION="$REVISION" VERSION="$VERSIO
 # version or binary. The image's user `bun` is uid 1000, and its `node` falls back
 # to Bun, so an older release's host can still start this image's exec tasks with
 # `node dist/exec.js`.
-FROM oven/bun:1.4.4-slim@sha256:13b43f8bb2c63f5d89c56205c4279b85620363296a00ada33ff7ad568f3688e7 AS runner
+FROM oven/bun:1.4.5-slim@sha256:75cb48d65014f86c8586f86f7d909af4938c83c46138b5bd4b295f2d5f053675 AS runner
 
 ARG VERSION=0.0.0
 ARG REVISION=unknown
