@@ -1,30 +1,18 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Runs a provider defined only here in a copy of the workspace.
-import { build } from "esbuild";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { integrations } from "./integration-manifest.mjs";
 import { loadWires, renderCatalogs } from "./generate-integration-catalogs.mjs";
 import { tree, typecheck } from "./integrationTree.js";
-import { serverEntry, type GuestAliases } from "../packages/patchy/src/serverBuild.js";
 
 // The provider exists only in this test: one manifest entry and its own files, written with the
-// catalogs generated for it into a copy of the workspace, typechecked there, then run there.
+// catalogs generated for it into a copy of the workspace. `fake-integration/run.ts` drives it there
+// end to end, once the copy typechecks.
 const fake = { name: "fake", symbol: "Fake", simple: true } as const;
 
 const sources: Record<string, string> = {
-  "scripts/fake-patch/server/demo.ts": `
-    import { bindServer } from "../../../packages/patchy/src/server.js";
-    import { t } from "../../../packages/patchy/src/config.js";
-    export const write = bindServer().action({
-      description: "Write a test value through Fake.",
-      args: {},
-      result: t.json(),
-      handler: (ctx) => ctx.connections.probe.write("guest")
-    });
-  `,
   "packages/api/src/fakeSnapshot.ts": `
     import * as Schema from "effect/Schema";
     export const FakeSnapshot = Schema.Struct({ label: Schema.String, access: Schema.Literals(["read", "write"]) });
@@ -210,108 +198,9 @@ const sources: Record<string, string> = {
       ? { readonly value?: "empty" }
       : never;
   `,
-  "scripts/dev/src/providers/fake.ts": `export const saved = () => { throw new Error("Not used by this test"); };`
+  "scripts/dev/src/providers/fake.ts": `export const saved = () => { throw new Error("Not used by this test"); };`,
+  "packages/sdk/skills/patchy-fake/SKILL.md": "# Fake\n"
 };
-
-const runner = `
-import assert from "node:assert/strict";
-import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
-import * as Option from "effect/Option";
-import * as FileSystem from "effect/FileSystem";
-import * as SqlClient from "effect/sql/SqlClient";
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import * as NodePath from "@effect/platform-node/NodePath";
-import { Analytics } from "../packages/analytics/src/index.js";
-import { Looks, Users } from "../packages/companies/src/index.js";
-import { Patches } from "../packages/patches/src/index.js";
-import { NodeCryptography } from "../packages/core/src/index.js";
-import { Binding, FileStaging } from "../packages/runtime/src/core.js";
-import { Files } from "../packages/primitives/src/index.js";
-import { PostgresExecution } from "../packages/integrations/src/dev.js";
-import * as ConnectionPage from "../packages/integrations/src/ConnectionPage.js";
-import * as ImapSessions from "../packages/integrations/src/imap/Sessions.js";
-import { CURRENT_RELEASE, MANIFEST_VERSION, WIRE_VERSION, GenerationManifest, Manifest, RuntimeCall, DeclarationMetadata } from "../packages/api/src/index.js";
-import * as Fixtures from "../packages/patches/src/test/fixtures.js";
-import * as Generation from "../packages/sdk/src/Generation.js";
-import * as Content from "../packages/patches/src/Content.js";
-import * as LoadedVersions from "../packages/patches/src/LoadedVersions.js";
-import * as CallbackGateway from "../packages/runtime/src/CallbackGateway.js";
-import * as InvocationCapabilities from "../packages/runtime/src/InvocationCapabilities.js";
-import * as CallbackFixtures from "../packages/runtime/src/test/callbacks.js";
-import { extractHandlerDescriptors } from "../packages/patchy/src/handlerDescriptors.js";
-import * as demo from "./fake-patch/server/demo.js";
-import * as IntegrationCatalog from "../packages/integrations/src/IntegrationCatalog.js";
-import * as Fake from "../packages/integrations/src/fake/Operations.js";
-import { integrationDevHandlers } from "../packages/patchy/src/integrationDev.generated.js";
-import { fake } from "../packages/patchy/src/integrationConfig.generated.js";
-import { integrationDetailLines } from "../packages/patchy/src/integrationCli.generated.js";
-import { guestAliases } from "../packages/patchy/src/serverBuild.js";
-
-const layer = Layer.mergeAll(Content.layer,LoadedVersions.layer,Looks.layer,Users.layer,PostgresExecution.layer,ImapSessions.layer).pipe(
-  Layer.provideMerge(Patches.layer.pipe(Layer.provideMerge(Analytics.layerNoop),Layer.provideMerge(Fixtures.database))),
-  Layer.provideMerge(Fixtures.database),Layer.provideMerge(Analytics.layerNoop),
-  Layer.provideMerge(Fixtures.memoryStore().layer),Layer.provideMerge(NodeCryptography.layer),
-  Layer.provideMerge(NodeFileSystem.layer),Layer.provideMerge(NodePath.layer),Layer.provideMerge(FetchHttpClient.layer)
-);
-const modules={demo};
-// bundleServer builds the private server entry for these aliases, as publish does, and loads it.
-export const run = (bundleServer) => Effect.gen(function*(){
-  const identity=Fixtures.identities.admin;
-  const sql=yield* SqlClient.SqlClient;
-  const snapshot={label:"Fake workspace",access:"write"};
-  yield* sql\`INSERT INTO connections
-    (id,company_id,integration,handle,description,mode,status,display,credentials,key_id,credential_revision,metadata_revision,created_by)
-    VALUES ('conn_fake',\${identity.company.id},'fake','probe','Fake registration','company','connected',\${sql.json(snapshot)},'unused','test',1,1,\${identity.user.id})\`;
-  yield* sql\`INSERT INTO connection_snapshots (connection_id,company_id,integration,revision,snapshot)
-    VALUES ('conn_fake',\${identity.company.id},'fake',1,\${sql.json(snapshot)})\`;
-  const unresolved=yield* Schema.decodeUnknownEffect(GenerationManifest)({manifestVersion:MANIFEST_VERSION,release:CURRENT_RELEASE,tier:2,tables:{},files:{},uses:{probe:fake("probe")}});
-  const fs=yield* FileSystem.FileSystem;
-  // Generation reads real shipped skills; only the test provider's skill is supplied locally.
-  const filesystem={...fs,readFileString:(file,...args)=>file.endsWith("/skills/patchy-fake/SKILL.md")?Effect.succeed("# Fake\\n"):fs.readFileString(file,...args)};
-  const generated=yield* Generation.generate(identity.company.id,{release:CURRENT_RELEASE,manifest:unresolved,serverModules:[],skills:[]},identity.user.id).pipe(Effect.provideService(FileSystem.FileSystem,filesystem));
-  assert.equal(generated.metadata.fake.probe.snapshot.label,"Fake workspace");
-  assert.ok(generated.files.some(file=>file.path.endsWith("uses/probe.ts")&&file.contents.includes('"probe"')));
-  const manifest=yield* Schema.decodeUnknownEffect(Manifest)({...unresolved,handlers:extractHandlerDescriptors(modules),uses:{probe:generated.metadata.fake.probe.declaration}});
-  yield* Schema.decodeUnknownEffect(DeclarationMetadata)(generated.metadata);
-  const aliases=guestAliases(manifest.uses);
-  assert.deepEqual(aliases.integrations,{probe:"fake"});
-  const {server:serverBundle,guest}=yield* Effect.promise(()=>bundleServer(aliases));
-  const publication=yield* (yield* Content.Content).publish(Fixtures.publishInput(identity,{manifest,server:serverBundle}));
-  const loaded=Option.getOrThrow(yield* (yield* LoadedVersions.make).findForViewer(publication.patchId,{companyId:identity.company.id,userId:identity.user.id}));
-  yield* Schema.decodeUnknownEffect(RuntimeCall)({patchId:loaded.patchId,versionId:loaded.versionId,principal:{userId:identity.user.id},wire:WIRE_VERSION,op:"fake.write",args:{connection:"probe",value:"published"}});
-  const viewer={user:identity.user,company:identity.company,admin:true};
-  const binding=Binding.Binding.of({...loaded,principal:{userId:identity.user.id},identity:viewer,reauthorize:Effect.succeed(viewer),correlationId:"fake-registration"});
-  const staging=yield* Files.makeStagingLocal;
-  const handlers=yield* IntegrationCatalog.makeHandlers.pipe(Effect.provideService(FileStaging.FileStaging,staging));
-  const capabilities=yield* InvocationCapabilities.make;
-  const gateway=yield* CallbackGateway.make(handlers).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities,capabilities));
-  const capability=yield* CallbackFixtures.issue(capabilities,{kind:"action",binding});
-  const published=yield* gateway.callback(capability.token,capability.attempt,{op:"fake.write",args:{connection:"probe",value:"published"}});
-  assert.deepEqual(published,{ok:true,value:{value:"published"}});
-  assert.equal(Fake.state.sends,1);
-  const logs=[];
-  const dev=yield* integrationDevHandlers({url:"https://unused.example",token:"unused"},generated.metadata,write=>Effect.sync(()=>logs.push(write))).pipe(Effect.provideService(FileStaging.FileStaging,staging));
-  const simulated=yield* dev["fake.write"].run({connection:"probe",value:"dev"}).pipe(Effect.provideService(Binding.Binding,binding));
-  assert.deepEqual(simulated,{value:"simulated:dev"});
-  assert.equal(Fake.state.sends,1);
-  assert.equal(logs.length,1);
-  const callbacks=[];
-  const response=yield* Effect.promise(()=>guest.fetch(new Request("https://guest/invoke",{method:"POST",body:JSON.stringify({wire:1,type:"invoke",handler:"demo.write",args:{},viewer:{user:identity.user,company:identity.company,admin:true}})}),undefined,{props:{invocationId:"inv_fake",callbacks:{call:async operation=>{callbacks.push(operation);return {ok:true,value:{value:"guest"}};}}}}));
-  const reply=yield* Effect.promise(()=>response.json());
-  assert.deepEqual(reply,{ok:true,value:{value:"guest"}});
-  assert.equal(callbacks.length,1);
-  assert.equal(callbacks[0].op,"fake.write");
-  assert.deepEqual(callbacks[0].args,{connection:"probe",value:"guest"});
-  const page=yield* ConnectionPage.read({...identity,csrfToken:"fake"},{kind:"view",id:"conn_fake",tab:"overview"},new URLSearchParams());
-  assert.ok(page.body.includes("Fake workspace"));
-  assert.ok(page.body.includes("Fake records"));
-  assert.deepEqual(integrationDetailLines({integration:"fake",handle:"probe",description:"",status:"connected",snapshot:null},[]),["Fake details"]);
-  return {declared:true,generated:true,published:true,called:true,simulated:true,page:true,guest:true,discovery:true,sends:Fake.state.sends};
-}).pipe(Effect.provide(layer),Effect.scoped);
-`;
 
 it.effect(
   "a provider defined only here crosses real declaration, generation, publication, calls, dev and pages",
@@ -329,69 +218,25 @@ it.effect(
         labels: { ...wires.labels, fake: "Fake" }
       });
       const copy = yield* tree({
-        files: [...catalogs, ...Object.entries(sources), ["scripts/fake-registration.ts", runner]]
+        files: [...catalogs, ...Object.entries(sources)],
+        copy: ["scripts/fake-integration"]
       });
-      expect(yield* typecheck(copy, ["api", "integrations", "patchy"])).toBe("");
-      // The guest bundle a publish would build: the same entry, from the runner's own aliases.
-      const bundleServer = async (aliases: GuestAliases) => {
-        const built = await build({
-          stdin: {
-            contents: serverEntry(
-              path.join(copy, "packages/patchy/src/server.ts"),
-              path.join(copy, "scripts/fake-patch"),
-              ["demo"],
-              [],
-              aliases
-            ),
-            resolveDir: copy,
-            sourcefile: "fake-server-entry.ts",
-            loader: "ts"
-          },
-          bundle: true,
-          platform: "browser",
-          format: "esm",
-          write: false,
-          conditions: ["development"],
-          // As the release bundler does: config's optional Node executor is a separate entry.
-          plugins: [
-            {
-              name: "execute-config",
-              setup: (builder) =>
-                builder.onResolve({ filter: /^\.\/executeConfig\.js$/ }, (args) => ({
-                  path: args.path,
-                  external: true
-                }))
-            }
-          ],
-          logLevel: "silent"
-        });
-        const server = built.outputFiles[0]!.text;
-        const file = path.join(copy, "server.mjs");
-        await writeFile(file, server);
-        const loaded: { readonly default: { readonly fetch: unknown } } = await import(
-          /* @vite-ignore */ pathToFileURL(file).href
-        );
-        return { server, guest: loaded.default };
-      };
-      const loaded: {
-        readonly run: (bundle: typeof bundleServer) => Effect.Effect<unknown, Error>;
-      } = yield* Effect.promise(
+      expect(
+        yield* typecheck(copy, [
+          "packages/api",
+          "packages/integrations",
+          "packages/patchy",
+          "scripts/fake-integration"
+        ])
+      ).toBe("");
+      const runner: { readonly run: Effect.Effect<void, unknown> } = yield* Effect.promise(
         () =>
           import(
-            /* @vite-ignore */ pathToFileURL(path.join(copy, "scripts/fake-registration.ts")).href
+            /* @vite-ignore */ pathToFileURL(path.join(copy, "scripts/fake-integration/run.ts"))
+              .href
           )
       );
-      expect(yield* loaded.run(bundleServer)).toEqual({
-        declared: true,
-        generated: true,
-        published: true,
-        called: true,
-        simulated: true,
-        page: true,
-        guest: true,
-        discovery: true,
-        sends: 1
-      });
+      yield* runner.run;
     }).pipe(Effect.scoped),
   { timeout: 120_000 }
 );

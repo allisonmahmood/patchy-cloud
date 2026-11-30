@@ -22,13 +22,14 @@ const failed = (name: string, failure: unknown) => {
 };
 
 /**
- * A copy of every package beside the repo, with `remove` deleted and then `files` written over the
- * copy by repo path, deleted when its scope closes. Workspace links are copied as they are, so
- * each package resolves its siblings' copies; the real root node_modules and test helpers serve
- * the rest.
+ * A copy of every package beside the repo, with the repo directories in `copy` beside them,
+ * `remove` deleted and then `files` written over the copy by repo path, deleted when its scope
+ * closes. Workspace links are copied as they are, so each package resolves its siblings' copies;
+ * the real root node_modules and test helpers serve the rest.
  */
 export const tree = Effect.fn("IntegrationTree.tree")(function* (options: {
   readonly files: Iterable<readonly [string, string]>;
+  readonly copy?: ReadonlyArray<string>;
   readonly remove?: ReadonlyArray<string>;
 }) {
   const tree = yield* Effect.acquireRelease(
@@ -42,7 +43,8 @@ export const tree = Effect.fn("IntegrationTree.tree")(function* (options: {
     await symlink(path.join(root, "node_modules"), path.join(tree, "node_modules"));
     // Package test fixtures import the root test helpers.
     await symlink(path.join(root, "test"), path.join(tree, "test"));
-    await cp(path.join(root, "tsconfig.base.json"), path.join(tree, "tsconfig.base.json"));
+    for (const config of ["tsconfig.base.json", "tsconfig.test.json"])
+      await cp(path.join(root, config), path.join(tree, config));
     for (const name of await readdir(path.join(root, "packages")))
       await cp(path.join(root, "packages", name), path.join(tree, "packages", name), {
         recursive: true,
@@ -50,6 +52,8 @@ export const tree = Effect.fn("IntegrationTree.tree")(function* (options: {
         filter: (source) =>
           !/[\\/](dist|artifacts|\.local)$/.test(source) && !source.endsWith(".test.ts")
       });
+    for (const directory of options.copy ?? [])
+      await cp(path.join(root, directory), path.join(tree, directory), { recursive: true });
     for (const file of options.remove ?? []) await rm(path.join(tree, file), { recursive: true });
     for (const [file, source] of options.files) {
       await mkdir(path.dirname(path.join(tree, file)), { recursive: true });
@@ -59,12 +63,15 @@ export const tree = Effect.fn("IntegrationTree.tree")(function* (options: {
   return tree;
 });
 
-/** Typechecks `packages` in `tree` as they ship: the diagnostics, empty only when all exit cleanly. */
-export const typecheck = (tree: string, packages: ReadonlyArray<string>) =>
+/**
+ * Typechecks each project directory in `tree`, such as `packages/api`, with its own tsconfig: the
+ * diagnostics, empty only when all exit cleanly.
+ */
+export const typecheck = (tree: string, projects: ReadonlyArray<string>) =>
   Effect.promise(async () => {
     const failures: string[] = [];
-    for (const name of packages) {
-      const config = path.join(tree, "packages", name, "tsconfig.tree.json");
+    for (const name of projects) {
+      const config = path.join(tree, name, "tsconfig.tree.json");
       await writeFile(
         config,
         JSON.stringify({

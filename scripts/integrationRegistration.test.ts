@@ -32,7 +32,14 @@ it.effect(
           "packages/patchy/src/notionDetails.ts"
         ]
       });
-      expect(yield* typecheck(copy, ["api", "integrations", "sdk", "patchy"])).toBe("");
+      expect(
+        yield* typecheck(copy, [
+          "packages/api",
+          "packages/integrations",
+          "packages/sdk",
+          "packages/patchy"
+        ])
+      ).toBe("");
     }).pipe(Effect.scoped),
   { timeout: 120_000 }
 );
