@@ -75,7 +75,7 @@ const { value } = await writer.generate({
 
 ## Bounds
 
-These are contract limits, fixed for this release, except the model pool's, which are current defaults a company may have overrides of. A refusal past one names it in `limitId`, except `maxOutputTokens` and the typed-output bounds, refused `invalid_request` without one.
+These are contract limits, fixed for this release, except the action slots' and the model pool's, which are current defaults; a company may have overrides of each of those but `tier2.models.replica`. A refusal past one names it in `limitId`, except `maxOutputTokens` and the typed-output bounds, refused `invalid_request` without one.
 
 - An action runs 4 model calls at a time (`models.calls.inFlight`) and makes 200 in all (`models.calls.perAction`), across every role it declares, refused attempts included. Calls past 4 wait in the action, unsent, in the order made. Past 200, each call is refused `limit_exceeded`, nothing sent.
 - Each model call also spends one of its invocation's 1000 callbacks (`tier2.callbacks.count`), and its request and answer count toward its call tree's 64 MiB of callback bytes (`tier2.callbacks.bytes`), so a batch of large calls can be refused `limit_exceeded`, nothing sent, well before 200. `../patchy-server/SKILL.md` describes both.
@@ -83,7 +83,8 @@ These are contract limits, fixed for this release, except the model pool's, whic
 - `maxOutputTokens` is an integer from 16 to 4000 (`models.generate.maxOutputTokens`).
 - A typed output is at most 5 levels below its root object (`models.output.depth`) and 500 parts in all (`models.output.nodes`), counting the root, every field, element and nullable, and each enum value.
 - A call's arguments are at most 1 MiB encoded (`models.ingress.bytes`), and the request Patchy would send, instructions, input, questions and schema together, at most 1 MiB (`models.request.bytes`); past either it is refused `too_large`, nothing sent. An answer past 1 MiB (`models.answer.bytes`) is refused `too_large` with `sent: true`, none of it returned.
-- An action joins the model pool with its first model call that passes its checks and is admitted, and stays until it ends: 4 such actions per person, across their patches, pages and agent, and 24 per company, on each host replica (`tier2.models.viewer`, `tier2.models.company`), within one across companies (`tier2.models.replica`); outside the pool, one page still has 2 actions in flight per viewer per patch (`tier2.actions.viewer`). A call can wait for capacity before it is sent; `busy` refuses it for capacity, nothing sent, naming the limit in `limitId`, with `retryAfter` 1 when it was refused without waiting. Only a draining host in `patchy dev` gives `busy` with `retryAfter` and no `limitId`.
+- On a published host each action starts in an action slot and holds it until it ends or joins the model pool: by default 2 in flight per viewer per patch, a person's pages together and their agent apart, and 8 per company, on each host replica (`tier2.actions.viewer`, `tier2.actions.company`). An action past either is refused `busy` at once, before its handler runs, naming the limit in `limitId`, with `retryAfter` 1. `../patchy-server/SKILL.md` describes both.
+- An action joins the model pool with its first model call that passes its checks and is admitted, and stays until it ends: 4 such actions per person, across their patches, pages and agent, and 24 per company, on each host replica (`tier2.models.viewer`, `tier2.models.company`), within one across companies (`tier2.models.replica`). A call can wait for capacity before it is sent; `busy` refuses it for capacity, nothing sent, naming the limit in `limitId`, with `retryAfter` 1 when it was refused without waiting. Only a draining host in `patchy dev` gives `busy` with `retryAfter` and no `limitId`.
 - `patchy dev` makes at most 200 model calls a UTC day per company and person, across every repo (`models.dev.calls.daily`), counting each that passes its first checks, so one can count without reaching the provider; and 60 a minute per person on each host replica (`models.dev.calls.perMinute`), counted before the request is checked. Past either it is refused `rate_limited` with `retryAfter`, nothing sent. Published patches don't count against them.
 
 <!-- generated-limits:end -->
@@ -123,7 +124,7 @@ await Promise.all(
 
 - One row's refusal doesn't stop the others, and keeps its `details.sent`. Each worker builds a row's input only when it takes the row. The client also holds calls past four unsent, so `Promise.allSettled(rows.map(...))` runs four at a time too, with every input built at once.
 - A batch is bounded by its action: its calls, its callback budgets and its deadline, as **Bounds** says. While the action runs, a row whose call is made too late is refused `timeout` with `sent: false`; if the action reaches its own deadline, its caller gets no row outcomes but `handler_timeout` or `unknown_outcome`, as `../patchy-server/SKILL.md` says; calls still queued are never sent, and earlier ones may already have been charged.
-- The four are one action's calls, not four actions. A page that starts an action per row has 2 in flight per viewer per patch (`tier2.actions.viewer`) until they join the model pool; a third started before then is refused `busy` before its handler runs, so its row makes no call and has no outcome but that refusal.
+- The four are one action's model calls, not four actions. Each action a page starts is admitted on its own, against the actions in flight **Bounds** gives (`tier2.actions.viewer`, `tier2.actions.company`); one refused there is `busy` before its handler runs, so its row makes no call and has no outcome but that refusal.
 
 ## Refusals and what was sent
 
@@ -146,7 +147,7 @@ Each call makes at most one provider request, and Patchy never retries it. A ref
 ## In `patchy dev`
 
 - **Calls are real.** `patchy dev` sends each call through the instance to the role's provider and model, on the company's key, as the person this machine's key belongs to, whichever local viewer asked; the provider charges for it as for a published call. The instance keeps the key and counts the calls, as **Bounds** says.
-- The local runtime holds an action to the same calls at a time and in all as a published host.
+- The local runtime holds an action to the same calls at a time and in all as a published host. It holds actions to neither action slots nor the model pool, so actions a published host would refuse `busy`, or whose model calls it would, all run locally.
 - A machine key that expired or was revoked, or whose person was deactivated, fails calls `access_denied` naming `patchy login`: log in, then `pnpm patchy dev stop` and `pnpm patchy dev`. A paused role or provider fails them `access_denied`; an admin resumes either at `/settings/integrations/models`, and a resumed provider brings back those of its roles that aren't paused themselves. `pnpm patchy refresh` and publish refuse a stopped role `connection_not_connected`, saying why.
 - A call the instance doesn't answer by the action's deadline fails `timeout`, and one the instance can't finish can fail `source_unavailable`, each with no `sent`: it may have been sent.
 
