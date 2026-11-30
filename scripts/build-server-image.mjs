@@ -33,7 +33,7 @@ if (values.help) {
   console.log(`Usage: node scripts/build-server-image.mjs [--output FILE] [--tag TAG]
        node scripts/build-server-image.mjs --stage DIRECTORY
 
-Requires Linux x64, Node 24.20.0, pnpm from packageManager, GNU tar and crane v0.22.1.
+Requires Linux x64, Node 24.22.3, pnpm from packageManager, GNU tar and crane v0.22.1.
 Run pnpm install --frozen-lockfile first. Builds all server source dependencies.
 Exports a Docker-loadable image tar and FILE.json without a daemon or registry push.
 The default output is .local/server-image.tar; --stage only assembles the runtime.
@@ -51,8 +51,8 @@ if (process.platform !== "linux" || process.arch !== "x64") {
 }
 // The image records this Node. scripts/image-builder-node.sh reads the version from this line, so
 // Deploy builds each commit, a rollback's included, on its own Node: keep the line's shape.
-if (process.version !== "v24.20.0") {
-  throw new Error("Use Node 24.20.0, matching the Dockerfile's builder and CI.");
+if (process.version !== "v24.22.3") {
+  throw new Error("Use Node 24.22.3, matching the Dockerfile's builder and CI.");
 }
 
 const run = (command, args, options = {}) =>
