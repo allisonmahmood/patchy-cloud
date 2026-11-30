@@ -2,10 +2,10 @@
 
 Question: Where should someone see and steer collaboration between their agent and a teammate’s agent working in the same patch?
 
-Run from anywhere:
+Run from the repository root:
 
 ```sh
-node /Users/srikar/Downloads/patchy-multiplayer-ui-1659/scripts/prototype-multiplayer.mjs
+node scripts/prototype-multiplayer.mjs
 ```
 
 Opens http://127.0.0.1:4189/patches/release-review?variant=A. If already running, open that URL. Ctrl+C stops the server. No dependencies, sign-in or build required. Node 22+; optional `PROTOTYPE_PORT` override, `--no-open` for headless use. Production mode is refused.
@@ -40,4 +40,4 @@ Builder reuse: attribution, scoped question/reply, revision evidence and pending
 
 Exercised all three online walkthroughs and all three offline/later-pickup walkthroughs in local Chromium. Checked evidence dialogs, changed investigation and remaining blocker, absence of fabricated offline replies, URL/keyboard switching, mobile horizontal overflow and browser errors. Screenshots visually inspected. Verification driver is disposable and lives outside this worktree. No production tests or integration checks apply to these standalone fixtures.
 
-Captured locally on branch `prototype/multiplayer-1659`. Nothing pushed or posted to GitHub. Keep this branch as exploration material; choose and reimplement a design before production work.
+Captured on the separate branch `prototype/multiplayer-1659` for a draft design-review PR. Do not merge this exploration. Choose and reimplement a design before production work; publishing and integrations remain deferred.
