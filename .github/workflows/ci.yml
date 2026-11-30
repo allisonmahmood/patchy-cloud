@@ -21,16 +21,16 @@ jobs:
       matrix:
         # The labels are the required check names; each runs an exact version, bumped
         # by hand (docs/DEVELOPMENT.md). 22.22.0 is the minimum PostHog requires and
-        # 24.20.0 builds the server image, the node:24-slim builder in apps/server/Dockerfile.
+        # 24.22.3 builds the server image, the node:24-slim builder in apps/server/Dockerfile.
         # The CLI runs these packages on people's Node, so every version runs every file.
         node-version: [22, 24, 26]
         include:
           - node-version: 22
             exact-version: 22.22.0
           - node-version: 24
-            exact-version: 24.20.0
+            exact-version: 24.22.3
           - node-version: 26
-            exact-version: 26.11.1
+            exact-version: 26.13.1
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -56,7 +56,7 @@ jobs:
           package_json_file: package.json
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.20.0
+          node-version: 24.22.3
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:bun
@@ -94,7 +94,7 @@ jobs:
           package_json_file: package.json
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.20.0
+          node-version: 24.22.3
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - name: Install Chromium
@@ -115,7 +115,7 @@ jobs:
           package_json_file: package.json
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.20.0
+          node-version: 24.22.3
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
@@ -139,7 +139,7 @@ jobs:
           - node-version: 22
             exact-version: 22.22.0
           - node-version: 26
-            exact-version: 26.11.1
+            exact-version: 26.13.1
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -180,7 +180,7 @@ jobs:
           package_json_file: package.json
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.20.0
+          node-version: 24.22.3
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm turbo run build --filter=patchy
@@ -225,7 +225,7 @@ jobs:
       - run: echo "NODE_A=$(node -p process.execPath)" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v7
         with:
-          node-version: 26.11.1
+          node-version: 26.13.1
       - run: echo "NODE_B=$(node -p process.execPath)" >> "$GITHUB_ENV"
       - name: Install, switch Node and move an earlier install
         run: node scripts/packed-install-e2e.mjs --node-a "$NODE_A" --node-b "$NODE_B"
@@ -287,7 +287,7 @@ jobs:
         if: steps.changed.outputs.rehearse
         with:
           # The image builder's Node; each build's server runs on its own runtime.
-          node-version: 24.20.0
+          node-version: 24.22.3
           cache: pnpm
       - run: pnpm install --frozen-lockfile
         if: steps.changed.outputs.rehearse
