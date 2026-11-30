@@ -929,9 +929,9 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
         const made = yield* Operations.makeHandlers.pipe(
           Effect.provideService(Source.Source, source)
         );
-        const sent = fake.entries.length;
-        const exit = yield* Effect.exit(
-          call(made, "models.generate", generateArgs(), scene.binding()).pipe(
+        /** Runs `effect` under the case's logger and tracer, every log line and span captured. */
+        const observed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(
             Effect.withTracer(tracer),
             Effect.provide(
               Logger.layer(
@@ -944,15 +944,29 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
                 { mergeWithExisting: true }
               )
             )
-          )
+          );
+        const ours = () => modelEvents().filter((event) => event.companyId === scene.who.companyId);
+        const sent = fake.entries.length;
+        const exit = yield* observed(
+          Effect.exit(call(made, "models.generate", generateArgs(), scene.binding()))
         );
         const failure = refusal(exit);
         assert.strictEqual(failure.code, "source_unavailable");
         assert.deepStrictEqual(failure.details, { sent: true, reason: "key", upstreamStatus: 401 });
-        // And through the host's callback gateway, as an action makes it, its row journaled.
-        const action = yield* relay(scene, { sent: [], source: Effect.succeed(source) });
-        const reply = yield* action.send("models.generate", generateArgs());
-        assert.isTrue(yield* action.settle);
+        yield* settled;
+        const directEvents = ours().length;
+        const directSpans = spans.length;
+        assert.isAbove(directEvents, 0);
+        // And through the host's callback gateway, as an action makes it, its row journaled,
+        // under the same logger and tracer, the gateway and its handlers made there too.
+        const reply = yield* observed(
+          Effect.gen(function* () {
+            const action = yield* relay(scene, { sent: [], source: Effect.succeed(source) });
+            const answered = yield* action.send("models.generate", generateArgs());
+            assert.isTrue(yield* action.settle);
+            return answered;
+          })
+        );
         // The gateway heard both calls and refused each, saying the key and the request back.
         assert.deepStrictEqual(
           fake.entries.slice(sent).map((entry) => [entry.path, entry.status]),
@@ -962,12 +976,13 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
           ]
         );
         yield* settled;
-        const recorded = modelEvents().filter((event) => event.companyId === scene.who.companyId);
+        const recorded = ours();
         const rows = yield* sql<{ readonly row: unknown }>`SELECT to_jsonb(r) AS row
           FROM runtime_calls r WHERE r.company_id = ${scene.who.companyId}`;
-        assert.isAbove(recorded.length, 0);
+        // The callback's own event and spans, beside the direct call's, and its journal row.
+        assert.isAbove(recorded.length, directEvents);
+        assert.isAbove(spans.length, directSpans);
         assert.isAbove(rows.length, 0);
-        assert.isAbove(spans.length, 0);
         const said = [
           JSON.stringify(failure),
           // The failure as it renders, its own cause included, which the wire error drops.
