@@ -5,6 +5,7 @@ import {
   files,
   members,
   models,
+  postgres,
   sharedStore,
   sharedTable,
   t,
@@ -14,7 +15,7 @@ import type { Id, Insert, Row, Update } from "./config.js";
 import type { Manifest } from "@patchy/api";
 import type { ExecutedManifest } from "./executeConfig.js";
 import type { Client } from "./client.js";
-import type * as IntegrationHelpers from "./integrationConfig.generated.js";
+import type * as PatchyConfig from "./config.js";
 import type { IntegrationName } from "./integrations.generated.js";
 
 type Equal<A, B> =
@@ -64,14 +65,15 @@ const config = defineConfig({
   uses: {
     members: members(),
     triage: models("triage"),
+    sales: postgres("warehouse"),
     customers: sharedTable("abcdefghijkl", "customers"),
     logos: sharedStore("abcdefghijkl", "logos")
   }
 });
 type Note = Row<typeof config, "notes">;
-/** Each integration's helper keeps its kind and its handle's literal type, as `models` does. */
+/** `patchy/config` exports each integration's helper, keeping its kind and its handle's literal. */
 type IntegrationHelpersKeepKindAndHandle = {
-  readonly [K in IntegrationName]: (typeof IntegrationHelpers)[K] extends <const H extends string>(
+  readonly [K in IntegrationName]: (typeof PatchyConfig)[K] extends <const H extends string>(
     handle: H
   ) => { readonly kind: K; readonly handle: H }
     ? true
@@ -110,6 +112,8 @@ export type ConfigAssertions = [
   Assert<Equal<typeof config.tables.notes.indexes.byCount.unique, true>>,
   Assert<Equal<typeof config.uses.triage.kind, "models">>,
   Assert<Equal<typeof config.uses.triage.handle, "triage">>,
+  Assert<Equal<typeof config.uses.sales.kind, "postgres">>,
+  Assert<Equal<typeof config.uses.sales.handle, "warehouse">>,
   Assert<Equal<typeof config.uses.logos.store, "logos">>,
   Assert<Equal<typeof config.uses.logos.kind, "sharedStore">>,
   Assert<Equal<typeof executeConfig, (path: string) => Promise<ExecutedManifest>>>,
