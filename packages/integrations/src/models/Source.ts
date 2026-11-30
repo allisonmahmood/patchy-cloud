@@ -77,6 +77,13 @@ export interface Dispatch<E> {
    * transport. Its refusal sends nothing.
    */
   readonly beforeSend: Effect.Effect<Redacted.Redacted<string>, E>;
+  /**
+   * Where the call goes, read without the final check: an OpenAI-compatible provider's address,
+   * which its dial resolves and admits first, so the final check is still the last thing before
+   * the request; none where its stored address can't be read. A caller that gives none, a test's
+   * or the key check's, has its address read from what its final check answers.
+   */
+  readonly destination?: Effect.Effect<string | undefined, E>;
 }
 
 export class Source extends Context.Service<
@@ -276,7 +283,13 @@ export const make = makeWith((provider) => origins[provider]).pipe(Effect.provid
 export const makeAt = (
   origin: string,
   gateways: () => ReadonlyArray<Network.LoopbackGateway> = () => []
-) => makeWith(() => origin).pipe(Effect.provide(Network.loopback(gateways)));
+) => makeOn(origin).pipe(Effect.provide(Network.loopback(gateways)));
+
+/**
+ * Every fixed provider at one local origin, and an OpenAI-compatible one over the `Network` its
+ * environment gives: a test's, whose resolver it holds or answers as it needs.
+ */
+export const makeOn = (origin: string) => makeWith(() => origin);
 
 /** Every provider over the process's fetch, at its own address, with `Signing` from its host. */
 export const layer = Layer.effect(Source, make).pipe(Layer.provide(FetchHttpClient.layer));

@@ -558,7 +558,7 @@ export class ProviderDestinationFixed extends Schema.TaggedError<ProviderDestina
 /**
  * A provider whose stored credentials don't say which Azure OpenAI resource, Bedrock region or
  * address it calls, as an older form's might not: Replace key can't keep what it can't read, so it
- * refuses.
+ * refuses. An address is Change address's to replace; a resource or region, a new provider's.
  */
 export class ProviderDestinationUnreadable extends Schema.TaggedError<ProviderDestinationUnreadable>()(
   "ProviderDestinationUnreadable",
@@ -567,12 +567,15 @@ export class ProviderDestinationUnreadable extends Schema.TaggedError<ProviderDe
   readonly code = "provider_destination_unreadable";
   readonly status = 409;
   override get message() {
-    return `Patchy can't read which ${this.value} this provider calls, so Replace key can't keep it. Connect it as a new provider and move its roles there.`;
+    return this.value === "address"
+      ? "Patchy can't read the address this provider calls, so Replace key can't keep it. Use Change address to give it one."
+      : `Patchy can't read which ${this.value} this provider calls, so Replace key can't keep it. Connect it as a new provider and move its roles there.`;
   }
 }
 /**
- * A provider whose stored resource or region today's rules don't take, as one an older release
- * took may not be: no new key can be sealed with it, so Replace key refuses.
+ * A provider whose stored resource, region or address today's rules don't take, as one an older
+ * release took may not be: no new key can be sealed with it, so Replace key refuses. An address is
+ * Change address's to replace; a resource or region, a new provider's.
  */
 export class ProviderDestinationUnsupported extends Schema.TaggedError<ProviderDestinationUnsupported>()(
   "ProviderDestinationUnsupported",
@@ -581,7 +584,9 @@ export class ProviderDestinationUnsupported extends Schema.TaggedError<ProviderD
   readonly code = "provider_destination_unsupported";
   readonly status = 409;
   override get message() {
-    return `Patchy doesn't call the ${this.value} ${this.name} now, so Replace key can't keep it. Connect a new provider and move its roles there.`;
+    return this.value === "address"
+      ? `Patchy doesn't dial the address ${this.name} now, so Replace key can't keep it. Use Change address to give it one Patchy dials.`
+      : `Patchy doesn't call the ${this.value} ${this.name} now, so Replace key can't keep it. Connect a new provider and move its roles there.`;
   }
 }
 /** Why Replace key can't keep where a provider's calls go, or none when it can. */

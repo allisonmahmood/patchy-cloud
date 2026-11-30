@@ -22,9 +22,10 @@ import * as Network from "./Network.js";
 
 /**
  * The pinned dial, as the spike set it out (#1500): a gateway on loopback under a made-up name,
- * with a certificate for that name only; an "elsewhere" listener that a followed redirect would
- * reach; a proxy listener that every proxy variable points at; and a stub resolver whose answers
- * each case sets. Nothing leaves the machine. Every case runs under Node and under Bun.
+ * with a certificate for that name only, listening on 127.0.0.1 and on ::1 so a case sees which
+ * address it was connected to; an "elsewhere" listener that a followed redirect would reach; a
+ * proxy listener that every proxy variable points at; and a stub resolver whose answers each case
+ * sets. Nothing leaves the machine. Every case runs under Node and under Bun.
  */
 
 const bun = process.versions.bun !== undefined;
@@ -38,12 +39,10 @@ const proxyVariables = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"].flatMap((name)
   name.toLowerCase()
 ]);
 
-const started = <S extends TlsServer | NetServer>(server: S) =>
+const started = <S extends TlsServer | NetServer>(server: S, host = "127.0.0.1") =>
   Effect.acquireRelease(
     Effect.callback<number>((resume) => {
-      server.listen(0, "127.0.0.1", () =>
-        resume(Effect.succeed((server.address() as AddressInfo).port))
-      );
+      server.listen(0, host, () => resume(Effect.succeed((server.address() as AddressInfo).port)));
     }),
     () =>
       Effect.callback<void>((resume) => {
@@ -55,7 +54,13 @@ const started = <S extends TlsServer | NetServer>(server: S) =>
 /** What reached each listener. */
 interface Seen {
   connections: number;
-  requests: Array<{ readonly sni: string; readonly host: string; readonly path: string }>;
+  /** Each request the gateway took, with the listener it reached: 127.0.0.1's or ::1's. */
+  requests: Array<{
+    readonly at: "v4" | "v6";
+    readonly sni: string;
+    readonly host: string;
+    readonly path: string;
+  }>;
   elsewhere: number;
   proxied: number;
   closed: number;
@@ -70,32 +75,37 @@ const setup = Effect.gen(function* () {
       res.end("stolen");
     })
   );
-  const gatewayServer = createTlsServer(tls, (req, res) => {
-    const path = req.url ?? "";
-    seen.requests.push({
-      sni: String((req.socket as TLSSocket).servername || ""),
-      host: req.headers.host ?? "",
-      path
+  const gatewayServer = (at: "v4" | "v6") => {
+    const server = createTlsServer(tls, (req, res) => {
+      const path = req.url ?? "";
+      seen.requests.push({
+        at,
+        sni: String((req.socket as TLSSocket).servername || ""),
+        host: req.headers.host ?? "",
+        path
+      });
+      const redirect = /^\/v1\/redirect\/(\d{3})$/.exec(path);
+      if (redirect !== null) {
+        // Back at the same name, on the "elsewhere" port: a client that followed would land there.
+        res.writeHead(Number(redirect[1]), { location: `https://${HOST}:${elsewhere}/stolen` });
+        return void res.end();
+      }
+      if (path === "/v1/hang") return void res.on("close", () => void seen.closed++);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end('{"ok":true}');
     });
-    const redirect = /^\/v1\/redirect\/(\d{3})$/.exec(path);
-    if (redirect !== null) {
-      // Back at the same name, on the "elsewhere" port: a client that followed would land there.
-      res.writeHead(Number(redirect[1]), { location: `https://${HOST}:${elsewhere}/stolen` });
-      return void res.end();
-    }
-    if (path === "/v1/hang") return void res.on("close", () => void seen.closed++);
-    res.writeHead(200, { "content-type": "application/json" });
-    res.end('{"ok":true}');
-  });
-  gatewayServer.on("secureConnection", () => void seen.connections++);
-  const gateway = yield* started(gatewayServer);
+    server.on("secureConnection", () => void seen.connections++);
+    return server;
+  };
+  const gateway = yield* started(gatewayServer("v4"));
+  const gateway6 = yield* started(gatewayServer("v6"), "::1");
   const proxy = yield* started(
     createNetServer((socket) => {
       seen.proxied++;
       socket.destroy();
     })
   );
-  return { tls, seen, gateway, elsewhere, proxy };
+  return { tls, seen, gateway, gateway6, elsewhere, proxy };
 });
 
 type Setup = Effect.Success<typeof setup>;
@@ -103,8 +113,8 @@ type Setup = Effect.Success<typeof setup>;
 /**
  * A network over a stub resolver: each name answers its next list in `answers`, the last one
  * again after that, and an unknown name doesn't resolve; every name asked is in `asked`. Public
- * addresses are admitted, and loopback for the gateway's names alone; every admitted address is
- * dialled at the gateway, with its CA trusted.
+ * addresses are admitted, and loopback for the gateway's names alone; ::1 is dialled at the
+ * gateway's IPv6 listener and every other admitted address at its IPv4 one, with its CA trusted.
  */
 const network = (
   made: Setup,
@@ -124,8 +134,12 @@ const network = (
           return Effect.succeed(lists[Math.min(times, lists.length) - 1]!);
         }),
       admits: (host, address) =>
-        isPublicAddress(address) || (address === "127.0.0.1" && (host === HOST || host === WRONG)),
-      destination: ({ address }) => ({ address, port: made.gateway }),
+        isPublicAddress(address) ||
+        ((address === "127.0.0.1" || address === "::1") && (host === HOST || host === WRONG)),
+      destination: ({ address }) => ({
+        address,
+        port: address === "::1" ? made.gateway6 : made.gateway
+      }),
       ca: () => [made.tls.ca]
     })
   );
@@ -183,6 +197,33 @@ const proxied = <A, E, R>(made: Setup, effect: Effect.Effect<A, E, R>) =>
       })
   );
 
+/**
+ * `test/modelsDial.ts` run as its own process, with `extra` set in its environment beside this
+ * one's, dialling the gateway under `host`: how it ended and what it printed.
+ */
+const dialFrom = (made: Setup, host: string, extra: Readonly<Record<string, string>>) =>
+  Effect.callback<{ readonly ok: boolean; readonly stdout: string; readonly stderr: string }>(
+    (resume) => {
+      const script = fileURLToPath(new URL("../test/modelsDial.ts", import.meta.url));
+      const env: Record<string, string | undefined> = {
+        ...process.env,
+        ...extra,
+        DIAL_GATEWAY: JSON.stringify({ host, port: made.gateway, ca: made.tls.ca })
+      };
+      delete env.NO_PROXY;
+      delete env.no_proxy;
+      execFile(
+        process.execPath,
+        // From the workspace's sources, as the suite runs, never a build that may not be there.
+        bun
+          ? ["--conditions=development", script]
+          : ["--import", "tsx", "--conditions=development", script],
+        { env, timeout: 20_000 },
+        (error, stdout, stderr) => resume(Effect.succeed({ ok: error === null, stdout, stderr }))
+      );
+    }
+  );
+
 describe("the pinned dial an OpenAI-compatible provider is reached through", () => {
   it.live(
     "dials the admitted address under the name typed, for TLS, its certificate and Host, past every proxy variable",
@@ -198,7 +239,7 @@ describe("the pinned dial an OpenAI-compatible provider is reached through", () 
         );
         assert.strictEqual(status, 200);
         assert.deepStrictEqual(made.seen.requests, [
-          { sni: HOST, host: `${HOST}:${made.gateway}`, path: "/v1/ok" }
+          { at: "v4", sni: HOST, host: `${HOST}:${made.gateway}`, path: "/v1/ok" }
         ]);
         assert.deepStrictEqual(asked, [HOST]);
         assert.strictEqual(made.seen.proxied, 0);
@@ -246,13 +287,39 @@ describe("the pinned dial an OpenAI-compatible provider is reached through", () 
       Effect.gen(function* () {
         const made = yield* setup;
         const asked: Array<string> = [];
-        // Loopback first, which the gateway's name may use here; then ::1, which nothing admits.
+        // 127.0.0.1 first, then ::1, both admitted for the gateway's name and both listening.
         const status = yield* get(`https://${HOST}/v1`, "/ok").pipe(
           Effect.provide(network(made, { [HOST]: [["127.0.0.1"], ["::1"]] }, asked))
         );
         assert.strictEqual(status, 200);
         assert.deepStrictEqual(asked, [HOST]);
-        assert.lengthOf(made.seen.requests, 1);
+        assert.deepStrictEqual(
+          made.seen.requests.map((request) => request.at),
+          ["v4"]
+        );
+      }).pipe(Effect.scoped)
+  );
+
+  it.live(
+    "connects to the IPv4 answer of a dual-stack name, and to the IPv6 one when that is all it answers",
+    () =>
+      Effect.gen(function* () {
+        const made = yield* setup;
+        for (const [answers, at] of [
+          [["::1"], "v6"],
+          [["::1", "127.0.0.1"], "v4"]
+        ] as const) {
+          const before = made.seen.requests.length;
+          const status = yield* get(`https://${HOST}/v1`, "/ok").pipe(
+            Effect.provide(network(made, { [HOST]: [answers] }, []))
+          );
+          assert.strictEqual(status, 200);
+          assert.deepStrictEqual(
+            made.seen.requests.slice(before).map((request) => request.at),
+            [at],
+            answers.join(", ")
+          );
+        }
       }).pipe(Effect.scoped)
   );
 
@@ -319,6 +386,88 @@ describe("the pinned dial an OpenAI-compatible provider is reached through", () 
       }).pipe(Effect.scoped)
   );
 
+  it.live(
+    "admits the IPv4 answer of a name with public answers of both families, else the IPv6 one",
+    () =>
+      Effect.gen(function* () {
+        const made = yield* setup;
+        const answers = {
+          "dual.example": [["2606:4700::1111", "93.184.216.34"]],
+          "six.example": [["2606:4700::1111"]]
+        };
+        const dialled = (host: string) =>
+          Network.admit(`https://${host}/v1`).pipe(
+            Effect.map((admitted) => admitted.dial.address),
+            Effect.provide(network(made, answers, []))
+          );
+        assert.strictEqual(yield* dialled("dual.example"), "93.184.216.34");
+        assert.strictEqual(yield* dialled("six.example"), "2606:4700::1111");
+      }).pipe(Effect.scoped)
+  );
+
+  it.effect("a pinned lookup answers the admitted address for the admitted name alone", () =>
+    Effect.sync(() => {
+      const lookup = Network.pinned({
+        host: HOST,
+        base: `https://${HOST}/v1`,
+        dial: { address: "93.184.216.34", port: 443 },
+        ca: undefined
+      });
+      const answers: Array<unknown> = [];
+      const callback = (error: NodeJS.ErrnoException | null, address: unknown, family?: number) =>
+        void answers.push(error === null ? { address, family } : { code: error.code });
+      lookup(WRONG, {}, callback);
+      lookup(HOST, { all: true }, callback);
+      lookup(HOST, {}, callback);
+      // As `dns.lookup` may be called, with a bare family for its options.
+      Reflect.apply(lookup, undefined, [HOST, 4, callback]);
+      assert.deepStrictEqual(answers, [
+        { code: "ENOTFOUND" },
+        { address: [{ address: "93.184.216.34", family: 4 }], family: undefined },
+        { address: "93.184.216.34", family: 4 },
+        { address: "93.184.216.34", family: 4 }
+      ]);
+    })
+  );
+
+  it.live(
+    "sends nothing outside the admitted base: another scheme, name, port, path or a user is refused before a socket opens",
+    () =>
+      Effect.gen(function* () {
+        const made = yield* setup;
+        const sent = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const admitted = yield* Network.admit(`https://${HOST}/v1`);
+            const client = yield* Network.client(admitted);
+            const refused: Array<string> = [];
+            for (const url of [
+              `http://${HOST}:${made.gateway}/v1/ok`,
+              `https://${WRONG}:${made.gateway}/v1/ok`,
+              `https://${HOST}:${made.elsewhere}/v1/ok`,
+              // Port 443, which isn't the port this name is dialled on here.
+              `https://${HOST}/v1/ok`,
+              `https://${HOST}:${made.gateway}/v2/ok`,
+              `https://${HOST}:${made.gateway}/v1/../admin`,
+              `https://user@${HOST}:${made.gateway}/v1/ok`
+            ]) {
+              const exit = yield* Effect.exit(client.execute(HttpClientRequest.get(url)));
+              const error = Exit.isFailure(exit)
+                ? Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+                : undefined;
+              if (error?.reason._tag === "InvalidUrlError") refused.push(url);
+            }
+            const ok = yield* client.execute(HttpClientRequest.get(`${admitted.base}/ok`));
+            return { refused, status: ok.status };
+          })
+        ).pipe(Effect.provide(network(made, { [HOST]: [["127.0.0.1"]] }, [])));
+        assert.lengthOf(sent.refused, 7);
+        assert.strictEqual(sent.status, 200);
+        // The one request under the base, and nothing else, reached a listener.
+        assert.strictEqual(made.seen.connections, 1);
+        assert.strictEqual(made.seen.elsewhere, 0);
+      }).pipe(Effect.scoped)
+  );
+
   it.live("a cut-off closes the connection", () =>
     Effect.gen(function* () {
       const made = yield* setup;
@@ -341,56 +490,61 @@ describe("the pinned dial an OpenAI-compatible provider is reached through", () 
     () =>
       Effect.gen(function* () {
         const made = yield* setup;
-        const script = fileURLToPath(new URL("../test/modelsDial.ts", import.meta.url));
-        const env: Record<string, string | undefined> = {
-          ...process.env,
+        const dialled = yield* dialFrom(made, HOST, {
           ...Object.fromEntries(
             proxyVariables.map((name) => [name, `http://127.0.0.1:${made.proxy}`])
           ),
-          NODE_USE_ENV_PROXY: "1",
-          DIAL_GATEWAY: JSON.stringify({ host: HOST, port: made.gateway, ca: made.tls.ca })
-        };
-        delete env.NO_PROXY;
-        delete env.no_proxy;
-        const out = yield* Effect.callback<string>((resume) => {
-          execFile(
-            process.execPath,
-            bun ? [script] : ["--import", "tsx", "--conditions=development", script],
-            { env, timeout: 20_000 },
-            (error, stdout, stderr) =>
-              resume(
-                error === null
-                  ? Effect.succeed(stdout)
-                  : Effect.die(new Error(stderr, { cause: error }))
-              )
-          );
+          NODE_USE_ENV_PROXY: "1"
         });
-        assert.strictEqual(out.trim(), "status 200");
+        assert.strictEqual(dialled.stdout.trim(), "status 200", dialled.stderr);
         assert.lengthOf(made.seen.requests, 1);
         assert.strictEqual(made.seen.proxied, 0);
       }).pipe(Effect.scoped),
     30_000
   );
 
-  it.effect("is the one way this provider is dialled: one function builds its client", () =>
-    Effect.sync(() => {
-      const here = new URL("./", import.meta.url);
-      const read = (name: string) => readFileSync(new URL(name, here), "utf8");
-      const modules = readdirSync(here).filter(
-        (name) => name.endsWith(".ts") && !name.endsWith(".test.ts")
-      );
-      // Only the dial makes a Node HTTP client, the one this provider's requests go through.
-      assert.deepStrictEqual(
-        modules.filter((name) => read(name).includes("NodeHttpClient")),
-        ["Network.ts"]
-      );
-      // The adapter takes no HTTP client from its environment: every request it makes goes
-      // through `Network.client`, for an address `Network.admit` admitted.
-      const adapter = read("OpenAiCompatible.ts");
-      assert.notInclude(adapter, "yield* HttpClient.HttpClient");
-      assert.notInclude(adapter, "FetchHttpClient");
-      assert.lengthOf(adapter.match(/Network\.client\(/g) ?? [], 2);
-      assert.lengthOf(adapter.match(/= yield\* admit\(/g) ?? [], 2);
-    })
+  it.live(
+    "a process started with NODE_TLS_REJECT_UNAUTHORIZED=0 still refuses a name the certificate doesn't hold",
+    () =>
+      Effect.gen(function* () {
+        const made = yield* setup;
+        const dialled = yield* dialFrom(made, WRONG, { NODE_TLS_REJECT_UNAUTHORIZED: "0" });
+        assert.isFalse(dialled.ok);
+        assert.include(dialled.stderr, "ERR_TLS_CERT_ALTNAME_INVALID");
+        assert.lengthOf(made.seen.requests, 0);
+      }).pipe(Effect.scoped),
+    30_000
+  );
+
+  // What only reading the source can show: one module builds a Node HTTP client, and the adapter
+  // imports no other way to send. It can't show that every request the adapter makes uses that
+  // client; the behaviour does. The gateway's name resolves only through the pinned dial's own
+  // lookup, so a call that reaches it went through `Network.client`, and the adapter's tests run
+  // with the process's HTTP client as a tripwire (`OpenAiCompatible.test.ts`, `DevCalls.test.ts`).
+  it.effect(
+    "builds a Node HTTP client in one module, and the adapter imports no other transport",
+    () =>
+      Effect.sync(() => {
+        const here = new URL("./", import.meta.url);
+        const read = (name: string) => readFileSync(new URL(name, here), "utf8");
+        const modules = readdirSync(here).filter(
+          (name) => name.endsWith(".ts") && !name.endsWith(".test.ts")
+        );
+        assert.deepStrictEqual(
+          modules.filter((name) => read(name).includes("NodeHttpClient")),
+          ["Network.ts"]
+        );
+        const adapter = read("OpenAiCompatible.ts");
+        for (const transport of [
+          "yield* HttpClient.HttpClient",
+          "FetchHttpClient",
+          "fetch(",
+          "node:http",
+          "node:net",
+          "node:tls",
+          "undici"
+        ])
+          assert.notInclude(adapter, transport, transport);
+      })
   );
 });

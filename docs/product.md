@@ -2029,13 +2029,13 @@ reached from Connect an integration: each provider a section with its state and
 when its key was last checked, Add role or Resume, and Check key, Replace key,
 Change address for an OpenAI-compatible one, Pause and Delete, over a table of
 its roles with Edit, Test call, Pause or Resume and Delete.
-A key is checked, by a free read its provider gives, on connect, on Replace key and
-with Check key, and Resume checks it first, leaving a provider whose key is
-refused paused. Add role and Edit suggest the models the provider lists, as advice:
+A key is checked, by a free read its provider gives, on connect, on Replace key, on
+Change address and with Check key, and Resume checks it first, leaving a provider
+whose key is refused paused. Add role and Edit suggest the models the provider lists, as advice:
 a save never asks the provider about its model. An Azure OpenAI provider is the company's own
 resource there, by name, never a typed host; a Bedrock one is an AWS region and an
-IAM user's access key id and secret access key; Replace key keeps the resource or
-region. Pausing a provider stops every role on it at once, and Resume brings back
+IAM user's access key id and secret access key; Replace key keeps the resource,
+region or address. Pausing a provider stops every role on it at once, and Resume brings back
 those that aren't paused themselves; a role's own Pause stops it alone. A role a stored version declares can't
 be deleted, nor a provider a role points at, so pausing is how to stop one.
 Members and signed-out people get what a host without Models gives.
@@ -2062,8 +2062,13 @@ every call, resolves the name once, checks every answer and connects to the
 address it checked, never through a proxy and never following a redirect. Its
 key goes to that address alone: Replace key keeps the address, and Change
 address asks for a key for the new one and checks it there before anything
-changes. Its free check lists models, which can't show that it answers a
-decision, so it holds text roles only.
+changes. A key's dialog drawn before its key or address changed sends nothing.
+Its free check lists models, which can't show that it answers a decision, so it
+holds text roles only. A typed text call asks for JSON in its instructions, never
+as structured output, which not every endpoint takes, and Patchy checks the
+answer against the type itself. Every answer is asked for uncompressed and read
+by the rule OpenRouter's is read by: what no plain answer holds, such as a tool
+call, fails, and a field Patchy doesn't return is ignored.
 
 **A test call.** Test call, in a role's menu, shows an admin exactly what it
 sends and to which model on which provider, then sends it when they press Run

@@ -21,6 +21,10 @@ const record = (id: string, action: string) => `${models}/${encodeURIComponent(i
 
 type Owner = Effect.Success<ReturnType<typeof Pages.createCompany>>;
 
+/** What Replace key's dialog shows of a provider, as its form sends it back. */
+const shownFor = (id: string, owner: Owner) =>
+  Effect.map(Pages.read(dialog(id, "rotate"), owner.user), (page) => Pages.hidden(page.html));
+
 const setup = Effect.fn(function* (handle: string) {
   const owner = yield* Pages.createCompany(handle);
   const store = yield* ConnectionStore.ConnectionStore;
@@ -108,7 +112,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
           provider: "openrouter",
           credentials: Redacted.make("sk-or-v1-dialogs")
         });
-        const spaced = yield* submit(record(openai.id, "rotate"), owner, { key: "sk two" });
+        const spaced = yield* submit(record(openai.id, "rotate"), owner, {
+          ...(yield* shownFor(openai.id, owner)),
+          key: "sk two"
+        });
         assert.strictEqual(spaced.status, 400);
         assert.include(errorAt(spaced.html, "connection-key") ?? "", "no spaces");
         // OpenRouter's key alone decides where its calls go: Replace key shows nothing to keep and
@@ -119,12 +126,16 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         assert.include(routerAsked, 'name="key"');
         assert.notMatch(routerAsked, /<dt>(Resource name|Region)<\/dt>/);
         const routerSpaced = yield* submit(record(router.id, "rotate"), owner, {
+          ...(yield* shownFor(router.id, owner)),
           key: "sk-or-v1 two"
         });
         assert.strictEqual(routerSpaced.status, 400);
         assert.include(errorAt(routerSpaced.html, "connection-key") ?? "", "no spaces");
         assert.strictEqual(
-          (yield* submit(record(router.id, "rotate"), owner, { key: "sk-or-v1-next" })).status,
+          (yield* submit(record(router.id, "rotate"), owner, {
+            ...(yield* shownFor(router.id, owner)),
+            key: "sk-or-v1-next"
+          })).status,
           303
         );
         // Azure's resource and Bedrock's region are shown, not asked for again.
@@ -142,7 +153,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
           );
           for (const field of asked) assert.include(drawn, `name="${field}"`);
         }
-        const badKey = yield* submit(record(azure.id, "rotate"), owner, { key: "azure next" });
+        const badKey = yield* submit(record(azure.id, "rotate"), owner, {
+          ...(yield* shownFor(azure.id, owner)),
+          key: "azure next"
+        });
         assert.isDefined(errorAt(badKey.html, "connection-key"));
         assert.include(dialogOf(badKey.html), "<code>juniper-ai</code>");
         // On Connect, a name that is a host reads under the name, and a missing key under the key.
@@ -175,7 +189,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         ] as const) {
           const replaced = yield* Pages.send(
             record(provider.id, "rotate"),
-            Pages.post(owner.user, fields)
+            Pages.post(owner.user, { ...(yield* shownFor(provider.id, owner)), ...fields })
           );
           assert.strictEqual(replaced.status, 303, provider.integration);
           assert.deepInclude(yield* store.providerDestination(who.companyId, provider.id), {

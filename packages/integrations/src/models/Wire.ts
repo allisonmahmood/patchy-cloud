@@ -71,6 +71,12 @@ export interface Refusal {
 export interface Reading<A> {
   /** A 2xx answer's body as the provider documents it, read leniently; undefined if it isn't. */
   readonly envelope: (body: string) => A | undefined;
+  /**
+   * Whether a 2xx answer may be read at all, by its headers, such as one that came compressed
+   * when it was asked for uncompressed; one it refuses is no answer Patchy reads. Every answer
+   * may unless the provider's reading says otherwise.
+   */
+  readonly accepts?: (headers: Readonly<Record<string, string>>) => boolean;
   /** What the provider counted, from that reading; unknown counts are null. */
   readonly usage: (envelope: A | undefined) => ModelUsage;
   /**
@@ -198,8 +204,10 @@ export const unresolved = (error: unknown): boolean => {
   const codes = codesOf(error.reason.cause);
   return codes !== undefined && codes.includes("ENOTFOUND");
 };
-/** Whether a transport failure proves the request was never written. */
+/** Whether a failure proves the request was never written. */
 const neverWritten = (error: HttpClientError.HttpClientError) => {
+  // A request whose URL couldn't be made, or that its client refused for it, never left.
+  if (error.reason._tag === "InvalidUrlError") return true;
   if (error.reason._tag !== "TransportError") return false;
   const codes = codesOf(error.reason.cause);
   return codes !== undefined && codes.length > 0 && codes.every((code) => beforeWrite.has(code));
@@ -267,7 +275,9 @@ const collect = <E, A>(
       offset += chunk.byteLength;
     }
     const decoded = utf8.decode(body);
-    if (response.status >= 200 && response.status < 300) wire.envelope = reading.envelope(decoded);
+    if (response.status >= 200 && response.status < 300)
+      wire.envelope =
+        reading.accepts?.(response.headers) === false ? undefined : reading.envelope(decoded);
     else {
       const now = yield* Clock.currentTimeMillis;
       const retry =
@@ -523,6 +533,18 @@ export const failure = <E, A>(
 };
 
 /**
+ * Whether a 2xx answer was read whole under its bound, nothing refused: an adapter then reads it
+ * itself, and a defect Effect's client raised on that answer, such as on a field Patchy never
+ * returns, doesn't end the call.
+ */
+export const answered = <E, A>(wire: Wire<E, A>) =>
+  wire.refused === undefined &&
+  wire.oversized === undefined &&
+  wire.status !== undefined &&
+  wire.status >= 200 &&
+  wire.status < 300;
+
+/**
  * Why a call's answer can't be read, or undefined when it is a 2xx answer read whole under its
  * bound: then its own ending decides, and only a completed one is read for its content.
  */
@@ -532,14 +554,7 @@ export const unanswered = <X, E, A>(
   attempt: Source.Attempt,
   reading: Reading<A>
 ): Errors.CallError | E | undefined => {
-  if (
-    wire.refused === undefined &&
-    wire.oversized === undefined &&
-    wire.status !== undefined &&
-    wire.status >= 200 &&
-    wire.status < 300
-  )
-    return undefined;
+  if (answered(wire)) return undefined;
   const usage = reading.usage(wire.envelope);
   return Exit.isSuccess(exit)
     ? new Errors.Unavailable({ reason: "answer", sent: true, usage })

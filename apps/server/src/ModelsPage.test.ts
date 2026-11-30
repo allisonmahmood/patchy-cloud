@@ -8,6 +8,7 @@ import { DEV_SEED } from "@patchy/auth/seed";
 import { signedInCookies, signSession } from "@patchy/auth/testing";
 import { Companies, Teams } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
+import { Models } from "@patchy/integrations";
 import { send, server } from "./test/server.js";
 
 /**
@@ -186,7 +187,8 @@ const unauthorized = Effect.fn(function* (prefix: string) {
         )
       )
     ]),
-    ...["openai", "anthropic", "azure-openai", "bedrock", "openrouter"].flatMap((provider) => {
+    // Every provider there is, so the next one added is covered too.
+    ...Models.providers.flatMap((provider) => {
       const path = `/settings/integrations/connect/${provider}`;
       return [
         [asMember, "GET", path, "missing connection"] as const,

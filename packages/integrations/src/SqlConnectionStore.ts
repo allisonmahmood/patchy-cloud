@@ -2731,6 +2731,10 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
           change.kind === "replaceKey" || change.kind === "readdress"
             ? yield* Effect.gen(function* () {
                 const { integration } = yield* providerOf(input);
+                // Only an OpenAI-compatible provider has an address to change; any other is
+                // refused as one there is none of, before its credentials are read.
+                if (change.kind === "readdress" && integration !== "openai-compatible")
+                  return yield* notFound(input);
                 const problem = Models.credentialsProblem(integration, change.credentials);
                 if (problem !== undefined)
                   return yield* new InvalidProviderCredentials({

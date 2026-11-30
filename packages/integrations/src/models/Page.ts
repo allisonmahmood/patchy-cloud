@@ -762,6 +762,24 @@ const confirmationOf = (form: Readonly<Record<string, unknown>> | null) => {
     : undefined;
 };
 
+/** A key's dialog whose provider's key or address changed since it was drawn: nothing was sent. */
+const movedNotice: View.Notice = {
+  title: "It changed since it was shown",
+  message:
+    "This provider's key or where its calls go changed since this was shown, so nothing was sent. This is how it stands now.",
+  code: "connection_changed",
+  status: 409
+};
+
+/** What a key's dialog showed and its form sends back, or none when it isn't all there. */
+const shownOf = (form: Readonly<Record<string, unknown>> | null) => {
+  const revision = form?.credentialRevision;
+  const destination = form?.destination;
+  return typeof revision === "string" && /^\d+$/.test(revision) && typeof destination === "string"
+    ? { revision: Number(revision), destination }
+    : undefined;
+};
+
 /** A refusal's way out to Edit the role. */
 const editRole = (id: string) => ({ href: View.modelsDialogPath(id, "edit"), label: "Edit role" });
 
@@ -835,11 +853,18 @@ const testRefusal = (
       case "source_unavailable":
         switch (reason) {
           case "unreachable":
-            // An address the dial won't take is the address's to change, not a retry's.
-            if ("privateAddress" in error && error.privateAddress === true)
+            // An address the dial won't take is the address's to change, not a retry's, and only
+            // Change address sets one: Replace key keeps the address it can read.
+            if ("refusedAddress" in error && error.refusedAddress !== undefined)
               return {
-                message: `${named}'s address resolves to an address that isn't public, which Patchy never dials, so nothing was sent.`,
-                then: "Change it to an address that resolves to public ones.",
+                message:
+                  error.refusedAddress === "private"
+                    ? `${named}'s address resolves to an address that isn't public, which Patchy never dials, so nothing was sent.`
+                    : `Patchy can't read or dial the address ${named} holds, so nothing was sent.`,
+                then:
+                  error.refusedAddress === "private"
+                    ? "Change it to an address that resolves to public ones."
+                    : "Change address gives it one, with a key for it.",
                 ...(provider === undefined
                   ? {}
                   : {
@@ -1293,6 +1318,16 @@ const act = Effect.fn("ModelsPage.act")(function* (
         const destination = yield* store.providerDestination(viewer.company.id, id);
         const unkept = ConnectionStore.keptDestination(destination);
         if (unkept !== undefined) return yield* unkept;
+        // The key's revision and where its calls go, as the dialog showed them: one changed since
+        // sends nothing, and the dialog is drawn again as it stands, so no key goes to an address
+        // its admin didn't see.
+        const shown = shownOf(form);
+        if (
+          shown === undefined ||
+          shown.revision !== provider.credentialRevision ||
+          shown.destination !== (destination?.name ?? "")
+        )
+          return yield* dialogPage(viewer, id, "rotate", { notice: movedNotice });
         const credentials = ProviderPage.pages[provider.integration].credentials(
           destination?.name === undefined
             ? submitted
@@ -1308,7 +1343,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
               kind: "replaceKey",
               credentials,
               checked: true,
-              revision: provider.credentialRevision
+              revision: shown.revision
             }
           },
           report
@@ -1318,6 +1353,15 @@ const act = Effect.fn("ModelsPage.act")(function* (
       case "readdress": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
         if (provider?.integration !== "openai-compatible") return yield* absent(viewer, id);
+        // From the address and key the dialog showed: one changed since moves nothing.
+        const shown = shownOf(form);
+        const destination = yield* store.providerDestination(viewer.company.id, id);
+        if (
+          shown === undefined ||
+          shown.revision !== provider.credentialRevision ||
+          shown.destination !== (destination?.name ?? "")
+        )
+          return yield* dialogPage(viewer, id, "readdress", { notice: movedNotice });
         // A new address with its key, sealed together and checked there, through the pinned dial,
         // before anything is saved; of two moves begun from the same key, the later is refused.
         const credentials = ProviderPage.pages[provider.integration].credentials(submitted);
@@ -1329,7 +1373,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
               kind: "readdress",
               credentials,
               checked: true,
-              revision: provider.credentialRevision
+              revision: shown.revision
             }
           },
           report

@@ -6,27 +6,37 @@
  * headers, no tool definition, no user, no storage setting. It serves no decision: its free check
  * lists models, which can't show that it answers one.
  *
- * Every request goes through the pinned dial (`Network.ts`) and nothing else: once the caller's
- * final check has answered the credentials, the address they hold is admitted, its name resolved
- * once and every answer checked, and the one client `Network.client` builds for that admitted
- * address sends the request. The key is sealed with the address it was checked at, so it goes to
- * no other.
+ * Every request goes through the pinned dial (`Network.ts`) and nothing else. Where the call
+ * goes is learnt first, from the caller's read of the provider's address, and admitted, its name
+ * resolved once and every answer checked; then the caller's final check, the last thing before
+ * the request, answers the credentials, which go only if their address is the one admitted; then
+ * the one client `Network.client` builds for that address sends the request. The key is sealed
+ * with the address it was checked at, so it goes to no other. Every answer is asked for
+ * uncompressed, and one that comes compressed anyway is no answer Patchy reads.
  *
  * Patchy reads every answer itself, from the body's own fields as the protocol's reference gives
  * them; Effect's decoding never decides. A gateway is the company's own software, so an answer that
- * isn't the protocol's shape reads as one Patchy can't read, never as the key. A text answer ends
- * as its first choice says: a `refusal` on its message is `model_refused`, then `finish_reason`:
- * `stop` is an answer, read for its `content`, `length` a cut-off at `maxOutputTokens`,
- * `content_filter` a refusal, and any other stop `source_unavailable`. A refusal reads by its
+ * isn't the protocol's shape reads as one Patchy can't read, never as the key, and nothing beyond
+ * the protocol is assumed of it: a typed output asks for JSON in the instructions, never
+ * `response_format`, which not every endpoint takes, and is checked on the host. A text answer ends
+ * as its one choice says, read by the rule OpenRouter's adapter keeps for the same protocol
+ * (`ChatCompletions`): a `refusal` on its message is `model_refused`, then `finish_reason`:
+ * `stop` is an answer, read for its `content`, unless the body holds what no plain answer can (a
+ * message that isn't the assistant's, a tool call, an error), `length` a cut-off at
+ * `maxOutputTokens`, `content_filter` a refusal, and any other stop `source_unavailable`. A
+ * defect Effect's client raises on an answer Patchy reads itself doesn't end the call. A refusal
+ * reads by its
  * status as the key check reads it: a 401 is the key, a 403 a permission the key lacks, a 429 a
  * rate unless OpenAI's own quota codes say it is a spending limit.
  */
-import type { ModelsDecided, ModelsGenerateArgs, ModelsGenerated } from "@patchy/api";
+import type { ModelUsage, ModelsDecided, ModelsGenerateArgs, ModelsGenerated } from "@patchy/api";
 import * as OpenAiCompatClient from "@effect/ai-openai-compat/OpenAiClient";
 import * as OpenAiCompatLanguageModel from "@effect/ai-openai-compat/OpenAiLanguageModel";
 import * as AiError from "effect/ai/AiError";
+import { toCodecOpenAI } from "effect/ai/OpenAiStructuredOutput";
 import * as LanguageModel from "effect/ai/LanguageModel";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
@@ -36,6 +46,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as HttpClientError from "effect/http/HttpClientError";
+import * as ChatCompletions from "./ChatCompletions.js";
 import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
@@ -69,71 +80,64 @@ const refusals = {
   reads: (status: number) => (status === 403 ? ("permission" as const) : undefined)
 };
 
-/** A Chat Completions answer as Patchy reads it: its first choice and its usage, nothing more. */
+/**
+ * A Chat Completions answer as Patchy reads it: the protocol's reading (`ChatCompletions`), which
+ * OpenRouter's adapter shares, and whether it reports an error, which no plain answer does.
+ */
 interface Chat {
-  /** How many choices it holds. */
-  readonly choices: number;
   readonly finish: string | undefined;
-  /** The message's `content`, where it is text. */
-  readonly content: string | undefined;
-  /** The message carries a refusal. */
   readonly refused: boolean;
-  readonly usage: unknown;
+  readonly content: string | undefined;
+  /** It holds what no plain answer can, or reports an error, at its top or on its choice. */
+  readonly broken: boolean;
+  readonly usage: ModelUsage;
 }
 
-const usageOf = (envelope: Chat | undefined) => {
-  const usage = envelope?.usage;
-  return {
-    inputTokens: Wire.tokens(
-      isRecord(usage) && typeof usage.prompt_tokens === "number" ? usage.prompt_tokens : undefined
-    ),
-    outputTokens: Wire.tokens(
-      isRecord(usage) && typeof usage.completion_tokens === "number"
-        ? usage.completion_tokens
-        : undefined
-    )
-  };
+/** Whether an answer came as it was asked, uncompressed: one compressed anyway isn't read. */
+const uncompressed = (headers: Readonly<Record<string, string>>) => {
+  const encoding = (headers["content-encoding"] ?? "").trim().toLowerCase();
+  return encoding === "" || encoding === "identity";
 };
 
 const chat: Wire.Reading<Chat> = {
-  // An object with a `choices` list is the protocol's answer; anything else isn't one.
+  accepts: uncompressed,
   envelope: (body) => {
-    const whole = parsed(body);
-    if (!isRecord(whole) || !Array.isArray(whole.choices)) return undefined;
-    const first: unknown = whole.choices[0];
-    const message = isRecord(first) && isRecord(first.message) ? first.message : undefined;
+    const answer = ChatCompletions.read(body);
+    if (answer === undefined) return undefined;
     return {
-      choices: whole.choices.length,
-      finish:
-        isRecord(first) && typeof first.finish_reason === "string"
-          ? first.finish_reason
-          : undefined,
-      content: typeof message?.content === "string" ? message.content : undefined,
-      refused: typeof message?.refusal === "string" && message.refusal !== "",
-      usage: whole.usage
+      finish: answer.finish,
+      refused: answer.refused,
+      content: answer.content,
+      broken:
+        answer.broken ||
+        !ChatCompletions.unset(answer.body.error) ||
+        !ChatCompletions.unset(answer.choice?.error),
+      usage: answer.usage
     };
   },
-  usage: usageOf,
+  usage: (answer) => answer?.usage ?? { inputTokens: null, outputTokens: null },
   ...refusals
 };
 
 /**
- * How a text answer ended, from its first choice: `undefined` when it stopped with an answer to
- * read. A refusal answers first, then `finish_reason`, which the reference requires: an answer
- * without one, or without a choice, isn't one Patchy reads.
+ * How a text answer ended, from its one choice: `undefined` when it stopped with an answer to
+ * read. A refusal answers first, then `finish_reason`, which the reference requires: `stop` is an
+ * answer unless the body holds what no plain answer can, `length` a cut-off, `content_filter` a
+ * refusal, and any other reason a stop Patchy can't use. An answer without a reason, or without
+ * its one choice, isn't one Patchy reads.
  */
 const ending = (
   envelope: Chat | undefined,
   maxOutputTokens: number
 ): Errors.CallError | undefined => {
   if (envelope === undefined) return new Errors.Unavailable({ reason: "answer", sent: true });
-  const usage = usageOf(envelope);
-  if (envelope.choices === 0)
-    return new Errors.Unavailable({ reason: "answer", sent: true, usage });
+  const usage = envelope.usage;
   if (envelope.refused) return new Errors.Refused({ usage });
   switch (envelope.finish) {
     case "stop":
-      return undefined;
+      return envelope.broken
+        ? new Errors.Unavailable({ reason: "answer", sent: true, usage })
+        : undefined;
     case "length":
       return new Errors.OutputTruncated({ maxOutputTokens, usage });
     case "content_filter":
@@ -150,15 +154,36 @@ const ModelList = Schema.Struct({ data: Schema.Array(Schema.Struct({ id: Schema.
 const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
 const listed = Check.listReading(chat, (body) => Option.getOrUndefined(decodeModelList(body)));
 
-/** A call the pinned dial refused, nothing sent: an address that isn't public says so. */
+/**
+ * A call the pinned dial refused, nothing sent: an address that isn't public, or a stored one
+ * Patchy can't read or dial, says it is the address's to change.
+ */
 const unreached = (refused: Network.AddressRefused): Errors.CallError =>
-  refused.reason === "form"
-    ? new Errors.Unavailable({ reason: "key", sent: false })
-    : new Errors.Unavailable({
-        reason: "unreachable",
-        sent: false,
-        ...(refused.reason === "private" ? { privateAddress: true as const } : {})
-      });
+  new Errors.Unavailable({
+    reason: "unreachable",
+    sent: false,
+    ...(refused.reason === "private"
+      ? { refusedAddress: "private" as const }
+      : refused.reason === "form"
+        ? { refusedAddress: "unreadable" as const }
+        : {})
+  });
+/** A stored address Patchy can't read, refused before anything is sent. */
+const unreadable = unreached(new Network.AddressRefused({ reason: "form" }));
+
+/** Where sealed credentials send a call, read as stored, by no rule of today's form. */
+const addressOf = (sealed: Redacted.Redacted<string>) =>
+  Models.destinationOf("openai-compatible", sealed)?.name;
+
+/**
+ * A typed output as the JSON Schema the model is asked in its instructions to match, by Effect's
+ * own transformer for OpenAI's protocol.
+ */
+const jsonSchemaOf = (schema: Source.Output) =>
+  Effect.try({
+    try: () => toCodecOpenAI(schema).jsonSchema,
+    catch: () => new Errors.InvalidRequest({ reason: "output", sent: false })
+  });
 
 /**
  * The key check's word for an address the pinned dial refused: one that resolves to nothing or to
@@ -195,9 +220,10 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
     Network.admit(address).pipe(Effect.provideService(Network.Network, network), Effect.result);
 
   /**
-   * Effect's compat client for one call, made only once the request is prepared: the caller's final
-   * check answers the credentials, their address is admitted, and the client for that address,
-   * with their key, sends the request it was handed. Nothing else of the client is used.
+   * Effect's compat client for one call, made only once the request is prepared: where the call
+   * goes is learnt and admitted, then the caller's final check, the last thing before the request,
+   * answers the credentials, which go only to the address admitted, and the client for that
+   * address, with their key, sends the request it was handed. Nothing else of the client is used.
    */
   const client = <E>(wire: Wire.Wire<E, Chat>, dispatch: Source.Dispatch<E>) =>
     Layer.succeed(
@@ -210,16 +236,41 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
         createResponse: (payload) =>
           Effect.scoped(
             Effect.gen(function* () {
+              // Where it goes, from the caller's read of the address; a caller with none to give,
+              // a test's, has it read from what its final check answers, asked again below.
+              const learnt = yield* Effect.exit(
+                dispatch.destination ?? Effect.map(dispatch.beforeSend, addressOf)
+              );
+              if (Exit.isFailure(learnt)) {
+                const error = Cause.findErrorOption(learnt.cause);
+                if (Option.isNone(error))
+                  return yield* Effect.orDie(Effect.failCause(learnt.cause));
+                wire.refused = error.value;
+                return yield* Effect.fail(withheld());
+              }
+              if (learnt.value === undefined) {
+                wire.refused = unreadable;
+                return yield* Effect.fail(withheld());
+              }
+              const admitted = yield* admit(learnt.value);
+              if (Result.isFailure(admitted)) {
+                wire.refused = unreached(admitted.failure);
+                return yield* Effect.fail(withheld());
+              }
+              // The final check, the last thing before the request: a change that lands while
+              // the name resolves is seen, and its credentials go only to the address admitted.
               const checked = yield* Wire.check(wire, dispatch);
               if (Option.isNone(checked)) return yield* Effect.fail(withheld());
               const credentials = Models.readOpenAiCompatibleCredentials(checked.value);
               if (Option.isNone(credentials)) {
-                wire.refused = new Errors.Unavailable({ reason: "key", sent: false });
+                wire.refused = unreadable;
                 return yield* Effect.fail(withheld());
               }
-              const admitted = yield* admit(credentials.value.address);
-              if (Result.isFailure(admitted)) {
-                wire.refused = unreached(admitted.failure);
+              if (credentials.value.address !== learnt.value) {
+                wire.refused = new Errors.Unavailable({
+                  reason: "connection_changed",
+                  sent: false
+                });
                 return yield* Effect.fail(withheld());
               }
               const dialled = yield* Network.client(admitted.success);
@@ -241,11 +292,15 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
     dispatch: Source.Dispatch<E>
   ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
     Effect.gen(function* () {
-      // Instructions as a system message, the input alone in the user turn.
+      const jsonSchema = schema === undefined ? undefined : yield* jsonSchemaOf(schema);
+      // Instructions and Patchy's ask for JSON as system messages, the input alone in the user turn.
       const prompt = [
         ...(args.instructions === undefined
           ? []
           : [{ role: "system" as const, content: args.instructions }]),
+        ...(jsonSchema === undefined
+          ? []
+          : [{ role: "system" as const, content: Wire.askForJson(jsonSchema) }]),
         { role: "user" as const, content: Wire.inputText(args.input) }
       ];
       const wire: Wire.Wire<E, Chat> = {};
@@ -278,16 +333,17 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
           }
         );
       };
-      const request: Effect.Effect<unknown, AiError.AiError, LanguageModel.LanguageModel> =
-        schema === undefined
-          ? LanguageModel.generateText({ prompt })
-          : LanguageModel.generateObject({ prompt, schema, objectName: "output" });
+      // Text alone, even for a typed output, so nothing asks the endpoint for `response_format`.
       return yield* Wire.sending(
-        request.pipe(
+        LanguageModel.generateText({ prompt }).pipe(
           Effect.provide(model),
           Effect.exit,
           Effect.flatMap((exit) =>
-            Exit.isFailure(exit) && !Cause.hasFails(exit.cause)
+            // An interruption, or a defect before an answer was read, ends the call as it is; a
+            // defect Effect raised reading an answer Patchy reads itself doesn't.
+            Exit.isFailure(exit) &&
+            !Cause.hasFails(exit.cause) &&
+            (Cause.hasInterrupts(exit.cause) || !Wire.answered(wire))
               ? Effect.orDie(Effect.failCause(exit.cause))
               : finished(exit)
           )
@@ -298,19 +354,35 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
 
   /**
    * The model list, at the address the credentials hold, through the pinned dial: the key check
-   * and a text role's suggestions. Credentials whose address the dial refuses read nothing.
+   * and a text role's suggestions. Its `ms` covers admission as well as the read, so a resolver
+   * that is slow or never answers ends it within them, as unavailable. Credentials whose address
+   * the dial refuses read nothing.
    */
   const list = (credentials: Redacted.Redacted<string>, ms: number) =>
     Effect.scoped(
       Effect.gen(function* () {
+        const started = yield* Clock.currentTimeMillis;
+        const address = addressOf(credentials);
         const read = Models.readOpenAiCompatibleCredentials(credentials);
-        if (Option.isNone(read))
+        if (address === undefined || Option.isNone(read))
           return yield* new Check.KeyCheckRefused({
             provider: "openai-compatible",
             reason: "address"
           });
-        const admitted = yield* admit(read.value.address);
+        const admitted = yield* admit(address).pipe(
+          Effect.timeoutOrElse({
+            duration: ms,
+            orElse: () =>
+              Effect.succeed(Result.fail(new Network.AddressRefused({ reason: "unavailable" })))
+          })
+        );
         if (Result.isFailure(admitted)) return yield* unchecked(admitted.failure);
+        const left = ms - ((yield* Clock.currentTimeMillis) - started);
+        if (left <= 0)
+          return yield* new Check.KeyCheckRefused({
+            provider: "openai-compatible",
+            reason: "unavailable"
+          });
         const dialled = yield* Network.client(admitted.success);
         return yield* Check.read(
           dialled,
@@ -318,7 +390,7 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
           Redacted.make(read.value.key),
           Wire.bearer,
           listed,
-          ms
+          left
         );
       })
     );

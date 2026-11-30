@@ -233,9 +233,10 @@ guest block refuses comes back as a plain 400 without its code. Both are structu
 (exit 2), and `patchy refresh` brings the CLI to one that names `models`.
 
 A provider is a connection of its provider's own integration, `openai`, `anthropic`,
-`azure-openai`, `bedrock` or `openrouter`, holding the company's key, sealed under this keyring;
-an Azure OpenAI one holds its resource's name with the key, and a Bedrock one is an AWS region
-with an access key id and secret access key, sealed together. A role is a `models`
+`azure-openai`, `bedrock`, `openrouter` or `openai-compatible`, holding the company's key, sealed
+under this keyring; an Azure OpenAI one holds its resource's name with the key, a Bedrock one is an
+AWS region with an access key id and secret access key, and an OpenAI-compatible one the address
+its admin typed with its key, each sealed together. A role is a `models`
 connection whose mapping to a provider and a model id is a `model_roles` row;
 its foreign key keeps a provider a role points at from being deleted. The
 migration that adds it waits at most three seconds for `connections`' lock:

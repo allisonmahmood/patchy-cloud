@@ -1015,7 +1015,11 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   and the dev network resolves that name to it and refuses every other, so an
   address typed in a dev instance, a real one included, is never dialled
   (connect one at `https://llm.juniperworks.example/v1` with any key). The
-  offline suites start the same gateway. Each request is a `[models]` line in
+  gateway's certificate is made with `openssl`; without it the instance starts
+  all the same, says so in `dev.log`, and only that provider can't be
+  connected. The offline suites start the same gateway, so its tests need
+  `openssl` too. A scenario's `openai-compatible` provider is seeded at the
+  gateway. Each request is a `[models]` line in
   `dev.log`, without its content. The offline suites use the same fake: the
   test server sends model calls to a loopback port nothing listens on unless a
   suite starts it, and `apps/server/src/ModelCalls.test.ts` runs calls through

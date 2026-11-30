@@ -235,11 +235,12 @@ export class Unavailable extends Schema.TaggedError<Unavailable>()("ModelsUnavai
    */
   permission: Schema.optionalKey(Schema.Literal(true)),
   /**
-   * With reason `unreachable`: the provider's address resolved, wholly or in part, to an address
-   * that isn't public, which Patchy never dials, so nothing was sent. Patchy's own pages read it; it
-   * stays out of `details`.
+   * With reason `unreachable`, why the pinned dial refused the provider's address, nothing sent:
+   * `private`, it resolved, wholly or in part, to an address that isn't public, which Patchy never
+   * dials; `unreadable`, the stored address isn't one Patchy can read or dial. Either is the
+   * address's to change. Patchy's own pages read it; it stays out of `details`.
    */
-  privateAddress: Schema.optionalKey(Schema.Literal(true)),
+  refusedAddress: Schema.optionalKey(Schema.Literals(["private", "unreadable"])),
   usage: Usage,
   cause: Cause
 }) {

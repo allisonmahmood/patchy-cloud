@@ -155,13 +155,21 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
   // The fake model provider, on loopback in this process, so the server's model calls never
   // reach a real one. Each request it answers is a line, without its content.
   // Its OpenAI-compatible gateway listens beside it, over TLS under `FakeModels.GATEWAY_HOST`.
-  const models = yield* FakeModels.start({
-    gateway: true,
-    onEntry: (entry) =>
+  const watched = {
+    onEntry: (entry: FakeModels.Entry) =>
       enqueue("models")(
         `${entry.path} ${entry.mode || "answer"} status=${entry.status} ms=${entry.durationMs ?? "-"} closedEarly=${entry.closedEarly}`
       )
-  });
+  };
+  // Its gateway needs OpenSSL for the certificate it answers with; without it the instance starts
+  // all the same, and an OpenAI-compatible provider's address resolves to nothing here.
+  const models = yield* FakeModels.start({ ...watched, gateway: true }).pipe(
+    Effect.catchTag("ModelsFakeCertificatesFailed", () =>
+      say(
+        "the OpenAI-compatible gateway needs openssl, which didn't answer; such a provider can't be connected here"
+      ).pipe(Effect.andThen(FakeModels.start(watched)))
+    )
+  );
   // `pnpm dev eval` reads this line (`sideFake`) as its proof that this instance's model calls
   // go to the fake, so its wording is `FAKE_PROVIDER` and a test pins it.
   yield* say(`${FAKE_PROVIDER}${models.url}`);

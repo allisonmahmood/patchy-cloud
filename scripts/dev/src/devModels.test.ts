@@ -1,14 +1,16 @@
 // @effect-diagnostics globalFetch:off -- the test watches the process's own fetch, which a source would use.
 import { assert, it } from "@effect/vitest";
 import { NodeCryptography } from "@patchy/core";
-import { Models, ModelsSource } from "@patchy/integrations";
+import { Models, ModelsNetwork, ModelsSource } from "@patchy/integrations";
 import * as FakeModels from "@patchy/integrations/models-fake";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { devModels } from "./devModels.js";
 
@@ -193,6 +195,86 @@ it.effect("with the fake's loopback address, a dev instance calls only that", ()
       "http://127.0.0.1:9/api/alpha/decisions"
     ]);
   })
+);
+
+const encodeGateway = Schema.encodeSync(Schema.fromJsonString(ModelsNetwork.LoopbackGateway));
+
+/** One OpenAI-compatible call at `address` from a dev instance configured by `env`. */
+const compatCall = (env: Record<string, string>, address: string) =>
+  Effect.gen(function* () {
+    const source = yield* ModelsSource.Source;
+    const dispatch = {
+      deadline: (yield* Clock.currentTimeMillis) + 30_000,
+      attempt: { sent: false },
+      beforeSend: Effect.succeed(
+        Models.openAiCompatibleCredentials({ address, key: "sk-stored-key" })
+      )
+    };
+    const answered = yield* Effect.exit(
+      source.generate(
+        { provider: "openai-compatible", model: "juniper-notes" },
+        { input: "hello", maxOutputTokens: 16 },
+        dispatch
+      )
+    );
+    return { answered, sent: dispatch.attempt.sent };
+  }).pipe(
+    Effect.provide(
+      devModels.pipe(
+        Layer.provide([
+          ConfigProvider.layer(ConfigProvider.fromUnknown(env)),
+          NodeCryptography.layer
+        ])
+      )
+    )
+  );
+
+it.live(
+  "with the fake's gateway, a dev instance's OpenAI-compatible call answers through it, and no other address resolves",
+  () =>
+    Effect.gen(function* () {
+      const fake = yield* FakeModels.start({ gateway: true });
+      const env = {
+        PATCHY_DEV_MODELS_URL: fake.url,
+        PATCHY_DEV_MODELS_GATEWAY: encodeGateway(fake.gateway!)
+      };
+      const { value, seen } = yield* watchingFetch(
+        compatCall(env, `https://${FakeModels.GATEWAY_HOST}/v1`)
+      );
+      assert.isTrue(Exit.isSuccess(value.answered), String(value.answered));
+      if (Exit.isSuccess(value.answered))
+        assert.deepInclude(value.answered.value, { text: 'Read 1 words, starting "hello".' });
+      assert.deepStrictEqual(
+        fake.entries.map((entry) => entry.path),
+        ["/v1/chat/completions"]
+      );
+      // The gateway is dialled through the pinned dial, never the process's fetch.
+      assert.deepStrictEqual(seen, []);
+      // Any other name is refused as unresolved, and so is the gateway's without the variable.
+      for (const [config, address] of [
+        [env, "https://llm.example.com/v1"],
+        [{ PATCHY_DEV_MODELS_URL: fake.url }, `https://${FakeModels.GATEWAY_HOST}/v1`]
+      ] as const) {
+        const refused = yield* compatCall(config, address);
+        assert.isTrue(Exit.isFailure(refused.answered), address);
+        if (Exit.isFailure(refused.answered))
+          assert.deepInclude(
+            Cause.squash(refused.answered.cause),
+            { reason: "unreachable", sent: false },
+            address
+          );
+        assert.isFalse(refused.sent, address);
+      }
+      assert.lengthOf(fake.entries, 1);
+      // A gateway that doesn't read stops the instance's model calls.
+      const unread = yield* Effect.exit(
+        compatCall(
+          { PATCHY_DEV_MODELS_URL: fake.url, PATCHY_DEV_MODELS_GATEWAY: "{not json" },
+          `https://${FakeModels.GATEWAY_HOST}/v1`
+        )
+      );
+      assert.isTrue(Exit.isFailure(unread));
+    }).pipe(Effect.scoped)
 );
 
 it.effect(

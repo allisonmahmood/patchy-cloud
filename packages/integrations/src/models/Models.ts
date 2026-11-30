@@ -5,6 +5,7 @@
  * integrations, never offered to a builder, declared by a patch or read as a `Connection`.
  */
 import { type Integration, integrations, type ModelRoleKind } from "@patchy/api";
+import { DNS_NAME } from "@patchy/core";
 import * as Config from "effect/Config";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -274,15 +275,13 @@ export const capabilities = {
        */
       models: "any",
       /**
-       * A typed output goes as structured output (`response_format`, strict `json_schema`) and is
-       * checked on the host; a gateway that doesn't take it answers 4xx, which reaches the handler
-       * as `invalid_request`.
+       * No endpoint is assumed to take structured outputs (`response_format`), which one that lists
+       * models and answers text may still refuse: a typed output asks for JSON in the instructions
+       * and is checked on the host, as on Bedrock. Never a tool.
        */
-      typed: "a gateway that takes structured outputs",
       listing: "GET {address}/models",
       documentation:
-        "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create",
-      typedDocumentation: "https://developers.openai.com/api/docs/guides/structured-outputs"
+        "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create"
     }
   }
 } as const satisfies {
@@ -437,28 +436,25 @@ export const readBedrockCredentials = (credentials: Redacted.Redacted<string>) =
 
 /**
  * An OpenAI-compatible provider's address as Patchy keeps it, from what an admin typed, or none
- * when Patchy won't dial it: `https` alone, on port 443, by a name and never an IP address, with
- * no user, password, query or fragment, at most 2,048 characters. The path, such as `/v1`, is the
- * API's base, kept without a trailing slash. Whether the name resolves to a public address is the
- * dial's to check, every time it dials.
+ * when Patchy won't dial it: `https` alone, on port 443, by a DNS name as IMAP's mail servers are
+ * named (`DNS_NAME`), never an IP address, with no user, password, query or fragment, not even an
+ * empty one, at most 2,048 characters. It is read from the string as typed, since the URL parser
+ * quietly drops an empty query or user and rewrites a name: what Patchy keeps is what was typed,
+ * but for the name in lower case, `:443` and trailing slashes. The path, such as `/v1`, is the
+ * API's base. Whether the name resolves to a public address is the dial's to check, every time.
  */
 export const canonicalAddress = (value: string): string | undefined => {
   const typed = value.trim();
-  if (typed.length === 0 || typed.length > 2048) return undefined;
-  let url: URL;
-  try {
-    url = new URL(typed);
-  } catch {
+  if (typed.length > 2048) return undefined;
+  const parts = /^https:\/\/([^/?#@:\\]+)(?::443)?(\/[^?#\\]*)?$/i.exec(typed);
+  if (parts === null || !URL.canParse(typed)) return undefined;
+  const host = parts[1]!.toLowerCase();
+  const path = (parts[2] ?? "").replace(/\/+$/, "");
+  const url = new URL(typed);
+  // Anything the parser would rewrite, such as a Unicode name, a dot segment or an escape, isn't kept.
+  if (!DNS_NAME.test(host) || url.hostname !== host || url.pathname.replace(/\/+$/, "") !== path)
     return undefined;
-  }
-  if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return undefined;
-  // The parser writes 443 as no port, and every form of an IPv4 address as its dotted one.
-  if (url.port !== "" || url.search !== "" || url.hash !== "" || typed.includes("#"))
-    return undefined;
-  const host = url.hostname;
-  if (host.startsWith("[") || /^\d+\.\d+\.\d+\.\d+$/.test(host) || !host.includes("."))
-    return undefined;
-  return `https://${host}${url.pathname.replace(/\/+$/, "")}`;
+  return `https://${host}${path}`;
 };
 /** An OpenAI-compatible provider's credentials, sealed together: its address and its key. */
 export const OpenAiCompatibleCredentials = Schema.Struct({

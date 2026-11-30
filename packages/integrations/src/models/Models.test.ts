@@ -2784,11 +2784,30 @@ it.layer(layer)("Models", (it) => {
     "an OpenAI-compatible provider's address is kept as Patchy dials it, sealed with its key, and Replace key keeps it",
     () =>
       Effect.gen(function* () {
-        // Kept without a trailing slash; https on 443 alone, by a name, with no user, query or fragment.
+        // Kept without a trailing slash; https on 443 alone, by a name, with no user, query or
+        // fragment, not even an empty one. Each is the string as typed, before any parser's rewrite.
         for (const [typed, kept] of [
           ["https://llm.example.com/v1", "https://llm.example.com/v1"],
           [" https://LLM.example.com:443/v1/ ", "https://llm.example.com/v1"],
+          ["HTTPS://LLM.EXAMPLE.COM/V1", "https://llm.example.com/V1"],
           ["https://llm.example.com", "https://llm.example.com"],
+          ["https://xn--bcher-kva.example/v1", "https://xn--bcher-kva.example/v1"],
+          // A name the parser would rewrite: trailing, leading or doubled dots, Unicode.
+          ["https://localhost./v1", undefined],
+          ["https://llm.example.com./v1", undefined],
+          ["https://.llm.example.com/v1", undefined],
+          ["https://llm..example.com/v1", undefined],
+          ["https://bücher.example/v1", undefined],
+          ["https://10.0.0.5./v1", undefined],
+          // What the parser would quietly drop or normalise: an empty query, fragment or user, a
+          // dot segment, a backslash, a space.
+          ["https://llm.example.com/v1?", undefined],
+          ["https://llm.example.com/v1#", undefined],
+          ["https://@llm.example.com/v1", undefined],
+          ["https://:@llm.example.com/v1", undefined],
+          ["https://llm.example.com/v1/../admin", undefined],
+          ["https://llm.example.com\\v1", undefined],
+          ["https://llm.example.com/v 1", undefined],
           ["http://llm.example.com/v1", undefined],
           ["https://llm.example.com:8443/v1", undefined],
           ["https://10.0.0.5/v1", undefined],
@@ -2836,18 +2855,18 @@ it.layer(layer)("Models", (it) => {
           })
         );
         assert.deepInclude(refused, { _tag: "InvalidProviderCredentials", value: "address" });
-        // No other provider's address is moved, whatever it is handed.
-        const moved = yield* Effect.flip(
-          store.changeModels({
-            ...who,
-            id: provider.id,
-            change: {
-              kind: "readdress",
-              credentials: Redacted.make("sk-another")
-            }
-          })
-        );
-        assert.strictEqual(moved._tag, "ConnectionNotFound");
+        // No other provider's address is moved, whatever it is handed: credentials of its own form
+        // or not, it has no address to change.
+        for (const credentials of ["sk-another", "not a key"]) {
+          const moved = yield* Effect.flip(
+            store.changeModels({
+              ...who,
+              id: provider.id,
+              change: { kind: "readdress", credentials: Redacted.make(credentials) }
+            })
+          );
+          assert.strictEqual(moved._tag, "ConnectionNotFound", credentials);
+        }
       })
   );
 

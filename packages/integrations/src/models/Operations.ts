@@ -290,10 +290,21 @@ const call = <A extends { readonly usage: ModelUsage }>(
           if (refusal !== undefined) return yield* Effect.fail(refusal);
           return found.key!;
         }).pipe(Effect.provideService(ConnectionStore.ConnectionStore, store));
+        // Where an OpenAI-compatible provider's calls go, read without the final check, so its
+        // address is admitted before that check, which stays the last thing before the request.
+        const destination = store.providerDestination(caller.companyId, provider.id).pipe(
+          Effect.map((found) => found?.name),
+          Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+        );
         return yield* send(
           source,
           { provider: provider.integration, model: first.role.role.model },
-          { deadline: caller.deadline, attempt, beforeSend }
+          {
+            deadline: caller.deadline,
+            attempt,
+            beforeSend,
+            ...(provider.integration === "openai-compatible" ? { destination } : {})
+          }
         );
       })
     );

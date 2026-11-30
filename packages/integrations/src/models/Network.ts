@@ -6,9 +6,9 @@
  * resolved once and every answer checked with `isPublicAddress`, IPv4 first. Its one client
  * (`client`) then connects to the address admitted and no other: Effect's Node HTTP client over an
  * `https.Agent` of its own, never pooled, whose `lookup` answers that address alone for that name,
- * with the name kept for TLS, its certificate and `Host`. Node's HTTP client follows no redirect,
- * and an agent of its own takes no proxy from the environment, `NODE_USE_ENV_PROXY` included,
- * which only Node's global agent reads.
+ * with the name kept for TLS, its certificate and `Host`, and which sends nothing outside the
+ * admitted base. Node's HTTP client follows no redirect, and an agent of its own takes no proxy
+ * from the environment, `NODE_USE_ENV_PROXY` included, which only Node's global agent reads.
  *
  * The network under it, `Network`, mirrors IMAP's: resolving a name, which addresses may be
  * dialled, where an admitted one is dialled and which certificate authorities are trusted. Tests
@@ -23,6 +23,9 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientError from "effect/http/HttpClientError";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Models from "./Models.js";
 
 /** The one port an OpenAI-compatible provider is dialled on. */
@@ -54,7 +57,10 @@ export class Network extends Context.Service<
     readonly admits: (host: string, address: string) => boolean;
     /** Where an admitted address is dialled: production dials it on port 443. */
     readonly destination: (target: Target) => { readonly address: string; readonly port: number };
-    /** Certificate authorities trusted beside the system's for `host`; production adds none. */
+    /**
+     * The certificate authorities trusted for `host`, in place of the system's; production gives
+     * none, and the system's are trusted.
+     */
     readonly ca: (host: string) => ReadonlyArray<string> | undefined;
   }
 >()("@patchy/integrations/models/Network") {}
@@ -99,7 +105,7 @@ const isLoopback = (address: string) =>
 
 /**
  * Dev's and tests' network: each of `gateways` resolves to loopback and is dialled at its own
- * local port, with its CA trusted beside the system's. Every other name is refused as one that
+ * local port, its CA the only one trusted for it. Every other name is refused as one that
  * doesn't resolve, never asked of the system's resolver, so nothing a dev instance or a test does
  * dials a real address. `gateways` is asked again for every dial.
  *
@@ -163,7 +169,7 @@ export interface Admitted {
   readonly base: string;
   /** The one address and port connected to. */
   readonly dial: { readonly address: string; readonly port: number };
-  /** Certificate authorities trusted beside the system's. */
+  /** The certificate authorities trusted in place of the system's, or none for the system's. */
   readonly ca: ReadonlyArray<string> | undefined;
 }
 
@@ -202,9 +208,10 @@ export const admit = Effect.fn("ModelsNetwork.admit")(function* (address: string
 
 /**
  * A `lookup` that answers the admitted address for the admitted name and refuses every other, so
- * the connection is made to that address whatever the name would resolve to now.
+ * the connection is made to that address whatever the name would resolve to now. It answers a
+ * list only when asked for all of them in an options object, as Node's `dns.lookup` does.
  */
-const pinned =
+export const pinned =
   (admitted: Admitted): LookupFunction =>
   (hostname, options, callback) => {
     if (hostname !== admitted.host) {
@@ -215,13 +222,39 @@ const pinned =
       address: admitted.dial.address,
       family: isIP(admitted.dial.address)
     };
-    if (options.all === true) callback(null, [answer]);
+    // Node's own callers pass an object; anything else, such as a bare family, asks for one.
+    const all: unknown = typeof options === "object" && options !== null ? options.all : false;
+    if (all === true) callback(null, [answer]);
     else callback(null, answer.address, answer.family);
   };
+
+/**
+ * Whether `request` goes where `admitted` was admitted for: `https`, its name and the port it is
+ * dialled on, under its base path, with no user. What the parser makes of the URL is what is
+ * checked, so a dot segment that would climb out of the base is seen.
+ */
+const within = (admitted: Admitted, request: HttpClientRequest.HttpClientRequest) => {
+  if (!URL.canParse(request.url)) return false;
+  const url = new URL(request.url);
+  const base = new URL(admitted.base);
+  const path = base.pathname.replace(/\/+$/, "");
+  return (
+    url.protocol === "https:" &&
+    url.host === base.host &&
+    url.username === "" &&
+    url.password === "" &&
+    (url.pathname === base.pathname || url.pathname.startsWith(`${path}/`))
+  );
+};
+
 /**
  * The one HTTP client an OpenAI-compatible provider is reached through, for one admitted address:
  * Effect's Node HTTP client over an agent of its own, closed with the scope, never pooled, whose
- * `lookup` answers only that address. Every request through it goes to `admitted.base`.
+ * `lookup` answers only that address. It checks the certificate against the name whatever
+ * `NODE_TLS_REJECT_UNAUTHORIZED` says. It looks at each request as it is about to be sent, after
+ * every caller's own changes to it: one outside `admitted.base` is refused as an invalid URL
+ * before a socket opens, and every other is asked uncompressed (`Accept-Encoding: identity`), so
+ * the bound on an answer is on the bytes the gateway sent.
  */
 export const client = (admitted: Admitted) =>
   NodeHttpClient.makeNodeHttp.pipe(
@@ -229,8 +262,27 @@ export const client = (admitted: Admitted) =>
       NodeHttpClient.HttpAgent,
       NodeHttpClient.makeAgent({
         keepAlive: false,
+        rejectUnauthorized: true,
         lookup: pinned(admitted),
         ...(admitted.ca === undefined ? {} : { ca: [...admitted.ca] })
       })
+    ),
+    Effect.map((http) =>
+      HttpClient.makeWith<never, never, HttpClientError.HttpClientError, never>(
+        (prepared) =>
+          Effect.flatMap(prepared, (request) =>
+            within(admitted, request)
+              ? http.execute(HttpClientRequest.setHeader(request, "accept-encoding", "identity"))
+              : Effect.fail(
+                  new HttpClientError.HttpClientError({
+                    reason: new HttpClientError.InvalidUrlError({
+                      request,
+                      description: `Patchy sends only under ${admitted.base}.`
+                    })
+                  })
+                )
+          ),
+        Effect.succeed
+      )
     )
   );

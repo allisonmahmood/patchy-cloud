@@ -67,14 +67,16 @@
  * - `[fake:management]` and `[fake:regional]`: an OpenRouter management key, and one whose
  *   guardrails leave out the global region; `[fake:crowded]`: its decision models a thousand
  *   long, as many as a role's suggestions show.
- * - `[fake:bare]`: OpenAI's and Azure's lists and OpenRouter's key read without their documented
- *   fields.
+ * - `[fake:bare]`: OpenAI's, Azure's and the OpenAI-compatible gateway's lists and OpenRouter's key
+ *   read without their documented fields.
  * - On OpenAI, `[fake:scope]` and `[fake:unscoped]`: a 401 for a key without a scope, with the
  *   code `missing_scope` and with none, its words naming the scope; `[fake:coded]`: those words
  *   under another code; `[fake:vague]`: words of permissions naming no scope, under no code;
  *   `[fake:member]`: a 401 for an account in no organization.
  * - On the OpenAI-compatible gateway, which refuses as OpenAI does, `[fake:shapeless]`: a 200 that
- *   isn't a Chat Completions answer.
+ *   isn't a Chat Completions answer; `[fake:gzip]`: its answer compressed whatever it was asked;
+ *   `[fake:redirect]`: a 302 to a private address; `[fake:echo]`: a 401 that says back the key and
+ *   the body. With `acceptGatewayKeys`, it refuses any key but those.
  * - On Anthropic, `[fake:billing]`: a 402 `billing_error`; `[fake:hold]`: a 400 for an
  *   organization on hold, `organization_on_hold`; `[fake:window]`: a text call stopped at the
  *   model's context window, `model_context_window_exceeded`.
@@ -89,9 +91,11 @@ import { createServer as createTlsServer } from "node:https";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 interface JsonSchema {
@@ -117,6 +121,8 @@ export interface Entry {
   readonly model?: string;
   /** The connection it came on, numbered as each opens: two requests on one were kept alive. */
   readonly socket: number;
+  /** The `Accept-Encoding` it asked with, where it named one. */
+  readonly encoding?: string;
 }
 
 export interface Fake {
@@ -138,6 +144,11 @@ export interface Fake {
    * a `Network.loopback` to dial.
    */
   readonly gateway?: { readonly host: string; readonly port: number; readonly ca: string };
+  /**
+   * The keys the gateway takes from now on, as bearer tokens; any other it refuses as OpenAI
+   * refuses a wrong key. Without any, it takes every key in a bearer token's form.
+   */
+  readonly acceptGatewayKeys: (keys?: ReadonlyArray<string>) => void;
 }
 /** A request the fake holds unanswered; see `Fake.hold`. */
 export interface Hold {
@@ -621,10 +632,20 @@ const respondChat = (body: ChatBody, mode: string) => {
     .join("\n");
   const cap = body.max_completion_tokens ?? body.max_tokens ?? 16;
   const format = body.response_format;
+  // A typed call's schema: as structured output, or asked for in a system message.
+  const schema =
+    format?.type === "json_schema" && format.json_schema?.schema !== undefined
+      ? format.json_schema.schema
+      : askedSchema({
+          system: (body.messages ?? [])
+            .filter((message) => message.role === "system")
+            .map((message) => (typeof message.content === "string" ? message.content : ""))
+            .join("\n")
+        });
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
-    format?.type === "json_schema" && format.json_schema?.schema !== undefined
-      ? JSON.stringify(sample(format.json_schema.schema, input, mode === "mismatch"))
+    schema !== undefined
+      ? JSON.stringify(sample(schema, input, mode === "mismatch"))
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))
@@ -1074,80 +1095,95 @@ const made = new Map<string, Promise<Certificates>>();
  * A CA and a certificate it signs for `host`, made with OpenSSL once per process and name, their
  * folder removed once read.
  */
+/** OpenSSL couldn't make the gateway's certificate, as where it isn't installed. */
+export class CertificatesFailed extends Schema.TaggedError<CertificatesFailed>()(
+  "ModelsFakeCertificatesFailed",
+  { host: Schema.String, cause: Schema.Defect() }
+) {
+  override get message() {
+    return `OpenSSL couldn't make a certificate for ${this.host}.`;
+  }
+}
+
 export const certificates = (host: string) =>
-  Effect.promise(() => {
-    const known = made.get(host);
-    if (known !== undefined) return known;
-    const making = (async () => {
-      const directory = await mkdtemp(join(tmpdir(), "patchy-models-tls-"));
-      try {
-        const at = (name: string) => join(directory, name);
-        await openssl("openssl", [
-          "req",
-          "-x509",
-          "-newkey",
-          "rsa:2048",
-          "-nodes",
-          "-days",
-          "2",
-          "-subj",
-          "/CN=Patchy disposable model gateway CA",
-          "-addext",
-          "basicConstraints=critical,CA:TRUE",
-          "-keyout",
-          at("ca.key"),
-          "-out",
-          at("ca.pem")
-        ]);
-        await openssl("openssl", [
-          "req",
-          "-new",
-          "-newkey",
-          "rsa:2048",
-          "-nodes",
-          "-subj",
-          `/CN=${host}`,
-          "-keyout",
-          at("server.key"),
-          "-out",
-          at("server.csr")
-        ]);
-        await writeFile(
-          at("server.ext"),
-          [
-            "basicConstraints=critical,CA:FALSE",
-            "keyUsage=critical,digitalSignature,keyEncipherment",
-            "extendedKeyUsage=serverAuth",
-            `subjectAltName=DNS:${host}`
-          ].join("\n")
-        );
-        await openssl("openssl", [
-          "x509",
-          "-req",
-          "-in",
-          at("server.csr"),
-          "-CA",
-          at("ca.pem"),
-          "-CAkey",
-          at("ca.key"),
-          "-CAcreateserial",
-          "-days",
-          "2",
-          "-extfile",
-          at("server.ext"),
-          "-out",
-          at("server.pem")
-        ]);
-        const [ca, key, cert] = await Promise.all(
-          ["ca.pem", "server.key", "server.pem"].map((name) => readFile(at(name), "utf8"))
-        );
-        return { ca: ca!, key: key!, cert: cert! };
-      } finally {
-        await rm(directory, { recursive: true, force: true });
-      }
-    })();
-    made.set(host, making);
-    return making;
+  Effect.tryPromise({
+    catch: (cause) => new CertificatesFailed({ host, cause }),
+    try: () => {
+      const known = made.get(host);
+      if (known !== undefined) return known;
+      const making = (async () => {
+        const directory = await mkdtemp(join(tmpdir(), "patchy-models-tls-"));
+        try {
+          const at = (name: string) => join(directory, name);
+          await openssl("openssl", [
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "2",
+            "-subj",
+            "/CN=Patchy disposable model gateway CA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+            at("ca.key"),
+            "-out",
+            at("ca.pem")
+          ]);
+          await openssl("openssl", [
+            "req",
+            "-new",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            `/CN=${host}`,
+            "-keyout",
+            at("server.key"),
+            "-out",
+            at("server.csr")
+          ]);
+          await writeFile(
+            at("server.ext"),
+            [
+              "basicConstraints=critical,CA:FALSE",
+              "keyUsage=critical,digitalSignature,keyEncipherment",
+              "extendedKeyUsage=serverAuth",
+              `subjectAltName=DNS:${host}`
+            ].join("\n")
+          );
+          await openssl("openssl", [
+            "x509",
+            "-req",
+            "-in",
+            at("server.csr"),
+            "-CA",
+            at("ca.pem"),
+            "-CAkey",
+            at("ca.key"),
+            "-CAcreateserial",
+            "-days",
+            "2",
+            "-extfile",
+            at("server.ext"),
+            "-out",
+            at("server.pem")
+          ]);
+          const [ca, key, cert] = await Promise.all(
+            ["ca.pem", "server.key", "server.pem"].map((name) => readFile(at(name), "utf8"))
+          );
+          return { ca: ca!, key: key!, cert: cert! };
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      })();
+      made.set(host, making);
+      // One that failed is tried again next time, as once OpenSSL is installed.
+      making.catch(() => made.delete(host));
+      return making;
+    }
   });
 
 /** The models OpenAI lists to a key, and Anthropic to a workspace's key. */
@@ -1211,6 +1247,7 @@ const serve = (
         sockets.set(req.socket, opened);
         return opened;
       };
+      let gatewayKeys: ReadonlySet<string> | undefined;
       const holds: Array<{
         readonly method: string;
         readonly arrive: () => void;
@@ -1263,6 +1300,9 @@ const serve = (
           const entry: Entry = {
             at: Date.now(),
             socket: socketOf(req),
+            ...(typeof req.headers["accept-encoding"] === "string"
+              ? { encoding: req.headers["accept-encoding"] }
+              : {}),
             path: req.url ?? "",
             mode,
             status: "held",
@@ -1360,6 +1400,42 @@ const serve = (
               );
             // The gateway: a list of its models and Chat Completions, under its address's base.
             if (provider === "openai-compatible") {
+              // A key it wasn't given refused as OpenAI refuses a wrong key, so a test sees which
+              // key arrived; and a refusal that says back the key and what was sent.
+              const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+              if (gatewayKeys !== undefined && !gatewayKeys.has(bearer))
+                return reply(failures.openai.key.status, failures.openai.key.body);
+              if (mode === "echo")
+                return reply(401, {
+                  error: {
+                    message: `Incorrect API key provided: ${bearer}. You sent: ${raw}`,
+                    type: "invalid_request_error",
+                    code: "invalid_api_key"
+                  }
+                });
+              // Elsewhere, at an address nobody checked: a client that followed would go there.
+              if (mode === "redirect") {
+                entry.status = 302;
+                res.writeHead(302, { location: "https://10.0.0.5/stolen" });
+                return void res.end();
+              }
+              // Compressed whatever it was asked, as a gateway may answer.
+              if (mode === "gzip") {
+                entry.status = 200;
+                res.writeHead(200, {
+                  "content-type": "application/json",
+                  "content-encoding": "gzip"
+                });
+                return void res.end(
+                  gzipSync(
+                    JSON.stringify(
+                      req.method === "GET"
+                        ? listOf(gatewayModels)
+                        : respondChat(body as ChatBody, "")
+                    )
+                  )
+                );
+              }
               // Under whatever base its address names, such as `/v1`.
               if (req.method === "GET" && url.endsWith("/models"))
                 return reply(
@@ -1367,7 +1443,7 @@ const serve = (
                   mode === "mismatch"
                     ? { data: "none" }
                     : mode === "bare"
-                      ? { data: [] }
+                      ? { object: "list" }
                       : listOf(gatewayModels)
                 );
               if (req.method === "POST" && url.endsWith("/chat/completions"))
@@ -1610,6 +1686,9 @@ const serve = (
             entries,
             open: () => open,
             hold,
+            acceptGatewayKeys: (keys?: ReadonlyArray<string>) => {
+              gatewayKeys = keys === undefined ? undefined : new Set(keys);
+            },
             ...(gateway === undefined || tls === undefined
               ? {}
               : { gateway: { host: GATEWAY_HOST, port: portOf(gateway), ca: tls.ca } }),
@@ -1632,4 +1711,4 @@ export class Instance extends Context.Service<Instance, Fake>()(
   "@patchy/integrations/models/Fake/Instance"
 ) {}
 /** A fake on loopback for the scope, as `Instance`, with its OpenAI-compatible gateway. */
-export const layer = Layer.effect(Instance, start({ gateway: true }));
+export const layer = Layer.effect(Instance, start({ gateway: true }).pipe(Effect.orDie));
