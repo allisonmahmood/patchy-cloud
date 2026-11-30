@@ -11,22 +11,26 @@ import * as Lifecycle from "./Lifecycle.js";
 const decodeMetadata = Schema.decodeUnknownEffect(Store.Metadata);
 const decodeTarget = Schema.decodeUnknownEffect(Catalog.targets);
 
+type Display<K> = Extract<typeof Catalog.targets.Type, { readonly integration: K }>["display"];
+type Snapshot<K> = Extract<Store.Metadata, { readonly integration: K }>["snapshot"];
+
 /**
  * The lifecycle of an integration whose Source tests a credential for its display and inspects it
- * for a snapshot, and whose credentials can be replaced while they point at the same target.
+ * for a snapshot, and whose credentials can be replaced while they point at the same target. The
+ * Source must report `integration`'s own display and snapshot.
  */
-export const make = <Identifier>(
-  integration: Exclude<Integration, "models">,
+export const make = <const K extends Exclude<Integration, "models">, Identifier>(
+  integration: K,
   Source: Context.Key<
     Identifier,
     {
       readonly test: (
         credentials: Redacted.Redacted<string>
-      ) => Effect.Effect<unknown, Lifecycle.Failure>;
+      ) => Effect.Effect<Display<K>, Lifecycle.Failure>;
       readonly inspect: (
         credentials: Redacted.Redacted<string>
       ) => Effect.Effect<
-        { readonly display: unknown; readonly snapshot: unknown },
+        { readonly display: Display<K>; readonly snapshot: Snapshot<K> },
         Lifecycle.Failure
       >;
     }
@@ -62,7 +66,7 @@ export const make = <Identifier>(
           )
         )
       );
-    return Lifecycle.narrowed(integration, {
+    return Lifecycle.narrowed<Exclude<Integration, "models">>(integration, {
       connect: Effect.fnUntraced(function* (input, report) {
         const identity = { ...input, integration, id: yield* cryptography.internalId("conn") };
         const inspected = yield* inspect(identity, input.credentials);
