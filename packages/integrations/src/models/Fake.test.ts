@@ -41,7 +41,8 @@ describe("the fake model provider's tag and pick", () => {
                       type: "scale",
                       instructions: "How urgent is it?",
                       levels: ["low", "normal", "high"]
-                    }
+                    },
+                    today: { type: "yesNo", instructions: "Does it need an answer today?" }
                   }
                 },
                 {
@@ -63,14 +64,16 @@ describe("the fake model provider's tag and pick", () => {
         assert.deepStrictEqual(
           fake.entries.map((entry) => [entry.tag, entry.status, entry.mode, entry.answers]),
           [
-            ["one", 200, "", { team: "technical", urgency: "normal" }],
-            ["two", 200, "", { team: "billing", urgency: "high" }],
+            // A pick of 2 answers the yes-or-no no, and 3 yes.
+            ["one", 200, "", { team: "technical", urgency: "normal", today: "no" }],
+            ["two", 200, "", { team: "billing", urgency: "high", today: "yes" }],
             ["three", 429, "rate", undefined]
           ]
         );
         assert.deepStrictEqual(fake.entries[0]?.offered, {
           team: ["billing", "technical"],
-          urgency: ["low", "normal", "high"]
+          urgency: ["low", "normal", "high"],
+          today: ["yes", "no"]
         });
         // Each names the key it came with by its mark alone, 64 bits of its digest: never the key.
         assert.match(Fake.keyMark("sk-dev-check"), /^[0-9a-f]{16}$/);

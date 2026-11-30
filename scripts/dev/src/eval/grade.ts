@@ -463,24 +463,11 @@ const DevRefusal = Schema.Struct({
   error: Schema.String,
   code: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(Schema.String),
-  from: Schema.optionalKey(Schema.String),
-  limitId: Schema.optionalKey(Schema.String)
+  from: Schema.optionalKey(Schema.String)
 });
-
-/**
- * The instance's own per-address limit on its protected API, which every run on a side shares:
- * a call it refuses is the grader's trouble, never the build's (`INSTANCE_LIMITED`).
- */
-const INSTANCE_LIMIT = "rate.protectedApi.perMinute";
-/** The code `devAnswer` gives a call the instance's own limit refused, or a dev it kept from starting. */
-export const INSTANCE_LIMITED = "instance_rate_limited";
 const decodeDevRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(DevRefusal));
 
-/**
- * What `patchy dev agent` answered, from its exit code and output, as a person's agent reads it:
- * a refusal of the instance's own per-address limit, or a dev it kept from starting, as
- * `INSTANCE_LIMITED`.
- */
+/** What `patchy dev agent` answered, from its exit code and output, as a person's agent reads it. */
 export const devAnswer = (outcome: {
   readonly exitCode: number | null;
   readonly stdout: string;
@@ -501,7 +488,7 @@ export const devAnswer = (outcome: {
   if (outcome.exitCode === 90)
     return {
       ok: false,
-      code: outcome.stderr.includes(INSTANCE_LIMIT) ? INSTANCE_LIMITED : "dev_not_started",
+      code: "dev_not_started",
       message: `\`patchy dev\` didn't start: ${lastLine(outcome.stderr) || "it printed nothing"}`
     };
   // Its `--json` refusal is the whole of stderr; the last line covers anything printed before it.
@@ -511,10 +498,7 @@ export const devAnswer = (outcome: {
   return Option.isSome(refusal)
     ? {
         ok: false,
-        code:
-          refusal.value.limitId === INSTANCE_LIMIT
-            ? INSTANCE_LIMITED
-            : (refusal.value.code ?? (refusal.value.kind === "local" ? "local" : "refused")),
+        code: refusal.value.code ?? (refusal.value.kind === "local" ? "local" : "refused"),
         message: refusal.value.error,
         ...(refusal.value.from === undefined ? {} : { from: refusal.value.from })
       }

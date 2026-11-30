@@ -51,7 +51,6 @@ import {
   checkResult,
   devAnswer,
   devCalls,
-  INSTANCE_LIMITED,
   NeverStopped,
   pastDeadline,
   pickTarget,
@@ -1599,35 +1598,6 @@ describe("the model-role tasks", () => {
     expect(
       press(undefined, [yesNo("r1", "yes"), yesNo("r2", "no"), served("r3", 429)]).wrong
     ).toBeNull();
-  });
-
-  it("calls a refusal of the instance's own per-address limit the grader's trouble, not the build's", () => {
-    const limited = line({
-      ok: false,
-      error: "The instance is limiting requests from this address. Try again in 30 seconds.",
-      code: "rate_limited",
-      limitId: "rate.protectedApi.perMinute",
-      from: "patchy"
-    });
-    expect(devAnswer({ exitCode: 2, stdout: "", stderr: limited })).toMatchObject({
-      code: INSTANCE_LIMITED
-    });
-    expect(devAnswer({ exitCode: 90, stdout: "", stderr: `${limited}\n` })).toMatchObject({
-      code: INSTANCE_LIMITED
-    });
-    // Patchy's own limit on `patchy dev`'s model calls is the build's, as it is for any builder.
-    expect(
-      devAnswer({
-        exitCode: 2,
-        stdout: "",
-        stderr: line({
-          ok: false,
-          error: "Too many model calls this minute.",
-          code: "rate_limited",
-          limitId: "models.dev.calls.perMinute"
-        })
-      })
-    ).toMatchObject({ code: "rate_limited" });
   });
 
   it("settles on the page's quiet, and says whose failure a step that never settles is", () => {

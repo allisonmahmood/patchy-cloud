@@ -23,6 +23,13 @@
  * - A row that is itself a button, or a batch button inside a section holding a single waiting
  *   row, can be misread as a per-row control.
  * - A required standalone checkbox on the add form isn't ticked.
+ * - A build that decides urgency by a yes-or-no it never shows passes the show-on-row check when
+ *   the two requests' teams already differ.
+ * - A comparison whose base is an earlier commit of this branch loses that side's receipts, the key
+ *   mark's format having changed; a base on `main` is from before this, where model tasks don't
+ *   run, or after it.
+ * - A run tells its Bedrock roles from another run's only by their access key ids, which the
+ *   seeder gives all runs alike; neither task uses Bedrock.
  * - The fake's record grows for the life of the instance and is read again on each poll.
  * - The browser's 429 line is excused once per expected relayed refusal in the check, not matched
  *   to its own call.

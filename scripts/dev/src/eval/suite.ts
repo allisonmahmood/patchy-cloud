@@ -375,10 +375,12 @@ export class Unstageable extends Schema.TaggedError<Unstageable>()("Unstageable"
 
 export class WarmUpFailed extends Schema.TaggedError<WarmUpFailed>()("WarmUpFailed", {
   side: Schema.String,
-  detail: Schema.NullOr(Schema.String)
+  detail: Schema.NullOr(Schema.String),
+  /** Whether the suite runs this side alone (`--only-head`), with no other side to compare. */
+  alone: Schema.Boolean
 }) {
   override get message() {
-    return `The ${this.side} side's warm-up build couldn't run, twice${this.detail === null ? "" : ` (${this.detail})`}, so its measured runs would start cold against a warm side.`;
+    return `The ${this.side} side's warm-up build couldn't run, twice${this.detail === null ? "" : ` (${this.detail})`}, so its measured runs would start cold${this.alone ? "" : " against a warm side"}.`;
   }
 }
 
@@ -695,7 +697,7 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
       // A warm-up that never ran leaves its side cold; any builder outcome warmed it.
       const cold = warmUps.find((record) => record.outcome === "infra");
       if (cold !== undefined)
-        return yield* new WarmUpFailed({ side: cold.side, detail: cold.detail });
+        return yield* new WarmUpFailed({ side: cold.side, detail: cold.detail, alone: base === null });
       yield* Console.error(
         `Running ${planned.length} build${planned.length === 1 ? "" : "s"}, ${input.concurrency} at a time`
       );

@@ -591,7 +591,11 @@ builds, two judges review what each run published.
   (a commit from before the keyed door), stops the suite before any setup.
   Each side first builds one uncounted run, repeat 0, so neither side's
   measured runs pay its cold start; it is kept in `runs/` and left out of the
-  scorecard, and a warm-up that couldn't run, twice, stops the suite. Runs
+  scorecard, and a warm-up that couldn't run, twice, stops the suite. So a
+  suite starts more builds than it scores: one warm-up per side, of the first
+  task the side runs with the first builder, and a second try of every `infra`
+  run, a warm-up's included. Neither can be skipped, so budget each builder's
+  model provider for them. Runs
   alternate sides, and which side goes first alternates by repeat. Tasks,
   fixtures and checks come from this checkout for both sides, so they're
   graded alike.
@@ -641,9 +645,9 @@ builds, two judges review what each run published.
   builder throttled by its siblings would spend turns on it or give up, which
   the eval isn't measuring. So each side's runner starts its server with
   `PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE` raised to 6,000, which the
-  supervisor hands the server only when it was started with it; a base from
-  before that keeps the default. A grading call that limit refuses anyway,
-  `patchy dev`'s start included, is `infra`. A check can also run an agent tool
+  supervisor hands the server only when it was started with it, so the limit
+  doesn't trip in a run; a base from before that keeps the default, and an
+  ordinary dev instance keeps 60. A check can also run an agent tool
   through `patchy dev agent` in the published source, as its builder would,
   its calls in one command that starts `patchy dev` once and stops it after,
   and read a step's model calls: Patchy's journal for the run's company, each
@@ -744,7 +748,14 @@ a row words it didn't change; a patch that rewrites a request before deciding
 it loses its tag and reads as never reaching the model; a row that is itself
 a button, or a batch button in a section with one waiting row, can read as a
 per-row control; a required standalone checkbox on the add form isn't ticked;
-and the fake's record grows for the instance's life and is read on each poll.
+a build that decides urgency by a yes-or-no it never shows passes the show
+check when the two requests' teams already differ; a comparison whose base is
+an earlier commit of this branch loses that side's receipts, since the key
+mark's format changed (a base on `main` is from before this, where model tasks
+don't run, or after it); a run tells its Bedrock roles from another run's only
+by their access key ids, which the seeder gives all runs alike, though neither
+task uses Bedrock; and the fake's record grows for the instance's life and is
+read on each poll.
 The tasks' header comments keep the same lists.
 
 Flags: `--base <ref>` or `--only-head`, `--tasks` (comma-separated ids; every

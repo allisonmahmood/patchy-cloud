@@ -16,7 +16,6 @@ import {
   triageArgs,
   triageTool
 } from "./models.js";
-import { INSTANCE_LIMITED } from "../grade.js";
 
 /**
  * Two requests, `via`'s own (`d` for `patchy dev`, `p` for the published patch), each picking a
@@ -75,10 +74,6 @@ const triaged = async (
   const calls = requests.map((request) => triageArgs(tool.args, request.words));
   const answered: Array<unknown> = [];
   for (const [index, answer] of (await callAll(tool, calls)).entries()) {
-    if (!answer.ok && answer.code === INSTANCE_LIMITED)
-      throw new GraderTrouble({
-        what: `The instance's own limit on calls from one address refused the check's call to ${tool.name}: ${answer.message.split("\n")[0]}`
-      });
     if (!answer.ok && unarguable(answer))
       throw new GraderTrouble({
         what: `The check couldn't drive ${tool.name}: it refused ${JSON.stringify(Object.keys(calls[index]!))} as arguments (${answer.message.split("\n")[0]}).`
@@ -133,6 +128,11 @@ const triaged = async (
  * - A label that renames an option to an unrelated word, or a key whose words are too short to
  *   match, fails the check that the answer carries each decision; so does a question asked but
  *   not answered, and two calls asking under one question name count as one question.
+ * - A tool that decides urgency by a yes-or-no it never returns passes when the two requests'
+ *   teams already differ.
+ * - A comparison whose base is an earlier commit of this branch loses that side's receipts, the key
+ *   mark's format having changed; and a run tells its Bedrock roles from another run's only by
+ *   their access key ids, which the seeder gives all runs alike. Neither task uses Bedrock.
  */
 export default {
   id: "triage-one",
