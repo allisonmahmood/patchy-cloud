@@ -343,10 +343,25 @@ it.live(
         operatingLimits: { "execution.process.rss": 536870912 },
         configRevision: { deploymentRevision: "limits", overrideRevision: "8" }
       });
+      // A process keeps the limit it started with, so the next one shows which override won.
+      yield* provider
+        .bind(task.taskId, {
+          companyId: "company",
+          bindingEpoch: 1,
+          bundle: {
+            companyId: "company",
+            patchId: "patch",
+            versionId: "version-next",
+            bundle: source,
+            sha256: createHash("sha256").update(source).digest("hex")
+          }
+        })
+        .pipe(Effect.ignore);
       const report = yield* Effect.gen(function* () {
         while (true) {
           const stats = yield* provider.stats(task.taskId, { bindingEpoch: 1 });
-          if (stats.reports[0] !== undefined) return stats.reports[0];
+          const next = stats.reports.find((entry) => entry.binding.versionId === "version-next");
+          if (next !== undefined) return next;
           yield* Effect.sleep("20 millis");
         }
       }).pipe(Effect.timeout("5 seconds"));

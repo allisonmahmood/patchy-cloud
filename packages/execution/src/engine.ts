@@ -12,6 +12,17 @@ const decodeBundle = Schema.decodeUnknownEffect(GuestProtocol.Bundle, strict);
 const decodeInvoke = Schema.decodeUnknownEffect(GuestProtocol.Invoke, strict);
 const decodeBindReply = Schema.decodeUnknownEffect(GuestProtocol.BindReply, strict);
 const decodeInvokeReply = Schema.decodeUnknownEffect(GuestProtocol.InvokeReply, strict);
+const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+
+/** Why a reply whose head arrived failed: the connection broke while its body was read. */
+export class ReplyBrokeOff extends Schema.TaggedError<ReplyBrokeOff>()("ReplyBrokeOff", {
+  cause: Schema.Defect()
+}) {
+  override get message() {
+    return "The process's reply broke off after its head.";
+  }
+}
+export const isReplyBrokeOff = Schema.is(ReplyBrokeOff);
 
 /**
  * Wraps each request the engine sends, from the moment the prepared request is handed to the
@@ -45,7 +56,19 @@ export const make = Effect.fn("ExecutionEngine.make")(function* (options: {
               (cause) => new Executor.ExecutionError({ operation, reason: "transport", cause })
             )
           );
-        const value = yield* response.json.pipe(
+        // A reply that breaks off mid-body is a lost connection, as one never answered is; one
+        // that arrived whole but isn't JSON is a protocol failure.
+        const text = yield* response.text.pipe(
+          Effect.mapError(
+            (cause) =>
+              new Executor.ExecutionError({
+                operation,
+                reason: "transport",
+                cause: new ReplyBrokeOff({ cause })
+              })
+          )
+        );
+        const value = yield* decodeJson(text).pipe(
           Effect.mapError(
             (cause) => new Executor.ExecutionError({ operation, reason: "protocol", cause })
           )
