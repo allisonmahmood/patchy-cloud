@@ -180,7 +180,7 @@ Host-wide limits cannot have company overrides. Per-company admission counters r
 | `company.admission.rate` | operating | 100 | calls/second | company | Company tier 1 operations and tier 2 calls per host replica, worker agents' calls included; excludes public me, callbacks and re-runs | `limit_exceeded` | Yes | deployment |
 | `company.admission.burst` | operating | 200 | calls | company | Company admission burst per host replica | `limit_exceeded` | Yes | deployment |
 | `execution.management.bodyBytes` | operating | 16777216 | bytes | host | Serialized private management request, including pushed bundle source | `too_large` | No | deployment |
-| `execution.process.rss` | operating | 536870912 | bytes | patch | Process RSS at termination; memory configured in MiB | None | Yes | deployment |
+| `execution.process.rss` | operating | 536870912 | bytes | patch | Process RSS at termination; memory configured in whole MiB, 256 MiB to 2 GiB; V8's heap is capped 192 MiB below it | None | Yes | deployment |
 | `execution.breaker.kills` | operating | 3 | kills | patch | Kills across all versions of one patch within the breaker window | `patch_paused` | Yes | deployment |
 | `execution.breaker.window` | operating | 600000 | milliseconds | patch | Window counting process kills; breaker is off in dev | None | Yes | deployment |
 | `execution.breaker.pause` | operating | 600000 | milliseconds | patch | Pause after repeated kills; a publish clears it | `patch_paused` | Yes | deployment |
@@ -266,7 +266,7 @@ At a caller deadline, effects are fenced and cancellation begins. It does not pr
 
 ## Runaway code and residency
 
-The execution supervisor probes and samples process CPU/RSS every 250 ms while a process loads or serves a call, and an idle one once its last good probe is a second old. It kills a process still running at its caller deadline plus 1000 ms, after 6000 ms without a successful probe, or at 536870912 bytes RSS. Every in-flight attempt is reported to the host for commit-outcome classification; a kill alone never establishes rollback.
+The execution supervisor probes and samples process CPU/RSS every 250 ms while a process loads or serves a call, and an idle one once its last good probe is a second old. It kills a process still running at its caller deadline plus 1000 ms, after 6000 ms without a successful probe, or at 536870912 bytes RSS. V8's old generation is capped 192 MiB below that line, and a process V8 aborts for heap ends as memory too. Every in-flight attempt is reported to the host for commit-outcome classification; a kill alone never establishes rollback.
 
 Residency permits 12 loaded version processes and 1610612736 bytes aggregate RSS, including the supervisor, bundles, reports and overlapping versions. Enforcement continues while processes are loaded. Memory pressure evicts the largest idle process first; otherwise the oldest idle process goes first. If none is idle, new work receives busy. Processes idle for 600000 ms are reaped.
 
