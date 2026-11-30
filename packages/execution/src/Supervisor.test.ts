@@ -36,6 +36,13 @@ export default { async fetch(request, env, ctx) {
       await ctx.props.callbacks.call({ op: "tick", args: {} });
     }
   }
+  if (input.handler === "demo.heap") {
+    while (true) {
+      const rows = new Array(10000);
+      for (let j = 0; j < 10000; j++) rows[j] = { j };
+      memory.push(rows);
+    }
+  }
   if (input.handler === "demo.callback") return Response.json(await ctx.props.callbacks.call({ op: "hold", args: {} }));
   if (input.handler === "demo.fanOut") {
     if (input.args.after) await new Promise((resolve) => setTimeout(resolve, input.args.after));
@@ -860,6 +867,381 @@ it.live(
           limitId: "execution.process.rss",
           value: 536_870_912,
           peak: report.peakRssBytes
+        })
+      );
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
+  "reports a JavaScript heap that outgrows V8's cap as memory, as the RSS kill is",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      // The smallest limit, a 64 MiB heap, so V8 gives up long before a stall kill could land.
+      const limit = 256 * 1024 ** 2;
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: {
+          ...largeAggregate,
+          // V8 aborts within a second; no RSS sample lands between the abort and the report.
+          "execution.probe.interval": 2_000,
+          "execution.process.rss": limit
+        }
+      });
+      const loaded = yield* bind(supervisor, "ver_heap");
+      // The call's own transport failure reads the abort before any watchdog tick.
+      const result = yield* supervisor
+        .invoke(invocation(loaded, host.url, "heap", { deadline: Date.now() + 30_000 }))
+        .pipe(Effect.result);
+      expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "process_killed" } });
+      const report = yield* reportFor(supervisor, loaded.processGeneration!);
+      expect(report.cause).toBe("memory");
+      expect(report.invocations).toEqual([
+        expect.objectContaining({ processGeneration: loaded.processGeneration })
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
+  "reports a bundle whose initializer outgrows V8's heap cap as memory",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: {
+          ...largeAggregate,
+          // The bind's own failure reads the abort; no watchdog tick lands first.
+          "execution.probe.interval": 2_000,
+          "execution.process.rss": 256 * 1024 ** 2
+        }
+      });
+      const code = `const held = [];
+while (true) {
+  const rows = new Array(10000);
+  for (let j = 0; j < 10000; j++) rows[j] = { j };
+  held.push(rows);
+}
+export default { async fetch() { return Response.json({ ok: true, handlers: {} }); } };`;
+      const result = yield* bind(supervisor, "ver_init_heap", code).pipe(Effect.result);
+      expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "process_killed" } });
+      const stats = yield* statsWhen(supervisor, (stats) => stats.reports.length > 0);
+      expect(stats.reports).toEqual([expect.objectContaining({ cause: "memory" })]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+/** The V8 heap cap a resident's workerd runs under, read from the config its command line names. */
+const capOf = Effect.fnUntraced(function* (
+  supervisor: Supervisor.Supervisor["Service"],
+  bound: Management.BindReply
+) {
+  const pid = (yield* supervisor.stats({ bindingEpoch: 1 })).processes.find(
+    (process) => process.processGeneration === bound.processGeneration
+  )!.pid;
+  return yield* Effect.promise(async () => {
+    const args = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0");
+    const config = await readFile(
+      args.find((arg) => arg.endsWith("config.capnp"))!,
+      "utf8"
+    );
+    return Number(/--max-old-space-size=(\d+)/.exec(config)?.[1]);
+  });
+});
+
+it.live.skipIf(process.platform !== "linux")(
+  "keeps a process on the RSS limit it started with when an override moves the limit",
+  () =>
+    Effect.gen(function* () {
+      // Holds each call a while, so a growing process is sampled while its call is in flight.
+      const host = yield* listener((_request, response) => {
+        setTimeout(() => {
+          response.setHeader("content-type", "application/json");
+          response.end(JSON.stringify({ ok: true, value: "held" }));
+        }, 1_500);
+      });
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
+      });
+      const first = yield* bind(supervisor, "ver_limit");
+      expect(yield* capOf(supervisor, first)).toBe(320);
+      // The override arrives while the process lives: the bind returns it, on its own limit.
+      const rebound = yield* supervisor.bind({
+        companyId: "com_supervisor",
+        bindingEpoch: 1,
+        bundle: bundle("ver_limit"),
+        operatingLimits: { "execution.process.rss": 768 * 1024 ** 2 },
+        configRevision: { deploymentRevision: "override", overrideRevision: "1" }
+      });
+      expect(rebound.processGeneration).toBe(first.processGeneration);
+      expect(yield* capOf(supervisor, first)).toBe(320);
+      // 600 MiB of buffers passes its own 512 MiB line, though not the new 768 MiB one.
+      const grow = { args: { bytes: 600 * 1024 ** 2 }, deadline: Date.now() + 30_000 };
+      expect(
+        yield* supervisor.invoke(invocation(first, host.url, "growAndHold", grow)).pipe(Effect.flip)
+      ).toMatchObject({ reason: "process_killed" });
+      const report = yield* reportFor(supervisor, first.processGeneration!);
+      expect(report.cause).toBe("memory");
+      expect(report.event.limits).toContainEqual(
+        expect.objectContaining({ limitId: "execution.process.rss", value: 512 * 1024 ** 2 })
+      );
+      // Its replacement starts under the new limit, where the same growth fits.
+      const second = yield* bind(supervisor, "ver_limit");
+      expect(second.processGeneration).not.toBe(first.processGeneration);
+      expect(yield* capOf(supervisor, second)).toBe(576);
+      expect(
+        yield* supervisor.invoke(
+          invocation(second, host.url, "growAndHold", { ...grow, deadline: Date.now() + 30_000 })
+        )
+      ).toMatchObject({ outcome: "returned", reply: { ok: true, value: "held" } });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  60_000
+);
+
+it.live(
+  "fails a call whose reply breaks off after its head as process_killed when the heap ran out",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      // The reply head arrives at once and its body breaks off once the process is gone, as when
+      // a process dies mid-reply: the body read fails as protocol, before V8's line is read.
+      const workers = (yield* WorkerHttp.WorkerHttp).pipe(
+        HttpClient.transform((response, request) =>
+          new URL(request.url).pathname !== "/invoke"
+            ? response
+            : Effect.gen(function* () {
+                const gone = Promise.withResolvers<void>();
+                yield* Effect.forkDetach(
+                  response.pipe(Effect.exit, Effect.andThen(Effect.sync(() => gone.resolve())))
+                );
+                const body = new ReadableStream<Uint8Array>({
+                  async pull() {
+                    await gone.promise;
+                    throw new Error("The connection closed mid-reply.");
+                  }
+                });
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(body, {
+                    status: 200,
+                    headers: { "content-type": "application/json" }
+                  })
+                );
+              })
+        )
+      );
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: {
+          ...largeAggregate,
+          "execution.probe.interval": 2_000,
+          "execution.process.rss": 256 * 1024 ** 2
+        }
+      }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
+      const loaded = yield* bind(supervisor, "ver_heap_truncated");
+      const result = yield* supervisor
+        .invoke(invocation(loaded, host.url, "heap", { deadline: Date.now() + 30_000 }))
+        .pipe(Effect.result);
+      expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "process_killed" } });
+      const report = yield* reportFor(supervisor, loaded.processGeneration!);
+      expect(report.cause).toBe("memory");
+      expect(report.invocations).toEqual([
+        expect.objectContaining({ processGeneration: loaded.processGeneration })
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
+  "fails a call whose reply arrives but breaks its schema as protocol, without waiting",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const workers = (yield* WorkerHttp.WorkerHttp).pipe(
+        HttpClient.transform((response, request) =>
+          new URL(request.url).pathname !== "/invoke"
+            ? response
+            : Effect.map(response, () =>
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({ outcome: "not an outcome" }, { status: 200 })
+                )
+              )
+        )
+      );
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
+      }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
+      const loaded = yield* bind(supervisor, "ver_bad_reply");
+      const started = Date.now();
+      expect(
+        yield* supervisor.invoke(invocation(loaded, host.url)).pipe(Effect.flip)
+      ).toMatchObject({ reason: "protocol" });
+      // A healthy process's output never closes, so no heap check waits for it.
+      expect(Date.now() - started).toBeLessThan(500);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
+  "retires the attempt of a reply that breaks off on a process that stays healthy",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      // The guest answers in full; its reply's body breaks off on the way, the process unharmed.
+      const workers = (yield* WorkerHttp.WorkerHttp).pipe(
+        HttpClient.transform((response, request) =>
+          new URL(request.url).pathname !== "/invoke"
+            ? response
+            : Effect.map(response, () =>
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    new ReadableStream<Uint8Array>({
+                      pull() {
+                        throw new Error("The connection closed mid-reply.");
+                      }
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } }
+                  )
+                )
+              )
+        )
+      );
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
+      }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
+      const loaded = yield* bind(supervisor, "ver_cut_reply");
+      expect(
+        yield* supervisor
+          .invoke(invocation(loaded, host.url, "reply", { deadline: Date.now() + 1_500 }))
+          .pipe(Effect.flip)
+      ).toMatchObject({ reason: "transport" });
+      // The loader had settled the attempt, so nothing holds it for a deadline kill.
+      expect((yield* supervisor.stats({ bindingEpoch: 1 })).processes).toEqual([
+        expect.objectContaining({
+          processGeneration: loaded.processGeneration,
+          activeInvocations: 0
+        })
+      ]);
+      yield* Effect.sleep(2_500);
+      const stats = yield* supervisor.stats({ bindingEpoch: 1 });
+      expect(stats.reports).toEqual([]);
+      expect(stats.processes).toEqual([
+        expect.objectContaining({ processGeneration: loaded.processGeneration })
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live(
+  "doesn't kill a healthy process for the deadline of a reply that broke off just after it",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const deadline = Date.now() + 2_000;
+      // The reply's head arrives in time; its body breaks off 200 ms past the deadline, so the
+      // heap check's one-second wait outlasts the deadline's one-second kill grace.
+      const workers = (yield* WorkerHttp.WorkerHttp).pipe(
+        HttpClient.transform((response, request) =>
+          new URL(request.url).pathname !== "/invoke"
+            ? response
+            : Effect.map(response, () =>
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(
+                    new ReadableStream<Uint8Array>({
+                      async pull() {
+                        await new Promise((resolve) =>
+                          setTimeout(resolve, Math.max(0, deadline + 200 - Date.now()))
+                        );
+                        throw new Error("The connection closed mid-reply.");
+                      }
+                    }),
+                    { status: 200, headers: { "content-type": "application/json" } }
+                  )
+                )
+              )
+        )
+      );
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 }
+      }).pipe(Effect.provideService(WorkerHttp.WorkerHttp, workers));
+      const loaded = yield* bind(supervisor, "ver_late_cut_reply");
+      expect(
+        yield* supervisor
+          .invoke(invocation(loaded, host.url, "reply", { deadline }))
+          .pipe(Effect.flip)
+      ).toMatchObject({ reason: "transport" });
+      yield* Effect.sleep(500);
+      const stats = yield* supervisor.stats({ bindingEpoch: 1 });
+      expect(stats.reports).toEqual([]);
+      expect(stats.processes).toEqual([
+        expect.objectContaining({ processGeneration: loaded.processGeneration })
+      ]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide([FetchHttpClient.layer, WorkerHttp.layer, NodeCryptography.layer])
+    ),
+  45_000
+);
+
+it.live.skipIf(process.platform !== "linux")(
+  "reports the revision an adopted standby's limit came from, not a later one",
+  () =>
+    Effect.gen(function* () {
+      const host = yield* listener(idleHost);
+      const supervisor = yield* Supervisor.make({
+        callbackUrls: [host.url],
+        operatingLimits: { ...largeAggregate, "execution.probe.interval": 25 },
+        standby: true
+      });
+      const [standby] = yield* childrenWhen((pids) => pids.size === 1);
+      // An unrelated override moves the revision, not the RSS limit, so the standby is adopted.
+      yield* supervisor.bind({
+        companyId: "com_supervisor",
+        bindingEpoch: 1,
+        operatingLimits: { "execution.process.idle": 1_000 },
+        configRevision: { deploymentRevision: "override", overrideRevision: "2" }
+      });
+      const loaded = yield* bind(supervisor, "ver_adopted");
+      expect((yield* supervisor.stats({ bindingEpoch: 1 })).processes).toEqual([
+        expect.objectContaining({ pid: standby })
+      ]);
+      const report = yield* reportFor(supervisor, loaded.processGeneration!);
+      expect(report.cause).toBe("idle");
+      expect(report.event.limits).toContainEqual(
+        expect.objectContaining({
+          limitId: "execution.process.rss",
+          value: registry["execution.process.rss"].default,
+          configRevision: expect.objectContaining({ overrideRevision: "0" })
         })
       );
     }).pipe(
@@ -1744,8 +2126,8 @@ it.live("counts the runtime's own fetches at once, unless a count is given", () 
   )
 );
 
-it("reads the runtime's fetches at once as Bun 1.4.4 does, and none under Node", () => {
-  // Measured: the fetches Bun 1.4.4 runs at once under each value.
+it("reads the runtime's fetches at once as Bun 1.4.5 does, and none under Node", () => {
+  // Measured: the fetches Bun 1.4.5 runs at once under each value, as 1.4.4 did.
   const measured: Record<string, number> = {
     "": 256,
     "2": 2,
@@ -1775,11 +2157,11 @@ it("reads the runtime's fetches at once as Bun 1.4.4 does, and none under Node",
     "2a": 256
   };
   for (const [setting, fetches] of Object.entries(measured))
-    expect([setting, Supervisor.runtimeFetches({ bun: "1.4.4", setting })]).toEqual([
+    expect([setting, Supervisor.runtimeFetches({ bun: "1.4.5", setting })]).toEqual([
       setting,
       fetches
     ]);
-  expect(Supervisor.runtimeFetches({ bun: "1.4.4", setting: undefined })).toBe(256);
+  expect(Supervisor.runtimeFetches({ bun: "1.4.5", setting: undefined })).toBe(256);
   expect(Supervisor.runtimeFetches({ bun: undefined, setting: "2" })).toBe(
     Number.POSITIVE_INFINITY
   );
