@@ -86,12 +86,12 @@ const named = (prefix: string, names: string) =>
     .split(/\s+/)
     .map((name) => `${prefix}:${name}`);
 
-// workerd's other built-in modules: every name the 1.20260924.1 and 1.20261112.1 binaries embed
-// under the prefixes a JavaScript Worker's registry holds. Of the internal: names only
-// unsafe-eval is registered for JavaScript; the rest belong to workerd's Python runtime and are
-// left out. Most never load for a guest; they are here because their arrival matters. A finite
-// list notices only the names it holds, so an engine move checks the new release's registry
-// against it.
+// workerd's other built-in modules: every name the 1.20260924.1, 1.20261112.1 and 1.20261128.1
+// binaries embed under the prefixes a JavaScript Worker's registry holds. Of the internal:
+// names only unsafe-eval is registered for JavaScript; the rest belong to workerd's Python
+// runtime and are left out. Most never load for a guest; they are here because their arrival
+// matters. A finite list notices only the names it holds, so an engine move checks the new
+// release's registry against it.
 const workerdBuiltins = [
   "internal:unsafe-eval",
   ...named(
@@ -116,19 +116,21 @@ const workerdBuiltins = [
     async_hooks buffer constants crypto crypto_cipher crypto_dh crypto_hash crypto_hkdf crypto_keys
     crypto_pbkdf2 crypto_random crypto_scrypt crypto_sign crypto_spkac crypto_util crypto_x509
     debuglog diagnostics_channel dns events inspector internal_assert internal_assertionerror
-    internal_buffer internal_comparisons internal_diffs internal_dns internal_dns_client
-    internal_dns_constants internal_dns_promises internal_errors internal_fs internal_fs_callback
-    internal_fs_constants internal_fs_glob internal_fs_promises internal_fs_stdio
-    internal_fs_streams internal_fs_sync internal_fs_utils internal_http internal_http2_constants
-    internal_http_agent internal_http_client internal_http_constants internal_http_incoming
-    internal_http_outgoing internal_https_agent internal_http_server internal_https_server
-    internal_http_util internal_inspect internal_inspector internal_mime internal_module
-    internal_net internal_os_constants internal_path internal_process internal_querystring
-    internal_readline internal_readline_promises internal_stringdecoder internal_timers
-    internal_timers_global_override internal_timers_promises internal_tls internal_tls_common
-    internal_tls_constants internal_tls_jsstream internal_tls_wrap internal_types internal_url
-    internal_utils internal_uv internal_zlib internal_zlib_base internal_zlib_constants
-    legacy_process legacy_url mock module process public_process sqlite streams_add_abort_signal
+    internal_buffer internal_comparisons internal_console internal_diffs internal_dns
+    internal_dns_client internal_dns_constants internal_dns_promises internal_errors internal_fs
+    internal_fs_callback internal_fs_constants internal_fs_glob internal_fs_promises
+    internal_fs_stdio internal_fs_streams internal_fs_sync internal_fs_utils internal_glob_pattern
+    internal_http internal_http2_constants internal_http_agent internal_http_client
+    internal_http_constants internal_http_incoming internal_http_outgoing internal_https_agent
+    internal_http_server internal_https_server internal_http_util internal_inspect
+    internal_inspector internal_mime internal_module internal_net internal_net_ip
+    internal_os_constants internal_path internal_process internal_process_stdio
+    internal_querystring internal_readline internal_readline_promises internal_stringdecoder
+    internal_timers internal_timers_global_override internal_timers_promises internal_tls
+    internal_tls_common internal_tls_constants internal_tls_jsstream internal_tls_wrap
+    internal_types internal_url internal_util_diff internal_utils internal_uv internal_zlib
+    internal_zlib_base internal_zlib_constants legacy_process legacy_url mock module process
+    process_exports public_process sqlite streams_add_abort_signal
     streams_compose streams_destroy streams_duplex streams_end_of_stream streams_legacy
     streams_pipeline streams_promises streams_readable streams_state streams_transform
     streams_util streams_writable timers url util validators zlib`

@@ -89,7 +89,7 @@
     "@patchy/runtime": "workspace:*",
     "@patchy/sql": "workspace:*",
     "effect": "catalog:",
-    "workerd": "1.20261112.1"
+    "workerd": "1.20261128.1"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
