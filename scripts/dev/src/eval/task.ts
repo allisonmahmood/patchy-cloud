@@ -174,12 +174,16 @@ export interface CheckContext {
   /** `person`'s agent, for a person the check names in its `agents`. */
   readonly agent: (person: string) => Agent;
   /**
-   * Calls one of the published repo's agent tools through `patchy dev agent`, as its builder's
-   * agent would while building: in the run's sandbox, in the published source the grader pulled,
-   * `patchy dev` started, the tool called as the run's publisher, and dev stopped, in one
-   * command. Its answer, or the refusal `patchy dev agent` printed. A single-file page has none.
+   * Calls one of the published repo's agent tools through `patchy dev agent` once for each of
+   * `calls`, in order, as its builder's agent would while building: in the run's sandbox, in the
+   * published source the grader pulled, `patchy dev` started once, each call made as the run's
+   * publisher, and dev stopped, in one command. Each call's answer, or the refusal `patchy dev
+   * agent` printed for it. A single-file page has none.
    */
-  readonly devAgent: (tool: string, args: Readonly<Record<string, unknown>>) => Promise<AgentCall>;
+  readonly devAgent: (
+    tool: string,
+    calls: ReadonlyArray<Readonly<Record<string, unknown>>>
+  ) => Promise<ReadonlyArray<AgentCall>>;
   /**
    * The model calls the run's company made from `since` as Patchy's journal keeps them, and the
    * requests carrying one of `tags` (`[fake:tag=<tag>]` in a request's words) that reached the fake

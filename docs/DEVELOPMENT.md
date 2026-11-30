@@ -635,9 +635,13 @@ builds, two judges review what each run published.
   during grading, and the task's own checks run as the run's people. Desktop
   and phone screenshots are kept. Grading's own commands run in the sandbox
   with the run's HOME and network alone, never a harness's variables or
-  credentials, since they run the builder's code. A check can also run an
-  agent tool through `patchy dev agent` in the published source, as its
-  builder would, in one command that starts `patchy dev` and stops it after,
+  credentials, since they run the builder's code. Every run on a side reaches
+  its instance from one address, so builds and grading share that address's
+  protected API budget, 60 attempts a minute; past it the CLI is refused
+  `rate_limited`, and a run graded or set up then is `infra`. Keep
+  `--concurrency` low enough for it. A check can also run an agent tool
+  through `patchy dev agent` in the published source, as its builder would,
+  its calls in one command that starts `patchy dev` once and stops it after,
   and read a step's model calls: Patchy's journal for the run's company, each
   call with the handler call it was made in, and the fake provider's own
   record of the requests that came with the run's own provider keys (each

@@ -50,6 +50,7 @@ import {
 import {
   checkResult,
   devAnswer,
+  devCalls,
   NeverStopped,
   pastDeadline,
   pickTarget,
@@ -1612,6 +1613,38 @@ describe("the model-role tasks", () => {
     expect(carries("Shown below", "low")).toBe(false);
     expect(carries("Account settings", "account_access")).toBe(false);
     expect(carries('{"team":"technical"}', "billing")).toBe(false);
+  });
+
+  it("reads each call's answer out of one `patchy dev` session", () => {
+    const answered = line({ result: { team: "billing" }, version: 2 });
+    const refused = line({ ok: false, error: "Rate limited.", code: "source_rate_limited" });
+    const stdout = [
+      "@@call 0 0",
+      "@@stdout",
+      answered,
+      "",
+      "@@stderr",
+      "",
+      "@@end",
+      "@@call 1 2",
+      "@@stdout",
+      "",
+      "@@stderr",
+      refused,
+      "",
+      "@@end",
+      ""
+    ].join("\n");
+    expect(devCalls({ exitCode: 0, stdout, stderr: "" }, 3)).toEqual([
+      { ok: true, result: { team: "billing" } },
+      { ok: false, code: "source_rate_limited", message: "Rate limited." },
+      { ok: false, code: "not_run", message: "`patchy dev agent` never answered this call." }
+    ]);
+    expect(
+      devCalls({ exitCode: 90, stdout: "", stderr: "no patchy.json here\n" }, 2).map(
+        (each) => !each.ok && each.code
+      )
+    ).toEqual(["dev_not_started", "dev_not_started"]);
   });
 
   it("reads what `patchy dev agent` answered, refused or couldn't start", () => {

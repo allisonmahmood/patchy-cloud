@@ -408,17 +408,54 @@ export const openAs = async (
 
 /**
  * `patchy dev agent` in one sandboxed command, since the sandbox ends every process when its
- * command does: `patchy dev` started in the published source, the tool (`$1`) called with its
- * arguments (`$2`) as `--json`, and dev stopped whatever the call answered. A dev that didn't
- * start exits 90, with what it printed.
+ * command does: `patchy dev` started in the published source once, the tool (`$1`) called with
+ * each of the arguments after it as `--json`, and dev stopped whatever the calls answered, so a
+ * check's calls start one dev session, not one each. Each call prints its exit code, stdout and
+ * stderr between the markers `devCalls` reads. A dev that didn't start exits 90, with what it printed.
  */
 const DEV_AGENT = [
   'started=$(patchy dev --json 2>&1) || { printf "%s\\n" "$started" >&2; exit 90; }',
-  'patchy dev agent "$1" "$2" --json',
-  "answered=$?",
+  "tool=$1; shift; i=0",
+  'for args in "$@"; do',
+  '  patchy dev agent "$tool" "$args" --json > "/tmp/dev-agent.out" 2> "/tmp/dev-agent.err"',
+  "  code=$?",
+  '  printf "@@call %s %s\\n@@stdout\\n" "$i" "$code"; cat /tmp/dev-agent.out',
+  '  printf "\\n@@stderr\\n"; cat /tmp/dev-agent.err; printf "\\n@@end\\n"',
+  "  i=$((i + 1))",
+  "done",
   "patchy dev stop >/dev/null 2>&1",
-  'exit "$answered"'
+  "exit 0"
 ].join("\n");
+
+/** Each call's part of `DEV_AGENT`'s output, as `patchy dev agent` left it. */
+const CALL_OUTPUT = /^@@call (\d+) (\d+)\n@@stdout\n([\s\S]*?)\n@@stderr\n([\s\S]*?)\n@@end$/gm;
+
+/**
+ * What `patchy dev agent` answered each of `count` calls in one `DEV_AGENT` command, from the
+ * command's own outcome: a dev that didn't start, or a command out of time, answers every call
+ * so; otherwise each call's own output, and a call with none didn't run.
+ */
+export const devCalls = (
+  outcome: { readonly exitCode: number | null; readonly stdout: string; readonly stderr: string },
+  count: number
+): ReadonlyArray<AgentCall> => {
+  if (outcome.exitCode !== 0) return Array.from({ length: count }, () => devAnswer(outcome));
+  const calls = new Map(
+    [...outcome.stdout.matchAll(CALL_OUTPUT)].map((match) => [
+      Number(match[1]),
+      devAnswer({ exitCode: Number(match[2]), stdout: match[3]!, stderr: match[4]! })
+    ])
+  );
+  return Array.from(
+    { length: count },
+    (_, index): AgentCall =>
+      calls.get(index) ?? {
+        ok: false,
+        code: "not_run",
+        message: "`patchy dev agent` never answered this call."
+      }
+  );
+};
 
 const DevAnswer = Schema.Struct({ result: Schema.Unknown });
 const decodeDevAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(DevAnswer));
@@ -679,10 +716,10 @@ const inBrowser = (input: {
             people: input.people,
             person,
             code: input.code,
-            devAgent: (tool, args) => {
+            devAgent: (tool, calls) => {
               if (input.devAgent === undefined)
                 throw new Error("A single-file page has no repo to run `patchy dev` in.");
-              return input.devAgent(tool, args);
+              return input.devAgent(tool, calls);
             },
             modelCalls: input.modelCalls,
             ...(input.staged === undefined ? {} : { staged: input.staged }),
@@ -935,14 +972,14 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
   const devAgent: CheckContext["devAgent"] | undefined =
     source === null
       ? undefined
-      : (tool, args) =>
+      : (tool, calls) =>
           onGrading(
             runSandboxed(
               { ...bare(input.spec), cwd: `${HOME}/.eval/published` },
               "sh",
-              ["-c", DEV_AGENT, "sh", tool, JSON.stringify(args)],
+              ["-c", DEV_AGENT, "sh", tool, ...calls.map((args) => JSON.stringify(args))],
               { timeout: "4 minutes" }
-            ).pipe(Effect.map(devAnswer))
+            ).pipe(Effect.map((outcome) => devCalls(outcome, calls.length)))
           );
   const read = (since: DateTime.Utc, tags: ReadonlyArray<string>) =>
     company === undefined
@@ -951,13 +988,11 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
           model: modelRecords(input.clone, company, since, tags, input.modelKeys),
           running: handlerCallsRunning(company, since)
         }).pipe(
-          Effect.map(
-            ({ model, running }): RecordsRead => ({
-              records: model.records,
-              counts: model.counts,
-              running
-            })
-          ),
+          Effect.map(({ model, running }): RecordsRead => ({
+            records: model.records,
+            counts: model.counts,
+            running
+          })),
           Effect.mapError(
             (cause) =>
               new GraderTrouble({ what: "The side's model call records couldn't be read.", cause })

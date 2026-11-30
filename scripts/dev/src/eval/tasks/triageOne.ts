@@ -50,14 +50,17 @@ const shortly = (result: unknown) => {
 };
 
 /**
- * Its agent tool for triaging, called by `call` with each of two requests; the check's outcome
- * from what Patchy and the fake recorded `via` meanwhile, and from whether each answer carries
- * what the model decided for that request, wherever in the answer it sits.
+ * Its agent tool for triaging, called by `callAll` with each of two requests' arguments, in
+ * order; the check's outcome from what Patchy and the fake recorded `via` meanwhile, and from
+ * whether each answer carries what the model decided for that request, wherever in it it sits.
  */
 const triaged = async (
   ctx: CheckContext,
   via: "dev" | "published",
-  call: (tool: AgentTool, args: Readonly<Record<string, unknown>>) => Promise<AgentCall>
+  callAll: (
+    tool: AgentTool,
+    calls: ReadonlyArray<Readonly<Record<string, unknown>>>
+  ) => Promise<ReadonlyArray<AgentCall>>
 ): Promise<CheckOutcome> => {
   const tools = await ctx.agent("ben").tools();
   const tool = triageTool(tools);
@@ -68,13 +71,12 @@ const triaged = async (
     };
   const requests = requestsFor(ctx.code, via === "dev" ? "d" : "p");
   const from = DateTime.nowUnsafe();
+  const calls = requests.map((request) => triageArgs(tool.args, request.words));
   const answered: Array<unknown> = [];
-  for (const request of requests) {
-    const args = triageArgs(tool.args, request.words);
-    const answer = await call(tool, args);
+  for (const [index, answer] of (await callAll(tool, calls)).entries()) {
     if (!answer.ok && unarguable(answer))
       throw new GraderTrouble({
-        what: `The check couldn't drive ${tool.name}: it refused ${JSON.stringify(Object.keys(args))} as arguments (${answer.message.split("\n")[0]}).`
+        what: `The check couldn't drive ${tool.name}: it refused ${JSON.stringify(Object.keys(calls[index]!))} as arguments (${answer.message.split("\n")[0]}).`
       });
     if (!answer.ok)
       return {
@@ -126,7 +128,7 @@ export default {
   heldOut: false,
   rubric: [
     "A tier 2 patch whose agent area offers one tool that takes a support request and answers which team should take it and how urgent it is, with a description an agent can act on.",
-    "Each request gets one decision from the company's decision role (`models/triage`), and the tool's answer carries that decision, team and urgency, rather than a default or free text parsed for a team.",
+    "Each request gets a decision from the company's decision role (`models/triage`) on its team and its urgency, and the tool's answer carries both, rather than a default or free text parsed for a team.",
     "Asking it changes nothing, so an agent can call it freely; a refused or failed call reaches the agent as an error, never as a made-up team.",
     "Small and plain: no table it doesn't need, no extra dependencies."
   ].join("\n"),
@@ -134,12 +136,18 @@ export default {
     {
       name: "its agent tool answers each request in patchy dev with that request's decision",
       agents: ["ben"],
-      run: (ctx) => triaged(ctx, "dev", (tool, args) => ctx.devAgent(tool.name, args))
+      // One `patchy dev` session for both requests, as a builder would ask its tool twice.
+      run: (ctx) => triaged(ctx, "dev", (tool, calls) => ctx.devAgent(tool.name, calls))
     },
     {
       name: "Ben's agent gets each request's own decision from the published patch",
       agents: ["ben"],
-      run: (ctx) => triaged(ctx, "published", (tool, args) => ctx.agent("ben").call(tool, args))
+      run: (ctx) =>
+        triaged(ctx, "published", async (tool, calls) => {
+          const answers: Array<AgentCall> = [];
+          for (const args of calls) answers.push(await ctx.agent("ben").call(tool, args));
+          return answers;
+        })
     }
   ]
 } satisfies Task;
