@@ -31,7 +31,9 @@ import * as Pages from "../test/pages.js";
 import * as Admission from "./Admission.js";
 import * as Counts from "./Counts.js";
 import * as Errors from "./Errors.js";
+import * as Fake from "./Fake.js";
 import * as Models from "./Models.js";
+import * as Network from "./Network.js";
 import * as Operations from "./Operations.js";
 import * as Source from "./Source.js";
 
@@ -204,7 +206,8 @@ const ACCESS_KEY_ID = "AKIAIOSFODNN7EXAMPLE";
  */
 const setup = Effect.fn(function* (
   options: {
-    readonly writer?: "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter";
+    readonly writer?:
+      "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter" | "openai-compatible";
     readonly decider?: "openrouter";
   } = {}
 ) {
@@ -246,7 +249,17 @@ const setup = Effect.fn(function* (
                 provider: "openrouter",
                 credentials: Redacted.make(KEY)
               })
-            : undefined;
+            : options.writer === "openai-compatible"
+              ? yield* store.connectProvider({
+                  ...who,
+                  provider: "openai-compatible",
+                  // At the fake's gateway, which says the key and the request back.
+                  credentials: Models.openAiCompatibleCredentials({
+                    address: `https://${Fake.GATEWAY_HOST}/v1`,
+                    key: `sk-[fake:echo]-${KEY}`
+                  })
+                })
+              : undefined;
   const role = (handle: string, kind: "decision" | "text") =>
     store.createRole({
       ...who,
@@ -270,7 +283,9 @@ const setup = Effect.fn(function* (
                 ? "anthropic.claude-3-sonnet-20240229-v1:0"
                 : options.writer === "openrouter"
                   ? "openai/ops-writer"
-                  : "claude-haiku-5-5"
+                  : options.writer === "openai-compatible"
+                    ? "juniper-notes"
+                    : "claude-haiku-5-5"
     });
   const triage = yield* role("triage", "decision");
   const writer = yield* role("writer", "text");
@@ -822,10 +837,13 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
                 Effect.withTracer(tracer),
                 Effect.provide(
                   Logger.layer(
-                    [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
-                    {
-                      mergeWithExisting: true
-                    }
+                    [
+                      Logger.make(
+                        (options) =>
+                          void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                      )
+                    ],
+                    { mergeWithExisting: true }
                   )
                 )
               )
@@ -873,6 +891,191 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
     );
 
   it.effect(
+    "keep the key and the input out of the refusal, events, logs with their annotations and spans, on an OpenAI-compatible gateway that echoes both",
+    () =>
+      Effect.gen(function* () {
+        events.length = 0;
+        const scene = yield* setup({ writer: "openai-compatible" });
+        const fake = yield* Fake.Instance;
+        const logs: string[] = [];
+        const spans: Tracer.NativeSpan[] = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          }
+        });
+        // The handlers over a source that reaches the fake's gateway, as the dev runner's does.
+        const source = yield* Source.makeAt(fake.url, () =>
+          fake.gateway === undefined ? [] : [fake.gateway]
+        ).pipe(Effect.provide(FetchHttpClient.layer));
+        const made = yield* Operations.makeHandlers.pipe(
+          Effect.provideService(Source.Source, source)
+        );
+        const sent = fake.entries.length;
+        const failure = refusal(
+          yield* Effect.exit(
+            call(made, "models.generate", generateArgs(), scene.binding()).pipe(
+              Effect.withTracer(tracer),
+              Effect.provide(
+                Logger.layer(
+                  [
+                    Logger.make(
+                      (options) =>
+                        void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                    )
+                  ],
+                  { mergeWithExisting: true }
+                )
+              )
+            )
+          )
+        );
+        assert.strictEqual(failure.code, "source_unavailable");
+        assert.deepStrictEqual(failure.details, { sent: true, reason: "key", upstreamStatus: 401 });
+        // The gateway heard the call and refused it, saying the key and the request back.
+        assert.deepStrictEqual(
+          fake.entries.slice(sent).map((entry) => [entry.path, entry.status]),
+          [["/v1/chat/completions", 401]]
+        );
+        yield* settled;
+        const said = [
+          JSON.stringify(failure),
+          ...modelEvents().map((event) => JSON.stringify(event)),
+          ...logs,
+          ...spans.map((span) =>
+            JSON.stringify({
+              name: span.name,
+              attributes: [...span.attributes],
+              events: span.events,
+              status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+            })
+          )
+        ];
+        assert.isAbove(spans.length, 0);
+        for (const line of said) {
+          assert.notInclude(line, KEY);
+          assert.notInclude(line, INPUT);
+        }
+      })
+  );
+
+  it.effect(
+    "answer the final check's refusal for an OpenAI-compatible provider changed while its call waited, never one about its address",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* Fake.Instance;
+        const gateway = fake.gateway!;
+        // A network for the gateway's name that records every name asked, and can stop
+        // resolving even that one.
+        const lookups = { asked: [] as Array<string>, refuse: false };
+        const network = Network.Network.of({
+          resolve: (host) =>
+            Effect.suspend(() => {
+              lookups.asked.push(host);
+              return host === gateway.host && !lookups.refuse
+                ? Effect.succeed(["127.0.0.1"])
+                : Effect.fail(new Network.LookupFailed({ host, reason: "ENOTFOUND" }));
+            }),
+          admits: (host, found) => host === gateway.host && found === "127.0.0.1",
+          destination: ({ address: found }) => ({ address: found, port: gateway.port }),
+          ca: () => [gateway.ca]
+        });
+        const source = yield* Source.makeOn(fake.url).pipe(
+          Effect.provide([FetchHttpClient.layer, Layer.succeed(Network.Network, network)])
+        );
+        const cases: ReadonlyArray<{
+          readonly name: string;
+          readonly change: (scene: Scene) => Effect.Effect<unknown, unknown>;
+          readonly answer: Readonly<Record<string, unknown>>;
+        }> = [
+          {
+            name: "its role remapped and its provider deleted",
+            change: (scene) =>
+              Effect.gen(function* () {
+                yield* scene.store.changeModels({
+                  ...scene.who,
+                  id: scene.writer.id,
+                  change: { kind: "remap", providerId: scene.provider.id, model: "gpt-test" }
+                });
+                yield* scene.store.changeModels({
+                  ...scene.who,
+                  id: scene.writer.role.providerId,
+                  change: { kind: "delete" }
+                });
+              }),
+            answer: {
+              code: "source_unavailable",
+              details: { sent: false, reason: "connection_changed" }
+            }
+          },
+          {
+            name: "its provider moved to another address",
+            change: (scene) =>
+              scene.store.changeModels({
+                ...scene.who,
+                id: scene.writer.role.providerId,
+                change: {
+                  kind: "readdress",
+                  credentials: Models.openAiCompatibleCredentials({
+                    address: "https://moved.juniperworks.example/v1",
+                    key: "sk-moved"
+                  })
+                }
+              }),
+            answer: {
+              code: "source_unavailable",
+              details: { sent: false, reason: "connection_changed" }
+            }
+          },
+          {
+            name: "its provider paused, its name no longer resolving",
+            change: (scene) =>
+              scene.store
+                .changeModels({
+                  ...scene.who,
+                  id: scene.writer.role.providerId,
+                  change: { kind: "pause" }
+                })
+                .pipe(Effect.andThen(Effect.sync(() => void (lookups.refuse = true)))),
+            answer: { code: "access_denied", details: { sent: false } }
+          }
+        ];
+        for (const { name, change, answer } of cases) {
+          const scene = yield* setup({ writer: "openai-compatible" });
+          lookups.asked.length = 0;
+          lookups.refuse = false;
+          // The host's queue, held: the call waits in it, past its first check, until opened.
+          const entered = yield* Deferred.make<void>();
+          const open = yield* Deferred.make<void>();
+          const queue = Admission.Admission.of({
+            acquire: () =>
+              Deferred.succeed(entered, undefined).pipe(
+                Effect.andThen(Deferred.await(open)),
+                Effect.as({ waitedMs: 0, running: 1, waiting: 0 })
+              )
+          });
+          const made = yield* Operations.makeHandlers.pipe(
+            Effect.provideService(Source.Source, source),
+            Effect.provideService(Admission.Admission, queue)
+          );
+          const sent = fake.entries.length;
+          const calling = yield* Effect.forkChild(
+            Effect.exit(call(made, "models.generate", generateArgs(), scene.binding()))
+          );
+          yield* Deferred.await(entered);
+          yield* change(scene);
+          yield* Deferred.succeed(open, undefined);
+          assert.deepInclude(refusal(yield* Fiber.join(calling)), answer, name);
+          assert.lengthOf(fake.entries, sent, name);
+          // A provider moved since its first check is never resolved at its new name.
+          assert.notInclude(lookups.asked, "moved.juniperworks.example", name);
+        }
+      })
+  );
+
+  it.effect(
     "keep the secret, its signature and the input out of events, logs, spans and every refusal, on bedrock",
     () =>
       Effect.gen(function* () {
@@ -910,7 +1113,12 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
               Effect.withTracer(tracer),
               Effect.provide(
                 Logger.layer(
-                  [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                  [
+                    Logger.make(
+                      (options) =>
+                        void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                    )
+                  ],
                   { mergeWithExisting: true }
                 )
               )
@@ -1645,7 +1853,12 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
             Effect.withTracer(tracer),
             Effect.provide(
               Logger.layer(
-                [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                [
+                  Logger.make(
+                    (options) =>
+                      void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                  )
+                ],
                 {
                   mergeWithExisting: true
                 }

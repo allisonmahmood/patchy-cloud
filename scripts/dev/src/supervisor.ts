@@ -164,11 +164,12 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
   // Its gateway needs OpenSSL for the certificate it answers with; without it the instance starts
   // all the same, and an OpenAI-compatible provider's address resolves to nothing here.
   const models = yield* FakeModels.start({ ...watched, gateway: true }).pipe(
-    Effect.catchTag("ModelsFakeCertificatesFailed", () =>
-      say(
-        "the OpenAI-compatible gateway needs openssl, which didn't answer; such a provider can't be connected here"
-      ).pipe(Effect.andThen(FakeModels.start(watched)))
-    )
+    Effect.catchTags({
+      ModelsFakeCertificatesFailed: () =>
+        say(
+          "the OpenAI-compatible gateway needs openssl, which didn't answer; such a provider can't be connected here"
+        ).pipe(Effect.andThen(FakeModels.start(watched)))
+    })
   );
   // `pnpm dev eval` reads this line (`sideFake`) as its proof that this instance's model calls
   // go to the fake, so its wording is `FAKE_PROVIDER` and a test pins it.

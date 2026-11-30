@@ -589,6 +589,16 @@ export class ProviderDestinationUnsupported extends Schema.TaggedError<ProviderD
       : `Patchy doesn't call the ${this.value} ${this.name} now, so Replace key can't keep it. Connect a new provider and move its roles there.`;
   }
 }
+/**
+ * Where a provider's calls go besides its key, none for one whose key alone decides, and the
+ * revision of the key it is sealed with, read together. Every change of where its calls go seals
+ * a new key and moves the revision, so a key's dialog that sends back the revision it was drawn
+ * at names this destination too.
+ */
+export interface ProviderDestination {
+  readonly credentialRevision: number;
+  readonly destination: Models.Destination | undefined;
+}
 /** Why Replace key can't keep where a provider's calls go, or none when it can. */
 export const keptDestination = (destination: Models.Destination | undefined) =>
   destination === undefined
@@ -1169,13 +1179,14 @@ export class ConnectionStore extends Context.Service<
       userId: string
     ) => Effect.Effect<void, ConnectionError>;
     /**
-     * Where a provider's calls go that Replace key keeps, its Azure OpenAI resource or Bedrock
-     * region, for its dialog to show; none for one whose key alone decides. Never its key.
+     * Where a provider's calls go besides its key, its Azure OpenAI resource, Bedrock region or
+     * OpenAI-compatible address, with its key's revision, both from one read of its row; never
+     * its key.
      */
     readonly providerDestination: (
       companyId: string,
       id: string
-    ) => Effect.Effect<Models.Destination | undefined, ConnectionError>;
+    ) => Effect.Effect<ProviderDestination, ConnectionError>;
     /** A role as its Edit is drawn, with the revision a save of that form names. */
     readonly roleForEdit: (
       companyId: string,

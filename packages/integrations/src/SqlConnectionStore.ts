@@ -3141,11 +3141,15 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
         if (!models) return yield* new ModelsUnavailable({});
         const stored = yield* providerSecret({ companyId, id });
         if (Option.isNone(stored)) return yield* notFound({ companyId, id });
-        // Only where its calls go leaves the store, never the key beside it.
-        return Models.destinationOf(
-          stored.value.integration,
-          yield* keys.decrypt(stored.value, stored.value)
-        );
+        // Only where its calls go leaves the store, never the key beside it, with the revision
+        // of the row it was read from.
+        return {
+          credentialRevision: stored.value.credentialRevision,
+          destination: Models.destinationOf(
+            stored.value.integration,
+            yield* keys.decrypt(stored.value, stored.value)
+          )
+        } satisfies ConnectionStore.ProviderDestination;
       },
       Effect.catchTags(safe("models"))
     );

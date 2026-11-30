@@ -512,12 +512,7 @@ describe("an OpenAI-compatible provider", () => {
             "a message that isn't the assistant's",
             { ...answer, choices: [{ ...choice, message: { ...choice.message, role: "user" } }] }
           ],
-          ["two choices", { ...answer, choices: [choice, { ...choice, index: 1 }] }],
-          ["an error beside its choices", { ...answer, error: { message: "upstream failed" } }],
-          [
-            "an error on its choice",
-            { ...answer, choices: [{ ...choice, error: { message: "cut" } }] }
-          ]
+          ["two choices", { ...answer, choices: [choice, { ...choice, index: 1 }] }]
         ] as const) {
           state.respond = sends(JSON.stringify(body));
           assert.deepStrictEqual(
@@ -525,6 +520,42 @@ describe("an OpenAI-compatible provider", () => {
             new Errors.Unavailable({ reason: "answer", sent: true, usage }),
             name
           );
+        }
+        // An error the body reports reads as the provider's failure, after a refusal and before
+        // whatever finish reason is beside it, as OpenRouter's does.
+        const errorBeside = (finish: string) => ({
+          ...answer,
+          error: { message: "upstream failed" },
+          choices: [{ ...choice, finish_reason: finish }]
+        });
+        const errorOn = (finish: string) => ({
+          ...answer,
+          choices: [{ ...choice, finish_reason: finish, error: { message: "cut" } }]
+        });
+        for (const [name, body, expected] of [
+          ...["stop", "length", "content_filter", "tool_calls"].flatMap((finish) => [
+            [
+              `an error beside a choice that finished ${finish}`,
+              errorBeside(finish),
+              new Errors.Unavailable({ reason: "provider", sent: true, usage })
+            ] as const,
+            [
+              `an error on a choice that finished ${finish}`,
+              errorOn(finish),
+              new Errors.Unavailable({ reason: "provider", sent: true, usage })
+            ] as const
+          ]),
+          [
+            "a refusal beside an error",
+            {
+              ...errorBeside("stop"),
+              choices: [{ ...choice, message: { ...choice.message, refusal: "No." } }]
+            },
+            new Errors.Refused({ usage })
+          ] as const
+        ]) {
+          state.respond = sends(JSON.stringify(body));
+          assert.deepStrictEqual(failed(yield* generate()), expected, name);
         }
         for (const [name, body] of [
           [
@@ -581,10 +612,15 @@ describe("an OpenAI-compatible provider", () => {
           readonly [string, (response: ServerResponse) => void, unknown]
         > = [
           ["a 200 that isn't JSON", sends("<html>Gateway error</html>"), unread()],
+          // The provider's failure, as an error beside a choice reads.
           [
             "a 200 in an error's shape",
             sends('{"error":{"message":"overloaded","code":503}}'),
-            unread()
+            new Errors.Unavailable({
+              reason: "provider",
+              sent: true,
+              usage: { inputTokens: null, outputTokens: null }
+            })
           ],
           [
             "no choices",

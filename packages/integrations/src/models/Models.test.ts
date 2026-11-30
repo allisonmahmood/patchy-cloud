@@ -1594,12 +1594,14 @@ it.layer(layer)("Models", (it) => {
           (item) => item.id === bedrock.id
         );
         assert.strictEqual(rekeyed?.credentialRevision, bedrock.credentialRevision + 1);
+        // Where its calls go, read with the revision of the key it is sealed with.
         assert.deepStrictEqual(yield* store.providerDestination(who.companyId, bedrock.id), {
-          value: "region",
-          name: "us-gov-west-1",
-          supported: true
+          credentialRevision: bedrock.credentialRevision + 1,
+          destination: { value: "region", name: "us-gov-west-1", supported: true }
         });
-        assert.isUndefined(yield* store.providerDestination(who.companyId, provider.id));
+        assert.isUndefined(
+          (yield* store.providerDestination(who.companyId, provider.id)).destination
+        );
         // OpenAI's key is still any key.
         assert.deepInclude(
           yield* store.changeModels({

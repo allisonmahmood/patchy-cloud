@@ -34,7 +34,9 @@ export const PORT = 443;
 export class LookupFailed extends Schema.TaggedError<LookupFailed>()("ModelsLookupFailed", {
   host: Schema.String,
   /** Node's DNS error code, such as ENOTFOUND, when it gave one. */
-  reason: Schema.optionalKey(Schema.String)
+  reason: Schema.optionalKey(Schema.String),
+  /** The resolver's own error, when it gave one. */
+  cause: Schema.optionalKey(Schema.Defect())
 }) {
   override get message() {
     return `DNS lookup failed for ${this.host}.`;
@@ -71,6 +73,7 @@ const system = Effect.fn("ModelsNetwork.lookup")((host: string) =>
     catch: (cause) =>
       new LookupFailed({
         host,
+        cause,
         ...(typeof cause === "object" && cause !== null && "code" in cause
           ? { reason: String(cause.code) }
           : {})
@@ -230,11 +233,12 @@ export const pinned =
 
 /**
  * Whether `request` goes where `admitted` was admitted for: `https`, its name and the port it is
- * dialled on, under its base path, with no user. What the parser makes of the URL is what is
+ * dialled on, under its base path, with no user, and no `Host` of the caller's, which Node would
+ * otherwise send and take TLS's server name from. What the parser makes of the URL is what is
  * checked, so a dot segment that would climb out of the base is seen.
  */
 const within = (admitted: Admitted, request: HttpClientRequest.HttpClientRequest) => {
-  if (!URL.canParse(request.url)) return false;
+  if (request.headers["host"] !== undefined || !URL.canParse(request.url)) return false;
   const url = new URL(request.url);
   const base = new URL(admitted.base);
   const path = base.pathname.replace(/\/+$/, "");
@@ -250,11 +254,12 @@ const within = (admitted: Admitted, request: HttpClientRequest.HttpClientRequest
 /**
  * The one HTTP client an OpenAI-compatible provider is reached through, for one admitted address:
  * Effect's Node HTTP client over an agent of its own, closed with the scope, never pooled, whose
- * `lookup` answers only that address. It checks the certificate against the name whatever
- * `NODE_TLS_REJECT_UNAUTHORIZED` says. It looks at each request as it is about to be sent, after
- * every caller's own changes to it: one outside `admitted.base` is refused as an invalid URL
- * before a socket opens, and every other is asked uncompressed (`Accept-Encoding: identity`), so
- * the bound on an answer is on the bytes the gateway sent.
+ * `lookup` answers only that address. TLS's server name is the admitted name, whatever a request
+ * says, and the certificate is checked against it whatever `NODE_TLS_REJECT_UNAUTHORIZED` says. It
+ * looks at each request as it is about to be sent, after every caller's own changes to it: one
+ * outside `admitted.base`, or carrying a `Host` of its own, is refused as an invalid URL before a
+ * socket opens, and every other is asked uncompressed (`Accept-Encoding: identity`), so the bound
+ * on an answer is on the bytes the gateway sent.
  */
 export const client = (admitted: Admitted) =>
   NodeHttpClient.makeNodeHttp.pipe(
@@ -263,6 +268,7 @@ export const client = (admitted: Admitted) =>
       NodeHttpClient.makeAgent({
         keepAlive: false,
         rejectUnauthorized: true,
+        servername: admitted.host,
         lookup: pinned(admitted),
         ...(admitted.ca === undefined ? {} : { ca: [...admitted.ca] })
       })

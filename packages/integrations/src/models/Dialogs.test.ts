@@ -192,9 +192,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
             Pages.post(owner.user, { ...(yield* shownFor(provider.id, owner)), ...fields })
           );
           assert.strictEqual(replaced.status, 303, provider.integration);
-          assert.deepInclude(yield* store.providerDestination(who.companyId, provider.id), {
-            name: kept
-          });
+          assert.deepInclude(
+            (yield* store.providerDestination(who.companyId, provider.id)).destination,
+            { name: kept }
+          );
         }
         assert.deepStrictEqual(
           (yield* store.providers(who.companyId)).map(

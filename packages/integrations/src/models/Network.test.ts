@@ -431,7 +431,7 @@ describe("the pinned dial an OpenAI-compatible provider is reached through", () 
   );
 
   it.live(
-    "sends nothing outside the admitted base: another scheme, name, port, path or a user is refused before a socket opens",
+    "sends nothing outside the admitted base: another scheme, name, port, path, a user or a Host of its own is refused before a socket opens",
     () =>
       Effect.gen(function* () {
         const made = yield* setup;
@@ -456,15 +456,34 @@ describe("the pinned dial an OpenAI-compatible provider is reached through", () 
                 : undefined;
               if (error?.reason._tag === "InvalidUrlError") refused.push(url);
             }
+            // A Host of the caller's, which Node would send and take TLS's server name from, is
+            // refused at the admitted URL too, whatever name it gives.
+            for (const host of [WRONG, HOST, `${HOST}:${made.gateway}`]) {
+              const exit = yield* Effect.exit(
+                client.execute(
+                  HttpClientRequest.get(`${admitted.base}/ok`).pipe(
+                    HttpClientRequest.setHeader("host", host)
+                  )
+                )
+              );
+              const error = Exit.isFailure(exit)
+                ? Option.getOrUndefined(Cause.findErrorOption(exit.cause))
+                : undefined;
+              if (error?.reason._tag === "InvalidUrlError") refused.push(host);
+            }
             const ok = yield* client.execute(HttpClientRequest.get(`${admitted.base}/ok`));
             return { refused, status: ok.status };
           })
         ).pipe(Effect.provide(network(made, { [HOST]: [["127.0.0.1"]] }, [])));
-        assert.lengthOf(sent.refused, 7);
+        assert.lengthOf(sent.refused, 10);
         assert.strictEqual(sent.status, 200);
-        // The one request under the base, and nothing else, reached a listener.
+        // The one request under the base, and nothing else, reached a listener, its server name
+        // and Host the admitted name.
         assert.strictEqual(made.seen.connections, 1);
         assert.strictEqual(made.seen.elsewhere, 0);
+        assert.deepStrictEqual(made.seen.requests, [
+          { at: "v4", sni: HOST, host: `${HOST}:${made.gateway}`, path: "/v1/ok" }
+        ]);
       }).pipe(Effect.scoped)
   );
 

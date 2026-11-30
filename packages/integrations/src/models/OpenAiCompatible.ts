@@ -7,9 +7,12 @@
  * lists models, which can't show that it answers one.
  *
  * Every request goes through the pinned dial (`Network.ts`) and nothing else. Where the call
- * goes is learnt first, from the caller's read of the provider's address, and admitted, its name
- * resolved once and every answer checked; then the caller's final check, the last thing before
- * the request, answers the credentials, which go only if their address is the one admitted; then
+ * goes is learnt first, from the caller's read of the provider's address for the key its first
+ * check read, and admitted, its name resolved once and every answer checked; then the caller's
+ * final check, the last thing before the request, answers the credentials, which go only if their
+ * address is the one admitted. A read or an admission that fails asks the final check before it
+ * answers, so a refusal of the caller's authority or the provider's state is never masked by one
+ * about the network; then
  * the one client `Network.client` builds for that address sends the request. The key is sealed
  * with the address it was checked at, so it goes to no other. Every answer is asked for
  * uncompressed, and one that comes compressed anyway is no answer Patchy reads.
@@ -20,10 +23,11 @@
  * the protocol is assumed of it: a typed output asks for JSON in the instructions, never
  * `response_format`, which not every endpoint takes, and is checked on the host. A text answer ends
  * as its one choice says, read by the rule OpenRouter's adapter keeps for the same protocol
- * (`ChatCompletions`): a `refusal` on its message is `model_refused`, then `finish_reason`:
+ * (`ChatCompletions`): a `refusal` on its message is `model_refused`, then an error the body
+ * reports reads as the provider's failure whatever reason is beside it, then `finish_reason`:
  * `stop` is an answer, read for its `content`, unless the body holds what no plain answer can (a
- * message that isn't the assistant's, a tool call, an error), `length` a cut-off at
- * `maxOutputTokens`, `content_filter` a refusal, and any other stop `source_unavailable`. A
+ * message that isn't the assistant's, a tool call), `length` a cut-off at `maxOutputTokens`,
+ * `content_filter` a refusal, and any other stop `source_unavailable`. A
  * defect Effect's client raises on an answer Patchy reads itself doesn't end the call. A refusal
  * reads by its
  * status as the key check reads it: a 401 is the key, a 403 a permission the key lacks, a 429 a
@@ -88,8 +92,10 @@ interface Chat {
   readonly finish: string | undefined;
   readonly refused: boolean;
   readonly content: string | undefined;
-  /** It holds what no plain answer can, or reports an error, at its top or on its choice. */
+  /** It holds what no plain answer can. */
   readonly broken: boolean;
+  /** It reports an error, at its top or on its choice, in whatever form. */
+  readonly errored: boolean;
   readonly usage: ModelUsage;
 }
 
@@ -108,10 +114,9 @@ const chat: Wire.Reading<Chat> = {
       finish: answer.finish,
       refused: answer.refused,
       content: answer.content,
-      broken:
-        answer.broken ||
-        !ChatCompletions.unset(answer.body.error) ||
-        !ChatCompletions.unset(answer.choice?.error),
+      broken: answer.broken,
+      errored:
+        !ChatCompletions.unset(answer.body.error) || !ChatCompletions.unset(answer.choice?.error),
       usage: answer.usage
     };
   },
@@ -120,11 +125,12 @@ const chat: Wire.Reading<Chat> = {
 };
 
 /**
- * How a text answer ended, from its one choice: `undefined` when it stopped with an answer to
- * read. A refusal answers first, then `finish_reason`, which the reference requires: `stop` is an
- * answer unless the body holds what no plain answer can, `length` a cut-off, `content_filter` a
- * refusal, and any other reason a stop Patchy can't use. An answer without a reason, or without
- * its one choice, isn't one Patchy reads.
+ * How a text answer ended, in OpenRouter's order: `undefined` when it stopped with an answer to
+ * read. A refusal answers first, then an error the body reports, beside any `finish_reason`, as
+ * the provider's failure, then `finish_reason`, which the reference requires: `stop` is an answer
+ * unless the body holds what no plain answer can, `length` a cut-off, `content_filter` a refusal,
+ * and any other reason a stop Patchy can't use. An answer without a reason, or without its one
+ * choice, isn't one Patchy reads.
  */
 const ending = (
   envelope: Chat | undefined,
@@ -133,6 +139,7 @@ const ending = (
   if (envelope === undefined) return new Errors.Unavailable({ reason: "answer", sent: true });
   const usage = envelope.usage;
   if (envelope.refused) return new Errors.Refused({ usage });
+  if (envelope.errored) return new Errors.Unavailable({ reason: "provider", sent: true, usage });
   switch (envelope.finish) {
     case "stop":
       return envelope.broken
@@ -238,25 +245,31 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
             Effect.gen(function* () {
               // Where it goes, from the caller's read of the address; a caller with none to give,
               // a test's, has it read from what its final check answers, asked again below.
+              const asked = dispatch.destination === undefined;
               const learnt = yield* Effect.exit(
                 dispatch.destination ?? Effect.map(dispatch.beforeSend, addressOf)
               );
+              /**
+               * Refused before the final check ran: the final check is asked first, and its own
+               * refusal, a provider paused or moved or the caller's access gone, is the answer;
+               * `refusal`, about where the call goes, only when it would have passed.
+               */
+              const refusedBefore = (refusal: Errors.CallError | E) =>
+                Effect.gen(function* () {
+                  if (asked || Option.isSome(yield* Wire.check(wire, dispatch)))
+                    wire.refused = refusal;
+                  return yield* Effect.fail(withheld());
+                });
               if (Exit.isFailure(learnt)) {
                 const error = Cause.findErrorOption(learnt.cause);
                 if (Option.isNone(error))
                   return yield* Effect.orDie(Effect.failCause(learnt.cause));
-                wire.refused = error.value;
-                return yield* Effect.fail(withheld());
+                return yield* refusedBefore(error.value);
               }
-              if (learnt.value === undefined) {
-                wire.refused = unreadable;
-                return yield* Effect.fail(withheld());
-              }
+              if (learnt.value === undefined) return yield* refusedBefore(unreadable);
               const admitted = yield* admit(learnt.value);
-              if (Result.isFailure(admitted)) {
-                wire.refused = unreached(admitted.failure);
-                return yield* Effect.fail(withheld());
-              }
+              if (Result.isFailure(admitted))
+                return yield* refusedBefore(unreached(admitted.failure));
               // The final check, the last thing before the request: a change that lands while
               // the name resolves is seen, and its credentials go only to the address admitted.
               const checked = yield* Wire.check(wire, dispatch);

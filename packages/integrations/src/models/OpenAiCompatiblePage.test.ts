@@ -9,12 +9,14 @@ import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Tracer from "effect/Tracer";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
 import * as PidgeonSource from "../pidgeon/Source.js";
 import * as Pages from "../test/pages.js";
+import * as Admission from "./Admission.js";
 import * as Fake from "./Fake.js";
 import * as Models from "./Models.js";
 import * as Network from "./Network.js";
@@ -346,6 +348,10 @@ it.layer(Pages.services(PidgeonSource.layer))(
               Pages.hidden(page.html)
             );
           const rotating = yield* drawn("rotate");
+          // The revision it was drawn at, which every change of its key or address moves, and no
+          // address: where its calls go is read again with that revision, from one row.
+          assert.property(rotating, "credentialRevision");
+          assert.notProperty(rotating, "destination");
           const moving = yield* drawn("readdress");
           // Another admin moves it meanwhile.
           yield* store.changeModels({
@@ -519,6 +525,117 @@ it.layer(Pages.services(PidgeonSource.layer))(
     );
 
     it.effect(
+      "a test call whose provider is deleted, moved or paused while it waits in the queue answers as the final check does",
+      () =>
+        Effect.gen(function* () {
+          const fake = yield* Fake.Instance;
+          const gateway = fake.gateway!;
+          // A network for the gateway's name that records every name asked, and can stop
+          // resolving even that one.
+          const lookups = { asked: [] as Array<string>, refuse: false };
+          const source = yield* Source.makeOn(fake.url).pipe(
+            Effect.provide([
+              FetchHttpClient.layer,
+              Layer.succeed(
+                Network.Network,
+                Network.Network.of({
+                  resolve: (host) =>
+                    Effect.suspend(() => {
+                      lookups.asked.push(host);
+                      return host === gateway.host && !lookups.refuse
+                        ? Effect.succeed(["127.0.0.1"])
+                        : Effect.fail(new Network.LookupFailed({ host, reason: "ENOTFOUND" }));
+                    }),
+                  admits: (host, found) => host === gateway.host && found === "127.0.0.1",
+                  destination: ({ address: found }) => ({ address: found, port: gateway.port }),
+                  ca: () => [gateway.ca]
+                })
+              )
+            ])
+          );
+          for (const [name, change, words] of [
+            [
+              "deleted, its role remapped",
+              (scene: Effect.Success<ReturnType<typeof setup>>) =>
+                Effect.gen(function* () {
+                  const openai = yield* scene.store.connectProvider({
+                    ...scene.who,
+                    provider: "openai",
+                    credentials: Redacted.make("sk-openai"),
+                    checked: true
+                  });
+                  yield* scene.store.changeModels({
+                    ...scene.who,
+                    id: scene.role.id,
+                    change: { kind: "remap", providerId: openai.id, model: "gpt-5-mini" }
+                  });
+                  yield* scene.store.changeModels({
+                    ...scene.who,
+                    id: scene.provider.id,
+                    change: { kind: "delete" }
+                  });
+                }),
+              "It changed since it was shown"
+            ],
+            [
+              "moved",
+              (scene: Effect.Success<ReturnType<typeof setup>>) =>
+                scene.store.changeModels({
+                  ...scene.who,
+                  id: scene.provider.id,
+                  change: {
+                    kind: "readdress",
+                    credentials: Models.openAiCompatibleCredentials({
+                      address: "https://moved.juniperworks.example/v1",
+                      key: "sk-moved"
+                    })
+                  }
+                }),
+              "It changed since it was shown"
+            ],
+            [
+              "paused, its name no longer resolving",
+              (scene: Effect.Success<ReturnType<typeof setup>>) =>
+                scene.store
+                  .changeModels({ ...scene.who, id: scene.provider.id, change: { kind: "pause" } })
+                  .pipe(Effect.andThen(Effect.sync(() => void (lookups.refuse = true)))),
+              "was paused while the call waited, so nothing was sent."
+            ]
+          ] as const) {
+            const scene = yield* setup(`compat-queued-${name.split(",")[0]!.replace(" ", "-")}`);
+            lookups.asked.length = 0;
+            lookups.refuse = false;
+            // The host's queue, held: the call waits in it, past its first check, until opened.
+            const entered = yield* Deferred.make<void>();
+            const open = yield* Deferred.make<void>();
+            const queue = Admission.Admission.of({
+              acquire: () =>
+                Deferred.succeed(entered, undefined).pipe(
+                  Effect.andThen(Deferred.await(open)),
+                  Effect.as({ waitedMs: 0, running: 1, waiting: 0 })
+                )
+            });
+            const sent = fake.entries.length;
+            const drawn = (yield* Pages.read(dialog(scene.role.id, "test"), scene.owner.user)).html;
+            const calling = yield* Effect.forkChild(
+              post(record(scene.role.id, "test"), scene.owner, Pages.hidden(drawn)).pipe(
+                Effect.provideService(Source.Source, source),
+                Effect.provideService(Admission.Admission, queue)
+              )
+            );
+            yield* Deferred.await(entered);
+            yield* change(scene);
+            yield* Deferred.succeed(open, undefined);
+            const ended = yield* Fiber.join(calling);
+            assert.include(ended.html, words, name);
+            assert.notInclude(ended.html, "couldn't be reached", name);
+            assert.lengthOf(fake.entries, sent, name);
+            assert.notInclude(lookups.asked, "moved.juniperworks.example", name);
+          }
+        })
+    );
+
+    it.effect(
       "a test call to an address that resolves to a private one sends nothing, and points to Change address",
       () =>
         Effect.gen(function* () {
@@ -565,7 +682,12 @@ it.layer(Pages.services(PidgeonSource.layer))(
           const called = yield* post(record(role.id, "test"), owner, Pages.hidden(drawn));
           assert.include(called.html, "Change address gives it one, with a key for it.");
           assert.include(called.html, changeAddress);
-          yield* post(record(provider.id, "check"), owner);
+          // Check key's banner says what its row says: it's the address, not the key.
+          const checking = yield* post(record(provider.id, "check"), owner);
+          assert.include(checking.html, "Patchy can't dial its address");
+          assert.include(checking.html, "so its key wasn't sent");
+          assert.include(checking.html, changeAddress);
+          assert.notInclude(checking.html, "Its key was refused");
           assert.deepInclude((yield* store.keyChecks(who.companyId)).get(provider.id), {
             outcome: "address"
           });
@@ -587,28 +709,48 @@ it.layer(Pages.services(PidgeonSource.layer))(
     );
 
     it.effect(
-      "a gateway that says the key back gets it into nothing Patchy shows, records or logs",
+      "a gateway that says the key back gets it into nothing Patchy shows, records, logs or traces",
       () =>
         Effect.gen(function* () {
+          // A marker of this case's own in the key; a test call's input is Patchy's own fixed
+          // sentence, so the published and dev doors' cases plant one in the input too.
           const marker = "LEAKMARK7731";
           const key = `sk-[fake:echo]-${marker}`;
           const { owner, store, fake, who, provider, role } = yield* setup("compat-echo");
           const sent = fake.entries.length;
           const logs: Array<string> = [];
-          const logged = Logger.layer(
-            [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
-            { mergeWithExisting: true }
-          );
+          const spans: Array<Tracer.NativeSpan> = [];
+          const observed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+            effect.pipe(
+              Effect.withTracer(
+                Tracer.make({
+                  span: (options) => {
+                    const span = new Tracer.NativeSpan(options);
+                    spans.push(span);
+                    return span;
+                  }
+                })
+              ),
+              Effect.provide(
+                Logger.layer(
+                  [
+                    Logger.make(
+                      (options) => void logs.push(json(Logger.formatStructured.log(options)))
+                    )
+                  ],
+                  { mergeWithExisting: true }
+                )
+              )
+            );
           // The gateway echoes it, with the request it was sent, on the connect page's check, on
           // Replace key's and on a test call.
-          const connect = yield* post(
-            connectPath,
-            yield* Pages.createCompany("compat-echo-connect"),
-            { address, key }
-          ).pipe(Effect.provide(logged));
-          const rotate = yield* submit(owner, provider.id, "rotate", { key }).pipe(
-            Effect.provide(logged)
+          const connect = yield* observed(
+            post(connectPath, yield* Pages.createCompany("compat-echo-connect"), {
+              address,
+              key
+            })
           );
+          const rotate = yield* observed(submit(owner, provider.id, "rotate", { key }));
           yield* store.changeModels({
             ...who,
             id: provider.id,
@@ -618,9 +760,7 @@ it.layer(Pages.services(PidgeonSource.layer))(
             }
           });
           const drawn = (yield* Pages.read(dialog(role.id, "test"), owner.user)).html;
-          const called = yield* post(record(role.id, "test"), owner, Pages.hidden(drawn)).pipe(
-            Effect.provide(logged)
-          );
+          const called = yield* observed(post(record(role.id, "test"), owner, Pages.hidden(drawn)));
           assert.deepStrictEqual(
             fake.entries.slice(sent).map((entry) => [entry.path, entry.status]),
             [
@@ -640,13 +780,25 @@ it.layer(Pages.services(PidgeonSource.layer))(
             ["events", json(Pages.events)],
             ["call rows", json(rows)],
             ["key checks", json([...checks.values()])],
-            ["logs", logs.join("\n")]
+            ["logs", logs.join("\n")],
+            [
+              "spans",
+              json(
+                spans.map((span) => ({
+                  name: span.name,
+                  attributes: Object.fromEntries(span.attributes),
+                  events: span.events.map(([name, , attributes]) => ({ name, attributes })),
+                  status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+                }))
+              )
+            ]
           ] as const) {
             // Neither the key nor the provider's words, which carry the request it was sent.
             assert.notInclude(kept, marker, name);
             assert.notInclude(kept, "You sent:", name);
           }
           assert.isAbove(rows.length, 0);
+          assert.isAbove(spans.length, 0);
         })
     );
 

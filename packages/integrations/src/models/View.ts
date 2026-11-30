@@ -736,14 +736,12 @@ export const deleteRole = (
 };
 
 /**
- * What a key's dialog showed, sent back with its form: the key's revision and where its calls went,
- * so the change is refused, nothing sent, once either has changed since.
+ * What a key's dialog showed, sent back with its form: the revision of the key it was drawn at,
+ * read with where its calls go, so the change is refused, nothing sent, once the key or where its
+ * calls go has changed since, since every change of either moves it.
  */
-const shown = (
-  provider: ConnectionStore.ModelProvider,
-  destination: Models.Destination | undefined
-) =>
-  `${hiddenField("credentialRevision", String(provider.credentialRevision))}${hiddenField("destination", destination?.name ?? "")}`;
+const shown = (at: ConnectionStore.ProviderDestination) =>
+  hiddenField("credentialRevision", String(at.credentialRevision));
 
 /**
  * Replace key: the provider's own connect fields, but for where its calls go, its resource,
@@ -753,9 +751,10 @@ const shown = (
  */
 export const replaceKey = (
   provider: ConnectionStore.ModelProvider,
-  destination: Models.Destination | undefined,
+  at: ConnectionStore.ProviderDestination,
   form: Form
 ) => {
+  const destination = at.destination;
   const unkept = ConnectionStore.keptDestination(destination);
   if (unkept !== undefined) {
     return shell({
@@ -784,7 +783,7 @@ export const replaceKey = (
     action: "rotate",
     id: provider.id,
     title: `Replace the key for ${providerName(provider)}`,
-    body: `${shown(provider, destination)}<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${kept === undefined || destination?.name === undefined ? "" : facts([[kept.label, `<code>${escapeHtml(destination.name)}</code>`]])}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
+    body: `${shown(at)}<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${kept === undefined || destination?.name === undefined ? "" : facts([[kept.label, `<code>${escapeHtml(destination.name)}</code>`]])}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
     foot: `${cancel(false)}${button("Replace key", { kind: "primary", pendingLabel: "Replacing…" })}`
   });
 };
@@ -797,9 +796,10 @@ export const replaceKey = (
  */
 export const changeAddress = (
   provider: ConnectionStore.ModelProvider,
-  destination: Models.Destination | undefined,
+  at: ConnectionStore.ProviderDestination,
   form: Form
 ) => {
+  const destination = at.destination;
   const fields = Fields.flat(ProviderPage.pages[provider.integration].connect.paste.fields).map(
     (spec) => (spec.field === "address" ? { ...spec, label: "New address" } : spec)
   );
@@ -811,7 +811,7 @@ export const changeAddress = (
     action: "readdress",
     id: provider.id,
     title: `Change the address of ${providerName(provider)}`,
-    body: `${shown(provider, destination)}<p class="prose">Its key goes only to the address it was checked at, so give the new address's key too. Patchy checks it there before anything changes${provider.status === "connected" ? ", and its roles call the new address from their next call" : "; it stays paused until you resume it"}.</p>${facts(
+    body: `${shown(at)}<p class="prose">Its key goes only to the address it was checked at, so give the new address's key too. Patchy checks it there before anything changes${provider.status === "connected" ? ", and its roles call the new address from their next call" : "; it stays paused until you resume it"}.</p>${facts(
       [
         [
           "Address now",

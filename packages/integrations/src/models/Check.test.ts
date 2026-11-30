@@ -209,7 +209,12 @@ describe("a provider key's check and suggestions", () => {
               Effect.withTracer(tracer),
               Effect.provide(
                 Logger.layer(
-                  [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                  [
+                    Logger.make(
+                      (options) =>
+                        void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                    )
+                  ],
                   { mergeWithExisting: true }
                 )
               )

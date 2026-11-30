@@ -771,13 +771,14 @@ const movedNotice: View.Notice = {
   status: 409
 };
 
-/** What a key's dialog showed and its form sends back, or none when it isn't all there. */
+/**
+ * The revision of the key a key's dialog was drawn at, as its form sends it back, or none when it
+ * isn't there. It names where the provider's calls went as well, since every change of that seals
+ * a new key.
+ */
 const shownOf = (form: Readonly<Record<string, unknown>> | null) => {
   const revision = form?.credentialRevision;
-  const destination = form?.destination;
-  return typeof revision === "string" && /^\d+$/.test(revision) && typeof destination === "string"
-    ? { revision: Number(revision), destination }
-    : undefined;
+  return typeof revision === "string" && /^\d+$/.test(revision) ? Number(revision) : undefined;
 };
 
 /** A refusal's way out to Edit the role. */
@@ -1221,7 +1222,19 @@ const act = Effect.fn("ModelsPage.act")(function* (
         });
         if (kept === "overtaken") return yield* new ConnectionStore.ConnectionChanged({});
         if (failed !== undefined)
-          return yield* refused({ ...refusal(failed), title: "Its key was refused" });
+          return yield* refused(
+            // An OpenAI-compatible provider's address the dial refused, or that isn't one Patchy
+            // keeps, is the address's to change, as its row says: its key was never sent.
+            failed.reason === "address" && key.integration === "openai-compatible"
+              ? {
+                  ...refusal(failed),
+                  title: "Patchy can't dial its address",
+                  message:
+                    "Its address doesn't resolve, resolves to an address that isn't public, or isn't one Patchy keeps, so its key wasn't sent. Change address gives it one, with a key for it.",
+                  next: { href: View.modelsDialogPath(id, "readdress"), label: "Change address" }
+                }
+              : { ...refusal(failed), title: "Its key was refused" }
+          );
         return landed("check", idFor("provider", id));
       }
       case "delete":
@@ -1313,20 +1326,20 @@ const act = Effect.fn("ModelsPage.act")(function* (
       case "rotate": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
         if (provider === undefined) return yield* absent(viewer, id);
-        // Where its calls go isn't asked again: the new key is sealed with the one it has, and
-        // one it can't keep, unreadable or no longer taken, seals nothing.
-        const destination = yield* store.providerDestination(viewer.company.id, id);
+        // Where its calls go isn't asked again: the new key is sealed with the one it has, read
+        // with its key's revision from one row, and one it can't keep, unreadable or no longer
+        // taken, seals nothing.
+        const { credentialRevision, destination } = yield* store.providerDestination(
+          viewer.company.id,
+          id
+        );
         const unkept = ConnectionStore.keptDestination(destination);
         if (unkept !== undefined) return yield* unkept;
-        // The key's revision and where its calls go, as the dialog showed them: one changed since
-        // sends nothing, and the dialog is drawn again as it stands, so no key goes to an address
-        // its admin didn't see.
+        // The revision the dialog was drawn at: a key or a destination changed since moved it, so
+        // nothing is sent and the dialog is drawn again as it stands, and no key goes to an
+        // address its admin didn't see.
         const shown = shownOf(form);
-        if (
-          shown === undefined ||
-          shown.revision !== provider.credentialRevision ||
-          shown.destination !== (destination?.name ?? "")
-        )
+        if (shown !== credentialRevision)
           return yield* dialogPage(viewer, id, "rotate", { notice: movedNotice });
         const credentials = ProviderPage.pages[provider.integration].credentials(
           destination?.name === undefined
@@ -1343,7 +1356,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
               kind: "replaceKey",
               credentials,
               checked: true,
-              revision: shown.revision
+              revision: shown
             }
           },
           report
@@ -1353,14 +1366,11 @@ const act = Effect.fn("ModelsPage.act")(function* (
       case "readdress": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
         if (provider?.integration !== "openai-compatible") return yield* absent(viewer, id);
-        // From the address and key the dialog showed: one changed since moves nothing.
+        // From the key and address the dialog showed, by the revision it was drawn at: one
+        // changed since moves nothing.
         const shown = shownOf(form);
-        const destination = yield* store.providerDestination(viewer.company.id, id);
-        if (
-          shown === undefined ||
-          shown.revision !== provider.credentialRevision ||
-          shown.destination !== (destination?.name ?? "")
-        )
+        const { credentialRevision } = yield* store.providerDestination(viewer.company.id, id);
+        if (shown !== credentialRevision)
           return yield* dialogPage(viewer, id, "readdress", { notice: movedNotice });
         // A new address with its key, sealed together and checked there, through the pinned dial,
         // before anything is saved; of two moves begun from the same key, the later is refused.
@@ -1373,7 +1383,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
               kind: "readdress",
               credentials,
               checked: true,
-              revision: shown.revision
+              revision: shown
             }
           },
           report
