@@ -1533,7 +1533,8 @@ export const registry = {
     default: 536870912,
     unit: "bytes",
     scope: "patch",
-    measure: "Process RSS at termination; memory configured in MiB",
+    measure:
+      "Process RSS at termination; memory configured in whole MiB, 256 MiB to 2 GiB; V8's heap is capped 192 MiB below it",
     refusal: null,
     overridable: true
   },
