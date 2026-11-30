@@ -195,6 +195,17 @@ export interface Options {
 }
 
 /**
+ * The RSS limit a process starts under and the config revision it came from, captured together
+ * before its start. It keeps both for its life: its heap cap follows the limit, the watchdog kills
+ * it there, and its process event reports the pair. An override applies to processes started
+ * after it.
+ */
+interface RssLimit {
+  readonly bytes: number;
+  readonly revision: { readonly deploymentRevision: string; readonly overrideRevision: string };
+}
+
+/**
  * A workerd started before any version needs it: its own uid, no version, and a callback route
  * nothing serves until a bind adopts it, after which it is that version's process alone.
  */
@@ -203,6 +214,8 @@ interface Standby {
   /** The callback route its configuration names; the adopting resident registers it. */
   readonly path: string;
   readonly started: Deferred.Deferred<WorkerdProcess, WorkerdError>;
+  /** A bind adopts it, and its limit, only while that is still the RSS limit. */
+  readonly rssLimit: RssLimit;
   process?: WorkerdProcess;
   /** False once discarded or adopted; a probe answering after that changes nothing. */
   alive: boolean;
@@ -225,6 +238,11 @@ interface Invocation {
    * late call always arrives first. An attempt not yet sent ends nothing.
    */
   dispatchedAt?: number;
+  /**
+   * Set when its reply's head arrived and the body then broke off. The loader settled the attempt
+   * before it answered, so its deadline ends nothing while the heap check reads why it broke.
+   */
+  answered?: boolean;
 }
 interface Resident {
   readonly binding: GuestProtocol.BundleBinding;
@@ -238,6 +256,7 @@ interface Resident {
   readonly startedAt: number;
   readonly eventId: string;
   readonly epoch: number;
+  readonly rssLimit: RssLimit;
   /** From its bind to ready for its first call, once it got there. */
   startMs?: number;
   process?: WorkerdProcess;
@@ -400,6 +419,18 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       resident.cpuSeconds = Math.max(resident.cpuSeconds, sampled.cpuSeconds);
     }
   });
+  const currentRssLimit = (): RssLimit => ({
+    bytes: limit("execution.process.rss"),
+    revision: configRevision
+  });
+  const exited = (child: WorkerdProcess) =>
+    child.child.exitCode !== null || child.child.signalCode !== null;
+  /** Waits for an exited process's output to close, a second at most, to read why it ended. */
+  const heapExhausted = (child: WorkerdProcess) =>
+    Effect.promise(child.heapExhausted).pipe(
+      Effect.timeoutOption(1_000),
+      Effect.map(Option.getOrElse(() => false))
+    );
   const discardStandby = Effect.gen(function* () {
     const previous = standby;
     standby = undefined;
@@ -479,9 +510,9 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
         limits: [
           {
             limitId: "execution.process.rss",
-            value: limit("execution.process.rss"),
+            value: resident.rssLimit.bytes,
             peak: resident.peakRssBytes,
-            configRevision
+            configRevision: resident.rssLimit.revision
           },
           {
             limitId: "execution.residency.processes",
@@ -812,6 +843,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       scope: yield* Scope.make(),
       path: `/callback/${yield* cryptography.randomUUID}`,
       started: yield* Deferred.make<WorkerdProcess, WorkerdError>(),
+      rssLimit: currentRssLimit(),
       alive: true,
       probing: false,
       lastHealthy: Date.now(),
@@ -823,6 +855,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     yield* startWorkerd({
       callbackUrls: [`${proxyBase}${entry.path}`],
       separateUid: true,
+      rssLimitBytes: entry.rssLimit.bytes,
       ...(options.workerdFrom === undefined ? {} : { workerdFrom: options.workerdFrom })
     }).pipe(
       Effect.provideService(Scope.Scope, entry.scope),
@@ -855,7 +888,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       child !== undefined &&
       (child.exitCode !== null ||
         child.signalCode !== null ||
-        entry.rssBytes >= limit("execution.process.rss") ||
+        entry.rssBytes >= entry.rssLimit.bytes ||
         now - entry.lastHealthy >= 2 * idleWatch + 2 * limit("execution.probe.interval"))
     );
   };
@@ -863,7 +896,11 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
   const takeStandby = Effect.gen(function* () {
     const taken = standby;
     if (taken === undefined) return undefined;
-    if (standbyFailing(taken, Date.now())) {
+    // A company override changed the RSS limit since it started: one started now fits it.
+    if (
+      standbyFailing(taken, Date.now()) ||
+      taken.rssLimit.bytes !== limit("execution.process.rss")
+    ) {
       yield* discardStandby;
       return undefined;
     }
@@ -883,7 +920,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
       sampled === undefined ||
       child.exitCode !== null ||
       child.signalCode !== null ||
-      entry.rssBytes >= limit("execution.process.rss") ||
+      entry.rssBytes >= entry.rssLimit.bytes ||
       now - entry.lastHealthy >= registry["execution.stall"].default
     ) {
       yield* admission.withPermit(
@@ -931,15 +968,17 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           })
         );
       if (!resident.alive) continue;
-      const child = resident.process?.child;
-      if (child !== undefined && (child.exitCode !== null || child.signalCode !== null))
-        yield* terminate(resident, "exited");
-      else if (resident.rssBytes >= limit("execution.process.rss"))
-        yield* terminate(resident, "memory");
+      const child = resident.process;
+      const ended = child !== undefined && exited(child);
+      // V8 aborts a process whose heap passed its cap: that is memory, as the RSS kill is.
+      const outOfHeap = ended ? yield* heapExhausted(child) : false;
+      if (ended) yield* terminate(resident, outOfHeap ? "memory" : "exited");
+      else if (resident.rssBytes >= resident.rssLimit.bytes) yield* terminate(resident, "memory");
       else if (
         [...resident.invocations.values()].some(
-          ({ attempt, dispatchedAt }) =>
+          ({ attempt, dispatchedAt, answered }) =>
             dispatchedAt !== undefined &&
+            answered !== true &&
             now >= Math.max(attempt.deadline, dispatchedAt) + killGrace
         )
       )
@@ -983,8 +1022,18 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
     error: SupervisorError,
     cause: Management.ProcessReport["cause"]
   ) {
-    yield* Deferred.fail(resident.ready, error);
-    yield* terminate(resident, cause);
+    // An initializer that outgrew V8's heap cap ends for memory, as one past the RSS kill does,
+    // and its bind fails `process_killed` as that kill's would. Only a load that lost its process
+    // is read: a live process's output never closes.
+    const child = resident.process;
+    const outOfHeap =
+      cause === "load_failed" &&
+      child !== undefined &&
+      (exited(child) || error.reason === "transport")
+        ? yield* heapExhausted(child)
+        : false;
+    if (!outOfHeap) yield* Deferred.fail(resident.ready, error);
+    yield* terminate(resident, outOfHeap ? "memory" : cause);
   });
 
   const bind = Effect.fn("Supervisor.bind")(function* (input: Management.BindRequest) {
@@ -1085,6 +1134,8 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
           startedAt: now,
           eventId: yield* cryptography.randomUUID,
           epoch: bindingEpoch,
+          // An adopted standby keeps the limit, and the revision, it started under.
+          rssLimit: prestarted?.rssLimit ?? currentRssLimit(),
           alive: true,
           loading: true,
           speculative: request.speculative === true,
@@ -1107,6 +1158,7 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
             ? startWorkerd({
                 callbackUrls: [resident.proxyUrl],
                 separateUid: true,
+                rssLimitBytes: resident.rssLimit.bytes,
                 ...(options.workerdFrom === undefined ? {} : { workerdFrom: options.workerdFrom })
               }).pipe(Effect.provideService(Scope.Scope, resident.scope))
             : Deferred.await(prestarted.started).pipe(
@@ -1272,12 +1324,34 @@ export const make = Effect.fn("Supervisor.make")(function* (options: Options) {
             // The loader's refusals and this proxy's, both the task's own, ride the reply.
             Effect.map((reply) => withRefusals(reply, refusals)),
             Effect.catchTags({
-              ExecutionError: (cause) => {
-                uncertain = cause.reason === "transport";
-                return Effect.fail(
-                  new SupervisorError({ operation: "invoke", reason: cause.reason, cause })
-                );
-              }
+              ExecutionError: (cause) =>
+                Effect.gen(function* () {
+                  uncertain = cause.reason === "transport";
+                  // Answered, the attempt is over: the heap check's wait can't make it a deadline kill.
+                  if (Engine.isReplyBrokeOff(cause.cause)) registered.answered = true;
+                  // A lost connection, before or during the reply, may be a heap abort: it reaches
+                  // the caller as the process loss it is, as the watchdog's kill would, and the
+                  // attempt stays registered for the process report. A reply that arrived whole
+                  // and failed its schema stays protocol at once.
+                  const child = resident.process;
+                  const outOfHeap =
+                    uncertain && child !== undefined ? yield* heapExhausted(child) : false;
+                  // A reply that broke off after its head left once the loader had settled the
+                  // attempt. On a process that survived, the attempt is over, so it is not held
+                  // for a deadline kill.
+                  if (
+                    !outOfHeap &&
+                    Engine.isReplyBrokeOff(cause.cause) &&
+                    child !== undefined &&
+                    !exited(child)
+                  )
+                    uncertain = false;
+                  return yield* new SupervisorError({
+                    operation: "invoke",
+                    reason: outOfHeap ? "process_killed" : cause.reason,
+                    cause
+                  });
+                })
             }),
             Effect.raceFirst(Deferred.await(resident.dead)),
             Effect.exit,

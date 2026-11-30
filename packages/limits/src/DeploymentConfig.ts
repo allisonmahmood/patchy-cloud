@@ -14,6 +14,13 @@ export class InvalidLimit extends Schema.TaggedError<InvalidLimit>()("InvalidLim
 }
 
 export const LimitValue = Schema.Number.check(Schema.isFinite(), Schema.isGreaterThan(0));
+const MiB = 1024 * 1024;
+/**
+ * The per-process RSS a deployment or override may set, in whole MiB. The floor is the execution
+ * engine's 192 MiB heap headroom plus the smallest useful 64 MiB V8 heap, so the heap cap stays
+ * below the RSS kill; the ceiling is the 2 GiB every execution task has.
+ */
+export const processRssBytes = { minimum: 256 * MiB, maximum: 2048 * MiB } as const;
 export const LimitSetting = Schema.Struct({ limitId: Schema.String, value: LimitValue }).check(
   Schema.makeFilter(
     ({ limitId, value }) =>
@@ -26,6 +33,14 @@ export const LimitSetting = Schema.Struct({ limitId: Schema.String, value: Limit
       message:
         "Company connection, waiter and admission burst counts and the small spare floor must be positive safe integers."
     }
+  ),
+  Schema.makeFilter(
+    ({ limitId, value }) =>
+      limitId !== "execution.process.rss" ||
+      (Number.isSafeInteger(value / MiB) &&
+        value >= processRssBytes.minimum &&
+        value <= processRssBytes.maximum),
+    { message: "Process RSS must be a whole number of MiB from 256 MiB to 2 GiB." }
   )
 );
 const decodeSetting = Schema.decodeUnknownEffect(LimitSetting);

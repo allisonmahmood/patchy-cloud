@@ -9,6 +9,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import * as GuestProtocol from "@patchy/api/guest";
+import { processRssBytes } from "@patchy/limits/deployment-config";
+import { registry } from "@patchy/limits/registry";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -46,6 +48,43 @@ class WorkerdCleanupError extends Schema.TaggedError<WorkerdCleanupError>()("Wor
     return `The reaped execution process's temporary directory ${this.directory} could not be removed.`;
   }
 }
+
+const MiB = 1024 * 1024;
+/**
+ * What a process holds beside V8's old generation at its peak, measured, not derived: workerd
+ * itself (46–51 MiB idle on 1.20261112.1 and 1.20261128.1, x86-64, binary on disk), the young
+ * generation, code and large-object space, and malloc'd buffers. Under the supervisor, a guest
+ * holding ~200 MB while churning 2 GiB peaked 100–113 MiB above a 320 MiB cap on 1.20261112.1 and
+ * 160–164 MiB above it on 1.20261128.1; 192 MiB keeps the peak below the RSS kill with room for
+ * the supervisor's 250 ms samples. The flag caps each isolate's old generation, and a process
+ * holds the loader's small isolate beside its one guest's. At the abort itself, V8's last-resort
+ * collections can take RSS ~200 MiB past the cap, so the RSS kill may land first; both end the
+ * process as memory. An engine move re-measures it.
+ */
+export const heapHeadroomBytes = 192 * MiB;
+
+/**
+ * V8's old-generation cap, a whole number of MiB, for a process the supervisor kills at
+ * `rssLimitBytes` of RSS. Uncapped, V8 sizes its heap to its own default limit, not to that kill:
+ * on 1.20261112.1 a guest holding ~300 MB while churning reaches 589–599 MiB and is killed, and
+ * from 1.20261127.1 garbage that survived two scavenges grows toward that limit (1.58 GiB) before
+ * V8 collects it. Capped, V8 collects as the old generation nears the cap and aborts only when
+ * live data alone passes it. Deployment config refuses limits outside `processRssBytes`; one
+ * outside it, as tests pass the supervisor, takes the nearest end's cap.
+ */
+export const oldSpaceCapMiB = (rssLimitBytes: number): number =>
+  Math.floor(
+    (Math.min(Math.max(rssLimitBytes, processRssBytes.minimum), processRssBytes.maximum) -
+      heapHeadroomBytes) /
+      MiB
+  );
+
+/**
+ * The line V8 prints to stderr when an isolate's heap runs out, before workerd aborts with status
+ * 1. Structured logging sends guest console output to stdout as JSON, so a guest can't write it.
+ * A kernel OOM kill or an abort before the heap exists prints none; those stay `exited`.
+ */
+const heapExhaustion = "<--- Last few GCs --->";
 
 const packages: Readonly<Record<string, string>> = {
   "linux x64": "@cloudflare/workerd-linux-64",
@@ -127,7 +166,7 @@ const loaderSource = Effect.tryPromise({
       : new WorkerdError({ stage: "bundle", reason: "build_failed", cause })
 });
 
-function config(callbackUrls: readonly string[] = []): string {
+function config(callbackUrls: readonly string[], oldSpaceMiB: number): string {
   let callback = "";
   let callbackBinding = "";
   const targets: Record<string, string> = {};
@@ -152,6 +191,8 @@ function config(callbackUrls: readonly string[] = []): string {
     callbackBinding += `, (name = "callbackUrls", json = ${JSON.stringify(JSON.stringify(targets))})`;
   return `using Workerd = import "/workerd/workerd.capnp";
 const config :Workerd.Config = (
+  v8Flags = ["--max-old-space-size=${oldSpaceMiB}"],
+  logging = (structuredLogging = true),
   services = [
     (name = "loader", worker = (
       modules = [(name = "loader.js", esModule = embed "loader.js")],
@@ -185,6 +226,14 @@ export interface WorkerdProcess {
   readonly url: string;
   readonly child: ChildProcess;
   readonly directory: string;
+  /**
+   * The RSS limit it was started under, which its supervisor kills it at, and the old-generation
+   * cap it gives. A later override applies to processes started after it.
+   */
+  readonly rssLimitBytes: number;
+  readonly oldSpaceMiB: number;
+  /** Once its output has closed: whether V8 ran out of heap, so the process ended for memory. */
+  readonly heapExhausted: () => Promise<boolean>;
 }
 
 let nextUid = 60_000;
@@ -283,12 +332,16 @@ export const startWorkerd = Effect.fn("Execution.startWorkerd")(function* (
      * which pins it, so an install of the CLI without one of its own still runs it.
      */
     readonly workerdFrom?: string;
+    /** The RSS the supervisor kills it at; its V8 heap cap follows. The registry's default. */
+    readonly rssLimitBytes?: number;
   } = {}
 ) {
   const executable = yield* binary(options.workerdFrom);
+  const rssLimitBytes = options.rssLimitBytes ?? registry["execution.process.rss"].default;
+  const oldSpaceMiB = oldSpaceCapMiB(rssLimitBytes);
   const loader = yield* loaderSource;
   const configuration = yield* Effect.try({
-    try: () => config(options.callbackUrls),
+    try: () => config(options.callbackUrls ?? [], oldSpaceMiB),
     catch: (cause) =>
       isWorkerdError(cause)
         ? cause
@@ -338,8 +391,16 @@ export const startWorkerd = Effect.fn("Execution.startWorkerd")(function* (
           }
           let stderrBytes = 0;
           let spawnError: Error | undefined;
+          // Only workerd and V8 write stderr. The banner is a line of its own; a partial line is
+          // kept only as long as it could still become it.
+          let stderrLine = "";
+          let heapExhausted = false;
           child.stderr?.on("data", (chunk: Buffer) => {
             stderrBytes = Math.min(Number.MAX_SAFE_INTEGER, stderrBytes + chunk.byteLength);
+            if (heapExhausted) return;
+            const lines = (stderrLine + chunk.toString("latin1")).split("\n");
+            stderrLine = (lines.pop() ?? "").slice(0, heapExhaustion.length + 1);
+            heapExhausted = lines.includes(heapExhaustion);
           });
           child.once("error", (error) => {
             spawnError = error;
@@ -370,6 +431,7 @@ export const startWorkerd = Effect.fn("Execution.startWorkerd")(function* (
               await closed;
             })());
           return {
+            heapExhausted: () => closed.then(() => heapExhausted),
             /** Undefined until workerd reports its socket listening. */
             url: () => (port === undefined ? undefined : `http://127.0.0.1:${port}`),
             child,
@@ -446,6 +508,9 @@ export const startWorkerd = Effect.fn("Execution.startWorkerd")(function* (
   return {
     url,
     child: resource.child,
-    directory: resource.directory
+    directory: resource.directory,
+    rssLimitBytes,
+    oldSpaceMiB,
+    heapExhausted: resource.heapExhausted
   } satisfies WorkerdProcess;
 });
