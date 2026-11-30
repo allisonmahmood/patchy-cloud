@@ -290,10 +290,29 @@ const call = <A extends { readonly usage: ModelUsage }>(
           if (refusal !== undefined) return yield* Effect.fail(refusal);
           return found.key!;
         }).pipe(Effect.provideService(ConnectionStore.ConnectionStore, store));
+        // Where an OpenAI-compatible provider's calls go, read without the final check, so its
+        // address is admitted before that check, which stays the last thing before the request.
+        // It is read for the key the first check read: a provider rekeyed, moved or deleted since
+        // answers `connection_changed` here, its new name never resolved.
+        const changed = new Errors.Unavailable({ reason: "connection_changed", sent: false });
+        const destination = store.providerDestination(caller.companyId, provider.id).pipe(
+          Effect.catchTags({ ConnectionNotFound: () => Effect.succeed(undefined) }),
+          Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
+          Effect.flatMap((found) =>
+            found !== undefined && found.credentialRevision === provider.credentialRevision
+              ? Effect.succeed(found.destination?.name)
+              : Effect.fail(changed)
+          )
+        );
         return yield* send(
           source,
           { provider: provider.integration, model: first.role.role.model },
-          { deadline: caller.deadline, attempt, beforeSend }
+          {
+            deadline: caller.deadline,
+            attempt,
+            beforeSend,
+            ...(provider.integration === "openai-compatible" ? { destination } : {})
+          }
         );
       })
     );

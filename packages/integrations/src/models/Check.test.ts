@@ -209,7 +209,12 @@ describe("a provider key's check and suggestions", () => {
               Effect.withTracer(tracer),
               Effect.provide(
                 Logger.layer(
-                  [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                  [
+                    Logger.make(
+                      (options) =>
+                        void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                    )
+                  ],
                   { mergeWithExisting: true }
                 )
               )
@@ -217,8 +222,18 @@ describe("a provider key's check and suggestions", () => {
         )
       );
       assert.strictEqual(error.reason, "key");
-      // The provider echoed it; nothing Patchy keeps or says does.
-      for (const kept of [JSON.stringify(error), error.message, ...logs, JSON.stringify(spans)])
+      // The provider echoed it; nothing Patchy keeps or says does. Each span, where one is made,
+      // by its name, its attributes, its events' names and attributes and how it ended, since a
+      // Map of attributes and a bigint time serialise as nothing and not at all.
+      const spanned = spans.map((span) =>
+        JSON.stringify({
+          name: span.name,
+          attributes: Object.fromEntries(span.attributes),
+          events: span.events.map(([name, , attributes]) => ({ name, attributes })),
+          status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+        })
+      );
+      for (const kept of [JSON.stringify(error), error.message, ...logs, ...spanned])
         assert.notInclude(kept, "echoed-secret");
     }).pipe(Effect.scoped)
   );

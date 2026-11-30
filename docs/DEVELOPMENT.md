@@ -1008,7 +1008,18 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   asks for each other way a call ends. It answers the Models page's free reads
   too, a key's check and a role's suggestions, where a marker
   in the key, such as `[fake:key]`, asks for a refusal;
-  the module's header lists them. Each request is a `[models]` line in
+  the module's header lists them. An OpenAI-compatible provider's address
+  reaches the fake's gateway beside it, a TLS listener on loopback answering
+  under `llm.juniperworks.example` with a certificate made for that name each
+  run: the supervisor hands it to the server as `PATCHY_DEV_MODELS_GATEWAY`,
+  and the dev network resolves that name to it and refuses every other, so an
+  address typed in a dev instance, a real one included, is never dialled
+  (connect one at `https://llm.juniperworks.example/v1` with any key). The
+  gateway's certificate is made with `openssl`; without it the instance starts
+  all the same, says so in `dev.log`, and only that provider can't be
+  connected. The offline suites start the same gateway, so its tests need
+  `openssl` too. A scenario's `openai-compatible` provider is seeded at the
+  gateway. Each request is a `[models]` line in
   `dev.log`, without its content. The offline suites use the same fake: the
   test server sends model calls to a loopback port nothing listens on unless a
   suite starts it, and `apps/server/src/ModelCalls.test.ts` runs calls through

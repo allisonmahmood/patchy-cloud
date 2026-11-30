@@ -206,13 +206,17 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
         assert.notInclude(overtaken.html, "It stays paused");
         assert.deepInclude(yield* lastCheck, { outcome: "ok" });
         // Two Replace keys begun from the same key: the later to land is refused.
+        // Both from the same drawing of its dialog.
+        const shown = Pages.hidden(
+          (yield* Pages.read(dialog(openai.id, "rotate"), owner.user)).html
+        );
         const first = yield* held(
           fake,
-          post(record(openai.id, "rotate"), owner, { key: "sk-first" })
+          post(record(openai.id, "rotate"), owner, { ...shown, key: "sk-first" })
         );
         const second = yield* held(
           fake,
-          post(record(openai.id, "rotate"), owner, { key: "sk-second" })
+          post(record(openai.id, "rotate"), owner, { ...shown, key: "sk-second" })
         );
         yield* first.release();
         assert.strictEqual((yield* first.done).status, 303);
@@ -307,8 +311,11 @@ it.layer(Pages.services(PidgeonSource.layer))("a provider's key on the Models pa
           post("/settings/integrations/connect/anthropic", owner, { key: "sk-ant-locked" }),
           "companies"
         );
+        const replacing = Pages.hidden(
+          (yield* Pages.read(dialog(openai.id, "rotate"), owner.user)).html
+        );
         yield* unreadable(
-          post(record(openai.id, "rotate"), owner, { key: "sk-locked" }),
+          post(record(openai.id, "rotate"), owner, { ...replacing, key: "sk-locked" }),
           "companies"
         );
         yield* store.changeModels({ ...who, id: openai.id, change: { kind: "pause" } });

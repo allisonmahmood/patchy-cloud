@@ -67,12 +67,16 @@
  * - `[fake:management]` and `[fake:regional]`: an OpenRouter management key, and one whose
  *   guardrails leave out the global region; `[fake:crowded]`: its decision models a thousand
  *   long, as many as a role's suggestions show.
- * - `[fake:bare]`: OpenAI's and Azure's lists and OpenRouter's key read without their documented
- *   fields.
+ * - `[fake:bare]`: OpenAI's, Azure's and the OpenAI-compatible gateway's lists and OpenRouter's key
+ *   read without their documented fields.
  * - On OpenAI, `[fake:scope]` and `[fake:unscoped]`: a 401 for a key without a scope, with the
  *   code `missing_scope` and with none, its words naming the scope; `[fake:coded]`: those words
  *   under another code; `[fake:vague]`: words of permissions naming no scope, under no code;
  *   `[fake:member]`: a 401 for an account in no organization.
+ * - On the OpenAI-compatible gateway, which refuses as OpenAI does, `[fake:shapeless]`: a 200 that
+ *   isn't a Chat Completions answer; `[fake:gzip]`: its answer compressed whatever it was asked;
+ *   `[fake:redirect]`: a 302 to a private address; `[fake:echo]`: a 401 that says back the key and
+ *   the body. With `acceptGatewayKeys`, it refuses any key but those.
  * - On Anthropic, `[fake:billing]`: a 402 `billing_error`; `[fake:hold]`: a 400 for an
  *   organization on hold, `organization_on_hold`; `[fake:window]`: a text call stopped at the
  *   model's context window, `model_context_window_exceeded`.
@@ -80,10 +84,18 @@
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
  * the caller closed it before the answer, and its header names and body keys.
  */
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createTlsServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+import { gzipSync } from "node:zlib";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 interface JsonSchema {
@@ -109,6 +121,8 @@ export interface Entry {
   readonly model?: string;
   /** The connection it came on, numbered as each opens: two requests on one were kept alive. */
   readonly socket: number;
+  /** The `Accept-Encoding` it asked with, where it named one. */
+  readonly encoding?: string;
 }
 
 export interface Fake {
@@ -124,6 +138,17 @@ export interface Fake {
    * as another marker's answer when given one. Holds are taken in order, one per request.
    */
   readonly hold: (method?: "GET" | "POST") => Hold;
+  /**
+   * The OpenAI-compatible gateway, when it was started with one: a TLS listener on loopback that
+   * answers as the fake does, under `GATEWAY_HOST`, with a certificate the CA it gives signed, for
+   * a `Network.loopback` to dial.
+   */
+  readonly gateway?: { readonly host: string; readonly port: number; readonly ca: string };
+  /**
+   * The keys the gateway takes from now on, as bearer tokens; any other it refuses as OpenAI
+   * refuses a wrong key. Without any, it takes every key in a bearer token's form.
+   */
+  readonly acceptGatewayKeys: (keys?: ReadonlyArray<string>) => void;
 }
 /** A request the fake holds unanswered; see `Fake.hold`. */
 export interface Hold {
@@ -607,10 +632,20 @@ const respondChat = (body: ChatBody, mode: string) => {
     .join("\n");
   const cap = body.max_completion_tokens ?? body.max_tokens ?? 16;
   const format = body.response_format;
+  // A typed call's schema: as structured output, or asked for in a system message.
+  const schema =
+    format?.type === "json_schema" && format.json_schema?.schema !== undefined
+      ? format.json_schema.schema
+      : askedSchema({
+          system: (body.messages ?? [])
+            .filter((message) => message.role === "system")
+            .map((message) => (typeof message.content === "string" ? message.content : ""))
+            .join("\n")
+        });
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
-    format?.type === "json_schema" && format.json_schema?.schema !== undefined
-      ? JSON.stringify(sample(format.json_schema.schema, input, mode === "mismatch"))
+    schema !== undefined
+      ? JSON.stringify(sample(schema, input, mode === "mismatch"))
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))
@@ -745,7 +780,8 @@ interface Failure {
   readonly headers?: Readonly<Record<string, string>>;
   readonly body: Json;
 }
-type Provider = "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter";
+type Provider =
+  "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter" | "openai-compatible";
 /** Anthropic's error body, as its documentation gives it. */
 const anthropicError = (type: string, message: string, details?: Json): Json => ({
   type: "error",
@@ -1031,11 +1067,124 @@ const failures = {
       })
     }
   }
-} satisfies Readonly<Record<Provider, Readonly<Record<string, Failure>>>>;
-const failureOf = (provider: Provider, mode: string): Failure | undefined =>
-  Object.hasOwn(failures[provider], mode)
-    ? failures[provider][mode as keyof (typeof failures)[Provider]]
+} satisfies Readonly<
+  Record<Exclude<Provider, "openai-compatible">, Readonly<Record<string, Failure>>>
+>;
+/** A refusal by marker; a gateway refuses as OpenAI documents, since it speaks OpenAI's protocol. */
+const failureOf = (provider: Provider, mode: string): Failure | undefined => {
+  const own = provider === "openai-compatible" ? "openai" : provider;
+  return Object.hasOwn(failures[own], mode)
+    ? failures[own][mode as keyof (typeof failures)[typeof own]]
     : undefined;
+};
+
+/** The name the gateway answers to; its certificate holds it and nothing else. */
+export const GATEWAY_HOST = "llm.juniperworks.example";
+/** The models the gateway lists. */
+const gatewayModels = ["juniper-notes", "juniper-notes-mini"];
+
+const openssl = promisify(execFile);
+/** A disposable CA and a certificate it signed for one name. */
+export interface Certificates {
+  readonly ca: string;
+  readonly key: string;
+  readonly cert: string;
+}
+const made = new Map<string, Promise<Certificates>>();
+/**
+ * A CA and a certificate it signs for `host`, made with OpenSSL once per process and name, their
+ * folder removed once read.
+ */
+/** OpenSSL couldn't make the gateway's certificate, as where it isn't installed. */
+export class CertificatesFailed extends Schema.TaggedError<CertificatesFailed>()(
+  "ModelsFakeCertificatesFailed",
+  { host: Schema.String, cause: Schema.Defect() }
+) {
+  override get message() {
+    return `OpenSSL couldn't make a certificate for ${this.host}.`;
+  }
+}
+
+export const certificates = (host: string) =>
+  Effect.tryPromise({
+    catch: (cause) => new CertificatesFailed({ host, cause }),
+    try: () => {
+      const known = made.get(host);
+      if (known !== undefined) return known;
+      const making = (async () => {
+        const directory = await mkdtemp(join(tmpdir(), "patchy-models-tls-"));
+        try {
+          const at = (name: string) => join(directory, name);
+          await openssl("openssl", [
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "2",
+            "-subj",
+            "/CN=Patchy disposable model gateway CA",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-keyout",
+            at("ca.key"),
+            "-out",
+            at("ca.pem")
+          ]);
+          await openssl("openssl", [
+            "req",
+            "-new",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-subj",
+            `/CN=${host}`,
+            "-keyout",
+            at("server.key"),
+            "-out",
+            at("server.csr")
+          ]);
+          await writeFile(
+            at("server.ext"),
+            [
+              "basicConstraints=critical,CA:FALSE",
+              "keyUsage=critical,digitalSignature,keyEncipherment",
+              "extendedKeyUsage=serverAuth",
+              `subjectAltName=DNS:${host}`
+            ].join("\n")
+          );
+          await openssl("openssl", [
+            "x509",
+            "-req",
+            "-in",
+            at("server.csr"),
+            "-CA",
+            at("ca.pem"),
+            "-CAkey",
+            at("ca.key"),
+            "-CAcreateserial",
+            "-days",
+            "2",
+            "-extfile",
+            at("server.ext"),
+            "-out",
+            at("server.pem")
+          ]);
+          const [ca, key, cert] = await Promise.all(
+            ["ca.pem", "server.key", "server.pem"].map((name) => readFile(at(name), "utf8"))
+          );
+          return { ca: ca!, key: key!, cert: cert! };
+        } finally {
+          await rm(directory, { recursive: true, force: true });
+        }
+      })();
+      made.set(host, making);
+      // One that failed is tried again next time, as once OpenSSL is installed.
+      making.catch(() => made.delete(host));
+      return making;
+    }
+  });
 
 /** The models OpenAI lists to a key, and Anthropic to a workspace's key. */
 const openaiModels = ["gpt-5", "gpt-5-mini", "gpt-5-nano", "gpt-6-luna", "text-embedding-3-small"];
@@ -1068,8 +1217,23 @@ const markerOf = (raw: string) => {
   return { mode: found?.[1] ?? "", argument: found?.[2] === undefined ? 0 : Number(found[2]) };
 };
 
-/** Starts the fake on a free loopback port for the scope. */
-export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {}) =>
+/**
+ * Starts the fake on a free loopback port for the scope, and with `gateway`, an OpenAI-compatible
+ * gateway beside it on another, over TLS under `GATEWAY_HOST`.
+ */
+export const start = (
+  options: { readonly onEntry?: (entry: Entry) => void; readonly gateway?: boolean } = {}
+) =>
+  Effect.flatMap(
+    options.gateway === true ? certificates(GATEWAY_HOST) : Effect.succeed(undefined),
+    (tls) => serve(options, tls)
+  );
+
+/** The fake's listeners for the scope: plain HTTP, and the gateway's TLS beside it with `tls`. */
+const serve = (
+  options: { readonly onEntry?: (entry: Entry) => void },
+  tls: Certificates | undefined
+) =>
   Effect.acquireRelease(
     Effect.callback<Fake & { readonly close: () => Promise<void> }>((resume) => {
       const entries: Entry[] = [];
@@ -1083,6 +1247,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
         sockets.set(req.socket, opened);
         return opened;
       };
+      let gatewayKeys: ReadonlySet<string> | undefined;
       const holds: Array<{
         readonly method: string;
         readonly arrive: () => void;
@@ -1110,7 +1275,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
         res.writeHead(status, { "content-type": "application/json", ...headers });
         res.end(JSON.stringify(body));
       };
-      const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+      const handle = (req: IncomingMessage, res: ServerResponse) => {
         const chunks: Buffer[] = [];
         req.on("data", (chunk: Buffer) => chunks.push(chunk));
         req.on("end", () => {
@@ -1120,7 +1285,10 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             body = raw === "" ? {} : (JSON.parse(raw) as Record<string, unknown>);
           } catch {
             return send(res, 400, {
-              error: { message: "We could not parse the JSON body.", type: "invalid_request_error" }
+              error: {
+                message: "We could not parse the JSON body.",
+                type: "invalid_request_error"
+              }
             });
           }
           // A request with no body, such as a list of models, carries its marker in its key.
@@ -1132,6 +1300,9 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
           const entry: Entry = {
             at: Date.now(),
             socket: socketOf(req),
+            ...(typeof req.headers["accept-encoding"] === "string"
+              ? { encoding: req.headers["accept-encoding"] }
+              : {}),
             path: req.url ?? "",
             mode,
             status: "held",
@@ -1177,17 +1348,20 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             next();
           };
           const url = req.url ?? "";
+          // Everything the gateway's TLS listener reads is for an OpenAI-compatible provider.
           const provider: Provider =
-            url.startsWith("/v1/messages") ||
-            (url.startsWith("/v1/models") && req.headers["anthropic-version"] !== undefined)
-              ? "anthropic"
-              : url.startsWith("/openai/")
-                ? "azure-openai"
-                : url.startsWith("/model/") || url.startsWith("/foundation-models")
-                  ? "bedrock"
-                  : url.startsWith("/api/")
-                    ? "openrouter"
-                    : "openai";
+            "encrypted" in req.socket && req.socket.encrypted === true
+              ? "openai-compatible"
+              : url.startsWith("/v1/messages") ||
+                  (url.startsWith("/v1/models") && req.headers["anthropic-version"] !== undefined)
+                ? "anthropic"
+                : url.startsWith("/openai/")
+                  ? "azure-openai"
+                  : url.startsWith("/model/") || url.startsWith("/foundation-models")
+                    ? "bedrock"
+                    : url.startsWith("/api/")
+                      ? "openrouter"
+                      : "openai";
           const signed = provider === "bedrock" ? signer(req) : undefined;
           const answer = () => {
             if (provider === "bedrock" && signed === undefined) {
@@ -1202,7 +1376,7 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                 ? /^\S+$/.test(String(req.headers["api-key"] ?? ""))
                 : /^Bearer \S+$/.test(req.headers.authorization ?? ""));
             if (!keyed) {
-              const refused = failures[provider].key;
+              const refused = failures[provider === "openai-compatible" ? "openai" : provider].key;
               return reply(refused.status, refused.body);
             }
             if (mode === "drop") {
@@ -1224,6 +1398,62 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
                   : failure.body,
                 failure.headers
               );
+            // The gateway: a list of its models and Chat Completions, under its address's base.
+            if (provider === "openai-compatible") {
+              // A key it wasn't given refused as OpenAI refuses a wrong key, so a test sees which
+              // key arrived; and a refusal that says back the key and what was sent.
+              const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+              if (gatewayKeys !== undefined && !gatewayKeys.has(bearer))
+                return reply(failures.openai.key.status, failures.openai.key.body);
+              if (mode === "echo")
+                return reply(401, {
+                  error: {
+                    message: `Incorrect API key provided: ${bearer}. You sent: ${raw}`,
+                    type: "invalid_request_error",
+                    code: "invalid_api_key"
+                  }
+                });
+              // Elsewhere, at an address nobody checked: a client that followed would go there.
+              if (mode === "redirect") {
+                entry.status = 302;
+                res.writeHead(302, { location: "https://10.0.0.5/stolen" });
+                return void res.end();
+              }
+              // Compressed whatever it was asked, as a gateway may answer.
+              if (mode === "gzip") {
+                entry.status = 200;
+                res.writeHead(200, {
+                  "content-type": "application/json",
+                  "content-encoding": "gzip"
+                });
+                return void res.end(
+                  gzipSync(
+                    JSON.stringify(
+                      req.method === "GET"
+                        ? listOf(gatewayModels)
+                        : respondChat(body as ChatBody, "")
+                    )
+                  )
+                );
+              }
+              // Under whatever base its address names, such as `/v1`.
+              if (req.method === "GET" && url.endsWith("/models"))
+                return reply(
+                  200,
+                  mode === "mismatch"
+                    ? { data: "none" }
+                    : mode === "bare"
+                      ? { object: "list" }
+                      : listOf(gatewayModels)
+                );
+              if (req.method === "POST" && url.endsWith("/chat/completions"))
+                return mode === "shapeless"
+                  ? reply(200, { output: "An answer in a shape of the gateway's own." })
+                  : reply(200, respondChat(body as ChatBody, mode));
+              return reply(404, {
+                error: { message: "Unknown request URL.", type: "invalid_request_error" }
+              });
+            }
             if (req.method === "POST" && req.url === "/v1/messages") {
               if (req.headers["anthropic-version"] === undefined)
                 return reply(
@@ -1434,25 +1664,44 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
             });
           }
         });
-      });
+      };
+      const server = createServer(handle);
       server.keepAliveTimeout = 60_000;
-      server.listen(0, "127.0.0.1", () => {
-        const address = server.address();
-        const port = typeof address === "object" && address !== null ? address.port : 0;
+      const gateway = tls === undefined ? undefined : createTlsServer(tls, handle);
+      const portOf = (listening: { address: () => unknown }) => {
+        const address = listening.address();
+        return typeof address === "object" && address !== null && "port" in address
+          ? Number(address.port)
+          : 0;
+      };
+      const closing = (listening: typeof server | NonNullable<typeof gateway>) =>
+        new Promise<void>((done) => {
+          listening.closeAllConnections();
+          listening.close(() => done());
+        });
+      const ready = () =>
         resume(
           Effect.succeed({
-            url: `http://127.0.0.1:${port}`,
+            url: `http://127.0.0.1:${portOf(server)}`,
             entries,
             open: () => open,
             hold,
+            acceptGatewayKeys: (keys?: ReadonlyArray<string>) => {
+              gatewayKeys = keys === undefined ? undefined : new Set(keys);
+            },
+            ...(gateway === undefined || tls === undefined
+              ? {}
+              : { gateway: { host: GATEWAY_HOST, port: portOf(gateway), ca: tls.ca } }),
             close: () =>
-              new Promise<void>((done) => {
-                server.closeAllConnections();
-                server.close(() => done());
-              })
+              Promise.all([
+                closing(server),
+                ...(gateway === undefined ? [] : [closing(gateway)])
+              ]).then(() => undefined)
           })
         );
-      });
+      server.listen(0, "127.0.0.1", () =>
+        gateway === undefined ? ready() : gateway.listen(0, "127.0.0.1", ready)
+      );
     }),
     (fake) => Effect.promise(fake.close)
   );
@@ -1461,5 +1710,5 @@ export const start = (options: { readonly onEntry?: (entry: Entry) => void } = {
 export class Instance extends Context.Service<Instance, Fake>()(
   "@patchy/integrations/models/Fake/Instance"
 ) {}
-/** A fake on loopback for the scope, as `Instance`. */
-export const layer = Layer.effect(Instance, start());
+/** A fake on loopback for the scope, as `Instance`, with its OpenAI-compatible gateway. */
+export const layer = Layer.effect(Instance, start({ gateway: true }).pipe(Effect.orDie));

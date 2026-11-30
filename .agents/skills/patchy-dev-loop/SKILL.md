@@ -152,7 +152,13 @@ Done when `pnpm dev status` exits 0.
   a decision, a line and a typed value, or how the call ended with its code. A
   marker in the request, such as `[fake:hang]`, `[fake:rate]` or
   `[fake:refuse]`, picks the provider's answer, not every way a call ends;
-  `packages/integrations/src/models/Fake.ts` lists them. Each request that
+  `packages/integrations/src/models/Fake.ts` lists them. An OpenAI-compatible
+  provider's address reaches only the fake's gateway, a TLS listener under
+  `llm.juniperworks.example`: connect one at
+  `https://llm.juniperworks.example/v1` with any key; every other address is
+  refused unresolved, a real one included. Its certificate is made with
+  `openssl`; without it the instance still starts, says so in `dev.log`, and
+  that provider alone can't be connected. Each request that
   reached the fake is a `[models]` line in `dev.log`. `patchy dev` calls
   a role for real through the instance's dev model door, here the fake, as the
   machine's person: `models.dev.calls.daily` a UTC day and
