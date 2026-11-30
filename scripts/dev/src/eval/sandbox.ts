@@ -70,6 +70,15 @@ export interface SandboxSpec {
   readonly cwd?: string;
 }
 
+/**
+ * `spec` for a grading command: the run's HOME and network alone, never a harness's variables or
+ * credentials, since a grading command can run the builder's own code.
+ */
+export const bare = (spec: SandboxSpec): SandboxSpec => ({
+  home: spec.home,
+  network: spec.network
+});
+
 /** The PATH inside: the user's own bin (npm's global tools, `patchy`), their Node, the system. */
 export const SANDBOX_PATH = `${HOME}/.local/bin:${HOME}/.local/node/bin:/usr/bin`;
 

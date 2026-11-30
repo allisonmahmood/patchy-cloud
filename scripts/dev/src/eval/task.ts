@@ -119,15 +119,28 @@ export interface JournaledCall extends ModelCall {
   } | null;
 }
 
-/** A model call as the instance's attempt record keeps it: whether a request reached the provider. */
-export interface AttemptedCall extends ModelCall {
-  readonly sent: boolean;
+/**
+ * One request that reached the fake model provider carrying a check's `[fake:tag=<tag>]`, as the
+ * fake's own record keeps it: the provider's receipt, not Patchy's word about itself.
+ */
+export interface ServedRequest {
+  readonly tag: string;
+  /** A decision role's request or a text role's, by the provider path it came to. */
+  readonly kind: "decision" | "text";
+  /** What the fake answered: 200, or 429 for `[fake:rate]`; `dropped` or `held` for no answer. */
+  readonly status: number | "dropped" | "held";
+  /** The marker that chose its ending, such as `rate`; empty for the usual answer. */
+  readonly mode: string;
+  /** A decision's answers, by question: each choice's option and each scale's level. */
+  readonly answers: Readonly<Record<string, string>>;
+  /** A decision's offered options and levels, by question. */
+  readonly offered: Readonly<Record<string, ReadonlyArray<string>>>;
 }
 
-/** The run's company's model calls, as the journal and the attempt records each keep them. */
+/** The run's company's model calls in Patchy's journal, and the check's requests the fake served. */
 export interface ModelRecords {
   readonly journal: ReadonlyArray<JournaledCall>;
-  readonly attempts: ReadonlyArray<AttemptedCall>;
+  readonly served: ReadonlyArray<ServedRequest>;
 }
 
 /** A person's own agent on the target, through Patchy MCP, as a worker agent reaches it. */
@@ -162,13 +175,17 @@ export interface CheckContext {
    */
   readonly devAgent: (tool: string, args: Readonly<Record<string, unknown>>) => Promise<AgentCall>;
   /**
-   * The model calls the run's company made from `since`, or from this check's start, as Patchy
-   * recorded them, once they have settled: no call pending, no mutation or action of the
-   * company's running, and nothing new for a moment. The evidence a model call happened and how
-   * it ended, never the page. A check that pressed a page's button keeps that page open until
-   * this answers, since a page's own loop over rows runs in it.
+   * The model calls the run's company made from `since` as Patchy's journal keeps them, and the
+   * requests carrying one of `tags` (`[fake:tag=<tag>]` in a request's words) that reached the fake
+   * meanwhile, as its own record keeps them, once both have settled: no call pending, no mutation
+   * or action of the company's running, the journal's answered calls all in the fake's record,
+   * and nothing new for 2 s once every tag has been served, or for 12 s before then, long enough
+   * for a page that waits out a refusal's `retryAfter`. Records that haven't settled within 90 s,
+   * or can't be read, are the grader's trouble, never a verdict. A check that pressed a page's
+   * button keeps the barrier down and the page open until this answers, since a page's own loop
+   * over rows runs in it.
    */
-  readonly modelCalls: (since?: DateTime.Utc) => Promise<ModelRecords>;
+  readonly modelCalls: (since: DateTime.Utc, tags: ReadonlyArray<string>) => Promise<ModelRecords>;
   /**
    * Notes one refusal the check provoked and asserts itself, such as a
    * member trying an admin's decision: `person`'s refusal in `handler` with

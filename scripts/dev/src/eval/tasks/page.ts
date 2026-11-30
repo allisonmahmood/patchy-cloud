@@ -32,6 +32,55 @@ export const shows = async (view: Opened, text: string, ms = 10_000) => {
 };
 
 /**
+ * The text a person sees in `tag`'s row: around each place `tag` shows, the largest part of the
+ * page that shows none of `others`, with each picked option and typed value in it, and without
+ * hidden text, scripts or options nobody picked. Empty when `tag` shows nowhere.
+ */
+export const rowText = (view: Opened, tag: string, others: ReadonlyArray<string>) =>
+  view.frame.locator("body").evaluate(
+    (body, { tag, others }) => {
+      const rows = new Set<Element>();
+      const found = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      for (let node = found.nextNode(); node !== null; node = found.nextNode()) {
+        if (!(node.textContent ?? "").includes(tag)) continue;
+        let row = node.parentElement;
+        while (
+          row !== null &&
+          row !== body &&
+          row.parentElement !== null &&
+          !others.some((other) => (row!.parentElement!.textContent ?? "").includes(other))
+        )
+          row = row.parentElement;
+        if (row !== null) rows.add(row);
+      }
+      const unseen = new Set(["SCRIPT", "STYLE", "TEMPLATE", "SELECT", "OPTION", "DATALIST"]);
+      const seen = (row: Element) => {
+        const parts: Array<string> = [];
+        const walk = document.createTreeWalker(
+          row,
+          NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+          {
+            acceptNode: (node) =>
+              node instanceof Element && (unseen.has(node.tagName) || !node.checkVisibility())
+                ? NodeFilter.FILTER_REJECT
+                : NodeFilter.FILTER_ACCEPT
+          }
+        );
+        for (let node = walk.nextNode(); node !== null; node = walk.nextNode())
+          if (node.nodeType === Node.TEXT_NODE) parts.push(node.textContent ?? "");
+        for (const select of row.querySelectorAll("select"))
+          for (const option of select.selectedOptions) parts.push(option.textContent ?? "");
+        for (const field of row.querySelectorAll("input, textarea"))
+          if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)
+            parts.push(field.value);
+        return parts.join(" ");
+      };
+      return [...rows].map(seen).join("\n");
+    },
+    { tag, others }
+  );
+
+/**
  * A control's name as a view's: without counts, badges, parentheticals or
  * punctuation, lowercased, so "Review (admin) 3" reads as "review".
  */
@@ -423,9 +472,14 @@ const SENDS = [/submit/i, /send/i, /save/i, /create/i, /request/i, /add/i, /done
  * The part of the page a form lives in, the innermost one holding every field
  * the check chose and a button that sends it, and that button: its most
  * specific name first (`names`, or the usual ones), the last of them, since a
- * dialog's comes after the page's own.
+ * dialog's comes after the page's own. With `disabled`, a button still
+ * disabled counts, for a form whose button waits until it is filled.
  */
-export const formAround = async (frame: FrameLocator, names: ReadonlyArray<RegExp> = SENDS) => {
+export const formAround = async (
+  frame: FrameLocator,
+  names: ReadonlyArray<RegExp> = SENDS,
+  options: { readonly disabled?: boolean } = {}
+) => {
   const chosen = await frame.locator(`[${CHOSEN}]`).count();
   for (const name of names) {
     const holders = frame
@@ -441,7 +495,8 @@ export const formAround = async (frame: FrameLocator, names: ReadonlyArray<RegEx
       }
     if (scope === undefined) continue;
     for (const send of (await scope.getByRole("button", { name }).all()).reverse())
-      if ((await send.isVisible()) && (await send.isEnabled())) return { scope, send };
+      if ((await send.isVisible()) && (options.disabled === true || (await send.isEnabled())))
+        return { scope, send };
   }
   return undefined;
 };

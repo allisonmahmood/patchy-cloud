@@ -159,7 +159,8 @@ Done when `pnpm dev status` exits 0.
   refused unresolved, a real one included. Its certificate is made with
   `openssl`; without it the instance still starts, says so in `dev.log`, and
   that provider alone can't be connected. Each request that
-  reached the fake is a `[models]` line in `dev.log`. `patchy dev` calls
+  reached the fake is a `[models]` line in `dev.log` and a line of the fake's
+  own record, `.local/dev/models.jsonl`, which `pnpm dev eval` reads. `patchy dev` calls
   a role for real through the instance's dev model door, here the fake, as the
   machine's person: `models.dev.calls.daily` a UTC day and
   `models.dev.calls.perMinute` a minute each, refused `rate_limited` past them.
@@ -315,16 +316,16 @@ against labelled builds after a change to their prompts or rubrics. It needs bub
 in on this machine and Playwright's Chromium; DEVELOPMENT's **Measuring how agents build** has
 the rest. Results land in `.local/evals/<suite>/`, `scorecard.md` first.
 A model-role task names `model-roles` and gets its roles in each run's company
-where its side has Models on and sends model calls to its loopback fake; a side
-without either seeds none and says why in the run's notes, as it does for a role
-the run's publisher doesn't see connected before the build. The fake is read
-from the running supervisor's section of `dev.log` only, and so are the
-attempt records a check reads. Against a base without `patchy add models` and
-the `patchy-models` skill, such a task runs `--only-head`. `triage-one` (an
-agent tool making one decision, driven with `patchy dev agent` and through an
-agent on the published patch) and `triage-rows` (a page whose button makes one
-decision per row, one row carrying the fake's rate marker) are those tasks:
-their checks pass on the model calls Patchy recorded, each call's role and how
-it ended, and the tool's answer, never on page text.
+where its side has Models on and its running supervisor's loopback fake keeps
+its own record (`models.jsonl`); a side without either runs no such task, and
+the scorecard says which didn't run there and why. A run whose publisher
+doesn't see its roles connected fails setup as `infra`. `triage-one` (an agent
+tool that triages a support request, given two requests through
+`patchy dev agent` and two through an agent on the published patch) and
+`triage-rows` (a page whose one button triages every waiting row, one row
+carrying the fake's rate marker) are those tasks. Each request carries
+`[fake:tag=…]` and `[fake:pick=<n>]`, so the fake's own record says what each
+request got and each gets its own answer: checks grade that, the tool's answer
+or the row's text after a reload carrying it, never a count of calls.
 
 Brightline has two admins, Allison and Robin, and seeded Design and Engineering teams. Its `design-review` page is owned by Allison and shared only with Design: Priya can open it, Marcus (Engineering only) cannot. Patch entries may name existing scenario team keys in `teams`; publication sets that audience with the first version.

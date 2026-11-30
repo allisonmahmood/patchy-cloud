@@ -613,20 +613,18 @@ builds, two judges review what each run published.
   run's company as `up` seeds them: its providers with invented keys, sealed
   with the side's own keys from its state, and each role on its provider. A side
   gives its runs roles only when both hold: its own discovery, asked once as the
-  eval's boot identity, offers `models`, and its own runner's `dev.log` says it
-  started a fake model provider on loopback, which that runner hands its server
-  as the only place model calls go. Only the running supervisor's section of
-  `dev.log` counts, for that line and for the model calls a check reads: an
-  earlier supervisor's fake, or its calls, says nothing about this one. A side
-  without either, such as a base from before Models or one whose instance had
-  the live providers, seeds none, and each of its runs says why in the
-  scorecard's notes. Before the builder starts, the run's publisher lists its
-  connections with its own CLI, and a role it doesn't see connected is noted on
-  the run too, so a setup fault doesn't pass for a builder's. The keys stay in
-  the runner's process, and a builder reaches the fake only through its side's
-  instance, as any caller does. Model-role tasks name `model-roles`, whose
-  patches declare no connections, and run `--only-head` against a base without
-  `patchy add models` and the `patchy-models` skill.
+  eval's boot identity, offers `models`, and its running supervisor's fake model
+  provider keeps a record of itself on loopback (`models.jsonl` in the side's
+  state, whose first line names that supervisor), as the fake that supervisor
+  hands its server as the only place model calls go. A side without either,
+  such as a base from before the record or one whose instance had the live
+  providers, runs no task whose scenario has roles, and the scorecard says
+  which didn't run there and why. Before the builder starts, the run's
+  publisher lists its connections with its own CLI; a role it doesn't see
+  connected fails the run's setup, so it is `infra`, never the builder's. The
+  keys stay in the runner's process, and a builder reaches the fake only
+  through its side's instance, as any caller does. Model-role tasks name
+  `model-roles`, whose patches declare no connections.
 - **The unattended line.** Every task ends with the same sentence telling the
   builder nobody will answer questions. A run that ends on a question without
   publishing is `asked`.
@@ -635,15 +633,21 @@ builds, two judges review what each run published.
   published source (pulled into the run's HOME) has to pass `pnpm typecheck`,
   a colleague has to see it render with no console errors or failed calls
   during grading, and the task's own checks run as the run's people. Desktop
-  and phone screenshots are kept. A check can also run an agent tool through
-  `patchy dev agent` in the published source, as its builder would, in one
-  sandboxed command that starts `patchy dev` and stops it after, and read the
-  model calls Patchy recorded for the run's company since the check started,
-  once none is pending, no mutation or action is running and nothing new has
-  come for two seconds: the journal's calls with the handler call each was made in, and the attempt
-  records the server logged, each with its role, whether it came from
-  `patchy dev` or the published patch, and how it ended. Model-role checks pass
-  on those and the tool's own answer, never on what a page shows.
+  and phone screenshots are kept. Grading's own commands run in the sandbox
+  with the run's HOME and network alone, never a harness's variables or
+  credentials, since they run the builder's code. A check can also run an
+  agent tool through `patchy dev agent` in the published source, as its
+  builder would, in one command that starts `patchy dev` and stops it after,
+  and read a step's model calls: Patchy's journal for the run's company, each
+  call with the handler call it was made in, and the fake provider's own
+  record of the requests carrying the check's `[fake:tag=…]`, with what it
+  answered each. It reads once they settle: nothing pending or running, the
+  journal's answered calls all in the fake's record, and nothing new for 2 s
+  once every tagged request was served, or 12 s before then, past the fake's
+  `retryAfter`. Records that haven't settled in 90 s, or can't be read, are
+  `infra`, never a verdict. Model-role checks grade what each request got,
+  and a page's text only where it shows an answer only the fake could have
+  chosen.
 - **Outcomes.** `built`, `asked`, `gave-up`, `timed-out`, or `infra` when setup
   or the model provider failed: retried once, and never counted against a
   builder. A run passes when it built and every check passed.
@@ -690,18 +694,23 @@ it as "<key>'s email". The suite: `cheers` (one shared count),
 (agent tools on `brightline`'s Kudos), `war-room`, the reference for the
 hardest builds: a live incident room on `brightline` where only the commander
 or an admin resolves, Taylor at Cedar Works works incidents as a guest, and
-agents never resolve a SEV1, and two on `model-roles`. `triage-one` is a single
-call: an agent tool that routes a support request through the company's
-decision role, driven with `patchy dev agent` and then through Ben's agent on
-the published patch, each passing on one recorded decision on `models/triage`
-that succeeded. `triage-rows` is a call per row: a page that collects requests
-and triages every waiting one with a button. Ben adds three, one carrying the
-fake's rate marker, and presses it in the browser, staying on the page until
-the calls have settled, since a page can run its loop over the rows itself: it
-passes when Patchy
-recorded one decision per request, only the marked one refused
-`source_rate_limited`, without that refusal failing the others' handler call,
-and a second press triages at most the refused one again.
+agents never resolve a SEV1, and two on `model-roles`, whose requests each
+carry a tag and a pick (`[fake:pick=<n>]`), so the fake answers each its own
+way. `triage-one` is a single call: an agent tool that routes a support
+request through the company's decision role, given two requests with
+`patchy dev agent` and two through Ben's agent on the published patch; it
+passes when the fake decided each and the tool's answer to each carries that
+request's decision. `triage-rows` is a call per row: a page that collects
+requests and triages every waiting one with a button. Ben adds three, one
+carrying the fake's rate marker, and presses it, the barrier down and the page
+open until the calls settle, since a page can run its loop over the rows
+itself. It passes when the fake decided each ordinary request and only refused
+the marked one, each answer shows on its own row after a reload while the
+refused row shows none of the options, and a second press sends nothing
+already answered. A refused handler call is excused only when it made no
+other call and failed with `source_rate_limited` itself. How many calls each
+request took, to which roles and in how many handler calls is a number in the
+check's note, never the grade.
 
 Flags: `--base <ref>` or `--only-head`, `--tasks` (comma-separated ids; every
 task that isn't held out by default), `--builders` (`sonnet,terra`),
@@ -1032,7 +1041,9 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   asks for each other way a call ends. It answers the Models page's free reads
   too, a key's check and a role's suggestions, where a marker
   in the key, such as `[fake:key]`, asks for a refusal;
-  the module's header lists them. An OpenAI-compatible provider's address
+  the module's header lists them, among them `[fake:tag=<word>]`, which names a
+  request in the fake's record, and `[fake:pick=<n>]`, which has a decision
+  answer its n-th options. An OpenAI-compatible provider's address
   reaches the fake's gateway beside it, a TLS listener on loopback answering
   under `llm.juniperworks.example` with a certificate made for that name each
   run: the supervisor hands it to the server as `PATCHY_DEV_MODELS_GATEWAY`,
@@ -1043,8 +1054,9 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   all the same, says so in `dev.log`, and only that provider can't be
   connected. The offline suites start the same gateway, so its tests need
   `openssl` too. A scenario's `openai-compatible` provider is seeded at the
-  gateway. Each request is a `[models]` line in
-  `dev.log`, without its content. The offline suites use the same fake: the
+  gateway. Each request is a `[models]` line in `dev.log` and a line of the
+  fake's own record, `models.jsonl` beside it, without its content. The
+  offline suites use the same fake: the
   test server sends model calls to a loopback port nothing listens on unless a
   suite starts it, and `apps/server/src/ModelCalls.test.ts` runs calls through
   workerd to the page: answers, the fake's failures, the model pool's `busy`,

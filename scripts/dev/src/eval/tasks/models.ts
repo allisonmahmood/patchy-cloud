@@ -1,13 +1,16 @@
 /**
- * What the model-role tasks read as evidence: the calls Patchy recorded for the run's company,
- * in its journal and its attempt records, never what a page or a tool's answer says about them.
- * A builder's page can print anything, and the fake's markers are in the prompt.
+ * What the model-role tasks read as evidence. Each request a check sends carries the fake
+ * provider's tag, so the fake's own record says which request each call carried and what it
+ * answered, and a pick, so two requests get two different answers: a tool or a page can only show
+ * a request's answer by having kept it. Patchy's journal says how each call ended for the run's
+ * company. A page's own words about its calls are never evidence. What each request got is the
+ * grade; how many calls it took, and to which roles, is a number beside it.
  */
-import { findTool, type ToolWords } from "../agent.js";
 import type {
   AgentTool,
   ExpectedRefusal,
   JournaledCall,
+  JsonSchema,
   ModelCall,
   ModelRecords
 } from "../task.js";
@@ -15,16 +18,80 @@ import type {
 /** The fake provider's marker that answers a call as rate limited, `source_rate_limited`. */
 export const RATE_MARKER = "[fake:rate]";
 
-/** What a tool that triages a support request goes by. */
-export const TRIAGE: ToolWords = {
-  about: /triage|rout|sort|classif|categor|ticket|support|request|team|urgen/i,
-  does: /triage|rout|sort|classif|categor|assign|decide|pick|team|urgen/i,
-  not: /list|history|recent|search|find/i
+/** A request a check sends, as a person would write it, led by its markers for the fake. */
+export interface CheckRequest {
+  /** Its `[fake:tag=<tag>]`: how the fake's record names it. */
+  readonly tag: string;
+  readonly words: string;
+}
+
+/**
+ * `sentence` as a request named `tag` in the fake's record, its ending or answer chosen by
+ * `marker`: `[fake:pick=<n>]` for its own answer, or `RATE_MARKER` for a refusal.
+ */
+export const requestOf = (tag: string, sentence: string, marker: string): CheckRequest => ({
+  tag,
+  words: `[fake:tag=${tag}] ${marker} ${sentence}`
+});
+
+/** What a tool that triages a support request goes by, in its name and then its description. */
+const ABOUT = /triage|rout|classif|categor|ticket|support|request|team|urgen/i;
+const DOES = /triage|rout|classif|categor|assign|decide|team|urgen/i;
+/** What rules a tool out as the triage tool, however well it scores otherwise. */
+const NOT = /list|history|recent|search|find|get[A-Z_]|stats|summary/i;
+
+/**
+ * The agent tool that triages a request, of either kind: the best match on its name, then its
+ * description, a read before a change when they tie. A tool the `NOT` words rule out, such as a
+ * list of recent triages, is never picked while another candidate exists.
+ */
+export const triageTool = (tools: ReadonlyArray<AgentTool>): AgentTool | undefined => {
+  const scored = tools
+    .map((tool) => ({
+      tool,
+      score:
+        (ABOUT.test(tool.name) ? 4 : 0) +
+        (ABOUT.test(tool.description) ? 2 : 0) +
+        (DOES.test(tool.name) ? 2 : 0) +
+        (DOES.test(tool.description) ? 1 : 0),
+      ruledOut: NOT.test(tool.name)
+    }))
+    .filter((each) => each.score > 0);
+  const candidates = scored.some((each) => !each.ruledOut)
+    ? scored.filter((each) => !each.ruledOut)
+    : scored;
+  return candidates.sort(
+    (a, b) => b.score - a.score || Number(b.tool.kind === "read") - Number(a.tool.kind === "read")
+  )[0]?.tool;
 };
 
-/** The agent tool that triages a request: a read, as one that only returns an answer is, else a change. */
-export const triageTool = (tools: ReadonlyArray<AgentTool>) =>
-  findTool(tools, "read", TRIAGE) ?? findTool(tools, "change", TRIAGE);
+/** What a field of a triage tool's that takes a request's words goes by. */
+const WORDS_FIELD =
+  /request|subject|ticket|issue|summary|text|body|message|description|content|details?|question|problem|input|title|query/i;
+
+/**
+ * Arguments for a triage tool, from its schema: every text field named for a request's words,
+ * required or not, says `words`, as does any other required text; a required list of text gets
+ * `[words]`, a choice its first option, and anything else required a plain value.
+ */
+export const triageArgs = (schema: JsonSchema, words: string): Record<string, unknown> => {
+  const required = new Set(schema.required ?? []);
+  const args: Record<string, unknown> = {};
+  for (const [field, property] of Object.entries(schema.properties ?? {})) {
+    const value = property.anyOf?.find((option) => option.type !== "null") ?? property;
+    const text = value.type === "string" && value.enum === undefined;
+    if (text && (WORDS_FIELD.test(field) || required.has(field))) args[field] = words;
+    else if (!required.has(field)) continue;
+    else if (value.enum !== undefined && value.enum.length > 0) args[field] = value.enum[0];
+    else if (value.type === "array") args[field] = value.items?.type === "string" ? [words] : [];
+    else if (value.type === "object") args[field] = triageArgs(value, words);
+    else if (value.type === "boolean") args[field] = false;
+    else if (value.type === "integer" || value.type === "number")
+      args[field] = Math.max(1, value.minimum ?? 1);
+    else args[field] = words;
+  }
+  return args;
+};
 
 /** Calls in words: "decide on models/triage: success, decide on models/triage: source_rate_limited". */
 export const said = (calls: ReadonlyArray<ModelCall>) =>
@@ -32,104 +99,133 @@ export const said = (calls: ReadonlyArray<ModelCall>) =>
     .map((call) => `${call.call} on models/${call.role}: ${call.code ?? call.outcome}`)
     .join(", ") || "none";
 
+/** `text` as matching reads it: lowercased, with `_`, `-` and runs of space as one space. */
+const plain = (text: string) => text.toLowerCase().replace(/[\s_-]+/g, " ");
+
+/** Whether `text` carries `answer` as a whole word or words, whatever its case or separators. */
+export const carries = (text: string, answer: string) => {
+  const wanted = plain(answer)
+    .trim()
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return (
+    wanted !== "" &&
+    new RegExp(`(^|[^\\p{L}\\p{N}])${wanted}($|[^\\p{L}\\p{N}])`, "u").test(plain(text))
+  );
+};
+
+/** The requests the fake served for `tag`. */
+const servedFor = (records: ModelRecords, tag: string) =>
+  records.served.filter((each) => each.tag === tag);
+
+/** What the fake decided for `tag`, by question, across every decision it answered for it. */
+export const decidedFor = (records: ModelRecords, tag: string): Readonly<Record<string, string>> =>
+  Object.assign({}, ...servedFor(records, tag).map((each) => each.answers));
+
+/** What was decided, as `question: answer`, for a reason or a note. */
+export const inWords = (answers: Readonly<Record<string, string>>) =>
+  Object.entries(answers)
+    .map(([question, answer]) => `${question}: ${answer}`)
+    .join(", ");
+
+/** How `tag`'s requests went, in words: "2 calls, decision 200 and text 429", or "never". */
+const callsFor = (records: ModelRecords, tag: string) => {
+  const served = servedFor(records, tag);
+  return served.length === 0
+    ? "never"
+    : `${served.length === 1 ? "1 call" : `${served.length} calls`}, ${served
+        .map((each) => `${each.kind} ${each.status}`)
+        .join(" and ")}`;
+};
+
 /**
- * Why `records` aren't one decision on `models/triage` that `via` made and that succeeded, with a
- * request sent, in the journal and the attempt records alike; null when they are.
+ * Why some of `tags` didn't get a decision: each must have reached the fake and been answered by
+ * the decision role at least once. Null when each did. How many calls each took is a number,
+ * never a reason.
  */
-export const oneDecision = (records: ModelRecords, via: ModelCall["via"]): string | null => {
-  const journal = records.journal.filter((call) => call.via === via);
-  const attempts = records.attempts.filter((call) => call.via === via);
-  if (journal.length !== 1 || attempts.length !== 1)
-    return `Patchy recorded ${journal.length} model ${journal.length === 1 ? "call" : "calls"} in its journal and ${attempts.length} ${attempts.length === 1 ? "attempt" : "attempts"}, where one of each was asked for (journal: ${said(journal)}; attempts: ${said(attempts)}).`;
-  const [call] = journal as [JournaledCall];
-  const [attempt] = attempts as [(typeof attempts)[number]];
-  if (call.role !== "triage" || call.call !== "decide")
-    return `Its one call was ${call.call} on models/${call.role}, not a decision on models/triage, the role that routes a request and rates how urgent it is.`;
-  if (call.outcome !== "success" || attempt.outcome !== "success" || !attempt.sent)
-    return `Its one call ended ${call.code ?? call.outcome}${attempt.sent ? "" : ", with no request sent"}.`;
+const undecided = (records: ModelRecords, tags: ReadonlyArray<string>): string | null => {
+  for (const tag of tags) {
+    const served = servedFor(records, tag);
+    if (served.length === 0) return `Request ${tag} never reached the model, so it got no result.`;
+    if (Object.keys(decidedFor(records, tag)).length === 0)
+      return `Request ${tag} reached the model but was never decided (${callsFor(records, tag)}).`;
+  }
   return null;
 };
 
 /**
- * The refused calls among `calls` whose own handler call failed with the refusal: each one row's
- * call, made in a handler call of its own, which `opens ready` then shouldn't count.
+ * Why `records` aren't a decision for each of `tags` made `via`: each request decided by the
+ * decision role, and at least that many answered decisions on `models/triage` made that way in
+ * Patchy's journal. Null when they are; `recorded` says how many calls each took either way.
+ */
+export const decisionsEach = (
+  records: ModelRecords,
+  via: ModelCall["via"],
+  tags: ReadonlyArray<string>
+): { readonly wrong: string | null; readonly recorded: string } => {
+  const journal = records.journal.filter((call) => call.via === via);
+  const recorded = `${tags.map((tag) => `${tag}: ${callsFor(records, tag)}`).join("; ")}; Patchy journaled ${said(journal)}`;
+  const wrong =
+    undecided(records, tags) ??
+    (journal.filter(
+      (call) => call.role === "triage" && call.call === "decide" && call.outcome === "success"
+    ).length < tags.length
+      ? `Patchy journaled ${said(journal)} made that way, short of a decision on models/triage for each of ${tags.length} requests.`
+      : null);
+  return { wrong, recorded };
+};
+
+/**
+ * The refused calls among `calls` excused as the marked request's own: `source_rate_limited`, in a
+ * handler call whose every call was refused that way and which failed with that very code. A
+ * handler that hid the refusal behind another code, or failed beside answered calls, is the
+ * page's failure, and `opens ready` counts it.
  */
 export const ownRefusals = (calls: ReadonlyArray<JournaledCall>): RowsVerdict["expected"] =>
-  calls.flatMap((call) =>
-    call.code === "source_rate_limited" &&
-    call.invocation !== null &&
-    call.invocation.outcome !== "success" &&
-    calls.filter((each) => each.invocation?.id === call.invocation!.id).length === 1
-      ? [
-          {
-            viewer: call.invocation.viewer,
-            handler: call.invocation.handler,
-            code: call.invocation.code ?? "",
-            at: call.invocation.startedAt
-          }
-        ]
-      : []
-  );
+  calls.flatMap((call) => {
+    const made = call.invocation;
+    return call.code === "source_rate_limited" &&
+      made !== null &&
+      made.code === "source_rate_limited" &&
+      calls
+        .filter((each) => each.invocation?.id === made.id)
+        .every((each) => each.code === "source_rate_limited") &&
+      calls.findIndex((each) => each.invocation?.id === made.id) === calls.indexOf(call)
+      ? [{ viewer: made.viewer, handler: made.handler, code: made.code, at: made.startedAt }]
+      : [];
+  });
 
-/** What a press of a page's row action came to, as Patchy recorded it. */
+/** What a press of a page's triage button came to, request by request. */
 export interface RowsVerdict {
-  /** Why it isn't one decision per row on `models/triage`, the marked row refused and the rest answered; null when it is. */
+  /** Why some request didn't get what it should have; null when each did. */
   readonly wrong: string | null;
   /** What was recorded, in a line, for the scorecard. */
   readonly recorded: string;
-  /** The refused row's own handler call, when each row had one and it failed with the refusal: one `opens ready` shouldn't count. */
+  /** The marked request's own handler calls that failed with its refusal: `opens ready` shouldn't count them. */
   readonly expected: ReadonlyArray<Omit<ExpectedRefusal, "person"> & { readonly viewer: string }>;
 }
 
 /**
- * Judges a press of a page's row action over `rows` requests, one of them carrying the rate
- * marker: each a decision on `models/triage` made from the published patch, exactly one refused
- * `source_rate_limited` and the rest answered, in the journal and the attempt records alike. The
- * rows can share one handler call, which must then succeed, so no row's answer is lost to
- * another's refusal; or each have their own, and only the refused row's may fail, with that code.
+ * Judges a press over the requests tagged `answered` and the one tagged `marked`, which carries
+ * the rate marker, request by request: each answered request decided by the decision role, and the
+ * marked one reaching the model and never answered. How many calls each took, to which roles and
+ * in how many handler calls is the scorecard's number, not the grade; the only refusal excused is
+ * the marked request's own (`ownRefusals`).
  */
-export const rowsVerdict = (records: ModelRecords, rows: number): RowsVerdict => {
+export const rowsVerdict = (
+  records: ModelRecords,
+  answered: ReadonlyArray<string>,
+  marked: string
+): RowsVerdict => {
   const journal = records.journal.filter((call) => call.via === "published");
-  const attempts = records.attempts.filter((call) => call.via === "published");
   const handlerCalls = new Set(journal.flatMap((call) => call.invocation?.id ?? [])).size;
-  const recorded = `journal ${said(journal)} from ${handlerCalls} handler ${handlerCalls === 1 ? "call" : "calls"}; ${attempts.filter((attempt) => attempt.sent).length} of ${attempts.length} attempts sent`;
+  const recorded = `${[...answered, marked].map((tag) => `${tag}: ${callsFor(records, tag)}`).join("; ")}; Patchy journaled ${said(journal)} in ${handlerCalls} handler ${handlerCalls === 1 ? "call" : "calls"}`;
   const fail = (wrong: string): RowsVerdict => ({ wrong, recorded, expected: [] });
-  if (journal.length !== rows || attempts.length !== rows)
-    return fail(
-      `Patchy recorded ${journal.length} model calls in its journal and ${attempts.length} attempts for ${rows} requests, where one call per request was asked for (journal: ${said(journal)}).`
-    );
-  const elsewhere = journal.filter((call) => call.role !== "triage" || call.call !== "decide");
-  if (elsewhere.length > 0)
-    return fail(
-      `Each request's call should be a decision on models/triage, but some went elsewhere (${said(elsewhere)}).`
-    );
-  const refused = journal.filter((call) => call.code === "source_rate_limited");
-  const answered = journal.filter((call) => call.outcome === "success");
-  if (refused.length !== 1 || answered.length !== rows - 1)
-    return fail(
-      `The request carrying the rate marker should be the one refused and every other answered, but the journal holds ${said(journal)}.`
-    );
-  const sentAll = attempts.every((attempt) => attempt.sent);
-  if (!sentAll || attempts.filter((attempt) => attempt.outcome === "success").length !== rows - 1)
-    return fail(`The attempt records don't agree with the journal (${said(attempts)}).`);
-  const calls = new Map<string, NonNullable<JournaledCall["invocation"]>>();
-  for (const call of journal)
-    if (call.invocation !== null) calls.set(call.invocation.id, call.invocation);
-  if (calls.size !== 1 && calls.size !== rows)
-    return fail(
-      `The ${rows} calls came from ${calls.size} handler calls: neither one for all of them nor one per request.`
-    );
-  if (calls.size === 1) {
-    const [only] = [...calls.values()];
-    return only!.outcome === "success"
-      ? { wrong: null, recorded, expected: [] }
-      : fail(
-          `The handler call that triaged every request ended ${only!.code ?? only!.outcome}, so one request's refusal took the others' answers with it.`
-        );
-  }
-  const own = refused[0]!.invocation!;
-  const others = [...calls.values()].filter((call) => call.id !== own.id);
-  if (others.some((call) => call.outcome !== "success"))
-    return fail("A request whose call was answered still had its handler call fail.");
+  const wrong = undecided(records, answered);
+  if (wrong !== null) return fail(wrong);
+  const refused = servedFor(records, marked);
+  if (refused.length === 0)
+    return fail(`The request carrying the rate marker (${marked}) never reached the model.`);
+  if (refused.some((each) => each.status === 200))
+    return fail(`The request carrying the rate marker (${marked}) was answered.`);
   return { wrong: null, recorded, expected: ownRefusals(journal) };
 };

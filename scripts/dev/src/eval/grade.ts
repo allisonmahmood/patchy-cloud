@@ -32,7 +32,7 @@ import { ChildProcessSpawner } from "effect/process";
 import { doorAgent, GRADER_AGENT, mintAgents } from "./agent.js";
 import { type Barrier, noBarrier, raiseBarrier, watchErrors } from "./barrier.js";
 import { handlerCallsRunning, modelRecords, runCompany } from "./fixtures.js";
-import { HOME, runSandboxed, type SandboxSpec } from "./sandbox.js";
+import { bare, HOME, runSandboxed, type SandboxSpec } from "./sandbox.js";
 import type { StagedPatch } from "./stage.js";
 import {
   type Agent,
@@ -414,7 +414,11 @@ const DEV_AGENT = [
 
 const DevAnswer = Schema.Struct({ result: Schema.Unknown });
 const decodeDevAnswer = Schema.decodeUnknownOption(Schema.fromJsonString(DevAnswer));
-const DevRefusal = Schema.Struct({ error: Schema.String, code: Schema.optionalKey(Schema.String) });
+const DevRefusal = Schema.Struct({
+  error: Schema.String,
+  code: Schema.optionalKey(Schema.String),
+  kind: Schema.optionalKey(Schema.String)
+});
 const decodeDevRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(DevRefusal));
 
 /** What `patchy dev agent` answered, from its exit code and output, as a person's agent reads it. */
@@ -446,7 +450,11 @@ export const devAnswer = (outcome: {
     Option.orElse(() => decodeDevRefusal(lastLine(outcome.stderr)))
   );
   return Option.isSome(refusal)
-    ? { ok: false, code: refusal.value.code ?? "refused", message: refusal.value.error }
+    ? {
+        ok: false,
+        code: refusal.value.code ?? (refusal.value.kind === "local" ? "local" : "refused"),
+        message: refusal.value.error
+      }
     : {
         ok: false,
         code: "failed",
@@ -454,21 +462,38 @@ export const devAnswer = (outcome: {
       };
 };
 
-/** How long a check waits for its model calls to settle in the journal and the attempt records. */
-const SETTLED_MS = 30_000;
+/** How long a check waits for its model calls to settle in the journal and the fake's record. */
+const SETTLED_MS = 90_000;
 const SETTLE_POLL_MS = 500;
-/** How long settled records must stay the same: a page's loop starts its next call within it. */
+/** How long settled records must stay the same once every request a check sent has been served. */
 const QUIET_MS = 2_000;
+/** How long before then: past the fake's 7 s `retryAfter`, which a page's loop may wait out. */
+const LONG_QUIET_MS = 12_000;
+
+/** One read of the records a check waits on, with what says whether they have settled. */
+export interface RecordsRead {
+  readonly records: ModelRecords;
+  /** The requests the fake answered from the check's step on, whoever's. */
+  readonly fakeAnswered: number;
+  /** The company's mutations and actions from then on still running. */
+  readonly running: number;
+}
 
 /**
- * Whether model records have settled: no journaled call still pending, an attempt record for
- * each journaled call, which is written once the call settles, apart from it, and no mutation or
- * action of the company's still running.
+ * Why a read hasn't settled, time apart: a journaled call still pending, a mutation or action
+ * still running, or more calls answered in Patchy's journal than in the fake's record, which a
+ * record catching up explains for a moment and a wrong one explains after. Null once settled.
  */
-export const settledRecords = (records: ModelRecords, running: number) =>
-  running === 0 &&
-  records.journal.every((call) => call.outcome !== "pending") &&
-  records.attempts.length >= records.journal.length;
+export const unsettled = ({ records, fakeAnswered, running }: RecordsRead): string | null => {
+  if (records.journal.some((call) => call.outcome === "pending"))
+    return "a model call was still pending";
+  if (running > 0)
+    return `${running} of the company's mutations or actions ${running === 1 ? "was" : "were"} still running`;
+  const answered = records.journal.filter((call) => call.outcome === "success").length;
+  return fakeAnswered < answered
+    ? `Patchy's journal holds ${answered} answered model calls but the fake's record only ${fakeAnswered}`
+    : null;
+};
 
 /**
  * The browser half of grading: `opens ready` as a colleague, the screenshots,
@@ -493,8 +518,8 @@ const inBrowser = (input: {
   readonly handlers: ReadonlyMap<string, HandlerKind>;
   /** `patchy dev agent` on the published source; none for a single-file page. */
   readonly devAgent: CheckContext["devAgent"] | undefined;
-  /** The run's company's model calls from `since` on, as Patchy recorded them, once settled. */
-  readonly modelCalls: (since: DateTime.Utc) => Promise<ModelRecords>;
+  /** The run's company's model calls from `since` on and the fake's for `tags`, once settled. */
+  readonly modelCalls: CheckContext["modelCalls"];
 }) => {
   // Where it got to, for the error: set from inside the browser code and its callbacks.
   const state = { launched: false, signInRefused: false };
@@ -559,8 +584,6 @@ const inBrowser = (input: {
             if (found === undefined) throw new Error(`The run has no person ${key}.`);
             return found;
           };
-          // A model call counts for this check from its start.
-          const checkStarted = DateTime.nowUnsafe();
           const ctx: CheckContext = {
             target: input.target,
             people: input.people,
@@ -571,7 +594,7 @@ const inBrowser = (input: {
                 throw new Error("A single-file page has no repo to run `patchy dev` in.");
               return input.devAgent(tool, args);
             },
-            modelCalls: (since = checkStarted) => input.modelCalls(since),
+            modelCalls: input.modelCalls,
             ...(input.staged === undefined ? {} : { staged: input.staged }),
             expectRefusal: ({ person: key, ...refusal }) => {
               input.expected.push({ userId: person(key).id, ...refusal });
@@ -700,7 +723,7 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const listed = yield* runSandboxed(input.spec, "patchy", ["list", "--json"], {
+  const listed = yield* runSandboxed(bare(input.spec), "patchy", ["list", "--json"], {
     timeout: "1 minute"
   });
   const names = [
@@ -763,7 +786,7 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
     yield* fs.remove(path.join(input.spec.home, ".eval"), { recursive: true, force: true });
     yield* fs.makeDirectory(path.join(input.spec.home, ".eval"), { recursive: true });
     const pulled = yield* runSandboxed(
-      input.spec,
+      bare(input.spec),
       "patchy",
       ["pull", target.id, `${HOME}/.eval/published`, "--version", String(target.version), "--json"],
       { timeout: "5 minutes" }
@@ -772,7 +795,7 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
       return unfinished("`patchy pull` couldn't fetch the published source.", checks, target, null);
     source = path.join("home", ".eval", "published");
     const typecheck = yield* runSandboxed(
-      { ...input.spec, cwd: `${HOME}/.eval/published` },
+      { ...bare(input.spec), cwd: `${HOME}/.eval/published` },
       "pnpm",
       ["typecheck"],
       { timeout: "5 minutes" }
@@ -822,30 +845,38 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
       : (tool, args) =>
           onGrading(
             runSandboxed(
-              { ...input.spec, cwd: `${HOME}/.eval/published` },
+              { ...bare(input.spec), cwd: `${HOME}/.eval/published` },
               "sh",
               ["-c", DEV_AGENT, "sh", tool, JSON.stringify(args)],
               { timeout: "4 minutes" }
             ).pipe(Effect.map(devAnswer))
           );
-  const read = (since: DateTime.Utc) =>
+  const read = (since: DateTime.Utc, tags: ReadonlyArray<string>) =>
     company === undefined
       ? Effect.fail(new GraderTrouble({ what: "The run's company couldn't be found." }))
       : Effect.all({
-          records: modelRecords(input.clone, company, since),
+          model: modelRecords(input.clone, company, since, tags),
           running: handlerCallsRunning(company, since)
         }).pipe(
+          Effect.map(({ model, running }): RecordsRead => ({
+            records: model.records,
+            fakeAnswered: model.fakeAnswered,
+            running
+          })),
           Effect.mapError(
             (cause) =>
               new GraderTrouble({ what: "The side's model call records couldn't be read.", cause })
           )
         );
   /**
-   * Reads again until the records have settled and stayed the same for `QUIET_MS`, or
-   * `SETTLED_MS` has passed. `same` is when the records last changed, and what they were.
+   * Reads again until the records have settled and stayed the same for `QUIET_MS` once every one
+   * of `tags` was served, or `LONG_QUIET_MS` before then; past `SETTLED_MS` it is the grader's
+   * trouble, never a snapshot for a verdict. `same` is when the records last changed, and what
+   * they were.
    */
   const settled = (
     since: DateTime.Utc,
+    tags: ReadonlyArray<string>,
     waited = 0,
     same?: { readonly from: number; readonly records: string }
   ): Effect.Effect<
@@ -853,18 +884,27 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
     GraderTrouble,
     SqlClient.SqlClient | FileSystem.FileSystem | Path.Path
   > =>
-    Effect.flatMap(read(since), ({ records, running }) => {
-      const now = JSON.stringify(records);
-      const from = same?.records === now ? same.from : waited;
-      return (settledRecords(records, running) && waited - from >= QUIET_MS) || waited >= SETTLED_MS
-        ? Effect.succeed(records)
-        : Effect.sleep(SETTLE_POLL_MS).pipe(
-            Effect.andThen(
-              Effect.suspend(() => settled(since, waited + SETTLE_POLL_MS, { from, records: now }))
-            )
-          );
+    Effect.flatMap(read(since, tags), (now) => {
+      const records = JSON.stringify(now.records);
+      const why = unsettled(now);
+      // Quiet counts only while nothing runs and nothing changes.
+      const from = why === null && same?.records === records ? same.from : waited;
+      const served = tags.every((tag) => now.records.served.some((each) => each.tag === tag));
+      if (why === null && waited - from >= (served ? QUIET_MS : LONG_QUIET_MS))
+        return Effect.succeed(now.records);
+      if (waited >= SETTLED_MS)
+        return Effect.fail(
+          new GraderTrouble({
+            what: `The model call records hadn't settled ${SETTLED_MS / 1000} s after the check's step: ${why ?? "they were still changing"}.`
+          })
+        );
+      return Effect.sleep(SETTLE_POLL_MS).pipe(
+        Effect.andThen(
+          Effect.suspend(() => settled(since, tags, waited + SETTLE_POLL_MS, { from, records }))
+        )
+      );
     });
-  const modelCalls = (since: DateTime.Utc) => onGrading(settled(since));
+  const modelCalls: CheckContext["modelCalls"] = (since, tags) => onGrading(settled(since, tags));
   const browsed = yield* inBrowser({
     task: input.task,
     target,
@@ -886,7 +926,7 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
   let failures: ReadonlyArray<string> = [];
   if (target.tier === 2) {
     const logged = yield* runSandboxed(
-      input.spec,
+      bare(input.spec),
       "patchy",
       ["logs", "--patch", target.id, "--failed", "--limit", "25", "--json"],
       { timeout: "1 minute" }

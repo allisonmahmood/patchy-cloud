@@ -32,7 +32,7 @@ The rollback rehearsal (`pnpm test:rollback-rehearsal`) seeds `brightline` with 
 
 File patches are single-file pages in `files/`, published as tier 1 with their `name` and `description`.
 
-`pnpm dev eval` stages the scenario of a task that changes an existing patch the same way, into each run's own company through that run's sandboxed CLI, keeping the instance's own `AGENTS.md`. A run's company gets the scenario's model roles as `up` seeds them, where its side has Models on and its own runner says it sends model calls to a loopback fake. Connections can't be staged yet, so a scenario its tasks use declares none, and none of its patches declares any: `models` can't be staged, and `model-roles` is the one model-role tasks name.
+`pnpm dev eval` stages the scenario of a task that changes an existing patch the same way, into each run's own company through that run's sandboxed CLI, keeping the instance's own `AGENTS.md`. A run's company gets the scenario's model roles as `up` seeds them, where its side has Models on and its running supervisor's loopback fake keeps its own record; a side without either runs no task whose scenario has roles. Connections can't be staged yet, so a scenario its tasks use declares none, and none of its patches declares any: `models` can't be staged, and `model-roles` is the one model-role tasks name.
 
 An agent started from the environment's `agent` launcher makes new patches and pages in the workspace beside these repos, as the workspace's `CLAUDE.md` tells it, so `pnpm dev down` removes them with the rest. One builder agent per patch is the norm; nothing enforces it.
 

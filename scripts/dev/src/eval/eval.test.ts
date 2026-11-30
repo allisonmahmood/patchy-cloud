@@ -31,14 +31,13 @@ import { claudeEnv } from "../claudeSignIn.js";
 import { realNode } from "../runtimes.js";
 import { computePlan } from "../plan.js";
 import { loadScenario } from "../scenario.js";
-import { FAKE_PROVIDER, logLine, writePlan } from "../state.js";
+import { writePlan } from "../state.js";
 import { BUILDERS, makeClaudeTally, makeCodexTally, refusalsIn, unwrapShell } from "./builders.js";
 import {
-  modelNotes,
   modelRecords,
   namespaceScenario,
   retireRun,
-  roleNotes,
+  rolesMissing,
   runHandle,
   seedRun,
   seedRunModels,
@@ -63,14 +62,21 @@ import {
 } from "./scorecard.js";
 import { stage } from "./stage.js";
 import cheers from "./tasks/cheers.js";
-import { oneDecision, rowsVerdict } from "./tasks/models.js";
+import {
+  carries,
+  decisionsEach,
+  ownRefusals,
+  rowsVerdict,
+  triageArgs,
+  triageTool
+} from "./tasks/models.js";
 import { incidentRefs, resolvedIn } from "./tasks/warRoom.js";
 import { checkDoor, modelsOn, pinnedTo } from "./suite.js";
 import {
-  type AttemptedCall,
   countFollows,
   countsBeside,
   type JournaledCall,
+  type ServedRequest,
   wordsFor
 } from "./task.js";
 
@@ -953,52 +959,48 @@ describe("judge calibration", () => {
 });
 
 describe("what a run is", () => {
-  it("reads a record from before notes, and shows a run's notes in the scorecard", () => {
-    const before = {
-      run: "aaaaa1",
-      task: "triage-one",
-      builder: "sonnet",
-      model: "claude-sonnet-5-5",
-      effort: "high",
-      repeat: 1,
-      side: "base",
-      commit: "abc1234def",
-      dir: "runs/base-triage-one-sonnet-1",
-      outcome: "infra",
-      pass: false,
-      detail: "Setup failed: Staging failed in the sandbox: it didn't start",
-      target: null,
-      checks: [],
-      metrics: null,
-      log: null,
-      source: null,
-      screenshots: [],
-      judges: []
-    };
-    const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(RunRecord))(
-      JSON.stringify(before)
+  it("says which tasks didn't run on a side and why, and cuts a long detail on its own", () => {
+    const record = Schema.decodeUnknownSync(Schema.fromJsonString(RunRecord))(
+      JSON.stringify({
+        run: "aaaaa1",
+        task: "cheers",
+        builder: "sonnet",
+        model: "claude-sonnet-5-5",
+        effort: "high",
+        repeat: 1,
+        side: "head",
+        commit: "def5678abc",
+        dir: "runs/head-cheers-sonnet-1",
+        outcome: "infra",
+        pass: false,
+        detail: "Setup failed: The run's publisher didn't see models/triage connected.",
+        target: null,
+        checks: [],
+        metrics: null,
+        log: null,
+        source: null,
+        screenshots: [],
+        judges: []
+      })
     );
-    expect(decoded.notes).toBeUndefined();
-    const note = "This run's company has no model roles: the base side has Models off.";
-    const markdown = scorecardMarkdown({
+    const card = {
       suite: "20261129-abc1234",
       commit: "def5678abc",
       base: "abc1234def",
       startedAt: "2026-11-29T10:00:00.000Z",
       toolchain: [],
-      runs: [scorecardRun({ ...decoded, notes: [note] })]
-    });
-    expect(markdown).toContain(`| ${before.detail}; ${note} |`);
-    // A long detail is cut on its own, and the note stays whole.
+      runs: [scorecardRun(record)],
+      skipped: [{ task: "triage-rows", side: "base", reason: "the base side has Models off" }]
+    };
+    const markdown = scorecardMarkdown(card);
+    expect(markdown).toContain("Didn't run `triage-rows` on base: the base side has Models off.");
+    expect(markdown).toContain(`| ${record.detail} |`);
+    expect(scorecardMarkdown({ ...card, skipped: [] })).not.toContain("Didn't run");
     const long = scorecardMarkdown({
-      suite: "20261129-abc1234",
-      commit: "def5678abc",
-      base: "abc1234def",
-      startedAt: "2026-11-29T10:00:00.000Z",
-      toolchain: [],
-      runs: [scorecardRun({ ...decoded, detail: "x".repeat(400), notes: [note] })]
+      ...card,
+      runs: [scorecardRun({ ...record, detail: "x".repeat(400) })]
     });
-    expect(long).toContain(`| ${"x".repeat(160)}; ${note} |`);
+    expect(long).toContain(`| ${"x".repeat(160)} |`);
   });
 
   const log = (overrides: Partial<Parameters<typeof classify>[0]> = {}) => ({
@@ -1277,7 +1279,7 @@ describe("what a run is", () => {
 });
 
 describe("the model-role tasks", () => {
-  /** A decision on `models/triage` made from the published patch in handler call `invocation`. */
+  /** A decision on `models/triage` made from the published patch, in handler call `invocation`. */
   const decided = (
     invocation: string,
     code: string | null = null,
@@ -1299,90 +1301,148 @@ describe("the model-role tasks", () => {
       ...handled
     }
   });
-  /** The attempt record the server logged for `call`. */
-  const attempted = ({ role, call, via, outcome, code }: JournaledCall): AttemptedCall => ({
-    role,
-    call,
-    via,
-    outcome: outcome === "success" ? "success" : "failure",
-    code,
-    sent: true
-  });
-  const records = (journal: ReadonlyArray<JournaledCall>) => ({
-    journal,
-    attempts: journal.map(attempted)
+  /** A request the fake served: a decision answered with `answers`, or refused for the rate marker. */
+  const served = (
+    tag: string,
+    status: 200 | 429 = 200,
+    answers: Readonly<Record<string, string>> = { team: "billing", urgency: "low" },
+    kind: ServedRequest["kind"] = "decision"
+  ): ServedRequest => ({
+    tag,
+    kind,
+    status,
+    mode: status === 429 ? "rate" : "",
+    answers: status === 200 && kind === "decision" ? answers : {},
+    offered:
+      status === 200 && kind === "decision"
+        ? { team: ["billing", "technical"], urgency: ["low", "high"] }
+        : {}
   });
   const refusedOwn = { outcome: "handler_error", code: "source_rate_limited" };
+  const journal = [decided("i1"), decided("i2"), decided("i3", "source_rate_limited", refusedOwn)];
+  const press = (
+    calls: ReadonlyArray<JournaledCall> = journal,
+    fake: ReadonlyArray<ServedRequest> = [served("r1"), served("r2"), served("r3", 429)]
+  ) => rowsVerdict({ journal: calls, served: fake }, ["r1", "r2"], "r3");
+  const own = {
+    viewer: "usr_ben",
+    handler: "triageAll",
+    code: "source_rate_limited",
+    at: "2026-11-29T10:00:00.000Z"
+  };
 
-  it("passes a row action on a decision per row, only the marked one refused, and counts that row's own failure", () => {
-    // One handler call per row: only the refused row's may fail, and `opens ready` excuses it.
-    const perRow = rowsVerdict(
-      records([
-        decided("inv_1"),
-        decided("inv_2"),
-        decided("inv_3", "source_rate_limited", refusedOwn)
-      ]),
-      3
-    );
-    expect(perRow.wrong).toBeNull();
-    expect(perRow.expected).toEqual([
-      {
-        viewer: "usr_ben",
-        handler: "triageAll",
-        code: "source_rate_limited",
-        at: "2026-11-29T10:00:00.000Z"
-      }
+  it("passes a press on what each request got, however many calls and handler calls it took", () => {
+    expect(press()).toMatchObject({ wrong: null, expected: [own] });
+    expect(
+      press([decided("i1"), decided("i1"), decided("i2", "source_rate_limited", refusedOwn)])
+    ).toMatchObject({ wrong: null, expected: [own] });
+    expect(
+      press([decided("i1"), decided("i1"), decided("i1", "source_rate_limited")])
+    ).toMatchObject({ wrong: null, expected: [] });
+    // Team and urgency decided apart, and a note asked of the text role, are numbers, not faults.
+    const apart = press(undefined, [
+      served("r1", 200, { team: "billing" }),
+      served("r1", 200, { urgency: "low" }),
+      served("r1", 200, {}, "text"),
+      served("r2"),
+      served("r3", 429),
+      served("r3", 429, {}, "text")
     ]);
-    // One handler call for every row passes only when it succeeded, keeping the others' answers.
-    const batched = [decided("inv_1"), decided("inv_1"), decided("inv_1", "source_rate_limited")];
-    expect(rowsVerdict(records(batched), 3)).toMatchObject({ wrong: null, expected: [] });
-    const sunk = batched.map((call) => ({
-      ...call,
-      invocation: { ...call.invocation!, ...refusedOwn }
-    }));
-    expect(rowsVerdict(records(sunk), 3).wrong).toMatch(/took the others' answers/);
+    expect(apart.wrong).toBeNull();
+    expect(apart.recorded).toContain("r1: 3 calls, decision 200 and decision 200 and text 200");
   });
 
-  it("fails a row action on too few calls, another role, every row refused or attempts that disagree", () => {
-    const fine = [
-      decided("inv_1"),
-      decided("inv_2"),
-      decided("inv_3", "source_rate_limited", refusedOwn)
-    ];
-    expect(rowsVerdict(records(fine.slice(0, 2)), 3).wrong).toMatch(/2 model calls/);
-    expect(
-      rowsVerdict(records([{ ...fine[0]!, role: "writer", call: "generate" }, ...fine.slice(1)]), 3)
-        .wrong
-    ).toMatch(/went elsewhere/);
-    const allRefused = fine.map((call) => ({
-      ...call,
-      outcome: "handler_error",
-      code: "source_rate_limited"
-    }));
-    expect(rowsVerdict(records(allRefused), 3).wrong).toMatch(/marker should be the one refused/);
-    const unsent = {
-      ...records(fine),
-      attempts: records(fine).attempts.map((attempt) => ({ ...attempt, sent: false }))
-    };
-    expect(rowsVerdict(unsent, 3).wrong).toMatch(/don't agree/);
-    // A call `patchy dev` made while the page ran isn't the page's.
-    expect(rowsVerdict(records([...fine, { ...fine[0]!, via: "dev" }]), 3).wrong).toBeNull();
-  });
-
-  it("passes one tool call only on one answered decision made the way it was called", () => {
-    const dev = { ...decided("inv_1"), via: "dev", invocation: null } satisfies JournaledCall;
-    expect(oneDecision(records([dev]), "dev")).toBeNull();
-    expect(oneDecision(records([dev]), "published")).toMatch(/0 model calls/);
-    expect(oneDecision(records([dev, dev]), "dev")).toMatch(/2 model calls/);
-    expect(oneDecision(records([{ ...dev, call: "generate", role: "writer" }]), "dev")).toMatch(
-      /not a decision on models\/triage/
+  it("fails a press that leaves a request undecided or answers the marked one", () => {
+    expect(press(undefined, [served("r2"), served("r3", 429)]).wrong).toMatch(
+      /r1 never reached the model/
     );
     expect(
-      oneDecision(
-        records([{ ...dev, outcome: "handler_error", code: "source_rate_limited" }]),
-        "dev"
+      press(undefined, [served("r1", 200, {}, "text"), served("r2"), served("r3", 429)]).wrong
+    ).toMatch(/r1 reached the model but was never decided/);
+    expect(press(undefined, [served("r1"), served("r2")]).wrong).toMatch(
+      /rate marker \(r3\) never reached/
+    );
+    expect(press(undefined, [served("r1"), served("r2"), served("r3")]).wrong).toMatch(
+      /rate marker \(r3\) was answered/
+    );
+  });
+
+  it("excuses only the marked request's own refusal, once for its handler call", () => {
+    // A refusal its handler hid behind another code, or that failed beside answered calls, isn't.
+    const hidden = { outcome: "handler_error", code: "handler_failed" };
+    expect(ownRefusals([decided("i1"), decided("i3", "source_rate_limited", hidden)])).toEqual([]);
+    expect(
+      ownRefusals([
+        decided("i1", null, refusedOwn),
+        decided("i1", "source_rate_limited", refusedOwn)
+      ])
+    ).toEqual([]);
+    // Its decision and its text call refused in one handler call: excused once.
+    expect(
+      ownRefusals([
+        decided("i3", "source_rate_limited", refusedOwn),
+        { ...decided("i3", "source_rate_limited", refusedOwn), role: "writer", call: "generate" }
+      ])
+    ).toEqual([own]);
+  });
+
+  it("passes a tool on each request's decision made the way it was called, with the calls as a number", () => {
+    const dev = (code: string | null = null): JournaledCall => ({
+      ...decided("i1", code),
+      via: "dev",
+      invocation: null
+    });
+    const both = [served("d1"), served("d2", 200, { team: "technical", urgency: "high" })];
+    expect(
+      decisionsEach({ journal: [dev(), dev()], served: both }, "dev", ["d1", "d2"]).wrong
+    ).toBeNull();
+    expect(
+      decisionsEach({ journal: [dev(), dev(), dev()], served: [...both, served("d1")] }, "dev", [
+        "d1",
+        "d2"
+      ])
+    ).toMatchObject({ wrong: null, recorded: expect.stringContaining("d1: 2 calls") });
+    expect(
+      decisionsEach({ journal: [dev(), dev()], served: both }, "published", ["d1", "d2"]).wrong
+    ).toMatch(/short of a decision/);
+    expect(
+      decisionsEach({ journal: [dev(), dev()], served: [served("d1")] }, "dev", ["d1", "d2"]).wrong
+    ).toMatch(/d2 never reached the model/);
+  });
+
+  it("picks the tool that triages, of either kind, and fills what it takes", () => {
+    const tool = (name: string, kind: "read" | "change", description = "") =>
+      ({ name, kind, description, args: {} }) as const;
+    // A change that triages over a read that lists, and never a list while another candidate exists.
+    expect(
+      triageTool([tool("listRecentTriages", "read"), tool("triageRequest", "change")])?.name
+    ).toBe("triageRequest");
+    expect(triageTool([tool("triage", "change"), tool("triage", "read")])?.kind).toBe("read");
+    expect(triageTool([tool("listRecentTriages", "read")])?.name).toBe("listRecentTriages");
+    expect(
+      triageArgs(
+        {
+          type: "object",
+          properties: {
+            subject: { type: "string" },
+            request: { type: "string" },
+            team: { type: "string" },
+            tags: { type: "array", items: { type: "string" } },
+            channel: { type: "string", enum: ["email", "chat"] }
+          },
+          required: ["tags", "channel"]
+        },
+        "Help"
       )
-    ).toMatch(/ended source_rate_limited/);
+    ).toEqual({ subject: "Help", request: "Help", tags: ["Help"], channel: "email" });
+  });
+
+  it("finds an answer as a whole word, whatever its case or separators", () => {
+    expect(carries('{"team":"Billing","urgency":"low"}', "billing")).toBe(true);
+    expect(carries("Team: General support", "general_support")).toBe(true);
+    expect(carries('{"lowConfidence":true}', "low")).toBe(false);
+    expect(carries("Shown below", "low")).toBe(false);
+    expect(carries('{"team":"technical"}', "billing")).toBe(false);
   });
 
   it("reads what `patchy dev agent` answered, refused or couldn't start", () => {
@@ -1510,25 +1570,18 @@ it.layer(
       })
   );
 
-  it.effect("seeds none where the side gives no keys, and its runs' notes say why", () =>
+  it.effect("seeds no roles where the side gives no keys, nor for a scenario without them", () =>
     Effect.gen(function* () {
       const { scenario } = yield* loadScenario(repo, "model-roles");
-      const side = { none: "the base side has Models off" };
-      expect(modelNotes(scenario, side)).toEqual([
-        "This run's company has no model roles: the base side has Models off."
-      ]);
-      expect(modelNotes(scenario, yield* seeding)).toEqual([]);
       yield* seedRun(scenario, "mdls03");
-      yield* seedRunModels(scenario, "mdls03", side);
+      yield* seedRunModels(scenario, "mdls03", { none: "the base side has Models off" });
       expect(yield* rolesOf("mdls03")).toEqual([]);
-      // A scenario without roles has nothing to seed and nothing to say on either side.
       const { scenario: team } = yield* loadScenario(repo, "team");
-      expect(modelNotes(team, side)).toEqual([]);
       yield* seedRunModels(team, "mdls04", yield* seeding);
     })
   );
 
-  it.effect("notes a role the run's publisher doesn't see connected before the build", () =>
+  it.effect("doesn't start a run whose publisher doesn't see its scenario's roles connected", () =>
     Effect.gen(function* () {
       const { scenario } = yield* loadScenario(repo, "model-roles");
       const listed = (...connected: ReadonlyArray<string>) =>
@@ -1539,20 +1592,20 @@ it.layer(
             status: connected.includes(handle) ? "connected" : "disconnected"
           }))
         });
-      expect(roleNotes(scenario, listed("triage", "writer"))).toEqual([]);
-      expect(roleNotes(scenario, listed("triage"))).toEqual([
-        "The run's publisher didn't see models/writer connected before the build."
-      ]);
-      expect(roleNotes(scenario, null)).toEqual([
-        "The run's publisher couldn't list its connections, so its roles weren't checked."
-      ]);
+      expect(rolesMissing(scenario, listed("triage", "writer"))).toBeNull();
+      expect(rolesMissing(scenario, listed("triage"))).toBe(
+        "The run's publisher didn't see models/writer connected."
+      );
+      expect(rolesMissing(scenario, null)).toBe(
+        "The run's publisher couldn't list its connections."
+      );
       const { scenario: team } = yield* loadScenario(repo, "team");
-      expect(roleNotes(team, null)).toEqual([]);
+      expect(rolesMissing(team, null)).toBeNull();
     })
   );
 
   it.effect(
-    "reads a run's model calls from the journal and the running supervisor's attempt records, since a check began",
+    "reads a run's model calls from the journal and the check's requests from the fake's own record, since a check began",
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -1608,42 +1661,36 @@ it.layer(
           outcome: "handler_error",
           code: "source_rate_limited"
         });
-        // The side's log: an earlier supervisor's attempt doesn't count, nor another company's,
-        // nor one from before the check began.
-        const event = (fields: Record<string, unknown>) =>
-          logLine(
-            "2026-11-29T10:00:00.000Z",
-            "server",
-            line({
-              type: "model",
-              companyId,
-              roleId: triage!.id,
-              modelKind: "decision",
-              outcome: "success",
-              sent: true,
-              startedAt: DateTime.toEpochMillis(since) + 1_000,
-              ...fields
-            })
-          );
-        const supervisor = (pid: number) =>
-          logLine("2026-11-29T10:00:00.000Z", "dev", `supervisor pid=${pid} worktree=/w`);
-        const log = [
-          supervisor(1),
-          event({ door: "published" }),
-          supervisor(2),
-          event({ door: "dev", startedAt: DateTime.toEpochMillis(since) - 60_000 }),
-          event({ door: "dev", companyId: "cmp_env_someone_else" }),
-          "2026-11-29T10:00:00.000Z [server] not an event\n",
-          event({ door: "dev" }),
-          event({ door: "published" }),
-          event({ door: "published", outcome: "failure", code: "source_rate_limited" })
-        ].join("");
+        // The fake's own record: the requests carrying one of the check's tags from its start
+        // count; another tag's, an untagged one's and an earlier one's don't, though every
+        // request it answered from then counts against the journal.
+        const from = DateTime.toEpochMillis(since);
+        const entry = (fields: Record<string, unknown>) =>
+          line({ at: from + 1_000, path: "/v1/decisions", mode: "", status: 200, ...fields });
+        const answered = {
+          answers: { team: "billing", urgency: "low" },
+          offered: { team: ["billing", "technical"], urgency: ["low", "high"] }
+        };
+        const recordOf = (supervisor: number) =>
+          [
+            line({ supervisor, url: "http://127.0.0.1:40123" }),
+            entry({ tag: "mdls06a", at: from - 60_000, ...answered }),
+            entry({ tag: "someone-else", ...answered }),
+            entry({}),
+            entry({ tag: "mdls06a", ...answered }),
+            entry({ tag: "mdls06b", mode: "rate", status: 429 }),
+            '{"at": 1, "path": "/v1/decisi'
+          ].join("\n");
         const clone = yield* fs.makeTempDirectoryScoped();
         const plan = yield* computePlan(clone, () => Effect.succeed(true));
         yield* writePlan({ ...plan, pids: { supervisor: 2 } });
-        yield* fs.writeFileString(path.join(plan.stateDir, "dev.log"), log);
+        const record = path.join(plan.stateDir, "models.jsonl");
+        yield* fs.writeFileString(record, recordOf(2));
 
-        const records = yield* modelRecords(clone, companyId, since);
+        const { records, fakeAnswered } = yield* modelRecords(clone, companyId, since, [
+          "mdls06a",
+          "mdls06b"
+        ]);
         expect(
           records.journal.map(({ role, call, via, outcome, code, invocation }) => [
             role,
@@ -1673,32 +1720,15 @@ it.layer(
           code: "source_rate_limited",
           startedAt: at(1).toISOString()
         });
-        expect(records.attempts).toEqual([
-          {
-            role: "triage",
-            call: "decide",
-            via: "dev",
-            outcome: "success",
-            code: null,
-            sent: true
-          },
-          {
-            role: "triage",
-            call: "decide",
-            via: "published",
-            outcome: "success",
-            code: null,
-            sent: true
-          },
-          {
-            role: "triage",
-            call: "decide",
-            via: "published",
-            outcome: "failure",
-            code: "source_rate_limited",
-            sent: true
-          }
+        expect(records.served).toEqual([
+          { tag: "mdls06a", kind: "decision", status: 200, mode: "", ...answered },
+          { tag: "mdls06b", kind: "decision", status: 429, mode: "rate", answers: {}, offered: {} }
         ]);
+        expect(fakeAnswered).toBe(3);
+        // A record an earlier supervisor started speaks for none of this one's requests.
+        yield* fs.writeFileString(record, recordOf(1));
+        const stale = yield* Effect.flip(modelRecords(clone, companyId, since, ["mdls06a"]));
+        expect(stale._tag).toBe("FakeRecordUnreadable");
       }).pipe(Effect.scoped)
   );
 
@@ -1782,29 +1812,28 @@ it.layer(
 it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, NodeCryptography.layer))(
   "a side's model roles",
   (it) => {
-    /** A side's clone as its runner leaves it: a plan, and whichever of `files` its state has. */
+    /**
+     * A side's clone as its runner leaves it: a plan whose running supervisor is `supervisor`, and
+     * whichever of `files` its state has.
+     */
     const sideClone = (
-      files: { readonly "dev.env"?: string; readonly "dev.log"?: string },
-      supervisor?: number
+      files: { readonly "dev.env"?: string; readonly "models.jsonl"?: string },
+      supervisor = 1
     ) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const clone = yield* fs.makeTempDirectoryScoped();
         const plan = yield* computePlan(clone, () => Effect.succeed(true));
-        yield* writePlan(supervisor === undefined ? plan : { ...plan, pids: { supervisor } });
+        yield* writePlan({ ...plan, pids: { supervisor } });
         for (const [name, text] of Object.entries(files))
           yield* fs.writeFileString(path.join(plan.stateDir, name), text);
         return { clone, stateDir: plan.stateDir };
       });
     const ring = keyring();
     const keysFile = `PATCHY_CREDENTIAL_KEYS=${Redacted.value(ring)}\n`;
-    /** A supervisor's start in a side's log, as the supervisor writes it. */
-    const started = (pid: number) =>
-      logLine("2026-11-29T10:00:00.000Z", "dev", `supervisor pid=${pid} worktree=/w`);
-    /** A supervisor's start and its line naming the fake it started. */
-    const fakeLine = (url: string, pid = 1) =>
-      `${started(pid)}${logLine("2026-11-29T10:00:00.100Z", "dev", `${FAKE_PROVIDER}${url}`)}`;
+    /** The fake's record as the supervisor `pid` starts it, listening at `url`. */
+    const fakeRecordOf = (url: string, pid = 1) => `${line({ supervisor: pid, url })}\n`;
 
     it.effect("read their keys once from the side's state, and never make them", () =>
       Effect.gen(function* () {
@@ -1831,45 +1860,26 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, NodeCryptography.l
       }).pipe(Effect.scoped)
     );
 
-    it.effect("go only where the side's own runner said it started a loopback fake", () =>
-      Effect.gen(function* () {
-        for (const [log, found] of [
-          // The line as the runner writes it now, and as it did when the fake came in.
-          [fakeLine("http://127.0.0.1:40123"), Option.some("http://127.0.0.1:40123")],
-          [fakeLine("http://127.0.0.1:40123/v1"), Option.some("http://127.0.0.1:40123")],
-          // A runner from before the fake, whose instance had the live providers, says nothing.
-          [started(1), Option.none()],
-          // An earlier supervisor's line, in a log appended to since, doesn't speak for this one.
-          [`${fakeLine("http://127.0.0.1:40123", 1)}${started(2)}`, Option.none()],
-          [fakeLine("https://api.openai.com"), Option.none()],
-          // Only the runner's own voice counts, never a line its server printed.
-          [
-            "2026-11-29T10:00:00.000Z [server] fake model provider http://127.0.0.1:40123\n",
-            Option.none()
-          ]
-        ] as const) {
-          const { clone } = yield* sideClone({ "dev.log": log });
-          expect(yield* sideFake(clone)).toEqual(found);
-        }
-        const { clone } = yield* sideClone({});
-        expect(yield* sideFake(clone)).toEqual(Option.none());
-        // The plan names the running supervisor, whose part of the log alone counts.
-        const log = `${fakeLine("http://127.0.0.1:40123", 1)}${started(2)}`;
-        expect(yield* sideFake((yield* sideClone({ "dev.log": log }, 2)).clone)).toEqual(
-          Option.none()
-        );
-        const current = `${started(1)}${fakeLine("http://127.0.0.1:40124", 2)}`;
-        expect(yield* sideFake((yield* sideClone({ "dev.log": current }, 2)).clone)).toEqual(
-          Option.some("http://127.0.0.1:40124")
-        );
-      }).pipe(Effect.scoped)
+    it.effect(
+      "go only where the running supervisor's own fake record says it listens on loopback",
+      () =>
+        Effect.gen(function* () {
+          for (const [record, found] of [
+            [fakeRecordOf("http://127.0.0.1:40123"), Option.some("http://127.0.0.1:40123")],
+            [fakeRecordOf("http://127.0.0.1:40123/v1"), Option.some("http://127.0.0.1:40123")],
+            [fakeRecordOf("https://api.openai.com"), Option.none()],
+            // A record an earlier supervisor started doesn't speak for this one.
+            [fakeRecordOf("http://127.0.0.1:40123", 2), Option.none()],
+            ["fake model provider http://127.0.0.1:40123\n", Option.none()]
+          ] as const) {
+            const { clone } = yield* sideClone({ "models.jsonl": record });
+            expect(yield* sideFake(clone)).toEqual(found);
+          }
+          // A runner from before the record, or whose instance had the live providers, keeps none.
+          const { clone } = yield* sideClone({});
+          expect(yield* sideFake(clone)).toEqual(Option.none());
+        }).pipe(Effect.scoped)
     );
-
-    it("reads the fake's line in the words and shape the supervisor writes it", () => {
-      expect(
-        logLine("2026-11-29T10:00:00.100Z", "dev", `${FAKE_PROVIDER}http://127.0.0.1:40123`)
-      ).toBe("2026-11-29T10:00:00.100Z [dev] fake model provider http://127.0.0.1:40123\n");
-    });
 
     it.effect(
       "give keys only to a side with Models on whose model calls go to its loopback fake",
@@ -1877,7 +1887,7 @@ it.layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer, NodeCryptography.l
         Effect.gen(function* () {
           const wired = yield* sideClone({
             "dev.env": keysFile,
-            "dev.log": fakeLine("http://127.0.0.1:40123")
+            "models.jsonl": fakeRecordOf("http://127.0.0.1:40123")
           });
           expect("keys" in (yield* sideModels("head", wired.clone, true))).toBe(true);
           expect(yield* sideModels("base", wired.clone, false)).toEqual({

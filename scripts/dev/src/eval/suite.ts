@@ -29,10 +29,9 @@ import { makeSanitizer } from "../sanitize.js";
 import { loadScenario, type Scenario } from "../scenario.js";
 import { type Builder, BUILDERS, type BuilderId, runBuilder, type Step } from "./builders.js";
 import {
-  modelNotes,
   randomId,
   retireRun,
-  roleNotes,
+  rolesMissing,
   seedRun,
   seedRunModels,
   sideDatabase,
@@ -60,8 +59,15 @@ import {
 } from "./judges.js";
 import { metricsOf } from "./metrics.js";
 import { type Network, openNetwork } from "./network.js";
-import { checkSandbox, readToolchain, runSandboxed, type Toolchain } from "./sandbox.js";
-import { classify, RunRecord, Scorecard, scorecardMarkdown, scorecardRun } from "./scorecard.js";
+import { bare, checkSandbox, readToolchain, runSandboxed, type Toolchain } from "./sandbox.js";
+import {
+  classify,
+  RunRecord,
+  Scorecard,
+  scorecardMarkdown,
+  scorecardRun,
+  type Skipped
+} from "./scorecard.js";
 import { stage, unstageable } from "./stage.js";
 import { type Task, taskPrompt } from "./task.js";
 
@@ -134,8 +140,6 @@ const runOne = Effect.fn("Eval.runOne")(function* (
   yield* fs.makeDirectory(runDir, { recursive: true });
   const home = path.join(runDir, "home");
   const { scenario, dir: scenarioDir } = yield* loadScenario(suite.root, task.scenario);
-  // Said before any step that can fail, so a run that ends in setup still says it.
-  const notes = modelNotes(scenario, side.models);
   const base = {
     run,
     task: task.id,
@@ -146,8 +150,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     side: side.name,
     commit: side.commit.sha,
     dir: path.relative(suite.dir, runDir),
-    judges: [],
-    ...(notes.length === 0 ? {} : { notes })
+    judges: []
   };
   const setUp = yield* Effect.gen(function* () {
     const identities = yield* seedRun(scenario, run).pipe(Effect.provideContext(side.database));
@@ -164,17 +167,17 @@ const runOne = Effect.fn("Eval.runOne")(function* (
     const door = { apiUrl: side.apiUrl, key: suite.doorKey };
     const staged = yield* stage({ task, scenario, scenarioDir, spec, identities, door });
     // The roles the run's publisher sees before the builder starts: one it doesn't see connected
-    // is the setup's trouble, which its notes say, not the builder's.
-    const roles =
-      "keys" in side.models && (scenario.models ?? []).length > 0
-        ? roleNotes(
-            scenario,
-            yield* runSandboxed(spec, "patchy", ["list", "connections", "--json"], {
-              timeout: "1 minute"
-            }).pipe(Effect.map((listed) => (listed.exitCode === 0 ? listed.stdout : null)))
-          )
-        : [];
-    return { identities, spec, staged, roles };
+    // is the setup's trouble, not the builder's, so the run doesn't start.
+    if ((scenario.models ?? []).length > 0) {
+      const missing = rolesMissing(
+        scenario,
+        yield* runSandboxed(bare(spec), "patchy", ["list", "connections", "--json"], {
+          timeout: "1 minute"
+        }).pipe(Effect.map((listed) => (listed.exitCode === 0 ? listed.stdout : null)))
+      );
+      if (missing !== null) return yield* new RolesMissing({ detail: missing });
+    }
+    return { identities, spec, staged };
   }).pipe(Effect.result);
   if (setUp._tag === "Failure") {
     yield* Console.error(`  ${label.padEnd(24)}  setup failed: ${setUp.failure.message}`);
@@ -191,8 +194,7 @@ const runOne = Effect.fn("Eval.runOne")(function* (
       screenshots: []
     } satisfies RunRecord;
   }
-  const { identities, spec, staged, roles } = setUp.success;
-  const runNotes = [...notes, ...roles];
+  const { identities, spec, staged } = setUp.success;
   // The run's own credential files, read after every tool call and at the end, as the trial
   // reads CLI state: a token a harness refreshes, logs and replaces is still redacted.
   const collect = Effect.gen(function* () {
@@ -233,7 +235,6 @@ const runOne = Effect.fn("Eval.runOne")(function* (
   const pass = outcome === "built" && graded.checks.every((check) => check.status === "pass");
   const record = {
     ...base,
-    ...(runNotes.length === 0 ? {} : { notes: runNotes }),
     outcome,
     pass,
     detail,
@@ -258,6 +259,15 @@ const runWithRetry = (suite: Suite, planned: Planned) =>
       record.outcome === "infra" ? runOne(suite, planned, 2) : Effect.succeed(record)
     )
   );
+
+/** A model-role run's publisher doesn't see its scenario's roles connected, so it doesn't start. */
+export class RolesMissing extends Schema.TaggedError<RolesMissing>()("RolesMissing", {
+  detail: Schema.String
+}) {
+  get message() {
+    return this.detail;
+  }
+}
 
 export class BaseUnavailable extends Schema.TaggedError<BaseUnavailable>()("BaseUnavailable", {
   reason: Schema.String
@@ -585,15 +595,18 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
   const dir = path.join(input.root, ".local", "evals", suiteId);
   yield* fs.makeDirectory(dir, { recursive: true });
   // Every task's scenario is loaded up front, so a bad one fails before any instance starts.
+  const needsModels = new Set<string>();
   for (const task of input.tasks) {
-    const refused = unstageable((yield* loadScenario(input.root, task.scenario)).scenario);
+    const { scenario } = yield* loadScenario(input.root, task.scenario);
+    const refused = unstageable(scenario);
     if (refused !== undefined)
       return yield* new Unstageable({ task: task.id, scenario: task.scenario, repo: refused });
+    if ((scenario.models ?? []).length > 0) needsModels.add(task.id);
   }
   const { scenario: sideScenario } = yield* loadScenario(input.root, SIDE_SCENARIO);
   const doorKey = randomId(32);
   const seen = yield* Ref.make<ReadonlyArray<string>>([]);
-  const { installed, records } = yield* Effect.scoped(
+  const { installed, records, skipped } = yield* Effect.scoped(
     Effect.gen(function* () {
       const sides = yield* evidence({
         root: input.root,
@@ -628,6 +641,17 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
         base = set.context;
       }
       const suite: Suite = { root: input.root, dir, doorKey, signIns, seen };
+      const sideList = base === null ? [head.context] : [head.context, base];
+      // A task whose scenario has model roles runs only on a side that gives its runs them; the
+      // scorecard says which didn't run where, and why, rather than measuring a side without them.
+      const skipped: Array<Skipped> = [];
+      for (const side of sideList)
+        if ("none" in side.models)
+          for (const task of input.tasks)
+            if (needsModels.has(task.id))
+              skipped.push({ task: task.id, side: side.name, reason: side.models.none });
+      const runsOn = (task: Task, side: SideContext) =>
+        !skipped.some((each) => each.task === task.id && each.side === side.name);
       // Repeats outermost, so an interrupted suite has every task and builder at least once.
       const planned: Array<Planned> = [];
       for (let repeat = 1; repeat <= input.repeats; repeat++)
@@ -638,15 +662,17 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
               : repeat % 2 === 1
                 ? [base, head.context]
                 : [head.context, base])
-              planned.push({ task, builder, repeat, side });
+              if (runsOn(task, side)) planned.push({ task, builder, repeat, side });
       // One uncounted build per side first, repeat 0, so neither side's measured runs pay
-      // its instance's cold start; it lands in `runs/` but not in the scorecard.
-      const sideList = base === null ? [head.context] : [head.context, base];
+      // its instance's cold start; it lands in `runs/` but not in the scorecard. A side that runs
+      // none of the tasks needs none.
       yield* Console.error("Warming each side up with one uncounted build");
       const warmUps = yield* Effect.forEach(
-        sideList,
-        (side) =>
-          runWithRetry(suite, { task: input.tasks[0]!, builder: builders[0]!, repeat: 0, side }),
+        sideList.flatMap((side) => {
+          const task = input.tasks.find((each) => runsOn(each, side));
+          return task === undefined ? [] : [{ task, side }];
+        }),
+        ({ task, side }) => runWithRetry(suite, { task, builder: builders[0]!, repeat: 0, side }),
         { concurrency: "unbounded" }
       );
       // A warm-up that never ran leaves its side cold; any builder outcome warmed it.
@@ -671,7 +697,7 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
             concurrency: input.concurrency
           })
         : records;
-      return { installed: head.installed, records: judged };
+      return { installed: head.installed, records: judged, skipped };
     })
   );
   const card: Scorecard = {
@@ -680,7 +706,8 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
     base: Option.getOrNull(Option.map(input.base, (commit) => commit.sha)),
     startedAt,
     toolchain: installed,
-    runs: records.map(scorecardRun)
+    runs: records.map(scorecardRun),
+    ...(skipped.length === 0 ? {} : { skipped })
   };
   const sanitizer = yield* makeSanitizer({
     stateDirs: [],

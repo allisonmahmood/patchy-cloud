@@ -23,9 +23,9 @@ import * as Struct from "effect/Struct";
 import { CredentialKeys } from "@patchy/integrations";
 import { layerFromUrl } from "@patchy/sql";
 import { saveModels } from "../connections.js";
-import { FAKE_PROVIDER, readPlan, sectionOf } from "../state.js";
+import { FakeServed, FakeStart, layout, readPlan } from "../state.js";
 import { ids, type Person, publisherToken, type Scenario, seedScenario } from "../scenario.js";
-import type { AttemptedCall, JournaledCall, ModelRecords, RunPerson } from "./task.js";
+import type { JournaledCall, ModelRecords, RunPerson, ServedRequest } from "./task.js";
 
 export class SideNotRunning extends Schema.TaggedError<SideNotRunning>()("SideNotRunning", {
   clone: Schema.String
@@ -146,28 +146,43 @@ export const sideKeys = Effect.fn("Eval.sideKeys")(function* (clone: string) {
   return Context.make(CredentialKeys.CredentialKeys, keys);
 });
 
-/** The supervisor's own `[dev]` line naming the fake model provider it started, and its address. */
-const FAKE_LINE = new RegExp(`^\\S+ \\[dev\\] ${FAKE_PROVIDER}(\\S+)$`, "gm");
+const decodeFakeStart = Schema.decodeUnknownOption(Schema.fromJsonString(FakeStart));
+const decodeFakeServed = Schema.decodeUnknownOption(Schema.fromJsonString(FakeServed));
 
 /**
- * The fake model provider a side's own runner said it started for the running instance, when it
- * is on loopback. The runner that writes this line hands the fake's address to its server, which
- * sends every model call there and stops on an address off loopback (`devModels.ts`): the line,
- * the address and that source came in together. A runner whose instance has the live providers,
- * as Models had before its fake, never writes it. The log is appended to across restarts, so only
- * the running supervisor's part of it counts: the plan's supervisor's, or the last one's. So this
- * line, from the side's own log and never a list of commits, is what lets a side's runs have
- * model roles.
+ * The record a side's running fake model provider keeps of itself (`FakeStart`): where it listens
+ * and each request it settled, or none when the side's state holds no record of the running
+ * supervisor's. A line still being written reads as nothing until it is whole.
  */
-export const sideFake = Effect.fn("Eval.sideFake")(function* (clone: string) {
+export const fakeRecord = Effect.fn("Eval.fakeRecord")(function* (clone: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const plan = yield* readPlan(path.join(clone, ".local", "dev"));
   if (Option.isNone(plan)) return yield* new SideNotRunning({ clone });
-  const log = yield* fs
-    .readFileString(path.join(plan.value.stateDir, "dev.log"))
+  const text = yield* fs
+    .readFileString(layout(plan.value, path).modelsRecord)
     .pipe(Effect.orElseSucceed(() => ""));
-  const named = [...sectionOf(log, plan.value.pids?.supervisor).matchAll(FAKE_LINE)].at(-1)?.[1];
+  const [first = "", ...rest] = text.split("\n");
+  const start = decodeFakeStart(first);
+  if (Option.isNone(start) || start.value.supervisor !== plan.value.pids?.supervisor)
+    return Option.none();
+  return Option.some({
+    url: start.value.url,
+    served: rest.flatMap((line) => Option.toArray(decodeFakeServed(line)))
+  });
+});
+
+/**
+ * The fake model provider a side's running supervisor started, when it is on loopback. The
+ * supervisor that keeps the fake's record hands its address to its server, which sends every model
+ * call there and stops on an address off loopback (`devModels.ts`): the record, the address and
+ * that source came in together. A runner from before the record, or whose instance had the live
+ * providers, keeps none. So the side's own record, never a list of commits, is what lets a side's
+ * runs have model roles.
+ */
+export const sideFake = Effect.fn("Eval.sideFake")(function* (clone: string) {
+  const record = yield* fakeRecord(clone);
+  const named = Option.isNone(record) ? undefined : record.value.url;
   const url = named === undefined || !URL.canParse(named) ? undefined : new URL(named);
   return url !== undefined && url.protocol === "http:" && url.hostname === "127.0.0.1"
     ? Option.some(url.origin)
@@ -216,17 +231,12 @@ export const seedRun = Effect.fn("Eval.seedRun")(function* (scenario: Scenario, 
   } satisfies RunIdentities;
 });
 
-/** What a run's record says about its model roles: nothing, or why its company has none. */
-export const modelNotes = (scenario: Scenario, side: SideModels): ReadonlyArray<string> =>
-  (scenario.models ?? []).length === 0 || "keys" in side
-    ? []
-    : [`This run's company has no model roles: ${side.none}.`];
-
 /**
  * Gives a run's company the task scenario's model roles, through the path `up` saves them by: each
  * provider with an invented key sealed with its side's own keys, and each role on its provider.
  * The side's instance sends every model call to its own loopback fake, so none reaches a real
- * provider. A side without keys gets none, which `modelNotes` says. Saving again changes nothing.
+ * provider. A side without keys gets none, and the suite runs no task that needs them there.
+ * Saving again changes nothing.
  */
 export const seedRunModels = Effect.fn("Eval.seedRunModels")(function* (
   scenario: Scenario,
@@ -246,17 +256,15 @@ const Listing = Schema.Struct({
 const decodeListing = Schema.decodeUnknownOption(Schema.fromJsonString(Listing));
 
 /**
- * What a run's record says about the roles its publisher was given, from what `patchy list
- * connections --json` printed as them before the builder started: nothing when every one of the
- * scenario's roles is listed connected, else which aren't. A failed build then can't pass for a
- * builder's fault when its setup was the trouble, as on a side that knows fewer providers.
+ * Why a run's publisher can't build with its scenario's roles, from what `patchy list connections
+ * --json` printed as them before the builder started, or null when every role is listed
+ * connected. A run without them would measure its setup, not its builder, so it doesn't start.
  */
-export const roleNotes = (scenario: Scenario, listed: string | null): ReadonlyArray<string> => {
+export const rolesMissing = (scenario: Scenario, listed: string | null): string | null => {
   const expected = (scenario.models ?? []).map((role) => role.handle);
-  if (expected.length === 0) return [];
+  if (expected.length === 0) return null;
   const listing = listed === null ? Option.none() : decodeListing(listed);
-  if (Option.isNone(listing))
-    return ["The run's publisher couldn't list its connections, so its roles weren't checked."];
+  if (Option.isNone(listing)) return "The run's publisher couldn't list its connections.";
   const connected = new Set(
     listing.value.connections
       .filter((connection) => connection.integration === "models")
@@ -265,66 +273,9 @@ export const roleNotes = (scenario: Scenario, listed: string | null): ReadonlyAr
   );
   const missing = expected.filter((handle) => !connected.has(handle));
   return missing.length === 0
-    ? []
-    : [
-        `The run's publisher didn't see ${missing.map((handle) => `models/${handle}`).join(" and ")} connected before the build.`
-      ];
+    ? null
+    : `The run's publisher didn't see ${missing.map((handle) => `models/${handle}`).join(" and ")} connected.`;
 };
-
-/** The attempt record an instance writes for each model call, as its log keeps it. */
-const ModelEvent = Schema.Struct({
-  type: Schema.Literal("model"),
-  companyId: Schema.String,
-  roleId: Schema.optionalKey(Schema.String),
-  modelKind: Schema.optionalKey(Schema.String),
-  door: Schema.String,
-  outcome: Schema.String,
-  code: Schema.optionalKey(Schema.String),
-  sent: Schema.optionalKey(Schema.Boolean),
-  startedAt: Schema.Number
-});
-const decodeModelEvent = Schema.decodeUnknownOption(Schema.fromJsonString(ModelEvent));
-/** A wide event the server printed, in the supervisor's `dev.log` shape. */
-const SERVER_EVENT = /^\S+ \[server\] (\{.*\})$/gm;
-
-/**
- * The model attempts `companyId` made from `since` (epoch milliseconds) on, as the instance's
- * own attempt records in the running supervisor's part of its log keep them, each role by the
- * handle `roles` gives its id. Each record is the host's own account of one call: whether a
- * request reached the provider, and how it ended.
- */
-export const modelAttempts = (
-  log: string,
-  supervisor: number | undefined,
-  companyId: string,
-  since: number,
-  roles: ReadonlyMap<string, string>
-): ReadonlyArray<AttemptedCall> =>
-  [...sectionOf(log, supervisor).matchAll(SERVER_EVENT)].flatMap((match) => {
-    const event = decodeModelEvent(match[1]!);
-    if (Option.isNone(event)) return [];
-    const {
-      companyId: company,
-      roleId,
-      modelKind,
-      door,
-      outcome,
-      code,
-      sent,
-      startedAt
-    } = event.value;
-    if (company !== companyId || startedAt < since) return [];
-    return [
-      {
-        role: roles.get(roleId ?? "") ?? roleId ?? "none",
-        call: modelKind === "text" ? "generate" : "decide",
-        via: door === "dev" ? "dev" : "published",
-        outcome,
-        code: code ?? null,
-        sent: sent ?? false
-      } satisfies AttemptedCall
-    ];
-  });
 
 /** A run's company id, from its publisher's. */
 export const runCompany = Effect.fn("Eval.runCompany")(function* (userId: string) {
@@ -334,19 +285,31 @@ export const runCompany = Effect.fn("Eval.runCompany")(function* (userId: string
   return row?.companyId;
 });
 
+/** The side keeps no record of its running fake, so what reached the fake can't be read. */
+export class FakeRecordUnreadable extends Schema.TaggedError<FakeRecordUnreadable>()(
+  "FakeRecordUnreadable",
+  { clone: Schema.String }
+) {
+  get message() {
+    return `The side at ${this.clone} keeps no record of its running fake model provider, so what reached it can't be read.`;
+  }
+}
+
 /**
- * `companyId`'s model calls from `since` on, as the journal keeps them (`runtime_calls`), with
- * the published handler call each was made in, and its model attempts as its side's log keeps
- * them (`modelAttempts`).
+ * `companyId`'s model calls from `since` on, as Patchy's journal keeps them (`runtime_calls`), with
+ * the published handler call each was made in, leaving out an admin's test calls from the Models
+ * page, which are no patch's; and the requests carrying one of `tags` that
+ * reached the fake meanwhile, as the fake's own record keeps them. `fakeAnswered` counts every
+ * request the fake answered from `since`, whoever's: never fewer than the journal's answered calls
+ * once both have settled, or one of them is wrong.
  */
 export const modelRecords = Effect.fn("Eval.modelRecords")(function* (
   clone: string,
   companyId: string,
-  since: DateTime.Utc
+  since: DateTime.Utc,
+  tags: ReadonlyArray<string>
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
   const rows = yield* sql<{
     readonly handle: string | null;
     readonly op: string;
@@ -367,7 +330,7 @@ export const modelRecords = Effect.fn("Eval.modelRecords")(function* (
     LEFT JOIN connections role ON role.id = call.connection_id
     LEFT JOIN runtime_invocations made ON made.id = call.invocation_id
     WHERE call.company_id = ${companyId} AND call.op LIKE 'models.%'
-      AND call.at >= ${DateTime.toDateUtc(since)}
+      AND call.credential_kind <> 'admin' AND call.at >= ${DateTime.toDateUtc(since)}
     ORDER BY call.at, call.id`;
   const journal = rows.map((row): JournaledCall => ({
     role: row.handle ?? "none",
@@ -387,21 +350,28 @@ export const modelRecords = Effect.fn("Eval.modelRecords")(function* (
             startedAt: row.startedAt === null ? "" : row.startedAt.toISOString()
           }
   }));
-  const roles = yield* sql<{ readonly id: string; readonly handle: string }>`SELECT id, handle
-    FROM connections WHERE company_id = ${companyId} AND integration = 'models'`;
-  const plan = yield* readPlan(path.join(clone, ".local", "dev"));
-  if (Option.isNone(plan)) return yield* new SideNotRunning({ clone });
-  const log = yield* fs
-    .readFileString(path.join(plan.value.stateDir, "dev.log"))
-    .pipe(Effect.orElseSucceed(() => ""));
-  const attempts = modelAttempts(
-    log,
-    plan.value.pids?.supervisor,
-    companyId,
-    DateTime.toEpochMillis(since),
-    new Map(roles.map((role) => [role.id, role.handle]))
+  const record = yield* fakeRecord(clone);
+  if (Option.isNone(record)) return yield* new FakeRecordUnreadable({ clone });
+  const from = DateTime.toEpochMillis(since);
+  const recent = record.value.served.filter((entry) => entry.at >= from);
+  const served = recent.flatMap((entry): ReadonlyArray<ServedRequest> =>
+    entry.tag !== undefined && tags.includes(entry.tag)
+      ? [
+          {
+            tag: entry.tag,
+            kind: entry.path.includes("decisions") ? "decision" : "text",
+            status: entry.status,
+            mode: entry.mode,
+            answers: entry.answers ?? {},
+            offered: entry.offered ?? {}
+          }
+        ]
+      : []
   );
-  return { journal, attempts } satisfies ModelRecords;
+  return {
+    records: { journal, served } satisfies ModelRecords,
+    fakeAnswered: recent.filter((entry) => entry.status === 200).length
+  };
 });
 
 /**
