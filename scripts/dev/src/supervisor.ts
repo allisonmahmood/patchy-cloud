@@ -275,6 +275,11 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
     PATH: Config.String("PATH"),
     HOME: Config.String("HOME").pipe(Config.withDefault(plan.stateDir))
   });
+  // The protected API's per-address budget, when the runner was started with one: `pnpm dev eval`
+  // raises it for its sides, whose sandboxed runs all reach the instance from one address.
+  const apiRateLimit = yield* Config.option(
+    Config.Int("PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE")
+  );
   // Dev personas need no Clerk keys; only a `--clerk` instance reads them.
   const personas = signInOf(plan) === "personas";
   const devEnvFile = yield* developerEnvFile(inherited.HOME);
@@ -370,6 +375,9 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
           ...(models.gateway === undefined
             ? {}
             : { PATCHY_DEV_MODELS_GATEWAY: encodeGateway(models.gateway) }),
+          ...(Option.isSome(apiRateLimit)
+            ? { PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE: String(apiRateLimit.value) }
+            : {}),
           // Bun's outbound request limit raised past its 256, which production leaves alone: the
           // local executor's invokes and callbacks share this one process with the server's own.
           BUN_CONFIG_MAX_HTTP_REQUESTS: "512",

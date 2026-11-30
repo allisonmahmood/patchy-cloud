@@ -217,7 +217,8 @@ export const raiseBarrier = async (
     heldTimedOut: () => performance.now() - lastTimeout < AFTER_MS,
     deliberately: async (act) => {
       await quietened();
-      const pending = new Set<Sent>();
+      /** The step's writes still unanswered, each with when it was sent. */
+      const pending = new Map<Sent, number>();
       let last = performance.now();
       // Only the step's writes are waited for: reads go through the barrier anyway, and a page
       // that keeps re-reading would never fall quiet. A write held while looking is never
@@ -231,32 +232,33 @@ export const raiseBarrier = async (
         !holding.has(request);
       const started = (request: Sent) => {
         if (!counts(request)) return;
-        pending.add(request);
         last = performance.now();
+        pending.set(request, last);
       };
       const ended = (request: Sent) => {
         if (!pending.delete(request)) return;
         last = performance.now();
       };
       /**
-       * Waits until the step's writes are answered and nothing new has been sent for a moment. A
-       * write still unanswered past an action's deadline is the grader's trouble; a page still
-       * sending new ones then never stopped, which is the page's failure.
+       * Waits until the step's writes are answered and nothing new has been sent for a moment. One
+       * write itself unanswered past an action's deadline is the grader's trouble; writes that
+       * keep coming and being answered past it mean the page never stopped, its own failure.
        */
       const drained = async () => {
         // The quiet window starts after the step too, so a write it sends a moment late still counts.
         const from = performance.now();
         last = Math.max(last, from);
         while (pending.size > 0 || performance.now() - last < QUIET_MS) {
-          if (performance.now() - from > DELIBERATE_MS) {
-            if (pending.size === 0)
-              throw new Error(
-                `The page kept sending writes for ${Math.round(DELIBERATE_MS / 1000)} s after the step: it never stopped.`
-              );
+          const now = performance.now();
+          const stuck = [...pending].filter(([, sent]) => now - sent > DELIBERATE_MS);
+          if (stuck.length > 0)
             throw new GraderTrouble({
-              what: `A deliberate step's writes were still unanswered past an action's deadline (${[...pending].map(described).join(", ")}), so the grader stopped rather than look on beside them.`
+              what: `A deliberate step's write was still unanswered past an action's deadline (${stuck.map(([request]) => described(request)).join(", ")}), so the grader stopped rather than look on beside it.`
             });
-          }
+          if (now - from > DELIBERATE_MS)
+            throw new Error(
+              `The page kept sending writes for ${Math.round(DELIBERATE_MS / 1000)} s after the step: it never stopped.`
+            );
           await page.waitForTimeout(POLL_MS);
         }
       };
@@ -264,19 +266,24 @@ export const raiseBarrier = async (
       page.on("requestfinished", ended);
       page.on("requestfailed", ended);
       lowered = true;
+      // Drained however the step ended: a step that throws after sending a write still waits for
+      // it. A failure the step itself threw is the one that stands; the drain's never replaces it.
+      const ran = await act().then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error })
+      );
       try {
-        return await act();
+        await drained();
+      } catch (error) {
+        if (ran.ok) throw error;
       } finally {
-        // Drained however the step ended: a step that throws after sending a write still waits for it.
-        try {
-          await drained();
-        } finally {
-          lowered = false;
-          page.off("request", started);
-          page.off("requestfinished", ended);
-          page.off("requestfailed", ended);
-        }
+        lowered = false;
+        page.off("request", started);
+        page.off("requestfinished", ended);
+        page.off("requestfailed", ended);
       }
+      if (!ran.ok) throw ran.error;
+      return ran.value;
     }
   };
 };

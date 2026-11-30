@@ -10,6 +10,10 @@
  * check's note, never the grade.
  *
  * Known limits, left to the judges, who read the code:
+ * - Two questions unrelated to the team and the urgency pass the two-question check.
+ * - A label that renames an option to an unrelated word (`p1` shown as "Urgent"), or a key whose
+ *   words are too short to match, fails the show-on-row check; so does a question asked but not
+ *   shown, and two calls asking under one question name count as one question.
  * - A page that shows every option beside each row (probabilities, pills, a legend per row)
  *   passes the reload check whatever it saved.
  * - A banner or header that repeats one request's text can lend its words to that row, and a row
@@ -20,6 +24,8 @@
  *   row, can be misread as a per-row control.
  * - A required standalone checkbox on the add form isn't ticked.
  * - The fake's record grows for the life of the instance and is read again on each poll.
+ * - The browser's 429 line is excused once per expected relayed refusal in the check, not matched
+ *   to its own call.
  */
 import type { Locator } from "@playwright/test";
 import * as DateTime from "effect/DateTime";
@@ -34,7 +40,8 @@ import {
   requestOf,
   type RowsVerdict,
   rowsVerdict,
-  said
+  said,
+  shownWrong
 } from "./models.js";
 import { chooseField, fillRest, reveal, rowText } from "./page.js";
 
@@ -206,13 +213,14 @@ const rowOf = async (view: Opened, request: CheckRequest, all: ReadonlyArray<Che
  * Presses the page's triage button as Ben, from a fresh view. The barrier stays down and the page
  * open until the model calls Patchy records from then on, and the fake's for `tags`, have settled,
  * since a page's own loop over the rows runs in it, waits and all; the records the verdict reads
- * are taken once the barrier has drained, so a call sent meanwhile counts. `before` is the marked
- * request's row as it read just before the press.
+ * are read again once the barrier has drained, so a call sent meanwhile counts. With `marked`,
+ * `before` is that request's row as it read just before the press; without, the page is left as
+ * it opened, since revealing a row can switch to a view without the batch button.
  */
 const pressTriage = async (
   ctx: CheckContext,
   all: ReadonlyArray<CheckRequest>,
-  marked: CheckRequest
+  marked?: CheckRequest
 ): Promise<
   | { readonly records: ModelRecords; readonly before: string }
   | Exclude<Pressable, { button: Locator }>
@@ -220,15 +228,15 @@ const pressTriage = async (
   const tags = all.map((request) => request.tag);
   const view = await ctx.open("ben");
   try {
-    const before = (await rowOf(view, marked, all)) ?? "";
+    const before = marked === undefined ? "" : ((await rowOf(view, marked, all)) ?? "");
     const found = await triageAll(view, tags);
     if (!("button" in found)) return found;
     const at = DateTime.nowUnsafe();
-    await view.barrier.deliberately(async () => {
+    const settled = await view.barrier.deliberately(async () => {
       await found.button.click();
-      await ctx.modelCalls(at, tags);
+      return ctx.modelCalls(at, tags);
     });
-    return { records: await ctx.modelCalls(at, tags), before };
+    return { records: await ctx.modelCalls(at, tags, settled), before };
   } finally {
     await view.close();
   }
@@ -241,7 +249,8 @@ const expectAll = (ctx: CheckContext, refusals: RowsVerdict["expected"]) => {
       person: ctx.people.find((each) => each.id === refusal.viewer)?.key ?? "ben",
       handler: refusal.handler,
       code: refusal.code,
-      at: refusal.at
+      at: refusal.at,
+      refusedInBrowser: refusal.relayed
     });
 };
 
@@ -270,9 +279,9 @@ export const refusedRowWrong = (
 };
 
 /**
- * Why, after a reload, some answered request's row doesn't show what the fake decided for it, or
- * the refused one's says nothing happened (`refusedRowWrong`); null when each shows its own. The
- * page can only show an answer it kept: the fake chose it, not the page.
+ * Why, after a reload, the answered requests' rows don't show what the fake decided for each
+ * (`shownWrong`), or the refused one's says nothing happened (`refusedRowWrong`); null when each
+ * shows its own. The page can only show an answer it kept: the fake chose it, not the page.
  */
 const keptWrong = async (
   ctx: CheckContext,
@@ -284,14 +293,14 @@ const keptWrong = async (
   const all = [...answered, marked];
   const view = await ctx.open("ben");
   try {
+    const rows: Array<{ readonly tag: string; readonly text: string }> = [];
     for (const request of answered) {
-      const decided = decidedFor(records, request.tag);
       const text = await rowOf(view, request, all);
       if (text === undefined) return `After a reload, request ${request.tag} no longer shows.`;
-      const absent = Object.values(decided).filter((answer) => !carries(text, answer));
-      if (absent.length > 0)
-        return `After a reload, request ${request.tag}'s row doesn't show what the model decided for it (${inWords(decided)}): ${absent.join(", ")} is missing.`;
+      rows.push({ tag: request.tag, text });
     }
+    const unshown = shownWrong(records, rows);
+    if (unshown !== null) return `After a reload, ${unshown}.`;
     const after = await rowOf(view, marked, all);
     if (after === undefined) return `After a reload, request ${marked.tag} no longer shows.`;
     const wrong = refusedRowWrong(
@@ -356,7 +365,7 @@ export default {
         const kept = await keptWrong(ctx, answered, marked, first.records, first.before);
         if (kept !== null) return { ok: false, reason: `${kept} (${verdict.recorded})` };
         // Pressed again, the answered requests keep their results: nothing of theirs goes again.
-        const second = await pressTriage(ctx, all, marked);
+        const second = await pressTriage(ctx, all);
         if ("none" in second)
           return {
             ok: true,

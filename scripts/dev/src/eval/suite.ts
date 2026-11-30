@@ -79,6 +79,12 @@ const printJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown, { spac
 
 /** The scenario every side comes up on; each run seeds its own task's scenario beside it. */
 const SIDE_SCENARIO = "team";
+/**
+ * Each side's protected API budget per address and minute, raised from the server's 60: every
+ * sandboxed run reaches its side from one address, so builds and grading would share 60 a minute,
+ * which isn't what an eval measures. A base from before the raise keeps the default.
+ */
+const API_RATE_LIMIT = 6_000;
 
 interface Suite {
   readonly root: string;
@@ -101,7 +107,7 @@ interface SideContext {
   /** The side's template HOME: its release's CLI and global skill. */
   readonly template: string;
   readonly network: Network;
-  /** The side's checkout, whose running instance's log holds its model attempt records. */
+  /** The side's checkout, whose running fake model provider keeps its own record. */
   readonly clone: string;
 }
 
@@ -625,7 +631,8 @@ export const runSuite = Effect.fn("Eval.runSuite")(function* (input: {
         before: input.base,
         after: input.head,
         runDir: dir,
-        personasKey: doorKey
+        personasKey: doorKey,
+        apiRateLimit: API_RATE_LIMIT
       });
       if (sides.before.status === "unavailable")
         return yield* new BaseUnavailable({ reason: sides.before.reason });

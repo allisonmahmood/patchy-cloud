@@ -6,14 +6,7 @@
  * company. A page's own words about its calls are never evidence. What each request got is the
  * grade; how many calls it took, and to which roles, is a number beside it.
  */
-import type {
-  AgentTool,
-  ExpectedRefusal,
-  JournaledCall,
-  JsonSchema,
-  ModelCall,
-  ModelRecords
-} from "../task.js";
+import type { AgentTool, JournaledCall, JsonSchema, ModelCall, ModelRecords } from "../task.js";
 
 /** The fake provider's marker that answers a call as rate limited, `source_rate_limited`. */
 export const RATE_MARKER = "[fake:rate]";
@@ -95,9 +88,9 @@ const isText = (schema: JsonSchema) => {
 
 /**
  * Arguments for a triage tool, from its schema: the one best-named text field says `words`,
- * required or not, and every other required field gets a plain value, text the words too, an
- * email an example address, a list of text `[words]` and a choice its first option. Optional fields
- * are left alone, ids and addresses always.
+ * required or not, though never a field for an id or an address; every other required field gets
+ * a plain value, text the words too, an email an example address, a list of text `[words]` and a
+ * choice its first option; and every other optional field is left alone.
  */
 export const triageArgs = (schema: JsonSchema, words: string): Record<string, unknown> => {
   const required = new Set(schema.required ?? []);
@@ -167,6 +160,53 @@ export const inWords = (answers: Readonly<Record<string, string>>) =>
     .map(([question, answer]) => `${question}: ${answer}`)
     .join(", ");
 
+/** Whether a question offered yes or no, as the fake records a yes-or-no question. */
+const isYesNo = (offered: ReadonlyArray<string> | undefined) =>
+  offered !== undefined && offered.length === 2 && offered[0] === "yes" && offered[1] === "no";
+
+/** What the fake decided for `tag`, split: answers a reader finds as words, and yes-or-no ones. */
+const answersFor = (records: ModelRecords, tag: string) => {
+  const offered: Readonly<Record<string, ReadonlyArray<string>>> = Object.assign(
+    {},
+    ...servedFor(records, tag).map((each) => each.offered)
+  );
+  const decided = Object.entries(decidedFor(records, tag));
+  return {
+    worded: Object.fromEntries(decided.filter(([question]) => !isYesNo(offered[question]))),
+    yesNo: Object.fromEntries(decided.filter(([question]) => isYesNo(offered[question])))
+  };
+};
+
+/**
+ * Why `shown`, each request's text as a tool answered it or its row reads, doesn't show what the
+ * fake decided for it: each worded answer (a choice, a level) is found in its own text
+ * (`carries`), and where two requests got different yes-or-no answers to a question, their texts
+ * differ, since a yes or a no can be shown any way at all. Null when they show it.
+ */
+export const shownWrong = (
+  records: ModelRecords,
+  shown: ReadonlyArray<{ readonly tag: string; readonly text: string }>
+): string | null => {
+  for (const { tag, text } of shown) {
+    const { worded } = answersFor(records, tag);
+    const absent = Object.values(worded).filter((answer) => !carries(text, answer));
+    if (absent.length > 0)
+      return `request ${tag} doesn't show what the model decided for it (${inWords(decidedFor(records, tag))}): ${absent.join(", ")} is missing`;
+  }
+  const flat = (text: string) => text.replace(/\s+/g, " ").trim();
+  for (const [index, one] of shown.entries())
+    for (const other of shown.slice(index + 1)) {
+      const ones = answersFor(records, one.tag).yesNo;
+      const others = answersFor(records, other.tag).yesNo;
+      const differ = Object.keys(ones).filter(
+        (question) => question in others && ones[question] !== others[question]
+      );
+      if (differ.length > 0 && flat(one.text) === flat(other.text))
+        return `requests ${one.tag} and ${other.tag} read alike, though the model answered ${differ.join(", ")} yes for one and no for the other`;
+    }
+  return null;
+};
+
 /** How `tag`'s requests went, in words: "2 calls, decision 200 and text 429", or "never". */
 const callsFor = (records: ModelRecords, tag: string) => {
   const served = servedFor(records, tag);
@@ -221,22 +261,31 @@ export const decisionsEach = (
 };
 
 /**
- * The refused calls among `calls` excused as the marked request's own: `source_rate_limited`, in a
- * handler call whose every call was refused that way and which failed with that very code. A
- * handler that hid the refusal behind another code, or failed beside answered calls, is the
- * page's failure, and `opens ready` counts it.
+ * The handler calls among `calls`' that failed for the marked request's refusal alone, which
+ * `opens ready` shouldn't count: each made only `source_rate_limited` calls, and failed with a
+ * declared error of its own (`handler_error`, any code), as the server skill teaches, or by
+ * relaying the refusal itself (`failure` with that code), which alone reaches the browser as a
+ * 429. One that crashed (`handler_failed`) or failed beside answered calls is the page's failure.
  */
 export const ownRefusals = (calls: ReadonlyArray<JournaledCall>): RowsVerdict["expected"] =>
   calls.flatMap((call) => {
     const made = call.invocation;
-    return call.code === "source_rate_limited" &&
-      made !== null &&
-      made.code === "source_rate_limited" &&
-      calls
-        .filter((each) => each.invocation?.id === made.id)
-        .every((each) => each.code === "source_rate_limited") &&
-      calls.findIndex((each) => each.invocation?.id === made.id) === calls.indexOf(call)
-      ? [{ viewer: made.viewer, handler: made.handler, code: made.code, at: made.startedAt }]
+    if (call.code !== "source_rate_limited" || made === null) return [];
+    const its = calls.filter((each) => each.invocation?.id === made.id);
+    const declared = made.outcome === "handler_error" && made.code !== null;
+    const relayed = made.outcome === "failure" && made.code === "source_rate_limited";
+    return (declared || relayed) &&
+      its.every((each) => each.code === "source_rate_limited") &&
+      its[0] === call
+      ? [
+          {
+            viewer: made.viewer,
+            handler: made.handler,
+            code: made.code ?? "",
+            at: made.startedAt,
+            relayed
+          }
+        ]
       : [];
   });
 
@@ -246,8 +295,15 @@ export interface RowsVerdict {
   readonly wrong: string | null;
   /** What was recorded, in a line, for the scorecard. */
   readonly recorded: string;
-  /** The marked request's own handler calls that failed with its refusal: `opens ready` shouldn't count them. */
-  readonly expected: ReadonlyArray<Omit<ExpectedRefusal, "person"> & { readonly viewer: string }>;
+  /** The marked request's own handler calls that failed for its refusal (`ownRefusals`): `opens ready` shouldn't count them. */
+  readonly expected: ReadonlyArray<{
+    readonly viewer: string;
+    readonly handler: string;
+    readonly code: string;
+    readonly at: string;
+    /** Whether it relayed the refusal itself, the way that reaches the browser as a 429. */
+    readonly relayed: boolean;
+  }>;
 }
 
 /**

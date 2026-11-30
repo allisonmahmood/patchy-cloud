@@ -208,6 +208,9 @@ const thousands = (value: number) => `${Math.round(value / 1000)}k`;
  * The scorecard as Markdown: what ran, then each builder against each task
  * (with a base, each figure as base → head and its change), then every run.
  */
+/** The checks grading runs on every build, whose notes on a pass the scorecard leaves out. */
+const GRADING_CHECKS = new Set(["published", "typechecks", "opens ready"]);
+
 export const scorecardMarkdown = (card: Scorecard) => {
   const builders = [...new Set(card.runs.map((run) => run.builder))];
   const tasks = [...new Set(card.runs.map((run) => run.task))];
@@ -304,7 +307,12 @@ export const scorecardMarkdown = (card: Scorecard) => {
   lines.push("| Run | Outcome | Checks | Minutes | Notes |", "| --- | --- | --- | --- | --- |");
   for (const run of card.runs) {
     const failedChecks = run.checks.filter((check) => check.status === "fail");
-    // A long detail and a long run of failures are each cut on their own.
+    // A task check's own note on a pass, such as a step it couldn't try; grading's own checks say
+    // nothing a pass needs.
+    const passNotes = run.checks.filter(
+      (check) => check.status === "pass" && check.detail !== null && !GRADING_CHECKS.has(check.name)
+    );
+    // A long detail, a long run of failures and long notes on a pass are each cut on their own.
     const notes = [
       ...(run.detail === null ? [] : [run.detail.slice(0, 160)]),
       [
@@ -317,7 +325,11 @@ export const scorecardMarkdown = (card: Scorecard) => {
         ])
       ]
         .join("; ")
-        .slice(0, 240)
+        .slice(0, 240),
+      passNotes
+        .map((check) => check.detail ?? "")
+        .join("; ")
+        .slice(0, 480)
     ]
       .filter((note) => note !== "")
       .join("; ")

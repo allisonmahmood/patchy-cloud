@@ -189,17 +189,31 @@ describe("a deliberate step", () => {
     expect((await send(APPROVE)).passed).toBe(false);
   });
 
-  it("ends grading as the grader's trouble when a write it sent is still unanswered at the deadline, however it ended", async () => {
+  it("ends grading as the grader's trouble when a write it sent is still unanswered at the deadline", async () => {
     const { page, send } = fakePage();
     const barrier = await raiseBarrier(page, HANDLERS);
     const ended = barrier
       .deliberately(async () => {
         await send(APPROVE);
-        throw new Error("The next press failed.");
       })
       .catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(76_000);
     expect(isGraderTrouble(await ended)).toBe(true);
+  });
+
+  it("keeps the failure the step itself threw, whatever the drain finds after it", async () => {
+    const { page, send } = fakePage();
+    const barrier = await raiseBarrier(page, HANDLERS);
+    const ended = barrier
+      .deliberately(async () => {
+        await send(APPROVE);
+        throw new Error("The page never stopped: 90 s after the step, 1 action was still running.");
+      })
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(76_000);
+    const error = await ended;
+    expect(isGraderTrouble(error)).toBe(false);
+    expect((error as Error).message).toMatch(/The page never stopped/);
   });
 
   it("fails the step, not the grading, when a page it lowered for never stops writing", async () => {
@@ -208,9 +222,10 @@ describe("a deliberate step", () => {
     let writing: ReturnType<typeof setInterval> | undefined;
     const ended = barrier
       .deliberately(async () => {
+        // A write every 200 ms, each answered after 300 ms: one is always in flight, the cutoff's too.
         writing = setInterval(() => {
-          void send(APPROVE).then(({ request }) => setTimeout(() => answer(request), 50));
-        }, 500);
+          void send(APPROVE).then(({ request }) => setTimeout(() => answer(request), 300));
+        }, 200);
       })
       .catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(76_000);

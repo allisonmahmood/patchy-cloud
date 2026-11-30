@@ -186,16 +186,22 @@ export interface CheckContext {
   ) => Promise<ReadonlyArray<AgentCall>>;
   /**
    * The model calls the run's company made from `since` as Patchy's journal keeps them, and the
-   * requests carrying one of `tags` (`[fake:tag=<tag>]` in a request's words) that reached the fake
-   * meanwhile, as its own record keeps them, once both have settled: no call pending, no mutation
-   * or action of the company's running, the journal's answered calls all in the fake's record,
-   * and nothing new for 2 s once every tag has been served, or for 12 s before then, long enough
-   * for a page that waits out a refusal's `retryAfter`. Records that haven't settled within 90 s,
-   * or can't be read, are the grader's trouble, never a verdict. A check that pressed a page's
-   * button keeps the barrier down and the page open until this answers, since a page's own loop
-   * over rows runs in it.
+   * requests from the run's own keys carrying one of `tags` (`[fake:tag=<tag>]` in a request's
+   * words) that reached the fake meanwhile, as its own record keeps them, once both have settled:
+   * no call pending, no mutation or action of the company's running, the journal's answered and
+   * rate-refused calls matching the fake's exactly, and nothing new for 2 s once every tag has
+   * been served and nothing refused, or for 12 s otherwise, long enough for a page that waits out
+   * a refusal's `retryAfter`. A page still working at 90 s fails the check as never stopping;
+   * records that disagree, a stuck call or an unreadable record are the grader's trouble, never a
+   * verdict. Given `settled`, records this already answered, it answers at once when nothing has
+   * changed since. A check that pressed a page's button keeps the barrier down and the page open
+   * until this answers, since a page's own loop over rows runs in it.
    */
-  readonly modelCalls: (since: DateTime.Utc, tags: ReadonlyArray<string>) => Promise<ModelRecords>;
+  readonly modelCalls: (
+    since: DateTime.Utc,
+    tags: ReadonlyArray<string>,
+    settled?: ModelRecords
+  ) => Promise<ModelRecords>;
   /**
    * Notes one refusal the check provoked and asserts itself, such as a
    * member trying an admin's decision: `person`'s refusal in `handler` with
@@ -212,6 +218,8 @@ export interface ExpectedRefusal {
   readonly handler: string;
   readonly code: string;
   readonly at: string | null;
+  /** Whether the page's browser logs it as a refused 429 response, as it does a relayed rate refusal. */
+  readonly refusedInBrowser?: boolean;
 }
 
 export type CheckOutcome =

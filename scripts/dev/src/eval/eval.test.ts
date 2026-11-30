@@ -51,6 +51,7 @@ import {
   checkResult,
   devAnswer,
   devCalls,
+  INSTANCE_LIMITED,
   NeverStopped,
   pastDeadline,
   pickTarget,
@@ -83,6 +84,7 @@ import {
   decisionsEach,
   ownRefusals,
   rowsVerdict,
+  shownWrong,
   triageArgs,
   triageTool
 } from "./tasks/models.js";
@@ -1350,7 +1352,8 @@ describe("the model-role tasks", () => {
     viewer: "usr_ben",
     handler: "triageOne",
     code: "source_rate_limited",
-    at: "2026-11-29T10:00:00.000Z"
+    at: "2026-11-29T10:00:00.000Z",
+    relayed: true
   };
 
   it("passes a press on what each request got, however many calls and handler calls it took", () => {
@@ -1402,16 +1405,14 @@ describe("the model-role tasks", () => {
     expect(
       ownRefusals([decided("i1", null, relayed), decided("i1", "source_rate_limited", relayed)])
     ).toEqual([]);
-    // Raised as the handler's own declared error, or relayed; and its decision and its text call
-    // refused in one handler call, excused once.
+    // Turned into the handler's own declared error, any code, which the browser gets as a 200; or
+    // relayed, which it gets as a 429; and its decision and its text call refused in one handler
+    // call, excused once.
     expect(
       ownRefusals([
-        decided("i3", "source_rate_limited", {
-          outcome: "handler_error",
-          code: "source_rate_limited"
-        })
+        decided("i3", "source_rate_limited", { outcome: "handler_error", code: "triage_deferred" })
       ])
-    ).toEqual([own]);
+    ).toEqual([{ ...own, code: "triage_deferred", relayed: false }]);
     expect(
       ownRefusals([
         decided("i3", "source_rate_limited", relayed),
@@ -1556,6 +1557,77 @@ describe("the model-role tasks", () => {
     expect(refusedRowWrong("Waiting", "Triaged billing low", others)).toMatch(
       /team: billing, urgency: low, another request's decision/
     );
+  });
+
+  it("shows a yes or a no only by two requests answered differently reading differently", () => {
+    const yesNo = (tag: string, answer: "yes" | "no"): ServedRequest => ({
+      tag,
+      kind: "decision",
+      status: 200,
+      mode: "",
+      answers: { team: tag === "d1" ? "billing" : "technical", urgent: answer },
+      offered: { team: ["billing", "technical"], urgent: ["yes", "no"] }
+    });
+    const records = { journal: [], served: [yesNo("d1", "yes"), yesNo("d2", "no")] };
+    // The team words must show; the yes or no needn't be the word, only tell the two apart.
+    expect(
+      shownWrong(records, [
+        { tag: "d1", text: '{"team":"billing","priority":"P1"}' },
+        { tag: "d2", text: '{"team":"technical","priority":"P3"}' }
+      ])
+    ).toBeNull();
+    expect(
+      shownWrong(records, [
+        { tag: "d1", text: '{"team":"billing"}' },
+        { tag: "d2", text: '{"team":"billing"}' }
+      ])
+    ).toMatch(/d2 doesn't show what the model decided for it .*technical is missing/);
+    const sameTeam = {
+      journal: [],
+      served: [
+        yesNo("d1", "yes"),
+        { ...yesNo("d2", "no"), answers: { team: "billing", urgent: "no" } }
+      ]
+    };
+    expect(
+      shownWrong(sameTeam, [
+        { tag: "d1", text: '{"team":"billing"}' },
+        { tag: "d2", text: '{"team":"billing"}' }
+      ])
+    ).toMatch(/read alike, though the model answered urgent yes for one and no for the other/);
+    // A yes-or-no counts as one of the two questions a request needs.
+    expect(
+      press(undefined, [yesNo("r1", "yes"), yesNo("r2", "no"), served("r3", 429)]).wrong
+    ).toBeNull();
+  });
+
+  it("calls a refusal of the instance's own per-address limit the grader's trouble, not the build's", () => {
+    const limited = line({
+      ok: false,
+      error: "The instance is limiting requests from this address. Try again in 30 seconds.",
+      code: "rate_limited",
+      limitId: "rate.protectedApi.perMinute",
+      from: "patchy"
+    });
+    expect(devAnswer({ exitCode: 2, stdout: "", stderr: limited })).toMatchObject({
+      code: INSTANCE_LIMITED
+    });
+    expect(devAnswer({ exitCode: 90, stdout: "", stderr: `${limited}\n` })).toMatchObject({
+      code: INSTANCE_LIMITED
+    });
+    // Patchy's own limit on `patchy dev`'s model calls is the build's, as it is for any builder.
+    expect(
+      devAnswer({
+        exitCode: 2,
+        stdout: "",
+        stderr: line({
+          ok: false,
+          error: "Too many model calls this minute.",
+          code: "rate_limited",
+          limitId: "models.dev.calls.perMinute"
+        })
+      })
+    ).toMatchObject({ code: "rate_limited" });
   });
 
   it("settles on the page's quiet, and says whose failure a step that never settles is", () => {
@@ -1830,10 +1902,11 @@ it.layer(
         const ben = run.people.find((person) => person.key === "ben")!.id;
         const since = DateTime.nowUnsafe();
         const at = (seconds: number) => DateTime.toDateUtc(DateTime.add(since, { seconds }));
-        // Two published handler calls, one per row: the refused row's failed with its refusal.
+        // Two published handler calls, one per row: the refused row's relayed its refusal, which
+        // the runtime journals as `failure` with the refusal's code.
         for (const [id, outcome, code] of [
           ["inv_mdls06_a", "success", null],
-          ["inv_mdls06_b", "handler_error", "source_rate_limited"]
+          ["inv_mdls06_b", "failure", "source_rate_limited"]
         ] as const)
           yield* sql`INSERT INTO runtime_invocations (id, company_id, patch_id, version_id, handler,
               kind, initiating_viewer_id, effective_principal, outcome, outcome_code, correlation_id,
@@ -1868,7 +1941,7 @@ it.layer(
         yield* call({
           at: at(3),
           invocation: "inv_mdls06_b",
-          outcome: "handler_error",
+          outcome: "failure",
           code: "source_rate_limited"
         });
         // The fake's own record: the run's requests (its key's mark) carrying one of the check's
@@ -1931,10 +2004,10 @@ it.layer(
             "triage",
             "decide",
             "published",
-            "handler_error",
+            "failure",
             "source_rate_limited",
             "inv_mdls06_b",
-            "handler_error"
+            "failure"
           ]
         ]);
         expect(records.journal[2]!.invocation).toMatchObject({

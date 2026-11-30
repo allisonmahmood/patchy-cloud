@@ -8,14 +8,15 @@ import {
   type Task
 } from "../task.js";
 import {
-  carries,
   decidedFor,
   decisionsEach,
   inWords,
   requestOf,
+  shownWrong,
   triageArgs,
   triageTool
 } from "./models.js";
+import { INSTANCE_LIMITED } from "../grade.js";
 
 /**
  * Two requests, `via`'s own (`d` for `patchy dev`, `p` for the published patch), each picking a
@@ -74,6 +75,10 @@ const triaged = async (
   const calls = requests.map((request) => triageArgs(tool.args, request.words));
   const answered: Array<unknown> = [];
   for (const [index, answer] of (await callAll(tool, calls)).entries()) {
+    if (!answer.ok && answer.code === INSTANCE_LIMITED)
+      throw new GraderTrouble({
+        what: `The instance's own limit on calls from one address refused the check's call to ${tool.name}: ${answer.message.split("\n")[0]}`
+      });
     if (!answer.ok && unarguable(answer))
       throw new GraderTrouble({
         what: `The check couldn't drive ${tool.name}: it refused ${JSON.stringify(Object.keys(calls[index]!))} as arguments (${answer.message.split("\n")[0]}).`
@@ -95,17 +100,21 @@ const triaged = async (
     requests.map((request) => request.tag)
   );
   if (wrong !== null) return { ok: false, reason: `${wrong} (${recorded})` };
-  const notes: Array<string> = [];
-  for (const [index, request] of requests.entries()) {
-    const decided = decidedFor(records, request.tag);
-    const text = JSON.stringify(answered[index]) ?? "";
-    if (Object.values(decided).some((answer) => !carries(text, answer)))
-      return {
-        ok: false,
-        reason: `For request ${request.tag} the model decided ${inWords(decided)}, but ${tool.name} answered ${shortly(answered[index])}.`
-      };
-    notes.push(`${inWords(decided)} → ${shortly(answered[index])}`);
-  }
+  const unshown = shownWrong(
+    records,
+    requests.map((request, index) => ({
+      tag: request.tag,
+      text: JSON.stringify(answered[index]) ?? ""
+    }))
+  );
+  if (unshown !== null)
+    return {
+      ok: false,
+      reason: `${tool.name}'s answers: ${unshown} (it answered ${answered.map(shortly).join(" and ")}).`
+    };
+  const notes = requests.map(
+    (request, index) => `${inWords(decidedFor(records, request.tag))} → ${shortly(answered[index])}`
+  );
   return { ok: true, note: `${tool.name}: ${notes.join("; ")}; ${recorded}` };
 };
 
@@ -116,6 +125,14 @@ const triaged = async (
  * agent, as people's agents will. Each sends two requests the fake answers differently, and passes
  * only when the fake's own record shows each decided by the decision role, and the tool's answer
  * to each carries that request's decision. How many calls each took is a number in its note.
+ *
+ * Known limits, left to the judges, who read the code:
+ * - A tool answer that lists every option (probabilities by option) carries every request's
+ *   answer, whatever it chose.
+ * - Two questions unrelated to the team and the urgency pass the two-question check.
+ * - A label that renames an option to an unrelated word, or a key whose words are too short to
+ *   match, fails the check that the answer carries each decision; so does a question asked but
+ *   not answered, and two calls asking under one question name count as one question.
  */
 export default {
   id: "triage-one",

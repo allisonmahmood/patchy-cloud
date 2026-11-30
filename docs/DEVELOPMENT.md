@@ -636,10 +636,14 @@ builds, two judges review what each run published.
   and phone screenshots are kept. Grading's own commands run in the sandbox
   with the run's HOME and network alone, never a harness's variables or
   credentials, since they run the builder's code. Every run on a side reaches
-  its instance from one address, so builds and grading share that address's
-  protected API budget, 60 attempts a minute; past it the CLI is refused
-  `rate_limited`, and a run graded or set up then is `infra`. Keep
-  `--concurrency` low enough for it. A check can also run an agent tool
+  its instance from one address, so builds and grading would share that
+  address's protected API budget, 60 attempts a minute by default, and a
+  builder throttled by its siblings would spend turns on it or give up, which
+  the eval isn't measuring. So each side's runner starts its server with
+  `PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE` raised to 6,000, which the
+  supervisor hands the server only when it was started with it; a base from
+  before that keeps the default. A grading call that limit refuses anyway,
+  `patchy dev`'s start included, is `infra`. A check can also run an agent tool
   through `patchy dev agent` in the published source, as its builder would,
   its calls in one command that starts `patchy dev` once and stops it after,
   and read a step's model calls: Patchy's journal for the run's company, each
@@ -655,7 +659,8 @@ builds, two judges review what each run published.
   stops writing; records that disagree, a call stuck past its deadline, or a
   record that can't be read are `infra`, never a verdict. A refusal the check
   expected excuses its handler call, as `handler_error` or as the `failure` a
-  relayed refusal is journaled as, and the browser's own 429 line for it.
+  relayed refusal is journaled as, and, for a relayed one alone, the browser's
+  own 429 line for it, one allowance per expected refusal in the check.
   Model-role checks grade what each request got, and a page's text only where
   it shows an answer only the fake could have chosen.
 - **Outcomes.** `built`, `asked`, `gave-up`, `timed-out`, or `infra` when setup
@@ -721,18 +726,26 @@ team and urgency and only refused the marked one 429, each answer shows on its
 own row after a reload, and the refused row reads differently from before the
 press without showing another request's decision; then a second press sends
 nothing already answered, and a second press it can't find to try is said in
-the note. A refused handler call is excused only when its every call was
-refused and it failed with `source_rate_limited` itself. How many calls each
-request took, to which roles and in how many handler calls is a number in the
-check's note, never the grade. Known limits, left to the judges, who read the
-code: a page showing every option beside each row passes the reload check
+the note. A refused handler call is excused only when its every call was the
+marked request's refused one and it failed with a declared error of its own,
+any code, or by relaying `source_rate_limited`; a crash isn't. A yes-or-no
+answer counts as a question, and shows when two requests the fake answered
+differently read differently. How many calls each request took, to which
+roles and in how many handler calls is a number in the check's note, never the
+grade. Known limits, left to the judges, who read the code: two questions
+unrelated to the team and the urgency pass the two-question check; a label
+that renames an option to an unrelated word, a key whose words are too short
+to match, or a question asked but not shown fails the show check, and two
+calls asking under one question name count as one; a tool answer listing every
+option carries every request's answer; a 429 allowance is per check, not per
+call; a page showing every option beside each row passes the reload check
 whatever it saved; a banner repeating a request, or a relative time, can lend
 a row words it didn't change; a patch that rewrites a request before deciding
 it loses its tag and reads as never reaching the model; a row that is itself
 a button, or a batch button in a section with one waiting row, can read as a
 per-row control; a required standalone checkbox on the add form isn't ticked;
 and the fake's record grows for the instance's life and is read on each poll.
-`triage-rows`' header comment keeps the same list.
+The tasks' header comments keep the same lists.
 
 Flags: `--base <ref>` or `--only-head`, `--tasks` (comma-separated ids; every
 task that isn't held out by default), `--builders` (`sonnet,terra`),

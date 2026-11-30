@@ -6,6 +6,7 @@ import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Fake from "./Fake.js";
+import * as Models from "./Models.js";
 import * as Source from "./Source.js";
 
 /**
@@ -71,9 +72,35 @@ describe("the fake model provider's tag and pick", () => {
           team: ["billing", "technical"],
           urgency: ["low", "normal", "high"]
         });
-        // Each names the key it came with by its mark alone: never the key.
+        // Each names the key it came with by its mark alone, 64 bits of its digest: never the key.
+        assert.match(Fake.keyMark("sk-dev-check"), /^[0-9a-f]{16}$/);
         assert.isTrue(fake.entries.every((entry) => entry.key === Fake.keyMark("sk-dev-check")));
         assert.notInclude(JSON.stringify(fake.entries), "sk-dev-check");
+        // A Bedrock request carries no bearer: its signature's access key id is what's marked.
+        const now = yield* Clock.currentTimeMillis;
+        yield* Effect.exit(
+          source.generate(
+            { provider: "bedrock", model: "anthropic.claude-3-sonnet-20240229-v1:0" },
+            {
+              instructions: "Summarise it.",
+              input: "[fake:tag=four] The printer is out of toner.",
+              maxOutputTokens: 100
+            },
+            {
+              deadline: now + 20_000,
+              attempt: { sent: false } as Source.Attempt,
+              beforeSend: Effect.succeed(
+                Models.bedrockCredentials({
+                  region: "eu-west-1",
+                  accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+                  secretAccessKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"
+                })
+              )
+            }
+          )
+        );
+        assert.strictEqual(fake.entries.at(-1)?.tag, "four");
+        assert.strictEqual(fake.entries.at(-1)?.key, Fake.keyMark("AKIAIOSFODNN7EXAMPLE"));
       }).pipe(Effect.scoped)
   );
 });

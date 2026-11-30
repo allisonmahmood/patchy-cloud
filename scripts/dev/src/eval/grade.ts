@@ -243,7 +243,7 @@ const fail = (name: string, detail: string): CheckResult => ({ name, status: "fa
  * A task check's result: its own outcome, failed when its pages logged
  * anything that counts against them (`watchErrors`), even when it worked,
  * apart from the browser's own 429 line for each of `rateRefusals`, the
- * `source_rate_limited` refusals the check expected its pages to receive.
+ * refusals the check expected its pages to receive as a 429 (`refusedInBrowser`).
  * A failure says when the barrier held writes its pages tried while the
  * grader only looked, since a page left waiting on one can act differently.
  */
@@ -463,11 +463,24 @@ const DevRefusal = Schema.Struct({
   error: Schema.String,
   code: Schema.optionalKey(Schema.String),
   kind: Schema.optionalKey(Schema.String),
-  from: Schema.optionalKey(Schema.String)
+  from: Schema.optionalKey(Schema.String),
+  limitId: Schema.optionalKey(Schema.String)
 });
+
+/**
+ * The instance's own per-address limit on its protected API, which every run on a side shares:
+ * a call it refuses is the grader's trouble, never the build's (`INSTANCE_LIMITED`).
+ */
+const INSTANCE_LIMIT = "rate.protectedApi.perMinute";
+/** The code `devAnswer` gives a call the instance's own limit refused, or a dev it kept from starting. */
+export const INSTANCE_LIMITED = "instance_rate_limited";
 const decodeDevRefusal = Schema.decodeUnknownOption(Schema.fromJsonString(DevRefusal));
 
-/** What `patchy dev agent` answered, from its exit code and output, as a person's agent reads it. */
+/**
+ * What `patchy dev agent` answered, from its exit code and output, as a person's agent reads it:
+ * a refusal of the instance's own per-address limit, or a dev it kept from starting, as
+ * `INSTANCE_LIMITED`.
+ */
 export const devAnswer = (outcome: {
   readonly exitCode: number | null;
   readonly stdout: string;
@@ -488,7 +501,7 @@ export const devAnswer = (outcome: {
   if (outcome.exitCode === 90)
     return {
       ok: false,
-      code: "dev_not_started",
+      code: outcome.stderr.includes(INSTANCE_LIMIT) ? INSTANCE_LIMITED : "dev_not_started",
       message: `\`patchy dev\` didn't start: ${lastLine(outcome.stderr) || "it printed nothing"}`
     };
   // Its `--json` refusal is the whole of stderr; the last line covers anything printed before it.
@@ -498,7 +511,10 @@ export const devAnswer = (outcome: {
   return Option.isSome(refusal)
     ? {
         ok: false,
-        code: refusal.value.code ?? (refusal.value.kind === "local" ? "local" : "refused"),
+        code:
+          refusal.value.limitId === INSTANCE_LIMIT
+            ? INSTANCE_LIMITED
+            : (refusal.value.code ?? (refusal.value.kind === "local" ? "local" : "refused")),
         message: refusal.value.error,
         ...(refusal.value.from === undefined ? {} : { from: refusal.value.from })
       }
@@ -725,7 +741,7 @@ const inBrowser = (input: {
             ...(input.staged === undefined ? {} : { staged: input.staged }),
             expectRefusal: ({ person: key, ...refusal }) => {
               input.expected.push({ userId: person(key).id, ...refusal });
-              if (refusal.code === "source_rate_limited") rateRefusals++;
+              if (refusal.refusedInBrowser === true) rateRefusals++;
             },
             open: async (key, path) => {
               const who = person(key);
@@ -1006,6 +1022,7 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
   const settled = (
     since: DateTime.Utc,
     tags: ReadonlyArray<string>,
+    known: string | undefined,
     waited = 0,
     previous?: Quiet
   ): Effect.Effect<
@@ -1015,15 +1032,20 @@ export const grade = Effect.fn("Eval.grade")(function* (input: {
   > =>
     Effect.flatMap(read(since, tags), (now) => {
       const left = unsettled(now);
-      const quiet = quietAfter(previous, JSON.stringify(now.records), left === null, waited);
-      if (left === null && waited - quiet.from >= quietNeeded(now, tags))
+      const records = JSON.stringify(now.records);
+      const quiet = quietAfter(previous, records, left === null, waited);
+      // Records already answered settled, and unchanged since, need no quiet waited out again.
+      if (left === null && (records === known || waited - quiet.from >= quietNeeded(now, tags)))
         return Effect.succeed(now.records);
       if (waited >= SETTLED_MS) return Effect.fail(pastDeadline(left));
       return Effect.sleep(SETTLE_POLL_MS).pipe(
-        Effect.andThen(Effect.suspend(() => settled(since, tags, waited + SETTLE_POLL_MS, quiet)))
+        Effect.andThen(
+          Effect.suspend(() => settled(since, tags, known, waited + SETTLE_POLL_MS, quiet))
+        )
       );
     });
-  const modelCalls: CheckContext["modelCalls"] = (since, tags) => onGrading(settled(since, tags));
+  const modelCalls: CheckContext["modelCalls"] = (since, tags, already) =>
+    onGrading(settled(since, tags, already === undefined ? undefined : JSON.stringify(already)));
   const browsed = yield* inBrowser({
     task: input.task,
     target,

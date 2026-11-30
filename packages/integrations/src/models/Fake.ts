@@ -84,14 +84,17 @@
  * Two more change nothing of how a request ends, so either goes beside any of those: `[fake:tag=<word>]`
  * names the request in its record, so a check can tell which request each call carried, and
  * `[fake:pick=<n>]` has a decision answer each choice with its n-th option and each scale at its
- * n-th level, counting from 1 and wrapping, instead of leaning on the input's words.
+ * n-th level, counting from 1 and wrapping, and each yes-or-no yes for an odd n and no for an
+ * even one, instead of leaning on the input's words.
  *
  * Each request is recorded without its content: its path, mode, status, how long it took, whether
  * the caller closed it before the answer, its header names and body keys, its tag, a mark of the
- * key it came with (`keyMark`, never the key), and for a decision it answered, which option or
- * level each question got out of those it offered.
+ * key it came with (`keyMark`, never the key), and for a decision it answered, which option,
+ * level or yes-or-no each question got out of those it offered.
  */
 import { execFile } from "node:child_process";
+// oxlint-disable-next-line no-restricted-imports -- the fake is plain Node outside any Effect runtime, and marks each key with a digest synchronously as a request arrives.
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createTlsServer } from "node:https";
@@ -132,7 +135,7 @@ export interface Entry {
   readonly encoding?: string;
   /** Its `[fake:tag=<word>]`, where its text carries one. */
   readonly tag?: string;
-  /** The `keyMark` of the bearer or `api-key` key it came with, where it came with one. */
+  /** The `keyMark` of the key it came with, in any form the fake takes one (`presentedKey`). */
   readonly key?: string;
   /** A decision's answers, set once it is answered: each choice's option and each scale's level, by question. */
   answers?: Readonly<Record<string, string>>;
@@ -239,7 +242,8 @@ type Answered =
 
 /**
  * Each question's answer: leaning on the input's words, or with `pick`, a `[fake:pick=<n>]`'s n,
- * on each choice's n-th option and each scale's n-th level, wrapping. 0 is no pick.
+ * on each choice's n-th option and each scale's n-th level, wrapping, and yes for an odd n and no
+ * for an even one. 0 is no pick.
  */
 const decide = (
   input: string,
@@ -291,8 +295,16 @@ const decide = (
     return {
       type: "predicate",
       name: question.name,
-      // A statement's short words, "this" or "that", say nothing of whether it holds.
-      probability: shares(input, question.instructions, 5) > 0 ? 0.8 : 0.1
+      // A pick answers yes for an odd n and no for an even one; else a statement's short words,
+      // "this" or "that", say nothing of whether it holds.
+      probability:
+        pick > 0
+          ? pick % 2 === 1
+            ? 0.9
+            : 0.1
+          : shares(input, question.instructions, 5) > 0
+            ? 0.8
+            : 0.1
     };
   });
 
@@ -1236,14 +1248,24 @@ const crowdedDecisionModels: ReadonlyArray<readonly [string, ReadonlyArray<strin
 );
 
 /**
- * A mark of a key, never the key: FNV-1a over its text, as 8 hex digits, which say nothing a key
- * could be read from. An eval marks a run's own provider keys the same way, so the fake's record
- * says which run each request belongs to.
+ * A mark of a key, never the key: the first 64 bits of its SHA-256, as 16 hex digits. An eval
+ * marks a run's own provider keys the same way, so the fake's record says which run each request
+ * belongs to, and no two runs' keys share a mark.
  */
-export const keyMark = (key: string) => {
-  let hash = 0x811c9dc5;
-  for (const char of key) hash = Math.imul(hash ^ char.codePointAt(0)!, 0x01000193) >>> 0;
-  return hash.toString(16).padStart(8, "0");
+export const keyMark = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 16);
+
+/**
+ * The key a request came with, in whichever form the fake takes one: a bearer token (OpenAI,
+ * Anthropic, OpenRouter, an OpenAI-compatible gateway), Azure's `api-key`, or the access key id
+ * a Bedrock signature names.
+ */
+const presentedKey = (req: IncomingMessage) => {
+  const authorization = req.headers.authorization ?? "";
+  return (
+    /^Bearer (\S+)$/.exec(authorization)?.[1] ??
+    (String(req.headers["api-key"] ?? "") || undefined) ??
+    /Credential=([^/,\s]+)\//.exec(authorization)?.[1]
+  );
 };
 
 /** The markers that only name or steer a request, never how it ends: see `notesOf`. */
@@ -1278,7 +1300,9 @@ const answeredOf = (questions: ReadonlyArray<Question>, answers: ReadonlyArray<A
                 ).label
               ]
             ]
-          : []
+          : answer.type === "predicate"
+            ? [[answer.name, answer.probability >= 0.5 ? "yes" : "no"]]
+            : []
     )
   ),
   offered: Object.fromEntries(
@@ -1287,7 +1311,7 @@ const answeredOf = (questions: ReadonlyArray<Question>, answers: ReadonlyArray<A
         ? [[question.name, question.choices.map((choice) => choice.value)]]
         : question.type === "score"
           ? [[question.name, question.levels.map((level) => level.label)]]
-          : []
+          : [[question.name, ["yes", "no"]]]
     )
   )
 });
@@ -1373,9 +1397,7 @@ const serve = (
           let mode = marked.mode;
           const argument = marked.argument;
           const notes = notesOf(raw);
-          const presented =
-            /^Bearer (\S+)$/.exec(req.headers.authorization ?? "")?.[1] ??
-            (String(req.headers["api-key"] ?? "") || undefined);
+          const presented = presentedKey(req);
           const entry: Entry = {
             at: Date.now(),
             socket: socketOf(req),
