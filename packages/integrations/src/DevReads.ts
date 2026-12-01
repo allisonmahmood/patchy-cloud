@@ -67,29 +67,6 @@ export class KeyRefused extends Schema.TaggedError<KeyRefused>()("DevReadKeyRefu
   }
 }
 
-/** No such connection in the token's company; another company's answers the same. */
-export class ConnectionNotFound extends Schema.TaggedError<ConnectionNotFound>()(
-  "DevReadConnectionNotFound",
-  { connection: Schema.String, cause: ConnectionStore.ConnectionNotFound }
-) {
-  readonly code = "access_denied" as const;
-  readonly status = 403;
-  override get message() {
-    return `Your company has no connection ${this.connection} by the id this repo was generated with. Restart \`patchy dev\` to pick up connection changes.`;
-  }
-}
-
-export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConnected>()(
-  "DevReadConnectionNotConnected",
-  { connection: Schema.String, cause: ConnectionStore.ConnectionNotConnected }
-) {
-  readonly code = "access_denied" as const;
-  readonly status = 403;
-  override get message() {
-    return `The connection ${this.connection} is paused. Ask a company administrator to resume it at /settings/integrations.`;
-  }
-}
-
 /**
  * Only what the wire table marks `liveDev` reaches this door: every Postgres operation and every
  * Pidgeon write is refused.
@@ -216,10 +193,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             >
           ) => Effect.Effect<
             A,
-            | Runtime.RuntimeError
-            | KeyRefused
-            | ConnectionStore.ConnectionNotFound
-            | ConnectionStore.ConnectionNotConnected,
+            Runtime.RuntimeError | KeyRefused,
             | PostHogSource.Source
             | PidgeonSource.Source
             | AttioSource.Source
@@ -238,13 +212,11 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
       const identity = yield* CurrentIdentity;
       const request = yield* HttpServerRequest.HttpServerRequest;
       const integration = call.op.slice(0, call.op.indexOf("."));
-      const named = `${integration}/${call.connection.handle}`;
       const fields = {
         label: integrationLabels[call.op] ?? integration,
         alias: call.connection.handle,
         door: "dev" as const
       };
-      const sharedAccess = ["pidgeon", "attio", "posthog", "github"].includes(integration);
       const wait = { milliseconds: 0 };
       // Attribute the call only to a connection of the token's company: another company's id is
       // neither recorded nor confirmed. A lookup that failed refuses the call once it is logged.
@@ -307,26 +279,15 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
                     .canUse(identity.company.id, call.connection.id, identity.user.id)
                     .pipe(
                       Effect.catchTags({
-                        ConnectionNotFound: (cause) =>
+                        ConnectionNotFound: () =>
                           missing === "pass"
                             ? Effect.succeed(true)
-                            : Effect.fail(
-                                sharedAccess
-                                  ? new Access.ConnectionRemoved(fields)
-                                  : new Runtime.SourceUnavailable({ cause })
-                              ),
+                            : Effect.fail(new Access.ConnectionRemoved(fields)),
                         ConnectionStorageFailed: (cause) =>
                           Effect.fail(new Runtime.SourceUnavailable({ cause }))
                       }),
-                      Effect.flatMap(
-                        (
-                          allowed
-                        ): Effect.Effect<void, Runtime.AccessDenied | Access.OwnerCannotUse> =>
-                          allowed
-                            ? Effect.void
-                            : sharedAccess
-                              ? Effect.fail(new Access.OwnerCannotUse(fields))
-                              : Effect.fail(new Runtime.AccessDenied({}))
+                      Effect.flatMap((allowed) =>
+                        allowed ? Effect.void : Effect.fail(new Access.OwnerCannotUse(fields))
                       )
                     )
                 : Effect.fail(new KeyRefused({}))
@@ -365,21 +326,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             Effect.provideService(ImapSessions.Sessions, imapSessions),
             Effect.provideService(GithubAccess.Access, githubAccess),
             Effect.provideService(Cryptography.Cryptography, cryptography),
-            Effect.provideService(ConnectionStore.ConnectionStore, connections),
-            Effect.catchTags({
-              ConnectionNotFound: (cause) =>
-                Effect.fail(
-                  sharedAccess
-                    ? new Access.ConnectionRemoved(fields)
-                    : new ConnectionNotFound({ connection: named, cause })
-                ),
-              ConnectionNotConnected: (cause) =>
-                Effect.fail(
-                  sharedAccess
-                    ? new Access.ConnectionPaused(fields)
-                    : new ConnectionNotConnected({ connection: named, cause })
-                )
-            })
+            Effect.provideService(ConnectionStore.ConnectionStore, connections)
           );
       }).pipe(
         Effect.timeoutOrElse({

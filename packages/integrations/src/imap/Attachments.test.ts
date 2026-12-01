@@ -160,7 +160,11 @@ const setup = (handle: string, attachment: ImapTest.ScriptedAttachment, options:
           { ref: over.ref ?? ref, part }
         )
       ).pipe(
-        Effect.provideService(ConnectionStore.ConnectionStore, store),
+        // Staging checks nothing against a snapshot.
+        Effect.provideService(ConnectionStore.ConnectionStore, {
+          ...store,
+          snapshot: () => Effect.die("An IMAP call read a snapshot")
+        }),
         Effect.provideService(Sessions.Sessions, sessions),
         Effect.provideService(FileStaging.FileStaging, staging.service),
         Effect.provideService(Binding.Binding, binding),
@@ -228,7 +232,7 @@ it.layer(fixture)("IMAP attachments", (it) => {
       });
       const before = logins();
       const over = yield* Effect.flip(stage("2"));
-      assert.strictEqual(over._tag, "ImapAttachmentTooLarge");
+      assert.propertyVal(over, "_tag", "ImapAttachmentTooLarge");
       assert.include(over, { code: "too_large", limitId: "files.stage.bytes", value: bound });
       assert.deepStrictEqual("details" in over ? over.details : undefined, { part: "2" });
       assert.lengthOf(staged, 0);
@@ -245,17 +249,21 @@ it.layer(fixture)("IMAP attachments", (it) => {
         const { served, stage, staged, ref, logins } = yield* setup("refusals", pdf(content));
         const before = logins();
         const container = yield* Effect.flip(stage("3"));
-        assert.include(container, { _tag: "ImapNotAFile", code: "invalid_request" });
+        assert.propertyVal(container, "_tag", "ImapNotAFile");
+        assert.propertyVal(container, "code", "invalid_request");
         const missing = yield* Effect.flip(stage("4"));
-        assert.include(missing, { _tag: "ImapPartNotFound", code: "not_found" });
+        assert.propertyVal(missing, "_tag", "ImapPartNotFound");
+        assert.propertyVal(missing, "code", "not_found");
         assert.deepStrictEqual("details" in missing ? missing.details : undefined, { part: "4" });
         const gone = yield* Effect.flip(stage("2", { ref: { ...ref, uid: 2 } }));
-        assert.include(gone, { _tag: "ImapMessageNotFound", code: "not_found" });
+        assert.propertyVal(gone, "_tag", "ImapMessageNotFound");
+        assert.propertyVal(gone, "code", "not_found");
         const dials = served.dials.length;
         const foreign = yield* Effect.flip(
           stage("2", { ref: { ...ref, connection: "conn_other" } })
         );
-        assert.include(foreign, { _tag: "ImapForeignRef", code: "invalid_request" });
+        assert.propertyVal(foreign, "_tag", "ImapForeignRef");
+        assert.propertyVal(foreign, "code", "invalid_request");
         assert.strictEqual(served.dials.length, dials);
         assert.lengthOf(staged, 0);
         // Never a raw section: the wire takes numbered parts only.

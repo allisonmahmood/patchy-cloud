@@ -13,11 +13,11 @@ One integration operation's service-free contract in `@patchy/api`: its name, al
 _Avoid_: handler (the runtime adapter), endpoint (the transport)
 
 **Runnable row**:
-The implementation paired with a wire row: planning, provider execution, result encoding and Recent calls parts. Every write row also supplies its offline `simulate(snapshot, input)` result. A wire row without an implementation, or a write without simulation, fails to compile.
+The implementation paired with a wire row: planning against the declaration's snapshot, or a check that needs none, provider execution, result encoding and Recent calls parts. Every write row also supplies its offline `simulate(snapshot, input)` result. A wire row without an implementation, or a write without simulation, fails to compile.
 _Avoid_: hook, callback registry
 
 **Call envelope**:
-`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Attio, PostHog and GitHub use it; IMAP and Postgres retain their existing execution until their own migration.
+`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Attio, PostHog, GitHub, IMAP and Postgres use it. Published input drops the declared alias before reaching the row.
 _Avoid_: provider runner, transport
 
 **Place**:
@@ -25,7 +25,7 @@ The non-secret identity whose capacity a call holds, derived from the current co
 _Avoid_: credential, snapshot key
 
 **Hold**:
-The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`, which makes the integration's place and hold from one key, so the slot and the check after the wait never disagree: Attio workspace, PostHog region and project together, or GitHub installation. GitHub checks its cooldown before the slot wait and again once admitted, so a call whose connection changed meanwhile hears that first; token recovery stays inside its runnable rows and opens the key only once the reloaded connection is still connected to the same installation. Session protocols can retain their own pools behind the same interface. `Held` carries the admitted connection, memoized credentials and sender or session.
+The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`, which makes the integration's place and hold from one key, so the slot and the check after the wait never disagree: Attio workspace, PostHog region and project together, or GitHub installation. GitHub checks its cooldown before the slot wait and again once admitted, so a call whose connection changed meanwhile hears that first; token recovery stays inside its runnable rows and opens the key only once the reloaded connection is still connected to the same installation. IMAP and Postgres retain their own pools behind the same interface, lending only the current credential revision and decrypting only when a new session is needed. IMAP admits again after login; Postgres checks again after connect and retries acquisition after a rotation. Local Postgres holds its PGlite fixture without credentials. `Held` carries the admitted connection, memoized credentials and sender or session. IMAP attachment staging releases the mailbox before creating its temporary Upload, keeps the attachment buffer until staging finishes, and declares `tracksEffect` despite its read access.
 _Avoid_: shared pool, lease (a database connection's lifetime)
 
 **Once**:

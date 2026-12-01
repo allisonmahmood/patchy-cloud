@@ -1,5 +1,5 @@
-import { imapWire, mapWireRows } from "@patchy/api";
-import { wireHandlers } from "../WireHandlers.js";
+import { imapWire, encodeRecent } from "@patchy/api";
+import * as Call from "../Call.js";
 /**
  * The operations patch code calls on one IMAP mailbox: its folders, a folder's status, the
  * ascending import, newest-first lists and searches, and whole messages. Every command is built
@@ -12,13 +12,6 @@ import { wireHandlers } from "../WireHandlers.js";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import {
   FileContentType,
-  ImapFolderStatus,
-  ImapGetMessages,
-  ImapListFolders,
-  ImapListMessages,
-  ImapScanMessages,
-  ImapSearchMessages,
-  ImapStageAttachment,
   imapReads,
   imapStageAttachment,
   imapSpecialUses,
@@ -29,23 +22,14 @@ import { Cryptography } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
 import { Binding, FileStaging, Runtime } from "@patchy/runtime/core";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import * as Redacted from "effect/Redacted";
-import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import type { FetchQueryObject, ImapFlow, ImapFlowError, ListResponse } from "imapflow";
 import * as ConnectionStore from "../ConnectionStore.js";
-import {
-  operation,
-  connectionRecheck,
-  ownerCheck,
-  ViewerRefusal,
-  type DevRead
-} from "../definition.js";
+import { ViewerRefusal, type Target } from "../definition.js";
 import {
   ForeignRef,
   InvalidCheckpoint,
@@ -133,11 +117,6 @@ export const Errors = Schema.Union([
   Runtime.TooLarge,
   Runtime.LimitExceeded
 ]);
-const isError = Schema.is(Errors);
-/** The connection is gone or disconnected: each door says which, its own way. */
-const isAbsent = Schema.is(
-  Schema.Union([ConnectionStore.ConnectionNotFound, ConnectionStore.ConnectionNotConnected])
-);
 /**
  * Failures after which the session's last command had finished, so it can go back to the pool:
  * the server answered, or Patchy refused what it answered.
@@ -156,7 +135,6 @@ const isReusable = Schema.is(
   ])
 );
 
-const DEADLINE_MS = registry["integration.deadline"].default;
 const MAX_RESULT = registry["runtime.result.bytes"].default;
 const MAX_FOLDERS = registry["imap.snapshot.folders"].default;
 const MAX_PATH = registry["imap.text.folder"].default;
@@ -165,13 +143,7 @@ type Inputs = { readonly [K in ImapRead]: (typeof imapReads)[K]["input"]["Type"]
 type Outputs = { readonly [K in ImapRead]: (typeof imapReads)[K]["output"]["Type"] };
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 
-/** Which connection a call reads, and until when, for a caller its door admitted. */
-export interface Target<E = never> {
-  readonly companyId: string;
-  readonly connection: { readonly id: string; readonly handle: string; readonly revision?: number };
-  readonly deadline: number;
-  readonly recheck: Effect.Effect<void, E>;
-}
+export type { Target } from "../definition.js";
 
 // ---------- the mailbox, as one call reads it ----------
 
@@ -464,35 +436,6 @@ const runners: {
 // ---------- the call, through the pool ----------
 
 /** The company's connected IMAP connection by this id and handle, as it stands now. */
-const current = Effect.fn("ImapOperations.current")(function* (
-  companyId: string,
-  declared: Target["connection"]
-) {
-  const connections = yield* ConnectionStore.ConnectionStore;
-  const connection = yield* connections.get(companyId, declared.id);
-  if (
-    connection.companyId !== companyId ||
-    connection.integration !== "imap" ||
-    connection.mode !== "company" ||
-    connection.handle !== declared.handle
-  )
-    return yield* new ConnectionStore.ConnectionNotFound({
-      companyId,
-      lookup: { id: declared.id }
-    });
-  if (connection.status !== "connected")
-    return yield* new ConnectionStore.ConnectionNotConnected({});
-  return connection;
-});
-
-/** The door refused its caller once the call held its gates; `atMailbox` hands on what it said. */
-class CallerRefused extends Schema.TaggedError<CallerRefused>()("ImapCallerRefused", {}) {
-  override get message() {
-    return "The caller was refused once the call held its gates; nothing was sent.";
-  }
-}
-
-/** A Test refusal met during a call, as the runtime names it: the mailbox stopped meeting one. */
 const unreachable = (error: ImapSource.OpenError) =>
   error._tag === "ImapLoginRefused" ||
   error._tag === "ImapUnavailable" ||
@@ -502,148 +445,116 @@ const unreachable = (error: ImapSource.OpenError) =>
     ? error
     : new MailboxUnreachable({ reason: error.code });
 
-/**
- * One operation on the mailbox its door admitted, through a session from the pool. A login the
- * server refuses pauses the connection, with the logins it read before logging in, so no host
- * process logs in again until an admin's Test or Replace password succeeds. Refusals come back as
- * the wire says them, and the door's refusal of its caller and the connection's absence as they
- * are, for the door to say. Anything else is Patchy's side being unavailable.
- */
-const onMailbox = Effect.fnUntraced(function* <A, E>(
-  target: Target<E>,
-  use: (
-    session: Sessions.Session,
-    connection: string
-  ) => Effect.Effect<A, typeof Errors.Type, Cryptography.Cryptography>
-) {
-  const caller = yield* Ref.make(Option.none<E>());
-  const connections = yield* ConnectionStore.ConnectionStore;
-  const sessions = yield* Sessions.Sessions;
-  const recheck = target.recheck.pipe(
-    Effect.tapError((error) => Ref.set(caller, Option.some(error))),
-    Effect.mapError(() => new CallerRefused({}))
-  );
-  return yield* Effect.gen(function* () {
-    const first = yield* current(target.companyId, target.connection);
-    let admitted: { readonly credentialRevision: number; readonly logins: number } | undefined;
-    const lease: Sessions.Lease<
-      | CallerRefused
-      | ConnectionStore.ConnectionNotFound
-      | ConnectionStore.ConnectionNotConnected
-      | ConnectionStore.ConnectionChanged
-      | ConnectionStore.ConnectionError
-      | ImapSource.ConnectionPaused
-      | ImapSource.InvalidCredentials
-    > = {
-      companyId: target.companyId,
-      connectionId: first.id,
-      host: first.display.host,
-      username: first.display.username,
-      deadline: target.deadline,
-      admit: Effect.gen(function* () {
-        // The caller or the connection may have changed while the call waited.
-        yield* recheck;
-        const now = yield* current(target.companyId, target.connection);
-        if (
-          now.display.host !== first.display.host ||
-          now.display.username !== first.display.username
-        )
-          return yield* new ConnectionStore.ConnectionChanged({});
-        const secret = yield* connections.poolCredentials(
-          target.companyId,
-          {
-            kind: "imap",
-            id: now.id,
-            handle: now.handle,
-            revision: target.connection.revision ?? now.metadataRevision
-          },
-          now.credentialRevision
-        );
-        const credentials = yield* ImapSource.parseCredentials(secret);
-        admitted = { credentialRevision: now.credentialRevision, logins: now.display.logins ?? 0 };
-        return {
-          credentialRevision: now.credentialRevision,
-          settings: ImapSource.settings(credentials)
-        };
-      }).pipe(Effect.provideService(ConnectionStore.ConnectionStore, connections)),
-      opened: Effect.gen(function* () {
-        yield* recheck;
-        const now = yield* current(target.companyId, target.connection);
-        if (now.credentialRevision !== admitted?.credentialRevision)
-          return yield* new ConnectionStore.ConnectionChanged({});
-      }).pipe(Effect.provideService(ConnectionStore.ConnectionStore, connections)),
-      reusable: isReusable
-    };
-    return yield* sessions
-      .lease(lease, (session) => use(session, first.id))
-      .pipe(
-        Effect.catchTags({
-          // A pause that can't be saved is tried once more, then logged: the caller still
-          // hears `auth_failed`, and the next call may log in once more and pause it then.
-          ImapLoginRefused: (refused) =>
-            Effect.andThen(
-              admitted === undefined
-                ? Effect.void
-                : connections
-                    .pauseLogin({
-                      companyId: target.companyId,
-                      id: first.id,
-                      credentialRevision: admitted.credentialRevision,
-                      logins: admitted.logins,
-                      reply: refused.reply
-                    })
-                    .pipe(
-                      Effect.retry({ times: 1 }),
-                      Effect.catch((error) =>
-                        Effect.andThen(
-                          Effect.logError(
-                            "The mail server refused the login, and pausing the connection failed.",
-                            error
-                          ).pipe(Effect.annotateLogs({ connectionId: first.id })),
-                          WideEvents.enrich({ imapPauseFailed: true })
-                        )
-                      )
-                    ),
-              Effect.fail(refused)
-            ),
-          ImapHostNotFound: (error) => Effect.fail(unreachable(error)),
-          ImapPrivateAddress: (error) => Effect.fail(unreachable(error)),
-          ImapPortNotAllowed: (error) => Effect.fail(unreachable(error)),
-          ImapTlsFailed: (error) => Effect.fail(unreachable(error)),
-          ImapCertificateUntrusted: (error) => Effect.fail(unreachable(error)),
-          ImapCertificateMismatch: (error) => Effect.fail(unreachable(error)),
-          ImapStartTlsUnavailable: (error) => Effect.fail(unreachable(error)),
-          ImapNotImap4: (error) => Effect.fail(unreachable(error)),
-          ImapLoginDisabled: (error) => Effect.fail(unreachable(error)),
-          ImapPreauthenticated: (error) => Effect.fail(unreachable(error))
-        })
-      );
-  }).pipe(
-    Effect.catch((error) =>
-      Effect.flatMap(Ref.get(caller), (refused) =>
-        Effect.fail(
-          Option.isSome(refused)
-            ? refused.value
-            : isError(error) || isAbsent(error)
-              ? error
-              : new Runtime.SourceUnavailable({ cause: Redacted.make(error) })
-        )
-      )
-    )
-  );
-});
+type Connection = typeof ConnectionStore.ImapConnection.Type;
+type Credentials = ImapSource.Credentials;
+const hold: Call.Integration<
+  typeof imapWire,
+  Connection,
+  Credentials,
+  Sessions.Session,
+  typeof Errors.Type,
+  Cryptography.Cryptography,
+  Sessions.Sessions | ConnectionStore.ConnectionStore,
+  unknown
+>["hold"] = (first, deadline, admit, use) =>
+  Effect.gen(function* () {
+    const connections = yield* ConnectionStore.ConnectionStore;
+    const sessions = yield* Sessions.Sessions;
+    let opened: { readonly credentialRevision: number; readonly logins: number } | undefined;
+    let held: Call.Admitted<Connection, Credentials>;
+    const admission = Effect.gen(function* () {
+      const now = yield* admit;
+      if (now.connection.display.paused !== undefined)
+        return yield* new ImapSource.ConnectionPaused({ at: now.connection.display.paused.at });
+      held = now;
+      return now;
+    });
+    return yield* sessions.lease(
+      {
+        companyId: first.companyId,
+        connectionId: first.id,
+        host: first.display.host,
+        username: first.display.username,
+        deadline,
+        admit: Effect.gen(function* () {
+          const now = yield* admission;
+          return {
+            credentialRevision: now.connection.credentialRevision,
+            settings: Effect.gen(function* () {
+              const credentials = yield* now.credentials;
+              opened = {
+                credentialRevision: now.connection.credentialRevision,
+                logins: now.connection.display.logins ?? 0
+              };
+              return ImapSource.settings(credentials);
+            })
+          };
+        }),
+        opened: Effect.gen(function* () {
+          const now = yield* admission;
+          // Rotated while it logged in: discarded, refused as a rotation is everywhere.
+          if (now.connection.credentialRevision !== opened?.credentialRevision)
+            return yield* new Runtime.SourceUnavailable({
+              cause: new ConnectionStore.ConnectionChanged({})
+            });
+        }),
+        reusable: isReusable,
+        openError: (error) =>
+          Effect.fail(error).pipe(
+            Effect.catchTags({
+              // A pause that can't be saved is tried once more, then logged: the caller still
+              // hears `auth_failed`, and the next call may log in once more and pause it then.
+              ImapLoginRefused: (refused) =>
+                Effect.andThen(
+                  opened === undefined
+                    ? Effect.void
+                    : connections
+                        .pauseLogin({
+                          companyId: first.companyId,
+                          id: first.id,
+                          credentialRevision: opened.credentialRevision,
+                          logins: opened.logins,
+                          reply: refused.reply
+                        })
+                        .pipe(
+                          Effect.retry({ times: 1 }),
+                          Effect.catch((error) =>
+                            Effect.andThen(
+                              Effect.logError(
+                                "The mail server refused the login, and pausing the connection failed.",
+                                error
+                              ).pipe(Effect.annotateLogs({ connectionId: first.id })),
+                              WideEvents.enrich({ imapPauseFailed: true })
+                            )
+                          )
+                        ),
+                  Effect.fail(refused)
+                ),
+              ImapHostNotFound: (error) => Effect.fail(unreachable(error)),
+              ImapPrivateAddress: (error) => Effect.fail(unreachable(error)),
+              ImapPortNotAllowed: (error) => Effect.fail(unreachable(error)),
+              ImapTlsFailed: (error) => Effect.fail(unreachable(error)),
+              ImapCertificateUntrusted: (error) => Effect.fail(unreachable(error)),
+              ImapCertificateMismatch: (error) => Effect.fail(unreachable(error)),
+              ImapStartTlsUnavailable: (error) => Effect.fail(unreachable(error)),
+              ImapNotImap4: (error) => Effect.fail(unreachable(error)),
+              ImapLoginDisabled: (error) => Effect.fail(unreachable(error)),
+              ImapPreauthenticated: (error) => Effect.fail(unreachable(error))
+            })
+          )
+      },
+      (session) => use({ ...held, session })
+    );
+  });
 
 /** One read on the mailbox its door admitted, through a session from the pool. */
 export const atMailbox = <K extends ImapRead, E>(target: Target<E>, name: K, input: Inputs[K]) =>
-  Effect.gen(function* () {
-    // Refused before any session: refs to another connection, or one folder under two values.
-    if (name === "getMessages")
-      yield* Effect.fromResult(
-        Results.planGetMessages((input as Inputs["getMessages"]).refs, target.connection.id)
-      );
-    return yield* onMailbox(target, (session, connection) =>
-      runners[name](session, connection, input)
-    );
+  Call.run(callDefinition, name, target, input, {
+    companyId: target.companyId,
+    patchId: null,
+    door: "dev",
+    alias: target.alias ?? target.connection.handle,
+    deadline: target.deadline
   });
 
 type StageInput = typeof imapStageAttachment.input.Type;
@@ -653,43 +564,68 @@ const isContentType = Schema.is(FileContentType);
  * The part a stage names, found in the message's structure as it is now, and its bytes. A ref to
  * another connection is refused before any session; a forwarded message's container isn't a file.
  */
-export const downloadAttachment = <E>(target: Target<E>, input: StageInput) =>
+const downloadOn = (session: Sessions.Session, connectionId: string, input: StageInput) =>
   Effect.gen(function* () {
-    if (input.ref.connection !== target.connection.id) return yield* new ForeignRef({});
+    if (input.ref.connection !== connectionId) return yield* new ForeignRef({});
     const bounds = yield* Effect.all({
       maxBytes: ContractLimits.get("files.stage.bytes"),
       chunkSize: ContractLimits.get("imap.download.chunk")
     });
-    return yield* onMailbox(target, (session) =>
-      Effect.gen(function* () {
-        const mailbox = yield* examine(session, input.ref.folder);
-        if (mailbox.uidValidity !== input.ref.uidValidity)
-          return yield* new MailboxReset({ folder: input.ref.folder });
-        const fetched = yield* command(session, (client) =>
-          client.fetchOne(String(input.ref.uid), { uid: true, bodyStructure: true }, { uid: true })
-        );
-        if (fetched === false) return yield* new Attachments.MessageNotFound({});
-        const structure = readStructure(fetched.bodyStructure);
-        const part = Result.isSuccess(structure)
-          ? structure.success.parts.find((each) => each.part === input.part)
-          : undefined;
-        if (part === undefined) return yield* new Attachments.PartNotFound({ part: input.part });
-        if (part.contentType === "message/rfc822")
-          return yield* new Attachments.NotAFile({ part: input.part });
-        const bytes = yield* Attachments.download(session, input.ref.uid, part.part, bounds);
-        return {
-          bytes,
-          // A media type a file can carry, or bytes of no stated kind.
-          contentType: isContentType(part.contentType)
-            ? part.contentType
-            : "application/octet-stream",
-          filename: part.filename
-        };
-      })
-    );
+    return yield* Effect.gen(function* () {
+      const mailbox = yield* examine(session, input.ref.folder);
+      if (mailbox.uidValidity !== input.ref.uidValidity)
+        return yield* new MailboxReset({ folder: input.ref.folder });
+      const fetched = yield* command(session, (client) =>
+        client.fetchOne(String(input.ref.uid), { uid: true, bodyStructure: true }, { uid: true })
+      );
+      if (fetched === false) return yield* new Attachments.MessageNotFound({});
+      const structure = readStructure(fetched.bodyStructure);
+      const part = Result.isSuccess(structure)
+        ? structure.success.parts.find((each) => each.part === input.part)
+        : undefined;
+      if (part === undefined) return yield* new Attachments.PartNotFound({ part: input.part });
+      if (part.contentType === "message/rfc822")
+        return yield* new Attachments.NotAFile({ part: input.part });
+      const bytes = yield* Attachments.download(session, input.ref.uid, part.part, bounds);
+      return {
+        bytes,
+        // A media type a file can carry, or bytes of no stated kind.
+        contentType: isContentType(part.contentType)
+          ? part.contentType
+          : "application/octet-stream",
+        filename: part.filename
+      };
+    });
   });
 
+export const downloadAttachment = <E>(
+  target: Target<E>,
+  input: StageInput,
+  context?: Call.CallContext
+) =>
+  Call.run(
+    callDefinition,
+    "stageAttachment",
+    target,
+    input,
+    context ?? {
+      companyId: target.companyId,
+      patchId: null,
+      door: "dev",
+      alias: target.alias ?? target.connection.handle,
+      deadline: target.deadline
+    }
+  ).pipe(
+    Effect.flatMap((value) =>
+      decodeDownloaded(value).pipe(
+        Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+      )
+    )
+  );
+
 const encodeStaged = Schema.encodeEffect(imapStageAttachment.output);
+// Checked against the input's type side: the gateway already decoded the arguments.
+const validateStage = Schema.decodeUnknownEffect(Schema.toType(imapStageAttachment.input));
 const isStagingRefusal = Schema.is(
   Schema.Union([
     Runtime.TooLarge,
@@ -711,206 +647,132 @@ const asStagingRefusal = Effect.mapError((error: Runtime.RuntimeError) =>
  * or downloads. The call holds one of the process's attachment places from before its download
  * until the bytes are staged, so the attachments a process buffers at once stay bounded.
  */
-export const stageAttachmentAt = <E>(target: Target<E>, input: StageInput) =>
+const stageDownloaded = (found: Downloaded) =>
+  Effect.gen(function* () {
+    const stagingOption = yield* Effect.serviceOption(FileStaging.FileStaging);
+    const bindingOption = yield* Effect.serviceOption(Binding.Binding);
+    if (Option.isNone(stagingOption) || Option.isNone(bindingOption))
+      return yield* new Runtime.InvalidRequest({});
+    const staging = stagingOption.value;
+    const binding = bindingOption.value;
+    const staged = yield* staging
+      .stage(binding, found.bytes, found.contentType)
+      .pipe(asStagingRefusal);
+    yield* WideEvents.add({ stagedBytes: staged.upload.size });
+    return yield* encodeStaged({
+      ok: true,
+      upload: staged.upload,
+      size: staged.upload.size,
+      sha256: staged.sha256,
+      contentType: staged.upload.contentType,
+      filename: found.filename
+    }).pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
+  });
+const Downloaded = Schema.Struct({
+  bytes: Schema.Uint8Array,
+  contentType: FileContentType,
+  filename: Schema.NullOr(Schema.String)
+});
+type Downloaded = typeof Downloaded.Type;
+const decodeDownloaded = Schema.decodeUnknownEffect(Downloaded);
+
+export const stageAttachmentAt = <E>(
+  target: Target<E>,
+  input: StageInput,
+  context?: Call.CallContext
+) =>
   Effect.gen(function* () {
     const sessions = yield* Sessions.Sessions;
     const staging = yield* FileStaging.FileStaging;
     const binding = yield* Binding.Binding;
     yield* staging.admits(binding, 1).pipe(asStagingRefusal);
     return yield* sessions.buffered(target.deadline)(
-      Effect.gen(function* () {
-        const found = yield* downloadAttachment(target, input);
-        const staged = yield* staging
-          .stage(binding, found.bytes, found.contentType)
-          .pipe(asStagingRefusal);
-        yield* WideEvents.add({ stagedBytes: staged.upload.size });
-        return yield* encodeStaged({
-          ok: true,
-          upload: staged.upload,
-          size: staged.upload.size,
-          sha256: staged.sha256,
-          contentType: staged.upload.contentType,
-          filename: found.filename
-        }).pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
-      })
+      downloadAttachment(target, input, context).pipe(Effect.flatMap(stageDownloaded))
     );
   });
 
-/**
- * The call a loaded version's door admitted, on its declared connection as its viewer. A viewer who
- * may no longer call it, or a connection that stopped working, while the call waited sends nothing.
- */
-const admitted = <A, R>(
-  connection: string,
-  run: (
-    target: Target<typeof ViewerRefusal.Type>
-  ) => Effect.Effect<
-    A,
-    | typeof Errors.Type
-    | ConnectionStore.ConnectionNotFound
-    | ConnectionStore.ConnectionNotConnected,
-    R
-  >
-) =>
-  Effect.gen(function* () {
-    const binding = yield* Binding.Binding;
-    const declaration = binding.manifest.uses[connection];
-    if (!Object.hasOwn(binding.manifest.uses, connection) || declaration?.kind !== "imap")
-      return yield* new ConnectionNotDeclared({});
-    const { identity, principal, companyId } = binding;
-    if (
-      binding.scope === "public" ||
-      identity === null ||
-      principal === null ||
-      identity.company.id !== companyId ||
-      identity.user.id !== principal.userId
-    )
-      return yield* new Runtime.AccessDenied({});
-    // The caller's own deadline bounds the wait for a gate, so a refused wait is never a timeout.
-    const deadline = binding.deadline ?? (yield* Clock.currentTimeMillis) + DEADLINE_MS;
-    // The patch's owner must be able to build with the connection now, and again once the call
-    // holds its gate.
-    yield* ownerCheck(binding, declaration.id);
-    return yield* run({
-      companyId,
-      connection: {
-        id: declaration.id,
-        handle: declaration.handle,
-        revision: declaration.revision
-      },
-      deadline,
-      recheck: connectionRecheck(binding, declaration.id).pipe(
-        Effect.provideService(
-          ConnectionStore.ConnectionStore,
-          yield* ConnectionStore.ConnectionStore
-        )
-      )
-    });
-  }).pipe(
-    Effect.catchTags({
-      ConnectionNotFound: (cause) => Effect.fail(new Runtime.AccessDenied({ cause })),
-      ConnectionNotConnected: (cause) => Effect.fail(new Runtime.AccessDenied({ cause }))
-    })
-  );
-const perform = <K extends ImapRead>(connection: string, name: K, input: Inputs[K]) =>
-  admitted(connection, (target) => atMailbox(target, name, input));
-
-const listFolders = operation({
-  input: ImapListFolders,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection }: typeof ImapListFolders.Type) => perform(connection, "listFolders", {})
+type Needs = Cryptography.Cryptography;
+const recent = (name: keyof typeof imapWire.operations): Call.Recent => ({
+  parts: () => [name],
+  rows: (value) => {
+    const field =
+      name === "listFolders"
+        ? "folders"
+        : name === "folderStatus" || name === "stageAttachment"
+          ? null
+          : "messages";
+    return field !== null && Predicate.isObject(value) && Array.isArray(value[field])
+      ? value[field].length
+      : null;
+  },
+  ...(name === "stageAttachment"
+    ? {
+        bytes: (value: unknown) =>
+          Predicate.isObject(value) && typeof value.size === "number" ? value.size : null
+      }
+    : {})
 });
-const folderStatus = operation({
-  input: ImapFolderStatus,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof ImapFolderStatus.Type) =>
-    perform(connection, "folderStatus", input)
-});
-const scanMessages = operation({
-  input: ImapScanMessages,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof ImapScanMessages.Type) =>
-    perform(connection, "scanMessages", input)
-});
-const listMessages = operation({
-  input: ImapListMessages,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof ImapListMessages.Type) =>
-    perform(connection, "listMessages", input)
-});
-const searchMessages = operation({
-  input: ImapSearchMessages,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof ImapSearchMessages.Type) =>
-    perform(connection, "searchMessages", input)
-});
-const getMessages = operation({
-  input: ImapGetMessages,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof ImapGetMessages.Type) =>
-    perform(connection, "getMessages", input)
-});
-const stageAttachment = operation({
-  input: ImapStageAttachment,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof ImapStageAttachment.Type) =>
-    admitted(connection, (target) => stageAttachmentAt(target, input))
-});
-
+const readRow = <K extends ImapRead>(name: K) =>
+  Call.read<Connection, Credentials, Sessions.Session, Inputs[K], typeof Errors.Type, Needs>({
+    output: imapReads[name].output,
+    // Refs of another connection, or of one folder under two values, are refused before a session.
+    ...(name === "getMessages"
+      ? {
+          check: (input: Inputs[K], context: Call.PlanContext) =>
+            Effect.fromResult(
+              Results.planGetMessages((input as Inputs["getMessages"]).refs, context.connectionId)
+            ).pipe(Effect.asVoid)
+        }
+      : {}),
+    run: (held, input) => runners[name](held.session, held.connection.id, input),
+    failure: (error) => error,
+    recent: recent(name)
+  });
 export const operations = {
-  listFolders,
-  folderStatus,
-  scanMessages,
-  listMessages,
-  searchMessages,
-  getMessages,
-  stageAttachment
+  listFolders: readRow("listFolders"),
+  folderStatus: readRow("folderStatus"),
+  scanMessages: readRow("scanMessages"),
+  listMessages: readRow("listMessages"),
+  searchMessages: readRow("searchMessages"),
+  getMessages: readRow("getMessages"),
+  stageAttachment: Call.read<
+    Connection,
+    Credentials,
+    Sessions.Session,
+    StageInput,
+    typeof Errors.Type,
+    Needs
+  >({
+    // The handler stages after hold releases the mailbox; the dev byte door consumes this download.
+    output: Downloaded,
+    tracksEffect: true,
+    check: (input, context) =>
+      input.ref.connection === context.connectionId ? Effect.void : Effect.fail(new ForeignRef({})),
+    run: (held, input) => downloadOn(held.session, held.connection.id, input),
+    failure: (error) => error,
+    recent: recent("stageAttachment")
+  })
 };
-
-const connectionId = (args: unknown, binding: Binding.Binding["Service"]): string | null => {
-  if (
-    !Predicate.isObject(args) ||
-    typeof args.connection !== "string" ||
-    !Object.hasOwn(binding.manifest.uses, args.connection)
-  )
-    return null;
-  const declaration = binding.manifest.uses[args.connection];
-  return declaration?.kind === "imap" ? declaration.id : null;
+export const callDefinition: Call.Integration<
+  typeof imapWire,
+  Connection,
+  Credentials,
+  Sessions.Session,
+  typeof Errors.Type,
+  Needs,
+  Sessions.Sessions | ConnectionStore.ConnectionStore,
+  unknown
+> = {
+  wire: imapWire,
+  operations,
+  target: (display) => JSON.stringify([display.host, display.username]),
+  parseCredentials: (secret) =>
+    ImapSource.parseCredentials(secret).pipe(
+      Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+    ),
+  hold
 };
-
-/**
- * How a call reads in recent calls: how many folders or messages it answered, and nothing else.
- * Never a folder, a subject, an address, a search value or a body.
- */
-const counted = (field: "folders" | "messages") => ({
-  resource: (): string | null => null,
-  rowCount: (value: unknown): number | null =>
-    Predicate.isObject(value) && Array.isArray(value[field]) ? value[field].length : null
-});
-export const recorded = {
-  listFolders: counted("folders"),
-  folderStatus: { resource: (): string | null => null, rowCount: (): number | null => null },
-  scanMessages: counted("messages"),
-  listMessages: counted("messages"),
-  searchMessages: counted("messages"),
-  getMessages: counted("messages"),
-  // Its size and outcome: never the filename or the Upload's token.
-  stageAttachment: {
-    resource: (): string | null => null,
-    rowCount: (): number | null => null,
-    bytes: (value: unknown): number | null =>
-      Predicate.isObject(value) && typeof value.size === "number" ? value.size : null
-  }
-} satisfies { readonly [K in ImapRead | "stageAttachment"]: unknown };
-
-/**
- * One read the wire table marks `liveDev`, for `patchy dev` through the instance's dev door
- * (ADR-0013): the caller is the door's, never a loaded version's, and the alias stays in the repo.
- */
-const devRead = <K extends ImapRead>(
-  name: K,
-  input: Schema.Decoder<Inputs[K]>
-): DevRead<Sessions.Sessions | Cryptography.Cryptography> => {
-  const decode = Schema.decodeUnknownEffect(input, { onExcessProperty: "error" });
-  return {
-    ...recorded[name],
-    run: (target, args) =>
-      decode(args).pipe(
-        Effect.mapError((cause) => new Runtime.InvalidRequest({ cause })),
-        Effect.flatMap((decoded) => atMailbox(target, name, decoded))
-      )
-  };
-};
-export const devReads = mapWireRows(imapReads, (row, name) => devRead(name, row.input));
-
-/** Published patches and the dev door share one pool, so a mailbox's gates span them all. */
+export const devReads = Call.devReads(callDefinition);
 export const makeHandlers = Effect.gen(function* () {
   const sessions = yield* Sessions.Sessions;
   const connections = yield* ConnectionStore.ConnectionStore;
@@ -923,16 +785,59 @@ export const makeHandlers = Effect.gen(function* () {
       Effect.provideService(Cryptography.Cryptography, cryptography),
       Effect.provideService(FileStaging.FileStaging, staging)
     );
-  return wireHandlers<
-    typeof imapWire,
-    | Binding.Binding
-    | Sessions.Sessions
-    | ConnectionStore.ConnectionStore
-    | Cryptography.Cryptography
-    | FileStaging.FileStaging
-  >(imapWire, operations, provide, (name) => ({
-    ...recorded[name],
-    connectionId,
-    ...(name === "stageAttachment" ? { tracksEffect: true } : {})
-  }));
+  const { stageAttachment: download, ...reads } = operations;
+  const readWire = { ...imapWire, operations: imapReads };
+  const readDefinition: Call.Integration<
+    typeof readWire,
+    Connection,
+    Credentials,
+    Sessions.Session,
+    typeof Errors.Type,
+    Needs,
+    Sessions.Sessions | ConnectionStore.ConnectionStore,
+    unknown
+  > = {
+    ...callDefinition,
+    wire: readWire,
+    operations: reads
+  };
+  const handlers = Call.handlers(readDefinition, provide, () => new ConnectionNotDeclared({}));
+  return {
+    ...handlers,
+    "imap.stageAttachment": Runtime.handler(
+      {
+        kind: "integration",
+        access: imapWire.operations.stageAttachment.access,
+        tracksEffect: download.tracksEffect,
+        resource: (args) => encodeRecent(download.recent.parts(args)),
+        rowCount: download.recent.rows,
+        bytes: download.recent.bytes,
+        connectionId: (args, binding) => {
+          if (
+            !Predicate.isObject(args) ||
+            typeof args.connection !== "string" ||
+            !Object.hasOwn(binding.manifest.uses, args.connection)
+          )
+            return null;
+          const declaration = binding.manifest.uses[args.connection];
+          return declaration?.kind === "imap" ? declaration.id : null;
+        },
+        argsLimitId: imapWire.operations.stageAttachment.argsLimitId,
+        input: imapWire.operations.stageAttachment.guest,
+        output: imapStageAttachment.output
+      },
+      (args) =>
+        provide(
+          Effect.gen(function* () {
+            const { target, context, input } = yield* Call.publishedTarget(
+              imapWire,
+              args,
+              validateStage,
+              () => new ConnectionNotDeclared({})
+            );
+            return yield* stageAttachmentAt(target, input, context);
+          })
+        )
+    )
+  };
 });

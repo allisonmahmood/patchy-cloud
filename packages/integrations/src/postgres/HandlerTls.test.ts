@@ -26,6 +26,7 @@ import {
 } from "@patchy/runtime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Clock from "effect/Clock";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
@@ -448,21 +449,29 @@ it.layer(Layer.merge(services, Layer.effect(TlsSource, tlsPostgres)), {
           Effect.provideService(ConnectionStore.ConnectionStore, connections),
           Effect.provideService(SourceNetwork.SourceNetwork, network)
         );
+        if (connection.integration !== "postgres")
+          return yield* Effect.die("Expected Postgres connection");
         const sleeping = "SELECT pg_sleep(60)";
         const running = (yield* fixture.backends(sleeping)).length;
         assert.strictEqual(running, 0);
         const pending = yield* execution
-          .query({
-            companyId: "cmp_dev",
-            declaration: {
-              kind: "postgres",
-              id: connection.id,
-              handle: connection.handle,
-              revision: connection.metadataRevision
-            },
-            text: sleeping,
-            parameters: []
-          })
+          .hold(
+            connection,
+            (yield* Clock.currentTimeMillis) + 2_000,
+            Effect.succeed({
+              connection,
+              credentials: Source.parseCredentials(credentials).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new Execution.SourceUnavailable({
+                      stage: "credentials",
+                      cause: Redacted.make(cause)
+                    })
+                )
+              )
+            }),
+            (held) => held.session.query(sleeping, [])
+          )
           .pipe(Effect.flip, Effect.forkChild);
         const [backend] = yield* fixture
           .backends(sleeping)

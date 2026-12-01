@@ -7,6 +7,8 @@ import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 import * as Dev from "./Dev.js";
 import * as Execution from "./Execution.js";
+import * as Clock from "effect/Clock";
+import * as ConnectionStore from "../ConnectionStore.js";
 import { nativeType, quoteIdentifier } from "./Mapping.js";
 import type { ColumnType, Snapshot } from "@patchy/api/postgres-snapshot";
 import { NodeCryptography } from "@patchy/core";
@@ -25,6 +27,40 @@ const declaration = {
   handle: "warehouse",
   revision: 1
 };
+const fixtureConnection: typeof ConnectionStore.PostgresConnection.Type = {
+  ...declaration,
+  companyId: "dev",
+  integration: "postgres",
+  description: "fixture",
+  mode: "company",
+  status: "connected",
+  blockGuests: false,
+  credentialRevision: 1,
+  metadataRevision: 1,
+  lastTestedAt: null,
+  lastDiscoveredAt: null,
+  createdBy: "dev",
+  display: { host: "fixture", port: 5432, database: "fixture", role: "fixture" }
+};
+const queries = Effect.gen(function* () {
+  const execution = yield* Execution.Execution;
+  return {
+    /** One call, with `remainingMs` of its own deadline left. */
+    query: (input: Execution.QueryInput, remainingMs = 15_000) =>
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        return yield* execution.hold(
+          { ...fixtureConnection, id: input.declaration.id, handle: input.declaration.handle },
+          now + remainingMs,
+          Effect.succeed({
+            connection: fixtureConnection,
+            credentials: Effect.die("PGlite must never decrypt a key")
+          }),
+          (held) => held.session.query(input.text, input.parameters)
+        );
+      })
+  };
+});
 const snapshot: typeof Snapshot.Type = {
   version: 1,
   enums: [{ schema: "public", name: "status", labels: ["new", "it's done"] }],
@@ -112,7 +148,7 @@ it.layer(
         const path = `${root}/fixtures/postgres-warehouse.sql`;
         yield* fs.writeFileString(path, fixtureSql);
         const read = Effect.gen(function* () {
-          const execution = yield* Execution.Execution;
+          const execution = yield* queries;
           return yield* execution.query({
             companyId: "dev",
             declaration,
@@ -146,7 +182,7 @@ it.layer(
           )
         );
         const fresh = yield* Effect.gen(function* () {
-          const execution = yield* Execution.Execution;
+          const execution = yield* queries;
           return yield* execution.query({
             companyId: "dev",
             declaration,
@@ -172,7 +208,7 @@ it.layer(
         yield* fs.makeDirectory(`${root}/fixtures`);
         yield* fs.writeFileString(`${root}/fixtures/postgres-warehouse.sql`, fixtureSql);
         yield* Effect.gen(function* () {
-          const execution = yield* Execution.Execution;
+          const execution = yield* queries;
           const input = { companyId: "dev", declaration, parameters: [] };
           const fiber = yield* execution
             .query({ ...input, text: "SELECT pg_sleep(60)" })
@@ -206,6 +242,19 @@ it.layer(
             assert.strictEqual(unsupported.details.sqlstate, "0A000");
             assert.include(unsupported.details.message, "COPY");
           }
+          // The call's own deadline bounds it when sooner; one already past runs nothing.
+          const expired = yield* execution
+            .query({ ...input, text: "SELECT 1" }, 0)
+            .pipe(Effect.flip);
+          assert.instanceOf(expired, Execution.Timeout);
+          const sooner = yield* execution
+            .query({ ...input, text: "SELECT pg_sleep(60)" }, 5_000)
+            .pipe(Effect.flip, Effect.forkChild);
+          yield* TestClock.adjust("5 seconds");
+          assert.include(yield* Fiber.join(sooner), {
+            limitId: "integration.deadline",
+            value: 5_000
+          });
         }).pipe(
           Effect.provide(
             Dev.dev(snapshot, { connectionId: declaration.id, handle: declaration.handle, root })

@@ -125,6 +125,15 @@ const callLabel = (op: string) =>
         : "call";
 // Stored relations are quoted identifiers; plain ones read better bare.
 const resource = (value: string) => value.replace(/"([a-z_][a-z0-9_]*)"/gu, "$1");
+/** A line stored before Recent calls parts, rendered as each integration wrote it then. */
+const legacyConnectionCall = (item: InvocationLog.TreeItem, name: string, method: string) => {
+  if (item.name.startsWith("pidgeon.")) return `${name}.${item.resource ?? method}`;
+  if (item.name.startsWith("posthog."))
+    return `${name}.${method}${item.resource === null ? "" : ` ${item.resource}`}`;
+  const relation =
+    item.resource === null ? "" : `.${resource(item.resource).replace(/^public\./u, "")}`;
+  return `${name}${relation}.${method}`;
+};
 /**
  * "postgres/warehouse.customers.list": the connection by name (its id once deleted), relation,
  * method. A PostHog query's resource is its name, shown as written: "posthog/product.query daily".
@@ -140,13 +149,7 @@ const connectionCall = (item: InvocationLog.TreeItem, names: LogNames) => {
       : (names.connections.get(item.connectionId) ?? item.connectionId);
   const method = item.name.slice(item.name.indexOf(".") + 1);
   const recent = item.resource === null ? null : decodeRecent(item.resource);
-  if (recent !== null) return `${name}.${recent || method}`;
-  if (item.name.startsWith("pidgeon.")) return `${name}.${item.resource ?? method}`;
-  if (item.name.startsWith("posthog."))
-    return `${name}.${method}${item.resource === null ? "" : ` ${item.resource}`}`;
-  const relation =
-    item.resource === null ? "" : `.${resource(item.resource).replace(/^public\./u, "")}`;
-  return `${name}${relation}.${method}`;
+  return recent === null ? legacyConnectionCall(item, name, method) : `${name}.${recent || method}`;
 };
 
 type LogLine = typeof Schema.Json.Type;

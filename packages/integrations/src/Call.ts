@@ -20,6 +20,7 @@ export interface CallContext {
   readonly companyId: string;
   readonly patchId: string | null;
   readonly door: "published" | "dev";
+  readonly revision?: number;
   readonly alias: string;
   readonly deadline: number;
 }
@@ -49,7 +50,9 @@ export interface PlanContext {
 }
 export interface Row<C, K, S, I, E, R, P = void> {
   readonly output: WireCodec;
+  readonly tracksEffect?: true;
   readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>;
+  /** Checks against the declaration's snapshot before the call waits; nothing is sent. */
   readonly plan?: (
     snapshot: ConnectionStore.Metadata,
     input: I,
@@ -268,8 +271,8 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
     if (integration.wire.operations[op]!.access === "write" && !integration.writable?.(current))
       return yield* new Access.ReadOnlyConnection(fields);
     const credentials = yield* Effect.cached(
-      store
-        .poolCredentials(
+      Effect.suspend(() =>
+        store.poolCredentials(
           target.companyId,
           {
             kind: integration.wire.name as Parameters<typeof store.poolCredentials>[1]["kind"],
@@ -279,25 +282,32 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
           } as Parameters<typeof store.poolCredentials>[1],
           current.credentialRevision
         )
-        .pipe(
-          Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
-          Effect.flatMap(integration.parseCredentials)
-        )
+      ).pipe(
+        Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
+        Effect.flatMap(integration.parseCredentials)
+      )
     );
     return { connection: current, credentials };
   });
   return yield* integration
     .hold(first, target.deadline, admit, (held) =>
-      row.run(held, input, context, planned as Plan).pipe(
-        Effect.mapError((error) =>
-          connectionGone(error) ? new Access.ConnectionRemoved(fields) : row.failure(error)
-        ),
-        Effect.flatMap((value) =>
-          row
-            .encode(value)
-            .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })))
+      row
+        .run(
+          held,
+          input,
+          { ...context, revision: target.connection.revision ?? first.metadataRevision },
+          planned as Plan
         )
-      )
+        .pipe(
+          Effect.mapError((error) =>
+            connectionGone(error) ? new Access.ConnectionRemoved(fields) : row.failure(error)
+          ),
+          Effect.flatMap((value) =>
+            row
+              .encode(value)
+              .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })))
+          )
+        )
     )
     .pipe(
       Effect.ensuring(
@@ -318,30 +328,21 @@ const declarationFor = (binding: Binding.Binding["Service"], alias: string, name
     ? declared
     : undefined;
 };
-export const published = Effect.fn("Integrations.Call.published")(function* <
-  W extends IntegrationWire,
-  C extends ConnectionStore.Connection,
-  K,
-  S,
-  E,
-  R,
-  HR,
-  Snapshot,
-  Plan,
-  P extends keyof W["operations"] & string
->(
-  integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
-  op: P,
-  args: W["operations"][P]["guest"]["Type"],
-  validate: (
-    args: unknown
-  ) => Effect.Effect<W["operations"][P]["input"]["Type"], Schema.SchemaError>,
+/**
+ * A published call's door: the declaration its alias names, the viewer as its principal, the
+ * owner's access and the deadline. Then the operation's own input, without the alias, is checked
+ * with `validate`: the gateway already decoded it.
+ */
+export const publishedTarget = Effect.fn("Integrations.Call.publishedTarget")(function* <I>(
+  wire: IntegrationWire,
+  args: { readonly connection: string },
+  validate: (args: unknown) => Effect.Effect<I, Schema.SchemaError>,
   notDeclared: () => Runtime.RuntimeError
 ) {
   const binding = yield* Binding.Binding;
   // The alias only routes the call: the row gets the operation's own input.
   const { connection: alias, ...rest } = args;
-  const declaration = declarationFor(binding, alias, integration.wire.name);
+  const declaration = declarationFor(binding, alias, wire.name);
   if (declaration === undefined) return yield* Effect.fail(notDeclared());
   if (
     binding.scope === "public" ||
@@ -352,7 +353,7 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
   )
     return yield* new Runtime.AccessDenied({});
   const store = yield* ConnectionStore.ConnectionStore;
-  const fields = { label: integration.wire.label, alias, door: "published" as const };
+  const fields = { label: wire.label, alias, door: "published" as const };
   const owner = store.ownerCanUse(binding.companyId, binding.patchId, declaration.id).pipe(
     Effect.catchTags({
       ConnectionNotFound: () => Effect.fail(new Access.ConnectionRemoved(fields)),
@@ -375,10 +376,8 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
     alias,
     deadline
   };
-  return yield* run(
-    integration,
-    op,
-    {
+  return {
+    target: {
       companyId: binding.companyId,
       connection: declaration,
       alias,
@@ -388,7 +387,31 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
     },
     input,
     context
-  );
+  };
+});
+
+export const published = Effect.fn("Integrations.Call.published")(function* <
+  W extends IntegrationWire,
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  E,
+  R,
+  HR,
+  Snapshot,
+  Plan,
+  P extends keyof W["operations"] & string
+>(
+  integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>,
+  op: P,
+  args: W["operations"][P]["guest"]["Type"],
+  validate: (
+    args: unknown
+  ) => Effect.Effect<W["operations"][P]["input"]["Type"], Schema.SchemaError>,
+  notDeclared: () => Runtime.RuntimeError
+) {
+  const admitted = yield* publishedTarget(integration.wire, args, validate, notDeclared);
+  return yield* run(integration, op, admitted.target, admitted.input, admitted.context);
 });
 
 export const handlers = <
@@ -421,6 +444,7 @@ export const handlers = <
       {
         kind: "integration",
         access: wire.access,
+        ...(row.tracksEffect === undefined ? {} : { tracksEffect: row.tracksEffect }),
         argsLimitId: wire.argsLimitId,
         input: wire.guest,
         output: Schema.Unknown,
@@ -483,6 +507,6 @@ export const devReads = <
       Row in W["operations"][keyof W["operations"]] as Row extends { readonly liveDev: true }
         ? Row["op"]
         : never
-    ]: DevRead<R | HR>;
+    ]: DevRead<Exclude<R | HR, ConnectionStore.ConnectionStore>>;
   };
 };

@@ -17,6 +17,8 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import * as ConnectionStoreDev from "../ConnectionStoreDev.js";
 import * as Execution from "./Execution.js";
 import * as SourceClient from "./SourceClient.js";
+import * as Source from "./Source.js";
+import * as Clock from "effect/Clock";
 
 const connection = {
   id: "conn-execution",
@@ -77,8 +79,9 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
   const roles: Array<string> = [];
   const cancellations: Array<number> = [];
   let current: typeof ConnectionStore.PostgresConnection.Type = connection;
-  let onCheck: Effect.Effect<void> = Effect.void;
+  let onCheck: Effect.Effect<void, ConnectionStore.ConnectionError> = Effect.void;
   let beforeCredentials: Effect.Effect<void> = Effect.void;
+  let decryptions = 0;
   const scope = yield* Scope.Scope;
   const execution = yield* Effect.gen(function* () {
     const metadata = yield* ConnectionStore.ConnectionStore;
@@ -179,15 +182,79 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
     )
   );
   return {
-    execution,
+    execution: {
+      /** One call, with `remainingMs` of its own deadline left. */
+      query: (
+        input: Execution.QueryInput,
+        remainingMs = limits.deadlineMs ?? Execution.specLimits.deadlineMs
+      ) =>
+        Effect.gen(function* () {
+          const deadline = (yield* Clock.currentTimeMillis) + remainingMs;
+          return yield* execution.hold(
+            current,
+            deadline,
+            Effect.gen(function* () {
+              yield* input.recheck ?? Effect.void;
+              if (current.status !== "connected") return yield* new Execution.AccessDenied({});
+              const revision = current.credentialRevision;
+              return {
+                connection: current,
+                credentials: Effect.sync(() => {
+                  decryptions++;
+                }).pipe(
+                  Effect.andThen(Effect.suspend(() => beforeCredentials)),
+                  Effect.andThen(
+                    Effect.suspend(
+                      (): Effect.Effect<
+                        typeof SourceClient.Settings.Type,
+                        Runtime.RuntimeError
+                      > => {
+                        if (current.status !== "connected")
+                          return Effect.fail(new Execution.AccessDenied({}));
+                        if (revision !== current.credentialRevision)
+                          return Effect.fail(
+                            new Runtime.SourceUnavailable({
+                              cause: new ConnectionStore.ConnectionChanged({})
+                            })
+                          );
+                        return Source.parseCredentials(
+                          Redacted.make(
+                            `postgres://${rolePrefix}_${revision}:secret@warehouse.example/warehouse`
+                          )
+                        ).pipe(
+                          Effect.mapError(
+                            (cause) =>
+                              new Execution.SourceUnavailable({
+                                stage: "credentials",
+                                cause: Redacted.make(cause)
+                              })
+                          )
+                        );
+                      }
+                    )
+                  )
+                )
+              };
+            }),
+            (held) => held.session.query(input.text, input.parameters)
+          );
+        })
+    },
     clients,
+    decryptions: () => decryptions,
     roles,
     cancellations,
     rolePrefix,
+    asleep: asleep(rolePrefix),
+    /** Waits until `count` of this setup's backends sleep in `pg_sleep`. */
+    sleeping: (count: number) =>
+      Effect.gen(function* () {
+        while ((yield* asleep(rolePrefix)) < count) yield* Effect.yieldNow;
+      }),
     change: (changes: Partial<typeof ConnectionStore.PostgresConnection.Type>) => {
       current = { ...current, ...changes };
     },
-    watch: (effect: Effect.Effect<void>) => {
+    watch: (effect: Effect.Effect<void, ConnectionStore.ConnectionError>) => {
       onCheck = effect;
     },
     holdCredentials: (effect: Effect.Effect<void>) => {
@@ -195,17 +262,78 @@ const setup = Effect.fn("test.executionSetup")(function* (limits: Partial<Execut
     }
   };
 });
-const sleeping = Effect.fn("test.awaitSleeping")(function* (count: number) {
+/**
+ * How many of one setup's backends sleep in `pg_sleep`, by the roles it logs in as. A test that
+ * ends while its backend still sleeps leaves it to its cancellation, which may outlive the test;
+ * it never counts toward another setup's.
+ */
+const asleep = Effect.fn("test.asleep")(function* (rolePrefix: string) {
   const sql = yield* SqlClient.SqlClient;
-  while (true) {
-    const rows = yield* sql<{ count: number }>`SELECT count(*)::int AS count FROM pg_stat_activity
-      WHERE datname = current_database() AND application_name = 'patchy-execution-test' AND wait_event = 'PgSleep'`;
-    if (rows[0]!.count >= count) return;
-    yield* Effect.yieldNow;
-  }
+  const rows = yield* sql<{ count: number }>`SELECT count(*)::int AS count FROM pg_stat_activity
+    WHERE datname = current_database() AND starts_with(usename::text, ${rolePrefix})
+      AND wait_event = 'PgSleep'`;
+  return rows[0]!.count;
 });
 
-it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
+it.layer(Testing.emptyLayer({}), { timeout: 30_000 })("native PostgreSQL execution", (it) => {
+  it.effect("reuses a backend without decrypting and refuses a caller after waiting", () =>
+    Effect.gen(function* () {
+      const state = yield* setup({ maxPerConnection: 1, statementMs: 100_000 });
+      yield* state.execution.query(input("SELECT 1"));
+      const keys = state.decryptions();
+      yield* state.execution.query(input("SELECT 2"));
+      assert.strictEqual(state.decryptions(), keys);
+      assert.strictEqual(state.clients.length, 1);
+      const running = yield* Effect.forkChild(state.execution.query(input("SELECT pg_sleep(30)")));
+      yield* state.sleeping(1);
+      const entered = yield* Deferred.make<void>();
+      state.watch(Deferred.succeed(entered, undefined).pipe(Effect.asVoid));
+      let checks = 0;
+      const queued = yield* Effect.forkChild(
+        Effect.flip(
+          state.execution.query({
+            ...input("SELECT 99"),
+            recheck: Effect.suspend(() => {
+              checks++;
+              return Effect.fail(new Runtime.SessionExpired({}));
+            })
+          })
+        )
+      );
+      yield* Deferred.await(entered);
+      assert.strictEqual(checks, 0);
+      yield* Fiber.interrupt(running);
+      assert.propertyVal(yield* Fiber.join(queued), "code", "session_expired");
+      assert.strictEqual(checks, 1);
+      assert.strictEqual(state.clients.length, 1);
+      assert.strictEqual(state.decryptions(), keys);
+    })
+  );
+
+  it.effect("fails a call whose connection can't be read, without looking again", () =>
+    Effect.gen(function* () {
+      const state = yield* setup();
+      let reads = 0;
+      state.watch(
+        Effect.suspend(() =>
+          ++reads > 1
+            ? Effect.die("looked the connection up again")
+            : Effect.fail(
+                new ConnectionStore.ConnectionStorageFailed({
+                  operation: "get",
+                  cause: Redacted.make(new Error("The store is down."))
+                })
+              )
+        )
+      );
+      const error = yield* state.execution.query(input("SELECT 1")).pipe(Effect.flip);
+      assert.strictEqual(error.code, "source_unavailable");
+      assert.strictEqual(reads, 1);
+      assert.strictEqual(state.clients.length, 0);
+      assert.strictEqual(state.decryptions(), 0);
+    })
+  );
+
   it.effect("preserves session and authority failures from slot admission", () =>
     Effect.gen(function* () {
       const { execution, clients } = yield* setup();
@@ -220,6 +348,65 @@ it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
       }
       assert.equal(clients.length, 0);
     })
+  );
+
+  it.effect(
+    "leaves every refusal to admission, and keeps a refused caller's untouched backend",
+    () =>
+      Effect.gen(function* () {
+        const state = yield* setup();
+        const first = yield* state.execution.query(input("SELECT pg_backend_pid()"));
+        const keys = state.decryptions();
+        // A caller refused once it holds a warm backend gives it back unused.
+        const refused = yield* state.execution
+          .query({ ...input("SELECT 1"), recheck: Effect.fail(new Runtime.SessionExpired({})) })
+          .pipe(Effect.flip);
+        assert.propertyVal(refused, "code", "session_expired");
+        const again = yield* state.execution.query(input("SELECT pg_backend_pid()"));
+        assert.strictEqual(again.rows[0]![0], first.rows[0]![0]);
+        assert.strictEqual(state.clients.length, 1);
+        assert.strictEqual(state.decryptions(), keys);
+        // Paused while it was admitted: the backend goes with the connection.
+        const paused = yield* state.execution
+          .query({
+            ...input("SELECT 1"),
+            recheck: Effect.sync(() => state.change({ status: "disconnected" }))
+          })
+          .pipe(Effect.flip);
+        assert.instanceOf(paused, Execution.AccessDenied);
+        assert.isTrue(state.clients[0]!.connection.stream.destroyed);
+        // Paused before it waited: admission, not the pool, says why.
+        const admission = new Runtime.SourceUnavailable({ cause: new Error("admission") });
+        assert.strictEqual(
+          yield* state.execution
+            .query({ ...input("SELECT 1"), recheck: Effect.fail(admission) })
+            .pipe(Effect.flip),
+          admission
+        );
+        assert.strictEqual(state.clients.length, 1);
+      })
+  );
+
+  it.effect(
+    "bounds a call by its own deadline when that is sooner, and opens nothing once past",
+    () =>
+      Effect.gen(function* () {
+        const state = yield* setup({ statementMs: 100_000 });
+        const expired = yield* state.execution.query(input("SELECT 1"), 0).pipe(Effect.flip);
+        assert.instanceOf(expired, Execution.Timeout);
+        assert.include(expired, { limitId: "integration.deadline" });
+        assert.strictEqual(state.clients.length, 0);
+        assert.strictEqual(state.decryptions(), 0);
+        const running = yield* state.execution
+          .query(input("SELECT pg_sleep(30)"), 5_000)
+          .pipe(Effect.flip, Effect.forkChild);
+        yield* state.sleeping(1);
+        yield* TestClock.adjust("5 seconds");
+        const timeout = yield* Fiber.join(running);
+        assert.instanceOf(timeout, Execution.Timeout);
+        assert.include(timeout, { limitId: "integration.deadline", value: 5_000 });
+        assert.include(timeout.message, "5000 ms");
+      })
   );
 
   it.effect(
@@ -324,7 +511,8 @@ it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
         const running = yield* deadline.execution
           .query(input("SELECT pg_sleep(30)"))
           .pipe(Effect.flip, Effect.forkChild);
-        yield* sleeping(1);
+        yield* deadline.sleeping(1);
+        const sleeper = (deadline.clients[0] as Pg.Client & { processID: number }).processID;
         const checked = yield* Deferred.make<void>();
         deadline.watch(Deferred.succeed(checked, undefined).pipe(Effect.asVoid));
         const queued = yield* deadline.execution
@@ -341,16 +529,11 @@ it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
           });
         }
         for (const client of deadline.clients) assert.isTrue(client.connection.stream.destroyed);
-        const sql = yield* SqlClient.SqlClient;
-        while (true) {
-          const rows = yield* sql<{
-            count: number;
-          }>`SELECT count(*)::int AS count FROM pg_stat_activity
-        WHERE datname = current_database() AND application_name = 'patchy-execution-test' AND wait_event = 'PgSleep'`;
-          if (rows[0]!.count === 0 && deadline.cancellations.length >= 1) break;
+        // The server cancels the sleeping statement: its socket alone being gone wouldn't stop it.
+        while ((yield* deadline.asleep) > 0 || !deadline.cancellations.includes(sleeper))
           yield* Effect.yieldNow;
-        }
-      })
+      }),
+    30_000
   );
 
   it.effect(
@@ -387,7 +570,7 @@ it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
         const running = yield* Effect.forEach([1, 2, 3, 4], () =>
           state.execution.query(input("SELECT pg_sleep(30)")).pipe(Effect.forkChild)
         );
-        yield* sleeping(4);
+        yield* state.sleeping(4);
         const checked = yield* Deferred.make<void>();
         state.watch(Deferred.succeed(checked, undefined).pipe(Effect.asVoid));
         const queued = yield* state.execution
@@ -408,9 +591,10 @@ it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
         );
         yield* Fiber.interruptAll(running);
         state.change({ status: "disconnected", credentialRevision: 3 });
-        assert.instanceOf(
+        assert.propertyVal(
           yield* state.execution.query(input("SELECT 43")).pipe(Effect.flip),
-          Execution.AccessDenied
+          "code",
+          "access_denied"
         );
         state.change({ status: "connected" });
         const rejectedLogin = yield* state.execution.query(input("SELECT 44")).pipe(Effect.flip);
@@ -429,7 +613,7 @@ it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
       const first = yield* state.execution
         .query(input("SELECT pg_sleep(30)"))
         .pipe(Effect.forkChild);
-      yield* sleeping(1);
+      yield* state.sleeping(1);
       state.change({ id: "conn-second" });
       const second = yield* state.execution
         .query({
@@ -437,7 +621,7 @@ it.layer(Testing.emptyLayer({}))("native PostgreSQL execution", (it) => {
           declaration: { ...declaration, id: "conn-second" }
         })
         .pipe(Effect.forkChild);
-      yield* sleeping(2);
+      yield* state.sleeping(2);
       state.change({ id: "conn-third" });
       const checked = yield* Deferred.make<void>();
       state.watch(Deferred.succeed(checked, undefined).pipe(Effect.asVoid));

@@ -119,6 +119,17 @@ const setup = (handle: string, options: Setup = {}) =>
       Effect.provide(source),
       Effect.provideService(ContractLimits.overrides, options.limits ?? {})
     );
+    let decryptions = 0;
+    const counted = {
+      ...store,
+      // A mailbox's calls check nothing against a snapshot.
+      snapshot: () => Effect.die("An IMAP call read a snapshot"),
+      poolCredentials: (...args: Parameters<typeof store.poolCredentials>) =>
+        Effect.suspend(() => {
+          decryptions++;
+          return store.poolCredentials(...args);
+        })
+    };
     const call = <K extends ImapRead>(
       name: K,
       input: Parameters<typeof Operations.atMailbox<K, Runtime.AccessDenied>>[2],
@@ -137,12 +148,21 @@ const setup = (handle: string, options: Setup = {}) =>
           input
         )
       ).pipe(
-        Effect.provideService(ConnectionStore.ConnectionStore, store),
+        Effect.provideService(ConnectionStore.ConnectionStore, counted),
         Effect.provideService(Sessions.Sessions, sessions),
         Effect.provideService(ContractLimits.overrides, options.limits ?? {})
       );
     const logins = () => served.commands.filter((line) => line.startsWith("AUTH")).length;
-    return { served, store, connection, mailbox, mailboxes, call, logins };
+    return {
+      served,
+      store,
+      connection,
+      mailbox,
+      mailboxes,
+      call,
+      logins,
+      decryptions: () => decryptions
+    };
   });
 
 /** What a mail client would send to change a mailbox: none of it ever leaves Patchy. */
@@ -280,12 +300,12 @@ it.layer(fixture)("IMAP reads", (it) => {
         const foreign = yield* Effect.flip(
           call("getMessages", { refs: [ref, { ...ref, connection: "conn_someone_else" }] })
         );
-        assert.strictEqual(foreign._tag, "ImapForeignRef");
+        assert.propertyVal(foreign, "_tag", "ImapForeignRef");
         assert.strictEqual(foreign.code, "invalid_request");
         const twice = yield* Effect.flip(
           call("getMessages", { refs: [ref, { ...ref, uidValidity: 8 }] })
         );
-        assert.strictEqual(twice._tag, "ImapMailboxReset");
+        assert.propertyVal(twice, "_tag", "ImapMailboxReset");
         assert.strictEqual(served.dials.length, dials);
       })
   );
@@ -306,7 +326,7 @@ it.layer(fixture)("IMAP reads", (it) => {
         yield* Effect.flip(call("scanMessages", { folder: "INBOX", cursor: page.cursor })),
         yield* Effect.flip(call("scanMessages", { folder: "INBOX", after: page.checkpoint }))
       ]) {
-        assert.strictEqual(failed._tag, "ImapMailboxReset");
+        assert.propertyVal(failed, "_tag", "ImapMailboxReset");
         assert.strictEqual(failed.code, "mailbox_reset");
       }
       // The session answered and goes back: a reset folder costs no login.
@@ -324,7 +344,7 @@ it.layer(fixture)("IMAP reads", (it) => {
       const refused = yield* Effect.flip(
         call("searchMessages", { folder: "INBOX", subject: "Invoice", cursor: page.cursor })
       );
-      assert.strictEqual(refused._tag, "ImapInvalidCursor");
+      assert.propertyVal(refused, "_tag", "ImapInvalidCursor");
       assert.isFalse(served.lines.slice(searched).some((line) => /SEARCH|FETCH/.test(line)));
     })
   );
@@ -386,7 +406,7 @@ it.layer(fixture)("IMAP reads", (it) => {
       assert.strictEqual(logins() - before, 2);
       drops = 2;
       const lost = yield* Effect.flip(call("listMessages", { folder: "INBOX" }));
-      assert.strictEqual(lost._tag, "ImapSessionLost");
+      assert.propertyVal(lost, "_tag", "ImapSessionLost");
       assert.strictEqual(lost.code, "source_unavailable");
     })
   );
@@ -396,14 +416,14 @@ it.layer(fixture)("IMAP reads", (it) => {
       const { served, store, call, connection, mailbox, logins } = yield* setup("paused");
       mailbox.reply = "NO [AUTHENTICATIONFAILED] Authentication failed.";
       const refused = yield* Effect.flip(call("listFolders", {}));
-      assert.strictEqual(refused._tag, "ImapLoginRefused");
+      assert.propertyVal(refused, "_tag", "ImapLoginRefused");
       assert.strictEqual(refused.code, "auth_failed");
       const paused = yield* store.get(who.companyId, connection.id);
       assert.isTrue(paused.integration === "imap" && paused.display.paused?.during === "call");
       const dials = served.dials.length;
       const attempts = logins();
       const again = yield* Effect.flip(call("listFolders", {}));
-      assert.strictEqual(again._tag, "ImapConnectionPaused");
+      assert.propertyVal(again, "_tag", "ImapConnectionPaused");
       assert.strictEqual(again.code, "auth_failed");
       assert.strictEqual(served.dials.length, dials);
       assert.strictEqual(logins(), attempts);
@@ -437,12 +457,142 @@ it.layer(fixture)("IMAP reads", (it) => {
         Effect.flip(call("listFolders", {}))
       );
       yield* Effect.yieldNow;
-      assert.strictEqual(refused._tag, "ImapLoginRefused");
+      assert.propertyVal(refused, "_tag", "ImapLoginRefused");
       assert.strictEqual(refused.code, "auth_failed");
       assert.strictEqual(pauses, 2);
       assert.include(JSON.stringify(recorded), '"imapPauseFailed":true');
       const unpaused = yield* store.get(who.companyId, connection.id);
       assert.isTrue(unpaused.integration === "imap" && unpaused.display.paused === undefined);
+    })
+  );
+
+  it.effect("reuses listFolders without decrypting and rechecks its caller after waiting", () =>
+    Effect.gen(function* () {
+      let hold = true;
+      const releases: Array<() => void> = [];
+      const { served, call, logins, decryptions } = yield* setup("envelope-first", {
+        limits: { "imap.calls.concurrent": 1 },
+        before: (line) =>
+          hold && /^\S+ UID SEARCH/.test(line)
+            ? new Promise<void>((resolve) => releases.push(resolve))
+            : undefined
+      });
+      yield* call("listFolders", {});
+      const loginCount = logins();
+      const keys = decryptions();
+      yield* call("listFolders", {});
+      assert.strictEqual(logins(), loginCount);
+      assert.strictEqual(decryptions(), keys);
+      const occupying = yield* Effect.forkChild(call("listMessages", { folder: "INBOX" }));
+      yield* until(() => releases.length === 1);
+      let checks = 0;
+      let allowed = true;
+      const waiting = yield* Effect.forkChild(
+        Effect.flip(
+          call(
+            "listFolders",
+            {},
+            {
+              recheck: Effect.suspend(() => {
+                checks++;
+                return allowed ? Effect.void : Effect.fail(new Runtime.AccessDenied({}));
+              })
+            }
+          )
+        )
+      );
+      yield* TestClock.withLive(Effect.sleep("100 millis"));
+      assert.strictEqual(checks, 0);
+      const lists = served.lines.filter((line) => line.startsWith("LIST")).length;
+      allowed = false;
+      hold = false;
+      for (const release of releases) release();
+      yield* Fiber.join(occupying);
+      assert.strictEqual((yield* Fiber.join(waiting)).code, "access_denied");
+      assert.strictEqual(checks, 1);
+      assert.strictEqual(served.lines.filter((line) => line.startsWith("LIST")).length, lists);
+      assert.strictEqual(decryptions(), keys);
+    })
+  );
+
+  for (const reason of ["connection_paused", "connection_removed"] as const) {
+    it.effect(`refuses ${reason} after the pool wait without decrypting or sending`, () =>
+      Effect.gen(function* () {
+        let hold = true;
+        const releases: Array<() => void> = [];
+        const { served, store, connection, call, decryptions } = yield* setup(
+          `wait-${reason.replaceAll("_", "-")}`,
+          {
+            limits: { "imap.calls.concurrent": 1 },
+            before: (line) =>
+              hold && /^\S+ UID SEARCH/.test(line)
+                ? new Promise<void>((resolve) => releases.push(resolve))
+                : undefined
+          }
+        );
+        const running = yield* Effect.forkChild(call("listMessages", { folder: "INBOX" }));
+        yield* until(() => releases.length === 1);
+        const queued = yield* Effect.forkChild(Effect.flip(call("listFolders", {})));
+        yield* TestClock.withLive(Effect.sleep("100 millis"));
+        const keys = decryptions();
+        const lists = served.lines.filter((line) => line.startsWith("LIST")).length;
+        if (reason === "connection_paused") yield* store.disconnect({ ...who, id: connection.id });
+        else yield* store.delete({ ...who, id: connection.id });
+        hold = false;
+        for (const release of releases) release();
+        yield* Fiber.join(running);
+        const refused = yield* Fiber.join(queued);
+        assert.propertyVal(refused, "code", "access_denied");
+        assert.deepStrictEqual("details" in refused ? refused.details : undefined, { reason });
+        assert.strictEqual(served.lines.filter((line) => line.startsWith("LIST")).length, lists);
+        assert.strictEqual(decryptions(), keys);
+      })
+    );
+  }
+
+  it.effect("a queued call opens the rotated revision and subsequent calls reuse it", () =>
+    Effect.gen(function* () {
+      let held = true;
+      const releases: Array<() => void> = [];
+      const { store, connection, call, logins, decryptions } = yield* setup("rotate-pooled", {
+        limits: { "imap.calls.concurrent": 1 },
+        before: (line) =>
+          held && /^\S+ UID SEARCH/.test(line)
+            ? new Promise<void>((resolve) => releases.push(resolve))
+            : undefined
+      });
+      yield* call("listFolders", {});
+      const running = yield* Effect.forkChild(call("listMessages", { folder: "INBOX" }));
+      yield* until(() => releases.length === 1);
+      const queued = yield* Effect.forkChild(call("listFolders", {}));
+      yield* TestClock.withLive(Effect.sleep("100 millis"));
+      const rotated = yield* store.rotate({
+        ...who,
+        id: connection.id,
+        credentials: Source.credentials({
+          host,
+          port: 993,
+          security: "tls",
+          username: "invoices@example.test",
+          password: "the-replaced-password"
+        })
+      });
+      assert.strictEqual(rotated.credentialRevision, connection.credentialRevision + 1);
+      const before = logins();
+      const keys = decryptions();
+      held = false;
+      for (const release of releases) release();
+      yield* Fiber.join(running);
+      yield* Fiber.join(queued);
+      assert.strictEqual(
+        logins(),
+        before + 1,
+        "The old pooled login must not be lent after rotation"
+      );
+      assert.strictEqual(decryptions(), keys + 1);
+      yield* call("listFolders", {});
+      assert.strictEqual(logins(), before + 1);
+      assert.strictEqual(decryptions(), keys + 1);
     })
   );
 
@@ -453,7 +603,7 @@ it.layer(fixture)("IMAP reads", (it) => {
       const refused = yield* Effect.flip(
         call("listFolders", {}, { recheck: Effect.fail(new Runtime.AccessDenied({})) })
       );
-      assert.strictEqual(refused._tag, "AccessDenied");
+      assert.propertyVal(refused, "_tag", "AccessDenied");
       assert.strictEqual(served.dials.length, dials);
     })
   );
@@ -469,7 +619,7 @@ it.layer(fixture)("IMAP reads", (it) => {
       const ref = { connection: connection.id, folder: "INBOX", uidValidity: 7, uid: 1 };
       const before = logins();
       const over = yield* Effect.flip(call("getMessages", { refs: [ref] }));
-      assert.strictEqual(over._tag, "ImapOverflow");
+      assert.propertyVal(over, "_tag", "ImapOverflow");
       assert.strictEqual(over.code, "too_large");
       // The next call can't have the broken session: it logs in again.
       yield* call("folderStatus", { folder: "INBOX" });
@@ -491,7 +641,7 @@ it.layer(fixture)("IMAP reads", (it) => {
           refs: [{ connection: connection.id, folder: "INBOX", uidValidity: 7, uid: 1 }]
         })
       );
-      assert.strictEqual(over._tag, "ImapOverflow");
+      assert.propertyVal(over, "_tag", "ImapOverflow");
       assert.include(over, { limitId: "imap.parser.literal", code: "too_large" });
       yield* call("folderStatus", { folder: "INBOX" });
       assert.strictEqual(logins() - before, 2);
@@ -644,7 +794,7 @@ it.layer(fixture)("IMAP reads", (it) => {
       yield* TestClock.withLive(Effect.sleep("100 millis"));
       yield* TestClock.adjust("1 second");
       const busy = yield* Fiber.join(waiting);
-      assert.strictEqual(busy._tag, "ImapBusy");
+      assert.propertyVal(busy, "_tag", "ImapBusy");
       assert.strictEqual(busy.code, "busy");
       assert.strictEqual(served.dials.length, dials);
       for (const release of releases) release();

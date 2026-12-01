@@ -111,6 +111,8 @@ const connected = (handle: string) =>
       Effect.provideService(ConnectionStore.ConnectionStore, store),
       Effect.provideService(FileStaging.FileStaging, staging.service)
     );
+    assert.propertyVal(handlers["imap.stageAttachment"], "tracksEffect", true);
+    assert.propertyVal(handlers["imap.stageAttachment"], "access", "read");
     return { served, store, connection, sessions, handlers, staged: staging.staged };
   });
 

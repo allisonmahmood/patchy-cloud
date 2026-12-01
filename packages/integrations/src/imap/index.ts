@@ -2,7 +2,7 @@ import { ImapSnapshot } from "@patchy/api";
 import * as Effect from "effect/Effect";
 import { defineIntegration } from "../definition.js";
 import { generate } from "./Generate.js";
-import { operations } from "./Operations.js";
+import { operations, callDefinition } from "./Operations.js";
 import * as Source from "./Source.js";
 
 const metadata = {
@@ -13,8 +13,7 @@ const metadata = {
   })
 };
 
-// Keep declaration emission pointed at the operation module's public types.
-export const imap: {
+export const imap: typeof callDefinition & {
   readonly name: "imap";
   readonly modes: readonly ["company"];
   readonly credentials: typeof Source.Credentials;
@@ -22,6 +21,7 @@ export const imap: {
   readonly operations: typeof operations;
   readonly generate: typeof generate;
 } = defineIntegration({
+  ...callDefinition,
   name: "imap",
   modes: ["company"],
   credentials: Source.Credentials,

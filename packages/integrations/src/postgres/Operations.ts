@@ -1,26 +1,24 @@
 import { postgresWire } from "@patchy/api";
-import { wireHandlers } from "../WireHandlers.js";
+import * as Call from "../Call.js";
+import * as Source from "./Source.js";
+import * as SourceClient from "./SourceClient.js";
 import { Buffer } from "node:buffer";
 import {
-  PostgresGet,
   PostgresGetMany,
   PostgresKeyRows,
-  PostgresList,
   PostgresPage,
   PostgresParameter,
-  PostgresQuery,
   PostgresRelation,
   PostgresRows
 } from "@patchy/api";
-import type { PostgresDeclaration } from "@patchy/api";
-import { Binding, Runtime } from "@patchy/runtime/core";
+import { Runtime } from "@patchy/runtime/core";
 import { registry } from "@patchy/limits/registry";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as ConnectionStore from "../ConnectionStore.js";
-import { connectionRecheck, operation, ownerCheck, ViewerRefusal } from "../definition.js";
+import { ViewerRefusal } from "../definition.js";
 import * as Execution from "./Execution.js";
 import {
   acceptedSourceTypes,
@@ -147,8 +145,9 @@ const MAX_OFFSET = 10_000;
 type Row = Record<string, typeof Schema.Json.Type>;
 type Parameter = typeof PostgresParameter.Type;
 type Resolved = {
-  readonly binding: Binding.Binding["Service"];
-  readonly declaration: typeof PostgresDeclaration.Type;
+  readonly binding: { readonly companyId: string };
+  readonly declaration: { readonly id: string; readonly revision: number };
+  readonly session: Execution.Session;
 };
 type BoundRelation = Resolved & {
   readonly relation: typeof Relation.Type;
@@ -196,64 +195,31 @@ const checkedBytes = Effect.fn("PostgresOperations.checkedBytes")(function* <
   return value;
 });
 
-const resolve = Effect.fn("PostgresOperations.resolve")(function* (alias: string) {
-  const binding = yield* Binding.Binding;
-  const declaration = binding.manifest.uses[alias];
-  if (!Object.hasOwn(binding.manifest.uses, alias) || declaration?.kind !== "postgres")
-    return yield* new ConnectionNotDeclared({});
-  if (
-    binding.scope === "public" ||
-    binding.identity === null ||
-    binding.principal === null ||
-    binding.identity.company.id !== binding.companyId ||
-    binding.identity.user.id !== binding.principal.userId
-  )
-    return yield* new Runtime.AccessDenied({});
-  const connections = yield* ConnectionStore.ConnectionStore;
-  const connection = yield* connections
-    .get(binding.companyId, declaration.id)
-    .pipe(
-      Effect.mapError((cause) =>
-        cause._tag === "ConnectionNotFound"
-          ? new Runtime.AccessDenied({ cause })
-          : new Runtime.SourceUnavailable({ cause })
-      )
-    );
-  if (
-    connection.companyId !== binding.companyId ||
-    connection.id !== declaration.id ||
-    connection.integration !== "postgres" ||
-    connection.mode !== "company" ||
-    connection.handle !== declaration.handle ||
-    connection.status !== "connected"
-  )
-    return yield* new Runtime.AccessDenied({});
-  // The patch's owner must be able to build with the connection now, and again once the call
-  // holds its backend.
-  yield* ownerCheck(binding, declaration.id);
-  return { binding, declaration };
+type Connection = typeof ConnectionStore.PostgresConnection.Type;
+type Credentials = typeof SourceClient.Settings.Type;
+type Held = Call.Held<Connection, Credentials, Execution.Session>;
+type Planned =
+  { readonly relation: typeof Relation.Type; readonly snapshot: typeof Snapshot.Type } | undefined;
+const resolvedCall = (held: Held, context: Call.CallContext): Resolved => ({
+  binding: { companyId: context.companyId },
+  declaration: { id: held.connection.id, revision: context.revision! },
+  session: held.session
 });
-
-const resolveRelation = Effect.fn("PostgresOperations.resolveRelation")(function* (
-  alias: string,
+const planRelation = (
+  metadata: ConnectionStore.Metadata,
   requested: typeof PostgresRelation.Type,
   keyed: boolean
-) {
-  const resolved = yield* resolve(alias);
-  const connections = yield* ConnectionStore.ConnectionStore;
-  const metadata = yield* connections
-    .snapshot(resolved.binding.companyId, resolved.declaration.id, resolved.declaration.revision)
-    .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
-  // A declaration names its connection's integration, so its pinned snapshot is the same kind.
-  if (metadata.integration !== "postgres") return yield* new Runtime.AccessDenied({});
-  const snapshot = metadata.snapshot;
-  const relation = surface(snapshot).relations.find(
-    (item) => item.schema === requested.schema && item.name === requested.name
-  );
-  if (relation === undefined || (keyed && relation.primaryKey === null))
-    return yield* new RelationUnknown({ relation: requested });
-  return { ...resolved, relation, snapshot };
-});
+) =>
+  Effect.gen(function* () {
+    if (metadata.integration !== "postgres") return yield* new Runtime.AccessDenied({});
+    const snapshot = metadata.snapshot;
+    const relation = surface(snapshot).relations.find(
+      (item) => item.schema === requested.schema && item.name === requested.name
+    );
+    if (relation === undefined || (keyed && relation.primaryKey === null))
+      return yield* new RelationUnknown({ relation: requested });
+    return { relation, snapshot };
+  });
 
 const execute = Effect.fn("PostgresOperations.execute")(function* (
   resolved: Resolved,
@@ -261,36 +227,22 @@ const execute = Effect.fn("PostgresOperations.execute")(function* (
   parameters: ReadonlyArray<Parameter>,
   relation?: typeof Relation.Type
 ) {
-  const execution = yield* Execution.Execution;
-  return yield* execution
-    .query({
-      companyId: resolved.binding.companyId,
-      declaration: resolved.declaration,
-      text,
-      parameters,
-      recheck: connectionRecheck(resolved.binding, resolved.declaration.id).pipe(
-        Effect.provideService(
-          ConnectionStore.ConnectionStore,
-          yield* ConnectionStore.ConnectionStore
-        )
-      )
+  return yield* resolved.session.query(text, parameters).pipe(
+    Effect.catchTags({
+      PostgresInvalidQuery: (cause) =>
+        relation !== undefined &&
+        ((cause.details.sqlstate === "22P02" && cause.details.message.includes(SCHEMA_DRIFT)) ||
+          cause.details.sqlstate === "42703" ||
+          cause.details.sqlstate === "42P01")
+          ? Effect.fail(
+              new SourceSchemaChanged({
+                relation: { schema: relation.schema, name: relation.name },
+                cause: Redacted.make(cause)
+              })
+            )
+          : Effect.fail(cause)
     })
-    .pipe(
-      Effect.catchTags({
-        PostgresInvalidQuery: (cause) =>
-          relation !== undefined &&
-          ((cause.details.sqlstate === "22P02" && cause.details.message.includes(SCHEMA_DRIFT)) ||
-            cause.details.sqlstate === "42703" ||
-            cause.details.sqlstate === "42P01")
-            ? Effect.fail(
-                new SourceSchemaChanged({
-                  relation: { schema: relation.schema, name: relation.name },
-                  cause: Redacted.make(cause)
-                })
-              )
-            : Effect.fail(cause)
-      })
-    );
+  );
 });
 
 const projection = (columns: ReadonlyArray<typeof Column.Type>) =>
@@ -367,12 +319,39 @@ const mappedRows = Effect.fn("PostgresOperations.mappedRows")(function* (
   return rows;
 });
 
-const list = operation({
-  input: PostgresList,
+const recent = (name: keyof typeof postgresWire.operations): Call.Recent => ({
+  parts: (args) => {
+    const value = resource(args);
+    return [
+      value === null
+        ? name
+        : `${value.replace(/"([a-z_][a-z0-9_]*)"/gu, "$1").replace(/^public\./u, "")}.${name}`
+    ];
+  },
+  rows: rowCount,
+  ...(name === "query"
+    ? {
+        sql: (args: unknown) =>
+          Predicate.isObject(args) && typeof args.sql === "string" ? args.sql : undefined
+      }
+    : {})
+});
+
+const list = Call.read<
+  Connection,
+  Credentials,
+  Execution.Session,
+  typeof postgresWire.operations.list.input.Type,
+  typeof Errors.Type,
+  never,
+  Planned
+>({
   output: PostgresPage,
-  errors: Errors,
-  run: Effect.fn("PostgresOperations.list")(function* (args: typeof PostgresList.Type) {
-    const resolved = yield* resolveRelation(args.connection, args.relation, false);
+  failure: (error) => error,
+  recent: recent("list"),
+  plan: (snapshot, input) => planRelation(snapshot, input.relation, false),
+  run: Effect.fn("PostgresOperations.list")(function* (held, args, context, planned) {
+    const resolved = { ...resolvedCall(held, context), ...planned! };
     const { relation } = resolved;
     const limit = args.limit ?? 100;
     if (limit > MAX_ROWS) return yield* new ItemLimit({});
@@ -556,31 +535,57 @@ const keyedRows = Effect.fn("PostgresOperations.keyedRows")(function* (
   return yield* checkedBytes({ ok: true as const, rows });
 });
 
-const get = operation({
-  input: PostgresGet,
+const get = Call.read<
+  Connection,
+  Credentials,
+  Execution.Session,
+  typeof postgresWire.operations.get.input.Type,
+  typeof Errors.Type,
+  never,
+  Planned
+>({
   output: PostgresKeyRows,
-  errors: Errors,
-  run: Effect.fn("PostgresOperations.get")(function* (args: typeof PostgresGet.Type) {
-    const resolved = yield* resolveRelation(args.connection, args.relation, true);
+  failure: (error) => error,
+  recent: recent("get"),
+  plan: (snapshot, input) => planRelation(snapshot, input.relation, true),
+  run: Effect.fn("PostgresOperations.get")(function* (held, args, context, planned) {
+    const resolved = { ...resolvedCall(held, context), ...planned! };
     return yield* keyedRows(resolved, [args.key]);
   })
 });
-const getMany = operation({
-  input: PostgresGetMany,
+const getMany = Call.read<
+  Connection,
+  Credentials,
+  Execution.Session,
+  typeof postgresWire.operations.getMany.input.Type,
+  typeof Errors.Type,
+  never,
+  Planned
+>({
   output: PostgresKeyRows,
-  errors: Errors,
-  run: Effect.fn("PostgresOperations.getMany")(function* (args: typeof PostgresGetMany.Type) {
-    const resolved = yield* resolveRelation(args.connection, args.relation, true);
+  failure: (error) => error,
+  recent: recent("getMany"),
+  plan: (snapshot, input) => planRelation(snapshot, input.relation, true),
+  run: Effect.fn("PostgresOperations.getMany")(function* (held, args, context, planned) {
+    const resolved = { ...resolvedCall(held, context), ...planned! };
     return yield* keyedRows(resolved, args.keys);
   })
 });
 
-const query = operation({
-  input: PostgresQuery,
+const query = Call.read<
+  Connection,
+  Credentials,
+  Execution.Session,
+  typeof postgresWire.operations.query.input.Type,
+  typeof Errors.Type,
+  never,
+  Planned
+>({
   output: PostgresRows,
-  errors: Errors,
-  run: Effect.fn("PostgresOperations.query")(function* (args: typeof PostgresQuery.Type) {
-    const resolved = yield* resolve(args.connection);
+  failure: (error) => error,
+  recent: recent("query"),
+  run: Effect.fn("PostgresOperations.query")(function* (held, args, context) {
+    const resolved = resolvedCall(held, context);
     const result = yield* execute(resolved, args.sql, args.params);
     const indices = yield* checkFields(result, Object.keys(args.shape));
     for (const [name, shape] of Object.entries(args.shape)) {
@@ -630,54 +635,49 @@ const query = operation({
 
 export const operations = { list, get, getMany, query };
 
-const resource: Runtime.JsonHandler["resource"] = (args) =>
-  Predicate.isObject(args) && Object.hasOwn(args, "relation") && isRelation(args.relation)
+function resource(args: unknown): string | null {
+  return Predicate.isObject(args) && Object.hasOwn(args, "relation") && isRelation(args.relation)
     ? `${quoteIdentifier(args.relation.schema)}.${quoteIdentifier(args.relation.name)}`
     : null;
-const connectionId = (args: unknown, binding: Binding.Binding["Service"]): string | null => {
-  if (
-    !Predicate.isObject(args) ||
-    typeof args.connection !== "string" ||
-    !Object.hasOwn(binding.manifest.uses, args.connection)
-  )
-    return null;
-  const declaration = binding.manifest.uses[args.connection];
-  return declaration?.kind === "postgres" ? declaration.id : null;
-};
-const rowCount: Runtime.JsonHandler["rowCount"] = (value) => {
+}
+function rowCount(value: unknown): number | null {
   if (!Predicate.isObject(value) || !Array.isArray(value.rows)) return null;
   let count = 0;
   for (const row of value.rows) if (row !== null) count++;
   return count;
-};
+}
 
-/** Production and dev capture the same dependencies; admission supplies only Binding per call. */
+export const callDefinition: Call.Integration<
+  typeof postgresWire,
+  Connection,
+  Credentials,
+  Execution.Session,
+  typeof Errors.Type,
+  never,
+  Execution.Execution,
+  typeof Snapshot.Type,
+  Planned
+> = {
+  wire: postgresWire,
+  operations,
+  target: (display) => JSON.stringify([display.host, display.port, display.database]),
+  parseCredentials: (secret) =>
+    Source.parseCredentials(secret).pipe(
+      Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+    ),
+  hold: (first, deadline, admit, use) =>
+    Effect.flatMap(Execution.Execution, (execution) => execution.hold(first, deadline, admit, use))
+};
 export const makeHandlers = Effect.gen(function* () {
   const execution = yield* Execution.Execution;
   const connections = yield* ConnectionStore.ConnectionStore;
-  const capture = <A, E>(
-    effect: Effect.Effect<
-      A,
-      E,
-      Binding.Binding | Execution.Execution | ConnectionStore.ConnectionStore
-    >
-  ) =>
-    effect.pipe(
-      Effect.provideService(Execution.Execution, execution),
-      Effect.provideService(ConnectionStore.ConnectionStore, connections)
-    );
-  return wireHandlers<
-    typeof postgresWire,
-    Binding.Binding | Execution.Execution | ConnectionStore.ConnectionStore
-  >(postgresWire, operations, capture, (name) => ({
-    resource,
-    connectionId,
-    rowCount,
-    ...(name === "query"
-      ? {
-          sql: (args: unknown) =>
-            Predicate.isObject(args) && typeof args.sql === "string" ? args.sql : undefined
-        }
-      : {})
-  }));
+  return Call.handlers(
+    callDefinition,
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(Execution.Execution, execution),
+        Effect.provideService(ConnectionStore.ConnectionStore, connections)
+      ),
+    () => new ConnectionNotDeclared({})
+  );
 });

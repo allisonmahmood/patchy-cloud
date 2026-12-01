@@ -1,3 +1,4 @@
+import { decodeRecent } from "@patchy/api";
 import { Buffer } from "node:buffer";
 import { PGlite } from "@electric-sql/pglite";
 import { citext } from "@electric-sql/pglite/contrib/citext";
@@ -254,13 +255,18 @@ const operations = Effect.fn("test.postgresOperations.operations")(function* (
 ) {
   const queries: string[] = [];
   const execution = Execution.Execution.of({
-    query: Effect.fn("test.postgresOperations.query")(function* ({
-      text,
-      parameters
-    }: Execution.QueryInput) {
-      queries.push(text);
-      return yield* Execution.runStatement(transport, text, parameters);
-    })
+    hold: (_first, _deadline, admit, use) =>
+      Effect.flatMap(admit, (held) =>
+        use({
+          ...held,
+          session: {
+            query: (text, parameters) =>
+              Effect.sync(() => queries.push(text)).pipe(
+                Effect.andThen(Execution.runStatement(transport, text, parameters))
+              )
+          }
+        })
+      )
   });
   const store = yield* ConnectionStore.ConnectionStore.pipe(
     Effect.provide(
@@ -655,7 +661,10 @@ it.layer(shared, { timeout: 30_000 })("read-only operations over one cluster", (
         );
         assert.strictEqual(handlers["postgres.query"].sql!(queryArgs), queryArgs.sql);
         assert.isUndefined(handlers["postgres.list"].sql);
-        assert.strictEqual(handlers["postgres.list"].resource!(args), '"sales"";--"."order"";--"');
+        assert.strictEqual(
+          decodeRecent(handlers["postgres.list"].resource!(args)!),
+          'sales";--".order";--".list'
+        );
         assert.strictEqual(
           handlers["postgres.getMany"].rowCount!({ ok: true, rows: [{}, null, {}] }),
           2
