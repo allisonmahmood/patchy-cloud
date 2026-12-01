@@ -104,6 +104,7 @@
         "**/testing.ts",
         "packages/serving/src/stream-status.ts",
         "packages/serving/src/downloads.ts",
+        "packages/serving/src/links.ts",
         "packages/serving/src/shortcuts.ts"
       ],
       "rules": {
