@@ -37,7 +37,15 @@ import * as ModelsView from "./View.js";
 export type Target =
   { readonly kind: "index" } | { readonly kind: "connect"; readonly provider: Models.Provider };
 
-const dialogs = ["add-role", "rotate", "disconnect", "delete", "edit", "test"] as const;
+const dialogs = [
+  "add-role",
+  "rotate",
+  "readdress",
+  "disconnect",
+  "delete",
+  "edit",
+  "test"
+] as const;
 
 /** A change an admin submits. */
 export type Change =
@@ -49,6 +57,7 @@ const results = {
   "add-role": "Role added.",
   edit: "Role saved.",
   rotate: "Key replaced.",
+  readdress: "Address changed.",
   disconnect: "Paused.",
   reconnect: "Resumed.",
   // What a Resume left stopped, as its own transaction found it.
@@ -164,7 +173,8 @@ const waited = <A, E, R>(viewer: RequireSession.Viewer["Service"], wait: Effect.
 
 /**
  * Where a refused check of a typed key reads: under the field it is about, the key, its key id on
- * Bedrock, or the resource or region that has no address; none for a refusal no field owns, an
+ * Bedrock, or the resource or region that has no address, or the address that resolves to no
+ * public one; none for a refusal no field owns, an
  * outage, a rate or the provider keeping Patchy out, which reads above the form's button.
  */
 const checkField = (refused: Check.KeyCheckRefused): View.Field | undefined => {
@@ -175,7 +185,11 @@ const checkField = (refused: Check.KeyCheckRefused): View.Field | undefined => {
     case "region":
       return refused.provider === "bedrock" ? "accessKeyId" : "key";
     case "address":
-      return refused.provider === "bedrock" ? "region" : "resource";
+      return refused.provider === "bedrock"
+        ? "region"
+        : refused.provider === "openai-compatible"
+          ? "address"
+          : "resource";
     default:
       return undefined;
   }
@@ -427,6 +441,14 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
             yield* store.providerDestination(viewer.company.id, provider.id),
             form
           );
+        case "readdress":
+          return provider.integration === "openai-compatible"
+            ? ModelsView.changeAddress(
+                provider,
+                yield* store.providerDestination(viewer.company.id, provider.id),
+                form
+              )
+            : undefined;
         case "disconnect":
           return ModelsView.pauseProvider(
             provider,
@@ -515,6 +537,7 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
           });
         case "add-role":
         case "rotate":
+        case "readdress":
           return undefined;
       }
     return undefined;
@@ -739,6 +762,51 @@ const confirmationOf = (form: Readonly<Record<string, unknown>> | null) => {
     : undefined;
 };
 
+/** A key's dialog whose provider's key or address changed since it was drawn: nothing was sent. */
+const movedNotice: View.Notice = {
+  title: "It changed since it was shown",
+  message:
+    "This provider's key or where its calls go changed since this was shown, so nothing was sent. This is how it stands now.",
+  code: "connection_changed",
+  status: 409
+};
+
+/**
+ * What a key's dialog showed and its form sends back, the revision of the key it was drawn at and
+ * where the provider's calls went then, or none when it isn't all there. Both are compared: a
+ * restored database can hand a revision out again for another address.
+ */
+const shownOf = (form: Readonly<Record<string, unknown>> | null) => {
+  const revision = form?.credentialRevision;
+  const destination = form?.destination;
+  return typeof revision === "string" && /^\d+$/.test(revision) && typeof destination === "string"
+    ? { revision: Number(revision), destination }
+    : undefined;
+};
+/** Whether a key's form was drawn from the provider as one read of it stands now. */
+const showsNow = (
+  shown: ReturnType<typeof shownOf>,
+  now: ConnectionStore.ProviderDestination
+): shown is NonNullable<ReturnType<typeof shownOf>> =>
+  shown !== undefined &&
+  shown.revision === now.credentialRevision &&
+  shown.destination === (now.destination?.name ?? "");
+
+/**
+ * A key check that never sent its key, for an OpenAI-compatible provider whose address the dial
+ * refused or that isn't one Patchy keeps: the address's to change, as its row says. Check key and
+ * Resume both answer it, under their own titles.
+ */
+const undialled = (refused: Check.KeyCheckRefused, id: string): View.Notice => ({
+  ...refusal(refused),
+  message:
+    "Its address doesn't resolve, resolves to an address that isn't public, or isn't one Patchy keeps, so its key wasn't sent. Change address gives it one, with a key for it.",
+  next: { href: View.modelsDialogPath(id, "readdress"), label: "Change address" }
+});
+/** Whether a refused key check is about an OpenAI-compatible provider's address, not its key. */
+const isUndialled = (refused: Check.KeyCheckRefused, provider: Models.Provider) =>
+  refused.reason === "address" && provider === "openai-compatible";
+
 /** A refusal's way out to Edit the role. */
 const editRole = (id: string) => ({ href: View.modelsDialogPath(id, "edit"), label: "Edit role" });
 
@@ -812,6 +880,27 @@ const testRefusal = (
       case "source_unavailable":
         switch (reason) {
           case "unreachable":
+            // An address the dial won't take is the address's to change, not a retry's, and only
+            // Change address sets one: Replace key keeps the address it can read.
+            if ("refusedAddress" in error && error.refusedAddress !== undefined)
+              return {
+                message:
+                  error.refusedAddress === "private"
+                    ? `${named}'s address resolves to an address that isn't public, which Patchy never dials, so nothing was sent.`
+                    : `Patchy can't read or dial the address ${named} holds, so nothing was sent.`,
+                then:
+                  error.refusedAddress === "private"
+                    ? "Change it to an address that resolves to public ones."
+                    : "Change address gives it one, with a key for it.",
+                ...(provider === undefined
+                  ? {}
+                  : {
+                      next: {
+                        href: View.modelsDialogPath(provider.id, "readdress"),
+                        label: "Change address"
+                      }
+                    })
+              };
             return sent === true
               ? {
                   message: `The connection to ${named} dropped after the request was sent, so whether it answered is unknown.`,
@@ -1112,7 +1201,11 @@ const act = Effect.fn("ModelsPage.act")(function* (
               })) === "overtaken"
             )
               return yield* new ConnectionStore.ConnectionChanged({});
-            return yield* refused({ ...refusal(error), title: "It stays paused" });
+            return yield* refused(
+              error._tag === "ModelsKeyCheckRefused" && isUndialled(error, key.integration)
+                ? { ...undialled(error, id), title: "It stays paused" }
+                : { ...refusal(error), title: "It stays paused" }
+            );
           }
           passed = { revision: key.credentialRevision, startedAt: key.startedAt };
         }
@@ -1159,7 +1252,11 @@ const act = Effect.fn("ModelsPage.act")(function* (
         });
         if (kept === "overtaken") return yield* new ConnectionStore.ConnectionChanged({});
         if (failed !== undefined)
-          return yield* refused({ ...refusal(failed), title: "Its key was refused" });
+          return yield* refused(
+            isUndialled(failed, key.integration)
+              ? { ...undialled(failed, id), title: "Patchy can't dial its address" }
+              : { ...refusal(failed), title: "Its key was refused" }
+          );
         return landed("check", idFor("provider", id));
       }
       case "delete":
@@ -1251,11 +1348,19 @@ const act = Effect.fn("ModelsPage.act")(function* (
       case "rotate": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
         if (provider === undefined) return yield* absent(viewer, id);
-        // Where its calls go isn't asked again: the new key is sealed with the one it has, and
-        // one it can't keep, unreadable or no longer taken, seals nothing.
-        const destination = yield* store.providerDestination(viewer.company.id, id);
+        // Where its calls go isn't asked again: the new key is sealed with the one it has, read
+        // with its key's revision from one row, and one it can't keep, unreadable or no longer
+        // taken, seals nothing.
+        const now = yield* store.providerDestination(viewer.company.id, id);
+        const destination = now.destination;
         const unkept = ConnectionStore.keptDestination(destination);
         if (unkept !== undefined) return yield* unkept;
+        // The revision and the address the dialog was drawn at, against one read of both: a key
+        // or a destination changed since sends nothing, and the dialog is drawn again as it
+        // stands, so no key goes to an address its admin didn't see.
+        const shown = shownOf(form);
+        if (!showsNow(shown, now))
+          return yield* dialogPage(viewer, id, "rotate", { notice: movedNotice });
         const credentials = ProviderPage.pages[provider.integration].credentials(
           destination?.name === undefined
             ? submitted
@@ -1271,12 +1376,38 @@ const act = Effect.fn("ModelsPage.act")(function* (
               kind: "replaceKey",
               credentials,
               checked: true,
-              revision: provider.credentialRevision
+              revision: shown.revision
             }
           },
           report
         );
         return landed("rotate", idFor("provider", id));
+      }
+      case "readdress": {
+        const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
+        if (provider?.integration !== "openai-compatible") return yield* absent(viewer, id);
+        // From the key and address the dialog showed, against one read of both: one changed
+        // since moves nothing.
+        const shown = shownOf(form);
+        if (!showsNow(shown, yield* store.providerDestination(viewer.company.id, id)))
+          return yield* dialogPage(viewer, id, "readdress", { notice: movedNotice });
+        // A new address with its key, sealed together and checked there, through the pinned dial,
+        // before anything is saved; of two moves begun from the same key, the later is refused.
+        const credentials = ProviderPage.pages[provider.integration].credentials(submitted);
+        yield* waited(viewer, checkTyped(viewer, provider.integration, credentials));
+        yield* store.changeModels(
+          {
+            ...input,
+            change: {
+              kind: "readdress",
+              credentials,
+              checked: true,
+              revision: shown.revision
+            }
+          },
+          report
+        );
+        return landed("readdress", idFor("provider", id));
       }
       case "add-role": {
         const fields = yield* decodeRole(form);

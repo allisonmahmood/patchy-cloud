@@ -251,7 +251,10 @@ export type AnalyticsCatalogue = Catalogue<{
     readonly recordId: string;
     /** The provider's integration, such as `openai`, or `models` for a role. */
     readonly integration: string;
-    /** `edited` is a role's Edit that kept its mapping: its description, audience or guests. */
+    /**
+     * `edited` is a role's Edit that kept its mapping: its description, audience or guests.
+     * `readdressed` is an OpenAI-compatible provider moved to another address, with a key for it.
+     */
     readonly change:
       | "connected"
       | "created"
@@ -259,6 +262,7 @@ export type AnalyticsCatalogue = Catalogue<{
       | "resumed"
       | "deleted"
       | "key_replaced"
+      | "readdressed"
       | "remapped"
       | "edited";
     /** The live patches whose next call the change reaches, by name. */

@@ -11,10 +11,12 @@ import { OperatingLimits } from "@patchy/limits";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Logger from "effect/Logger";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
@@ -31,7 +33,9 @@ import * as Pages from "../test/pages.js";
 import * as Admission from "./Admission.js";
 import * as Counts from "./Counts.js";
 import * as Errors from "./Errors.js";
+import * as Fake from "./Fake.js";
 import * as Models from "./Models.js";
+import * as Network from "./Network.js";
 import * as Operations from "./Operations.js";
 import * as Source from "./Source.js";
 
@@ -204,7 +208,8 @@ const ACCESS_KEY_ID = "AKIAIOSFODNN7EXAMPLE";
  */
 const setup = Effect.fn(function* (
   options: {
-    readonly writer?: "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter";
+    readonly writer?:
+      "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter" | "openai-compatible";
     readonly decider?: "openrouter";
   } = {}
 ) {
@@ -246,7 +251,17 @@ const setup = Effect.fn(function* (
                 provider: "openrouter",
                 credentials: Redacted.make(KEY)
               })
-            : undefined;
+            : options.writer === "openai-compatible"
+              ? yield* store.connectProvider({
+                  ...who,
+                  provider: "openai-compatible",
+                  // At the fake's gateway, which says the key and the request back.
+                  credentials: Models.openAiCompatibleCredentials({
+                    address: `https://${Fake.GATEWAY_HOST}/v1`,
+                    key: `sk-[fake:echo]-${KEY}`
+                  })
+                })
+              : undefined;
   const role = (handle: string, kind: "decision" | "text") =>
     store.createRole({
       ...who,
@@ -270,7 +285,9 @@ const setup = Effect.fn(function* (
                 ? "anthropic.claude-3-sonnet-20240229-v1:0"
                 : options.writer === "openrouter"
                   ? "openai/ops-writer"
-                  : "claude-haiku-5-5"
+                  : options.writer === "openai-compatible"
+                    ? "juniper-notes"
+                    : "claude-haiku-5-5"
     });
   const triage = yield* role("triage", "decision");
   const writer = yield* role("writer", "text");
@@ -368,6 +385,26 @@ const refusal = <A>(exit: Exit.Exit<A, Runtime.RuntimeError>) => {
 const modelEvents = () =>
   events.filter((event): event is WideEvents.ModelEvent => event.type === "model");
 const settled = Effect.yieldNow;
+
+/**
+ * A span as a leak test reads it: its name, attributes, events by name and attributes (their
+ * times are bigints, which JSON can't carry), and how it ended.
+ */
+const spanText = (span: Tracer.NativeSpan) =>
+  JSON.stringify({
+    name: span.name,
+    attributes: Object.fromEntries(span.attributes),
+    events: span.events.map(([name, , attributes]) => ({ name, attributes })),
+    status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
+  });
+/** A failure as it renders: its cause pretty-printed, and its own `cause` field however shown. */
+const renderedFailure = (exit: Exit.Exit<unknown, unknown>): ReadonlyArray<string> => {
+  if (Exit.isSuccess(exit)) return [];
+  const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+  const own =
+    typeof error === "object" && error !== null && "cause" in error ? error.cause : undefined;
+  return [Cause.pretty(exit.cause), String(own), Cause.pretty(Cause.die(own))];
+};
 
 it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (it) => {
   it.effect("answer a decision and a text through a role, recorded without what was said", () =>
@@ -822,10 +859,13 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
                 Effect.withTracer(tracer),
                 Effect.provide(
                   Logger.layer(
-                    [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
-                    {
-                      mergeWithExisting: true
-                    }
+                    [
+                      Logger.make(
+                        (options) =>
+                          void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                      )
+                    ],
+                    { mergeWithExisting: true }
                   )
                 )
               )
@@ -855,14 +895,7 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
             JSON.stringify(failure),
             ...modelEvents().map((event) => JSON.stringify(event)),
             ...logs,
-            ...spans.map((span) =>
-              JSON.stringify({
-                name: span.name,
-                attributes: [...span.attributes],
-                events: span.events,
-                status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
-              })
-            )
+            ...spans.map(spanText)
           ];
           assert.isAbove(said.length, 1);
           for (const line of said) {
@@ -871,6 +904,215 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
           }
         })
     );
+
+  it.effect(
+    "keep the key and the input out of the refusal and its cause, the event, the journal row, logs with their annotations and spans, on an OpenAI-compatible gateway that echoes both",
+    () =>
+      Effect.gen(function* () {
+        events.length = 0;
+        const scene = yield* setup({ writer: "openai-compatible" });
+        const sql = yield* SqlClient.SqlClient;
+        const fake = yield* Fake.Instance;
+        const logs: string[] = [];
+        const spans: Tracer.NativeSpan[] = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          }
+        });
+        // The handlers over a source that reaches the fake's gateway, as the dev runner's does.
+        const source = yield* Source.makeAt(fake.url, () =>
+          fake.gateway === undefined ? [] : [fake.gateway]
+        ).pipe(Effect.provide(FetchHttpClient.layer));
+        const made = yield* Operations.makeHandlers.pipe(
+          Effect.provideService(Source.Source, source)
+        );
+        /** Runs `effect` under the case's logger and tracer, every log line and span captured. */
+        const observed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+          effect.pipe(
+            Effect.withTracer(tracer),
+            Effect.provide(
+              Logger.layer(
+                [
+                  Logger.make(
+                    (options) =>
+                      void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                  )
+                ],
+                { mergeWithExisting: true }
+              )
+            )
+          );
+        const ours = () => modelEvents().filter((event) => event.companyId === scene.who.companyId);
+        const sent = fake.entries.length;
+        const exit = yield* observed(
+          Effect.exit(call(made, "models.generate", generateArgs(), scene.binding()))
+        );
+        const failure = refusal(exit);
+        assert.strictEqual(failure.code, "source_unavailable");
+        assert.deepStrictEqual(failure.details, { sent: true, reason: "key", upstreamStatus: 401 });
+        yield* settled;
+        const directEvents = ours().length;
+        const directSpans = spans.length;
+        assert.isAbove(directEvents, 0);
+        // And through the host's callback gateway, as an action makes it, its row journaled,
+        // under the same logger and tracer, the gateway and its handlers made there too.
+        const reply = yield* observed(
+          Effect.gen(function* () {
+            const action = yield* relay(scene, { sent: [], source: Effect.succeed(source) });
+            const answered = yield* action.send("models.generate", generateArgs());
+            assert.isTrue(yield* action.settle);
+            return answered;
+          })
+        );
+        // The gateway heard both calls and refused each, saying the key and the request back.
+        assert.deepStrictEqual(
+          fake.entries.slice(sent).map((entry) => [entry.path, entry.status]),
+          [
+            ["/v1/chat/completions", 401],
+            ["/v1/chat/completions", 401]
+          ]
+        );
+        yield* settled;
+        const recorded = ours();
+        const rows = yield* sql<{ readonly row: unknown }>`SELECT to_jsonb(r) AS row
+          FROM runtime_calls r WHERE r.company_id = ${scene.who.companyId}`;
+        // The callback's own event and spans, beside the direct call's, and its journal row.
+        assert.isAbove(recorded.length, directEvents);
+        assert.isAbove(spans.length, directSpans);
+        assert.isAbove(rows.length, 0);
+        const said = [
+          JSON.stringify(failure),
+          // The failure as it renders, its own cause included, which the wire error drops.
+          ...renderedFailure(exit),
+          JSON.stringify(reply),
+          ...recorded.map((event) => JSON.stringify(event)),
+          ...rows.map((row) => JSON.stringify(row.row)),
+          ...logs,
+          ...spans.map(spanText)
+        ];
+        for (const line of said) {
+          assert.notInclude(line, KEY);
+          assert.notInclude(line, INPUT);
+        }
+      }).pipe(Effect.scoped)
+  );
+
+  it.effect(
+    "answer the final check's refusal for an OpenAI-compatible provider changed while its call waited, never one about its address",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* Fake.Instance;
+        const gateway = fake.gateway!;
+        // A network for the gateway's name that records every name asked, and can stop
+        // resolving even that one.
+        const lookups = { asked: [] as Array<string>, refuse: false };
+        const network = Network.Network.of({
+          resolve: (host) =>
+            Effect.suspend(() => {
+              lookups.asked.push(host);
+              return host === gateway.host && !lookups.refuse
+                ? Effect.succeed(["127.0.0.1"])
+                : Effect.fail(new Network.LookupFailed({ host, reason: "ENOTFOUND" }));
+            }),
+          admits: (host, found) => host === gateway.host && found === "127.0.0.1",
+          destination: ({ address: found }) => ({ address: found, port: gateway.port }),
+          ca: () => [gateway.ca]
+        });
+        const source = yield* Source.makeOn(fake.url).pipe(
+          Effect.provide([FetchHttpClient.layer, Layer.succeed(Network.Network, network)])
+        );
+        const cases: ReadonlyArray<{
+          readonly name: string;
+          readonly change: (scene: Scene) => Effect.Effect<unknown, unknown>;
+          readonly answer: Readonly<Record<string, unknown>>;
+        }> = [
+          {
+            name: "its role remapped and its provider deleted",
+            change: (scene) =>
+              Effect.gen(function* () {
+                yield* scene.store.changeModels({
+                  ...scene.who,
+                  id: scene.writer.id,
+                  change: { kind: "remap", providerId: scene.provider.id, model: "gpt-test" }
+                });
+                yield* scene.store.changeModels({
+                  ...scene.who,
+                  id: scene.writer.role.providerId,
+                  change: { kind: "delete" }
+                });
+              }),
+            answer: {
+              code: "source_unavailable",
+              details: { sent: false, reason: "connection_changed" }
+            }
+          },
+          {
+            name: "its provider moved to another address",
+            change: (scene) =>
+              scene.store.changeModels({
+                ...scene.who,
+                id: scene.writer.role.providerId,
+                change: {
+                  kind: "readdress",
+                  credentials: Models.openAiCompatibleCredentials({
+                    address: "https://moved.juniperworks.example/v1",
+                    key: "sk-moved"
+                  })
+                }
+              }),
+            answer: {
+              code: "source_unavailable",
+              details: { sent: false, reason: "connection_changed" }
+            }
+          },
+          {
+            name: "its provider paused, its name no longer resolving",
+            change: (scene) =>
+              scene.store
+                .changeModels({
+                  ...scene.who,
+                  id: scene.writer.role.providerId,
+                  change: { kind: "pause" }
+                })
+                .pipe(Effect.andThen(Effect.sync(() => void (lookups.refuse = true)))),
+            answer: { code: "access_denied", details: { sent: false } }
+          }
+        ];
+        for (const { name, change, answer } of cases) {
+          const scene = yield* setup({ writer: "openai-compatible" });
+          lookups.asked.length = 0;
+          lookups.refuse = false;
+          // The host's queue, held: the call waits in it, past its first check, until opened.
+          const entered = yield* Deferred.make<void>();
+          const open = yield* Deferred.make<void>();
+          const queue = Admission.Admission.of({
+            acquire: () =>
+              Deferred.succeed(entered, undefined).pipe(
+                Effect.andThen(Deferred.await(open)),
+                Effect.as({ waitedMs: 0, running: 1, waiting: 0 })
+              )
+          });
+          const made = yield* Operations.makeHandlers.pipe(
+            Effect.provideService(Source.Source, source),
+            Effect.provideService(Admission.Admission, queue)
+          );
+          const sent = fake.entries.length;
+          const calling = yield* Effect.forkChild(
+            Effect.exit(call(made, "models.generate", generateArgs(), scene.binding()))
+          );
+          yield* Deferred.await(entered);
+          yield* change(scene);
+          yield* Deferred.succeed(open, undefined);
+          assert.deepInclude(refusal(yield* Fiber.join(calling)), answer, name);
+          assert.lengthOf(fake.entries, sent, name);
+          // A provider moved since its first check is never resolved at its new name.
+          assert.notInclude(lookups.asked, "moved.juniperworks.example", name);
+        }
+      })
+  );
 
   it.effect(
     "keep the secret, its signature and the input out of events, logs, spans and every refusal, on bedrock",
@@ -910,7 +1152,12 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
               Effect.withTracer(tracer),
               Effect.provide(
                 Logger.layer(
-                  [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                  [
+                    Logger.make(
+                      (options) =>
+                        void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                    )
+                  ],
                   { mergeWithExisting: true }
                 )
               )
@@ -940,14 +1187,7 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
           JSON.stringify(failure),
           ...modelEvents().map((event) => JSON.stringify(event)),
           ...logs,
-          ...spans.map((span) =>
-            JSON.stringify({
-              name: span.name,
-              attributes: [...span.attributes],
-              events: span.events,
-              status: span.status._tag === "Ended" ? String(span.status.exit) : "open"
-            })
-          )
+          ...spans.map(spanText)
         ];
         assert.isAbove(said.length, 1);
         for (const line of said)
@@ -1645,7 +1885,12 @@ it.layer(layer, { excludeTestServices: true, timeout: 60_000 })("model calls", (
             Effect.withTracer(tracer),
             Effect.provide(
               Logger.layer(
-                [Logger.make((event) => void logs.push(JSON.stringify(event.message)))],
+                [
+                  Logger.make(
+                    (options) =>
+                      void logs.push(JSON.stringify(Logger.formatStructured.log(options)))
+                  )
+                ],
                 {
                   mergeWithExisting: true
                 }

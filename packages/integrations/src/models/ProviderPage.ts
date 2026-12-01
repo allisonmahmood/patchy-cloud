@@ -7,6 +7,7 @@ import * as AnthropicPage from "./AnthropicPage.js";
 import * as AzureOpenAiPage from "./AzureOpenAiPage.js";
 import * as BedrockPage from "./BedrockPage.js";
 import * as Models from "./Models.js";
+import * as OpenAiCompatiblePage from "./OpenAiCompatiblePage.js";
 import * as OpenAiPage from "./OpenAiPage.js";
 import * as OpenRouterPage from "./OpenRouterPage.js";
 
@@ -41,7 +42,8 @@ export const pages: { readonly [P in Models.Provider]: ProviderPage } = {
   anthropic: AnthropicPage.page,
   "azure-openai": AzureOpenAiPage.page,
   bedrock: BedrockPage.page,
-  openrouter: OpenRouterPage.page
+  openrouter: OpenRouterPage.page,
+  "openai-compatible": OpenAiCompatiblePage.page
 };
 
 /** Models as the Integrations catalogue offers it to admins: Connect opens its own page. */

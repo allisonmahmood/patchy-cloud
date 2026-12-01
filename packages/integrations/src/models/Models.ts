@@ -5,6 +5,7 @@
  * integrations, never offered to a builder, declared by a patch or read as a `Connection`.
  */
 import { type Integration, integrations, type ModelRoleKind } from "@patchy/api";
+import { DNS_NAME } from "@patchy/core";
 import * as Config from "effect/Config";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -21,7 +22,14 @@ export const enabled = Config.Literals(["true", "false", ""], "PATCHY_MODELS").p
 );
 
 /** Every model provider this release can keep a key for; one integration literal each. */
-export const providers = ["openai", "anthropic", "azure-openai", "bedrock", "openrouter"] as const;
+export const providers = [
+  "openai",
+  "anthropic",
+  "azure-openai",
+  "bedrock",
+  "openrouter",
+  "openai-compatible"
+] as const;
 export const Provider = Schema.Literals(providers);
 export type Provider = typeof Provider.Type;
 /** Each provider by the name an admin knows it by, for what Patchy says of it. */
@@ -30,7 +38,8 @@ export const labels: { readonly [P in Provider]: string } = {
   anthropic: "Anthropic",
   "azure-openai": "Azure OpenAI",
   bedrock: "Amazon Bedrock",
-  openrouter: "OpenRouter"
+  openrouter: "OpenRouter",
+  "openai-compatible": "OpenAI-compatible"
 };
 
 /** One provider's way to serve one role kind, as its documentation gives it. */
@@ -247,6 +256,33 @@ export const capabilities = {
       documentation: "https://openrouter.ai/docs/api/api-reference/chat/create-a-chat-completion",
       typedDocumentation: "https://openrouter.ai/docs/guides/features/structured-outputs"
     }
+  },
+  /**
+   * A company's own gateway or hosted models at the address its admin typed, speaking OpenAI's
+   * Chat Completions protocol, which its reference defines: the address is the API's base, such as
+   * `https://llm.example.com/v1`, reached only through the pinned dial (`Network.ts`). A gateway is
+   * the company's own software, so nothing past the protocol's documented shape is assumed of it.
+   * Text roles alone: its free check lists models, which can't show that it answers a decision.
+   */
+  "openai-compatible": {
+    text: {
+      endpoint: "POST {address}/chat/completions",
+      credentials: "Its https address on port 443 and an API key, as a bearer token",
+      /**
+       * Any model the gateway serves. `max_tokens` caps it: the reference deprecates it for
+       * `max_completion_tokens`, which OpenAI's own reasoning models need, but it is the cap the
+       * protocol's other servers take, and OpenAI is its own provider here.
+       */
+      models: "any",
+      /**
+       * No endpoint is assumed to take structured outputs (`response_format`), which one that lists
+       * models and answers text may still refuse: a typed output asks for JSON in the instructions
+       * and is checked on the host, as on Bedrock. Never a tool.
+       */
+      listing: "GET {address}/models",
+      documentation:
+        "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create"
+    }
   }
 } as const satisfies {
   readonly [P in Provider]: { readonly [K in ModelRoleKind]?: Capability };
@@ -398,6 +434,66 @@ export const bedrockCredentials = (fields: typeof BedrockFields.Type): Redacted.
 export const readBedrockCredentials = (credentials: Redacted.Redacted<string>) =>
   decodeBedrock(Redacted.value(credentials));
 
+/**
+ * An OpenAI-compatible provider's address as Patchy keeps it, from what an admin typed, or none
+ * when Patchy won't dial it: `https` alone, on port 443, by a DNS name as IMAP's mail servers are
+ * named (`DNS_NAME`), never an IP address, with no user, password, query or fragment, not even an
+ * empty one, at most 2,048 characters. It is read from the string as typed, since the URL parser
+ * quietly drops an empty query or user and rewrites a name: what Patchy keeps is what was typed,
+ * but for the name in lower case, `:443` and trailing slashes. The path, such as `/v1`, is the
+ * API's base. Whether the name resolves to a public address is the dial's to check, every time.
+ */
+export const canonicalAddress = (value: string): string | undefined => {
+  const typed = value.trim();
+  if (typed.length > 2048) return undefined;
+  const parts = /^https:\/\/([^/?#@:\\]+)(?::443)?(\/[^?#\\]*)?$/i.exec(typed);
+  if (parts === null || !URL.canParse(typed)) return undefined;
+  const host = parts[1]!.toLowerCase();
+  const path = (parts[2] ?? "").replace(/\/+$/, "");
+  const url = new URL(typed);
+  // Anything the parser would rewrite, such as a Unicode name, a dot segment or an escape, isn't kept.
+  if (!DNS_NAME.test(host) || url.hostname !== host || url.pathname.replace(/\/+$/, "") !== path)
+    return undefined;
+  return `https://${host}${path}`;
+};
+/** An OpenAI-compatible provider's credentials, sealed together: its address and its key. */
+export const OpenAiCompatibleCredentials = Schema.Struct({
+  address: Schema.String.check(
+    Schema.makeFilter(
+      (value: string) => canonicalAddress(value) === value || "Not an address Patchy keeps."
+    )
+  ),
+  key: Schema.NonEmptyString
+});
+export type OpenAiCompatibleCredentials = typeof OpenAiCompatibleCredentials.Type;
+const decodeOpenAiCompatible = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OpenAiCompatibleCredentials),
+  { onExcessProperty: "error" }
+);
+const OpenAiCompatibleFields = Schema.Struct({ address: Schema.String, key: Schema.String });
+const encodeOpenAiCompatible = Schema.encodeSync(Schema.fromJsonString(OpenAiCompatibleFields));
+const decodeOpenAiCompatibleFields = Schema.decodeUnknownOption(
+  Schema.fromJsonString(OpenAiCompatibleFields)
+);
+/**
+ * An OpenAI-compatible provider's credentials sealed as the store keeps them: the address as
+ * `canonicalAddress` writes it where it can, else as typed, so the store refuses it naming the
+ * address; the key as typed. It never throws.
+ */
+export const openAiCompatibleCredentials = (value: {
+  readonly address: string;
+  readonly key: string;
+}): Redacted.Redacted<string> =>
+  Redacted.make(
+    encodeOpenAiCompatible({
+      address: canonicalAddress(value.address) ?? value.address,
+      key: value.key
+    })
+  );
+/** Sealed OpenAI-compatible credentials as they read, or none when they aren't. */
+export const readOpenAiCompatibleCredentials = (sealed: Redacted.Redacted<string>) =>
+  decodeOpenAiCompatible(Redacted.value(sealed));
+
 /** A key as a request header carries it: 1 to 512 printable characters, no spaces or breaks. */
 const isKey = (value: string) => /^[\x21-\x7e]{1,512}$/.test(value);
 const isRegion = Schema.is(Region);
@@ -407,9 +503,12 @@ const decodeAzureFields = Schema.decodeUnknownOption(
 );
 const decodeBedrockFields = Schema.decodeUnknownOption(Schema.fromJsonString(BedrockFields));
 
-/** Where a provider's calls go besides its key: an Azure OpenAI resource or a Bedrock region. */
+/**
+ * Where a provider's calls go besides its key: an Azure OpenAI resource, a Bedrock region, or an
+ * OpenAI-compatible provider's address.
+ */
 export interface Destination {
-  readonly value: "resource" | "region";
+  readonly value: "resource" | "region" | "address";
   /** Its name; undefined where the stored credentials don't say, which Replace key refuses. */
   readonly name: string | undefined;
   /**
@@ -425,6 +524,9 @@ const readResource = Schema.decodeUnknownOption(
 );
 const readRegion = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ region: Schema.NonEmptyString }))
+);
+const readAddress = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ address: Schema.NonEmptyString }))
 );
 
 /**
@@ -447,13 +549,24 @@ export const destinationOf = (
       const name = Option.getOrUndefined(Option.map(readRegion(stored), (read) => read.region));
       return { value: "region", name, supported: name !== undefined && isRegion(name) };
     }
+    // The key is bound to the address it was checked at, so a new key keeps it, and moving it is
+    // its own change.
+    case "openai-compatible": {
+      const name = Option.getOrUndefined(Option.map(readAddress(stored), (read) => read.address));
+      return {
+        value: "address",
+        name,
+        supported: name !== undefined && canonicalAddress(name) === name
+      };
+    }
     default:
       return undefined;
   }
 };
 
 /** Which of a provider's values a refusal is about, so the form says it under that field. */
-export type CredentialsValue = "key" | "resource" | "region" | "accessKeyId" | "secretAccessKey";
+export type CredentialsValue =
+  "key" | "resource" | "region" | "address" | "accessKeyId" | "secretAccessKey";
 /** Why credentials aren't ones their provider takes, and which value it is about. */
 export interface CredentialsProblem {
   readonly reason: "form" | "temporary";
@@ -465,7 +578,8 @@ export interface CredentialsProblem {
  * kept and as the check on connect reads them. OpenAI's, Anthropic's and OpenRouter's are a key a
  * request header can carry, read only by the provider. Azure OpenAI's name a resource as Azure
  * does, with such a key. Bedrock's are its three values, `temporary` for an access key from AWS
- * STS and `form` for anything else. Each names the first value at fault.
+ * STS and `form` for anything else. An OpenAI-compatible provider's are an address Patchy will dial
+ * (`canonicalAddress`) with such a key. Each names the first value at fault.
  */
 export const credentialsProblem = (
   provider: Provider,
@@ -494,6 +608,17 @@ export const credentialsProblem = (
       if (!/^\w{16,128}$/.test(typed.accessKeyId)) return form("accessKeyId");
       // Each value in form, the three together aren't: something beside them, read with the region.
       return /\S/.test(typed.secretAccessKey) ? form("region") : form("secretAccessKey");
+    }
+    case "openai-compatible": {
+      const typed = Option.getOrUndefined(
+        decodeOpenAiCompatibleFields(Redacted.value(credentials))
+      );
+      if (typed === undefined || canonicalAddress(typed.address) !== typed.address)
+        return form("address");
+      if (!isKey(typed.key)) return form("key");
+      return Option.isSome(readOpenAiCompatibleCredentials(credentials))
+        ? undefined
+        : form("address");
     }
   }
 };

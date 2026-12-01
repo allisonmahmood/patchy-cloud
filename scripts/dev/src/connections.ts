@@ -27,6 +27,7 @@ import {
   PostgresSource,
   PostHogSource
 } from "@patchy/integrations";
+import * as FakeModels from "@patchy/integrations/models-fake";
 import {
   ids,
   type LiveConnection,
@@ -431,11 +432,41 @@ export const modelRoleId = (scenario: Scenario, role: ModelRole) =>
   `conn_env_${scenario.company.handle}_models_${role.handle}`;
 
 /**
+ * A provider's invented credentials as its connect form would seal them: an Azure OpenAI key with
+ * an invented resource's name beside it, a Bedrock one in `us-east-1` with AWS's example access key
+ * id, an OpenAI-compatible one at the fake's gateway, and every other a key alone.
+ */
+const devCredentials = (
+  scenario: Scenario,
+  provider: Models.Provider,
+  key: string
+): Redacted.Redacted<string> => {
+  switch (provider) {
+    case "azure-openai":
+      return Models.azureCredentials({ resource: `${scenario.company.handle}-dev`, key });
+    case "bedrock":
+      return Models.bedrockCredentials({
+        region: "us-east-1",
+        accessKeyId: "AKIAIOSFODNN7EXAMPLE",
+        secretAccessKey: key
+      });
+    case "openai-compatible":
+      return Models.openAiCompatibleCredentials({
+        address: `https://${FakeModels.GATEWAY_HOST}/v1`,
+        key
+      });
+    case "openai":
+    case "anthropic":
+    case "openrouter":
+      return Redacted.make(key);
+  }
+};
+
+/**
  * Saves the scenario's providers, one `main` of each type its model roles name, with invented keys
- * sealed by the instance's own keys, an Azure OpenAI one with an invented resource's name beside
- * it, a Bedrock one in `us-east-1` with AWS's example access key id, and each role on its
- * provider, the rows the store's connect and create write. A row already
- * saved under its id is left be, so a resumed `up` changes nothing.
+ * sealed by the instance's own keys (`devCredentials`), and each role on its provider, the rows the
+ * store's connect and create write. A row already saved under its id is left be, so a resumed `up`
+ * changes nothing.
  */
 export const saveModels = Effect.fn("saveModels")(
   function* (scenario: Scenario) {
@@ -451,15 +482,7 @@ export const saveModels = Effect.fn("saveModels")(
       const key = `sk-dev-${yield* cryptography.token(24)}`;
       const sealed = yield* keys.encrypt(
         { companyId, id: providerId, integration: provider },
-        provider === "azure-openai"
-          ? Models.azureCredentials({ resource: `${scenario.company.handle}-dev`, key })
-          : provider === "bedrock"
-            ? Models.bedrockCredentials({
-                region: "us-east-1",
-                accessKeyId: "AKIAIOSFODNN7EXAMPLE",
-                secretAccessKey: key
-              })
-            : Redacted.make(key)
+        devCredentials(scenario, provider, key)
       );
       yield* sql`INSERT INTO connections
         (id, company_id, integration, handle, description, mode, status, display, credentials,

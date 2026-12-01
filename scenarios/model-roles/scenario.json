@@ -1,5 +1,5 @@
 {
-  "company": { "name": "Larkspur Support", "handle": "larkspur" },
+  "company": { "name": "Larkspur Support", "handle": "larkspur", "agentAccess": true },
   "people": [
     { "key": "ada", "name": "Ada Park", "email": "ada@larkspur.example", "role": "admin" },
     { "key": "ben", "name": "Ben Ortiz", "email": "ben@larkspur.example", "role": "member" },

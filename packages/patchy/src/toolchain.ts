@@ -40,6 +40,9 @@ export async function runToolchain(
   let refusal: LocalError | undefined;
   let importRefusal: LocalError | undefined;
   const sdkImports = new Set<string>();
+  // Each company page file's warnings about leaving the frame, as the last build read it.
+  const navigation = new Map<string, readonly string[]>();
+  const allWarnings = () => [...warnings, ...[...navigation.values()].flat()];
   const check = (name: CheckedPackage, version: string) => {
     if (satisfies(version, versions[name].accepted)) return;
     const message = `Loaded ${name} ${version} is unsupported; this release accepts ${versions[name].accepted} (tested against ${versions[name].testedAgainst}). Run: ${toolchainUpgrade(versions)}`;
@@ -112,7 +115,7 @@ export async function runToolchain(
                 (error) => {
                   importRefusal = error;
                 },
-                { graph, sdkImports }
+                { graph, sdkImports, navigation }
               )
             ]
           : []),
@@ -161,7 +164,10 @@ export async function runToolchain(
     const result = await vite.build(config);
     return {
       result,
-      warnings: [...warnings],
+      // Read after a build: a watched build fills these again each time it runs.
+      get warnings() {
+        return allWarnings();
+      },
       get sdkImports() {
         return [...sdkImports].sort();
       },
