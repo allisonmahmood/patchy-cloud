@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import baseline from "./test/fixtures/integration-wire-main.json" with { type: "json" };
+import notionBaseline from "./test/fixtures/notion-wire-76123fa8.json" with { type: "json" };
 import * as Schema from "effect/Schema";
 import { expect, it } from "@effect/vitest";
 import { registry } from "@patchy/limits/registry";
@@ -14,6 +15,7 @@ import {
 import { DevRead } from "./devRead.js";
 import { integrationWire, type WriteWire } from "./integrationWire.js";
 import { attioWire } from "./attio.js";
+import { notionWire } from "./notion.js";
 import { integrationRows, integrationWires, liveDevRows } from "./integrationWires.js";
 
 // Captured from main cae5db57, a clean checkout. Operations added since are left out, so every
@@ -77,5 +79,22 @@ integrationWire({
     revisionWrite: { ...write, revision: true },
     // @ts-expect-error the runtime's own limits bound no integration's arguments
     resultBound: { ...read, argsLimitId: "runtime.result.bytes" }
+  }
+});
+
+it("preserves every Notion input, guest input and result from #1517", () => {
+  // Each operation the baseline names still exists unchanged; an operation added since isn't in it.
+  const rows = new Map(Object.entries(notionWire.operations));
+  for (const [name, hashes] of Object.entries(notionBaseline)) {
+    const row = rows.get(name);
+    expect(row, name).toBeDefined();
+    if (row === undefined) continue;
+    for (const field of ["input", "guest", "output"] as const)
+      expect(
+        createHash("sha256")
+          .update(JSON.stringify(Schema.toJsonSchemaDocument(row[field])))
+          .digest("hex"),
+        `${name}.${field}`
+      ).toBe(hashes[field]);
   }
 });

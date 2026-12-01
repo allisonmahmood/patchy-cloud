@@ -262,7 +262,8 @@ type ProviderErrorDetails<
 
 // Keep the packed SDK independent of the host schema graph. The client error tests
 // check these literal types against the API wire tables.
-type WriteOperation = "pidgeon.write";
+type WriteOperation =
+  "pidgeon.write" | "notion.create" | "notion.update" | "notion.trash" | "notion.restore";
 type IntegrationAccessReason =
   | "read_only_action"
   | "read_only_connection"
@@ -280,6 +281,18 @@ type SharedDetails<C extends ErrorCode, D> = C extends "access_denied"
     ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | "connection_changed" }
     : D;
 
+type NotionDetails<C extends ErrorCode> = C extends "shape_mismatch"
+  ? { readonly property?: string }
+  : C extends "too_large"
+    ? { readonly property?: string; readonly dataSource?: string }
+    : C extends "not_found" | "source_unavailable"
+      ? { readonly dataSource?: string }
+      : C extends "invalid_request"
+        ? { readonly property?: string; readonly knownOptions?: readonly string[] }
+        : C extends "unknown_outcome"
+          ? { readonly rowId?: string }
+          : Readonly<Record<string, unknown>>;
+
 /**
  * A failed integration write says whether its effect may have happened. Inside the call envelope
  * that includes earlier attempts with the same draft key; a refusal before it, such as a read-only
@@ -290,7 +303,7 @@ export type ErrorDetails<
   O extends string = string
 > = O extends `models.${string}`
   ? ModelsDetails
-  : SharedDetails<C, ProviderErrorDetails<C, O>> &
+  : SharedDetails<C, O extends `notion.${string}` ? NotionDetails<C> : ProviderErrorDetails<C, O>> &
       (O extends WriteOperation
         ? { readonly applied: false | "unknown" }
         : { readonly applied?: false | "unknown" });

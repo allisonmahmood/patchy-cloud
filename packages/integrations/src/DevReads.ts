@@ -1,17 +1,17 @@
 /**
  * The instance's door for `patchy dev` reads of integrations that read the real connection in
- * development (ADR-0013): PostHog's queries, Pidgeon's reads, Attio's, IMAP's and GitHub's. A
- * machine token is the only authority: its current person, company and machine decide every call,
- * and are checked again once a read holds its slot. The repo's manifest only routed the call here;
- * the connection it names must be the company's. Writes never come here: `patchy dev` simulates
- * them.
+ * development (ADR-0013): PostHog's queries, Pidgeon's reads, Notion's, Attio's, IMAP's and
+ * GitHub's. A machine token is the only authority: its current person, company and machine decide
+ * every call, and are checked again once a read holds its slot. The repo's manifest only routed the
+ * call here; the connection it names must be the company's. Writes never come here: `patchy dev`
+ * simulates them.
  *
  * The runtime's bounds hold: each operation's argument and result sizes, the integration deadline,
- * the project's, address's, workspace's, mailbox's or installation's slots shared with published
- * patches, and draining. A per-person limit keys on no patch, so naming patches can't widen it.
- * Every call with a valid token and envelope is logged as a machine call with no patch or version,
- * refusals included. Published runtime calls still refuse bearer tokens; this door shares none of
- * their admission.
+ * the project's, address's, bot's, workspace's, mailbox's or installation's slots shared with
+ * published patches, and draining. A per-person limit keys on no patch, so naming patches can't
+ * widen it. Every call with a valid token and envelope is logged as a machine call with no patch or
+ * version, refusals included. Published runtime calls still refuse bearer tokens; this door shares
+ * none of their admission.
  */
 import {
   CurrentIdentity,
@@ -46,6 +46,8 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as Access from "./Access.js";
+import * as NotionOperations from "./notion/Operations.js";
+import * as NotionSource from "./notion/Source.js";
 import * as AttioOperations from "./attio/Operations.js";
 import * as AttioSource from "./attio/Source.js";
 import * as ImapOperations from "./imap/Operations.js";
@@ -74,6 +76,7 @@ export class KeyRefused extends Schema.TaggedError<KeyRefused>()("DevReadKeyRefu
 const live = new Set<string>(liveDevOperations);
 const runners: {
   readonly [Op in DevReadRequest["op"]]: DevRead<
+    | NotionSource.Source
     | PostHogSource.Source
     | PidgeonSource.Source
     | AttioSource.Source
@@ -82,6 +85,7 @@ const runners: {
     | Cryptography.Cryptography
   >;
 } = {
+  ...NotionOperations.devReads,
   ...PostHogOperations.devReads,
   ...PidgeonOperations.devReads,
   ...AttioOperations.devReads,
@@ -114,6 +118,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
     const tokens = yield* MachineTokens.MachineTokens;
     const connections = yield* ConnectionStore.ConnectionStore;
     const wide = yield* Effect.serviceOption(WideEvents.WideEvents);
+    const notionSource = yield* NotionSource.Source;
     const posthogSource = yield* PostHogSource.Source;
     const pidgeonSource = yield* PidgeonSource.Source;
     const attioSource = yield* AttioSource.Source;
@@ -194,6 +199,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
           ) => Effect.Effect<
             A,
             Runtime.RuntimeError | KeyRefused,
+            | NotionSource.Source
             | PostHogSource.Source
             | PidgeonSource.Source
             | AttioSource.Source
@@ -320,6 +326,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             recheck: caller("refuse")
           })
           .pipe(
+            Effect.provideService(NotionSource.Source, notionSource),
             Effect.provideService(PostHogSource.Source, posthogSource),
             Effect.provideService(PidgeonSource.Source, pidgeonSource),
             Effect.provideService(AttioSource.Source, attioSource),

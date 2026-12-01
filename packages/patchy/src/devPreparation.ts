@@ -33,8 +33,8 @@ export type Prepared = typeof Prepared.Type;
 
 /**
  * Whether dev reaches a declared connection through the instance, and so needs this machine's key
- * (ADR-0013): PostHog's, Pidgeon's, Attio's, IMAP's and GitHub's have no fixture, and a model
- * role's calls are made for real.
+ * (ADR-0013): PostHog's, Pidgeon's, Attio's, IMAP's, GitHub's and Notion's have no fixture, and a
+ * model role's calls are made for real.
  */
 export const readsLive = (metadata: Prepared["metadata"]) =>
   Object.keys(metadata.models).length +
@@ -42,7 +42,8 @@ export const readsLive = (metadata: Prepared["metadata"]) =>
     Object.keys(metadata.pidgeon).length +
     Object.keys(metadata.attio).length +
     Object.keys(metadata.imap).length +
-    Object.keys(metadata.github).length >
+    Object.keys(metadata.github).length +
+    Object.keys(metadata.notion).length >
   0;
 
 export class FixtureMissing extends Schema.TaggedError<FixtureMissing>()("DevFixtureMissing", {
@@ -99,16 +100,12 @@ export const prepare = Effect.fn("DevPreparation.prepare")(function* (
         const refused = lowerTierUses(unresolved);
         if (refused !== undefined) return yield* refused;
         for (const [alias, declaration] of Object.entries(unresolved.uses)) {
-          // PostHog, Pidgeon, Attio, IMAP and GitHub have no fixture: dev reads the real
+          // PostHog, Pidgeon, Attio, IMAP, GitHub and Notion have no fixture: dev reads the real
           // connection. A model role has none either: dev calls the real role.
           if (
-            declaration.kind === "members" ||
-            declaration.kind === "models" ||
-            declaration.kind === "posthog" ||
-            declaration.kind === "pidgeon" ||
-            declaration.kind === "attio" ||
-            declaration.kind === "imap" ||
-            declaration.kind === "github"
+            declaration.kind !== "postgres" &&
+            declaration.kind !== "sharedTable" &&
+            declaration.kind !== "sharedStore"
           )
             continue;
           const relative =
@@ -147,14 +144,10 @@ export const prepare = Effect.fn("DevPreparation.prepare")(function* (
         });
         const metadata = generated.metadata;
         if (
-          Object.keys(metadata.postgres).length +
-            Object.keys(metadata.posthog).length +
-            Object.keys(metadata.pidgeon).length +
-            Object.keys(metadata.attio).length +
-            Object.keys(metadata.imap).length +
-            Object.keys(metadata.github).length +
-            Object.keys(metadata.models).length +
-            Object.keys(metadata.shared).length !==
+          Object.values(metadata).reduce(
+            (count, entries) => count + Object.keys(entries).length,
+            0
+          ) !==
           Object.values(manifest.uses).filter((declaration) => declaration.kind !== "members")
             .length
         )
@@ -164,41 +157,16 @@ export const prepare = Effect.fn("DevPreparation.prepare")(function* (
         for (const [alias, declaration] of Object.entries(manifest.uses)) {
           if (declaration.kind === "members") continue;
           const actual =
-            declaration.kind === "postgres"
-              ? metadata.postgres[alias]?.declaration
-              : declaration.kind === "posthog"
-                ? metadata.posthog[alias]?.declaration
-                : declaration.kind === "pidgeon"
-                  ? metadata.pidgeon[alias]?.declaration
-                  : declaration.kind === "attio"
-                    ? metadata.attio[alias]?.declaration
-                    : declaration.kind === "imap"
-                      ? metadata.imap[alias]?.declaration
-                      : declaration.kind === "github"
-                        ? metadata.github[alias]?.declaration
-                        : declaration.kind === "models"
-                          ? metadata.models[alias]?.declaration
-                          : metadata.shared[alias]?.declaration;
+            "handle" in declaration
+              ? metadata[declaration.kind][alias]?.declaration
+              : metadata.shared[alias]?.declaration;
           if (
             actual === undefined ||
             actual.kind !== declaration.kind ||
             actual.id !== declaration.id ||
             actual.revision !== declaration.revision ||
-            ((actual.kind === "postgres" ||
-              actual.kind === "posthog" ||
-              actual.kind === "pidgeon" ||
-              actual.kind === "attio" ||
-              actual.kind === "imap" ||
-              actual.kind === "github" ||
-              actual.kind === "models") &&
-              (declaration.kind === "postgres" ||
-                declaration.kind === "posthog" ||
-                declaration.kind === "pidgeon" ||
-                declaration.kind === "attio" ||
-                declaration.kind === "imap" ||
-                declaration.kind === "github" ||
-                declaration.kind === "models") &&
-              actual.handle !== declaration.handle) ||
+            ("handle" in declaration &&
+              (!("handle" in actual) || actual.handle !== declaration.handle)) ||
             (actual.kind === "sharedTable" &&
               declaration.kind === "sharedTable" &&
               (actual.patchId !== declaration.patchId || actual.table !== declaration.table)) ||

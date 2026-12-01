@@ -65,6 +65,7 @@ const prepared: Prepared = {
     imap: {},
     github: {},
     models: {},
+    notion: {},
     shared: {}
   }
 };
@@ -167,6 +168,7 @@ it.live(
             imap: {},
             github: {},
             models: {},
+            notion: {},
             shared: {
               contacts: {
                 declaration: shared,
@@ -384,6 +386,7 @@ it.live(
             imap: {},
             github: {},
             models: {},
+            notion: {},
             posthog: {
               analytics: {
                 declaration,
@@ -524,7 +527,7 @@ it.live(
         handle: "support",
         revision: 1
       };
-      const simulated: PidgeonDev.Simulated[] = [];
+      const simulated: Array<PidgeonDev.Simulated> = [];
       const resources = yield* DevResources.prepare(
         {
           ...prepared,
@@ -537,6 +540,7 @@ it.live(
             imap: {},
             github: {},
             models: {},
+            notion: {},
             pidgeon: {
               support: {
                 declaration,
@@ -729,6 +733,7 @@ it.live(
             imap: {},
             github: {},
             models: {},
+            notion: {},
             pidgeon: {},
             attio: {
               crm: {

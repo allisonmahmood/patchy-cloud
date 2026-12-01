@@ -8,6 +8,7 @@ import { extractHandlerDescriptors, foldAgentArea } from "./handlerDescriptors.j
 import { InvalidManifestError } from "./invalidManifestError.js";
 import { createPidgeonClient } from "./pidgeon.js";
 import { createAttioClient } from "./attio.js";
+import { createNotionClient } from "./notion.js";
 import { createImapClient } from "./imap.js";
 import { createGithubClient } from "./github.js";
 import { createModelScheduler, createModelsClient } from "./models.js";
@@ -361,7 +362,8 @@ export function createGuest(
   attio: readonly string[] = [],
   imap: readonly string[] = [],
   github: readonly string[] = [],
-  models: Readonly<Record<string, "decision" | "text">> = {}
+  models: Readonly<Record<string, "decision" | "text">> = {},
+  notion: readonly string[] = []
 ) {
   let handlers: ReturnType<typeof dispatch>;
   try {
@@ -510,7 +512,9 @@ export function createGuest(
                         ? createImapClient(connection, call)
                         : github.includes(connection)
                           ? createGithubClient(connection, call)
-                          : connectionClient(call, connection, invalidRequest)
+                          : notion.includes(connection)
+                            ? createNotionClient(connection, call)
+                            : connectionClient(call, connection, invalidRequest)
               ),
               run: names((module) =>
                 names(

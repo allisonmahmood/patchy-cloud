@@ -60,7 +60,7 @@ const inspectedChanges = Effect.fn("test.inspectedChanges")(function* (root: str
   const next = yield* watch(
     root,
     toolchain,
-    { sharedStores: [], pidgeon: [], attio: [], imap: [], github: [], models: {} },
+    { sharedStores: [], pidgeon: [], attio: [], imap: [], github: [], models: {}, notion: [] },
     tables
   );
   const observed = next.pipe(
@@ -313,7 +313,8 @@ it.live(
           attio: [],
           imap: [],
           github: [],
-          models: {}
+          models: {},
+          notion: []
         })
       );
       assert.deepInclude(yield* Inspection.inspect(published.server).pipe(Effect.flip), {
@@ -381,7 +382,8 @@ it.live(
           attio: [],
           imap: [],
           github: [],
-          models: {}
+          models: {},
+          notion: []
         })
       );
       assert.deepStrictEqual(built.agentTools, { count: "__proto__", read: "leads" });
@@ -494,7 +496,8 @@ export const read = query({ args: {}, result: t.json(), handler: () => optionalM
             attio: [],
             imap: [],
             github: [],
-            models: {}
+            models: {},
+            notion: []
           }),
         catch: (cause) => cause
       });
@@ -510,5 +513,79 @@ export const read = query({ args: {}, result: t.json(), handler: () => optionalM
         result: { kind: "json" }
       });
     }).pipe(Effect.scoped, Effect.provide([NodeServices.layer, DirectoryWatch.layer])),
+  30_000
+);
+
+it.effect(
+  "builds a guest with Notion and Models aliases in their correct positions",
+  () =>
+    Effect.gen(function* () {
+      const { root, fs, path } = yield* repo;
+      yield* fs.makeDirectory(path.join(root, "server"));
+      yield* save(
+        path.join(root, "server/check.ts"),
+        `
+import { action, t } from "patchy/server";
+export const run = action({ args: {}, result: t.json(), handler: async ctx => ({
+  row: await ctx.connections.tasks.Tasks.get("20000000-0000-4000-8000-000000000001"),
+  model: typeof ctx.connections.triage.decide
+}) });`
+      );
+      const built = yield* Effect.tryPromise(() =>
+        buildServer(root, ["check"], [], toolchain, {
+          sharedStores: [],
+          pidgeon: [],
+          attio: [],
+          imap: [],
+          github: [],
+          models: { triage: "decision" },
+          notion: ["tasks"]
+        })
+      );
+      const module = yield* Effect.promise(
+        () => import(`data:text/javascript;base64,${Buffer.from(built.server).toString("base64")}`)
+      );
+      const calls: unknown[] = [];
+      const response = yield* Effect.promise<Response>(() =>
+        module.default.fetch(
+          new Request("https://guest/invoke", {
+            method: "POST",
+            body: JSON.stringify({
+              wire: 1,
+              type: "invoke",
+              handler: "check.run",
+              args: {},
+              viewer: {
+                user: { id: "usr_test", name: "Reader", email: "reader@example.test" },
+                company: { id: "com_test", name: "Example", handle: "example" },
+                admin: false
+              }
+            })
+          }),
+          undefined,
+          {
+            props: {
+              invocationId: "inv_test",
+              callbacks: {
+                call: async (request: unknown) => {
+                  calls.push(request);
+                  return { ok: true, value: null };
+                }
+              }
+            }
+          }
+        )
+      );
+      assert.deepEqual(yield* Effect.promise(() => response.json()), {
+        ok: true,
+        value: { row: null, model: "function" }
+      });
+      assert.deepEqual(calls, [
+        {
+          op: "notion.getRow",
+          args: { connection: "tasks", source: "Tasks", id: "20000000-0000-4000-8000-000000000001" }
+        }
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   30_000
 );

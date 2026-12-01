@@ -737,6 +737,7 @@ export const generateProjectResponse = (
       imap,
       github: {},
       models,
+      notion: {},
       shared: sharedMetadata
     },
     uses

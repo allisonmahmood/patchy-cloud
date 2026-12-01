@@ -1,3 +1,4 @@
+import * as NotionSource from "../../integrations/src/notion/Source.js";
 import { readFileSync } from "node:fs";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -92,6 +93,7 @@ const sources = Layer.mergeAll(
   ),
   PostHogSource.layer,
   AttioSource.layer,
+  NotionSource.layer,
   ImapTest.offline,
   GithubTest.unconfigured
 ).pipe(Layer.provideMerge(keys));

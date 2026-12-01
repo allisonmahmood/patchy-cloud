@@ -75,6 +75,7 @@ const changeSchema = Schema.Union([
       Schema.Struct({ kind: Schema.Literal("attio"), handle: Schema.String }),
       Schema.Struct({ kind: Schema.Literal("imap"), handle: Schema.String }),
       Schema.Struct({ kind: Schema.Literal("github"), handle: Schema.String }),
+      Schema.Struct({ kind: Schema.Literal("notion"), handle: Schema.String }),
       Schema.Struct({ kind: Schema.Literal("models"), handle: Schema.String }),
       Schema.Struct({
         kind: Schema.Literal("sharedTable"),
@@ -156,6 +157,7 @@ const connectionKinds = [
   "attio",
   "imap",
   "github",
+  "notion",
   "models"
 ] as const;
 const connectionNouns: { readonly [K in (typeof connectionKinds)[number]]: string } = {
@@ -165,6 +167,7 @@ const connectionNouns: { readonly [K in (typeof connectionKinds)[number]]: strin
   attio: "Attio connection",
   imap: "Email (IMAP) connection",
   github: "GitHub connection",
+  notion: "Notion connection",
   models: "model role"
 };
 
@@ -698,26 +701,19 @@ export const generate = Effect.fn("Project.generate")(function* (
     removedKind &&
     !Object.values(manifest.uses).some((declaration) => declaration.kind === removedKind)
   ) {
-    const skill =
-      removedKind === "postgres"
-        ? "patchy-postgres"
-        : removedKind === "posthog"
-          ? "patchy-posthog"
-          : removedKind === "pidgeon"
-            ? "patchy-pidgeon"
-            : removedKind === "attio"
-              ? "patchy-attio"
-              : removedKind === "imap"
-                ? "patchy-imap"
-                : removedKind === "github"
-                  ? "patchy-github"
-                  : removedKind === "models"
-                    ? "patchy-models"
-                    : removedKind === "members"
-                      ? "patchy-members"
-                      : removedKind === "sharedStore"
-                        ? "patchy-shared-stores"
-                        : "patchy-shared-tables";
+    const skill = {
+      postgres: "patchy-postgres",
+      posthog: "patchy-posthog",
+      pidgeon: "patchy-pidgeon",
+      attio: "patchy-attio",
+      imap: "patchy-imap",
+      github: "patchy-github",
+      notion: "patchy-notion",
+      models: "patchy-models",
+      members: "patchy-members",
+      sharedStore: "patchy-shared-stores",
+      sharedTable: "patchy-shared-tables"
+    }[removedKind];
     if (skills.includes(skill)) removedSkills.push(skill);
     skills = skills.filter((name) => name !== skill);
   }
@@ -1011,6 +1007,9 @@ export const add = Effect.fn("Project.add")(function* (
     });
   const client = yield* Api.client(token);
   const instance = yield* Instance.Instance;
+  const kind = connectionKinds.find(
+    (name) => integration === name || integration.startsWith(`${name}/`)
+  );
   let declaration: Declaration;
   let defaultAlias: string;
   if (integration === "members") {
@@ -1020,12 +1019,7 @@ export const add = Effect.fn("Project.add")(function* (
       });
     declaration = { kind: "members" };
     defaultAlias = "members";
-  } else if (
-    connectionKinds.some((kind) => integration === kind || integration.startsWith(`${kind}/`))
-  ) {
-    const kind =
-      connectionKinds.find((name) => integration === name || integration.startsWith(`${name}/`)) ??
-      "postgres";
+  } else if (kind) {
     const noun = connectionNouns[kind];
     if (Option.isSome(target))
       return yield* new LocalError({ message: `Use patchy add ${kind}/<handle> [--as <alias>].` });
@@ -1115,7 +1109,7 @@ export const add = Effect.fn("Project.add")(function* (
   } else
     return yield* new LocalError({
       message:
-        "Use patchy add members, patchy add postgres/<handle>, patchy add posthog/<handle>, patchy add pidgeon/<handle>, patchy add attio/<handle>, patchy add imap/<handle>, patchy add github/<handle>, patchy add shared-table <patchId>/<table>, or patchy add shared-store <patchId>/<store>."
+        "Use patchy add members, patchy add postgres/<handle>, patchy add posthog/<handle>, patchy add pidgeon/<handle>, patchy add attio/<handle>, patchy add imap/<handle>, patchy add github/<handle>, patchy add notion/<handle>, patchy add shared-table <patchId>/<table>, or patchy add shared-store <patchId>/<store>."
     });
   const alias = Option.getOrElse(as, () => defaultAlias);
   yield* refresh(cwd, token, { kind: "add", alias, declaration });

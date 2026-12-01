@@ -2,7 +2,7 @@
 
 The [foundation map](https://github.com/allisonmahmood/patchy-cloud/issues/5), [auth map](https://github.com/allisonmahmood/patchy-cloud/issues/112), [SDK map](https://github.com/allisonmahmood/patchy-cloud/issues/164), [portal map](https://github.com/allisonmahmood/patchy-cloud/issues/230), [tier 2 map](https://github.com/allisonmahmood/patchy-cloud/issues/294) and [Patchy MCP map](https://github.com/allisonmahmood/patchy-cloud/issues/730) record the decisions. The tier 2 spec is [#384](https://github.com/allisonmahmood/patchy-cloud/issues/384). Each `GLOSSARY.md` defines its context's terms; this file describes the product.
 
-Built and live at [cloud.patchyhq.com](https://cloud.patchyhq.com): tier 1 pages that run in a sandboxed browser frame, tier 2 tools with hosted query, mutation and action handlers, and [Patchy MCP](#patchy-mcp), through which people's own agents use tier 2 patches. A single HTML file publishes as a tier 1 page; tiers 1 and 2 publish from a repo. Repos have code-first config, a generated typed client, release-bound project skills and a local PGlite dev loop with fixtures. Publish is replay-safe and provisions patch-owned tables and file stores additively into a database per company. Tier 1 reaches only its own patch: its tables and files through the shell broker as the viewer, the viewer's identity and routing. Tier 2 pages call handlers that enforce the patch's rules, and those handlers also reach other patches' tables and stores, read-only and shared unless their patch opts them out, the member directory and company Postgres, PostHog, Pidgeon and Attio connections. Both tiers support live queries.
+Built and live at [cloud.patchyhq.com](https://cloud.patchyhq.com): tier 1 pages that run in a sandboxed browser frame, tier 2 tools with hosted query, mutation and action handlers, and [Patchy MCP](#patchy-mcp), through which people's own agents use tier 2 patches. A single HTML file publishes as a tier 1 page; tiers 1 and 2 publish from a repo. Repos have code-first config, a generated typed client, release-bound project skills and a local PGlite dev loop with fixtures. Publish is replay-safe and provisions patch-owned tables and file stores additively into a database per company. Tier 1 reaches only its own patch: its tables and files through the shell broker as the viewer, the viewer's identity and routing. Tier 2 pages call handlers that enforce the patch's rules, and those handlers also reach other patches' tables and stores, read-only and shared unless their patch opts them out, the member directory and company Postgres, PostHog, Pidgeon, Attio and Notion connections. Both tiers support live queries.
 
 Signed-in members find company patches at `/` and open their cards at `/patches/<name>`. Owners manage descriptions, sharing, served versions and the lifecycle from the portal or CLI. Patches stay live or retired indefinitely; deletion starts a 30-day recovery window. Off addresses show colleagues an actor-stamped notice and a route to restore. Admins can manage and reassign every company patch in the portal, but opening its content takes being in its audience, and publishing takes becoming its owner. An owner who can no longer open their own patch sees that and how to recover; admins see the patch under Needs attention and can reassign it to an active person who can open it. Deactivation and reactivation offer patch selections with dependant and source warnings, committed together with the user's access change.
 
@@ -95,7 +95,7 @@ Ownership: a patch belongs to a **user** in a company. The user holds a machine 
 
 ### Versions and publishing
 
-**Publish** creates an immutable **version** and moves the patch's served-version pointer. The working copy stays local; the cloud has no unpublished patch. File publishing sends a tier 1 manifest with no `sdkImports` and one self-contained HTML bundle of at most 10 MiB, checked by the CLI as a repo's built page is. Each version records its tier, release, manifest version, server-stamped wire version and schema revision. The API accepts tier 1 with its own tables and stores, and tier 2, which may also declare shared tables, shared stores, the member directory and resolved Postgres, PostHog, Pidgeon and Attio connections, on dev/test instances or production hosts configured with the ECS fleet. A tier 1 manifest that declares `uses` is `tier_mismatch`, and so is a tier 0 manifest from an older CLI. Pages run in the sandbox. Tier 2 also stores an inspected server module. A version may also keep a **repo snapshot**, the files of the patch repo it was published from, up to 2,000 files and 10 MiB. Any member who can open the patch reads the current version's snapshot, or a numbered version's, through `GET /api/patches/:patchRef/repo`; a page published from one HTML file reads back as that file. Publishing stays the owner's, and public sharing never exposes a snapshot. A snapshot goes with its version, so the deletion sweep reclaims it with the patch. Higher tiers are refused. File-mode updates to a patch with cumulative inventory are `has_primitives` and must use its repo. Rollback changes the served pointer without creating a version or changing data, as described under [Updating, retiring, deleting](#updating-retiring-deleting).
+**Publish** creates an immutable **version** and moves the patch's served-version pointer. The working copy stays local; the cloud has no unpublished patch. File publishing sends a tier 1 manifest with no `sdkImports` and one self-contained HTML bundle of at most 10 MiB, checked by the CLI as a repo's built page is. Each version records its tier, release, manifest version, server-stamped wire version and schema revision. The API accepts tier 1 with its own tables and stores, and tier 2, which may also declare shared tables, shared stores, the member directory and resolved Postgres, PostHog, Pidgeon, Attio and Notion connections, on dev/test instances or production hosts configured with the ECS fleet. A tier 1 manifest that declares `uses` is `tier_mismatch`, and so is a tier 0 manifest from an older CLI. Pages run in the sandbox. Tier 2 also stores an inspected server module. A version may also keep a **repo snapshot**, the files of the patch repo it was published from, up to 2,000 files and 10 MiB. Any member who can open the patch reads the current version's snapshot, or a numbered version's, through `GET /api/patches/:patchRef/repo`; a page published from one HTML file reads back as that file. Publishing stays the owner's, and public sharing never exposes a snapshot. A snapshot goes with its version, so the deletion sweep reclaims it with the patch. Higher tiers are refused. File-mode updates to a patch with cumulative inventory are `has_primitives` and must use its repo. Rollback changes the served pointer without creating a version or changing data, as described under [Updating, retiring, deleting](#updating-retiring-deleting).
 
 Repo publishes send the repo with the bundle, so each version keeps its repo snapshot: every file except what `.gitignore` excludes and what Patchy regenerates, and never `.git`, `node_modules`, local state or `.env` files. The CLI refuses a repo over the snapshot limits before building, naming its largest top-level entries, and warns as it nears them; `patchy publish --dry-run` checks the release, TypeScript, version, description and repo snapshot without building or sending, listing what a version would keep; publish still runs the build. `patchy pull <patch>` copies the served version's snapshot, or `--version`, into a new folder and refreshes it, so a colleague, an admin who reassigned the patch, or the owner on a new machine has a repo where `patchy dev` runs. A pull by anyone but the owner says who publishes it. `patchy list <patch>` says whether the served version has anything to pull. Versions published before snapshots, and hand-made requests without one, have nothing to pull; their owner keeps one by publishing again. A repo publish names the version its copy came from, and the instance refuses it as `behind` when a newer version exists, naming who published it, so an old copy never silently replaces newer work; `--allow-behind` publishes over it deliberately. A repo bound before `patchy.json` recorded versions has none to name, so the CLI refuses it until one `--allow-behind` publish records one.
 
@@ -765,7 +765,7 @@ Personal-connection credentials and the takedown of owner-only patches wait for 
 
 ### Integrations and connections
 
-Patchy ships the **integration** — today Postgres, PostHog, Pidgeon, Attio, Email (IMAP) and GitHub — as a company-scoped capability. A **connection** is the live, credentialed instance an admin connects for their company. Patches declare connections, not an integration in the abstract, and never receive their credentials. Personal connections are a future extension of this model; the implemented connect flow and its limits are spelled out under [Integrations](#integrations).
+Patchy ships the **integration** — today Postgres, PostHog, Pidgeon, Attio, Email (IMAP), GitHub and Notion — as a company-scoped capability. A **connection** is the live, credentialed instance an admin connects for their company. Patches declare connections, not an integration in the abstract, and never receive their credentials. Personal connections are a future extension of this model; the implemented connect flow and its limits are spelled out under [Integrations](#integrations).
 
 **Integrations**, at `/settings/integrations`, is one table of the company's connections across
 integrations: each row is titled with the name agents type (`postgres/warehouse`) beside its
@@ -1231,6 +1231,7 @@ PostHog connections read one PostHog Cloud project through named HogQL queries.
 Company Pidgeon connections connect one inbox with a key an admin made in
 Pidgeon, which Patchy keeps patches to, and patches read and send from it. Company Attio connections read one CRM
 workspace through a read-only key: its records, list entries and members.
+Company Notion connections read shared rows and pages and, when enabled, create, update, trash and restore database rows.
 Company Email (IMAP) connections log in to one mailbox with its password, and
 patches read its folders and messages without ever changing it. Company GitHub
 connections hold repositories on one GitHub account through Patchy's GitHub App,
@@ -1241,7 +1242,7 @@ Amazon Bedrock or OpenRouter and makes model roles on it, which patches' actions
 ask to decide or to write. Other integrations and personal connections remain
 planned.
 
-An **integration** is a capability Patchy builds and maintains, the same for every company. Postgres was the first, PostHog the second, Pidgeon the third, the first that can write, Attio the fourth, Email (IMAP) the fifth, GitHub the sixth and Models, behind its switch, the seventh; Salesforce and Gmail are examples of future integrations, not offered connections. A **connection** is the live, credentialed instance of an integration. That distinction was drawn with [Companies](#integrations-and-connections); this section is the layer itself — how a connection comes to exist, how a patch declares and uses one, and what patch code is actually handed.
+An **integration** is a capability Patchy builds and maintains, the same for every company. Postgres was the first, PostHog the second, Pidgeon the third, the first that can write, Attio the fourth, Email (IMAP) the fifth, GitHub the sixth, Models, behind its switch, the seventh and Notion the eighth; Salesforce and Gmail are examples of future integrations, not offered connections. A **connection** is the live, credentialed instance of an integration. That distinction was drawn with [Companies](#integrations-and-connections); this section is the layer itself — how a connection comes to exist, how a patch declares and uses one, and what patch code is actually handed.
 
 Integrations sit inside the **primitive** model. **Patch-scoped** primitives — the patch's own tables and file stores — are defined in config and provisioned with the patch. **Company-scoped** primitives — connections and the database those tables live in — are shared infrastructure, never owned by a consuming patch. A table remains patch-owned wherever it physically lives. Connections and shared tables are declared dependencies; omitting a definition does not delete its provisioned resources.
 
@@ -1492,6 +1493,88 @@ email fails `source_rate_limited` with `limit: "budget"`, and nothing is sent.
 The connection page shows today's count. Recent calls name each send's subject
 and recipients, each reply's message and CC, each triage's status or label and
 each read's ids, never a body or search text.
+
+### Connecting Notion
+
+A company admin connects a workspace-owned internal connection under Settings → Integrations.
+Patchy checks the token's workspace and bot identity before discovering data sources and
+saving the encrypted credential. It refuses personal access tokens and public connections'
+tokens, which act for one person.
+
+Share each database directly in Notion. The Overview shows the data sources and properties the
+connection discovered, including status options and relation targets in its metadata, and
+names the properties it left out: formulas, rollups and other unsupported types. Notion hides
+a relation from the connection entirely while its target database isn't shared with it, so
+discovery can't list that one; sharing the target and refreshing brings it back. Search
+can take time to find newly shared databases. Refresh creates a new schema revision, and a
+replacement token must belong to the same workspace. The access setting is Read or Read and
+write. Changing it creates a new revision with the same token.
+
+A builder runs `patchy add notion/<handle>` in a tier 2 repo to add the typed client and
+schema context. Actions use the connection through `ctx.connections`.
+
+### Reading Notion
+
+Notion is read from tier 2 actions only, through `ctx.connections`; queries, mutations and
+tier 1 pages can't reach it. A data source's `list` returns a page of rows and Notion's own
+cursor, which goes back as `start_cursor` unchanged. Notion doesn't check that a cursor
+belongs to the list it is sent with: one from another list is accepted and continues from
+wherever it pointed, so a patch passes a cursor back only with the arguments that returned
+it. Filter, order and selection names come from the generated client, and
+Patchy checks them against the version's snapshot, then sends them by property id, so renames
+keep working. Nothing else is sent before the query: a property deleted or retyped in Notion
+fails `shape_mismatch` naming it when the rows come back without it, or Notion's own
+`invalid_request` when a filter, order or selection names it; a data source no longer shared
+fails `not_found` naming it, and a list past Notion's 10,000th row fails `offset_exhausted`.
+People, relations and mentions Notion cuts at 25 are read whole, within the call's
+`notion.response.bytes` and its deadline, three rows at a time and in order: a page whose values
+take longer, or more bytes, than the call has left ends at the rows read whole, and Notion is
+asked again for just those rows so its cursor continues right after them; the call keeps the
+time and bytes for that before it reads any value whole. A page with nothing cut is one request.
+A first row that can't be read whole fails `too_large` naming the property, a page Notion can't
+say where it ended in time fails `too_large` naming the data source, and rows that moved while a
+page was read fail `source_unavailable`, so a page is never cut short without its cursor saying
+where it ended. Notion hides a relation's rows once its target database is no longer
+shared with the connection: where it says the relation holds rows and shows none, the row
+fails `not_found` naming the target's data source, never an empty list a patch could write
+back.
+
+Use `get(id)` for a single row. It returns null when the row is missing, unshared,
+or belongs to another data source. `pages.markdown(id)` preserves unsupported block
+markers and reports truncation. Use `search` to find shared pages and data sources
+by title, and `people.list` to get ids, names, and types for an assignee picker.
+
+The same reads run through the instance during `patchy dev`. The host keeps the Notion token
+and, once a call holds one of its bot's slots, checks the caller and that the connection is
+still connected before calling Notion. Recent calls name the data source, the property names
+and the ids a call named, never a filter value, search text, row value or page text.
+
+### Writing Notion rows
+
+On a Read and write connection, each data source's client also has `create`, `update`,
+`trash` and `restore`, from tier 2 actions that aren't read-only; a Read connection's client
+has none, and the host refuses one forced past its types. The host checks the connection's
+access once more right before sending, so a connection changed to Read stops writing at
+once. A write sets each property it names whole, by property id, and select, multi-select
+and status values only to options the version's snapshot knows, by option id, so Notion never
+makes an option out of a typo; any other name is refused naming the known options, with
+nothing sent. Notion's own limits on a value are checked before sending. `update`, `trash`
+and `restore` first read the row and refuse one of another data source, so no other page
+shared with the connection can be changed through a data source; a write that sets a
+relation first checks its target is still shared, since Notion answers an unshared one's
+relations as empty.
+
+Writes answer the row's id, never a re-read row. Notion has no idempotency keys, so Patchy
+never retries one: a write whose answer is lost, or that gets a 5xx other than 529 or a 2xx
+Patchy can't read, fails `unknown_outcome`, naming the row when Notion's 503 does, and the
+skill says to read before writing again. A 409 changed nothing and fails `write_conflict`. A
+write is an ordinary Notion edit by the connection: it notifies people and runs the database's
+automations and the workspace's webhooks. There's no write budget. Recent calls name a write's
+data source, the row it named and the property names it set, never a value.
+
+`patchy dev` simulates writes: checked as the host would, a create answered with an id
+starting `dev_`, each named in dev's output, and nothing reaches the instance or Notion, so
+later reads don't show them.
 
 ### Connecting Attio
 
@@ -2267,11 +2350,11 @@ Each integration chooses its **dev binding**
 fixtures or a fake, never live source rows or production credentials. An
 integration whose fixtures wouldn't resemble production reads the real connection
 in dev instead, and its connect page's Once connected says so; writes never run live in dev.
-Postgres keeps fixtures; PostHog, Pidgeon and Attio read live, and a model role's
+Postgres keeps fixtures; PostHog, Pidgeon, Attio and Notion read live, and a model role's
 calls are real, as [Calling models](#calling-models) says.
 
-**Dev reads.** PostHog, Pidgeon and Attio have no fixture. `patchy dev` sends each
-PostHog query, each Pidgeon read and each Attio read to the instance as the machine token's
+**Dev reads.** PostHog, Pidgeon, Attio and Notion have no fixture. `patchy dev` sends
+these reads to the instance as the machine token's
 person, for either local viewer; the instance runs it with the connection's own
 key, which never leaves it. The instance takes the company, person and machine
 from the token on every call, and again after any wait for one of the project's,
@@ -2280,7 +2363,7 @@ only routes the call: it must name a connected connection of the token's company
 Only reads the integration opts into run this way, under the runtime's argument
 and result bounds, its deadline, draining and a per-person rate limit across
 integrations. A Pidgeon dev read checks what comes back against the inbox and
-keeps held mail empty, as a published read does. An Attio dev read carries the
+keeps held mail empty, as a published read does. An Attio or Notion dev read carries the
 revision the repo was generated from, and the instance decodes by that snapshot of
 that connection, so a client generated before a Refresh reads as generated; a
 revision of another connection isn't found. Each read, refused or not, is a
@@ -2364,7 +2447,7 @@ Agent tools are for agents only. They are reached through Patchy MCP and `patchy
 
 To give agents a handler the page already uses, re-export it: `export { listDeals } from "../server/deals.js"` makes it `deals.listDeals` for the page and the tool `listDeals` for agents, with one contract; as a tool it must be described, and its `ctx.agent` is null when the page calls it. A tool of its own can hold agents to rules the page doesn't have, such as requiring fields the page leaves optional, with the shared logic in a helper both call; its schema then tells the agent the fields are required, and a call missing one is refused before the handler runs. Calls an agent's action makes through `ctx.run` see the same `ctx.agent`.
 
-**Reads and changes.** An agent tool is a **read** when it is a query or a **read-only action**, and a **change** otherwise. `action({ readOnly: true, description, args, result, handler })` declares a read-only action. The literal flag gives its handler a `ReadOnlyActionContext`: `viewer`, `log`, `agent`, declared member reads, table `get`, `getMany` and `list`, shared reads, file `list`, `stat` and `get`, connections, and `ctx.run` for queries only, so a table or file write is a type error; connections keep their full types. Patchy enforces it too: the descriptor carries `readOnly: true` (its wire `kind` stays `action`), the host-issued invocation capability carries the flag, the callback gate refuses table inserts, updates and deletes, file puts and deletes and Pidgeon writes, nested-call admission refuses mutations and actions, and Postgres runs inside `BEGIN READ ONLY`. A read therefore never runs a Patchy write, because Patchy enforces it rather than taking the builder's word; its Postgres reads keep the connection's own promise, constrained reads through the role the admin supplied. The flag means the same on page calls, and is refused on queries and mutations. Postgres, PostHog, Pidgeon and Attio reads count as reads only from a read-only action, which can't reply, send or triage. An action declared `readOnly: true` is a read and may call a model role; every other action is a change, even if all it returns is model output.
+**Reads and changes.** An agent tool is a **read** when it is a query or a **read-only action**, and a **change** otherwise. `action({ readOnly: true, description, args, result, handler })` declares a read-only action. The literal flag gives its handler a `ReadOnlyActionContext`: `viewer`, `log`, `agent`, declared member reads, table `get`, `getMany` and `list`, shared reads, file `list`, `stat` and `get`, connections, and `ctx.run` for queries only, so a table or file write is a type error; connections keep their full types. Patchy enforces it too: the descriptor carries `readOnly: true` (its wire `kind` stays `action`), the host-issued invocation capability carries the flag, the callback gate refuses table inserts, updates and deletes, file puts and deletes and integration writes, nested-call admission refuses mutations and actions, and Postgres runs inside `BEGIN READ ONLY`. A read therefore never runs a Patchy write, because Patchy enforces it rather than taking the builder's word; its Postgres reads keep the connection's own promise, constrained reads through the role the admin supplied. The flag means the same on page calls, and is refused on queries and mutations. Postgres, PostHog, Pidgeon, Attio and Notion reads count as reads only from a read-only action, which can't reply, send or triage. An action declared `readOnly: true` is a read and may call a model role; every other action is a change, even if all it returns is model output.
 
 **Descriptions.** A tool's `description` is required. Any handler value takes `.describe(text)`. Every description is nonblank and at most 2,000 characters. Undescribed top-level arguments warn at publish; nested and result descriptions are optional. When a nullable wrapper and its value are both described, the outer description wins. Table columns take no `.describe()`: the types and the config check refuse it, and a row's schema carries its table's description instead.
 

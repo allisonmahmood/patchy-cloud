@@ -1,11 +1,11 @@
 # Integrations
 
-The company capability for connecting outside systems without handing credentials to patches. Postgres, PostHog, Pidgeon, Attio, Email (IMAP) and GitHub connections and their discovered metadata are managed here, and, behind the **Models switch**, model providers and the model roles mapped to them; the `connections` API group exposes their safe metadata to active members. [Companies](../companies/GLOSSARY.md) owns membership and teams, and [Runtime](../runtime/GLOSSARY.md) uses the initiating viewer as the effective principal for connection calls, which also check that the patch's owner may build with the connection.
+The company capability for connecting outside systems without handing credentials to patches. Postgres, PostHog, Pidgeon, Attio, Email (IMAP), GitHub and Notion connections and their discovered metadata are managed here, and, behind the **Models switch**, model providers and the model roles mapped to them; the `connections` API group exposes their safe metadata to active members. [Companies](../companies/GLOSSARY.md) owns membership and teams, and [Runtime](../runtime/GLOSSARY.md) uses the initiating viewer as the effective principal for connection calls, which also check that the patch's owner may build with the connection.
 
 ## Language
 
 **Integration**:
-A capability Patchy ships for reaching an outside system, the same capability for every company. Postgres, PostHog, Pidgeon, Attio, Email (IMAP) and GitHub are built; OAuth integrations such as Salesforce and Gmail remain future work.
+A capability Patchy ships for reaching an outside system, the same capability for every company. Postgres, PostHog, Pidgeon, Attio, Email (IMAP), GitHub and Notion connections are built; OAuth integrations such as Salesforce and Gmail remain future work.
 _Avoid_: connector, app (Zapier's word), resource (Retool and Windmill's word), toolkit
 
 **Wire row**:
@@ -17,7 +17,7 @@ The implementation paired with a wire row: planning against the declaration's sn
 _Avoid_: hook, callback registry
 
 **Call envelope**:
-`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Attio, PostHog, GitHub, IMAP and Postgres use it. Published input drops the declared alias before reaching the row.
+`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Notion, Attio, PostHog, GitHub, IMAP and Postgres use it. Published input drops the declared alias before reaching the row.
 _Avoid_: provider runner, transport
 
 **Place**:
@@ -65,7 +65,7 @@ Ending a connection: Patchy forgets its credentials and frees its handle, keepin
 _Avoid_: delete, revoke, remove
 
 **Replace key**:
-Giving a connection new credentials for the same target, keeping its identity. For Attio, Patchy discovers the new key’s reach and asks for confirmation if it would lose access to any object or list in the current snapshot. Replace anyway names the missing items and the live patches that may be affected. The action is called Replace credentials for Postgres, Replace password for IMAP, Replace key for the rest. Stored as a rotate.
+Giving a connection new credentials for the same target, keeping its identity. For Attio and Notion, Patchy discovers the new credentials’ reach and asks for confirmation if they would lose access to any object, list or data source in the current snapshot. Replace anyway names the missing items and the live patches that may be affected. The action is called Replace credentials for Postgres, Replace password for IMAP, Replace token for Notion, Replace key for the rest. Stored as a rotate.
 _Avoid_: rotate, reconnect
 
 **Needs attention**:
@@ -145,7 +145,7 @@ An admin's setting on one connection that keeps a patch's [guests](../companies/
 _Avoid_: guest access, allow list, sensitive flag
 
 **Metadata**:
-The source's shape as discovered for one connection, never its business rows. Postgres metadata is a schema snapshot; PostHog metadata is an events snapshot; Pidgeon metadata is an address snapshot of its inbox; Attio metadata is a workspace snapshot; IMAP metadata is a mailbox snapshot; GitHub metadata is a repository snapshot; a model role's metadata is its kind alone. A stored snapshot names its own integration, so it reads correctly after its connection is deleted.
+The source's shape as discovered for one connection, never its business rows. Postgres metadata is a schema snapshot; PostHog metadata is an events snapshot; Pidgeon metadata is an address snapshot of its inbox; Attio metadata is a workspace snapshot; IMAP metadata is a mailbox snapshot; GitHub metadata is a repository snapshot; Notion metadata is a data source snapshot; a model role's metadata is its kind alone. A stored snapshot names its own integration, so it reads correctly after its connection is deleted.
 _Avoid_: instance, fixture
 
 **Schema snapshot**:
@@ -171,6 +171,9 @@ _Avoid_: key test, token validation
 **Workspace gate**:
 The calls and discoveries one server process lets run at once against one Attio workspace, shared by every connection to it and by `patchy dev` and published patches, inside one gate for all of Attio. One that can't get a slot before its deadline is refused busy, having sent nothing.
 _Avoid_: pool, rate limit (Attio's own)
+
+**Data source snapshot**:
+An immutable description of the data sources a Notion workspace-owned internal connection can discover, with property ids and types, status groups, relation targets, access and named exclusions. Tier 2 actions resolve property names and types through the version’s snapshot and use Notion property ids for reads and writes, and option ids for the options a write sets, which must be ones the snapshot knows. A write checks the connection's current access, not the snapshot's.
 
 **Mailbox snapshot**:
 An immutable description of one IMAP mailbox login: its host, port, security mode and username, the capabilities its server advertised once logged in, and its folders by path with their delimiter, the special-use flags the server sent and whether each is selectable, at most 5,000 and marked truncated past that. Never mail. The folders are hints for generation and context, not limits on calls. Refresh folders takes a new one.
@@ -305,7 +308,7 @@ See **Runtime log** in [Runtime](../runtime/GLOSSARY.md); connection calls and a
 _Avoid_: audit trail, analytics event (a business moment, not a call)
 
 **Dev binding**:
-How `patchy dev` runs an integration's operations, chosen per integration ([ADR-0013](../../docs/adr/ADR-0013-dev-bindings-per-integration.md)). By default it is local, over fixtures or a fake, with no production credentials or business rows. An integration whose fixtures wouldn't resemble production reads the real connection instead, through a dev read, and simulates its writes; PostHog, Pidgeon, Attio, IMAP and GitHub do, Postgres keeps fixtures. A model role's is the real role, through a dev model call. Writes never run live in dev.
+How `patchy dev` runs an integration's operations, chosen per integration ([ADR-0013](../../docs/adr/ADR-0013-dev-bindings-per-integration.md)). By default it is local, over fixtures or a fake, with no production credentials or business rows. An integration whose fixtures wouldn't resemble production reads the real connection instead, through a dev read, and simulates its writes; PostHog, Pidgeon, Notion, Attio, IMAP and GitHub do, Postgres keeps fixtures. A model role's is the real role, through a dev model call. Writes never run live in dev.
 _Avoid_: Mock integration, production proxy
 
 **Dev model call**:
@@ -317,7 +320,7 @@ One live dev binding call: the instance runs a read the integration opts into on
 _Avoid_: Dev proxy, impersonated read
 
 **Simulated write**:
-A Pidgeon send, reply or triage in `patchy dev`, which never reaches the instance or Pidgeon. Dev checks its alias, viewer, arguments and the connection snapshot's access as of dev start, answers it with new ids starting `dev_`, and prints it in dev's output; nothing changes, so the next dev read doesn't show it. It keeps no **send ledger**.
+A Pidgeon send, reply or triage, or a Notion create, update, trash or restore, in `patchy dev`, which never reaches the instance or the provider. Dev checks its alias, viewer, arguments and the connection snapshot's access as of dev start, answers it with new ids starting `dev_`, and prints it in dev's output; nothing changes, so the next dev read doesn't show it. It keeps no **send ledger**.
 _Avoid_: dry run, fake send, test send (a test-mode key's send, which does land in Pidgeon)
 
 **Fixture**:

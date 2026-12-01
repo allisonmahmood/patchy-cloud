@@ -88,6 +88,7 @@ it.live(
           imap: {},
           github: {},
           models: {},
+          notion: {},
           shared: {}
         }
       };

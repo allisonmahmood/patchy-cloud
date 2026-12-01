@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import * as Schema from "effect/Schema";
 import { sha256 } from "../../../test/crypto.js";
-import { CURRENT_RELEASE, MANIFEST_VERSION, PublishRequest } from "@patchy/api";
+import { CURRENT_RELEASE, integrations, MANIFEST_VERSION, PublishRequest } from "@patchy/api";
 import {
   decodeDescriptionRequest,
   decodeForceRequest,
@@ -23,6 +23,9 @@ import {
   tempDir,
   validHtml
 } from "./test/cli.js";
+
+const integrationsQuery = new URLSearchParams({ integrations: integrations.join(",") });
+const connectionsListPath = `/api/connections?${integrationsQuery}`;
 
 describe("patch lifecycle commands", () => {
   const patchId = "abcdefghijkl";
@@ -726,7 +729,7 @@ describe("patchy list", () => {
       // Connections are never filtered by the patch flags; the list names every integration
       // this release decodes.
       expect(url.searchParams.get("integrations")).toBe(
-        "postgres,posthog,pidgeon,attio,imap,github,models"
+        "postgres,posthog,pidgeon,attio,imap,github,models,notion"
       );
       respond(200, projectConnections);
     });
@@ -952,14 +955,8 @@ describe("patchy list", () => {
     };
     const instance = await stubInstance((request, respond) => {
       // A bare handle only one connection has finds its integration first.
-      if (
-        request.url ===
-        "/api/connections?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
-      )
-        return respond(200, projectConnections);
-      expect(request.url).toBe(
-        "/api/connections/posthog/product?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
-      );
+      if (request.url === connectionsListPath) return respond(200, projectConnections);
+      expect(request.url).toBe(`/api/connections/posthog/product?${integrationsQuery}`);
       respond(200, detail);
     });
     for (const name of ["posthog/product", "product"]) {
@@ -1031,9 +1028,7 @@ describe("patchy list", () => {
       if (request.url?.startsWith("/api/connections?") === true)
         return respond(200, projectConnections);
       // A role's detail is answered only to a caller that says it decodes one.
-      expect(request.url).toBe(
-        "/api/connections/models/triage?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
-      );
+      expect(request.url).toBe(`/api/connections/models/triage?${integrationsQuery}`);
       respond(200, detail);
     });
     const listed = await runCli(["list", "connections", "--api-url", instance.url], { env });
@@ -1085,14 +1080,8 @@ describe("patchy list", () => {
       }
     };
     const instance = await stubInstance((request, respond) => {
-      if (
-        request.url ===
-        "/api/connections?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
-      )
-        return respond(200, projectConnections);
-      expect(request.url).toBe(
-        "/api/connections/pidgeon/support?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
-      );
+      if (request.url === connectionsListPath) return respond(200, projectConnections);
+      expect(request.url).toBe(`/api/connections/pidgeon/support?${integrationsQuery}`);
       respond(200, detail);
     });
     for (const name of ["pidgeon/support", "support"]) {
@@ -1164,9 +1153,7 @@ describe("patchy list", () => {
     };
     const instance = await stubInstance((request, respond) => {
       if (request.url?.startsWith("/api/connections?")) return respond(200, summary);
-      expect(request.url).toBe(
-        "/api/connections/imap/invoices?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
-      );
+      expect(request.url).toBe(`/api/connections/imap/invoices?${integrationsQuery}`);
       respond(200, detail);
     });
     const listed = await runCli(["list", "connections", "--api-url", instance.url], { env });
@@ -1250,14 +1237,8 @@ describe("patchy list", () => {
       };
       const instance = await stubInstance((request, respond) => {
         // A bare handle is looked up among every integration's connections first.
-        if (
-          request.url ===
-          "/api/connections?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
-        )
-          return respond(200, projectConnections);
-        expect(request.url).toBe(
-          "/api/connections/postgres/sales-db?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels"
-        );
+        if (request.url === connectionsListPath) return respond(200, projectConnections);
+        expect(request.url).toBe(`/api/connections/postgres/sales-db?${integrationsQuery}`);
         respond(200, detail);
       });
       const args = ["list", "connections", name, "--api-url", instance.url];

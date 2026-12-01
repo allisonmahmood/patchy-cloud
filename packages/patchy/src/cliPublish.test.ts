@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 import * as Schema from "effect/Schema";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { sha256 } from "../../../test/crypto.js";
-import { CURRENT_RELEASE, PublishRequest } from "@patchy/api";
+import { CURRENT_RELEASE, integrations, PublishRequest } from "@patchy/api";
 import {
   type CliResult,
   htmlFile,
@@ -1177,8 +1177,7 @@ describe("patchy share", () => {
       // Sharing names the integrations this CLI decodes, so a refusal names none it can't read.
       if (
         request.method === "POST" &&
-        request.url ===
-          `${base}?integrations=postgres%2Cposthog%2Cpidgeon%2Cattio%2Cimap%2Cgithub%2Cmodels`
+        request.url === `${base}?${new URLSearchParams({ integrations: integrations.join(",") })}`
       ) {
         expect(request.body).toEqual({ email: guest.email });
         guests.set(guest.userId, guest);

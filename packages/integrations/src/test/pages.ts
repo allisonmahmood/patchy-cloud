@@ -21,6 +21,7 @@ import type * as PidgeonSource from "../pidgeon/Source.js";
 import * as PostgresSource from "../postgres/Source.js";
 import * as PostHogSource from "../posthog/Source.js";
 import * as AttioSource from "../attio/Source.js";
+import * as NotionSource from "../notion/Source.js";
 import type * as ImapSource from "../imap/Source.js";
 import * as ImapTest from "./imap.js";
 import * as GithubTest from "./github.js";
@@ -65,7 +66,8 @@ export const services = (
     GithubAccess.Access | GithubFlows.Flows | GithubSource.Source,
     CredentialKeys.InvalidCredentialKeys,
     SqlClient.SqlClient | CredentialKeys.CredentialKeys | Cryptography.Cryptography
-  > = GithubTest.unconfigured
+  > = GithubTest.unconfigured,
+  notion: Layer.Layer<NotionSource.Source> = NotionSource.layer
 ) =>
   Layer.mergeAll(
     Session.layer,
@@ -90,6 +92,7 @@ export const services = (
     ),
     Layer.provideMerge(PostHogSource.layer),
     Layer.provideMerge(attio),
+    Layer.provideMerge(notion),
     Layer.provideMerge(imap),
     Layer.provideMerge(pidgeon),
     Layer.provideMerge(github),

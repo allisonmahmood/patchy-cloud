@@ -23,6 +23,7 @@ import * as ImapPage from "./imap/Page.js";
 import * as GithubFlows from "./github/Flows.js";
 import * as GithubPage from "./github/Page.js";
 import * as GithubSource from "./github/Source.js";
+import * as NotionPage from "./notion/Page.js";
 import * as ProviderPage from "./models/ProviderPage.js";
 
 /** A page to read. */
@@ -125,7 +126,8 @@ const pages: { readonly [K in PageIntegration]: IntegrationPage } = {
   pidgeon: PidgeonPage,
   attio: AttioPage,
   imap: ImapPage,
-  github: GithubPage
+  github: GithubPage,
+  notion: NotionPage
 };
 /**
  * The integrations this instance offers, in order: GitHub only while its App is configured, so
@@ -232,6 +234,13 @@ const about = (
         access: GithubPage.allowed(connection),
         attention: GithubPage.attention(connection, people, now)
       };
+    case "notion":
+      return {
+        source: NotionPage.source(connection),
+        facts: NotionPage.facts(connection),
+        credential: NotionPage.credential(connection),
+        access: NotionPage.allowed(connection)
+      };
   }
 };
 /** What a snapshot lets patches read, in its integration's words. */
@@ -248,7 +257,9 @@ const readsOf = (
           ? ImapPage.reads(metadata.snapshot)
           : metadata.integration === "github"
             ? GithubPage.reads(metadata.snapshot)
-            : PidgeonPage.reads(metadata.snapshot);
+            : metadata.integration === "notion"
+              ? NotionPage.reads(metadata.snapshot)
+              : PidgeonPage.reads(metadata.snapshot);
 
 /** The field each refusal is about, when it is about one. */
 const refusedField = (page: IntegrationPage, code: string | undefined): View.Field | undefined =>
