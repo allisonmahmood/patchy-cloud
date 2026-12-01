@@ -60,6 +60,34 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 49,
+    date: "2026-12-01",
+    through: "2f74f83d20e79f6826807896c09b7ac1e4e8cd35",
+    changes: [
+      {
+        kind: "New",
+        title: "Links to other sites open from a tool",
+        detail:
+          "Click a link to another site inside a tool or page and Patchy asks before opening it in a new tab. Choose Always for a site and that tool's links to it open straight away; Ask each time, on the note that follows, turns that off. Before, such a link did nothing or left the tool blank.",
+        prs: [1667]
+      },
+      {
+        kind: "Improved",
+        title: "Builds say when a page tries to open a window",
+        detail:
+          "When you or your agent publish or preview a tool, Patchy now warns where its page tries to open a new window or send itself to another address from code. Neither works inside a tool, and the warning names what to use instead.",
+        prs: [1667]
+      }
+    ],
+    behindTheScenes: [
+      "The guide agents follow for the coming AI models work says more about how many of a page's actions run at once. It's still switched off."
+    ],
+    patchChanges: [
+      "A plain click on an `<a href>` or `<area>` to an http(s) address on another origin is now cancelled by Patchy's page script and put to the viewer in Patchy's own dialog, which opens it in a new tab; `target` no longer matters. Before, it did nothing or left the frame blank. A page that handles such a link itself keeps it by cancelling the click on the link, an ancestor or `document`; a cancel from a listener on `window` comes after Patchy's, so Patchy still asks. For a button, use the client's `openLink(url)` instead of `window.open`, which still returns `null`.",
+      "Builds now warn, as `<file>:<line>: …`, where the company's page source calls `window.open(...)` or navigates with `location` (`location.assign`, `window.location.replace`, or assigning `location` or `location.href`). They are warnings in `patchy publish`'s `warnings`, `dev.log` and `patchy validate`, never refusals; replace each with a link, `openLink(url)` or `route.set(path)`."
+    ]
+  },
+  {
     id: 48,
     date: "2026-11-30",
     through: "f915af4f8deee072e116550d6411353af1e83922",
