@@ -60,6 +60,49 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 49,
+    date: "2026-12-01",
+    through: "2f74f83d20e79f6826807896c09b7ac1e4e8cd35",
+    changes: [
+      {
+        kind: "New",
+        title: "Links to other sites open from a tool",
+        detail:
+          "Click a link to another site inside a tool or page and Patchy asks before opening it in a new tab. Choose Always for a site and that tool's links to it open straight away; Ask each time, on the note that follows, turns that off. Before, such a link did nothing or left the tool blank.",
+        prs: [1667]
+      },
+      {
+        kind: "Improved",
+        title: "Builds say when a page tries to open a window",
+        detail:
+          "When you or your agent publish or preview a tool, Patchy now warns where its page tries to open a new window or send itself to another address from code. Neither works inside a tool, and the warning names what to use instead.",
+        prs: [1667]
+      }
+    ],
+    behindTheScenes: [
+      "The guide agents follow for the coming AI models work says more about how many of a page's actions run at once. It's still switched off."
+    ],
+    patchChanges: [
+      "A plain click on an `<a href>` or `<area>` to an http(s) address on another origin is now cancelled by Patchy's page script and put to the viewer in Patchy's own dialog, which opens it in a new tab; `target` no longer matters. Before, it did nothing or left the frame blank. A page that handles such a link itself keeps it by cancelling the click on the link, an ancestor or `document`; a cancel from a listener on `window` comes after Patchy's, so Patchy still asks. For a button, use the client's `openLink(url)` instead of `window.open`, which still returns `null`.",
+      "Builds now warn, as `<file>:<line>: …`, where the company's page source calls `window.open(...)` or navigates with `location` (`location.assign`, `window.location.replace`, or assigning `location` or `location.href`). They are warnings in `patchy publish`'s `warnings`, `dev.log` and `patchy validate`, never refusals; replace each with a link, `openLink(url)` or `route.set(path)`."
+    ]
+  },
+  {
+    id: 48,
+    date: "2026-11-30",
+    through: "f915af4f8deee072e116550d6411353af1e83922",
+    changes: [],
+    behindTheScenes: [
+      "Tools' server code runs on a newer version of its engine, which clears memory before a busy tool reaches its limit. Patchy's own libraries, Node and Bun moved to their latest releases.",
+      "Signing in is stricter about which tokens count as a session.",
+      "The coming AI models work grew: an admin page for model providers and roles, key checks and usage, more providers and real model calls while building a tool. It's still switched off."
+    ],
+    patchChanges: [
+      "Tier 2 repos move to workerd 1.20261128.1 (V8 15.9) at refresh. The wire version, compatibility date and flags are unchanged; run the handlers once in `pnpm patchy dev` after refreshing.",
+      "A tier 2 process's JavaScript heap is now capped at about 320 MiB of live objects, 192 MiB below the 512 MiB process limit. A handler that held more than that at once, which could finish before, now ends as out of memory; read rows in pages or files in parts instead of holding them whole. Churning many large ArrayBuffers also costs more CPU on this engine, so check such handlers against their deadlines."
+    ]
+  },
+  {
     id: 47,
     date: "2026-11-28",
     through: "6742dc629b5fee5b905bbce015c1ba2aef3eb025",

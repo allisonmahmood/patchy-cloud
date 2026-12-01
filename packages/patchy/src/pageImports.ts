@@ -9,6 +9,7 @@ import * as parse5 from "parse5";
 import type { Plugin, ResolveFn } from "vite";
 import { SDK_ENTRY_POINTS } from "@patchy/api";
 import { LocalError } from "./CliError.js";
+import { navigationWarnings } from "./pageNavigation.js";
 
 const modulePreloadPolyfill = "vite/modulepreload-polyfill";
 
@@ -20,11 +21,19 @@ const javascriptType =
 const isNode = (value: unknown): value is Node =>
   typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
 
-/** Check each authored graph before aliases, tree shaking, or resolution hide imports. */
+/**
+ * Check each authored graph before aliases, tree shaking, or resolution hide imports. A page
+ * graph also fills `navigation` with each company file's warnings about leaving the frame, by
+ * module id, replaced whenever that file is read again.
+ */
 export function pageImports(
   root: string,
   refused: (error: LocalError | undefined) => void,
-  options: { readonly graph?: "page" | "server"; readonly sdkImports?: Set<string> } = {}
+  options: {
+    readonly graph?: "page" | "server";
+    readonly sdkImports?: Set<string>;
+    readonly navigation?: Map<string, readonly string[]>;
+  } = {}
 ): Plugin {
   const sdkDirectory = realpathSync(path.join(root, "node_modules/patchy"));
   const graph = options.graph ?? "page";
@@ -110,7 +119,12 @@ export function pageImports(
    * Files read as TypeScript with decorators, and JSX except in `.ts`, `.mts` and `.cts`, where
    * its tags would read as `<T>value` type assertions.
    */
-  const checkJavaScript = (code: string, id: string, inline?: "classic" | "module") => {
+  const checkJavaScript = (
+    code: string,
+    id: string,
+    inline?: "classic" | "module",
+    navigation?: string[]
+  ) => {
     const plugins: ParserPlugin[] =
       inline !== undefined || id.includes("html-proxy")
         ? ["deferredImportEvaluation"]
@@ -128,6 +142,9 @@ export function pageImports(
     // TypeScript's legacy parameter decorators are the one recoverable error Vite still builds.
     const error = errors.find((entry) => entry.reasonCode !== "UnsupportedParameterDecorator");
     if (error !== undefined) throw error;
+    navigation?.push(
+      ...navigationWarnings(program, path.relative(root, id.replace(/[?#].*$/, "")))
+    );
     const literal = (node: Node | null | undefined) =>
       node?.type === "StringLiteral"
         ? node.value
@@ -204,8 +221,19 @@ export function pageImports(
     buildStart() {
       refused(undefined);
     },
+    watchChange(id, change) {
+      if (change.event === "delete") options.navigation?.delete(id);
+    },
     async transform(code, id) {
       if (!shouldCheckSource(id)) return;
+      // The company's own page source, once: Vite reads an HTML file's inline scripts again as
+      // html-proxy modules.
+      const navigation =
+        graph === "page" && companyPath(id) && !id.includes("html-proxy") ? [] : undefined;
+      const record = () => {
+        if (navigation?.length) options.navigation?.set(id, navigation);
+        else options.navigation?.delete(id);
+      };
       if (/\.html$/.test(id)) {
         // Inspect authored scripts before Vite turns HTML into a module and adds its polyfill.
         const visit = (node: parse5.DefaultTreeAdapterMap["node"]) => {
@@ -221,12 +249,18 @@ export function pageImports(
               // Any other type, such as JSON or an import map, is a data block browsers never run.
               for (const child of node.childNodes)
                 if (child.nodeName === "#text" && "value" in child)
-                  checkJavaScript(child.value, id, type === "module" ? "module" : "classic");
+                  checkJavaScript(
+                    child.value,
+                    id,
+                    type === "module" ? "module" : "classic",
+                    navigation
+                  );
             }
           }
           if ("childNodes" in node) for (const child of node.childNodes) visit(child);
         };
         visit(parse5.parse(code));
+        record();
         return;
       }
       if (/\.css(?:\?|$)/.test(id)) {
@@ -270,7 +304,10 @@ export function pageImports(
         await visit(code, id);
         return;
       }
-      if (/\.[cm]?[jt]sx?(?:\?|$)/.test(id) || id.includes("html-proxy")) checkJavaScript(code, id);
+      if (/\.[cm]?[jt]sx?(?:\?|$)/.test(id) || id.includes("html-proxy")) {
+        checkJavaScript(code, id, undefined, navigation);
+        record();
+      }
     },
     async resolveId(source, importer) {
       if (!importer || source.startsWith("\0") || !shouldCheckSource(importer)) return;

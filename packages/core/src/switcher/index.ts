@@ -5,7 +5,14 @@
  */
 export { activates, claims, platformOf } from "./key.js";
 export type { Platform, Press } from "./key.js";
-export { openSwitcher, switcherMessage, switcherMessageKind, toggleSwitcher } from "./messages.js";
+export {
+  linkMessage,
+  linkMessageUrl,
+  openSwitcher,
+  switcherMessage,
+  switcherMessageKind,
+  toggleSwitcher
+} from "./messages.js";
 export type { FrameMessage, ShellMessage, Switcher } from "./messages.js";
 export { SWITCHER_CLOSED, SWITCHER_ID, switcherOpen } from "./dialog.js";
 export type { SwitcherList, SwitcherPatch, SwitcherShared } from "./list.js";

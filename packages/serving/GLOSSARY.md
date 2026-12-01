@@ -29,8 +29,12 @@ The shell's gate between one patch document and Patchy. It binds requests to the
 _Avoid_: proxy URL (patches request operations, not arbitrary destinations), SDK (the client speaks to the broker)
 
 **Switcher relay**:
-The one script Patchy puts ahead of a patch's own code, first in the `<head>` of every document it serves, and at the top of its own pages, shells and notices. It claims Mod+Shift+K before any page listener or the browser can have it, and tells the shell when it starts and when the key asks for the [switcher](../portal/GLOSSARY.md), in messages that carry no authority: a frame's ask only ever opens it. Where the shell says a switcher is `available`, the relay holds the keys after the press until the menu has the keyboard, and once it closes puts the cursor back where the key found it.
+The one script Patchy puts ahead of a patch's own code, first in the `<head>` of every document it serves, and at the top of its own pages, shells and notices. It claims Mod+Shift+K before any page listener or the browser can have it, and tells the shell when it starts and when the key asks for the [switcher](../portal/GLOSSARY.md), in messages that carry no authority: a frame's ask only ever opens it. Where the shell says a switcher is `available`, the relay holds the keys after the press until the menu has the keyboard, and once it closes puts the cursor back where the key found it. In a frame it also sends the shell the address of each link the person follows to another site, for the link dialog.
 _Avoid_: injection (Patchy adds nothing else to a patch's bytes), hotkey (a patch's own, through `patchy/hotkeys`)
+
+**Link dialog**:
+The shell's own question over a running patch when a link in it, or its `openLink`, leads to another site: it names the patch, shows the address, and opens a new tab only on the person's Open. Always remembers the site for that person and patch in that browser, after which its links open at once under a chip whose Ask each time forgets it. A patch can't raise it without the person's press, or answer it.
+_Avoid_: popup (a window a page opens itself, which the frame refuses), external link card
 
 **Envelope**:
 One correlated request or reply between a patch document and its broker, carrying the bundle's wire version and operation data. It is a message contract, not permission to choose a patch, version or initiating viewer.

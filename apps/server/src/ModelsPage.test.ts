@@ -8,6 +8,7 @@ import { DEV_SEED } from "@patchy/auth/seed";
 import { signedInCookies, signSession } from "@patchy/auth/testing";
 import { Companies, Teams } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
+import { Models } from "@patchy/integrations";
 import { send, server } from "./test/server.js";
 
 /**
@@ -143,7 +144,16 @@ const unauthorized = Effect.fn(function* (prefix: string) {
   const signedOut = {};
   const browser = { navigation: true };
   const crossSite = { cookie: owner, crossSite: true };
-  const nested = ["add-role", "rotate", "disconnect", "delete", "edit", "test", "calls"] as const;
+  const nested = [
+    "add-role",
+    "rotate",
+    "readdress",
+    "disconnect",
+    "delete",
+    "edit",
+    "test",
+    "calls"
+  ] as const;
   // The page and its dialogs, which are queries on it, answer as the `:id` route there does.
   const asPage = (path: string) =>
     [
@@ -177,7 +187,8 @@ const unauthorized = Effect.fn(function* (prefix: string) {
         )
       )
     ]),
-    ...["openai", "anthropic", "azure-openai", "bedrock", "openrouter"].flatMap((provider) => {
+    // Every provider there is, so the next one added is covered too.
+    ...Models.providers.flatMap((provider) => {
       const path = `/settings/integrations/connect/${provider}`;
       return [
         [asMember, "GET", path, "missing connection"] as const,
@@ -274,7 +285,7 @@ it.layer(manual(server()))("the Models page on the real server", (it) => {
         const own = yield* ask(outsider, "GET", "/settings/integrations/models");
         assert.strictEqual(own.status, 200);
         assert.notInclude(own.html, "theirs-triage");
-        for (const action of ["edit", "disconnect", "delete", "test"] as const) {
+        for (const action of ["edit", "disconnect", "delete", "test", "readdress"] as const) {
           assert.strictEqual(
             (yield* ask(outsider, "GET", `/settings/integrations/models?${action}=${records.role}`))
               .status,
