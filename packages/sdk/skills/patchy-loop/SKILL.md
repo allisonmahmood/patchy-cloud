@@ -275,6 +275,8 @@ Development uses local PGlite data and agent-authored fixtures. Only metadata an
 
 New starts bind the primary viewer from the publishing key's `/api/me` identity and refresh declaration metadata. Tiers 1 and 2 also mount a fixed non-admin colleague. `dev.log` records viewer, handler, outcome, milliseconds, `ctx.log` output and each thrown error's message and stack. Starting with `--json` records full wide events and invocation JSON; `dev logs --json` returns `{ ok, log, text }`. No local runtime log rows, PostHog event delivery or connection keyring are used; PostHog reads are logged on the instance. Before the first publish, schema changes recreate local data. Afterwards, the published inventory is the baseline: additive changes preserve rows, and changes publish would refuse are refused locally with the same object/change/fix. A local-only schema incompatible with an otherwise valid config can be recreated.
 
+Simulated integration writes check the generated snapshot's access as of dev start. Restart `patchy dev` if an admin changed access. If access was lowered while dev runs, simulation can still succeed where a published call will refuse. On a failed published integration write, read `details.applied`: `false` means nothing changed; `"unknown"` means it may have, so follow the integration's recovery instructions.
+
 `patchy dev` runs the same handler engine and callback path as production.
 It does not reproduce production scheduling, operating capacity or containment. A handler
 that spins forever times out, and a health check restarts the dev engine, which

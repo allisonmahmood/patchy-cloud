@@ -1,4 +1,4 @@
-import { liveDevRows } from "@patchy/api";
+import { liveDevRows, encodeRecent, pidgeonWire } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
 // @effect-diagnostics nodeBuiltinImport:off -- A stub answers on a real socket, as a proxy would.
 import { createHash } from "node:crypto";
@@ -15,6 +15,7 @@ import {
   WIRE_VERSION,
   PostHogDeclaration
 } from "@patchy/api";
+import * as WideEvents from "@patchy/analytics/wide-events";
 import { Authorization, MachineTokens } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Directory, Teams } from "@patchy/companies";
@@ -39,11 +40,14 @@ import { ConnectionError, SqlError } from "effect/sql/SqlError";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as CredentialKeys from "./CredentialKeys.js";
 import * as DevDoor from "./DevDoor.js";
+import * as Call from "./Call.js";
+import * as DevHandlers from "./DevHandlers.js";
 import * as DevReads from "./DevReads.js";
 import * as AttioDev from "./attio/Dev.js";
 import * as GithubDev from "./github/Dev.js";
 import * as PidgeonDev from "./pidgeon/Dev.js";
 import * as PidgeonOperations from "./pidgeon/Operations.js";
+import type * as PidgeonSource from "./pidgeon/Source.js";
 import * as PostgresSource from "./postgres/Source.js";
 import * as ImapDev from "./imap/Dev.js";
 import * as ImapSessions from "./imap/Sessions.js";
@@ -266,6 +270,17 @@ const routes = HttpApiBuilder.layer(HttpApi.make("patchy").add(DevReadsGroup)).p
  * `imap` for the IMAP source and pool, which reach no mailbox by default, and `github` for
  * GitHub, which isn't configured by default.
  */
+const integrationEvents: WideEvents.WideEvent[] = [];
+const events = WideEvents.layerWithSink.pipe(
+  Layer.provide(
+    Layer.succeed(WideEvents.Sink, {
+      write: (event) =>
+        Effect.sync(() => {
+          integrationEvents.push(event);
+        })
+    })
+  )
+);
 const serve = (
   log: Layer.Layer<
     RuntimeLog.RuntimeLog,
@@ -284,6 +299,7 @@ const serve = (
   HttpRouter.serve(routes, { disableLogger: true, disableListenLog: true }).pipe(
     Layer.provideMerge(NodeHttpServer.layerTest),
     Layer.provideMerge(runtime),
+    Layer.provideMerge(events),
     Layer.provideMerge(
       SqlConnectionStore.layer.pipe(
         Layer.provide(PostgresSource.layer),
@@ -964,6 +980,218 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
 it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
   "Pidgeon in patchy dev",
   (it) => {
+    it.effect("emits one integration settlement event for each dev read and refusal", () =>
+      Effect.gen(function* () {
+        const before = integrationEvents.length;
+        const { call } = yield* desk(DEV_SEED.token);
+        yield* call("pidgeon.read", "support", "threads.list", {});
+        yield* call("pidgeon.read", "support", "messages.get", { id: "msg_held" }).pipe(
+          Effect.flip
+        );
+        // Refused past its argument cap before it is a dev call, and still counted once.
+        const oversized = yield* door({
+          op: "github.listRepos",
+          connection: { id: desks.support.id, handle: desks.support.handle },
+          args: { padding: "x".repeat(registry["runtime.github.bytes"].default + 1) }
+        });
+        assert.strictEqual(oversized.status, 413);
+        // An operation no wire table has: its name is the caller's, so it is never a dimension.
+        const unknown = yield* door({
+          op: "acmepayroll.EmployeeName",
+          connection: { id: desks.support.id, handle: desks.support.handle },
+          args: {}
+        });
+        assert.strictEqual(unknown.status, 400);
+        // The attachment route serves only staging, so a body it refuses, oversized or
+        // malformed, is still that call.
+        const url = `${yield* origin}/api/connections/dev-attachment`;
+        const attachment = (args: unknown) =>
+          Effect.promise(async (signal) => {
+            const response = await fetch(url, {
+              method: "POST",
+              headers: {
+                authorization: `Bearer ${DEV_SEED.token}`,
+                "content-type": "application/json"
+              },
+              body: JSON.stringify({
+                op: "imap.stageAttachment",
+                connection: { id: desks.support.id, handle: desks.support.handle },
+                args
+              }),
+              signal
+            });
+            return response.status;
+          });
+        assert.strictEqual(
+          yield* attachment({ padding: "x".repeat(registry["runtime.imap.bytes"].default + 1) }),
+          413
+        );
+        assert.strictEqual(yield* attachment({ uid: "not a number" }), 400);
+        const recorded = yield* Effect.gen(function* () {
+          while (true) {
+            const found = integrationEvents
+              .slice(before)
+              .filter((event) => event.type === "integration" && event.door === "dev");
+            if (found.length >= 6) return found;
+            yield* Effect.sleep("10 millis");
+          }
+        }).pipe(Effect.timeout("1 second"));
+        assert.lengthOf(recorded, 6);
+        assert.deepInclude(recorded[2], {
+          operation: "github.listRepos",
+          outcome: "failure",
+          code: "too_large"
+        });
+        assert.deepInclude(recorded[3], {
+          integration: "unknown",
+          operation: "unknown",
+          outcome: "failure",
+          code: "invalid_request"
+        });
+        assert.notInclude(JSON.stringify(recorded[3]), "acmepayroll");
+        assert.deepInclude(recorded[4], {
+          integration: "imap",
+          operation: "imap.stageAttachment",
+          outcome: "failure",
+          code: "too_large"
+        });
+        assert.deepInclude(recorded[5], {
+          operation: "imap.stageAttachment",
+          outcome: "failure",
+          code: "invalid_request"
+        });
+        assert.deepInclude(recorded[0], {
+          type: "integration",
+          integration: "pidgeon",
+          operation: "pidgeon.read",
+          access: "read",
+          door: "dev",
+          outcome: "success"
+        });
+        assert.deepInclude(recorded[1], { outcome: "failure", code: "not_found" });
+        for (const event of recorded) {
+          assert.property(event, "placeWaitMs");
+          assert.notProperty(event, "resource");
+          assert.notProperty(event, "sql");
+          assert.notInclude(JSON.stringify(event), "msg_held");
+        }
+      })
+    );
+
+    it.effect("a builder who lost access is refused before waiting for a place", () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const minted = yield* mint(member, "No longer allowed");
+        const handlers = yield* PidgeonOperations.makeHandlers.pipe(
+          Effect.provide(Directory.layer)
+        );
+        const connection = { id: "conn_denied_early", handle: "denied-early" };
+        yield* PidgeonTest.seed({
+          companyId: DEV_SEED.companyId,
+          userId: DEV_SEED.userId,
+          ...connection,
+          inboxId: support.inboxId,
+          email: support.email,
+          key: deskKey
+        });
+        yield* sql`UPDATE connections SET audience_kind = 'teams' WHERE id = ${connection.id}`;
+        // Published reads take every place the inbox has, and Pidgeon holds them there.
+        const labels = PidgeonTest.route("GET", `/email/inboxes/${support.inboxId}/labels`);
+        const release = yield* Deferred.make<void>();
+        const before = heard().length;
+        mail.hold(labels, release, 4);
+        const now = yield* Clock.currentTimeMillis;
+        const holding = yield* Effect.forEach([1, 2, 3, 4], () =>
+          handlers["pidgeon.read"]
+            .run({ connection: "support", operation: "labels.list", input: {} })
+            .pipe(
+              Effect.provideService(Binding.Binding, publishedDesk(now)),
+              Effect.exit,
+              Effect.forkChild
+            )
+        );
+        while (heard().slice(before).filter(labels).length < 4) yield* Effect.sleep("10 millis");
+        const refused = yield* door(
+          { op: "pidgeon.read", connection, args: { operation: "threads.list", input: {} } },
+          `Bearer ${minted.token}`
+        ).pipe(Effect.timeoutOption("3 seconds"));
+        yield* Deferred.succeed(release, undefined);
+        for (const fiber of holding) yield* Fiber.join(fiber);
+        yield* sql`DELETE FROM connections WHERE id = ${connection.id}`;
+        if (Option.isNone(refused)) return assert.fail("The door kept the caller waiting.");
+        assert.deepInclude(refusal(refused.value.body), {
+          code: "access_denied",
+          details: { reason: "owner_cannot_use" }
+        });
+      })
+    );
+
+    it.effect(
+      "shared Pidgeon refusals survive access removal while a dev read waits",
+      () =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const minted = yield* mint(member, "Waiting desk");
+          const handlers = yield* PidgeonOperations.makeHandlers.pipe(
+            Effect.provide(Directory.layer)
+          );
+          for (const change of ["denied", "removed"] as const) {
+            const connection = { id: `conn_wait_${change}`, handle: `waiting-${change}` };
+            yield* PidgeonTest.seed({
+              companyId: DEV_SEED.companyId,
+              userId: DEV_SEED.userId,
+              ...connection,
+              inboxId: support.inboxId,
+              email: support.email,
+              key: deskKey
+            });
+            const labels = PidgeonTest.route("GET", `/email/inboxes/${support.inboxId}/labels`);
+            const release = yield* Deferred.make<void>();
+            const before = heard().length;
+            mail.hold(labels, release, 4);
+            const now = yield* Clock.currentTimeMillis;
+            const holding = yield* Effect.forEach([1, 2, 3, 4], () =>
+              handlers["pidgeon.read"]
+                .run({ connection: "support", operation: "labels.list", input: {} })
+                .pipe(
+                  Effect.provideService(Binding.Binding, publishedDesk(now)),
+                  Effect.exit,
+                  Effect.forkChild
+                )
+            );
+            while (heard().slice(before).filter(labels).length < 4)
+              yield* Effect.sleep("10 millis");
+            const waiting = yield* door(
+              { op: "pidgeon.read", connection, args: { operation: "threads.list", input: {} } },
+              `Bearer ${minted.token}`
+            ).pipe(Effect.forkChild);
+            while (
+              (yield* sql`SELECT 1 FROM runtime_calls WHERE connection_id = ${connection.id} AND outcome = 'pending'`)
+                .length === 0
+            )
+              yield* Effect.sleep("10 millis");
+            if (change === "denied")
+              yield* sql`UPDATE connections SET audience_kind = 'teams' WHERE id = ${connection.id}`;
+            else yield* sql`DELETE FROM connections WHERE id = ${connection.id}`;
+            yield* Deferred.succeed(release, undefined);
+            for (const fiber of holding) yield* Fiber.join(fiber);
+            const refused = refusal((yield* Fiber.join(waiting)).body);
+            assert.deepInclude(refused, {
+              code: "access_denied",
+              details: { reason: change === "denied" ? "owner_cannot_use" : "connection_removed" }
+            });
+            assert.lengthOf(
+              heard().slice(before).filter(PidgeonTest.route("GET", "/email/threads")),
+              0
+            );
+            assert.include(refused.error, `connection ${connection.handle}`);
+            if (change === "denied")
+              yield* sql`DELETE FROM connections WHERE id = ${connection.id}`;
+          }
+        }),
+      30_000
+    );
+
     it.effect(
       "both dev viewers read the real inbox as the machine's person, held mail empty, logged as a dev call",
       () =>
@@ -1006,7 +1234,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             patchId: null,
             versionId: null,
             op: "pidgeon.read",
-            resource: "threads.get thr_1",
+            resource: encodeRecent(["threads.get", "thr_1"]),
             connectionId: support.id,
             outcome: "success",
             rowCount: 2
@@ -1020,7 +1248,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           assert.deepInclude(failure, { code: "not_found", operation: "pidgeon.read" });
           assert.isTrue(isPatchyError(decodeError(failure), "not_found", "pidgeon"));
           assert.deepInclude((yield* devCalls)[0], {
-            resource: "messages.get msg_held",
+            resource: encodeRecent(["messages.get", "msg_held"]),
             outcomeCode: "not_found"
           });
         }),
@@ -1115,6 +1343,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             ]
           );
           assert.deepStrictEqual(simulated[0], {
+            integration: "pidgeon",
             viewerId: owner.user.id,
             connection: "pidgeon/support",
             operation: "messages.send",
@@ -1140,6 +1369,106 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
       30_000
     );
 
+    it.effect("a simulated write gets the operation's own input, never the repo's alias", () =>
+      Effect.gen(function* () {
+        const seen: unknown[] = [];
+        const definition = PidgeonOperations.callDefinition;
+        const write = definition.operations.write;
+        const spied: typeof definition = {
+          ...definition,
+          operations: {
+            ...definition.operations,
+            write: {
+              ...write,
+              simulate: (found, input) =>
+                Effect.suspend(() => {
+                  seen.push(input);
+                  return write.simulate(found, input);
+                })
+            }
+          }
+        };
+        const handlers = yield* DevHandlers.handlers(spied, {
+          instance: { apiUrl: yield* origin, token: Option.none() },
+          connections: {
+            support: { declaration: desks.support, snapshot: snapshot(support.email, "send") }
+          },
+          writable: (found) => found.access === "send",
+          notDeclared: () => new PidgeonOperations.ConnectionNotDeclared({}),
+          simulated: () => Effect.void
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+        const input = { id: "thr_1", status: "waiting" };
+        yield* handlers["pidgeon.write"]
+          .run({ connection: "support", operation: "threads.update", input })
+          .pipe(
+            Effect.provideService(Binding.Binding, local(desks, yield* Clock.currentTimeMillis))
+          );
+        assert.deepStrictEqual(seen, [{ operation: "threads.update", input }]);
+      })
+    );
+
+    it.effect("a simulated write decodes a transforming input codec exactly once", () =>
+      Effect.gen(function* () {
+        const seen: unknown[] = [];
+        const definition = PidgeonOperations.callDefinition;
+        const input = Schema.Struct({
+          operation: Schema.Literal("threads.update"),
+          input: Schema.Struct({ id: Schema.String, status: Schema.Literal("waiting") }),
+          attempt: Schema.NumberFromString
+        });
+        const wire = {
+          ...pidgeonWire,
+          operations: {
+            ...pidgeonWire.operations,
+            write: {
+              ...pidgeonWire.operations.write,
+              input,
+              guest: Schema.Struct({ connection: Schema.String, ...input.fields })
+            }
+          }
+        };
+        const transforming: Call.Integration<
+          typeof wire,
+          PidgeonOperations.Connection,
+          PidgeonSource.Credentials,
+          PidgeonOperations.Sender,
+          PidgeonOperations.Failure,
+          PidgeonOperations.Needs,
+          PidgeonSource.Source,
+          PidgeonSnapshot
+        > = {
+          ...definition,
+          wire,
+          operations: {
+            ...definition.operations,
+            write: Call.write({
+              output: Schema.Json,
+              run: () => Effect.die("A dev write is only simulated."),
+              failure: definition.operations.write.failure,
+              recent: definition.operations.write.recent,
+              simulate: (_snapshot, args) => Effect.sync(() => seen.push(args)).pipe(Effect.as({}))
+            })
+          }
+        };
+        const handlers = yield* DevHandlers.handlers(transforming, {
+          instance: { apiUrl: yield* origin, token: Option.none() },
+          connections: {
+            support: { declaration: desks.support, snapshot: snapshot(support.email, "send") }
+          },
+          writable: (found) => found.access === "send",
+          notDeclared: () => new PidgeonOperations.ConnectionNotDeclared({}),
+          simulated: () => Effect.void
+        }).pipe(Effect.provide(FetchHttpClient.layer));
+        const update = { id: "thr_1", status: "waiting" };
+        yield* handlers["pidgeon.write"]
+          .run({ connection: "support", operation: "threads.update", input: update, attempt: "2" })
+          .pipe(
+            Effect.provideService(Binding.Binding, local(desks, yield* Clock.currentTimeMillis))
+          );
+        assert.deepStrictEqual(seen, [{ operation: "threads.update", input: update, attempt: 2 }]);
+      })
+    );
+
     it.effect(
       "refuses a write on a read connection in dev as a published patch's is refused",
       () =>
@@ -1159,7 +1488,15 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
               Effect.flip
             );
           assert.strictEqual(inDev.code, "access_denied");
-          assert.deepStrictEqual(Runtime.toFailure(inDev), Runtime.toFailure(asPublished));
+          assert.deepStrictEqual(
+            Runtime.toFailure(inDev).details,
+            Runtime.toFailure(asPublished).details
+          );
+          assert.deepInclude(Runtime.toFailure(inDev), {
+            details: { reason: "read_only_connection" }
+          });
+          assert.include(inDev.message, "as of when patchy dev started");
+          assert.include(asPublished.message, "A company admin can allow writes");
           assert.lengthOf(simulated, 0);
         }),
       30_000
@@ -1204,7 +1541,10 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
             Effect.flip
           );
           assert.strictEqual(disconnected.code, "access_denied");
-          assert.include(disconnected.message, "pidgeon/closed is paused");
+          assert.include(disconnected.message, "Pidgeon connection closed is paused");
+          assert.deepInclude(Runtime.toFailure(disconnected), {
+            details: { reason: "connection_paused" }
+          });
           assert.deepInclude((yield* devCalls)[0], {
             connectionId: closed.id,
             outcomeCode: "access_denied"
@@ -1250,7 +1590,7 @@ it.layer(layer, { excludeTestServices: true, timeout: "60 seconds" })(
           const sql = yield* SqlClient.SqlClient;
           while (
             (yield* sql`SELECT 1 FROM runtime_calls
-              WHERE credential_kind = 'machine' AND resource = 'threads.list' AND outcome = 'pending'`)
+              WHERE credential_kind = 'machine' AND resource = ${encodeRecent(["threads.list"])} AND outcome = 'pending'`)
               .length === 0
           )
             yield* Effect.sleep("10 millis");

@@ -441,6 +441,45 @@ it.layer(services)("Invocation", (it) => {
       })
   );
 
+  it.effect("relays a write refusal the execution task's proxy gave, in any key order", () =>
+    Effect.gen(function* () {
+      const given = {
+        ok: false,
+        source: "patchy",
+        code: "source_unavailable",
+        error: "The invocation callback could not complete.",
+        details: { applied: "unknown" }
+      } as const;
+      // The guest's copy of the refusal it lets propagate; its keys needn't keep the proxy's order.
+      const relayed = {
+        details: { applied: "unknown" },
+        error: given.error,
+        code: given.code,
+        source: given.source,
+        ok: false
+      } as const;
+      const invocations = yield* makeInvocation(() =>
+        Effect.succeed({
+          outcome: "returned" as const,
+          reply: relayed,
+          guestMs: 1,
+          refusals: [{ failure: given, status: 503, operation: "pidgeon.write" }]
+        })
+      );
+      const failure = yield* invocations
+        .call(
+          { handler: "demo.query", args: { id: 1 } },
+          { ...binding, correlationId: "proxy-relay" }
+        )
+        .pipe(Effect.flip);
+      assert.deepInclude(Runtime.toFailure(failure), {
+        code: "source_unavailable",
+        operation: "pidgeon.write",
+        details: { applied: "unknown" }
+      });
+    })
+  );
+
   it.effect("preserves executor capacity refusals and sanitises executor defects", () =>
     Effect.gen(function* () {
       const busy = yield* makeInvocation(() =>

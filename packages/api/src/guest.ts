@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { canonicalArgs } from "./canonicalArgs.js";
 import { HandlerDescriptors, HandlerName } from "./handlers.js";
 import { FileBody, RuntimeFailure, RuntimeReply } from "./runtime.js";
 import { Identity } from "./schemas.js";
@@ -141,10 +142,10 @@ export const InspectionReply = Schema.Union([
 ]);
 export type InspectionReply = typeof InspectionReply.Type;
 /**
- * A refusal the execution task itself gave one of the attempt's model calls, the loader or its
- * proxy, as the guest got it, with the status and operation a host relays it under. Only these,
- * from the task's own record, and the host's own refusals does a host relay from a guest: a guest's
- * claim alone never makes one.
+ * A refusal the execution task itself gave one of the attempt's model or write calls, the loader
+ * or its proxy, as the guest got it, with the status and operation a host relays it under. Only
+ * these, from the task's own record, and the host's own refusals does a host relay from a guest: a
+ * guest's claim alone never makes one.
  */
 export const ExecutionRefusal = Schema.Struct({
   failure: RuntimeFailure,
@@ -159,7 +160,7 @@ export const executionRefusalLimit = 32;
  * the same refusal are both kept and a host can see it can't tell which one a guest relayed.
  */
 export const refusalKey = (refusal: ExecutionRefusal): string =>
-  JSON.stringify([refusal.operation, refusal.failure]);
+  canonicalArgs([refusal.operation, refusal.failure]);
 
 /** Engine observations are separate from guest claims; only the host classifies settlement. */
 export const InvokeReply = Schema.Union([

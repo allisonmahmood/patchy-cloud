@@ -18,10 +18,14 @@
  * Pidgeon hasn't said whether an email left, the answer says so, rather than send it again.
  */
 import {
+  encodeRecent,
   pidgeonWire,
   PidgeonDevRead,
-  PidgeonRead,
-  PidgeonWrite,
+  type PidgeonSnapshot,
+  type PidgeonWriteInput,
+  PidgeonEmail,
+  PidgeonId,
+  PidgeonThreadStatus,
   pidgeonFolders,
   pidgeonReads,
   pidgeonThreadStatuses,
@@ -36,26 +40,35 @@ import {
 import { Cryptography } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
-import { Binding, Runtime } from "@patchy/runtime/core";
+import { Binding, Runtime, WriteDispatch } from "@patchy/runtime/core";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import * as Ref from "effect/Ref";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as ConnectionStore from "../ConnectionStore.js";
-import {
-  operation,
-  connectionRecheck,
-  ownerCheck,
-  ViewerRefusal,
-  type DevRead
-} from "../definition.js";
-import { wireHandlers } from "../WireHandlers.js";
-import * as Calls from "./Calls.js";
+import { type DevRead } from "../definition.js";
+import * as Call from "../Call.js";
+import * as Access from "../Access.js";
 import type * as Ledger from "./Ledger.js";
 import * as Source from "./Source.js";
+
+/** Marks the call's write dispatch; a call with no binding has none to mark. */
+const mark = (marking: Effect.Effect<void, never, Binding.Binding>) =>
+  Effect.flatMap(Effect.serviceOption(Binding.Binding), (binding) =>
+    Option.isSome(binding)
+      ? marking.pipe(Effect.provideService(Binding.Binding, binding.value))
+      : Effect.void
+  );
+const uncertain = mark(WriteDispatch.uncertain);
+/**
+ * Each ledger lookup of an earlier attempt under the draft key runs between these: until it
+ * answers, the call can't rule that attempt out, however it ends meanwhile.
+ */
+const unresolved = mark(WriteDispatch.unresolved);
+const resolved = (mayHaveSent: boolean) => mark(WriteDispatch.resolved(mayHaveSent));
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "PidgeonConnectionNotDeclared",
@@ -76,14 +89,6 @@ export class ConnectionRefused extends Schema.TaggedError<ConnectionRefused>()(
   readonly status = 503;
   override get message() {
     return "Pidgeon didn't accept this connection's key: it was revoked. Ask a company administrator to replace it at /settings/integrations.";
-  }
-}
-/** A reply, send or triage through a connection that only reads; nothing reached Pidgeon. */
-export class ReadOnly extends Schema.TaggedError<ReadOnly>()("PidgeonReadOnly", {}) {
-  readonly code = "access_denied" as const;
-  readonly status = 403;
-  override get message() {
-    return "This Pidgeon connection only reads: it can't reply, send or change threads. An administrator can change its access at /settings/integrations.";
   }
 }
 /**
@@ -170,7 +175,7 @@ export class Unconfirmed extends Schema.TaggedError<Unconfirmed>()("PidgeonUncon
 export const Errors = Schema.Union([
   ConnectionNotDeclared,
   ConnectionRefused,
-  ReadOnly,
+  ...Access.Errors.members,
   RateLimited,
   BudgetSpent,
   DraftMismatch,
@@ -185,16 +190,10 @@ export const Errors = Schema.Union([
   Source.Timeout,
   Source.Busy,
   Runtime.InvalidRequest,
-  ...ViewerRefusal.members,
+
   Runtime.TooLarge
 ]);
 const isError = Schema.is(Errors);
-/** The connection is gone or disconnected: each door says which, its own way. */
-const isAbsent = Schema.is(
-  Schema.Union([ConnectionStore.ConnectionNotFound, ConnectionStore.ConnectionNotConnected])
-);
-
-const DEADLINE_MS = registry["integration.deadline"].default;
 const MAX_LABELS = registry["pidgeon.snapshot.labels"].default;
 /** How long a send's claim outlives its call's deadline, after which no call of it can send. */
 const CLAIM_MARGIN_MS = 30_000;
@@ -343,14 +342,14 @@ const message = (row: MessageRow): typeof PidgeonMessage.Type => ({
 
 /** What one operation knows beyond its input: the connection's inbox as the call found it. */
 interface Context {
-  readonly inbox: Calls.Inbox;
+  readonly inbox: Call.Held<Connection, Source.Credentials, Sender>;
 }
 /** A write knows the patch too, whose draft keys are its own, and its call's deadline. */
 interface Drafting extends Context {
   readonly patchId: string;
   readonly deadline: number;
 }
-const inboxId = ({ inbox }: Context) => inbox.credentials.inboxId;
+const inboxId = ({ inbox }: Context) => inbox.connection.display.inboxId;
 const segment = (value: string) => encodeURIComponent(value);
 
 /**
@@ -364,7 +363,7 @@ const ours = (context: Context, rows: ReadonlyArray<{ readonly inbox_id: string 
 
 /** The inbox's own labels, up to what a snapshot keeps; one of another inbox fails the call. */
 const labelsOf = Effect.fn("PidgeonOperations.labelsOf")(function* (context: Context) {
-  const listed = yield* context.inbox
+  const listed = yield* context.inbox.session
     .call({ method: "GET", path: `/email/inboxes/${segment(inboxId(context))}/labels` })
     .pipe(Effect.flatMap(read.labels));
   yield* ours(context, listed.data);
@@ -384,7 +383,7 @@ const ownThread = Effect.fn("PidgeonOperations.ownThread")(function* (
   id: string,
   query: Source.Request["query"] = { limit: 1 }
 ) {
-  const found = yield* context.inbox
+  const found = yield* context.inbox.session
     .call({ method: "GET", path: `/email/threads/${segment(id)}`, query })
     .pipe(Effect.flatMap(read.conversation));
   if (found.inbox_id !== inboxId(context) || found.id !== id) return yield* new Source.NotFound({});
@@ -398,7 +397,7 @@ const ownMessage = Effect.fn("PidgeonOperations.ownMessage")(function* (
   context: Context,
   id: string
 ) {
-  const found = yield* context.inbox
+  const found = yield* context.inbox.session
     .call({ method: "GET", path: `/email/messages/${segment(id)}`, query: { body: "clean" } })
     .pipe(
       Effect.catchTags({ PidgeonHeld: () => Effect.fail(new Source.NotFound({})) }),
@@ -409,7 +408,7 @@ const ownMessage = Effect.fn("PidgeonOperations.ownMessage")(function* (
 });
 
 /** What an operation can fail with before its refusal is put as the wire says. */
-type Failure =
+export type Failure =
   | Source.CallError
   | BudgetSpent
   | DraftMismatch
@@ -418,8 +417,10 @@ type Failure =
   | ConnectionStore.ConnectionStorageFailed
   | ConnectionStore.ConnectionMutationUnavailable
   | ConnectionStore.ConnectionNotFound
-  | Schema.SchemaError;
-type Needs = ConnectionStore.ConnectionStore | Cryptography.Cryptography;
+  | Schema.SchemaError
+  | Runtime.SourceUnavailable
+  | ChangeUnconfirmed;
+export type Needs = ConnectionStore.ConnectionStore | Cryptography.Cryptography;
 type Step<In, C extends Context = Context> = (
   context: C,
   input: In
@@ -440,7 +441,7 @@ const reads: { readonly [K in PidgeonReadOperation]: Step<ReadInputs[K]> } = {
     pidgeonReads["threads.list"].output,
     Effect.fnUntraced(function* (context: Context, input: ReadInputs["threads.list"]) {
       if (input.labelId !== undefined) yield* ownLabel(context, input.labelId);
-      const listed = yield* context.inbox
+      const listed = yield* context.inbox.session
         .call({
           method: "GET",
           path: "/email/threads",
@@ -489,7 +490,7 @@ const reads: { readonly [K in PidgeonReadOperation]: Step<ReadInputs[K]> } = {
   "messages.search": step(
     pidgeonReads["messages.search"].output,
     Effect.fnUntraced(function* (context: Context, input: ReadInputs["messages.search"]) {
-      const listed = yield* context.inbox
+      const listed = yield* context.inbox.session
         .call({
           method: "GET",
           path: "/email/search",
@@ -539,14 +540,50 @@ export const draftKey = (connectionId: string, patchId: string, draft: string) =
     cryptography.sha256(JSON.stringify(["pidgeon.send", connectionId, patchId, draft]))
   );
 
+/** The states in which no attempt under a draft key has issued its send. */
+const unsent: ReadonlySet<Ledger.State> = new Set(["writing", "drafted", "refused"]);
+/**
+ * A send or reply that an earlier attempt under its draft key may have sent is marked before
+ * anything can refuse it, so every refusal on the call says the email may have left. That is a row
+ * of the same email past `drafted`, or one another attempt holds under a live claim, which may send
+ * it at any moment. A row of another email says nothing of this one. The row is only read; one that
+ * can't be read leaves the call unresolved, as it can't rule an earlier send out.
+ */
+const earlierSend = (write: PidgeonWriteInput, context: Call.PlanContext) => {
+  const { companyId, patchId, connectionId } = context;
+  if (
+    (write.operation !== "messages.send" && write.operation !== "messages.reply") ||
+    patchId === null
+  )
+    return Effect.void;
+  return Effect.gen(function* () {
+    const store = yield* ConnectionStore.ConnectionStore;
+    const draft = yield* draftKey(connectionId, patchId, write.input.idempotencyKey);
+    const digest = yield* digestOf(write);
+    const now = yield* Clock.currentTimeMillis;
+    yield* unresolved;
+    const found = yield* store.readDraft({ companyId, connectionId, draft, now });
+    yield* resolved(
+      found !== undefined && found.digest === digest && (found.live || !unsent.has(found.state))
+    );
+  }).pipe(Effect.ignore);
+};
+
 const DAY_MS = 86_400_000;
 /** Pidgeon's refusals of a send that say nothing left, so the draft key is free again. */
-const nothingLeft = (error: Source.CallError) =>
+const nothingLeft = (error: Source.CallError | Runtime.SourceUnavailable) =>
   error._tag === "PidgeonInvalid" ||
   error._tag === "PidgeonRateLimited" ||
   error._tag === "PidgeonForbidden" ||
   error._tag === "PidgeonExfiltrationBlocked" ||
   error._tag === "PidgeonMailRefused";
+/**
+ * The send's refusals that left nothing, exactly those that free its draft key: Pidgeon's own
+ * "nothing left", and a 401, refused before anything ran. Any other failure of the send may have
+ * sent the email, a 404 or 409 included, so its answer is `Unconfirmed`.
+ */
+const sendRefused = (error: Source.CallError) =>
+  nothingLeft(error) || error._tag === "PidgeonKeyRejected";
 
 /** One email as a patch asked for it: the operation and its validated input, never its key. */
 type Email =
@@ -631,6 +668,7 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
   const owner = yield* cryptography.randomUUID;
   const budget = yield* ContractLimits.get("pidgeon.sends.daily");
   const digest = yield* digestOf(email);
+  yield* unresolved;
   const claim = yield* store
     .claimDraft({
       ...key,
@@ -642,19 +680,29 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
     })
     .pipe(
       // A claim whose answer was lost is read back: the row with this attempt's token and email
-      // is this attempt's to carry on with. Anything else is the storage's failure.
+      // is this attempt's to carry on with. Anything else is the storage's failure, and unless
+      // the ledger shows no row, an earlier attempt under this key may have sent the email. A
+      // read that fails too leaves the call unresolved.
       Effect.catchTags({
         ConnectionStorageFailed: (failed) =>
-          store.readDraft(key).pipe(
-            Effect.catch(() => Effect.fail(failed)),
-            Effect.flatMap((found) =>
-              found !== undefined && found.owner === owner && found.digest === digest
-                ? Effect.succeed<Ledger.Claim>({ _tag: "Claimed", row: found, discard: null })
-                : Effect.fail(failed)
+          store
+            .readDraft(key)
+            .pipe(
+              Effect.flatMap((found) =>
+                found !== undefined && found.owner === owner && found.digest === digest
+                  ? Effect.succeed<Ledger.Claim>({ _tag: "Claimed", row: found, discard: null })
+                  : resolved(found !== undefined).pipe(Effect.andThen(Effect.fail(failed)))
+              )
             )
-          )
       })
     );
+  // Another worker's live claim, a sent row, or a row of this email past `drafted`: an earlier
+  // attempt may have sent it, and every failure from here on says so.
+  yield* resolved(
+    claim._tag === "Busy" ||
+      claim._tag === "Sent" ||
+      (claim._tag === "Claimed" && !unsent.has(claim.row.state))
+  );
   switch (claim._tag) {
     case "Gone":
       return yield* new ConnectionStore.ConnectionNotFound({
@@ -710,10 +758,12 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
     return yield* failed;
   });
   /** A claim this worker lost: it stops, sending nothing more. */
-  const lost = new DraftInProgress({ retryAfterSeconds: 1 });
+  const lost = uncertain.pipe(
+    Effect.andThen(Effect.fail(new DraftInProgress({ retryAfterSeconds: 1 })))
+  );
   /** Throws away a draft Patchy won't send; one already gone is fine, and so is a failure. */
   const discard = (id: string) =>
-    context.inbox
+    context.inbox.session
       .call({ method: "DELETE", path: `/email/drafts/${segment(id)}` })
       .pipe(Effect.ignore);
   const sent = (
@@ -729,7 +779,7 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
 
   /** `sending` or `held`: never send; look at what Pidgeon kept of the draft. */
   const look = Effect.fnUntraced(function* (draftId: string) {
-    const draft = yield* context.inbox
+    const draft = yield* context.inbox.session
       .call({ method: "GET", path: `/email/drafts/${segment(draftId)}` })
       .pipe(Effect.flatMap(read.draft), Effect.option);
     if (Option.isSome(draft)) {
@@ -744,7 +794,7 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
       yield* commit({ state: "held", messageId: draftId, threadId, release: true });
       return sent("held", { id: draftId, thread_id: threadId }, true);
     }
-    const message = yield* context.inbox
+    const message = yield* context.inbox.session
       .call({ method: "GET", path: `/email/messages/${segment(draftId)}` })
       .pipe(Effect.flatMap(read.message), Effect.option);
     if (
@@ -766,9 +816,14 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
 
   /** `drafted`: record `sending`, then issue the draft's one send. */
   const issue = Effect.fnUntraced(function* (draftId: string) {
+    // The key is opened before `sending` is recorded: one that won't open leaves the draft
+    // `drafted`, never `sending` with nothing sent, so the next attempt can still send it.
+    yield* context.inbox.credentials.pipe(
+      Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+    );
     if (!(yield* commit({ state: "sending" }))) return yield* lost;
-    const answer = yield* context.inbox
-      .call({ method: "POST", path: `/email/drafts/${segment(draftId)}/send` })
+    const answer = yield* context.inbox.session
+      .call({ method: "POST", path: `/email/drafts/${segment(draftId)}/send` }, sendRefused)
       .pipe(
         Effect.catch((error) =>
           Effect.gen(function* () {
@@ -817,12 +872,14 @@ const sendOnce = Effect.fn("PidgeonOperations.sendOnce")(function* (
   const write = Effect.fnUntraced(function* () {
     // Refused in Pidgeon's own words, or a reply target Patchy can't show is the inbox's:
     // nothing was written, and the key is free again. A 401 waits for a key that works.
-    const refused = (error: Source.CallError) =>
-      Source.isDecided(error) && error._tag !== "PidgeonKeyRejected"
+    const refused = (error: Source.CallError | Runtime.SourceUnavailable) =>
+      error._tag !== "SourceUnavailable" &&
+      Source.isDecided(error) &&
+      error._tag !== "PidgeonKeyRejected"
         ? commit({ state: "refused", release: true }).pipe(Effect.ignore)
         : Effect.void;
     const body = yield* draftBody(context, email).pipe(Effect.tapError(refused));
-    const answer = yield* context.inbox
+    const answer = yield* context.inbox.session
       .call({
         method: "POST",
         path: `/email/inboxes/${segment(inboxId(context))}/drafts`,
@@ -880,13 +937,21 @@ const writes: { readonly [K in PidgeonWriteOperation]: Step<WriteInputs[K], Draf
     pidgeonWrites["threads.update"].output,
     Effect.fnUntraced(function* (context: Drafting, input: WriteInputs["threads.update"]) {
       yield* ownThread(context, input.id);
-      const changed = yield* context.inbox
-        .call({
-          method: "PATCH",
-          path: `/email/threads/${segment(input.id)}`,
-          body: { status: input.status }
-        })
-        .pipe(Effect.flatMap(read.thread));
+      const changed = yield* context.inbox.session
+        .call(
+          {
+            method: "PATCH",
+            path: `/email/threads/${segment(input.id)}`,
+            body: { status: input.status }
+          },
+          Source.isDecided
+        )
+        .pipe(
+          Effect.flatMap(read.thread),
+          Effect.catchTags({
+            PidgeonUnavailable: (cause) => Effect.fail(new ChangeUnconfirmed({ cause }))
+          })
+        );
       yield* ours(context, [changed]);
       return thread(changed);
     })
@@ -896,13 +961,21 @@ const writes: { readonly [K in PidgeonWriteOperation]: Step<WriteInputs[K], Draf
     Effect.fnUntraced(function* (context: Drafting, input: WriteInputs["threads.label"]) {
       yield* ownThread(context, input.id);
       yield* ownLabel(context, input.labelId);
-      const changed = yield* context.inbox
-        .call({
-          method: "POST",
-          path: `/email/threads/${segment(input.id)}/labels`,
-          body: { label_id: input.labelId }
-        })
-        .pipe(Effect.flatMap(read.thread));
+      const changed = yield* context.inbox.session
+        .call(
+          {
+            method: "POST",
+            path: `/email/threads/${segment(input.id)}/labels`,
+            body: { label_id: input.labelId }
+          },
+          Source.isDecided
+        )
+        .pipe(
+          Effect.flatMap(read.thread),
+          Effect.catchTags({
+            PidgeonUnavailable: (cause) => Effect.fail(new ChangeUnconfirmed({ cause }))
+          })
+        );
       yield* ours(context, [changed]);
       return { labels: changed.labels.map(label) };
     })
@@ -912,12 +985,20 @@ const writes: { readonly [K in PidgeonWriteOperation]: Step<WriteInputs[K], Draf
     Effect.fnUntraced(function* (context: Drafting, input: WriteInputs["threads.unlabel"]) {
       yield* ownThread(context, input.id);
       yield* ownLabel(context, input.labelId);
-      const changed = yield* context.inbox
-        .call({
-          method: "DELETE",
-          path: `/email/threads/${segment(input.id)}/labels/${segment(input.labelId)}`
-        })
-        .pipe(Effect.flatMap(read.thread));
+      const changed = yield* context.inbox.session
+        .call(
+          {
+            method: "DELETE",
+            path: `/email/threads/${segment(input.id)}/labels/${segment(input.labelId)}`
+          },
+          Source.isDecided
+        )
+        .pipe(
+          Effect.flatMap(read.thread),
+          Effect.catchTags({
+            PidgeonUnavailable: (cause) => Effect.fail(new ChangeUnconfirmed({ cause }))
+          })
+        );
       yield* ours(context, [changed]);
       return { labels: changed.labels.map(label) };
     })
@@ -932,207 +1013,127 @@ const writeOne = <K extends PidgeonWriteOperation>(
   input: WriteInputs[K]
 ) => writes[name](context, input);
 
-/** The door refused its caller once the call held a slot; `atInbox` hands on what it said. */
-class CallerRefused extends Schema.TaggedError<CallerRefused>()("PidgeonCallerRefused", {}) {
-  override get message() {
-    return "The caller was refused once the call held a slot; nothing was sent.";
-  }
-}
-
-/**
- * A call on the inbox its door admitted, once it holds one of the inbox's slots, with the caller,
- * the connection and its key as they stand then; a write through a connection that only reads
- * sends nothing. Pidgeon's refusals come back as the wire says them, and the door's refusal of
- * its caller and the connection's absence as they are, for the door to say. Anything else, such
- * as a stored key that can't be read, is Patchy's side being unavailable.
- */
-const atInbox = Effect.fnUntraced(function* <E>(
-  target: Calls.Target<E>,
-  kind: "read" | "write",
-  run: (inbox: Calls.Inbox) => Effect.Effect<Json, Failure, Needs>
-) {
-  // The caller's refusal after the wait is its door's to say, so it waits here, apart from
-  // everything the call itself can fail with.
-  const caller = yield* Ref.make(Option.none<E>());
-  return yield* Calls.withInbox(
-    {
-      ...target,
-      recheck: target.recheck.pipe(
-        Effect.tapError((error) => Ref.set(caller, Option.some(error))),
-        Effect.mapError(() => new CallerRefused({}))
-      )
-    },
-    Effect.fnUntraced(function* (inbox: Calls.Inbox) {
-      if (kind === "write" && inbox.connection.display.access !== "send")
-        return yield* new ReadOnly({});
-      return yield* run(inbox);
-    })
-  ).pipe(
-    Effect.catchTags({
-      PidgeonKeyRejected: (cause) => Effect.fail(new ConnectionRefused({ cause })),
-      PidgeonRateLimited: (cause) =>
-        Effect.fail(
-          new RateLimited({
-            limit: cause.limit,
-            ...(cause.retryAfterSeconds === undefined
-              ? {}
-              : { retryAfterSeconds: cause.retryAfterSeconds }),
-            cause
-          })
-        ),
-      // Held mail is never shown by id: it can't be shown to be the inbox's.
-      PidgeonHeld: () => Effect.fail(new Source.NotFound({})),
-      // A conflict with what's there, such as a draft no longer a draft, is the request's.
-      PidgeonConflict: (cause) => Effect.fail(new Source.Invalid({ details: cause.details })),
-      PidgeonTooLarge: (cause) =>
-        Effect.fail(
-          new Runtime.TooLarge({ maxBytes: cause.maxBytes, limitId: "runtime.result.bytes" })
-        )
-    }),
-    Effect.catch((error) =>
-      Effect.flatMap(Ref.get(caller), (refused) =>
-        Effect.fail(
-          Option.isSome(refused)
-            ? refused.value
-            : isError(error) || isAbsent(error)
-              ? error
-              : new Runtime.SourceUnavailable({ cause: error })
-        )
-      )
-    )
-  );
-});
-
-/**
- * One operation as a loaded version's door admitted it: the declared connection and its viewer,
- * then the call on the inbox. A viewer or connection that stopped working is refused.
- */
-const perform = Effect.fn("PidgeonOperations.perform")(function* (
-  connection: string,
-  kind: "read" | "write",
-  run: (context: Drafting) => Effect.Effect<Json, Failure, Needs>
-) {
-  const binding = yield* Binding.Binding;
-  const declaration = binding.manifest.uses[connection];
-  if (!Object.hasOwn(binding.manifest.uses, connection) || declaration?.kind !== "pidgeon")
-    return yield* new ConnectionNotDeclared({});
-  const { identity, principal, companyId } = binding;
-  if (
-    binding.scope === "public" ||
-    identity === null ||
-    principal === null ||
-    identity.company.id !== companyId ||
-    identity.user.id !== principal.userId
-  )
-    return yield* new Runtime.AccessDenied({});
-  // The caller's own deadline bounds the wait for a slot, so a refused wait is never a timeout.
-  const deadline = binding.deadline ?? (yield* Clock.currentTimeMillis) + DEADLINE_MS;
-  // The patch's owner must be able to build with the connection now, and again once the call
-  // holds its slot.
-  yield* ownerCheck(binding, declaration.id);
-  const recheck = connectionRecheck(binding, declaration.id).pipe(
-    Effect.provideService(ConnectionStore.ConnectionStore, yield* ConnectionStore.ConnectionStore)
-  );
-  return yield* atInbox({ companyId, connection: declaration, deadline, recheck }, kind, (inbox) =>
-    run({ inbox, patchId: binding.patchId, deadline })
-  ).pipe(
-    Effect.catchTags({
-      ConnectionNotFound: (cause) => Effect.fail(new Runtime.AccessDenied({ cause })),
-      ConnectionNotConnected: (cause) => Effect.fail(new Runtime.AccessDenied({ cause }))
-    })
-  );
-});
-
-const readOperation = operation({
-  input: PidgeonRead,
-  output: Schema.Json,
-  errors: Errors,
-  run: (args: PidgeonRead) =>
-    perform(args.connection, "read", (context) => readOne(context, args.operation, args.input))
-});
-const writeOperation = operation({
-  input: PidgeonWrite,
-  output: Schema.Json,
-  errors: Errors,
-  run: (args: PidgeonWrite) =>
-    perform(args.connection, "write", (context) => writeOne(context, args.operation, args.input))
-});
-
-export const operations = { read: readOperation, write: writeOperation };
-
-const connectionId = (args: unknown, binding: Binding.Binding["Service"]): string | null => {
-  if (
-    !Predicate.isObject(args) ||
-    typeof args.connection !== "string" ||
-    !Object.hasOwn(binding.manifest.uses, args.connection)
-  )
-    return null;
-  const declaration = binding.manifest.uses[args.connection];
-  return declaration?.kind === "pidgeon" ? declaration.id : null;
-};
-
 const MAX_RECORD = 500;
-const text = (value: unknown, max = 128): string =>
-  typeof value === "string" ? value.slice(0, max) : "";
+const isPidgeonId = Schema.is(PidgeonId);
+const isAddress = Schema.is(PidgeonEmail);
+const isStatus = Schema.is(PidgeonThreadStatus);
+/** Each part of a Recent calls line is checked on its own: a bad one is null, and dropped. */
+const operationName = (value: unknown) =>
+  typeof value === "string" &&
+  (Object.hasOwn(pidgeonReads, value) || Object.hasOwn(pidgeonWrites, value))
+    ? value
+    : null;
+const idOf = (value: unknown) => (isPidgeonId(value) ? value : null);
 const addresses = (value: unknown): ReadonlyArray<string> =>
-  Array.isArray(value) ? value.filter(Predicate.isString).map((item) => item.slice(0, 320)) : [];
-/** `head to a, b cc c`, cut to 500 characters with "+N more" for the recipients left out. */
-const withRecipients = (
-  head: string,
-  to: ReadonlyArray<string>,
-  cc: ReadonlyArray<string>
-): string => {
-  const parts = [
-    ...to.map((address, index) => `${index === 0 ? " to " : ", "}${address}`),
-    ...cc.map((address, index) => `${index === 0 ? " cc " : ", "}${address}`)
-  ];
-  let record = head.slice(0, MAX_RECORD);
-  for (const [index, part] of parts.entries()) {
-    const left = parts.length - index - 1;
-    if ((record + part + (left === 0 ? "" : ` +${left} more`)).length > MAX_RECORD)
-      return `${record} +${parts.length - index} more`;
-    record += part;
-  }
-  return record;
+  Array.isArray(value) ? value.filter(isAddress) : [];
+/** At most `max` characters, cut by code point, with an ellipsis when cut. */
+const clipped = (value: string, max: number) => {
+  const characters = Array.from(value);
+  return characters.length > max ? `${characters.slice(0, max - 1).join("")}…` : value;
 };
-
-/**
- * How a call reads in recent calls: its operation and the ids it named; a send's subject and
- * recipients, a reply's message and CC, a triage's status or label. Never a body or search text.
- * It runs on arguments not yet checked, so it reads them defensively.
- */
-export const recorded = {
-  resource: (args: unknown): string | null => {
-    if (!Predicate.isObject(args) || !Predicate.isString(args.operation)) return null;
+export type Connection = Extract<ConnectionStore.Connection, { readonly integration: "pidgeon" }>;
+export interface Sender {
+  /**
+   * One request to Pidgeon. `decided` marks the request that changes something, as it reaches the
+   * transport, and names Pidgeon's refusals of it that leave nothing changed.
+   */
+  readonly call: (
+    request: Source.Request,
+    decided?: (error: Source.CallError) => boolean
+  ) => Effect.Effect<Source.Answer, Source.CallError | Runtime.SourceUnavailable>;
+}
+const project = (error: Failure): Runtime.RuntimeError => {
+  switch (error._tag) {
+    case "PidgeonKeyRejected":
+      return new ConnectionRefused({ cause: error });
+    case "PidgeonRateLimited":
+      return new RateLimited({
+        limit: error.limit,
+        ...(error.retryAfterSeconds === undefined
+          ? {}
+          : { retryAfterSeconds: error.retryAfterSeconds }),
+        cause: error
+      });
+    case "PidgeonHeld":
+      return new Source.NotFound({});
+    case "PidgeonConflict":
+      return new Source.Invalid({ details: error.details });
+    case "PidgeonTooLarge":
+      return new Runtime.TooLarge({ maxBytes: error.maxBytes, limitId: "runtime.result.bytes" });
+    default:
+      return isError(error) ||
+        error._tag === "SourceUnavailable" ||
+        error._tag === "PidgeonChangeUnconfirmed"
+        ? error
+        : new Runtime.SourceUnavailable({ cause: error });
+  }
+};
+const recent: Call.Recent = {
+  parts: (args) => {
+    if (!Predicate.isObject(args)) return [];
+    const name = operationName(args.operation);
+    if (name === null) return [];
     const input = Predicate.isObject(args.input) ? args.input : {};
-    const name = args.operation.slice(0, 40);
-    const id = text(input.id);
-    switch (name) {
-      case "messages.send": {
-        const subject = text(input.subject, 500);
-        return withRecipients(
-          `${name} “${subject.length > 150 ? `${subject.slice(0, 149)}…` : subject}”`,
-          addresses(input.to),
-          addresses(input.cc)
-        );
+    const id = idOf(input.id);
+    if (name === "messages.send" || name === "messages.reply") {
+      const second =
+        name === "messages.send"
+          ? typeof input.subject === "string"
+            ? `“${clipped(input.subject, 150)}”`
+            : null
+          : id;
+      const recipients = [
+        ...addresses(name === "messages.send" ? input.to : []).map((address, index) => ({
+          address,
+          first: index === 0,
+          group: "to"
+        })),
+        ...addresses(input.cc).map((address, index) => ({
+          address,
+          first: index === 0,
+          group: "cc"
+        }))
+      ];
+      const listed: Array<string> = [];
+      let length = name.length + (second === null ? 0 : second.length + 1);
+      for (const [index, recipient] of recipients.entries()) {
+        const separator = recipient.first ? ` ${recipient.group} ` : ", ";
+        const left = recipients.length - index - 1;
+        if (
+          length +
+            separator.length +
+            recipient.address.length +
+            (left === 0 ? 0 : ` +${left} more`.length) >
+          MAX_RECORD
+        ) {
+          listed.push(`+${recipients.length - index} more`);
+          break;
+        }
+        if (recipient.first) listed.push(recipient.group);
+        else listed[listed.length - 1] += ",";
+        listed.push(recipient.address);
+        length += separator.length + recipient.address.length;
       }
-      case "messages.reply":
-        return withRecipients(`${name} ${id}`, [], addresses(input.cc));
+      return [name, second, ...listed];
+    }
+    switch (name) {
       case "threads.update":
-        return `${name} ${id} ${text(input.status, 32)}`;
+        return [name, id, isStatus(input.status) ? input.status : null];
       case "threads.label":
       case "threads.unlabel":
-        return `${name} ${id} ${text(input.labelId)}`;
-      case "threads.list":
-        return Predicate.isString(input.labelId) ? `${name} label ${text(input.labelId)}` : name;
+        return [name, id, idOf(input.labelId)];
+      case "threads.list": {
+        const label = idOf(input.labelId);
+        return [name, label === null ? null : `label ${label}`];
+      }
       case "threads.get":
       case "messages.get":
-        return `${name} ${id}`;
+        return [name, id];
       default:
-        return name;
+        return [name];
     }
   },
-  rowCount: (value: unknown): number | null => {
+  rows: (value) => {
     if (!Predicate.isObject(value)) return null;
     for (const key of ["threads", "messages", "hits", "labels"] as const) {
       const items = value[key];
@@ -1141,46 +1142,182 @@ export const recorded = {
     return null;
   }
 };
-
+class ChangeUnconfirmed extends Schema.TaggedError<ChangeUnconfirmed>()(
+  "PidgeonChangeUnconfirmed",
+  { cause: Source.Unavailable }
+) {
+  readonly code = "source_unavailable" as const;
+  readonly status = 503;
+  override get message() {
+    return "Pidgeon didn't confirm the change; making it again is safe.";
+  }
+}
+const encodeSimulated = {
+  "messages.send": Schema.encodeUnknownEffect(pidgeonWrites["messages.send"].output),
+  "messages.reply": Schema.encodeUnknownEffect(pidgeonWrites["messages.reply"].output),
+  "threads.update": Schema.encodeUnknownEffect(pidgeonWrites["threads.update"].output),
+  "threads.label": Schema.encodeUnknownEffect(pidgeonWrites["threads.label"].output),
+  "threads.unlabel": Schema.encodeUnknownEffect(pidgeonWrites["threads.unlabel"].output)
+};
 const decodeDevRead = Schema.decodeUnknownEffect(PidgeonDevRead, { onExcessProperty: "error" });
-
-/**
- * The read the wire table marks `liveDev`, for `patchy dev` through the instance's dev door
- * (ADR-0013): the caller is the door's, never a loaded version's, and the alias stays in the
- * repo. It reads as a published read does, with the inbox's checks and slots, and held mail stays
- * empty. Writes never come here: dev simulates them without reaching the instance.
- */
+const simulate = Effect.fn("Pidgeon.simulate")(function* (
+  snapshot: PidgeonSnapshot,
+  write: PidgeonWriteInput
+) {
+  const cryptography = yield* Cryptography.Cryptography;
+  const value =
+    write.operation === "messages.send" || write.operation === "messages.reply"
+      ? {
+          status: "sent" as const,
+          messageId: yield* cryptography.internalId("dev"),
+          threadId: yield* cryptography.internalId("dev"),
+          replayed: false
+        }
+      : write.operation === "threads.update"
+        ? {
+            id: write.input.id,
+            subject: null,
+            status: write.input.status,
+            folder: "inbox" as const,
+            labels: [],
+            messageCount: 0,
+            unreadCount: 0,
+            lastMessageAt: null,
+            createdAt: DateTime.formatIso(yield* DateTime.now)
+          }
+        : {
+            labels:
+              write.operation === "threads.label"
+                ? snapshot.labels.filter((label) => label.id === write.input.labelId)
+                : []
+          };
+  return yield* encodeSimulated[write.operation](value);
+});
+export const operations: Call.Rows<
+  typeof pidgeonWire,
+  Connection,
+  Source.Credentials,
+  Sender,
+  Failure,
+  Needs,
+  PidgeonSnapshot
+> = {
+  read: Call.read<
+    Connection,
+    Source.Credentials,
+    Sender,
+    typeof PidgeonDevRead.Type,
+    Failure,
+    Needs
+  >({
+    output: Schema.Json,
+    run: (held, args) => readOne({ inbox: held }, args.operation, args.input),
+    failure: project,
+    recent
+  }),
+  write: Call.write<
+    Connection,
+    Source.Credentials,
+    Sender,
+    PidgeonWriteInput,
+    Failure,
+    Needs,
+    PidgeonSnapshot
+  >({
+    output: Schema.Json,
+    check: earlierSend,
+    run: (held, args, context) =>
+      writeOne(
+        { inbox: held, patchId: context.patchId!, deadline: context.deadline },
+        args.operation,
+        args.input
+      ),
+    failure: project,
+    recent,
+    simulate
+  })
+};
+export const callDefinition: Call.Integration<
+  typeof pidgeonWire,
+  Connection,
+  Source.Credentials,
+  Sender,
+  Failure,
+  Needs,
+  Source.Source,
+  PidgeonSnapshot
+> = {
+  wire: pidgeonWire,
+  operations,
+  target: (display) => display.inboxId,
+  place: (display) => display.inboxId,
+  writable: (connection) => connection.display.access === "send",
+  parseCredentials: (secret) =>
+    Source.parseCredentials(secret).pipe(
+      Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+    ),
+  hold: (first, deadline, admit, use) =>
+    Effect.gen(function* () {
+      const source = yield* Source.Source;
+      // Live dev reads carry no Binding. Only the published write sender needs it.
+      const binding = yield* Effect.serviceOption(Binding.Binding);
+      return yield* Call.slotted<Connection, Source.Credentials, Sender, Source.Busy>(
+        source.withSlot,
+        (connection) => connection.display.inboxId,
+        (held, until) => ({
+          call: (request, decided) =>
+            Effect.gen(function* () {
+              const credentials = yield* held.credentials.pipe(
+                Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+              );
+              return yield* source.call(
+                Redacted.make(credentials.key),
+                request,
+                until,
+                decided !== undefined && Option.isSome(binding)
+                  ? (attempt) =>
+                      WriteDispatch.once(attempt, { decided }).pipe(
+                        Effect.provideService(Binding.Binding, binding.value)
+                      )
+                  : undefined
+              );
+            })
+        })
+      )(first, deadline, admit, use);
+    })
+};
 export const devReads: {
   readonly [pidgeonWire.operations.read.op]: DevRead<Source.Source | Cryptography.Cryptography>;
 } = {
-  [pidgeonWire.operations.read.op]: {
-    ...recorded,
+  "pidgeon.read": {
+    resource: (args) => encodeRecent(recent.parts(args)),
+    rowCount: recent.rows,
     run: (target, args) =>
       decodeDevRead(args).pipe(
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause })),
-        Effect.flatMap((devRead) =>
-          atInbox(target, "read", (inbox) => readOne({ inbox }, devRead.operation, devRead.input))
+        Effect.flatMap((input) =>
+          Call.run(callDefinition, "read", target, input, {
+            companyId: target.companyId,
+            patchId: null,
+            deadline: target.deadline,
+            door: "dev"
+          })
         )
       )
   }
 };
-
-/**
- * Published patches, the dev door and connection administration share one Source, so an inbox's
- * slots span them all.
- */
 export const makeHandlers = Effect.gen(function* () {
   const source = yield* Source.Source;
   const connections = yield* ConnectionStore.ConnectionStore;
   const cryptography = yield* Cryptography.Cryptography;
-  const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.provideService(Source.Source, source),
-      Effect.provideService(ConnectionStore.ConnectionStore, connections),
-      Effect.provideService(Cryptography.Cryptography, cryptography)
-    );
-  return wireHandlers<
-    typeof pidgeonWire,
-    Binding.Binding | Source.Source | ConnectionStore.ConnectionStore | Cryptography.Cryptography
-  >(pidgeonWire, operations, provide, () => ({ ...recorded, connectionId }));
+  return Call.handlers(
+    callDefinition,
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(Source.Source, source),
+        Effect.provideService(ConnectionStore.ConnectionStore, connections),
+        Effect.provideService(Cryptography.Cryptography, cryptography)
+      ),
+    () => new ConnectionNotDeclared({})
+  );
 });

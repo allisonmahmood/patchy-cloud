@@ -1,3 +1,4 @@
+import type { IntegrationWire } from "@patchy/api";
 import { Runtime, type Binding } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
@@ -15,6 +16,8 @@ export interface Target<E = never> {
   };
   /** When the caller stops waiting, in epoch milliseconds; a queued call gives up before it. */
   readonly deadline: number;
+  readonly alias?: string;
+  readonly wait?: { milliseconds: number };
   /** The caller, checked again once the call holds a slot and before anything is sent. */
   readonly recheck: Effect.Effect<void, E>;
 }
@@ -123,9 +126,7 @@ export const defineIntegration = <
     Record<
       string,
       {
-        readonly input: Schema.Top;
         readonly output: Schema.Top;
-        readonly errors: Schema.Top;
         readonly run: (...args: never[]) => Effect.Effect<unknown, unknown, unknown>;
       }
     >
@@ -135,25 +136,39 @@ export const defineIntegration = <
   Fixture,
   Dev,
   DevError,
-  DevRequirements
->(definition: {
-  readonly name: Name;
-  readonly modes: Modes;
-  readonly credentials: Credentials;
-  readonly metadata?: {
-    readonly schema: Metadata;
-    readonly discover: (
-      credentials: NoInfer<Credentials["Type"]>
-    ) => Effect.Effect<NoInfer<Metadata["Type"]>, DiscoverError, DiscoverRequirements>;
-  };
-  readonly operations: Operations;
-  readonly generate: (declaration: Declaration, metadata: NoInfer<Metadata["Type"]>) => Generated;
-  /**
-   * The local binding over fixtures: how dev runs an integration by default (ADR-0013). Absent
-   * when the wire table marks reads as live in dev.
-   */
-  readonly dev?: (
-    metadata: NoInfer<Metadata["Type"]>,
-    fixture: Fixture
-  ) => Layer.Layer<Dev, DevError, DevRequirements>;
-}) => definition;
+  DevRequirements,
+  Extra extends object = object
+>(
+  definition: {
+    readonly name: Name;
+    readonly modes: Modes;
+    readonly credentials: Credentials;
+    readonly metadata?: {
+      readonly schema: Metadata;
+      readonly discover: (
+        credentials: NoInfer<Credentials["Type"]>
+      ) => Effect.Effect<NoInfer<Metadata["Type"]>, DiscoverError, DiscoverRequirements>;
+    };
+    readonly operations: Operations;
+    readonly generate: (declaration: Declaration, metadata: NoInfer<Metadata["Type"]>) => Generated;
+    /**
+     * The local binding over fixtures: how dev runs an integration by default (ADR-0013). Absent
+     * when the wire table marks reads as live in dev.
+     */
+    readonly dev?: (
+      metadata: NoInfer<Metadata["Type"]>,
+      fixture: Fixture
+    ) => Layer.Layer<Dev, DevError, DevRequirements>;
+  } & Extra &
+    (Extra extends { readonly wire: infer W extends IntegrationWire }
+      ? {
+          readonly operations: {
+            readonly [K in keyof W["operations"]]: W["operations"][K]["access"] extends "write"
+              ? {
+                  readonly simulate: (...args: never[]) => Effect.Effect<unknown, unknown, unknown>;
+                }
+              : unknown;
+          };
+        }
+      : unknown)
+) => definition;

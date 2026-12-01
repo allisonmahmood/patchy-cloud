@@ -22,7 +22,8 @@ import * as GithubTest from "../test/github.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import { losingCommits } from "../test/commits.js";
 import * as PidgeonTest from "../test/pidgeon.js";
-import * as Calls from "./Calls.js";
+import * as Operations from "./Operations.js";
+import * as Access from "../Access.js";
 import * as Keys from "./Keys.js";
 import * as Source from "./Source.js";
 import { NodeCryptography } from "@patchy/core";
@@ -358,19 +359,16 @@ it.layer(fixture)("Pidgeon connections, offline", (it) => {
         const release = yield* Deferred.make<void>();
         pidgeon.hold(threads, release, slots);
         const call = (deadline: number) =>
-          Calls.withInbox(
-            { companyId: who.companyId, connection, deadline, recheck: Effect.void },
-            (inbox) =>
-              inbox.call({
-                method: "GET",
-                path: "/email/threads",
-                query: { inbox_id: inbox.credentials.inboxId }
-              })
-          ).pipe(
-            Effect.provideService(ConnectionStore.ConnectionStore, store),
-            Effect.provideService(Source.Source, source),
-            Effect.forkChild
-          );
+          Operations.devReads["pidgeon.read"]
+            .run(
+              { companyId: who.companyId, connection, deadline, recheck: Effect.void },
+              { operation: "threads.list", input: {} }
+            )
+            .pipe(
+              Effect.provideService(ConnectionStore.ConnectionStore, store),
+              Effect.provideService(Source.Source, source),
+              Effect.forkChild
+            );
         const now = yield* Clock.currentTimeMillis;
         const running = yield* Effect.forEach(Array.from({ length: slots }), () =>
           call(now + 60_000)
@@ -386,10 +384,7 @@ it.layer(fixture)("Pidgeon connections, offline", (it) => {
         yield* store.disconnect(identity(connected.id));
         yield* Deferred.succeed(release, undefined);
         yield* Effect.forEach(running, Fiber.join);
-        assert.instanceOf(
-          yield* Fiber.join(waiting).pipe(Effect.flip),
-          ConnectionStore.ConnectionNotConnected
-        );
+        assert.instanceOf(yield* Fiber.join(waiting).pipe(Effect.flip), Access.ConnectionPaused);
         assert.strictEqual(sent(), slots);
         assert.isTrue(
           pidgeon.requests.filter(threads).every((sent) => sent.authorization === `Bearer ${token}`)

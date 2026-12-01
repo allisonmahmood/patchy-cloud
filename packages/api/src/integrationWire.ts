@@ -2,6 +2,9 @@ import * as Schema from "effect/Schema";
 import type { LimitId } from "@patchy/limits/registry";
 
 export type WireCodec = Schema.Top & Schema.Codec<unknown, unknown, never, never>;
+/** A patch's arguments: the operation's input and the alias of the connection it declared. */
+export type GuestCodec = Schema.Top &
+  Schema.Codec<{ readonly connection: string }, unknown, never, never>;
 /** A limit on one integration's JSON arguments: any `runtime.<name>.bytes` but the runtime's own. */
 export type IntegrationArgsLimitId = Exclude<
   Extract<LimitId, `runtime.${string}.bytes`>,
@@ -14,7 +17,7 @@ export type IntegrationArgsLimitId = Exclude<
 interface WireBase {
   readonly op: string;
   readonly input: WireCodec;
-  readonly guest: WireCodec;
+  readonly guest: GuestCodec;
   readonly output: WireCodec;
   readonly argsLimitId: IntegrationArgsLimitId;
 }

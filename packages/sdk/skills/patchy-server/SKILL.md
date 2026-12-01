@@ -155,6 +155,8 @@ options?)` accepts `Uint8Array`, `ArrayBuffer` or `Blob`; `put(name, upload)`
   `ctx.run` for queries only. A write is a type error, and Patchy refuses one
   forced past the types with `access_denied`. Only actions take the flag.
 
+On a failed integration write, read `details.applied`: `false` means nothing changed; `"unknown"` means it may have. Follow that integration's recovery instructions, keeping the same Pidgeon draft key for the same email.
+
 Queries and read-only actions are reads; every other mutation or action is a
 change, even one that writes nothing. So Postgres, PostHog, Pidgeon, Attio and IMAP reads
 count as reads only from a read-only action, and a read-only action can't reply,
@@ -221,7 +223,7 @@ not 5 s per attempt. A guest still running at 6 s is killed.
 On a serialization conflict, Patchy reruns the entire handler in a fresh
 transaction, up to three attempts within that deadline. Treat handler memory,
 time and randomness as non-authoritative. Aborted attempts leave no writes.
-Repeated `write_conflict` means redesign the contended write, for example by
+Repeated mutation `write_conflict` means redesign the contended write, for example by
 reducing how many rows one mutation touches. `busy` means wait for capacity,
 respecting `retryAfter`; it is not a serialization conflict.
 

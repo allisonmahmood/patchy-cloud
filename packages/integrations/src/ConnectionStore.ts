@@ -1040,11 +1040,14 @@ export class ConnectionStore extends Context.Service<
     readonly releaseDraft: (
       key: PidgeonLedger.Key & { readonly owner: string }
     ) => Effect.Effect<void, ConnectionStorageFailed | ConnectionMutationUnavailable>;
-    /** A draft key's row as it stands, for a worker whose change's answer was lost. */
+    /**
+     * A draft key's row as it stands, with whether its claim is live: for a worker whose change's
+     * answer was lost, and for a call looking for an earlier attempt before it claims.
+     */
     readonly readDraft: (
       key: PidgeonLedger.Key
     ) => Effect.Effect<
-      PidgeonLedger.Row | undefined,
+      PidgeonLedger.Read | undefined,
       ConnectionStorageFailed | ConnectionMutationUnavailable
     >;
     /**

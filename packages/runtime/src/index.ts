@@ -1,5 +1,6 @@
 export * as ActionSlots from "./ActionSlots.js";
 export * as Binding from "./Binding.js";
+export * as WriteDispatch from "./WriteDispatch.js";
 export * as FileStaging from "./FileStaging.js";
 export * as LoadedVersions from "./LoadedVersions.js";
 export * as GrantedGuests from "./GrantedGuests.js";

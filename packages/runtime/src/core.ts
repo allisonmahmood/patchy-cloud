@@ -11,3 +11,4 @@ export * as QuerySnapshot from "./QuerySnapshot.js";
 export * as InvocationCapabilities from "./InvocationCapabilities.js";
 export * as MutationTransaction from "./MutationTransaction.js";
 export { me } from "./me.js";
+export * as WriteDispatch from "./WriteDispatch.js";

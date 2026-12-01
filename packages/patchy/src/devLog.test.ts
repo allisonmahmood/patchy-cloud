@@ -57,6 +57,7 @@ it.effect(
       const lines: unknown[] = [];
       const console = yield* Console.Console;
       const write = {
+        integration: "pidgeon",
         viewerId: "usr_dev",
         connection: "pidgeon/support",
         operation: "messages.send" as const,

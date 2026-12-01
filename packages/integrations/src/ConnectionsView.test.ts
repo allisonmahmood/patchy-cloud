@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { encodeRecent } from "@patchy/api";
 import { RuntimeLog } from "@patchy/runtime";
 import * as View from "./ConnectionsView.js";
 
@@ -663,5 +664,59 @@ describe("a receipt beside what still holds", () => {
     });
     expect(html).toContain('<p class="receipt" role="status">');
     expect(html).toContain("The old key is still active in Pidgeon");
+  });
+});
+
+describe("Recent calls stored text", () => {
+  const call = (op: string, resource: string | null): RuntimeLog.Call => ({
+    id: "call_1",
+    at: new Date(NOW),
+    companyId: "cmp_1",
+    patchId: null,
+    versionId: null,
+    userId: "usr_1",
+    effectivePrincipal: "usr_1",
+    invocationId: null,
+    credentialKind: "admin",
+    machine: null,
+    agent: null,
+    op,
+    resource,
+    connectionId: "conn_x",
+    outcome: "success",
+    outcomeCode: null,
+    durationMs: 1,
+    rowCount: null,
+    sql: null,
+    correlationId: "cor_1",
+    deadlineMs: 15000
+  });
+  const render = (op: string, resource: string | null) =>
+    page({
+      tab: "calls",
+      calls: {
+        list: [call(op, resource)],
+        names: { people: new Map(), versions: new Map() },
+        logged: ""
+      }
+    });
+
+  it("keeps every provider's legacy formatting", () => {
+    for (const [op, resource, expected] of [
+      ["postgres.list", '"public"."customers"', "customers.list"],
+      ["posthog.query", "daily", "query daily"],
+      ["pidgeon.write", "messages.send Order", "messages.send Order"],
+      ["attio.listRecords", "deals", "deals.listRecords"],
+      ["imap.scanMessages", null, "scanMessages"],
+      ["github.listRuns", "platform.api", "platform.api.listRuns"]
+    ] as const)
+      expect(render(op, resource)).toContain(`<code>${expected}</code>`);
+  });
+
+  it("renders marked parts directly and escapes once", () => {
+    const html = render("pidgeon.write", encodeRecent(["messages.send", "<Order & receipt>"]));
+    expect(html).toContain("<code>messages.send &lt;Order &amp; receipt&gt;</code>");
+    expect(html).not.toContain("&amp;lt;");
+    expect(html).not.toContain("@patchy/recent/1:");
   });
 });

@@ -1,8 +1,15 @@
 import { assert, it } from "@effect/vitest";
-import { CURRENT_RELEASE, WIRE_VERSION } from "@patchy/api";
+import {
+  CURRENT_RELEASE,
+  WIRE_VERSION,
+  encodeRecent,
+  decodeRecent,
+  pidgeonWire,
+  type PidgeonSnapshot
+} from "@patchy/api";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Directory, Teams } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { NodeCryptography, Cryptography } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { Binding, Runtime } from "@patchy/runtime/core";
 import { RuntimeLog } from "@patchy/runtime";
@@ -12,6 +19,8 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as Call from "../Call.js";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as ConnectionStore from "../ConnectionStore.js";
@@ -553,6 +562,101 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
       })
   );
 
+  it.effect("published rows encode a transforming output codec exactly once", () =>
+    Effect.gen(function* () {
+      const { pidgeon, store, send } = yield* setup();
+      const source = yield* Source.Source.pipe(Effect.provide(pidgeon.layer));
+      const cryptography = yield* Cryptography.Cryptography;
+      const definition: typeof Operations.callDefinition = {
+        ...Operations.callDefinition,
+        operations: {
+          ...Operations.operations,
+          read: Call.read({
+            ...Operations.operations.read,
+            output: Schema.NumberFromString,
+            run: () => Effect.succeed(42)
+          })
+        }
+      };
+      const built = Call.handlers(
+        definition,
+        (effect) =>
+          effect.pipe(
+            Effect.provideService(Source.Source, source),
+            Effect.provideService(ConnectionStore.ConnectionStore, store),
+            Effect.provideService(Cryptography.Cryptography, cryptography)
+          ),
+        () => new Operations.ConnectionNotDeclared({})
+      );
+      const answer = yield* built["pidgeon.read"]
+        .run({ connection: "inbox", operation: "labels.list", input: {} })
+        .pipe(Effect.provideService(Binding.Binding, binding(send)));
+      assert.strictEqual(answer, "42");
+      assert.lengthOf(pidgeon.requests, 0);
+    })
+  );
+
+  it.effect("published rows decode a transforming input codec exactly once", () =>
+    Effect.gen(function* () {
+      const { pidgeon, store, send } = yield* setup();
+      const source = yield* Source.Source.pipe(Effect.provide(pidgeon.layer));
+      const cryptography = yield* Cryptography.Cryptography;
+      const input = Schema.Struct({
+        operation: Schema.Literal("labels.list"),
+        input: Schema.Struct({ limit: Schema.NumberFromString })
+      });
+      const read = pidgeonWire.operations.read;
+      const wire = {
+        ...pidgeonWire,
+        operations: {
+          ...pidgeonWire.operations,
+          read: {
+            ...read,
+            input,
+            guest: Schema.Struct({ connection: Schema.String, ...input.fields })
+          }
+        }
+      };
+      const seen: Array<unknown> = [];
+      const definition: Call.Integration<
+        typeof wire,
+        Operations.Connection,
+        Source.Credentials,
+        Operations.Sender,
+        Operations.Failure,
+        Operations.Needs,
+        Source.Source,
+        PidgeonSnapshot
+      > = {
+        ...Operations.callDefinition,
+        wire,
+        operations: {
+          ...Operations.operations,
+          read: Call.read({
+            output: Schema.Json,
+            run: (_held, args) => Effect.sync(() => seen.push(args)).pipe(Effect.as({})),
+            failure: Operations.operations.read.failure,
+            recent: Operations.operations.read.recent
+          })
+        }
+      };
+      const built = Call.handlers(
+        definition,
+        (effect) =>
+          effect.pipe(
+            Effect.provideService(Source.Source, source),
+            Effect.provideService(ConnectionStore.ConnectionStore, store),
+            Effect.provideService(Cryptography.Cryptography, cryptography)
+          ),
+        () => new Operations.ConnectionNotDeclared({})
+      );
+      yield* built["pidgeon.read"]
+        .run({ connection: "inbox", operation: "labels.list", input: { limit: "7" } })
+        .pipe(Effect.provideService(Binding.Binding, binding(send)));
+      assert.deepStrictEqual(seen, [{ operation: "labels.list", input: { limit: 7 } }]);
+    })
+  );
+
   it.effect("triages a thread of the inbox, reading it and checking the label first", () =>
     Effect.gen(function* () {
       const { call, pidgeon, ours } = yield* setup();
@@ -619,6 +723,77 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
         { to: ["sam@customer.example"], subject: "Re: Where is my order?" }
       );
       assert.strictEqual(pidgeon.sentFrom(ours)[1]!.from.address, email);
+    })
+  );
+
+  it.effect("a replay of a sent draft marks its call: an earlier attempt sent the email", () =>
+    Effect.gen(function* () {
+      const { call, pidgeon, ours, send } = yield* setup();
+      const mail = pidgeon.deliver(ours, { from: "a@x.example", subject: "Hi", text: "Hi" });
+      const input = { id: mail.messageId, text: "On its way.", idempotencyKey: "draft-replay-001" };
+      assert.deepInclude(yield* call("pidgeon.write", "messages.reply", input), {
+        replayed: false
+      });
+      // The gateway reads this after a replay fails, however it fails: the email left before.
+      const dispatch = { state: "undispatched" as const, uncertain: false, unresolved: false };
+      assert.deepInclude(
+        yield* call("pidgeon.write", "messages.reply", input, {
+          binding: binding(send, { integrationDispatch: dispatch })
+        }),
+        { replayed: true }
+      );
+      assert.isTrue(dispatch.uncertain);
+    })
+  );
+
+  it.effect("a key that won't open on a replay leaves its draft `drafted`, to send next time", () =>
+    Effect.gen(function* () {
+      let refuseSending = true;
+      let refuseKey = false;
+      const { reply, refused, pidgeon, ours, issued, row } = yield* setup((store) =>
+        ConnectionStore.ConnectionStore.of({
+          ...store,
+          // The first attempt stops after writing its draft, before it records `sending`.
+          recordDraft: (change) =>
+            change.state === "sending" && refuseSending
+              ? Effect.fail(new ConnectionStore.ConnectionMutationUnavailable({}))
+              : store.recordDraft(change),
+          poolCredentials: (...args) =>
+            refuseKey ? Effect.fail(lostAck()) : store.poolCredentials(...args)
+        })
+      );
+      const mail = pidgeon.deliver(ours, { from: "a@x.example", subject: "Hi", text: "Hi" });
+      yield* refused(reply(mail.messageId, "draft-keyfail-01"));
+      assert.deepInclude(yield* row("draft-keyfail-01"), { state: "drafted" });
+      refuseSending = false;
+      refuseKey = true;
+      assert.include(yield* refused(reply(mail.messageId, "draft-keyfail-01")), {
+        code: "source_unavailable"
+      });
+      assert.deepInclude(yield* row("draft-keyfail-01"), { state: "drafted" });
+      refuseKey = false;
+      assert.deepInclude(yield* reply(mail.messageId, "draft-keyfail-01"), {
+        status: "sent",
+        replayed: false
+      });
+      assert.strictEqual(issued(), 1);
+    })
+  );
+
+  it.effect("a connection gone when its draft is claimed is a removed connection", () =>
+    Effect.gen(function* () {
+      const { reply, refused, pidgeon, ours, written } = yield* setup((store) =>
+        ConnectionStore.ConnectionStore.of({
+          ...store,
+          claimDraft: () => Effect.succeed({ _tag: "Gone" })
+        })
+      );
+      const mail = pidgeon.deliver(ours, { from: "a@x.example", subject: "Hi", text: "Hi" });
+      assert.deepInclude(yield* refused(reply(mail.messageId, "draft-gone-0001")), {
+        code: "access_denied",
+        details: { reason: "connection_removed" }
+      });
+      assert.strictEqual(written(), 0);
     })
   );
 
@@ -1387,7 +1562,10 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
 
   it.effect("records a send's subject and recipients, never a body or search text", () =>
     Effect.sync(() => {
-      const resource = Operations.recorded.resource;
+      const resource = (args: unknown) => {
+        const parts = Operations.operations.write.recent.parts(args);
+        return parts.length === 0 ? null : decodeRecent(encodeRecent(parts));
+      };
       assert.strictEqual(
         resource({
           connection: "inbox",
@@ -1428,7 +1606,31 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
         resource({ operation: "messages.search", input: { text: "SENTINEL" } }),
         "messages.search"
       );
+      assert.strictEqual(
+        resource({
+          operation: "messages.reply",
+          input: { id: "msg_valid", cc: ["bad\n@customer.example", "valid@customer.example"] }
+        }),
+        "messages.reply msg_valid cc valid@customer.example"
+      );
       assert.isNull(resource("not an object"));
+      // Only declared operations, Pidgeon ids, statuses and addresses are shown, each on its own.
+      assert.isNull(resource({ operation: "messages.delete", input: { id: "msg_1" } }));
+      assert.strictEqual(
+        resource({ operation: "threads.update", input: { id: "thr 1; DROP", status: "waiting" } }),
+        "threads.update waiting"
+      );
+      assert.strictEqual(
+        resource({ operation: "threads.update", input: { id: "thr_1", status: "<b>gone</b>" } }),
+        "threads.update thr_1"
+      );
+      assert.strictEqual(
+        resource({
+          operation: "messages.send",
+          input: { to: ["not an address", "sam@customer.example"], subject: "Hi" }
+        }),
+        "messages.send “Hi” to sam@customer.example"
+      );
     })
   );
 
@@ -1614,5 +1816,95 @@ it.layer(fixture)("Pidgeon operations, offline", (it) => {
         assert.strictEqual((yield* refused(effect)).code, code, what);
       assert.deepStrictEqual(pidgeon.requests, []);
     })
+  );
+  it.effect(
+    "a queued write reloads access, pause, owner and viewer before any key decryption",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        for (const changed of ["access", "paused", "owner", "viewer", "target"] as const) {
+          let decrypts = 0;
+          let ownerAllowed = true;
+          let viewerAllowed = true;
+          let waiting = false;
+          const loaded = yield* Deferred.make<void>();
+          const { call, pidgeon, send, store, ours } = yield* setup((original) => ({
+            ...original,
+            get: (...args) =>
+              original
+                .get(...args)
+                .pipe(
+                  Effect.tap(() => (waiting ? Deferred.succeed(loaded, undefined) : Effect.void))
+                ),
+            poolCredentials: (...args) =>
+              Effect.suspend(() => {
+                decrypts++;
+                return original.poolCredentials(...args);
+              }),
+            ownerCanUse: (...args) =>
+              Effect.suspend(() =>
+                ownerAllowed ? original.ownerCanUse(...args) : Effect.succeed(false)
+              )
+          }));
+          const labels = PidgeonTest.route("GET", `/email/inboxes/${ours}/labels`);
+          const release = yield* Deferred.make<void>();
+          pidgeon.hold(labels, release, 4);
+          const holding = yield* Effect.forEach(Array.from({ length: 4 }), () =>
+            call("pidgeon.read", "labels.list", {}).pipe(Effect.forkChild)
+          );
+          yield* eventually(() => pidgeon.requests.length === 4);
+          const before = decrypts;
+          waiting = true;
+          const queued = yield* call(
+            "pidgeon.write",
+            "messages.send",
+            {
+              to: ["ana@customer.example"],
+              subject: "Hello",
+              text: "Received",
+              idempotencyKey: `queued-${changed}-001`
+            },
+            {
+              binding: binding(send, {
+                reauthorize: Effect.suspend(() =>
+                  viewerAllowed ? Effect.succeed(viewer) : Effect.fail(new Runtime.AccessDenied({}))
+                )
+              })
+            }
+          ).pipe(Effect.result, Effect.forkChild);
+          yield* Deferred.await(loaded);
+          assert.strictEqual(decrypts, before, changed);
+          if (changed === "access")
+            yield* sql`UPDATE connections SET display = jsonb_set(display, '{access}', '"read"') WHERE id = ${send.id}`;
+          if (changed === "paused") yield* store.disconnect({ ...who, id: send.id });
+          if (changed === "owner") ownerAllowed = false;
+          if (changed === "viewer") viewerAllowed = false;
+          if (changed === "target")
+            yield* sql`UPDATE connections SET display = jsonb_set(display, '{inboxId}', '"other-inbox"') WHERE id = ${send.id}`;
+          yield* Deferred.succeed(release, undefined);
+          yield* Effect.forEach(holding, Fiber.join);
+          const result = yield* Fiber.join(queued);
+          assert.strictEqual(result._tag, "Failure", changed);
+          if (result._tag !== "Failure") return;
+          const failure = Runtime.toFailure(result.failure);
+          assert.strictEqual(
+            failure.code,
+            changed === "target" ? "source_unavailable" : "access_denied"
+          );
+          if (changed !== "viewer")
+            assert.deepInclude(failure.details, {
+              reason:
+                changed === "access"
+                  ? "read_only_connection"
+                  : changed === "paused"
+                    ? "connection_paused"
+                    : changed === "owner"
+                      ? "owner_cannot_use"
+                      : "connection_changed"
+            });
+          assert.strictEqual(decrypts, before, changed);
+          assert.strictEqual(pidgeon.requests.length, 4, changed);
+        }
+      })
   );
 });

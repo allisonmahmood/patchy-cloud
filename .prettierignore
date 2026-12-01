@@ -9,3 +9,9 @@ scripts/dev/eval-calibration/
 test/browser-tier1/hotkeys-0.38.html
 # Connect pages as main rendered them before the frame's optional slots, compared byte for byte.
 packages/integrations/src/__baseline__/
+
+# Frozen released guest used to prove strict old-client compatibility.
+packages/integrations/src/pidgeon/test/guest-0.47.0.mjs
+
+# Frozen released agent guest for MCP relay compatibility.
+packages/mcp/src/test/pidgeon-agent-0.47.0.mjs

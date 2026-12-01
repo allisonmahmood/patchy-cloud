@@ -35,6 +35,43 @@ const recording = Effect.gen(function* () {
   return { layer, records, take: Queue.take(queue) };
 });
 
+it.effect("integration settlement retains only its call facts", () =>
+  Effect.gen(function* () {
+    const sink = yield* recording;
+    yield* Effect.gen(function* () {
+      const events = yield* WideEvents.WideEvents;
+      yield* events.withEvent(
+        {
+          type: "integration",
+          integration: "pidgeon",
+          operation: "pidgeon.write",
+          access: "write",
+          door: "published",
+          placeWaitMs: 12,
+          applied: "unknown",
+          outcome: "unknown_outcome",
+          code: "source_unavailable"
+        },
+        WideEvents.enrich({ roleId: "unrelated-model" })
+      );
+      const event = yield* sink.take;
+      assert.deepInclude(event, {
+        type: "integration",
+        integration: "pidgeon",
+        operation: "pidgeon.write",
+        access: "write",
+        door: "published",
+        placeWaitMs: 12,
+        applied: "unknown",
+        outcome: "unknown_outcome",
+        code: "source_unavailable"
+      });
+      assert.notProperty(event, "roleId");
+      assert.isTrue(Schema.is(WideEvents.IntegrationEvent)(event));
+    }).pipe(Effect.provide(sink.layer));
+  })
+);
+
 it.effect(
   "reconciles a binding event using provider stop time rather than reconciliation time",
   () =>

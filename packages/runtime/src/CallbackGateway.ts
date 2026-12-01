@@ -1,6 +1,12 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Buffer counts UTF-8 bytes without allocating another encoded body.
 import { Buffer } from "node:buffer";
-import { FilePutUpload, limitRefusal, type HandlerKind, type RuntimeFailure } from "@patchy/api";
+import {
+  FilePutUpload,
+  limitRefusal,
+  type HandlerKind,
+  type IntegrationAccessReason,
+  type RuntimeFailure
+} from "@patchy/api";
 import * as GuestProtocol from "@patchy/api/guest";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Cryptography } from "@patchy/core";
@@ -18,6 +24,7 @@ import * as Binding from "./Binding.js";
 import * as InvocationCapabilities from "./InvocationCapabilities.js";
 import * as Runtime from "./Runtime.js";
 import * as RuntimeLog from "./RuntimeLog.js";
+import * as WriteDispatch from "./WriteDispatch.js";
 
 export class CallbackJournalTimeout extends Schema.TaggedError<CallbackJournalTimeout>()(
   "CallbackJournalTimeout",
@@ -127,6 +134,7 @@ export interface Wire {
    * also says the loader reads every reply a model call can get.
    */
   readonly modelCall: string | undefined;
+  readonly writeCall?: string | undefined;
   /** The action's model place the listener took for a marked call before reading it. */
   readonly place?: ModelPlace;
 }
@@ -168,9 +176,17 @@ export class CallbackGateway extends Context.Service<
       operation: string
     ) => Effect.Effect<ModelAdmission>;
     /**
-     * A marked model call's refusal given before the gateway sees the call, as the private
-     * listener's: said unsent, kept once with its status and operation, and recorded.
+     * A marked write call's refusal given before the gateway sees the call, as the private
+     * listener's: stamped unapplied, kept once with its status and operation, and recorded. One
+     * refused before its capability resolves, such as an ended action's, is recorded with no
+     * company and kept nowhere.
      */
+    readonly refuseWriteCall: (
+      capability: InvocationCapabilities.Capability | undefined,
+      operation: string,
+      failure: RuntimeFailure,
+      status: number
+    ) => Effect.Effect<GuestProtocol.CallbackReply>;
     readonly refuseModelCall: (
       capability: InvocationCapabilities.Capability,
       operation: string,
@@ -223,6 +239,19 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     capability?: InvocationCapabilities.Capability;
     /** The handler was given the call; before that, nothing was sent. */
     started: boolean;
+    readonly dispatch: WriteDispatch.State;
+    readonly wait: { milliseconds: number };
+    readonly startedAt: number;
+    journaled?: boolean;
+    settled?: GuestProtocol.CallbackReply;
+    /** Handed to the fiber the action owns, which records the call however long it runs. */
+    executing?: boolean;
+    /** That fiber began the call's work; until then the action's end means it never will. */
+    running?: boolean;
+    /** Its `integration` event was recorded: once per call, by whichever side settled it. */
+    recorded?: boolean;
+    /** An integration read's reply was charged to the call tree's bytes in the call's own fiber. */
+    charged?: boolean;
     /**
      * A model call's refusal as prepared, with the status and operation it is stored under,
      * carried unchanged through byte charging: `callback` stores the final one once, as the
@@ -243,26 +272,33 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     // Classified first: a model call whose attempt is fenced after the listener read it still
     // says nothing was sent.
     const modelCall = isModelCall(input.op);
+    const incoming = Object.hasOwn(handlers, input.op) ? handlers[input.op] : undefined;
+    const writeCall = incoming?.kind === "integration" && incoming.access === "write";
+    const stamped = (reply: GuestProtocol.CallbackReply) =>
+      writeCall ? WriteDispatch.stamp(reply, call.dispatch) : reply;
     const resolved = yield* Effect.result(capabilities.resolve(token, attempt));
     if (resolved._tag === "Failure")
-      return modelCall ? unsent(resolved.failure.failure) : resolved.failure.failure;
+      return stamped(modelCall ? unsent(resolved.failure.failure) : resolved.failure.failure);
     const capability = resolved.success;
     call.capability = capability;
     // An integration's refusal is recorded with its operation, so a handler that relays it keeps
     // that integration's details. The record stays with the host: published guests decode
     // replies strictly and predate the field. Only actions use integrations, and actions never
     // nest, so no guest needs it.
-    let integration: string | undefined;
+    let integration: string | undefined = incoming?.kind === "integration" ? input.op : undefined;
     const remember = (
       given: GuestProtocol.CallbackReply,
       status: number
     ): GuestProtocol.CallbackReply => {
       // A model call refused before its handler ran says nothing was sent, recorded as it is said.
-      const reply = modelCall && !call.started ? unsent(given) : given;
+      const reply =
+        call.refusal === given
+          ? given
+          : stamped(modelCall && !call.started ? unsent(given) : given);
       if (reply.ok || reply.source !== "patchy") return reply;
       // A model call's refusal may yet be replaced by the call tree's byte limit, so it is stored
       // once, by `callback`, when the reply the guest receives is known.
-      if (modelCall) {
+      if (modelCall || writeCall) {
         // The journal path hands its prepared refusal back as a result, which comes here again
         // with the default status: the one prepared keeps its own.
         if (call.refusal === reply) return reply;
@@ -281,8 +317,8 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     };
     if (!transportCharged) {
       // A model call's refusal is remembered once, as it is given, marked unsent.
-      const refusal = capabilities.chargeCallback(capability, { stored: !modelCall });
-      if (refusal !== undefined) return modelCall ? remember(refusal, 429) : refusal;
+      const refusal = capabilities.chargeCallback(capability, { stored: !modelCall && !writeCall });
+      if (refusal !== undefined) return modelCall || writeCall ? remember(refusal, 429) : refusal;
     }
     const decoded = yield* Effect.result(decodeCallback(input));
     if (decoded._tag === "Failure")
@@ -327,9 +363,10 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     if (request.body !== undefined && request.body.bytes.byteLength > limits.fileBytes)
       return remember(bounded("tier2.callbacks.fileBytes", limits.fileBytes), 413);
     const bytesRefusal = capabilities.chargeBytes(capability, requestBytes, {
-      stored: !modelCall
+      stored: !modelCall && !writeCall
     });
-    if (bytesRefusal !== undefined) return modelCall ? remember(bytesRefusal, 429) : bytesRefusal;
+    if (bytesRefusal !== undefined)
+      return modelCall || writeCall ? remember(bytesRefusal, 429) : bytesRefusal;
     const integrationHandler = operation?.kind === "integration" ? operation : undefined;
     // An integration read changes nothing the action's outcome depends on. Staging an attachment
     // reads from IMAP but creates a temporary Patchy upload, so it is tracked as an effect.
@@ -344,7 +381,16 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         403
       );
     if (capability.readOnly && writes(request.op, integrationHandler))
-      return remember(refused("access_denied", "A read-only action cannot write."), 403);
+      return remember(
+        {
+          ...refused(
+            "access_denied",
+            "This action only reads, so it can't change anything. The patch's builder can make it a write action."
+          ),
+          details: { reason: "read_only_action" satisfies IntegrationAccessReason }
+        },
+        403
+      );
     if (
       (modelCall && integrationHandler === undefined) ||
       (request.op !== "log" && request.op !== "server.call" && operation === undefined)
@@ -376,6 +422,8 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             503
           )
         : remember(refused("invalid_request", "Malformed callback."), 400);
+    if (wire?.writeCall !== undefined && wire.writeCall !== (writeCall ? request.op : undefined))
+      return remember(refused("invalid_request", "Malformed callback."), 400);
     if (integrationHandler !== undefined) {
       const { argsLimitId } = integrationHandler;
       const maxBytes = yield* ContractLimits.get(argsLimitId);
@@ -400,6 +448,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
       GuestProtocol.CallbackReply,
       Runtime.RuntimeError | InvocationCapabilities.CapabilityRefused
     > {
+      call.running = true;
       if (request.op === "server.call") {
         if (request.body !== undefined || capability.run === undefined)
           return remember(refused("access_denied", "Nested handlers are unavailable."), 403);
@@ -453,7 +502,9 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         ...(handler.fence === "action" && capability.modelPool !== undefined
           ? { modelPool: capability.modelPool }
           : {}),
-        ...(modelCall ? { modelDispatch: dispatch } : {})
+        ...(modelCall ? { modelDispatch: dispatch } : {}),
+        ...(integrationHandler !== undefined && !modelCall ? { integrationWait: call.wait } : {}),
+        ...(writeCall ? { integrationDispatch: call.dispatch } : {})
       });
       /**
        * The handler's work, marking the call started as it is entered: past every check, the
@@ -559,6 +610,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
               })
             );
       if (handler.kind === "read") return yield* withDeadline;
+      call.journaled = true;
       yield* log
         .begin({
           companyId: binding.companyId,
@@ -586,6 +638,40 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             ? Cause.findErrorOption(result.cause)
             : Option.none();
           const reply = Exit.isSuccess(result) ? result.value : undefined;
+          // Interrupted because its action ended: told so, as any callback of an ended action is.
+          const resolved =
+            Exit.isFailure(result) && Option.isNone(failure) && Cause.hasInterrupts(result.cause)
+              ? yield* Effect.result(capabilities.resolve(token, attempt))
+              : undefined;
+          const ended = resolved?._tag === "Failure" ? resolved.failure : undefined;
+          const answer: GuestProtocol.CallbackReply =
+            reply ??
+            (Option.isSome(failure)
+              ? isCapabilityRefused(failure.value)
+                ? failure.value.failure
+                : { correlationId: binding.correlationId, ...Runtime.toFailure(failure.value) }
+              : ended !== undefined
+                ? ended.failure
+                : {
+                    ...refused("source_unavailable", "The callback could not complete."),
+                    correlationId: binding.correlationId
+                  });
+          const prepared = !writeCall
+            ? undefined
+            : remember(
+                answer,
+                Option.isSome(failure)
+                  ? isCapabilityRefused(failure.value)
+                    ? 403
+                    : failure.value.status
+                  : ended !== undefined
+                    ? 403
+                    : 503
+              );
+          if (prepared !== undefined) {
+            call.settled = prepared;
+            yield* settleIntegration(call, request.op, "write", prepared);
+          }
           if (Exit.isFailure(result)) capability.mutation.value?.abort(result.cause);
           // A model call refused before its handler ran, one that says it sent nothing, or one
           // ended before its request reached the transport, such as while it waited at the host,
@@ -605,33 +691,36 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             "details" in failure.value &&
             failure.value.details?.sent === true &&
             failure.value.details.reason === "unreachable";
-          // An unsent model call interrupted because its action ended was told `access_denied`.
-          const fenced =
-            unsent &&
-            Option.isNone(failure) &&
-            Exit.isFailure(result) &&
-            Cause.hasInterrupts(result.cause) &&
-            (yield* Effect.result(capabilities.resolve(token, attempt)))._tag === "Failure";
+          // An unsent model call or a write interrupted because its action ended was told
+          // `access_denied`.
+          const fenced = ended !== undefined && (unsent || writeCall);
           // An untracked read that failed, however it ended, changed nothing. Staging that was
           // cut off may have created its upload, as a write may have landed.
-          const uncertain =
-            lost ||
-            (!untrackedRead &&
-              !unsent &&
-              Exit.isFailure(result) &&
-              (Cause.hasInterrupts(result.cause) ||
-                Cause.hasDies(result.cause) ||
-                (Option.isSome(failure) &&
-                  !isCapabilityRefused(failure.value) &&
-                  (failure.value.code === "unknown_outcome" || failure.value.code === "timeout"))));
+          const uncertain = writeCall
+            ? prepared !== undefined &&
+              !prepared.ok &&
+              prepared.source === "patchy" &&
+              prepared.details?.applied === "unknown"
+            : lost ||
+              (!untrackedRead &&
+                !unsent &&
+                Exit.isFailure(result) &&
+                (Cause.hasInterrupts(result.cause) ||
+                  Cause.hasDies(result.cause) ||
+                  (Option.isSome(failure) &&
+                    !isCapabilityRefused(failure.value) &&
+                    (failure.value.code === "unknown_outcome" ||
+                      failure.value.code === "timeout"))));
           const cleanupDeadline =
             Math.min(now + deadlineMs, capability.attempt.deadline) + limits.cleanup;
           const remaining = Math.max(0, cleanupDeadline - (yield* Clock.currentTimeMillis));
-          if (remaining === 0)
+          if (remaining === 0) {
+            if (prepared !== undefined) return prepared;
             return yield* new CallbackJournalTimeout({
               correlationId: binding.correlationId,
               deadline: cleanupDeadline
             });
+          }
           const journal = yield* log
             .finish({
               correlationId: binding.correlationId,
@@ -668,10 +757,15 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
           const recorded = yield* Fiber.await(journal).pipe(Effect.timeoutOption(remaining));
           if (Option.isNone(recorded)) {
             journal.interruptUnsafe();
+            if (prepared !== undefined) return prepared;
             return yield* new CallbackJournalTimeout({
               correlationId: binding.correlationId,
               deadline: cleanupDeadline
             });
+          }
+          if (prepared !== undefined) {
+            yield* recorded.value.pipe(Effect.catchCause(() => Effect.void));
+            return prepared;
           }
           yield* recorded.value.pipe(
             Effect.mapError(
@@ -710,6 +804,31 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
                   )
                 )
           : run;
+    const responseBytes = (reply: GuestProtocol.CallbackReply) =>
+      reply.ok && "body" in reply
+        ? reply.body.bytes.byteLength
+        : Buffer.byteLength(encodeJson(reply));
+    // A call's own fiber records its event, at settlement or however it ends before that. A read
+    // is charged its response bytes there first, so its event records the reply its guest gets.
+    const owned =
+      integrationHandler !== undefined && !modelCall
+        ? operationRun.pipe(
+            Effect.map((reply) => {
+              if (writeCall) return reply;
+              call.charged = true;
+              return capabilities.chargeBytes(capability, responseBytes(reply)) ?? reply;
+            }),
+            Effect.onExit((exit) =>
+              settleIntegration(
+                call,
+                request.op,
+                integrationHandler.access,
+                call.settled ?? (Exit.isSuccess(exit) ? exit.value : stamped(failureOf(exit.cause)))
+              )
+            )
+          )
+        : operationRun;
+    call.executing = true;
     // A model call holds one of the action's places for running calls from the moment its work
     // is handed off until that work's fiber exits, not until the page's request stops waiting.
     // One the listener took before reading the call is handed off as it is.
@@ -717,7 +836,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     const result = yield* Effect.exit(
       capabilities.execute(
         capability,
-        operationRun,
+        owned,
         !modelCall
           ? { untracked: untrackedRead }
           : {
@@ -765,13 +884,11 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             : refused("source_unavailable", "The callback could not complete.");
       }
     }
-    const responseBytes =
-      reply.ok && "body" in reply
-        ? reply.body.bytes.byteLength
-        : Buffer.byteLength(encodeJson(reply));
+    reply = call.settled ?? stamped(reply);
+    if (writeCall || call.charged === true) return remember(reply, status);
     // A model call that reached its handler has an outcome a provider may have charged for, so
     // its reply is counted against the call tree's bytes but never replaced by that limit.
-    const responseRefusal = capabilities.chargeBytes(capability, responseBytes, {
+    const responseRefusal = capabilities.chargeBytes(capability, responseBytes(reply), {
       counted: modelCall && call.started,
       stored: !modelCall
     });
@@ -787,18 +904,104 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     input: GuestProtocol.Callback,
     wire?: Wire
   ): Effect.fn.Return<GuestProtocol.CallbackReply> {
-    const call: Call = { started: false };
-    const reply = yield* respond(token, attempt, input, wire, call);
-    const capability = call.capability;
-    // A model call's one stored refusal is the reply the guest receives, so a handler that
-    // relays it is matched with its status and operation.
-    if (isModelCall(input.op) && capability !== undefined && !reply.ok && reply.source === "patchy")
-      capabilities.rememberRefusal(capability, reply, call.status ?? 503, call.operation);
-    // A model call refused before its handler ran is still an attempt the host saw: one record.
-    if (!isModelCall(input.op) || reply.ok || call.started || capability === undefined)
+    const call: Call = {
+      started: false,
+      dispatch: { state: "undispatched", uncertain: false, unresolved: false },
+      wait: { milliseconds: 0 },
+      startedAt: yield* Clock.currentTimeMillis
+    };
+    const handler = Object.hasOwn(handlers, input.op) ? handlers[input.op] : undefined;
+    const integration =
+      handler?.kind === "integration" && !isModelCall(input.op) ? handler : undefined;
+    let prepared: GuestProtocol.CallbackReply | undefined;
+    return yield* Effect.gen(function* () {
+      const reply = yield* respond(token, attempt, input, wire, call);
+      prepared = reply;
+      const capability = call.capability;
+      // Store the exact final refusal, including its outcome, for handler relay.
+      if (integration?.access === "write" && capability !== undefined) {
+        const bytes =
+          reply.ok && "body" in reply
+            ? reply.body.bytes.byteLength
+            : Buffer.byteLength(encodeJson(reply));
+        capabilities.chargeBytes(capability, bytes, { counted: true, stored: false });
+      }
+      if (
+        (isModelCall(input.op) || integration?.access === "write") &&
+        capability !== undefined &&
+        !reply.ok &&
+        reply.source === "patchy"
+      )
+        capabilities.rememberRefusal(capability, reply, call.status ?? 503, call.operation);
+      if (integration !== undefined && capability !== undefined) {
+        if (!call.journaled && !reply.ok) {
+          const binding = capability.binding;
+          const connectionId = integration.connectionId?.(input.args, binding) ?? null;
+          if (connectionId !== null) {
+            const correlationId = yield* cryptography.internalId("call");
+            yield* log
+              .begin({
+                companyId: binding.companyId,
+                patchId: binding.patchId,
+                versionId: binding.versionId,
+                userId: binding.identity?.user.id ?? null,
+                effectivePrincipal: binding.identity?.user.id ?? "patch",
+                invocationId: attempt.invocationId,
+                ...(binding.agent === undefined
+                  ? { credentialKind: "session" as const }
+                  : { credentialKind: "agent" as const, agent: binding.agent }),
+                op: input.op,
+                resource: integration.resource?.(input.args) ?? null,
+                connectionId,
+                correlationId,
+                deadlineMs: 0
+              })
+              .pipe(
+                Effect.andThen(
+                  log.finish({
+                    correlationId,
+                    outcome: "failure",
+                    outcomeCode: reply.source === "patchy" ? reply.code : "source_unavailable",
+                    durationMs: (yield* Clock.currentTimeMillis) - call.startedAt,
+                    rowCount: null
+                  })
+                ),
+                Effect.timeoutOption(limits.cleanup),
+                Effect.catchCause(() => Effect.void)
+              );
+          }
+        }
+      }
+      // A model call refused before its handler ran is still an attempt the host saw: one record.
+      if (!isModelCall(input.op) || reply.ok || call.started || capability === undefined)
+        return reply;
+      yield* recordUnsent(capability, input.op, input.args?.connection, reply);
       return reply;
-    yield* recordUnsent(capability, input.op, input.args?.connection, reply);
-    return reply;
+    }).pipe(
+      Effect.onExit((exit) => {
+        if (integration === undefined) return Effect.void;
+        // Once handed off, the call's own fiber records it, however long it outlives this wait,
+        // unless the action ended before that fiber began it.
+        if (
+          call.executing === true &&
+          (call.running === true || (Exit.isFailure(exit) && Cause.hasInterrupts(exit.cause)))
+        )
+          return Effect.void;
+        const failure = refused("source_unavailable", "The callback could not complete.");
+        return settleIntegration(
+          call,
+          input.op,
+          integration.access,
+          call.settled ??
+            prepared ??
+            (Exit.isSuccess(exit)
+              ? exit.value
+              : integration.access === "write"
+                ? WriteDispatch.stamp(failure, call.dispatch)
+                : failure)
+        );
+      })
+    );
   });
   /** The record of a model call refused before its handler ran: nothing was sent. */
   const recordUnsent = (
@@ -832,6 +1035,90 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
       )
     );
   };
+  const recordIntegration = (
+    capability: InvocationCapabilities.Capability | undefined,
+    operation: string,
+    access: "read" | "write",
+    reply: GuestProtocol.CallbackReply,
+    startedAt: number,
+    placeWaitMs: number
+  ) => {
+    if (Option.isNone(wide)) return Effect.void;
+    const binding = capability?.binding;
+    const applied = !reply.ok && reply.source === "patchy" ? reply.details?.applied : undefined;
+    const event = wide.value.withEvent(
+      {
+        type: "integration",
+        ...(binding === undefined
+          ? {}
+          : {
+              companyId: binding.companyId,
+              patchId: binding.patchId,
+              versionId: binding.versionId,
+              ...(binding.identity === null ? {} : { viewerId: binding.identity.user.id })
+            }),
+        integration: operation.slice(0, operation.indexOf(".")),
+        operation,
+        access,
+        door: "published",
+        startedAt,
+        placeWaitMs,
+        outcome: reply.ok ? "success" : applied === "unknown" ? "unknown_outcome" : "failure",
+        ...(!reply.ok && reply.source === "patchy" ? { code: reply.code } : {}),
+        ...(applied === false || applied === "unknown" ? { applied } : {})
+      },
+      Effect.void
+    );
+    return capability === undefined ? event : capability.observe(event);
+  };
+  /** The reply a callback's failure gives, as its waiter answers it. */
+  const failureOf = (
+    cause: Cause.Cause<Runtime.RuntimeError | InvocationCapabilities.CapabilityRefused>
+  ): GuestProtocol.CallbackReply => {
+    const error = Option.getOrUndefined(Cause.findErrorOption(cause));
+    return error === undefined
+      ? refused("source_unavailable", "The callback could not complete.")
+      : isCapabilityRefused(error)
+        ? error.failure
+        : Runtime.toFailure(error);
+  };
+  /** A call's `integration` event, recorded once, by whichever side settles the call. */
+  const settleIntegration = (
+    call: Call,
+    operation: string,
+    access: "read" | "write",
+    reply: GuestProtocol.CallbackReply
+  ) => {
+    if (call.recorded === true || call.capability === undefined) return Effect.void;
+    call.recorded = true;
+    return recordIntegration(
+      call.capability,
+      operation,
+      access,
+      reply,
+      call.startedAt,
+      call.wait.milliseconds
+    );
+  };
+  const refuseWriteCall = Effect.fn("CallbackGateway.refuseWriteCall")(function* (
+    capability: InvocationCapabilities.Capability | undefined,
+    operation: string,
+    failure: RuntimeFailure,
+    status: number
+  ): Effect.fn.Return<GuestProtocol.CallbackReply> {
+    const reply = WriteDispatch.stamp(failure, undefined);
+    if (capability !== undefined && !reply.ok && reply.source === "patchy")
+      capabilities.rememberRefusal(capability, reply, status, operation);
+    yield* recordIntegration(
+      capability,
+      operation,
+      "write",
+      reply,
+      yield* Clock.currentTimeMillis,
+      0
+    );
+    return reply;
+  });
   const modelPlace = (capability: InvocationCapabilities.Capability): ModelPlace | undefined => {
     if (capability.counters.modelsInFlight >= limits.modelsInFlight) return undefined;
     capability.counters.modelsInFlight++;
@@ -876,7 +1163,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
       return { refused: yield* refuseModelCall(capability, operation, placesRefusal(), 429) };
     return { place };
   });
-  return CallbackGateway.of({ callback, admitModelCall, refuseModelCall });
+  return CallbackGateway.of({ callback, admitModelCall, refuseModelCall, refuseWriteCall });
 });
 
 export const layer = (handlers: Readonly<Record<string, Runtime.Handler>>) =>

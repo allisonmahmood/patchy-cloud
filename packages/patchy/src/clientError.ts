@@ -205,7 +205,7 @@ type ModelsDetails = {
   readonly kind?: "decision" | "text";
   readonly path?: string;
 };
-export type ErrorDetails<
+type ProviderErrorDetails<
   C extends ErrorCode,
   O extends string = string
 > = O extends `models.${string}`
@@ -259,6 +259,41 @@ export type ErrorDetails<
                           readonly maxBytes?: number;
                         }
                       : Readonly<Record<string, unknown>>;
+
+// Keep the packed SDK independent of the host schema graph. The client error tests
+// check these literal types against the API wire tables.
+type WriteOperation = "pidgeon.write";
+type IntegrationAccessReason =
+  | "read_only_action"
+  | "read_only_connection"
+  | "connection_paused"
+  | "connection_removed"
+  | "owner_cannot_use";
+type ExistingReason<D> = string extends keyof D
+  ? string
+  : D extends { readonly reason?: infer Reason }
+    ? Reason
+    : never;
+type SharedDetails<C extends ErrorCode, D> = C extends "access_denied"
+  ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | IntegrationAccessReason }
+  : C extends "source_unavailable"
+    ? Omit<D, "reason"> & { readonly reason?: ExistingReason<D> | "connection_changed" }
+    : D;
+
+/**
+ * A failed integration write says whether its effect may have happened. Inside the call envelope
+ * that includes earlier attempts with the same draft key; a refusal before it, such as a read-only
+ * action or an owner who lost access, speaks for this call only.
+ */
+export type ErrorDetails<
+  C extends ErrorCode,
+  O extends string = string
+> = O extends `models.${string}`
+  ? ModelsDetails
+  : SharedDetails<C, ProviderErrorDetails<C, O>> &
+      (O extends WriteOperation
+        ? { readonly applied: false | "unknown" }
+        : { readonly applied?: false | "unknown" });
 
 export class PatchyError<C extends ErrorCode = ErrorCode, O extends string = string> extends Error {
   override readonly name = "PatchyError";
