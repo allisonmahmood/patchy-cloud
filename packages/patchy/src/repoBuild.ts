@@ -192,7 +192,11 @@ export const prepareRepoPublish = Effect.fn("prepareRepoPublish")(function* (
   const built = yield* Effect.scoped(
     Effect.gen(function* () {
       const output = yield* fs.makeTempDirectoryScoped({ prefix: "patchy-publish-" });
-      const { sdkImports, agentTools } = yield* runToolchain(cwd, {
+      const {
+        sdkImports,
+        agentTools,
+        warnings: buildWarnings
+      } = yield* runToolchain(cwd, {
         build: output,
         toolchain,
         ...(serverModules === undefined
@@ -222,7 +226,8 @@ export const prepareRepoPublish = Effect.fn("prepareRepoPublish")(function* (
           ? {}
           : { server: yield* fs.readFileString(path.join(output, "server.js")) }),
         sdkImports,
-        agentTools
+        agentTools,
+        buildWarnings
       };
     })
   ).pipe(
@@ -265,6 +270,8 @@ export const prepareRepoPublish = Effect.fn("prepareRepoPublish")(function* (
   });
   if (handlers !== undefined && Object.keys(handlers).length === 0)
     warnings.push("Tier 2 has no handlers. Add query, mutation or action exports under server/.");
+  // What the build itself says of the page's source, such as script that can't leave the frame.
+  warnings.push(...built.buildWarnings);
   yield* validateRepoBundle(cwd, manifest, built.html);
   return { manifest, html: built.html, server: built.server, snapshot, warnings };
 });
