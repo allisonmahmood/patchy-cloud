@@ -60,6 +60,22 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 51,
+    date: "2026-12-01",
+    through: "8e17e644d557f2b97d777eb1a448a73b794e7888",
+    changes: [
+      {
+        kind: "Fixed",
+        title: "Notion shows its own logo",
+        detail:
+          "Notion connections now show Notion's logo in Settings › Integrations, like the other integrations, instead of a plain N.",
+        prs: [1674]
+      }
+    ],
+    behindTheScenes: [],
+    patchChanges: []
+  },
+  {
     id: 50,
     date: "2026-12-01",
     through: "71f983ac689d9b1256dfc737f9b3851b7c77caec",
