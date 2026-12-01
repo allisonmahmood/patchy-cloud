@@ -242,7 +242,7 @@ export class Source extends Context.Service<
      * however `effect` ends, including interruption.
      */
     readonly withSlot: (
-      credentials: Credentials,
+      place: string,
       deadline: number
     ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | Busy, R>;
     /** Sends one query; callers hold a slot. The request is bounded by the caller's deadline. */
@@ -352,8 +352,7 @@ const refusal = (
 export const make = Effect.gen(function* () {
   const client = yield* HttpClient.HttpClient;
   const gates = new Map<string, Semaphore.Semaphore>();
-  const gate = (credentials: Credentials) => {
-    const key = `${credentials.region}:${credentials.projectId}`;
+  const gate = (key: string) => {
     let found = gates.get(key);
     if (found === undefined) {
       found = Semaphore.makeUnsafe(registry["posthog.queries.concurrent"].default);
@@ -431,9 +430,9 @@ export const make = Effect.gen(function* () {
     );
 
   const withSlot =
-    (credentials: Credentials, deadline: number) =>
+    (place: string, deadline: number) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E | Busy, R> => {
-      const semaphore = gate(credentials);
+      const semaphore = gate(place);
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
           if (!(yield* semaphore.takeIfAvailable(1))) {
@@ -453,7 +452,7 @@ export const make = Effect.gen(function* () {
   const testQuery = Effect.fn("PostHog.testQuery")(function* (credentials: Credentials) {
     const now = yield* Clock.currentTimeMillis;
     yield* withSlot(
-      credentials,
+      `${credentials.region}:${credentials.projectId}`,
       now + ADMIN_DEADLINE_MS
     )(post(credentials, { name: "patchy-connection-test", query: "SELECT 1" }));
   });

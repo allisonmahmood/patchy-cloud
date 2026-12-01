@@ -668,11 +668,11 @@ export const world = () => {
       Source.Source.of({
         ...made,
         withSlot:
-          (installationId: number, deadline: number) =>
+          (place: string, deadline: number) =>
           <A, E, R>(effect: Effect.Effect<A, E, R>) =>
             Effect.suspend(() => {
               state.admissions++;
-              return made.withSlot(installationId, deadline)(effect);
+              return made.withSlot(place, deadline)(effect);
             }),
         withHost:
           (deadline: number) =>

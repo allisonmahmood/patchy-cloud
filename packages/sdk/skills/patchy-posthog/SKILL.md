@@ -37,6 +37,8 @@ const result = await ctx.connections.analytics.query({
 
 ## Bounds and refusals
 
+- Patchy-owned `access_denied` refusals carry `details.reason`: `connection_paused`, `connection_removed`, or `owner_cannot_use`. Follow the message to resume the connection, declare another one, or restore access. A connection that changed target while a call waited fails `source_unavailable` with `details.reason: "connection_changed"`; repeat the read.
+
 - At most 1,000 rows and 8 MiB per call, a 256 KiB request, and a 15-second service deadline bounded by the action's remaining time. PostHog returns 100 rows unless the query has its own `LIMIT`; a result PostHog cut short fails with `too_large`, so add a `LIMIT` of at most 1,000 or aggregate.
 - `invalid_query` carries PostHog's message in `details.message`, with no SQLSTATE; fix the query rather than hiding the error. Narrow a caught error with `isPatchyError(error, "invalid_query", "posthog")`, imported from the relative generated `client.js`; narrowing on the code alone types Postgres's details.
 - PostHog's rate, query budget and concurrency limits fail with `source_rate_limited`, with `retryAfter` only when PostHog sent one. Patchy never retries a query; don't loop on it. `busy` means Patchy's own per-project slots stayed full and nothing was sent.

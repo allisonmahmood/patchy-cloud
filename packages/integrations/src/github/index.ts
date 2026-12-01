@@ -6,7 +6,7 @@ import * as Access from "./Access.js";
 import * as Connection from "./Connection.js";
 import * as Flows from "./Flows.js";
 import { generate } from "./Generate.js";
-import { operations } from "./Operations.js";
+import { operations, callDefinition } from "./Operations.js";
 import * as Source from "./Source.js";
 
 /** Discovery from a connection's credentials: the check, and its repositories read by id. */
@@ -28,7 +28,7 @@ const metadata = {
 };
 
 // Keep declaration emission pointed at the modules' public types.
-export const github: {
+export const github: typeof callDefinition & {
   readonly name: "github";
   readonly modes: readonly ["company"];
   readonly credentials: typeof Connection.Credentials;
@@ -36,6 +36,7 @@ export const github: {
   readonly operations: typeof operations;
   readonly generate: typeof generate;
 } = defineIntegration({
+  ...callDefinition,
   name: "github",
   modes: ["company"],
   credentials: Connection.Credentials,

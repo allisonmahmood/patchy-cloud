@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import { defineIntegration } from "../definition.js";
 import { generate } from "./Generate.js";
-import { operations } from "./Operations.js";
+import { operations, callDefinition } from "./Operations.js";
 import * as Source from "./Source.js";
 
 const metadata = {
@@ -15,7 +15,7 @@ const metadata = {
 };
 
 // Keep declaration emission pointed at the operation module's public types.
-export const attio: {
+export const attio: typeof callDefinition & {
   readonly name: "attio";
   readonly modes: readonly ["company"];
   readonly credentials: typeof Source.Credentials;
@@ -23,6 +23,7 @@ export const attio: {
   readonly operations: typeof operations;
   readonly generate: typeof generate;
 } = defineIntegration({
+  ...callDefinition,
   name: "attio",
   modes: ["company"],
   credentials: Source.Credentials,

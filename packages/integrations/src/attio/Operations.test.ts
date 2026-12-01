@@ -849,10 +849,12 @@ it.layer(fixture)("Attio operations, offline", (it) => {
   );
 
   it("records the object or list a call names, only shaped as a slug, never a value", () => {
-    assert.strictEqual(Operations.recorded.listRecords.resource({ object: "deals" }), "deals");
-    assert.strictEqual(
-      Operations.recorded.getEntry.resource({ list: "sales_pipeline" }),
-      "sales_pipeline"
+    assert.deepStrictEqual(Operations.operations.listRecords.recent.parts({ object: "deals" }), [
+      "deals.listRecords"
+    ]);
+    assert.deepStrictEqual(
+      Operations.operations.getEntry.recent.parts({ list: "sales_pipeline" }),
+      ["sales_pipeline.getEntry"]
     );
     for (const args of [
       { object: "person@example.invalid" },
@@ -861,10 +863,12 @@ it.layer(fixture)("Attio operations, offline", (it) => {
       { object: 7 },
       "deals"
     ])
-      assert.isNull(Operations.recorded.listRecords.resource(args), JSON.stringify(args));
-    assert.isNull(Operations.recorded.listMembers.resource({ object: "deals" }));
+      assert.deepStrictEqual(Operations.operations.listRecords.recent.parts(args), ["listRecords"]);
+    assert.deepStrictEqual(Operations.operations.listMembers.recent.parts({ object: "deals" }), [
+      "listMembers"
+    ]);
     assert.strictEqual(
-      Operations.recorded.getManyRecords.rowCount({ ok: true, rows: [{}, null, {}] }),
+      Operations.operations.getManyRecords.recent.rows({ ok: true, rows: [{}, null, {}] }),
       2
     );
   });

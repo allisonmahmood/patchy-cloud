@@ -1,5 +1,3 @@
-import { attioWire, mapWireRows } from "@patchy/api";
-import { wireHandlers } from "../WireHandlers.js";
 /**
  * The operations patch code calls on one Attio workspace: records of an object, entries of a list,
  * and the workspace's members, read and never written. Each call is checked against the snapshot
@@ -8,37 +6,28 @@ import { wireHandlers } from "../WireHandlers.js";
  * the host through their wire schema only.
  */
 import {
-  AttioGetEntry,
-  AttioGetManyRecords,
-  AttioGetRecord,
-  AttioListEntries,
-  AttioListMembers,
-  AttioListRecords,
   AttioValues,
   attioReads,
+  attioWire,
   type AttioList,
   type AttioObject,
   type AttioRead,
   type AttioSnapshot
 } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
-import { Binding, Runtime } from "@patchy/runtime/core";
+import { Runtime } from "@patchy/runtime/core";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import * as Ref from "effect/Ref";
+import * as Redacted from "effect/Redacted";
+import * as Semaphore from "effect/Semaphore";
+import type * as HttpClientRequestType from "effect/http/HttpClientRequest";
 import * as Schema from "effect/Schema";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as Call from "../Call.js";
 import * as ConnectionStore from "../ConnectionStore.js";
-import {
-  operation,
-  connectionRecheck,
-  ownerCheck,
-  ViewerRefusal,
-  type DevRead
-} from "../definition.js";
-import * as Calls from "./Calls.js";
+import { ViewerRefusal } from "../definition.js";
 import {
   Changed,
   Denied,
@@ -86,16 +75,10 @@ export const Errors = Schema.Union([
   Runtime.TooLarge
 ]);
 const isError = Schema.is(Errors);
-/** The connection is gone or disconnected: each door says which, its own way. */
-const isAbsent = Schema.is(
-  Schema.Union([ConnectionStore.ConnectionNotFound, ConnectionStore.ConnectionNotConnected])
-);
-
-const DEADLINE_MS = registry["integration.deadline"].default;
 const MAX_RESULT = registry["runtime.result.bytes"].default;
 const ATTRIBUTES_PAGE = 500;
-type Json = typeof Schema.Json.Type;
 type Inputs = { readonly [K in AttioRead]: (typeof attioReads)[K]["input"]["Type"] };
+type Outputs = { readonly [K in AttioRead]: (typeof attioReads)[K]["output"]["Type"] };
 type Where = Values.Where;
 
 /** The scope each kind of read needs, from Patchy's own table: Attio names scopes only in prose. */
@@ -108,7 +91,6 @@ const scopes = {
 } as const;
 const segment = (value: string) => encodeURIComponent(value);
 const encoder = new TextEncoder();
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 
 // ---------- Attio's refusals, named for where the call was ----------
 
@@ -207,7 +189,7 @@ const configuration = (read: Read): Of => ({
 });
 
 /** The object's or list's attributes as they are now, archived ones included. */
-const currentAttributes = Effect.fnUntraced(function* (workspace: Calls.Workspace, read: Read) {
+const currentAttributes = Effect.fnUntraced(function* (workspace: Workspace, read: Read) {
   const found: Values.RawAttribute[] = [];
   for (let offset = 0; ; offset += ATTRIBUTES_PAGE) {
     const answer = yield* workspace.send(
@@ -225,7 +207,7 @@ const currentAttributes = Effect.fnUntraced(function* (workspace: Calls.Workspac
 
 /** The active options or statuses of a select or status, as `null` excludes them now. */
 const currentOptions = Effect.fnUntraced(function* (
-  workspace: Calls.Workspace,
+  workspace: Workspace,
   read: Read,
   attribute: { readonly slug: string; readonly type: string }
 ) {
@@ -252,7 +234,7 @@ const currentOptions = Effect.fnUntraced(function* (
  * refusals come first: a query Attio refused for a gone attribute names it as the check does.
  */
 const besideCheck = Effect.fnUntraced(function* (
-  workspace: Calls.Workspace,
+  workspace: Workspace,
   read: Read,
   request: HttpClientRequest.HttpClientRequest
 ) {
@@ -267,27 +249,25 @@ const besideCheck = Effect.fnUntraced(function* (
 // ---------- results ----------
 
 /**
- * The result through its operation's wire schema, so nothing outside it leaves the host, held to
- * the decoded bound; `advice` says what to ask for instead.
+ * The result, held to the decoded bound its wire encoding must fit; `advice` says what to ask for
+ * instead. Its operation's wire schema encodes it once, after the row, so nothing outside the
+ * schema leaves the host.
  */
-const result = <A, I extends Json>(output: Schema.Codec<A, I>, advice: TooLarge["advice"]) => {
-  const encode = Schema.encodeEffect(output);
-  return (value: A) =>
-    Effect.flatMap(
-      Effect.mapError(encode(value), (cause) => new Runtime.SourceUnavailable({ cause })),
-      (encoded) =>
-        encoder.encode(encodeJson(encoded)).byteLength > MAX_RESULT
-          ? Effect.fail(new TooLarge({ limitId: "runtime.result.bytes", advice }))
-          : Effect.succeed(encoded)
-    );
-};
-const results = {
-  listRecords: result(attioReads.listRecords.output, "limit"),
-  getRecord: result(attioReads.getRecord.output, "none"),
-  getManyRecords: result(attioReads.getManyRecords.output, "ids"),
-  listEntries: result(attioReads.listEntries.output, "limit"),
-  getEntry: result(attioReads.getEntry.output, "none"),
-  listMembers: result(attioReads.listMembers.output, "none")
+const result =
+  (advice: TooLarge["advice"]) =>
+  <A>(value: A) =>
+    encoder.encode(JSON.stringify(value)).byteLength > MAX_RESULT
+      ? Effect.fail(new TooLarge({ limitId: "runtime.result.bytes", advice }))
+      : Effect.succeed(value);
+const results: {
+  readonly [K in AttioRead]: (value: Outputs[K]) => Effect.Effect<Outputs[K], TooLarge>;
+} = {
+  listRecords: result("limit"),
+  getRecord: result("none"),
+  getManyRecords: result("ids"),
+  listEntries: result("limit"),
+  getEntry: result("none"),
+  listMembers: result("none")
 };
 
 /** Every row is empty on every attribute the call asked to be empty, or nothing is returned. */
@@ -304,14 +284,14 @@ const verify = (
 // ---------- the operations, checked before a slot, then sent ----------
 
 /** What a call reads with: the snapshot, and what binds its cursors. */
-interface Call {
+interface ReadContext {
   readonly snapshot: AttioSnapshot;
   readonly binding: Query.Binding;
 }
 /** An operation checked against the snapshot, ready to send once the call holds its slot. */
-type Prepared = Effect.Effect<
-  | { readonly send: (workspace: Calls.Workspace) => Effect.Effect<Json, Failure> }
-  | { readonly done: Json },
+type Prepared<K extends AttioRead = AttioRead> = Effect.Effect<
+  | { readonly send: (workspace: Workspace) => Effect.Effect<Outputs[K], Failure> }
+  | { readonly done: Outputs[K] },
   InvalidRequest | InvalidCursor | Runtime.SourceUnavailable | TooLarge,
   Cryptography.Cryptography
 >;
@@ -355,7 +335,7 @@ const listRead = (
 
 /** A `listRecords` or `listEntries` page: the check, the options `null` needs, the query. */
 const page = Effect.fnUntraced(function* <Row>(
-  workspace: Calls.Workspace,
+  workspace: Workspace,
   read: Read,
   plan: Query.Plan,
   rows: (body: unknown) => { readonly data: ReadonlyArray<Row> } | undefined
@@ -391,13 +371,15 @@ const page = Effect.fnUntraced(function* <Row>(
   return (yield* readable(rows(yield* success(answer, of)))).data;
 });
 
-const prepare: { readonly [K in AttioRead]: (call: Call, input: Inputs[K]) => Prepared } = {
+const prepare: {
+  readonly [K in AttioRead]: (call: ReadContext, input: Inputs[K]) => Prepared<K>;
+} = {
   listRecords: (call, input) =>
     Effect.gen(function* () {
       const read = objectRead(yield* objectOf(call.snapshot, input.object));
       const plan = yield* Query.plan(read.container, input, call.binding);
       return {
-        send: (workspace: Calls.Workspace) =>
+        send: (workspace: Workspace) =>
           Effect.gen(function* () {
             const answered = yield* page(workspace, read, plan, Values.answers.records);
             const rows = yield* Effect.forEach(answered.slice(0, plan.limit), (raw) =>
@@ -417,7 +399,7 @@ const prepare: { readonly [K in AttioRead]: (call: Call, input: Inputs[K]) => Pr
       const read = listRead(yield* listOf(call.snapshot, input.list));
       const plan = yield* Query.plan(read.container, input, call.binding);
       return {
-        send: (workspace: Calls.Workspace) =>
+        send: (workspace: Workspace) =>
           Effect.gen(function* () {
             const answered = yield* page(workspace, read, plan, Values.answers.entries);
             const rows = yield* Effect.forEach(answered.slice(0, plan.limit), (raw) =>
@@ -437,7 +419,7 @@ const prepare: { readonly [K in AttioRead]: (call: Call, input: Inputs[K]) => Pr
       const read = objectRead(yield* objectOf(call.snapshot, input.object));
       const id = input.id.toLowerCase();
       return {
-        send: (workspace: Calls.Workspace) =>
+        send: (workspace: Workspace) =>
           Effect.gen(function* () {
             const { answer } = yield* besideCheck(
               workspace,
@@ -467,7 +449,7 @@ const prepare: { readonly [K in AttioRead]: (call: Call, input: Inputs[K]) => Pr
         return { done: yield* results.getManyRecords({ ok: true, rows: [] }) };
       const many = Query.many(input.ids);
       return {
-        send: (workspace: Calls.Workspace) =>
+        send: (workspace: Workspace) =>
           Effect.gen(function* () {
             const { answer } = yield* besideCheck(
               workspace,
@@ -506,7 +488,7 @@ const prepare: { readonly [K in AttioRead]: (call: Call, input: Inputs[K]) => Pr
       const read = listRead(yield* listOf(call.snapshot, input.list));
       const id = input.id.toLowerCase();
       return {
-        send: (workspace: Calls.Workspace) =>
+        send: (workspace: Workspace) =>
           Effect.gen(function* () {
             const { answer } = yield* besideCheck(
               workspace,
@@ -529,7 +511,7 @@ const prepare: { readonly [K in AttioRead]: (call: Call, input: Inputs[K]) => Pr
     }),
   listMembers: () =>
     Effect.succeed({
-      send: (workspace: Calls.Workspace) =>
+      send: (workspace: Workspace) =>
         Effect.gen(function* () {
           const answer = yield* workspace.send(HttpClientRequest.get("/v2/workspace_members"));
           const body = yield* success(answer, {
@@ -543,272 +525,171 @@ const prepare: { readonly [K in AttioRead]: (call: Call, input: Inputs[K]) => Pr
     })
 };
 
-/** The door refused its caller once the call held a slot; `atWorkspace` hands on what it said. */
-class CallerRefused extends Schema.TaggedError<CallerRefused>()("AttioCallerRefused", {}) {
-  override get message() {
-    return "The caller was refused once the call held a slot; nothing was sent.";
-  }
+interface Workspace {
+  readonly send: (
+    request: HttpClientRequestType.HttpClientRequest
+  ) => Effect.Effect<Source.Answer, Source.SendError | Runtime.SourceUnavailable>;
 }
-
-/**
- * One operation on the workspace its door admitted: checked against the caller's snapshot first,
- * then sent once it holds its slots, with the caller and the connection as they stand then.
- * Refusals come back as the wire says them, and the door's refusal of its caller and the
- * connection's absence as they are, for the door to say. Anything else is Patchy's side being
- * unavailable.
- */
-const atWorkspace = Effect.fnUntraced(function* <K extends AttioRead, E>(
-  target: Calls.Target<E>,
-  name: K,
-  input: Inputs[K]
-) {
-  const caller = yield* Ref.make(Option.none<E>());
-  return yield* Effect.gen(function* () {
-    const snapshot = yield* Calls.snapshot(target.companyId, target.connection);
-    const prepared = yield* prepare[name](
-      {
-        snapshot,
-        binding: {
-          connectionId: target.connection.id,
-          operation: `attio.${name}`,
-          revision: target.connection.revision
-        }
-      },
-      input
-    );
-    // Nothing to ask Attio, but the connection must still be one the caller may read.
-    if ("done" in prepared) {
-      yield* Calls.current(target.companyId, target.connection);
-      return prepared.done;
-    }
-    return yield* Calls.withWorkspace(
-      {
-        ...target,
-        recheck: target.recheck.pipe(
-          Effect.tapError((error) => Ref.set(caller, Option.some(error))),
-          Effect.mapError(() => new CallerRefused({}))
-        )
-      },
-      prepared.send
-    );
-  }).pipe(
-    Effect.catchTags({
-      AttioOverflow: () =>
-        Effect.fail(
-          new TooLarge({
-            limitId: "attio.call.bytes",
-            advice:
-              name === "listRecords" || name === "listEntries"
-                ? "limit"
-                : name === "getManyRecords"
-                  ? "ids"
-                  : "none"
-          })
-        )
-    }),
-    Effect.catch((error) =>
-      Effect.flatMap(Ref.get(caller), (refused) =>
-        Effect.fail(
-          Option.isSome(refused)
-            ? refused.value
-            : isError(error) || isAbsent(error)
-              ? error
-              : new Runtime.SourceUnavailable({ cause: error })
-        )
-      )
-    )
-  );
-});
-
-/**
- * One operation as a loaded version's door admitted it: the declared connection, its revision and
- * its viewer. A viewer who may no longer call it, or a connection that stopped working, while the
- * call waited sends nothing.
- */
-const perform = Effect.fn("AttioOperations.perform")(function* <K extends AttioRead>(
-  connection: string,
-  name: K,
-  input: Inputs[K]
-) {
-  const binding = yield* Binding.Binding;
-  const declaration = binding.manifest.uses[connection];
-  if (!Object.hasOwn(binding.manifest.uses, connection) || declaration?.kind !== "attio")
-    return yield* new ConnectionNotDeclared({});
-  const { identity, principal, companyId } = binding;
-  if (
-    binding.scope === "public" ||
-    identity === null ||
-    principal === null ||
-    identity.company.id !== companyId ||
-    identity.user.id !== principal.userId
-  )
-    return yield* new Runtime.AccessDenied({});
-  // The caller's own deadline bounds the wait for a slot, so a refused wait is never a timeout.
-  const deadline = binding.deadline ?? (yield* Clock.currentTimeMillis) + DEADLINE_MS;
-  // The patch's owner must be able to build with the connection now, and again once the call
-  // holds its slot.
-  yield* ownerCheck(binding, declaration.id);
-  const recheck = connectionRecheck(binding, declaration.id).pipe(
-    Effect.provideService(ConnectionStore.ConnectionStore, yield* ConnectionStore.ConnectionStore)
-  );
-  return yield* atWorkspace(
-    {
-      companyId,
-      connection: {
-        id: declaration.id,
-        handle: declaration.handle,
-        revision: declaration.revision
-      },
-      deadline,
-      recheck
-    },
-    name,
-    input
-  ).pipe(
-    Effect.catchTags({
-      ConnectionNotFound: (cause) => Effect.fail(new Runtime.AccessDenied({ cause })),
-      ConnectionNotConnected: (cause) => Effect.fail(new Runtime.AccessDenied({ cause }))
-    })
-  );
-});
-
-const listRecords = operation({
-  input: AttioListRecords,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof AttioListRecords.Type) =>
-    perform(connection, "listRecords", input)
-});
-const getRecord = operation({
-  input: AttioGetRecord,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof AttioGetRecord.Type) =>
-    perform(connection, "getRecord", input)
-});
-const getManyRecords = operation({
-  input: AttioGetManyRecords,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof AttioGetManyRecords.Type) =>
-    perform(connection, "getManyRecords", input)
-});
-const listEntries = operation({
-  input: AttioListEntries,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof AttioListEntries.Type) =>
-    perform(connection, "listEntries", input)
-});
-const getEntry = operation({
-  input: AttioGetEntry,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection, ...input }: typeof AttioGetEntry.Type) =>
-    perform(connection, "getEntry", input)
-});
-const listMembers = operation({
-  input: AttioListMembers,
-  output: Schema.Json,
-  errors: Errors,
-  run: ({ connection }: typeof AttioListMembers.Type) => perform(connection, "listMembers", {})
-});
-
-export const operations = {
-  listRecords,
-  getRecord,
-  getManyRecords,
-  listEntries,
-  getEntry,
-  listMembers
-};
-
-const connectionId = (args: unknown, binding: Binding.Binding["Service"]): string | null => {
-  if (
-    !Predicate.isObject(args) ||
-    typeof args.connection !== "string" ||
-    !Object.hasOwn(binding.manifest.uses, args.connection)
-  )
-    return null;
-  const declaration = binding.manifest.uses[args.connection];
-  return declaration?.kind === "attio" ? declaration.id : null;
-};
-
-/** An object's or list's name as Attio gives slugs; anything else isn't recorded. */
+type Connection = Extract<ConnectionStore.Connection, { readonly integration: "attio" }>;
+type Planned = Effect.Success<Prepared>;
 const SLUG = /^[A-Za-z0-9_-]{1,64}$/;
-/**
- * How a call reads in recent calls: the object or list its operation names, and how many rows.
- * Never a filter, an id, a value or an email. It runs on arguments not yet checked, so it reads
- * only the field its operation names, and only a name shaped like a slug.
- */
-const recordedBy = (field: "object" | "list" | null) => ({
-  resource: (args: unknown): string | null => {
-    if (field === null || !Predicate.isObject(args)) return null;
-    const named = args[field];
-    return typeof named === "string" && SLUG.test(named) ? named : null;
+const recent = (name: AttioRead): Call.Recent => ({
+  parts: (args) => {
+    const field =
+      name === "listEntries" || name === "getEntry"
+        ? "list"
+        : name === "listMembers"
+          ? null
+          : "object";
+    const slug = field !== null && Predicate.isObject(args) ? args[field] : null;
+    return [typeof slug === "string" && SLUG.test(slug) ? `${slug}.${name}` : name];
   },
-  rowCount: (value: unknown): number | null =>
+  rows: (value) =>
     Predicate.isObject(value) && Array.isArray(value.rows)
       ? value.rows.filter((row) => row !== null).length
       : null
 });
-export const recorded = {
-  listRecords: recordedBy("object"),
-  getRecord: recordedBy("object"),
-  getManyRecords: recordedBy("object"),
-  listEntries: recordedBy("list"),
-  getEntry: recordedBy("list"),
-  listMembers: recordedBy(null)
-} satisfies { readonly [K in AttioRead]: unknown };
-
-/**
- * One read the wire table marks `liveDev`, for `patchy dev` through the instance's dev door
- * (ADR-0013): the caller is the door's, never a loaded version's, and the alias stays in the
- * repo. The dev read carries its declaration's revision, so a client generated before a Refresh
- * decodes by its own snapshot; a revision of another connection isn't found.
- */
-const devRead = <K extends AttioRead>(
-  name: K,
-  input: Schema.Decoder<Inputs[K]>
-): DevRead<Source.Source | Cryptography.Cryptography> => {
-  const decode = Schema.decodeUnknownEffect(input, { onExcessProperty: "error" });
-  return {
-    ...recorded[name],
-    run: (target, args) => {
-      const revision = target.connection.revision;
-      return revision === undefined
-        ? Effect.fail(new Runtime.InvalidRequest({}))
-        : decode(args).pipe(
-            Effect.mapError((cause) => new Runtime.InvalidRequest({ cause })),
-            Effect.flatMap((decoded) =>
-              atWorkspace(
-                { ...target, connection: { ...target.connection, revision } },
-                name,
-                decoded
-              )
-            )
-          );
-    }
-  };
+const row = <N extends AttioRead>(
+  name: N
+): Call.Row<
+  Connection,
+  Source.Credentials,
+  Workspace,
+  Inputs[N],
+  Failure | Runtime.InvalidRequest,
+  Cryptography.Cryptography,
+  Planned
+> =>
+  Call.read<
+    Connection,
+    Source.Credentials,
+    Workspace,
+    Inputs[N],
+    Failure | Runtime.InvalidRequest,
+    Cryptography.Cryptography,
+    Planned
+  >({
+    output: attioReads[name].output,
+    plan: (metadata, input, context) => {
+      if (metadata.integration !== "attio" || context.revision === undefined)
+        return Effect.fail(new Runtime.InvalidRequest({}));
+      return prepare[name](
+        {
+          snapshot: metadata.snapshot,
+          binding: {
+            connectionId: context.connectionId,
+            operation: context.operation,
+            revision: context.revision
+          }
+        },
+        input
+      );
+    },
+    run: (_held, _input, _context, planned) =>
+      "done" in planned
+        ? Effect.succeed(planned.done)
+        : planned.send(_held.session).pipe(
+            Effect.catchTags({
+              AttioOverflow: () =>
+                Effect.fail(
+                  new TooLarge({
+                    limitId: "attio.call.bytes",
+                    advice:
+                      name === "listRecords" || name === "listEntries"
+                        ? "limit"
+                        : name === "getManyRecords"
+                          ? "ids"
+                          : "none"
+                  })
+                )
+            })
+          ),
+    failure: (error) => (isError(error) ? error : new Runtime.SourceUnavailable({ cause: error })),
+    recent: recent(name)
+  });
+export const operations = {
+  listRecords: row("listRecords"),
+  getRecord: row("getRecord"),
+  getManyRecords: row("getManyRecords"),
+  listEntries: row("listEntries"),
+  getEntry: row("getEntry"),
+  listMembers: row("listMembers")
 };
-export const devReads = mapWireRows(attioWire.operations, (row, name) => devRead(name, row.input));
-
-/**
- * Published patches, the dev door and connection administration share one Source, so a
- * workspace's slots span them all.
- */
+/** One slot per workspace; each call sends at most a few requests at once, within one byte budget. */
+const slot = Call.slotted<Connection, Source.Credentials, Workspace, Source.Busy, Source.Source>(
+  (display) => display.workspace.id,
+  Effect.gen(function* () {
+    const source = yield* Source.Source;
+    const inFlight = yield* Semaphore.make(registry["attio.call.concurrent"].default);
+    const budget = { remaining: registry["attio.call.bytes"].default };
+    return {
+      withSlot: source.withSlot,
+      session: (held) => ({
+        send: (request) =>
+          Effect.gen(function* () {
+            const credentials = yield* held.credentials.pipe(
+              Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+            );
+            return yield* inFlight.withPermits(1)(
+              source.send(Redacted.make(credentials.key), request, {
+                max: registry["attio.call.bytes"].default,
+                budget
+              })
+            );
+          })
+      })
+    };
+  })
+);
+export const callDefinition: Call.Integration<
+  typeof attioWire,
+  Connection,
+  Source.Credentials,
+  Workspace,
+  Failure | Runtime.InvalidRequest,
+  Cryptography.Cryptography,
+  Source.Source,
+  AttioSnapshot,
+  Planned
+> = {
+  wire: attioWire,
+  operations,
+  target: (display) => display.workspace.id,
+  place: slot.place,
+  parseCredentials: (secret) =>
+    Source.parseCredentials(secret).pipe(
+      Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+    ),
+  // Every request of an admitted call shares one bound: its deadline, capped at the integration's.
+  hold: (first, deadline, admit, use) =>
+    slot.hold(first, deadline, admit, (held) =>
+      Effect.gen(function* () {
+        const milliseconds = Math.min(
+          deadline - (yield* Clock.currentTimeMillis),
+          registry["integration.deadline"].default
+        );
+        return yield* use(held).pipe(
+          Effect.timeoutOrElse({
+            duration: milliseconds,
+            orElse: () => Effect.fail(new Source.Timeout({ milliseconds }))
+          })
+        );
+      })
+    )
+};
+export const devReads = Call.devReads(callDefinition);
 export const makeHandlers = Effect.gen(function* () {
   const source = yield* Source.Source;
   const connections = yield* ConnectionStore.ConnectionStore;
   const cryptography = yield* Cryptography.Cryptography;
-  const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.provideService(Source.Source, source),
-      Effect.provideService(ConnectionStore.ConnectionStore, connections),
-      Effect.provideService(Cryptography.Cryptography, cryptography)
-    );
-  return wireHandlers<
-    typeof attioWire,
-    Binding.Binding | Source.Source | ConnectionStore.ConnectionStore | Cryptography.Cryptography
-  >(attioWire, operations, provide, (name) => ({ ...recorded[name], connectionId }));
+  return Call.handlers(
+    callDefinition,
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(Source.Source, source),
+        Effect.provideService(ConnectionStore.ConnectionStore, connections),
+        Effect.provideService(Cryptography.Cryptography, cryptography)
+      ),
+    () => new ConnectionNotDeclared({})
+  );
 });

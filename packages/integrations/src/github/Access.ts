@@ -12,6 +12,9 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
+import type * as Call from "../Call.js";
+import type * as ConnectionStore from "../ConnectionStore.js";
+import { Runtime } from "@patchy/runtime/core";
 import * as CredentialKeys from "../CredentialKeys.js";
 import * as Connection from "./Connection.js";
 import * as Source from "./Source.js";
@@ -32,36 +35,18 @@ import * as Source from "./Source.js";
  * it: the same credential revision and the same count of successes.
  */
 
-/** Which repository of which connection a call is for, and until when it waits. */
-export interface Target {
-  readonly companyId: string;
-  readonly id: string;
-  readonly repository: string;
-  readonly deadline: number;
-}
-
-/** A token that may read the repository, by id; `fresh` when this call minted it. */
-export interface Reach {
+/** An installation token for the connection's set; `fresh` when this call minted it. */
+interface Reach {
   readonly connectionId: string;
   readonly credentialRevision: number;
   readonly installationId: number;
-  readonly repositoryId: number;
   readonly token: Redacted.Redacted<string>;
   readonly fresh: boolean;
 }
 
 /**
- * What a read names: one repository of the connection by its name, or the whole set, and its
- * caller, checked again once the call holds a slot and before GitHub hears anything.
- */
-export interface CallTarget<R = never> extends Omit<Target, "repository"> {
-  readonly repository: string | null;
-  readonly recheck: Effect.Effect<void, R>;
-}
-
-/**
- * GitHub refused a read's token, with a 401 or a 403 that isn't a limit answer: `call` drops a
- * cached one and reads once more with one minted then. Never leaves `call`.
+ * GitHub refused a read's token, with a 401 or a 403 that isn't a limit answer: `read` drops a
+ * cached one and reads once more with one minted then. Never leaves `read`.
  */
 export class TokenRefused extends Schema.TaggedError<TokenRefused>()("GithubTokenRefused", {
   upstreamStatus: Schema.Int
@@ -159,25 +144,21 @@ export class Access extends Context.Service<
   Access,
   {
     /**
-     * The seam reads call: given a connection and a repository name, a token that may read that
-     * repository, or a refusal. Holds one of the installation's slots while it works.
-     */
-    readonly reach: (target: Target) => Effect.Effect<Reach, ReachError>;
-    /**
-     * A read: `body` runs holding one of the installation's slots, after `reach`'s checks, with
-     * a token for the connection's set. When GitHub refuses a cached token, it's dropped and
+     * A read under the envelope's already-held slot and current admitted connection, with a
+     * token for the connection's set. When GitHub refuses a cached token, it's dropped and
      * `body` runs once more with one minted then; a refused fresh token ends the call
      * unavailable, so recovery never restarts.
      */
-    readonly call: <A, E, R>(
-      target: CallTarget<R>,
+    readonly read: <A, E>(
+      held: Call.Admitted<
+        Extract<ConnectionStore.Connection, { integration: "github" }>,
+        Connection.Credentials
+      >,
+      repository: string | null,
       body: (reading: Reading) => Effect.Effect<A, E | TokenRefused>
-    ) => Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | R>;
-    /**
-     * Forgets a token a read found refused (a 401, or a 403 that isn't a limit answer), so the
-     * next `reach` mints a new one.
-     */
-    readonly drop: (reach: Reach) => Effect.Effect<void>;
+    ) => Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | Runtime.RuntimeError>;
+    /** One of the installation `place` names' slots, and one of GitHub's; see `Source.withSlot`. */
+    readonly withSlot: Source.Source["Service"]["withSlot"];
     /**
      * Writes the installation's cooldown after a limit answer, only ever later: every host then
      * refuses its calls until `retryAt` without asking GitHub. In its own statement, so a refused
@@ -253,7 +234,7 @@ const Row = Schema.Struct({
 
 /** A cached token: what it was minted for, and when it stops being used. */
 interface Cached {
-  readonly reach: Omit<Reach, "repositoryId" | "fresh">;
+  readonly reach: Omit<Reach, "fresh">;
   readonly until: number;
 }
 
@@ -278,15 +259,21 @@ export const make = Effect.gen(function* () {
       credential_revision AS "credentialRevision", metadata_revision AS "metadataRevision"
       FROM connections WHERE company_id = ${companyId} AND id = ${id} AND integration = 'github'`
   });
-  /** The connection as it stands now, its credentials opened. */
-  const load = Effect.fn("GithubAccess.load")(function* (input: {
+  /** The connection's row as it stands now, its credentials still sealed. */
+  const peek = Effect.fn("GithubAccess.peek")(function* (input: {
     readonly companyId: string;
     readonly id: string;
   }) {
     const found = yield* rowOf(input).pipe(Effect.mapError(stored));
     if (Option.isNone(found)) return yield* new Missing({});
-    const row = found.value;
-    const display = yield* decodeDisplay(row.display).pipe(Effect.mapError(stored));
+    const display = yield* decodeDisplay(found.value.display).pipe(Effect.mapError(stored));
+    return { ...found.value, display };
+  });
+  /** A peeked row, its credentials opened. */
+  const open = Effect.fn("GithubAccess.open")(function* (
+    input: { readonly companyId: string; readonly id: string },
+    row: Effect.Success<ReturnType<typeof peek>>
+  ) {
     const opened = yield* keys.decrypt(
       { companyId: input.companyId, id: input.id, integration: "github" },
       { credentials: row.credentials, keyId: row.keyId }
@@ -298,10 +285,13 @@ export const make = Effect.gen(function* () {
       status: row.status,
       credentialRevision: row.credentialRevision,
       metadataRevision: row.metadataRevision,
-      display,
+      display: row.display,
       sealed
     } satisfies Loaded;
   });
+  /** The connection as it stands now, its credentials opened. */
+  const load = (input: { readonly companyId: string; readonly id: string }) =>
+    Effect.flatMap(peek(input), (row) => open(input, row));
 
   const cooldown = (installationId: number, retryAt: number) =>
     sql`INSERT INTO github_installations (installation_id, cooldown_until)
@@ -625,7 +615,7 @@ export const make = Effect.gen(function* () {
   });
 
   /** Refuses a connection that isn't connected: what a call and a Refresh need. */
-  const connected = (loaded: Loaded) =>
+  const connected = (loaded: { readonly status: Loaded["status"] }) =>
     loaded.status === "connected" ? Effect.void : Effect.fail(new NotConnected({}));
 
   /**
@@ -647,7 +637,7 @@ export const make = Effect.gen(function* () {
       const installationId = first.display.installationId;
       yield* cooling(installationId);
       return yield* source.withSlot(
-        installationId,
+        String(installationId),
         deadline
       )(
         Effect.gen(function* () {
@@ -681,7 +671,7 @@ export const make = Effect.gen(function* () {
         yield* WideEvents.enrich({ githubMint: "cached" });
         return {
           attempt: current,
-          reach: { ...cached.reach, repositoryId: asked?.id ?? 0, fresh: false } satisfies Reach,
+          reach: { ...cached.reach, fresh: false } satisfies Reach,
           repository: asked
         };
       }
@@ -702,19 +692,12 @@ export const make = Effect.gen(function* () {
           connectionId: current.id,
           credentialRevision: minted.attempt.credentialRevision,
           installationId: minted.attempt.display.installationId,
-          repositoryId: found?.id ?? 0,
           token: minted.token,
           fresh: true
         } satisfies Reach,
         repository: found
       };
     });
-
-  const reach = Effect.fn("GithubAccess.reach")(function* (target: Target) {
-    return yield* admitted(target, target.deadline, connected, (current) =>
-      Effect.map(reachIn(current, target.repository, false), (found) => found.reach)
-    );
-  });
 
   /** A read's view of what `reachIn` found, its requests guarded by the installation. */
   const readingOf = (found: Effect.Success<ReturnType<typeof reachIn>>): Reading => {
@@ -747,37 +730,39 @@ export const make = Effect.gen(function* () {
   const refused = (error: TokenRefused) =>
     new Source.Unavailable({ stage: "status", upstreamStatus: error.upstreamStatus });
 
-  const call = <A, E, R>(
-    target: CallTarget<R>,
+  const readHeld = <A, E>(
+    held: Call.Admitted<
+      Extract<ConnectionStore.Connection, { integration: "github" }>,
+      Connection.Credentials
+    >,
+    repository: string | null,
     body: (reading: Reading) => Effect.Effect<A, E | TokenRefused>
-  ): Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | R> =>
-    admitted(target, target.deadline, connected, (current) =>
-      Effect.gen(function* () {
-        yield* target.recheck;
-        const first = yield* reachIn(current, target.repository, false);
-        const once = body(readingOf(first));
-        if (first.reach.fresh)
-          return yield* Effect.catchIf(once, isTokenRefused, (error) =>
+  ): Effect.Effect<A, Exclude<E, TokenRefused> | ReachError | Runtime.RuntimeError> =>
+    Effect.gen(function* () {
+      const sealed = yield* held.credentials;
+      const current: Loaded = { ...held.connection, sealed };
+      const first = yield* reachIn(current, repository, false);
+      const once = body(readingOf(first));
+      if (first.reach.fresh)
+        return yield* Effect.catchIf(once, isTokenRefused, (error) => Effect.fail(refused(error)));
+      return yield* Effect.catchIf(once, isTokenRefused, () =>
+        Effect.gen(function* () {
+          // The cached token is refused: drop it, and read once more with one minted now, for
+          // the connection as it stands now. Its key is opened only once it's still connected,
+          // to the same installation.
+          yield* drop(first.reach);
+          yield* WideEvents.enrich({ githubTokenReplaced: true });
+          const row = yield* peek(current);
+          yield* connected(row);
+          if (row.display.installationId !== current.display.installationId)
+            return yield* new Source.Unavailable({ stage: "request" });
+          const again = yield* reachIn(yield* open(current, row), repository, true);
+          return yield* Effect.catchIf(body(readingOf(again)), isTokenRefused, (error) =>
             Effect.fail(refused(error))
           );
-        return yield* Effect.catchIf(once, isTokenRefused, () =>
-          Effect.gen(function* () {
-            // The cached token is refused: drop it, and read once more with one minted now, for
-            // the connection as it stands now.
-            yield* drop(first.reach);
-            yield* WideEvents.enrich({ githubTokenReplaced: true });
-            const reloaded = yield* load(target);
-            yield* connected(reloaded);
-            if (reloaded.display.installationId !== current.display.installationId)
-              return yield* new Source.Unavailable({ stage: "request" });
-            const again = yield* reachIn(reloaded, target.repository, true);
-            return yield* Effect.catchIf(body(readingOf(again)), isTokenRefused, (error) =>
-              Effect.fail(refused(error))
-            );
-          })
-        );
-      })
-    );
+        })
+      );
+    });
 
   const drop = (reach: Reach) =>
     Effect.sync(() => {
@@ -901,7 +886,7 @@ export const make = Effect.gen(function* () {
     );
     yield* cooled;
     return yield* source.withSlot(
-      installationId,
+      String(installationId),
       yield* adminDeadline
     )(
       Effect.gen(function* () {
@@ -967,9 +952,8 @@ export const make = Effect.gen(function* () {
     });
 
   return Access.of({
-    reach,
-    call,
-    drop,
+    read: readHeld,
+    withSlot: source.withSlot,
     cooldown,
     check,
     discover,

@@ -400,6 +400,7 @@ it.effect(
       yield* Effect.yieldNow;
       // While it waits, an admin points the connection at another project.
       live.secret = PostHogDouble.credentials({ ...project, id: 777 });
+      live.connection = { ...connection, display: { ...connection.display, projectId: 777 } };
       releases.shift()!();
       const refused = yield* Fiber.join(queued).pipe(Effect.flip);
       assert.strictEqual(refused.code, "source_unavailable");

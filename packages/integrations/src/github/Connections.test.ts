@@ -26,6 +26,10 @@ import * as GithubDouble from "../test/github.js";
 import * as ImapTest from "../test/imap.js";
 import * as PatchVisibilityTest from "../test/patchVisibility.js";
 import * as Access from "./Access.js";
+import * as SharedAccess from "../Access.js";
+import * as Operations from "./Operations.js";
+import { NeedsAttention } from "./Errors.js";
+import { githubReads } from "@patchy/api";
 import * as Connection from "./Connection.js";
 import * as Flows from "./Flows.js";
 import * as Page from "./Page.js";
@@ -171,15 +175,23 @@ const company = Effect.fn("test.company")(function* (handle: string) {
   return { companyId: made.company.id, userId: made.user.id };
 });
 
-const reach = (id: string, repository: string, who: Admin = admin) =>
+/** Read through the same runnable row and envelope as a patch or the dev door. */
+const readRepo = (id: string, repository: string) =>
   Effect.gen(function* () {
-    const access = yield* Access.Access;
-    return yield* access.reach({
-      ...who,
-      id,
-      repository,
-      deadline: (yield* Clock.currentTimeMillis) + 15_000
-    });
+    const store = yield* SqlConnectionStore.make;
+    const connection = yield* store.get(admin.companyId, id);
+    const value = yield* Operations.devReads["github.getRepo"]
+      .run(
+        {
+          companyId: admin.companyId,
+          connection: { id, handle: connection.handle },
+          deadline: (yield* Clock.currentTimeMillis) + 15_000,
+          recheck: Effect.void
+        },
+        { repo: repository }
+      )
+      .pipe(Effect.provideService(ConnectionStore.ConnectionStore, store));
+    return value as typeof githubReads.getRepo.output.Type;
   });
 
 /** The admin's signed-in token, as their live flow holds it. */
@@ -228,7 +240,7 @@ const occupy = Effect.fn("test.occupy")(function* (world: World, installationId:
     holders.push(
       yield* source
         .withSlot(
-          installationId,
+          String(installationId),
           deadline
         )(Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(go)))
         .pipe(Effect.forkChild)
@@ -548,14 +560,16 @@ it.layer(services)("GitHub connections", (it) => {
             [ids.org, 12]
           ]);
           world.installations.delete(ids.org);
-          assert.instanceOf(
-            yield* Effect.flip(reach(connection.id, "api")),
-            Connection.InstallationGone
-          );
+          const refused = yield* Effect.flip(readRepo(connection.id, "api"));
+          assert.instanceOf(refused, NeedsAttention);
+          assert.strictEqual(refused.reason, "uninstalled");
           const paused = github(yield* store.get(admin.companyId, connection.id));
           assert.strictEqual(paused.status, "disconnected");
           assert.strictEqual(paused.display.attention?.reason, "uninstalled");
-          assert.instanceOf(yield* Effect.flip(reach(connection.id, "api")), Access.NotConnected);
+          assert.instanceOf(
+            yield* Effect.flip(readRepo(connection.id, "api")),
+            SharedAccess.ConnectionPaused
+          );
           // Reinstalled: a new installation on the same account, which another company claims first.
           world.add({ ...org, id: ids.reinstalled });
           world.people.get("mira")!.sees.add(ids.reinstalled);
@@ -579,7 +593,11 @@ it.layer(services)("GitHub connections", (it) => {
           assert.isUndefined(moved.display.attention);
           assert.deepStrictEqual(yield* claims(ids.reinstalled), [admin.companyId]);
           assert.deepStrictEqual(yield* claims(ids.org), []);
-          assert.strictEqual((yield* reach(connection.id, "web")).installationId, ids.reinstalled);
+          yield* readRepo(connection.id, "web");
+          assert.strictEqual(
+            world.requests.filter(isMint).at(-1)?.url.pathname,
+            `/app/installations/${ids.reinstalled}/access_tokens`
+          );
         })
       )
   );
@@ -598,7 +616,7 @@ it.layer(services)("GitHub connections", (it) => {
           // Taken out of the installation: the mint for the set answers 422.
           org.repositories = org.repositories.filter((repo) => repo.id !== 12);
           assert.instanceOf(
-            yield* Effect.flip(reach(connection.id, "web")),
+            yield* Effect.flip(readRepo(connection.id, "web")),
             Connection.RepositoryNotFound
           );
           const marked = github(yield* store.get(admin.companyId, connection.id));
@@ -614,20 +632,20 @@ it.layer(services)("GitHub connections", (it) => {
           );
           const before = world.requests.length;
           assert.instanceOf(
-            yield* Effect.flip(reach(connection.id, "web")),
+            yield* Effect.flip(readRepo(connection.id, "web")),
             Connection.RepositoryNotFound
           );
           assert.strictEqual(world.requests.length, before);
-          assert.strictEqual((yield* reach(connection.id, "api")).repositoryId, 11);
+          assert.strictEqual((yield* readRepo(connection.id, "api")).repository.id, 11);
           assert.instanceOf(
-            yield* Effect.flip(reach(connection.id, "docs")),
+            yield* Effect.flip(readRepo(connection.id, "docs")),
             Connection.RepositoryNotFound
           );
           // Put back, a Refresh finds it.
           org.repositories.push({ id: 12, name: "web" });
           const refreshed = github(yield* store.refresh({ ...admin, id: connection.id }));
           assert.isFalse(refreshed.display.repositories.some((repo) => repo.left === true));
-          assert.strictEqual((yield* reach(connection.id, "web")).repositoryId, 12);
+          assert.strictEqual((yield* readRepo(connection.id, "web")).repository.id, 12);
         })
       )
   );
@@ -639,14 +657,14 @@ it.layer(services)("GitHub connections", (it) => {
         yield* signIn(world, admin, "mira");
         const connection = yield* connect(store, admin, "suspended", [[ids.org, 11]]);
         org.suspended = true;
-        const refused = yield* Effect.flip(reach(connection.id, "api"));
+        const refused = yield* Effect.flip(readRepo(connection.id, "api"));
         assert.instanceOf(refused, Source.Unavailable);
         assert.strictEqual(refused.reason, "suspended");
         const seen = github(yield* store.get(admin.companyId, connection.id));
         assert.strictEqual(seen.status, "connected");
         assert.isNotNull(seen.suspendedAt);
         org.suspended = false;
-        yield* reach(connection.id, "api");
+        yield* readRepo(connection.id, "api");
         assert.isNull(github(yield* store.get(admin.companyId, connection.id)).suspendedAt);
         // A Refresh that reads the installation again after it's unsuspended says so too.
         org.suspended = true;
@@ -666,7 +684,7 @@ it.layer(services)("GitHub connections", (it) => {
         yield* signIn(world, admin, "mira");
         const connection = yield* connect(store, admin, "keyless", [[ids.org, 11]]);
         world.state.keyDeleted = true;
-        const refused = yield* Effect.flip(reach(connection.id, "api"));
+        const refused = yield* Effect.flip(readRepo(connection.id, "api"));
         assert.instanceOf(refused, Source.Unavailable);
         assert.strictEqual(refused.reason, "key");
         const after = yield* store.get(admin.companyId, connection.id);
@@ -685,8 +703,9 @@ it.layer(services)("GitHub connections", (it) => {
         org.permissions = Object.fromEntries(
           Object.entries(Source.permissions).filter(([name]) => name !== "actions")
         );
-        const refused = yield* Effect.flip(reach(connection.id, "api"));
-        assert.instanceOf(refused, Connection.PermissionsChanged);
+        const refused = yield* Effect.flip(readRepo(connection.id, "api"));
+        assert.instanceOf(refused, NeedsAttention);
+        assert.strictEqual(refused.reason, "permissions");
         const paused = github(yield* store.get(admin.companyId, connection.id));
         assert.strictEqual(paused.status, "disconnected");
         assert.deepStrictEqual(paused.display.attention?.missing, ["actions"]);
@@ -705,7 +724,7 @@ it.layer(services)("GitHub connections", (it) => {
           request.url.pathname.endsWith("/access_tokens") && mints++ === 0
             ? new Response(JSON.stringify({ message: "Unprocessable" }), { status: 422 })
             : undefined;
-        assert.instanceOf(yield* Effect.flip(reach(connection.id, "api")), Source.Unavailable);
+        assert.instanceOf(yield* Effect.flip(readRepo(connection.id, "api")), Source.Unavailable);
         const after = yield* store.get(admin.companyId, connection.id);
         assert.strictEqual(after.credentialRevision, connection.credentialRevision);
         assert.strictEqual(after.metadataRevision, 1);
@@ -729,12 +748,14 @@ it.layer(services)("GitHub connections", (it) => {
           first = false;
           return held;
         };
-        const call = yield* Effect.flip(reach(connection.id, "api")).pipe(Effect.forkChild);
+        const call = yield* Effect.flip(readRepo(connection.id, "api")).pipe(Effect.forkChild);
         yield* TestClock.withLive(Effect.sleep("50 millis"));
         // An admin's Test succeeds while the call's mint is still out.
         yield* store.test({ ...admin, id: connection.id });
         release(new Response(JSON.stringify({ message: "Not Found" }), { status: 404 }));
-        assert.instanceOf(yield* Fiber.join(call), Connection.InstallationGone);
+        const refused = yield* Fiber.join(call);
+        assert.instanceOf(refused, NeedsAttention);
+        assert.strictEqual(refused.reason, "uninstalled");
         const after = github(yield* store.get(admin.companyId, connection.id));
         assert.strictEqual(after.status, "connected");
         assert.isUndefined(after.display.attention);
@@ -759,16 +780,16 @@ it.layer(services)("GitHub connections", (it) => {
                 { status: 403 }
               )
             : undefined;
-        const refused = yield* Effect.flip(reach(connection.id, "api"));
+        const refused = yield* Effect.flip(readRepo(connection.id, "api"));
         assert.instanceOf(refused, Source.RateLimited);
         assert.strictEqual(refused.retryAfterSeconds, 60);
         limited = false;
         // Every host refuses the installation's calls until it passes, without asking GitHub.
         const before = world.requests.length;
-        assert.instanceOf(yield* Effect.flip(reach(connection.id, "api")), Source.RateLimited);
+        assert.instanceOf(yield* Effect.flip(readRepo(connection.id, "api")), Source.RateLimited);
         assert.strictEqual(world.requests.length, before);
         yield* TestClock.adjust("61 seconds");
-        yield* reach(connection.id, "api");
+        yield* readRepo(connection.id, "api");
         assert.strictEqual((yield* store.get(admin.companyId, connection.id)).status, "connected");
       })
     )
@@ -829,7 +850,7 @@ it.layer(services)("GitHub connections", (it) => {
           ["web"]
         );
         assert.instanceOf(
-          yield* Effect.flip(reach(connection.id, "api")),
+          yield* Effect.flip(readRepo(connection.id, "api")),
           Connection.RepositoryNotFound
         );
         assert.instanceOf(yield* Effect.flip(change([], [])), Connection.LastRepository);
@@ -1041,7 +1062,7 @@ it.layer(services)("GitHub connections", (it) => {
           yield* signIn(world, admin, "mira");
           const connection = yield* connect(store, admin, "queued", [[ids.org, 11]]);
           const full = yield* occupy(world, ids.org);
-          const call = yield* Effect.flip(reach(connection.id, "api")).pipe(Effect.forkChild);
+          const call = yield* Effect.flip(readRepo(connection.id, "api")).pipe(Effect.forkChild);
           yield* full.queued;
           yield* access.cooldown(ids.org, (yield* Clock.currentTimeMillis) + 60_000);
           const before = world.requests.length;
@@ -1063,18 +1084,23 @@ it.layer(services)("GitHub connections", (it) => {
           const connection = yield* connect(store, admin, "rehomed", [[ids.org, 11]]);
           world.add({ ...org, id: ids.reinstalled });
           const full = yield* occupy(world, ids.org);
-          const call = yield* Effect.flip(reach(connection.id, "api")).pipe(Effect.forkChild);
+          const call = yield* Effect.flip(readRepo(connection.id, "api")).pipe(Effect.forkChild);
           yield* full.queued;
           // A Reconnect moves it to the account's new installation meanwhile.
           yield* sql`UPDATE connections SET credential_revision = credential_revision + 1,
             display = jsonb_set(display, '{installationId}', to_jsonb(${ids.reinstalled}::int))
           WHERE id = ${connection.id}`;
+          world.installations.delete(ids.org);
           const before = world.requests.length;
           yield* full.release;
-          assert.instanceOf(yield* Fiber.join(call), Source.Unavailable);
+          assert.instanceOf(yield* Fiber.join(call), SharedAccess.ConnectionChanged);
           assert.strictEqual(world.requests.length, before);
           // The next call is admitted under the installation it names now.
-          assert.strictEqual((yield* reach(connection.id, "api")).installationId, ids.reinstalled);
+          yield* readRepo(connection.id, "api");
+          assert.strictEqual(
+            world.requests.filter(isMint).at(-1)?.url.pathname,
+            `/app/installations/${ids.reinstalled}/access_tokens`
+          );
         })
       )
   );
@@ -1095,7 +1121,7 @@ it.layer(services)("GitHub connections", (it) => {
           isMint(request) && request.body.includes("repository_ids") && ++mints === 2
             ? new Response(JSON.stringify({ message: "Unprocessable" }), { status: 422 })
             : undefined;
-        assert.instanceOf(yield* Effect.flip(reach(connection.id, "api")), Source.Unavailable);
+        assert.instanceOf(yield* Effect.flip(readRepo(connection.id, "api")), Source.Unavailable);
         const after = github(yield* store.get(admin.companyId, connection.id));
         assert.strictEqual(after.status, "connected");
         assert.deepStrictEqual(
@@ -1118,7 +1144,7 @@ it.layer(services)("GitHub connections", (it) => {
         const web = org.repositories.find((repo) => repo.id === 12)!;
         org.repositories = org.repositories.filter((repo) => repo.id !== 12);
         assert.instanceOf(
-          yield* Effect.flip(reach(connection.id, "web")),
+          yield* Effect.flip(readRepo(connection.id, "web")),
           Connection.RepositoryNotFound
         );
         yield* store.disconnect({ ...admin, id: connection.id });
@@ -1133,7 +1159,7 @@ it.layer(services)("GitHub connections", (it) => {
         const resumed = github(yield* store.reconnect({ ...admin, id: connection.id }));
         assert.strictEqual(resumed.status, "connected");
         assert.isFalse(resumed.display.repositories.some((repo) => repo.left === true));
-        assert.strictEqual((yield* reach(connection.id, "web")).repositoryId, 12);
+        assert.strictEqual((yield* readRepo(connection.id, "web")).repository.id, 12);
       })
     )
   );
@@ -1146,7 +1172,7 @@ it.layer(services)("GitHub connections", (it) => {
         // Two steps, each within the deadline alone, but not together.
         const held = yield* source
           .withSlot(
-            1,
+            "1",
             start + 15_000
           )(Effect.forEach([1, 2], () => Effect.sleep("10 seconds"), { discard: true }))
           .pipe(Effect.flip, Effect.forkChild);
@@ -1202,7 +1228,7 @@ it.layer(services)("GitHub connections", (it) => {
           const entered = yield* Deferred.make<void>();
           yield* source
             .withSlot(
-              90_000 + slot,
+              String(90_000 + slot),
               deadline
             )(Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(go)))
             .pipe(Effect.forkChild);

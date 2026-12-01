@@ -9,7 +9,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Access from "./Access.js";
 import * as ConnectionStore from "./ConnectionStore.js";
-import { viewerRecheck, type Target } from "./definition.js";
+import { viewerRecheck, type Target, type DevRead } from "./definition.js";
 
 const isRemoved = Schema.is(Access.ConnectionRemoved);
 const isNotFound = Schema.is(ConnectionStore.ConnectionNotFound);
@@ -20,6 +20,7 @@ export interface CallContext {
   readonly companyId: string;
   readonly patchId: string | null;
   readonly door: "published" | "dev";
+  readonly alias: string;
   readonly deadline: number;
 }
 export interface Recent {
@@ -35,16 +36,25 @@ export interface Admitted<C, K> {
 export interface Held<C, K, S> extends Admitted<C, K> {
   readonly session: S;
 }
-/** What a row's check knows of its call before anything else runs: the declared connection. */
+/**
+ * The call's declaration metadata: passed to a row's `check` before the connection loads, and to
+ * its `plan` after, with the declaration's snapshot.
+ */
 export interface PlanContext {
   readonly companyId: string;
   readonly patchId: string | null;
   readonly connectionId: string;
+  readonly operation: string;
+  readonly revision: number | undefined;
 }
 export interface Row<C, K, S, I, E, R, P = void> {
   readonly output: WireCodec;
   readonly encode: (value: unknown) => Effect.Effect<unknown, Schema.SchemaError>;
-  readonly plan?: (snapshot: ConnectionStore.Metadata, input: I) => Effect.Effect<P, E, R>;
+  readonly plan?: (
+    snapshot: ConnectionStore.Metadata,
+    input: I,
+    context: PlanContext
+  ) => Effect.Effect<P, E, R>;
   /**
    * Checks that need no snapshot, run first: before the connection loads and before anything can
    * refuse the call. Nothing is sent.
@@ -120,31 +130,55 @@ export interface Integration<
   ) => Effect.Effect<A, E2 | DE | Runtime.RuntimeError, R2 | HR>;
 }
 
-/** Request APIs supply their sender; capacity and admission order are shared. */
-export const slotted =
-  <C, K, S, HE extends Runtime.RuntimeError>(
-    withSlot: (
-      place: string,
-      deadline: number
-    ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | HE, R>,
-    place: (connection: C) => string,
-    session: (admitted: Admitted<C, K>, deadline: number) => S
-  ) =>
-  <A, E, R, DE>(
+/** What a request API gives `slotted`, built per call: its slots, and the sender a call holds. */
+export interface Slot<C, K, S, HE> {
+  readonly withSlot: (
+    place: string,
+    deadline: number
+  ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E | HE, R>;
+  readonly session: (admitted: Admitted<C, K>, deadline: number) => S;
+}
+
+/**
+ * A request API's `place` and `hold`, made from one `place`, so the slot a call waits for and the
+ * check after the wait read the same key. Each call waits for its connection's slot, then is
+ * admitted inside it; a deadline that passed meanwhile sends nothing and opens no key. Spread both
+ * into the integration, or wrap `hold` and keep `place`.
+ */
+export const slotted = <
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  HE extends Runtime.RuntimeError,
+  HR
+>(
+  place: (display: C["display"]) => string,
+  slot: Effect.Effect<Slot<C, K, S, HE>, never, HR>
+) => ({
+  place,
+  hold: <A, E, R, DE>(
     first: C,
     deadline: number,
     admit: Effect.Effect<Admitted<C, K>, Runtime.RuntimeError | DE>,
     use: (held: Held<C, K, S>) => Effect.Effect<A, E, R>
   ) =>
-    withSlot(
-      place(first),
-      deadline
-    )(
-      Effect.gen(function* () {
-        const admitted = yield* admit;
-        return yield* use({ ...admitted, session: session(admitted, deadline) });
-      })
-    );
+    Effect.flatMap(slot, ({ withSlot, session }) =>
+      withSlot(
+        place(first.display),
+        deadline
+      )(
+        Effect.gen(function* () {
+          const admitted = yield* admit;
+          if ((yield* Clock.currentTimeMillis) >= deadline)
+            return yield* new Runtime.Timeout({
+              deadlineMs: registry["integration.deadline"].default,
+              limitId: "integration.deadline"
+            });
+          return yield* use({ ...admitted, session: session(admitted, deadline) });
+        })
+      )
+    )
+});
 
 export const run = Effect.fn("Integrations.Call.run")(function* <
   W extends IntegrationWire,
@@ -193,19 +227,28 @@ export const run = Effect.fn("Integrations.Call.run")(function* <
   const planning: PlanContext = {
     companyId: target.companyId,
     patchId: context.patchId,
-    connectionId: target.connection.id
+    connectionId: target.connection.id,
+    operation: integration.wire.operations[op]!.op,
+    revision: target.connection.revision
   };
   if (row.check !== undefined) yield* row.check(input, planning).pipe(Effect.mapError(row.failure));
   const first = yield* load;
   if (first.status !== "connected") return yield* new Access.ConnectionPaused(fields);
   let planned: Plan | undefined;
   if (row.plan !== undefined) {
-    // Snapshots are immutable and outlive their connection, so a missing one is a missing
-    // revision, never a removed connection: the load after the wait says that.
+    const revision = target.connection.revision ?? first.metadataRevision;
+    // Snapshots are immutable and outlive their connection, which `load` just found: a miss is a
+    // revision this connection never had, never a removed connection.
     const snapshot = yield* store
-      .snapshot(target.companyId, first.id, target.connection.revision ?? first.metadataRevision)
-      .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
-    planned = yield* row.plan(snapshot, input).pipe(Effect.mapError(row.failure));
+      .snapshot(target.companyId, first.id, revision)
+      .pipe(
+        Effect.mapError((cause) =>
+          cause._tag === "ConnectionNotFound"
+            ? new Access.RevisionNotFound({ ...fields, revision })
+            : new Runtime.SourceUnavailable({ cause })
+        )
+      );
+    planned = yield* row.plan(snapshot, input, planning).pipe(Effect.mapError(row.failure));
   }
   const began = yield* Clock.currentTimeMillis;
   let admitted = false;
@@ -329,6 +372,7 @@ export const published = Effect.fn("Integrations.Call.published")(function* <
     companyId: binding.companyId,
     patchId: binding.patchId,
     door: "published",
+    alias,
     deadline
   };
   return yield* run(
@@ -392,3 +436,53 @@ export const handlers = <
       (args) => provide(published(integration, name, args, validate, notDeclared))
     );
   });
+
+/** Live dev uses the same runnable rows with its own door's recheck. */
+export const devReads = <
+  W extends IntegrationWire,
+  C extends ConnectionStore.Connection,
+  K,
+  S,
+  E,
+  R,
+  HR,
+  Snapshot,
+  Plan
+>(
+  integration: Integration<W, C, K, S, E, R, HR, Snapshot, Plan>
+) => {
+  const rows: Record<string, DevRead<R | HR>> = {};
+  for (const name of Object.keys(integration.wire.operations) as Array<
+    keyof W["operations"] & string
+  >) {
+    const wire = integration.wire.operations[name]!;
+    if (wire.access !== "read" || !wire.liveDev) continue;
+    const row = integration.operations[name];
+    const decode = Schema.decodeUnknownEffect(wire.input, { onExcessProperty: "error" });
+    rows[wire.op] = {
+      resource: (args) => encodeRecent(row.recent.parts(args)),
+      rowCount: row.recent.rows,
+      ...(row.recent.sql === undefined ? {} : { sql: row.recent.sql }),
+      run: (target, args) =>
+        decode(args).pipe(
+          Effect.mapError((cause) => new Runtime.InvalidRequest({ cause })),
+          Effect.flatMap((input) =>
+            run(integration, name, target, input, {
+              companyId: target.companyId,
+              patchId: null,
+              deadline: target.deadline,
+              door: "dev",
+              alias: target.alias ?? target.connection.handle
+            })
+          )
+        )
+    };
+  }
+  return rows as {
+    readonly [
+      Row in W["operations"][keyof W["operations"]] as Row extends { readonly liveDev: true }
+        ? Row["op"]
+        : never
+    ]: DevRead<R | HR>;
+  };
+};

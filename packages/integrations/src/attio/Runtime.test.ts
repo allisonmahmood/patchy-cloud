@@ -271,7 +271,12 @@ it.layer(tier1)("Attio from a tier 2 action's callbacks", (it) => {
         });
         assert.includeMembers(
           calls.map((recent) => recent.resource),
-          ["deals", "companies", "pipeline", null]
+          [
+            "@patchy/recent/1:deals.listRecords",
+            "@patchy/recent/1:companies.getManyRecords",
+            "@patchy/recent/1:pipeline.listEntries",
+            "@patchy/recent/1:listMembers"
+          ]
         );
         const seen = yield* everything(logs);
         assert.isAbove(seen.rows, 8);

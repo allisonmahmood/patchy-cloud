@@ -68,10 +68,27 @@ export class ConnectionChanged extends Schema.TaggedError<ConnectionChanged>()(
     return `The ${this.label} connection ${this.alias} changed while this call waited, so this call sent nothing. Try again.`;
   }
 }
+/**
+ * The declaration names a snapshot revision its connection never had. Snapshots outlive their
+ * connection, so this is never a removed connection.
+ */
+export class RevisionNotFound extends Schema.TaggedError<RevisionNotFound>()(
+  "IntegrationRevisionNotFound",
+  { ...fields, revision: Schema.Int }
+) {
+  readonly code = "access_denied" as const;
+  readonly status = 403;
+  override get message() {
+    return this.door === "dev"
+      ? `The ${this.label} connection ${this.alias} has no snapshot at the revision this repo was generated from. Run patchy refresh.`
+      : `This patch's ${this.label} connection ${this.alias} has no snapshot at the revision the patch was built from, so nothing was sent. The patch's builder can run patchy refresh and publish again.`;
+  }
+}
 export const Errors = Schema.Union([
   ReadOnlyConnection,
   ConnectionPaused,
   ConnectionRemoved,
   OwnerCannotUse,
-  ConnectionChanged
+  ConnectionChanged,
+  RevisionNotFound
 ]);

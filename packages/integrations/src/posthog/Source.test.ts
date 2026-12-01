@@ -370,7 +370,7 @@ it.effect("queues past a project's running queries and refuses busy before the d
     const run = (deadline: number) =>
       posthog
         .withSlot(
-          credentials,
+          `${credentials.region}:${credentials.projectId}`,
           deadline
         )(posthog.query(credentials, { name: "slow", query: "SELECT 1" }))
         .pipe(Effect.forkChild);
@@ -382,11 +382,16 @@ it.effect("queues past a project's running queries and refuses busy before the d
     const refused = yield* run(3_000);
     const elsewhere = yield* posthog
       .withSlot(
-        { ...credentials, projectId: 54321 },
+        `${credentials.region}:54321`,
         3_000
       )(Effect.succeed("ran"))
       .pipe(Effect.forkChild);
     assert.strictEqual(yield* Fiber.join(elsewhere), "ran");
+    // Numeric project ids overlap across regions; US must not wait on EU slots.
+    assert.strictEqual(
+      yield* posthog.withSlot(`us:${credentials.projectId}`, 3_000)(Effect.succeed("us ran")),
+      "us ran"
+    );
     yield* TestClock.adjust("2 seconds");
     assert.instanceOf(yield* Fiber.join(refused).pipe(Effect.flip), Source.Busy);
     assert.strictEqual(requests.length, slots);

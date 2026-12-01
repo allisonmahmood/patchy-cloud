@@ -230,8 +230,22 @@ it.layer(tier1)("PostHog from a tier 2 action's callbacks", (it) => {
             ])
             .sort((a, b) => String(a[1]).localeCompare(String(b[1]))),
           [
-            ["posthog.query", "broken", "SELECT * FROM evnts", "failure", null, DEV_SEED.userId],
-            ["posthog.query", "dailyViews", query.query, "success", 2, DEV_SEED.userId]
+            [
+              "posthog.query",
+              "@patchy/recent/1:query broken",
+              "SELECT * FROM evnts",
+              "failure",
+              null,
+              DEV_SEED.userId
+            ],
+            [
+              "posthog.query",
+              "@patchy/recent/1:query dailyViews",
+              query.query,
+              "success",
+              2,
+              DEV_SEED.userId
+            ]
           ]
         );
       }).pipe(Effect.scoped)

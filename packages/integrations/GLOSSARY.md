@@ -17,7 +17,7 @@ The implementation paired with a wire row: planning, provider execution, result 
 _Avoid_: hook, callback registry
 
 **Call envelope**:
-`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon uses it first; the other integrations retain their existing execution until their own migrations.
+`Call.run`: the shared order around a runnable row. The door admits its caller; the envelope runs the row's snapshot-free check before anything else can refuse the call, loads without secrets, plans, holds a place, rechecks the caller and current connection, checks write access, then exposes credentials lazily and runs the row. Pidgeon, Attio, PostHog and GitHub use it; IMAP and Postgres retain their existing execution until their own migration.
 _Avoid_: provider runner, transport
 
 **Place**:
@@ -25,7 +25,7 @@ The non-secret identity whose capacity a call holds, derived from the current co
 _Avoid_: credential, snapshot key
 
 **Hold**:
-The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`; session protocols can retain their own pools behind the same interface. `Held` carries the admitted connection, memoized credentials and sender or session.
+The integration's way to lend its place for one call and run the envelope's admission after the wait. Request APIs use `slotted`, which makes the integration's place and hold from one key, so the slot and the check after the wait never disagree: Attio workspace, PostHog region and project together, or GitHub installation. GitHub checks its cooldown before the slot wait and again once admitted, so a call whose connection changed meanwhile hears that first; token recovery stays inside its runnable rows and opens the key only once the reloaded connection is still connected to the same installation. Session protocols can retain their own pools behind the same interface. `Held` carries the admitted connection, memoized credentials and sender or session.
 _Avoid_: shared pool, lease (a database connection's lifetime)
 
 **Once**:

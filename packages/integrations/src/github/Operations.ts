@@ -1,5 +1,3 @@
-import { githubWire, mapWireRows } from "@patchy/api";
-import { wireHandlers } from "../WireHandlers.js";
 /**
  * The twelve reads patch code calls on a GitHub connection: repositories, CI and pull requests,
  * and a job's log, read and never written. Each call holds one of its installation's slots, has
@@ -9,41 +7,24 @@ import { wireHandlers } from "../WireHandlers.js";
  * leave the host through their wire schema only.
  */
 import {
-  GithubGetJobLog,
-  GithubGetPull,
-  GithubGetRepo,
-  GithubGetRun,
-  GithubListChecks,
-  GithubListJobs,
-  GithubListPullFiles,
-  GithubListPullReviews,
-  GithubListPulls,
-  GithubListRepos,
-  GithubListRuns,
-  GithubListWorkflows,
   GithubRepoName,
   githubReads,
+  githubWire,
+  type GithubSnapshot,
   type GithubRead
 } from "@patchy/api";
 import { canonicalArgs } from "@patchy/api/canonical-args";
 import { Cryptography } from "@patchy/core";
 import { registry } from "@patchy/limits/registry";
-import { Binding, Runtime } from "@patchy/runtime/core";
-import * as Clock from "effect/Clock";
+import { Runtime } from "@patchy/runtime/core";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as SharedAccess from "../Access.js";
+import * as Call from "../Call.js";
 import * as ConnectionStore from "../ConnectionStore.js";
-import {
-  connectionRecheck,
-  operation,
-  ownerCheck,
-  ViewerRefusal,
-  type DevRead,
-  type Target
-} from "../definition.js";
+import { ViewerRefusal } from "../definition.js";
 import * as Access from "./Access.js";
 import * as Connection from "./Connection.js";
 import { ConnectionNotDeclared, InvalidCursor, NeedsAttention, NotFound } from "./Errors.js";
@@ -53,7 +34,6 @@ import * as Source from "./Source.js";
 
 export { ConnectionNotDeclared } from "./Errors.js";
 
-const DEADLINE_MS = registry["integration.deadline"].default;
 const MAX_RESULT = registry["runtime.result.bytes"].default;
 /** What one page of a list without a cursor holds. */
 const ITEMS = registry["github.list.items"].default;
@@ -65,11 +45,12 @@ const FILES_CAP = 3_000;
 const PAGES_CAP = 100_000;
 const LIMIT = 30;
 
-type Json = typeof Schema.Json.Type;
 type Inputs = { readonly [K in GithubRead]: (typeof githubReads)[K]["input"]["Type"] };
 type Outputs = { readonly [K in GithubRead]: (typeof githubReads)[K]["output"]["Type"] };
 
 export const Errors = Schema.Union([
+  SharedAccess.ConnectionRemoved,
+  SharedAccess.ConnectionPaused,
   ConnectionNotDeclared,
   NotFound,
   InvalidCursor,
@@ -86,7 +67,6 @@ export const Errors = Schema.Union([
 ]);
 
 const encoder = new TextEncoder();
-const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Json));
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
 // ---------- reading GitHub's answers ----------
@@ -186,7 +166,7 @@ const hasNext = (answer: Source.Answer) => /rel="next"/.test(answer.headers["lin
 
 // ---------- the twelve reads ----------
 
-interface Call {
+interface ReadContext {
   readonly reading: Access.Reading;
   readonly connectionId: string;
 }
@@ -198,7 +178,7 @@ const repositoryOf = (reading: Access.Reading) => reading.repository?.id ?? 0;
 
 /** A paged list's page and how its cursor is bound. */
 const paged = Effect.fnUntraced(function* <K extends "listRuns" | "listPulls" | "listPullFiles">(
-  call: Call,
+  call: ReadContext,
   name: K,
   input: Inputs[K]
 ) {
@@ -208,7 +188,7 @@ const paged = Effect.fnUntraced(function* <K extends "listRuns" | "listPulls" | 
 
 const reads: {
   readonly [K in GithubRead]: (
-    call: Call,
+    call: ReadContext,
     input: Inputs[K]
   ) => Effect.Effect<Outputs[K], Failure, Cryptography.Cryptography>;
 } = {
@@ -458,254 +438,14 @@ const reads: {
     })
 };
 
-/** Each result through its own wire schema, so nothing outside it leaves the host. */
-const outputs: {
-  readonly [K in GithubRead]: (value: Outputs[K]) => Effect.Effect<Json, Schema.SchemaError>;
-} = {
-  listRepos: Schema.encodeEffect(githubReads.listRepos.output),
-  getRepo: Schema.encodeEffect(githubReads.getRepo.output),
-  listWorkflows: Schema.encodeEffect(githubReads.listWorkflows.output),
-  listRuns: Schema.encodeEffect(githubReads.listRuns.output),
-  getRun: Schema.encodeEffect(githubReads.getRun.output),
-  listJobs: Schema.encodeEffect(githubReads.listJobs.output),
-  getJobLog: Schema.encodeEffect(githubReads.getJobLog.output),
-  listChecks: Schema.encodeEffect(githubReads.listChecks.output),
-  listPulls: Schema.encodeEffect(githubReads.listPulls.output),
-  getPull: Schema.encodeEffect(githubReads.getPull.output),
-  listPullFiles: Schema.encodeEffect(githubReads.listPullFiles.output),
-  listPullReviews: Schema.encodeEffect(githubReads.listPullReviews.output)
-};
-const result = <K extends GithubRead>(name: K, value: Outputs[K]) =>
-  outputs[name](value).pipe(
-    Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })),
-    Effect.flatMap((encoded) =>
-      encoder.encode(encodeJson(encoded)).byteLength > MAX_RESULT
-        ? Effect.fail(
-            new Runtime.TooLarge({ maxBytes: MAX_RESULT, limitId: "runtime.result.bytes" })
-          )
-        : Effect.succeed(encoded)
-    )
-  );
-
-/** The door refused its caller once the call held a slot; `atConnection` hands on what it said. */
-class CallerRefused extends Schema.TaggedError<CallerRefused>()("GithubCallerRefused", {}) {
-  override get message() {
-    return "The caller was refused once the call held a slot; nothing was sent.";
-  }
-}
-
-/** The connection's own refusals, as a call says them. */
-const refusals = {
-  GithubConnectionMissing: (companyId: string, id: string) =>
-    new ConnectionStore.ConnectionNotFound({ companyId, lookup: { id } }),
-  GithubNotConnected: () => new ConnectionStore.ConnectionNotConnected({})
-};
-
 /**
- * One read on the connection its door admitted: the repository it names, its caller checked
- * again once it holds a slot. The door's refusal of its caller and the connection's absence come
- * back as they are, for the door to say; a pause Patchy made during the call is said as such.
+ * The result, held to the bound its wire encoding must fit. Its operation's wire schema encodes it
+ * once, after the row, so nothing outside the schema leaves the host.
  */
-const atConnection = Effect.fnUntraced(function* <K extends GithubRead, E>(
-  target: Target<E>,
-  name: K,
-  input: Inputs[K]
-) {
-  const access = yield* Access.Access;
-  const cryptography = yield* Cryptography.Cryptography;
-  const caller = yield* Ref.make(Option.none<E>());
-  const repository = "repo" in input && typeof input.repo === "string" ? input.repo : null;
-  const read = reads[name];
-  const answered = yield* access
-    .call(
-      {
-        companyId: target.companyId,
-        id: target.connection.id,
-        repository,
-        deadline: Math.min(target.deadline, (yield* Clock.currentTimeMillis) + DEADLINE_MS),
-        recheck: target.recheck.pipe(
-          Effect.tapError((error) => Ref.set(caller, Option.some(error))),
-          Effect.mapError(() => new CallerRefused({}))
-        )
-      },
-      (reading) =>
-        read({ reading, connectionId: target.connection.id }, input).pipe(
-          Effect.provideService(Cryptography.Cryptography, cryptography)
-        )
-    )
-    .pipe(
-      Effect.flatMap((value) => result(name, value)),
-      // Every repository of the set left: a read of the whole set is an empty list, not a refusal.
-      Effect.catchIf(
-        (error) => repository === null && error._tag === "GithubRepositoryNotFound",
-        () => result("listRepos", { ok: true, repositories: [], complete: true })
-      ),
-      Effect.catchTags({
-        GithubConnectionMissing: () =>
-          Effect.fail(refusals.GithubConnectionMissing(target.companyId, target.connection.id)),
-        GithubNotConnected: () => Effect.fail(refusals.GithubNotConnected()),
-        GithubStorageFailed: (cause) => Effect.fail(new Runtime.SourceUnavailable({ cause })),
-        CredentialDecryptionFailed: (cause) =>
-          Effect.fail(new Runtime.SourceUnavailable({ cause })),
-        GithubNotOffered: (cause) => Effect.fail(new Runtime.SourceUnavailable({ cause })),
-        GithubInstallationGone: (error) =>
-          Effect.fail(new NeedsAttention({ reason: "uninstalled", account: error.account })),
-        GithubPermissionsChanged: (error) =>
-          Effect.fail(new NeedsAttention({ reason: "permissions", account: error.account }))
-      }),
-      Effect.result
-    );
-  if (answered._tag === "Success") return answered.success;
-  const failure = answered.failure;
-  if (failure._tag === "GithubCallerRefused") {
-    const refused = yield* Ref.get(caller);
-    return Option.isSome(refused)
-      ? yield* Effect.fail(refused.value)
-      : yield* new Runtime.SourceUnavailable({ cause: failure });
-  }
-  return yield* Effect.fail(failure);
-});
-
-/**
- * One read as a loaded version's door admitted it: the declared connection and its viewer, the
- * patch's owner able to build with it now and again once the call holds its slot.
- */
-const perform = Effect.fn("GithubOperations.perform")(function* <K extends GithubRead>(
-  connection: string,
-  name: K,
-  input: Inputs[K]
-) {
-  const binding = yield* Binding.Binding;
-  const declaration = binding.manifest.uses[connection];
-  if (!Object.hasOwn(binding.manifest.uses, connection) || declaration?.kind !== "github")
-    return yield* new ConnectionNotDeclared({});
-  const { identity, principal, companyId } = binding;
-  if (
-    binding.scope === "public" ||
-    identity === null ||
-    principal === null ||
-    identity.company.id !== companyId ||
-    identity.user.id !== principal.userId
-  )
-    return yield* new Runtime.AccessDenied({});
-  const deadline = binding.deadline ?? (yield* Clock.currentTimeMillis) + DEADLINE_MS;
-  yield* ownerCheck(binding, declaration.id);
-  const recheck = connectionRecheck(binding, declaration.id).pipe(
-    Effect.provideService(ConnectionStore.ConnectionStore, yield* ConnectionStore.ConnectionStore)
-  );
-  return yield* atConnection(
-    {
-      companyId,
-      connection: { id: declaration.id, handle: declaration.handle },
-      deadline,
-      recheck
-    },
-    name,
-    input
-  ).pipe(
-    Effect.catchTags({
-      ConnectionNotFound: (cause) => Effect.fail(new Runtime.AccessDenied({ cause })),
-      ConnectionNotConnected: (cause) => Effect.fail(new Runtime.AccessDenied({ cause }))
-    })
-  );
-});
-
-export const operations = {
-  listRepos: operation({
-    input: GithubListRepos,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection }: typeof GithubListRepos.Type) => perform(connection, "listRepos", {})
-  }),
-  getRepo: operation({
-    input: GithubGetRepo,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubGetRepo.Type) =>
-      perform(connection, "getRepo", input)
-  }),
-  listWorkflows: operation({
-    input: GithubListWorkflows,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubListWorkflows.Type) =>
-      perform(connection, "listWorkflows", input)
-  }),
-  listRuns: operation({
-    input: GithubListRuns,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubListRuns.Type) =>
-      perform(connection, "listRuns", input)
-  }),
-  getRun: operation({
-    input: GithubGetRun,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubGetRun.Type) =>
-      perform(connection, "getRun", input)
-  }),
-  listJobs: operation({
-    input: GithubListJobs,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubListJobs.Type) =>
-      perform(connection, "listJobs", input)
-  }),
-  getJobLog: operation({
-    input: GithubGetJobLog,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubGetJobLog.Type) =>
-      perform(connection, "getJobLog", input)
-  }),
-  listChecks: operation({
-    input: GithubListChecks,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubListChecks.Type) =>
-      perform(connection, "listChecks", input)
-  }),
-  listPulls: operation({
-    input: GithubListPulls,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubListPulls.Type) =>
-      perform(connection, "listPulls", input)
-  }),
-  getPull: operation({
-    input: GithubGetPull,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubGetPull.Type) =>
-      perform(connection, "getPull", input)
-  }),
-  listPullFiles: operation({
-    input: GithubListPullFiles,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubListPullFiles.Type) =>
-      perform(connection, "listPullFiles", input)
-  }),
-  listPullReviews: operation({
-    input: GithubListPullReviews,
-    output: Schema.Json,
-    errors: Errors,
-    run: ({ connection, ...input }: typeof GithubListPullReviews.Type) =>
-      perform(connection, "listPullReviews", input)
-  })
-};
-
-const connectionId = (args: unknown, binding: Binding.Binding["Service"]): string | null => {
-  if (
-    !Predicate.isObject(args) ||
-    typeof args.connection !== "string" ||
-    !Object.hasOwn(binding.manifest.uses, args.connection)
-  )
-    return null;
-  const declaration = binding.manifest.uses[args.connection];
-  return declaration?.kind === "github" ? declaration.id : null;
-};
+const bounded = <A>(value: A) =>
+  encoder.encode(JSON.stringify(value)).byteLength > MAX_RESULT
+    ? Effect.fail(new Runtime.TooLarge({ maxBytes: MAX_RESULT, limitId: "runtime.result.bytes" }))
+    : Effect.succeed(value);
 
 const isRepoName = Schema.is(GithubRepoName);
 /** The array a read answers rows in, if it answers any. */
@@ -728,10 +468,20 @@ const rowsOf: { readonly [K in GithubRead]: string | null } = {
  * for a read of one thing. Never a filter, an id, a branch, code or a log. It runs on arguments
  * not yet checked, so it keeps only a name shaped like a repository's.
  */
-const recordedBy = (name: GithubRead) => ({
-  resource: (args: unknown): string | null =>
-    Predicate.isObject(args) && isRepoName(args.repo) ? args.repo : null,
-  rowCount: (value: unknown): number | null => {
+
+type Stored = Extract<ConnectionStore.Connection, { readonly integration: "github" }>;
+type RowFailure = typeof Errors.Type | Access.ReachError | Runtime.RuntimeError;
+interface Sender {
+  readonly read: <A, E>(
+    repository: string | null,
+    body: (reading: Access.Reading) => Effect.Effect<A, E | Access.TokenRefused>
+  ) => Effect.Effect<A, Exclude<E, Access.TokenRefused> | Access.ReachError | Runtime.RuntimeError>;
+}
+const recent = (name: GithubRead): Call.Recent => ({
+  parts: (args) => [
+    Predicate.isObject(args) && isRepoName(args.repo) ? `${args.repo}.${name}` : name
+  ],
+  rows: (value) => {
     const key = rowsOf[name];
     if (name === "getJobLog" || !Predicate.isObject(value)) return null;
     if (key === null) return 1;
@@ -739,58 +489,151 @@ const recordedBy = (name: GithubRead) => ({
     return Array.isArray(rows) ? rows.length : null;
   }
 });
-export const recorded: { readonly [K in GithubRead]: ReturnType<typeof recordedBy> } = {
-  listRepos: recordedBy("listRepos"),
-  getRepo: recordedBy("getRepo"),
-  listWorkflows: recordedBy("listWorkflows"),
-  listRuns: recordedBy("listRuns"),
-  getRun: recordedBy("getRun"),
-  listJobs: recordedBy("listJobs"),
-  getJobLog: recordedBy("getJobLog"),
-  listChecks: recordedBy("listChecks"),
-  listPulls: recordedBy("listPulls"),
-  getPull: recordedBy("getPull"),
-  listPullFiles: recordedBy("listPullFiles"),
-  listPullReviews: recordedBy("listPullReviews")
+const isFailure = Schema.is(Errors);
+const isGone = Schema.is(Connection.InstallationGone);
+const isPermissionsChanged = Schema.is(Connection.PermissionsChanged);
+const isRepositoryNotFound = Schema.is(Connection.RepositoryNotFound);
+const project = (error: RowFailure): Runtime.RuntimeError => {
+  if (isGone(error)) return new NeedsAttention({ reason: "uninstalled", account: error.account });
+  if (isPermissionsChanged(error))
+    return new NeedsAttention({ reason: "permissions", account: error.account });
+  return isFailure(error) ? error : new Runtime.SourceUnavailable({ cause: error });
 };
-
-/**
- * One read for `patchy dev` through the instance's dev door (ADR-0013): the caller is the
- * door's, never a loaded version's. A GitHub read needs no revision: what it reaches is the
- * connection's current set.
- */
-const devRead = <K extends GithubRead>(
-  name: K,
-  input: Schema.Decoder<Inputs[K]>
-): DevRead<Access.Access | Cryptography.Cryptography> => {
-  const decode = Schema.decodeUnknownEffect(input, { onExcessProperty: "error" });
-  return {
-    ...recorded[name],
-    run: (target, args) =>
-      decode(args).pipe(
-        Effect.mapError((cause) => new Runtime.InvalidRequest({ cause })),
-        Effect.flatMap((decodedArgs) => atConnection(target, name, decodedArgs))
-      )
-  };
+const row = <N extends GithubRead>(
+  name: N
+): Call.Row<
+  Stored,
+  Connection.Credentials,
+  Sender,
+  Inputs[N],
+  RowFailure,
+  Cryptography.Cryptography
+> =>
+  Call.read<
+    Stored,
+    Connection.Credentials,
+    Sender,
+    Inputs[N],
+    RowFailure,
+    Cryptography.Cryptography
+  >({
+    output: githubReads[name].output,
+    run: (held, input, context) =>
+      Effect.gen(function* () {
+        const cryptography = yield* Cryptography.Cryptography;
+        const repository = "repo" in input && typeof input.repo === "string" ? input.repo : null;
+        return yield* held.session
+          .read(repository, (reading) =>
+            reads[name]({ reading, connectionId: held.connection.id }, input).pipe(
+              Effect.provideService(Cryptography.Cryptography, cryptography)
+            )
+          )
+          .pipe(
+            Effect.catchTags({
+              GithubConnectionMissing: () =>
+                Effect.fail(
+                  new SharedAccess.ConnectionRemoved({
+                    label: githubWire.label,
+                    alias: context.alias,
+                    door: context.door
+                  })
+                ),
+              GithubNotConnected: () =>
+                Effect.fail(
+                  new SharedAccess.ConnectionPaused({
+                    label: githubWire.label,
+                    alias: context.alias,
+                    door: context.door
+                  })
+                )
+            }),
+            Effect.flatMap(bounded),
+            Effect.catchIf(
+              (error) => repository === null && isRepositoryNotFound(error),
+              () => bounded({ ok: true, repositories: [], complete: true })
+            )
+          );
+      }),
+    failure: project,
+    recent: recent(name)
+  });
+export const operations = {
+  listRepos: row("listRepos"),
+  getRepo: row("getRepo"),
+  listWorkflows: row("listWorkflows"),
+  listRuns: row("listRuns"),
+  getRun: row("getRun"),
+  listJobs: row("listJobs"),
+  getJobLog: row("getJobLog"),
+  listChecks: row("listChecks"),
+  listPulls: row("listPulls"),
+  getPull: row("getPull"),
+  listPullFiles: row("listPullFiles"),
+  listPullReviews: row("listPullReviews")
 };
-export const devReads = mapWireRows(githubReads, (row, name) => devRead(name, row.input));
-
-/**
- * Published patches, the dev door and connection administration share one Access, so an
- * installation's slots and token cache span them all.
- */
+/** One slot per installation, beside GitHub's slots for the whole host. */
+const slot = Call.slotted<
+  Stored,
+  Connection.Credentials,
+  Sender,
+  Source.Busy | Source.Timeout,
+  Access.Access
+>(
+  (display) => String(display.installationId),
+  Effect.map(Access.Access, (access) => ({
+    withSlot: access.withSlot,
+    session: (held) => ({ read: (repository, body) => access.read(held, repository, body) })
+  }))
+);
+export const callDefinition: Call.Integration<
+  typeof githubWire,
+  Stored,
+  Connection.Credentials,
+  Sender,
+  RowFailure,
+  Cryptography.Cryptography,
+  Access.Access,
+  GithubSnapshot
+> = {
+  wire: githubWire,
+  operations,
+  target: (display) => String(display.installationId),
+  place: slot.place,
+  parseCredentials: (secret) =>
+    Connection.parseCredentials(secret).pipe(
+      Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
+    ),
+  // An installation's cooldown refuses a call before it waits, and again once it is admitted:
+  // after the caller and connection checks, so a call whose connection changed meanwhile hears
+  // that instead, and before anything is sent.
+  hold: (first, deadline, admit, use) =>
+    Effect.gen(function* () {
+      const access = yield* Access.Access;
+      const cooled = (connection: Stored) =>
+        access.cooling(connection.display.installationId).pipe(
+          Effect.catchTags({
+            GithubStorageFailed: (cause) => Effect.fail(new Runtime.SourceUnavailable({ cause }))
+          })
+        );
+      yield* cooled(first);
+      return yield* slot.hold(first, deadline, admit, (held) =>
+        cooled(held.connection).pipe(Effect.andThen(use(held)))
+      );
+    })
+};
+export const devReads = Call.devReads(callDefinition);
 export const makeHandlers = Effect.gen(function* () {
   const access = yield* Access.Access;
   const connections = yield* ConnectionStore.ConnectionStore;
   const cryptography = yield* Cryptography.Cryptography;
-  const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(
-      Effect.provideService(Access.Access, access),
-      Effect.provideService(ConnectionStore.ConnectionStore, connections),
-      Effect.provideService(Cryptography.Cryptography, cryptography)
-    );
-  return wireHandlers<
-    typeof githubWire,
-    Binding.Binding | Access.Access | ConnectionStore.ConnectionStore | Cryptography.Cryptography
-  >(githubWire, operations, provide, (name) => ({ ...recorded[name], connectionId }));
+  return Call.handlers(
+    callDefinition,
+    (effect) =>
+      effect.pipe(
+        Effect.provideService(Access.Access, access),
+        Effect.provideService(ConnectionStore.ConnectionStore, connections),
+        Effect.provideService(Cryptography.Cryptography, cryptography)
+      ),
+    () => new ConnectionNotDeclared({})
+  );
 });

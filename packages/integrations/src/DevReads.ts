@@ -244,7 +244,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
         alias: call.connection.handle,
         door: "dev" as const
       };
-      const sharedAccess = integration === "pidgeon";
+      const sharedAccess = ["pidgeon", "attio", "posthog", "github"].includes(integration);
       const wait = { milliseconds: 0 };
       // Attribute the call only to a connection of the token's company: another company's id is
       // neither recorded nor confirmed. A lookup that failed refuses the call once it is logged.
