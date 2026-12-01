@@ -403,7 +403,7 @@ outside this release's supported runtime.
 
 Code runs in the viewer's browser and, on a company version, acts **as the viewer**. It never holds the Clerk session or an integration credential. It can learn the viewer's user and company claims; an admin hint is for presentation, not an extra permission. It reaches only its own patch: the patch's own tables and files through Patchy, which authorizes the call against the loaded version and the viewer's current access, the viewer's identity and the shell's route bridge. Other patches' shared tables and stores, the member directory and company integrations are tier 2's, reached through handlers; a browser call to any of them is refused `server_required` at every tier, including on retained and restored versions that declared them. It cannot use the viewer's broader account or admin powers. There is no direct outbound to third-party APIs, credentialed or not.
 
-**A tier 1 patch acts as you, only through Patchy, and never holds your login. What you do inside it can be saved in its own tables, which your colleagues can read, and every write is logged for your company's admins. It reaches nothing outside its own patch.** Public shells load no analytics and no session. Company shells maintain the session.
+**A tier 1 patch acts as you, only through Patchy, and never holds your login. What you do inside it can be saved in its own tables, which your colleagues can read, and every write is logged for your company's admins. It reaches nothing outside its own patch, and a link in it opens another site only when you agree.** Public shells load no analytics and no session. Company shells maintain the session.
 
 The shell binds one document, patch and version through a nonce-checked message
 channel. Tier 1 content is served on the same host in a sandboxed, opaque-origin
@@ -452,9 +452,21 @@ data. Post-commit hints reach other hosts through Postgres; reconciliation check
 revisions every 30 seconds by default and on reconnect, so a missed hint cannot
 leave a document permanently stale. Reconnect never replays a mutation.
 
-Unsupported: outbound fetches, external links, popups and `target=_blank`, top
+A link to another site opens through the shell. A click on an `<a href>` to an
+http(s) address elsewhere, whatever its `target`, and the client's `openLink(url)`
+from a button, send the address to the shell, which asks the viewer in its own
+link dialog and opens a new tab, with no opener or referrer, only when they
+agree. The switcher relay catches the click, so this holds for every page Patchy
+serves, single HTML files and versions already published included. Always
+remembers the site for that viewer and patch in that browser: its later links
+open at once under a chip whose Ask each time undoes it. The dialog appears only
+right after the viewer pressed something. Links to Patchy's own pages and
+`mailto:` are not offered.
+
+Unsupported: outbound fetches, popups (`window.open`), top
 navigation, in-frame downloads, cookies, localStorage, IndexedDB, workers,
-camera, microphone and geolocation. Clipboard write is delegated, not clipboard
+camera, microphone and geolocation. Builds warn where a page's script opens a
+window or navigates with `location`. Clipboard write is delegated, not clipboard
 read; copying must be user-triggered and show a visible failure when refused.
 Routes, back/forward and downloads belong to the shell; own-file images use
 frame-local blob URLs. Public company-data refusals are errors for patch code
