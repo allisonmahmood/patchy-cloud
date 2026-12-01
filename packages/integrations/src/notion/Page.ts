@@ -9,7 +9,7 @@ import * as Source from "./Source.js";
 
 type Connection = Extract<ConnectionStore.Connection, { readonly integration: "notion" }>;
 
-export const integration = { key: "notion", label: "Notion", mark: "N" } as const;
+export const integration = { key: "notion", label: "Notion", mark: { logo: "notion" } } as const;
 export const offer = { integration, line: "Shared databases and pages" };
 export const actions: View.Actions = {
   refresh: "Refresh workspace",
