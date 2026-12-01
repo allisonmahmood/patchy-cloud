@@ -161,7 +161,12 @@ export const serve = Effect.fn("Dev.serve")(function* (
       ).pipe(Effect.tap(() => Effect.sync(() => shortcuts.set(userId, on))))
     );
   const nextBuild = yield* watch(record.root, stateDir, toolchain);
-  let html = yield* nextBuild(prepared.manifest);
+  const first = yield* nextBuild(prepared.manifest);
+  let html = first.html;
+  // dev.log carries what publish would warn about the page's source, build by build.
+  const warn = (warnings: readonly string[]) =>
+    Effect.forEach(warnings, (warning) => Console.warn(`Warning: ${warning}`), { discard: true });
+  yield* warn(first.warnings);
   // As publish reads it: only from the page's start.
   let title = documentTitle(html);
   let revision = 1;
@@ -462,12 +467,13 @@ export const serve = Effect.fn("Dev.serve")(function* (
     nextBuild(prepared.manifest).pipe(
       Effect.tap((bundle) =>
         Effect.sync(() => {
-          html = bundle;
-          title = documentTitle(bundle);
+          html = bundle.html;
+          title = documentTitle(bundle.html);
           revision++;
         })
       ),
       Effect.tap(() => Console.log(`Build ${revision} ready; reloading local shells.`)),
+      Effect.tap((bundle) => warn(bundle.warnings)),
       Effect.catch((error) => Console.error(error.message))
     )
   );

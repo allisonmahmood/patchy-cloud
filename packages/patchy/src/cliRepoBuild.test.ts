@@ -157,6 +157,27 @@ describe("patch-repo builds", () => {
     expect(decodePublishRequest(request?.body).html).toContain("Vanilla page");
   });
 
+  // The rules are pageNavigation.test.ts's; this proves a publish carries the build's warnings.
+  it("publishes a page that opens a window, warning where its source does", async () => {
+    const response = { ...publish(201, "abcdefghijkl", 1), tier: 1 };
+    const instance = await stubInstance((request, respond, disconnect) => {
+      if (request.url === "/api/publish") return respond(201, response);
+      projectHandler(request, respond, disconnect);
+    });
+    const dir = publishTree(instance.url);
+    writeFileSync(
+      path.join(dir, "src/main.tsx"),
+      'document.body.onclick = () => window.open("https://example.com/post", "_blank");'
+    );
+    const options = { cwd: dir, env, stateDir: tempDir() };
+    expect((await runCli(["refresh", "--json"], options)).status).toBe(0);
+    const result = await runCli(["publish", "--json"], options);
+    expect(result, result.stderr).toMatchObject({ status: 0 });
+    expect(JSON.parse(result.stdout).warnings).toContainEqual(
+      expect.stringMatching(/^src\/main\.tsx:1: window\.open\(\) does nothing in a patch/)
+    );
+  });
+
   // The CLI preloads config ahead of Vite; Vite's own NODE_ENV precedence is not restated here.
   it.each([
     { name: "an unset NODE_ENV", envFile: undefined, production: true },

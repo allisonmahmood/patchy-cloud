@@ -274,6 +274,30 @@ discards the offer and rejects the promise. Success means the browser took
 the file, not that the person saved it to disk. Reloading or closing loses
 pending files.
 
+### Links to other sites
+
+A link to another site is a plain `<a href>`; its `target` changes nothing.
+When the viewer clicks it, Patchy's shell shows the address in its own dialog
+and opens a new tab, with no opener or referrer, if they agree. Always
+remembers that site for that viewer and patch in that browser. This needs no
+SDK, so it holds in a single HTML file too. From a button, the generated
+client's `openLink(url: string | URL): void` asks the same way; call it during
+the viewer's click, since the dialog appears only right after a press. It
+returns nothing: the page never learns whether the tab opened. Only http(s)
+addresses on other sites are offered.
+
+```tsx
+<a href={lead.postUrl}>Open post</a>
+<button type="button" onClick={() => patchy.openLink(lead.postUrl)}>Open post</button>
+```
+
+`window.open()` does nothing in the frame, and navigating with `location`
+leaves the patch blank. Builds warn where the company's page source does
+either, as `<file>:<line>: …`: `patchy publish` in `warnings`, `patchy dev` in
+`dev.log` after each rebuild, and `patchy validate` and a single-file publish
+for inline scripts up to 1 MiB. `publish --dry-run` doesn't build, so it
+doesn't check this.
+
 `window.print()` works in the frame for browser print-to-PDF. The SDK does
 not yet offer PDF generation, spreadsheets beyond CSV, time-zone arithmetic,
 phone parsing, component libraries, rich text, charts or HTML sanitisation.
@@ -496,7 +520,8 @@ tables and files; there are no row rules or separate write scopes. On a public
 tier 1 patch, `me()` returns null, and tables and files fail with
 `not_available_on_public`, even for company members.
 The route bridge still works. The frame has no direct outbound fetch, client
-storage, popups, workers or device access.
+storage, popups, workers or device access; a link to another site opens
+through Patchy's own dialog.
 
 Owned tables expose `get`, `getMany`, `list`, `insert`, atomic `insertMany`,
 `update` and idempotent `delete`; shared tables expose only the three reads.
@@ -1293,7 +1318,7 @@ patchy setup --json
 
 ### `patchy validate <file>`
 
-Check an HTML file locally as publish would, without publishing: it must carry every resource it uses and fit the 10 MiB tier 1 cap. Inline script and style and `data:` URLs pass; a `<script src>`, `<link>`, or image, font, CSS `url()` or `@import` from an address is refused, each named. A page over the cap is `too_large`, with a largest-contributor report. Exits non-zero on a refusal; prints warnings otherwise.
+Check an HTML file locally as publish would, without publishing: it must carry every resource it uses and fit the 10 MiB tier 1 cap. Inline script and style and `data:` URLs pass; a `<script src>`, `<link>`, or image, font, CSS `url()` or `@import` from an address is refused, each named. A page over the cap is `too_large`, with a largest-contributor report. Exits non-zero on a refusal; prints warnings otherwise, such as a missing `<title>` or an inline script that calls `window.open()` or navigates with `location`, neither of which works in a patch.
 
 ```sh
 patchy validate ./plan.html

@@ -60,12 +60,14 @@ const suiteWith = (limits: Readonly<Record<string, number>>) =>
         },
         undefined,
         undefined,
-        ModelsSource.layerAt(provider.url)
+        ModelsSource.layerAt(provider.url, () =>
+          provider.gateway === undefined ? [] : [provider.gateway]
+        )
       );
     })
   ).pipe(
     Layer.provide(Layer.succeed(Console.Console, listening)),
-    Layer.provideMerge(Layer.effect(Provider, FakeModels.start())),
+    Layer.provideMerge(Layer.effect(Provider, FakeModels.start({ gateway: true }))),
     Layer.provide(Layer.succeed(ContractLimits.overrides, { "tier2.action.deadline": deadline })),
     Layer.provide([FetchHttpClient.layer, NodeFileSystem.layer]),
     Layer.provideMerge(NodeCryptography.layer)
@@ -198,7 +200,13 @@ export default createGuest({ demo: { ask, go } }, [], {}, {}, { triage: "decisio
  */
 const published = Effect.fn("test.published")(function* (
   name: string,
-  writer: "openai" | "anthropic" | "azure-openai" | "bedrock" | "openrouter" = "openai"
+  writer:
+    | "openai"
+    | "anthropic"
+    | "azure-openai"
+    | "bedrock"
+    | "openrouter"
+    | "openai-compatible" = "openai"
 ) {
   // The server's own store: its layer doesn't name it among what it provides.
   const store = Option.getOrThrow(yield* Effect.serviceOption(ConnectionStore.ConnectionStore));
@@ -253,6 +261,19 @@ const published = Effect.fn("test.published")(function* (
           credentials: Redacted.make("sk-or-v1-fake-provider-key")
         })
       : undefined;
+  // The fake's gateway, at the address an admin would type for it.
+  const gateway =
+    writer === "openai-compatible"
+      ? yield* store.connectProvider({
+          ...who,
+          provider: "openai-compatible",
+          handle: `${name}-gateway`,
+          credentials: Models.openAiCompatibleCredentials({
+            address: `https://${FakeModels.GATEWAY_HOST}/v1`,
+            key: "sk-fake-gateway-key"
+          })
+        })
+      : undefined;
   const role = (handle: string, kind: "decision" | "text", model: string, providerId: string) =>
     store.createRole({ ...who, handle, kind, description: "", providerId, model });
   const triage =
@@ -275,7 +296,9 @@ const published = Effect.fn("test.published")(function* (
             )
           : router !== undefined
             ? yield* role(`${name}-writer`, "text", "openai/gpt-5-mini", router.id)
-            : yield* role(`${name}-writer`, "text", "gpt-5-mini", provider.id);
+            : gateway !== undefined
+              ? yield* role(`${name}-writer`, "text", "juniper-notes", gateway.id)
+              : yield* role(`${name}-writer`, "text", "gpt-5-mini", provider.id);
   const declared = (connection: ConnectionStore.ModelsConnection) => ({
     kind: "models" as const,
     handle: connection.handle,
@@ -1423,6 +1446,51 @@ it.layer(suite, { excludeTestServices: true, timeout: "120 seconds" })(
           assert.notInclude(JSON.stringify(records), "toner");
           assert.notInclude(JSON.stringify(records), "Reading the request.");
           assert.notInclude(JSON.stringify(records), "sk-or-v1-fake-provider-key");
+        }),
+      60_000
+    );
+
+    it.effect(
+      "answers a short text and a typed value through an OpenAI-compatible gateway, by the pinned dial alone",
+      () =>
+        Effect.gen(function* () {
+          const patch = yield* published("gateway", "openai-compatible");
+          const provider = yield* Provider;
+          const from = provider.entries.length;
+          const text = yield* ask(patch, "generate", "The printer on floor two is out of toner");
+          assert.deepInclude((text.body as { value: unknown }).value, {
+            text: 'Read 9 words, starting "the printer on floor two".'
+          });
+          const typed = yield* ask(patch, "typed", "Refund the double charge on my card");
+          assert.deepInclude((typed.body as { value: unknown }).value, {
+            value: { team: "billing", reply: "refund the double charge on my" }
+          });
+          const sent = provider.entries.slice(from);
+          assert.deepStrictEqual(
+            sent.map((entry) => [entry.path, entry.model, entry.status]),
+            [
+              ["/v1/chat/completions", "juniper-notes", 200],
+              ["/v1/chat/completions", "juniper-notes", 200]
+            ]
+          );
+          for (const entry of sent) {
+            // The key as a bearer token alone: no organization, no trace context.
+            assert.include(entry.headers, "authorization");
+            for (const header of ["traceparent", "openai-organization", "openai-project"])
+              assert.notInclude(entry.headers, header);
+            for (const key of ["user", "store", "tools", "tool_choice", "stream", "metadata"])
+              assert.notInclude(entry.bodyKeys, key);
+          }
+          const records = attempts.filter((record) => record.patchId === patch.patchId);
+          assert.deepStrictEqual(
+            records.map((record) => [record.provider, record.model, record.outcome]),
+            [
+              ["openai-compatible", "juniper-notes", "success"],
+              ["openai-compatible", "juniper-notes", "success"]
+            ]
+          );
+          assert.notInclude(JSON.stringify(records), "toner");
+          assert.notInclude(JSON.stringify(records), "sk-fake-gateway-key");
         }),
       60_000
     );

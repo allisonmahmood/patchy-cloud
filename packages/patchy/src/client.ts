@@ -21,6 +21,7 @@ import { PatchyError } from "./clientError.js";
 import { canonicalArgs } from "@patchy/api/canonical-args";
 import { createQueryRegistry, type QueryCallable, type QueryRegistry } from "./queryRegistry.js";
 import { createDownload, type Download } from "./download.js";
+import { openLink, type OpenLink } from "./openLink.js";
 export * from "./clientError.js";
 export type {
   DecisionClient,
@@ -159,6 +160,7 @@ export type Client<C extends Config> = {
   readonly files: { readonly [N in keyof C["files"]]: FileStore };
   readonly route: Transport["route"];
   readonly download: Download;
+  readonly openLink: OpenLink;
   me(): Promise<Me | null>;
   close(): void;
 };
@@ -325,6 +327,7 @@ export function createClient<C extends Config>(
     files,
     route: transport.route,
     download: createDownload(call),
+    openLink,
     me: () => (identity ??= call("me", {}) as Promise<Me | null>),
     close: () => {
       if (closed) return;

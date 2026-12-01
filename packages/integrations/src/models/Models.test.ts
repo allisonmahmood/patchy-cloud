@@ -1594,12 +1594,14 @@ it.layer(layer)("Models", (it) => {
           (item) => item.id === bedrock.id
         );
         assert.strictEqual(rekeyed?.credentialRevision, bedrock.credentialRevision + 1);
+        // Where its calls go, read with the revision of the key it is sealed with.
         assert.deepStrictEqual(yield* store.providerDestination(who.companyId, bedrock.id), {
-          value: "region",
-          name: "us-gov-west-1",
-          supported: true
+          credentialRevision: bedrock.credentialRevision + 1,
+          destination: { value: "region", name: "us-gov-west-1", supported: true }
         });
-        assert.isUndefined(yield* store.providerDestination(who.companyId, provider.id));
+        assert.isUndefined(
+          (yield* store.providerDestination(who.companyId, provider.id)).destination
+        );
         // OpenAI's key is still any key.
         assert.deepInclude(
           yield* store.changeModels({
@@ -2775,6 +2777,184 @@ it.layer(layer)("Models", (it) => {
               assert.include(row?.hint, "isn't available");
             }),
           earlier
+        );
+        // The release that knows it serves it again, untouched.
+        assert.isTrue(ConnectionStore.serving(yield* store.get(who.companyId, writer.id)));
+      })
+  );
+  it.effect(
+    "an OpenAI-compatible provider's address is kept as Patchy dials it, sealed with its key, and Replace key keeps it",
+    () =>
+      Effect.gen(function* () {
+        // Kept without a trailing slash; https on 443 alone, by a name, with no user, query or
+        // fragment, not even an empty one. Each is the string as typed, before any parser's rewrite.
+        for (const [typed, kept] of [
+          ["https://llm.example.com/v1", "https://llm.example.com/v1"],
+          [" https://LLM.example.com:443/v1/ ", "https://llm.example.com/v1"],
+          ["HTTPS://LLM.EXAMPLE.COM/V1", "https://llm.example.com/V1"],
+          ["https://llm.example.com", "https://llm.example.com"],
+          ["https://xn--bcher-kva.example/v1", "https://xn--bcher-kva.example/v1"],
+          // A name the parser would rewrite: trailing, leading or doubled dots, Unicode.
+          ["https://localhost./v1", undefined],
+          ["https://llm.example.com./v1", undefined],
+          ["https://.llm.example.com/v1", undefined],
+          ["https://llm..example.com/v1", undefined],
+          ["https://bücher.example/v1", undefined],
+          ["https://10.0.0.5./v1", undefined],
+          // What the parser would quietly drop or normalise: an empty query, fragment or user, a
+          // dot segment, a backslash, a space.
+          ["https://llm.example.com/v1?", undefined],
+          ["https://llm.example.com/v1#", undefined],
+          ["https://@llm.example.com/v1", undefined],
+          ["https://:@llm.example.com/v1", undefined],
+          ["https://llm.example.com/v1/../admin", undefined],
+          ["https://llm.example.com\\v1", undefined],
+          ["https://llm.example.com/v 1", undefined],
+          ["http://llm.example.com/v1", undefined],
+          ["https://llm.example.com:8443/v1", undefined],
+          ["https://10.0.0.5/v1", undefined],
+          ["https://2130706433/v1", undefined],
+          ["https://[2001:db8::1]/v1", undefined],
+          ["https://localhost/v1", undefined],
+          ["https://user:pass@llm.example.com/v1", undefined],
+          ["https://llm.example.com/v1?key=sk", undefined],
+          ["https://llm.example.com/v1#top", undefined],
+          ["llm.example.com/v1", undefined]
+        ] as const)
+          assert.strictEqual(Models.canonicalAddress(typed), kept, typed);
+        const sealed = Models.openAiCompatibleCredentials({
+          address: "https://llm.example.com/v1/",
+          key: "sk-gateway"
+        });
+        assert.isUndefined(Models.credentialsProblem("openai-compatible", sealed));
+        assert.deepStrictEqual(Models.destinationOf("openai-compatible", sealed), {
+          value: "address",
+          name: "https://llm.example.com/v1",
+          supported: true
+        });
+        for (const [address, key, value] of [
+          ["https://10.0.0.5/v1", "sk-gateway", "address"],
+          ["https://llm.example.com/v1", "sk with spaces", "key"]
+        ] as const)
+          assert.deepStrictEqual(
+            Models.credentialsProblem(
+              "openai-compatible",
+              Models.openAiCompatibleCredentials({ address, key })
+            ),
+            { reason: "form", value },
+            address
+          );
+        const { store, who, provider } = yield* setup("models-compat-address");
+        // The store refuses an address Patchy won't dial, naming the address.
+        const refused = yield* Effect.flip(
+          store.connectProvider({
+            ...who,
+            provider: "openai-compatible",
+            credentials: Models.openAiCompatibleCredentials({
+              address: "https://10.0.0.5/v1",
+              key: "sk"
+            })
+          })
+        );
+        assert.deepInclude(refused, { _tag: "InvalidProviderCredentials", value: "address" });
+        // No other provider's address is moved, whatever it is handed: credentials of its own form
+        // or not, it has no address to change.
+        for (const credentials of ["sk-another", "not a key"]) {
+          const moved = yield* Effect.flip(
+            store.changeModels({
+              ...who,
+              id: provider.id,
+              change: { kind: "readdress", credentials: Redacted.make(credentials) }
+            })
+          );
+          assert.strictEqual(moved._tag, "ConnectionNotFound", credentials);
+        }
+      })
+  );
+
+  it.effect(
+    "a store that knows the providers before OpenAI-compatible, as the release before it does, leaves its rows unreachable",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, provider } = yield* setup("models-before-compat");
+        const sealed = Models.openAiCompatibleCredentials({
+          address: "https://llm.example.com/v1",
+          key: "sk-gateway"
+        });
+        const gateway = yield* store.connectProvider({
+          ...who,
+          provider: "openai-compatible",
+          credentials: sealed
+        });
+        const writer = yield* store.createRole({
+          ...who,
+          handle: "writer",
+          kind: "text",
+          description: "",
+          providerId: gateway.id,
+          model: "juniper-notes"
+        });
+        yield* declare(owner, "writer", writer);
+        const earlier = yield* SqlConnectionStore.knowing([
+          ...before,
+          "models",
+          "openai",
+          "anthropic",
+          "azure-openai",
+          "bedrock",
+          "openrouter"
+        ]);
+        assert.deepStrictEqual(
+          (yield* earlier.providers(who.companyId)).map((item) => item.id),
+          [provider.id]
+        );
+        const read = (yield* earlier.list(who.companyId)).find((row) => row.id === writer.id);
+        if (read?.integration === "models") assert.isNull(read.role.provider);
+        assert.isFalse(ConnectionStore.serving(read!));
+        const call = yield* earlier.modelCall({
+          companyId: who.companyId,
+          patchId: `${owner.company.handle}-writer`,
+          roleId: writer.id,
+          key: true
+        });
+        if (!("role" in call)) return assert.fail("expected the role as read");
+        assert.isUndefined(call.provider);
+        assert.isUndefined(call.key);
+        const refusals = yield* Effect.all([
+          Effect.flip(
+            earlier.connectProvider({
+              ...who,
+              provider: "openai-compatible",
+              handle: "second",
+              credentials: sealed
+            })
+          ),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: writer.id,
+              change: { kind: "remap", providerId: gateway.id, model: "juniper-notes-mini" }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: gateway.id, change: { kind: "pause" } })),
+          Effect.flip(
+            earlier.changeModels({
+              ...who,
+              id: gateway.id,
+              change: { kind: "readdress", credentials: sealed }
+            })
+          ),
+          Effect.flip(earlier.changeModels({ ...who, id: gateway.id, change: { kind: "delete" } }))
+        ]);
+        assert.deepStrictEqual(
+          refusals.map((error) => error._tag),
+          [
+            "ModelsUnavailable",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound",
+            "ConnectionNotFound"
+          ]
         );
         // The release that knows it serves it again, untouched.
         assert.isTrue(ConnectionStore.serving(yield* store.get(who.companyId, writer.id)));

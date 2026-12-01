@@ -11,6 +11,7 @@ export * as DevReads from "./DevReads.js";
 export * as Call from "./Call.js";
 export * as IntegrationAccess from "./Access.js";
 export * as Models from "./models/Models.js";
+export * as ModelsNetwork from "./models/Network.js";
 export * as ModelsSource from "./models/Source.js";
 export * as ModelsBedrock from "./models/Bedrock.js";
 export * as ModelsAdmission from "./models/Admission.js";

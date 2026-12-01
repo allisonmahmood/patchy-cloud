@@ -659,9 +659,11 @@ Tier 1 pages run inside the sandboxed frame. Use the browser to read and interac
 with that frame, not the outer shell's HTML or the internal content URL. Deep
 links and back/forward use `client.route.get()`, `set(path)` and `subscribe(listener)`,
 including on public patches. Own-file images use blob URLs and downloads use
-`client.files.<store>.download(name)`. The patch has no outbound fetch, popups,
-`target=_blank`, top navigation, in-frame downloads, localStorage, IndexedDB,
-cookies, workers, camera, microphone, geolocation or external links. Clipboard
+`client.files.<store>.download(name)`. A link to another site is a plain
+`<a href>`: Patchy shows the viewer the address and opens it in a new tab when
+they agree; from a button, call `client.openLink(url)`. The patch has no outbound
+fetch, popups (`window.open` does nothing), top navigation, in-frame downloads,
+localStorage, IndexedDB, cookies, workers, camera, microphone or geolocation. Clipboard
 writes must be user-triggered and show a visible failure when unavailable.
 Async clipboard permission can still be denied for an opaque frame. A user-triggered
 `copy` event via `document.execCommand("copy")` is a compatibility fallback; if both
@@ -777,7 +779,9 @@ Refused at `validate` and publish, naming each one:
 Never published: secrets, private URLs and local paths.
 
 In the frame a page has no network, storage, popups or downloads; [Reading a
-patch](#reading-a-patch) lists the rest.
+patch](#reading-a-patch) lists the rest. Links to other sites work as plain
+`<a href>`: Patchy asks the reader, then opens a new tab. `patchy validate`
+warns where a script uses `window.open` or `location` instead.
 
 ## Output pattern
 

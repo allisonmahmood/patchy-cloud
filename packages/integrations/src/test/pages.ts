@@ -89,12 +89,15 @@ export const services = (
       )
     ),
     Layer.provideMerge(PatchVisibilityTest.layer),
-    // The model providers, a fake on loopback for the block, and the host's rate limits: what a
-    // key's check and a provider's list of models go through.
+    // The model providers, a fake on loopback for the block with its OpenAI-compatible gateway,
+    // and the host's rate limits: what a key's check and a provider's list of models go through.
     Layer.provideMerge(
       Layer.unwrap(
         Effect.gen(function* () {
-          return ModelsSource.layerAt((yield* FakeModels.Instance).url);
+          const fake = yield* FakeModels.Instance;
+          return ModelsSource.layerAt(fake.url, () =>
+            fake.gateway === undefined ? [] : [fake.gateway]
+          );
         })
       ).pipe(Layer.provideMerge(FakeModels.layer))
     ),

@@ -1,10 +1,12 @@
 /// <reference lib="dom" />
 /**
  * The relay's window messages between a patch's frame and its shell, apart from the broker's
- * MessageChannel. Each is `{ patchy: "switcher", v: 1, kind }` and nothing more: no list, query,
- * viewer data or authority, so a patch that posts one itself gains nothing. Either side ignores a
- * version or kind it doesn't know, and neither waits for a reply, so any mix of releases does no
- * worse than the key doing nothing.
+ * MessageChannel. The switcher's are `{ patchy: "switcher", v: 1, kind }` and nothing more: no
+ * list, query, viewer data or authority, so a patch that posts one itself gains nothing. A frame
+ * also sends `{ patchy: "link", v: 1, url }` for a link that leaves the page, which only asks its
+ * shell to put the address to the person. Either side ignores a version or kind it doesn't know,
+ * and neither waits for a reply, so any mix of releases does no worse than the key or the link
+ * doing nothing.
  */
 
 /** From a frame to its shell: `hello` once its relay runs, `open` on an activating press. */
@@ -27,6 +29,20 @@ export const switcherMessageKind = <Kind extends FrameMessage | ShellMessage>(
   if (!("patchy" in data && data.patchy === "switcher" && "v" in data && data.v === 1))
     return undefined;
   return "kind" in data ? kinds.find((kind) => kind === data.kind) : undefined;
+};
+
+/**
+ * From a frame to its shell: an address the person followed a link to, or the page asked to open.
+ * The shell decides whether to ask the person about it; the frame hears nothing back.
+ */
+export const linkMessage = (url: string) => ({ patchy: "link", v: 1, url }) as const;
+
+/** A link message's address, as the frame wrote it; anything else is undefined. */
+export const linkMessageUrl = (data: unknown): string | undefined => {
+  if (typeof data !== "object" || data === null) return undefined;
+  if (!("patchy" in data && data.patchy === "link" && "v" in data && data.v === 1))
+    return undefined;
+  return "url" in data && typeof data.url === "string" ? data.url : undefined;
 };
 
 /**

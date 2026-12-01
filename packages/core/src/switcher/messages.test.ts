@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { openSwitcher, toggleSwitcher, type Switcher } from "./messages.js";
+import {
+  linkMessage,
+  linkMessageUrl,
+  openSwitcher,
+  switcherMessageKind,
+  toggleSwitcher,
+  type Switcher
+} from "./messages.js";
 
 /** A page whose switcher has loaded, tracking whether it is open. */
 const loaded = () => {
@@ -32,5 +39,21 @@ describe("the switcher request", () => {
     openSwitcher(page);
     const states = [0, 1].map(() => (toggleSwitcher(page), isOpen()));
     expect(states).toEqual([false, true]);
+  });
+});
+
+describe("a link message", () => {
+  it("carries its address and is nothing else's", () => {
+    const message = linkMessage("https://example.com/post?id=1");
+    expect(linkMessageUrl(message)).toBe("https://example.com/post?id=1");
+    expect(switcherMessageKind(message, ["hello", "open"])).toBeUndefined();
+    for (const other of [
+      null,
+      "https://example.com",
+      { ...message, v: 2 },
+      { ...message, url: 1 },
+      { patchy: "switcher", v: 1, kind: "open", url: "https://example.com" }
+    ])
+      expect(linkMessageUrl(other)).toBeUndefined();
   });
 });

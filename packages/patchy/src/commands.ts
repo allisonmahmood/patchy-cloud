@@ -80,6 +80,7 @@ import { Cryptography, documentTitle } from "@patchy/core";
 import { checkLook, type LookFiles } from "@patchy/core/look";
 import * as Api from "./Api.js";
 import { checkBundle } from "./bundleCheck.js";
+import { htmlNavigationWarnings } from "./pageNavigation.js";
 import {
   bodyCutOff,
   type CliError,
@@ -311,9 +312,12 @@ const readHtml = Effect.fn("readHtml")(function* (file: string) {
 const checkedPage = Effect.fn("checkedPage")(function* (html: string) {
   if (html.trim() === "") return yield* new LocalError({ message: "HTML document is empty." });
   yield* checkBundle(html);
-  return documentTitle(html) === null
-    ? ["No <title> found; Patchy Cloud will use a generic title."]
-    : [];
+  return [
+    ...(documentTitle(html) === null
+      ? ["No <title> found; Patchy Cloud will use a generic title."]
+      : []),
+    ...htmlNavigationWarnings(html)
+  ];
 });
 
 // --- auth set ---------------------------------------------------------------
