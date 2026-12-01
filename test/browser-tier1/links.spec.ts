@@ -23,6 +23,9 @@ document.getElementById("routed").onclick = (event) => event.preventDefault();
 addEventListener("click", (event) => {
   if (event.target.id === "windowed") event.preventDefault();
 });
+// One that starts listening on the window only once the click is under way.
+document.getElementById("late").onclick = () =>
+  addEventListener("click", (event) => event.preventDefault(), { once: true });
 // With no press behind it, as a page that loads and asks by itself.
 client.openLink("${outside}/unasked");
 console.log("asked unasked");`,
@@ -40,6 +43,7 @@ console.log("asked unasked");`,
 <a id="blank" href="${outside}/blank" target="_blank" rel="noopener">Post in a tab</a>
 <a id="routed" href="${outside}/routed">Handled by the page</a>
 <a id="windowed" href="${outside}/windowed">Handled on the window</a>
+<a id="late" href="${outside}/late">Handled on the window, late</a>
 <a id="same" href="#top">Top</a>
 <button id="button">Open post</button>
 <script>${built.outputFiles[0]!.text.replaceAll("</script", "<\\/script")}</script></body></html>`
@@ -60,9 +64,11 @@ console.log("asked unasked");`,
   // With no press, it raised nothing.
   await expect(dialog).toHaveCount(0);
   await expect(heading).toBeVisible();
-  // Nor does a link the page handles itself, on the link or on the window.
+  // Nor does a link the page handles itself: on the link, on the window, or on the window by a
+  // listener it adds as the click goes.
   await frame.locator("#routed").click();
   await frame.locator("#windowed").click();
+  await frame.locator("#late").click();
   await page.waitForTimeout(300);
   await expect(dialog).toHaveCount(0);
 

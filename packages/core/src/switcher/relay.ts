@@ -1,4 +1,6 @@
 /// <reference lib="dom" />
+// @effect-diagnostics globalTimers:off
+// This browser script waits out one click with a timer, without an Effect runtime.
 /**
  * The switcher relay, the first script in every document Patchy serves. Serving inserts it ahead
  * of a patch's own code; Patchy's pages, shells and notices carry it at the top of their `<head>`,
@@ -161,8 +163,8 @@ if (framed) {
   );
   // A link the page handled itself, as a router does, is the page's. A click with a modifier or
   // another button is the browser's, which opens its own tab. What is left would load another
-  // site in this frame.
-  const follow = (event: MouseEvent) => {
+  // site in this frame, so the click is cancelled here and its address sent once it is over.
+  addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event
@@ -177,19 +179,18 @@ if (framed) {
       return;
     }
     if ((url.protocol !== "https:" && url.protocol !== "http:") || url.origin === served) return;
+    const address = url.href;
     event.preventDefault();
-    shell.postMessage(linkMessage(url.href), "*");
-  };
-  // It has to hear a click after every listener the page has, the window's own included, and this
-  // script registers first. So each click, on its way down, moves it to the end of the window's.
-  addEventListener(
-    "click",
-    () => {
-      removeEventListener("click", follow);
-      addEventListener("click", follow);
-    },
-    true
-  );
+    // This script registers first, so the window's other listeners, whenever the page added
+    // them, hear the click after this one. One that cancels it now makes the link the page's.
+    let handled = false;
+    event.preventDefault = () => {
+      handled = true;
+    };
+    setTimeout(() => {
+      if (!handled) shell.postMessage(linkMessage(address), "*");
+    });
+  });
   shell.postMessage(switcherMessage("hello"), "*");
 } else {
   // A shell's frame waits hidden (`data-waiting`), out of reach of a click or Tab, until its
