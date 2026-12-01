@@ -1,6 +1,4 @@
 /// <reference lib="dom" />
-// @effect-diagnostics globalTimers:off
-// This browser script waits out one click with a timer, without an Effect runtime.
 /**
  * The switcher relay, the first script in every document Patchy serves. Serving inserts it ahead
  * of a patch's own code; Patchy's pages, shells and notices carry it at the top of their `<head>`,
@@ -161,9 +159,11 @@ if (framed) {
     },
     true
   );
-  // A link the page handled itself, as a router does, is the page's. A click with a modifier or
-  // another button is the browser's, which opens its own tab. What is left would load another
-  // site in this frame, so the click is cancelled here and its address sent once it is over.
+  // After the page's own listeners, on the way back up: a link the page handled itself, as a
+  // router does, is the page's. A click with a modifier or another button is the browser's, which
+  // opens its own tab. What is left would load another site in this frame. This script registers
+  // first, so a listener of the page's on the window itself hears the click after this one: a
+  // link is the page's when it is cancelled on the link, above it or on the document.
   addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -179,17 +179,8 @@ if (framed) {
       return;
     }
     if ((url.protocol !== "https:" && url.protocol !== "http:") || url.origin === served) return;
-    const address = url.href;
     event.preventDefault();
-    // This script registers first, so the window's other listeners, whenever the page added
-    // them, hear the click after this one. One that cancels it now makes the link the page's.
-    let handled = false;
-    event.preventDefault = () => {
-      handled = true;
-    };
-    setTimeout(() => {
-      if (!handled) shell.postMessage(linkMessage(address), "*");
-    });
+    shell.postMessage(linkMessage(url.href), "*");
   });
   shell.postMessage(switcherMessage("hello"), "*");
 } else {

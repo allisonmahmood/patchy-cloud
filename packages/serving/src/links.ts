@@ -8,8 +8,8 @@
  * can't send anyone, or anything it wrote into an address, to another site without them:
  * - only an http(s) address on another site, with no login in it, and only while the person has
  *   just pressed or clicked something;
- * - one dialog at a time. An address that arrives while one is up, just after one closed, or
- *   under the starting cover or the switcher, is dropped;
+ * - one dialog at a time. An address that arrives while one is up, or under the starting cover
+ *   or the switcher, is dropped;
  * - Open is a real link to the address shown. Neither it nor Always takes a press in the dialog's
  *   first moment, and the dialog opens with focus on Cancel, so a click or key already under way
  *   opens nothing;
@@ -25,8 +25,6 @@ import { shellBottom } from "./stream-status.js";
 const maxAddress = 8_192;
 /** How long a new dialog's Open and Always ignore presses. */
 const settleMs = 400;
-/** After a dialog closes, how long before the same frame can raise another. */
-const restMs = 500;
 /** The least time between two tabs opened for a remembered site. */
 const paceMs = 500;
 /** How long the opened chip stays while the page is showing. */
@@ -104,7 +102,6 @@ export function createLinks(frame: HTMLIFrameElement, starting: () => boolean) {
   let closed = false;
   // The dialog that is up, and how to end it at once when the document stops.
   let open: (() => void) | undefined;
-  let closedAt = -Infinity;
   let openedAt = -Infinity;
   let chip: (() => void) | undefined;
 
@@ -177,7 +174,6 @@ export function createLinks(frame: HTMLIFrameElement, starting: () => boolean) {
       if (!up) return;
       up = false;
       open = undefined;
-      closedAt = performance.now();
       // The dialog holds focus while it is up, so focus found nowhere was still its to give back.
       const handBack = handBackFocus(frame, dialog, { pressed: true });
       dialog.close();
@@ -237,7 +233,7 @@ export function createLinks(frame: HTMLIFrameElement, starting: () => boolean) {
         showOpened(url);
         return;
       }
-      if (now - closedAt >= restMs) ask(url);
+      ask(url);
     },
     /** Ends an open dialog and the chip: the document is stopping. */
     close() {
