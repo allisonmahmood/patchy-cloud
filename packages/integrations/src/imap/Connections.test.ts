@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { Teams } from "@patchy/companies";
 import { assert, it } from "@effect/vitest";
 import { DEV_SEED } from "@patchy/auth/seed";
@@ -11,13 +12,9 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
-import * as AttioSource from "../attio/Source.js";
-import * as NotionSource from "../notion/Source.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
-import * as PidgeonSource from "../pidgeon/Source.js";
 import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import * as ImapTest from "../test/imap.js";
 import * as Source from "./Source.js";
@@ -33,6 +30,7 @@ const who = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId };
 const as = (id: string) => ({ ...who, id });
 class Certs extends Context.Service<Certs, ImapTest.Certificates>()("test/imap/StoreCerts") {}
 const fixture = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 9).toString("base64")}`)),
   RuntimeLog.layer,
   GithubTest.unconfigured,
@@ -44,10 +42,6 @@ const fixture = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   Layer.effect(Certs, ImapTest.certificates([host]))
 ).pipe(Layer.provideMerge(Testing.layer()), Layer.provideMerge(NodeCryptography.layer));
 
@@ -163,6 +157,18 @@ it.layer(fixture)("IMAP connections", (it) => {
       assert.instanceOf(pooled, Source.ConnectionPaused);
       assert.strictEqual(pooled.code, "auth_failed");
       assert.instanceOf(yield* other.refresh(as(id)).pipe(Effect.flip), Source.ConnectionPaused);
+      assert.strictEqual(logins(), sent);
+      // A password for another login is another connection: nothing is tried with it.
+      const elsewhere = yield* other
+        .rotate({
+          ...as(id),
+          credentials: Source.credentials({
+            ...(yield* Source.parseCredentials(login("the-new-password"))),
+            username: "billing@example.test"
+          })
+        })
+        .pipe(Effect.flip);
+      assert.instanceOf(elsewhere, ConnectionStore.ConnectionRetargetUnavailable);
       assert.strictEqual(logins(), sent);
       // A new password that works unpauses it, as a new credential revision.
       mailbox.reply = "OK Logged in";

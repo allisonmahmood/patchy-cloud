@@ -524,3 +524,16 @@ export const repositoriesDialog = (connection: Connection, signIn: SignIn) => {
     shows: [] as ReadonlyArray<View.Field>
   };
 };
+
+/** The provider-owned content inside the shared connection page. */
+export const connectionAbout = (
+  connection: Connection,
+  people: ReadonlyMap<string, string>,
+  now: number
+) => ({
+  source: source(connection),
+  facts: facts(connection),
+  credential: credential(connection),
+  access: allowed(connection),
+  attention: attention(connection, people, now)
+});

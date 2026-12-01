@@ -1,3 +1,5 @@
+import * as GithubPage from "./github/Page.js";
+import * as PidgeonPage from "./pidgeon/Page.js";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -15,15 +17,9 @@ import * as ConnectFrame from "./ConnectFrame.js";
 import * as ConnectionStore from "./ConnectionStore.js";
 import * as View from "./ConnectionsView.js";
 import * as PatchVisibility from "./PatchVisibility.js";
-import * as PostgresPage from "./postgres/Page.js";
-import * as PostHogPage from "./posthog/Page.js";
-import * as PidgeonPage from "./pidgeon/Page.js";
-import * as AttioPage from "./attio/Page.js";
 import * as ImapPage from "./imap/Page.js";
 import * as GithubFlows from "./github/Flows.js";
-import * as GithubPage from "./github/Page.js";
 import * as GithubSource from "./github/Source.js";
-import * as NotionPage from "./notion/Page.js";
 import * as ProviderPage from "./models/ProviderPage.js";
 
 /** A page to read. */
@@ -74,7 +70,7 @@ interface CredentialsPage {
 }
 
 /** What the pages say about one integration; the layout around it is the same for every one. */
-interface IntegrationPage {
+export interface IntegrationPage {
   readonly integration: View.Integration;
   readonly offer: View.Offer;
   readonly actions: View.Actions;
@@ -120,15 +116,7 @@ export type PageConnection = Exclude<
   ConnectionStore.Connection,
   { readonly integration: "models" }
 >;
-const pages: { readonly [K in PageIntegration]: IntegrationPage } = {
-  postgres: PostgresPage,
-  posthog: PostHogPage,
-  pidgeon: PidgeonPage,
-  attio: AttioPage,
-  imap: ImapPage,
-  github: GithubPage,
-  notion: NotionPage
-};
+import { pages, about, readsOf } from "./IntegrationCatalog.js";
 /**
  * The integrations this instance offers, in order: GitHub only while its App is configured, so
  * with its settings empty nothing about it shows.
@@ -166,100 +154,6 @@ const pageConnection = Effect.fn("ConnectionPage.pageConnection")(function* (
     });
   return connection;
 });
-
-/** What a connection's page and row say about it, in its integration's words. */
-interface About {
-  readonly source: string;
-  readonly facts: ReadonlyArray<readonly [string, string]>;
-  readonly credential: View.Connection["credential"];
-  readonly target?: View.Connection["target"];
-  readonly access?: string;
-  readonly attention?: View.Attention | undefined;
-  readonly tag?: string | undefined;
-}
-
-/**
- * Where a connection reads, its facts and credentials, why it needs an admin and the word beside
- * its name, in its integration's words. An Attio key a check found writable and an IMAP login a
- * server refused name whose check or login it was, from `people`.
- */
-const about = (
-  connection: PageConnection,
-  people: ReadonlyMap<string, string>,
-  now: number
-): About => {
-  switch (connection.integration) {
-    case "postgres":
-      return {
-        source: PostgresPage.source(connection),
-        facts: PostgresPage.facts(connection),
-        credential: PostgresPage.credential(connection),
-        target: PostgresPage.target(connection)
-      };
-    case "posthog":
-      return {
-        source: PostHogPage.source(connection),
-        facts: PostHogPage.facts(connection),
-        credential: PostHogPage.credential(connection),
-        target: PostHogPage.target(connection)
-      };
-    case "attio":
-      return {
-        source: AttioPage.source(connection),
-        facts: AttioPage.facts(connection),
-        credential: AttioPage.credential(connection),
-        attention: AttioPage.attention(connection, people, now)
-      };
-    case "imap":
-      return {
-        source: ImapPage.source(connection),
-        facts: ImapPage.facts(connection),
-        credential: ImapPage.credential(connection),
-        attention: ImapPage.attention(connection, people, now)
-      };
-    case "pidgeon":
-      return {
-        source: PidgeonPage.source(connection),
-        facts: PidgeonPage.facts(connection),
-        credential: PidgeonPage.credential(connection),
-        access: PidgeonPage.allowed(connection),
-        attention: PidgeonPage.attention(connection),
-        tag: PidgeonPage.tag(connection)
-      };
-    case "github":
-      return {
-        source: GithubPage.source(connection),
-        facts: GithubPage.facts(connection),
-        credential: GithubPage.credential(connection),
-        access: GithubPage.allowed(connection),
-        attention: GithubPage.attention(connection, people, now)
-      };
-    case "notion":
-      return {
-        source: NotionPage.source(connection),
-        facts: NotionPage.facts(connection),
-        credential: NotionPage.credential(connection),
-        access: NotionPage.allowed(connection)
-      };
-  }
-};
-/** What a snapshot lets patches read, in its integration's words. */
-const readsOf = (
-  metadata: Exclude<ConnectionStore.Metadata, { readonly integration: "models" }>
-) =>
-  metadata.integration === "postgres"
-    ? PostgresPage.reads(metadata.snapshot)
-    : metadata.integration === "posthog"
-      ? PostHogPage.reads(metadata.snapshot)
-      : metadata.integration === "attio"
-        ? AttioPage.reads(metadata.snapshot)
-        : metadata.integration === "imap"
-          ? ImapPage.reads(metadata.snapshot)
-          : metadata.integration === "github"
-            ? GithubPage.reads(metadata.snapshot)
-            : metadata.integration === "notion"
-              ? NotionPage.reads(metadata.snapshot)
-              : PidgeonPage.reads(metadata.snapshot);
 
 /** The field each refusal is about, when it is about one. */
 const refusedField = (page: IntegrationPage, code: string | undefined): View.Field | undefined =>
@@ -1485,3 +1379,13 @@ export const githubSetup = Effect.fn("ConnectionPage.githubSetup")(function* (
     redirect: Option.getOrElse(url, () => View.indexPath)
   } satisfies Page;
 });
+
+export interface About {
+  readonly source: string;
+  readonly facts: ReadonlyArray<readonly [string, string]>;
+  readonly credential: View.Connection["credential"];
+  readonly target?: View.Connection["target"];
+  readonly access?: string;
+  readonly attention?: View.Attention | undefined;
+  readonly tag?: string | undefined;
+}

@@ -1,5 +1,7 @@
-import { imapWire, encodeRecent } from "@patchy/api";
+import { ImapStageAttachment, imapWire, encodeRecent } from "@patchy/api";
 import * as Call from "../Call.js";
+import * as DevDoor from "../DevDoor.js";
+import { readHandlers } from "../DevReadHandlers.js";
 /**
  * The operations patch code calls on one IMAP mailbox: its folders, a folder's status, the
  * ascending import, newest-first lists and searches, and whole messages. Every command is built
@@ -27,6 +29,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as HttpClient from "effect/http/HttpClient";
 import type { FetchQueryObject, ImapFlow, ImapFlowError, ListResponse } from "imapflow";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal, type Target } from "../definition.js";
@@ -46,6 +49,7 @@ import * as Summary from "./read/Summary.js";
 import * as Attachments from "./Attachments.js";
 import * as Sessions from "./Sessions.js";
 import * as ImapSource from "./Source.js";
+import { target } from "./Registration.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "ImapConnectionNotDeclared",
@@ -765,7 +769,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: imapWire,
   operations,
-  target: (display) => JSON.stringify([display.host, display.username]),
+  target,
   parseCredentials: (secret) =>
     ImapSource.parseCredentials(secret).pipe(
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
@@ -839,5 +843,79 @@ export const makeHandlers = Effect.gen(function* () {
           })
         )
     )
+  };
+});
+/**
+ * What `patchy dev` runs. IMAP's dev binding is the real mailbox (ADR-0013): mail a builder's
+ * agent invents never resembles a company's. `patchy dev` sends each read to the instance's dev
+ * door as the machine token's person, whichever local viewer asked; the instance borrows a session
+ * from the same pool and gates published patches use. Nothing can change the mailbox through
+ * Patchy, so every operation reads live.
+ *
+ * An attachment comes back as bytes over the door's private transport, at most
+ * `files.stage.bytes`, and is staged in the dev daemon's own store, the `FileStaging` it provides,
+ * once its size and sha256 match what the instance stated: a transfer that ends short, differs or
+ * runs over stages nothing. A local staging quota already full refuses before the door is asked,
+ * so nothing is downloaded for it.
+ */
+export const devHandlers = Effect.fn("ImapDev.handlers")(function* (instance: DevDoor.Instance) {
+  const staging = yield* FileStaging.FileStaging;
+  const http = yield* HttpClient.HttpClient;
+  const cryptography = yield* Cryptography.Cryptography;
+  const stage = ({ connection: alias, ...args }: typeof ImapStageAttachment.Type) =>
+    Effect.gen(function* () {
+      const binding = yield* Binding.Binding;
+      const declaration = binding.manifest.uses[alias];
+      if (!Object.hasOwn(binding.manifest.uses, alias) || declaration?.kind !== "imap")
+        return yield* new ConnectionNotDeclared({});
+      // A full local quota refuses before the instance downloads anything for it.
+      yield* staging.admits(binding, 1);
+      const maxBytes = yield* ContractLimits.get("files.stage.bytes");
+      const { bytes, meta } = yield* DevDoor.attachment(
+        instance,
+        {
+          op: "imap.stageAttachment",
+          connection: { id: declaration.id, handle: declaration.handle },
+          args
+        },
+        maxBytes
+      ).pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.provideService(Cryptography.Cryptography, cryptography)
+      );
+      const staged = yield* staging.stage(binding, bytes, meta.contentType);
+      return yield* encodeStaged({
+        ok: true,
+        upload: staged.upload,
+        size: staged.upload.size,
+        sha256: staged.sha256,
+        contentType: staged.upload.contentType,
+        filename: meta.filename
+      }).pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
+    });
+  const handler = <I extends Schema.Top & Schema.Codec<unknown, unknown>>(
+    input: I,
+    run: (
+      args: I["Type"]
+    ) => Effect.Effect<typeof Schema.Json.Type, Runtime.RuntimeError, Binding.Binding>,
+    tracksEffect?: true
+  ) =>
+    Runtime.handler(
+      {
+        kind: "integration",
+        access: imapWire.operations.stageAttachment.access,
+        argsLimitId: imapWire.operations.stageAttachment.argsLimitId,
+        input,
+        output: Schema.Json,
+        ...(tracksEffect ? { tracksEffect } : {})
+      },
+      run
+    );
+  return {
+    ...(yield* readHandlers(imapWire, {
+      instance,
+      notDeclared: () => new ConnectionNotDeclared({})
+    })),
+    "imap.stageAttachment": handler(ImapStageAttachment, stage, true)
   };
 });

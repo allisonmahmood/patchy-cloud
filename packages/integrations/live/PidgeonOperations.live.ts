@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 // First: the harness keeps Node's own fetch before the pages' offline Clerk fixture replaces it.
 import * as Live from "./pidgeonHarness.js";
 import { assert, describe, it } from "@effect/vitest";
@@ -28,9 +29,6 @@ import * as CredentialKeys from "../src/CredentialKeys.js";
 import * as Keys from "../src/pidgeon/Keys.js";
 import * as Operations from "../src/pidgeon/Operations.js";
 import * as PostgresSource from "../src/postgres/Source.js";
-import * as PostHogSource from "../src/posthog/Source.js";
-import * as AttioSource from "../src/attio/Source.js";
-import * as NotionSource from "../src/notion/Source.js";
 import * as ImapTest from "../src/test/imap.js";
 import * as GithubTest from "../src/test/github.js";
 import * as SqlConnectionStore from "../src/SqlConnectionStore.js";
@@ -57,6 +55,7 @@ const viewer = {
 
 /** Pidgeon's source and the store's other sources, which these connections never reach. */
 const sources = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 3).toString("base64")}`)),
   RuntimeLog.layer,
   // Never called: these connections reach no database or PostHog project.
@@ -67,9 +66,6 @@ const sources = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   ImapTest.offline,
   GithubTest.unconfigured,
   Live.layer

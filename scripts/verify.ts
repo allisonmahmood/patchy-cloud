@@ -31,6 +31,7 @@ if ((mode !== "check" && mode !== "verify") || flags.some((flag) => flag !== "--
 }
 
 const check: ReadonlyArray<Suite> = [
+  { name: "integration catalogs", commands: [pnpm("integrations:check")] },
   { name: "format", commands: [pnpm("format:check")] },
   { name: "lint", commands: [pnpm("lint")] },
   { name: "typecheck", commands: [pnpm("typecheck")] },

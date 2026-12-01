@@ -259,6 +259,27 @@ it("folds builder and plain query columns into the same wire shape", async () =>
   assert.deepStrictEqual(reply, { ok: true, value: { ok: true, rows } });
 });
 
+it("resolves a connection alias that shares a name with an object prototype property", async () => {
+  const prototypeServer = bindServer<
+    Config,
+    Record<never, never>,
+    Record<never, never>,
+    { readonly constructor: Pick<Connections["db"], "query"> }
+  >();
+  const definition = prototypeServer.action({
+    args: {},
+    result: t.json(),
+    handler: (ctx) => ctx.connections.constructor.query("select name", [], { name: t.text() })
+  });
+  const reply = await invoke(definition, async (operation) => {
+    const { op, args } = operation as GuestProtocol.Callback;
+    assert.strictEqual(op, "postgres.query");
+    assert.strictEqual(args.connection, "constructor");
+    return { ok: true, value: { ok: true, rows: [] } };
+  });
+  assert.deepStrictEqual(reply, { ok: true, value: { ok: true, rows: [] } });
+});
+
 it.each([
   { schema: "public", name: "accounts" },
   { schema: "audit", name: "entries" },

@@ -26,6 +26,8 @@ import type * as HttpClientRequestType from "effect/http/HttpClientRequest";
 import * as Schema from "effect/Schema";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Call from "../Call.js";
+import type * as DevDoor from "../DevDoor.js";
+import { readHandlers } from "../DevReadHandlers.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import {
@@ -43,6 +45,7 @@ import * as Query from "./Query.js";
 import * as Source from "./Source.js";
 import * as Values from "./Values.js";
 import { Cryptography } from "@patchy/core";
+import { target } from "./Registration.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "AttioConnectionNotDeclared",
@@ -654,7 +657,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: attioWire,
   operations,
-  target: (display) => display.workspace.id,
+  target,
   place: slot.place,
   parseCredentials: (secret) =>
     Source.parseCredentials(secret).pipe(
@@ -693,3 +696,6 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
+/** What `patchy dev` runs: every read live through the instance's dev door. */
+export const devHandlers = (instance: DevDoor.Instance) =>
+  readHandlers(attioWire, { instance, notDeclared: () => new ConnectionNotDeclared({}) });

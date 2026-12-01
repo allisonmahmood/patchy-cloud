@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { Teams } from "@patchy/companies";
 /**
  * Users and machines added to the seeded template. Production Patches never
@@ -31,18 +32,7 @@ import * as CompanyTesting from "@patchy/company-database/testing";
 import { ContentStore } from "@patchy/content-store";
 import { contentHash, newInternalId, newPatchId } from "../../../../test/crypto.js";
 import { Tables } from "@patchy/primitives";
-import {
-  SqlConnectionStore,
-  CredentialKeys,
-  Github,
-  PostgresSource,
-  PostHogSource,
-  AttioSource,
-  NotionSource,
-  ImapNetwork,
-  ImapSource,
-  PidgeonSource
-} from "@patchy/integrations";
+import { SqlConnectionStore, CredentialKeys } from "@patchy/integrations";
 import { RuntimeLog, Wakes } from "@patchy/runtime";
 import type * as Content from "../Content.js";
 import * as Patches from "../Patches.js";
@@ -254,19 +244,7 @@ const keys = CredentialKeys.layerFromKeys(
 );
 export const integrations = SqlConnectionStore.layer.pipe(
   Layer.provideMerge(
-    Layer.mergeAll(
-      keys,
-      // No GitHub App is configured here, so GitHub isn't offered.
-      Github.layer.pipe(Layer.provide(keys)),
-      PostgresSource.layer,
-      PostHogSource.layer,
-      PidgeonSource.layer,
-      AttioSource.layer,
-      NotionSource.layer,
-      ImapSource.layer.pipe(Layer.provide(ImapNetwork.layer)),
-      RuntimeLog.layer,
-      Teams.layer
-    )
+    Layer.mergeAll(keys, IntegrationTesting.defaultLayer, RuntimeLog.layer, Teams.layer)
   )
 );
 

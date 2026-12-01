@@ -10,14 +10,7 @@ import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import { registry } from "@patchy/limits/registry";
-import { Snapshot } from "./postgresSnapshot.js";
-import { PostHogSnapshot } from "./posthogSnapshot.js";
-import { PidgeonSnapshot } from "./pidgeonSnapshot.js";
-import { AttioSnapshot } from "./attioSnapshot.js";
-import { NotionSnapshot } from "./notionSnapshot.js";
-import { ImapSnapshot } from "./imapSnapshot.js";
-import { GithubSnapshot } from "./githubSnapshot.js";
-import { ModelRoleKind, ModelsSnapshot } from "./modelsSnapshot.js";
+import { ModelRoleKind } from "./modelsSnapshot.js";
 import { RepoKind, RepoSnapshot, RepoSummary } from "./repo.js";
 import {
   HandlerDescriptors,
@@ -592,62 +585,25 @@ export const handlerArgsSchema = (
       })
     )
   );
-export const PostgresDeclaration = Schema.Struct({
-  kind: Schema.Literal("postgres"),
-  handle: NonEmptyText,
-  id: NonEmptyText,
-  revision: Revision
-});
-export const PostHogDeclaration = Schema.Struct({
-  ...PostgresDeclaration.fields,
-  kind: Schema.Literal("posthog")
-});
-/** One company email address on Pidgeon. */
-export const PidgeonDeclaration = Schema.Struct({
-  ...PostgresDeclaration.fields,
-  kind: Schema.Literal("pidgeon")
-});
-/** One Attio workspace, read-only. */
-export const AttioDeclaration = Schema.Struct({
-  ...PostgresDeclaration.fields,
-  kind: Schema.Literal("attio")
-});
-export const NotionDeclaration = Schema.Struct({
-  ...PostgresDeclaration.fields,
-  kind: Schema.Literal("notion")
-});
-/** One IMAP mailbox login, read-only. */
-export const ImapDeclaration = Schema.Struct({
-  ...PostgresDeclaration.fields,
-  kind: Schema.Literal("imap")
-});
-/** A set of repositories on one GitHub account, read-only. */
-export const GithubDeclaration = Schema.Struct({
-  ...PostgresDeclaration.fields,
-  kind: Schema.Literal("github")
-});
-/**
- * A company model role: a decision role or a text role, which an admin maps to a provider and a
- * model. Its kind is the role's snapshot, never part of the declaration, so this shape is the one
- * every release that reads a role reads. Generation and publishing resolve one only while the
- * host's Models switch is on; a host with it off still reads one a stored version declares.
- */
-export const ModelsDeclaration = Schema.Struct({
-  ...PostgresDeclaration.fields,
-  kind: Schema.Literal("models")
-});
+import {
+  declaration as ModelsDeclaration,
+  generationDeclaration as ModelsGenerationDeclaration,
+  detail as ModelsConnectionDetail,
+  metadata as ModelsMetadata
+} from "./modelsRegistration.js";
+export { ModelsDeclaration, ModelsConnectionDetail };
+import {
+  connectionDeclarations,
+  generationDeclarations,
+  connectionDetails,
+  declarationMetadataFields,
+  integrationKinds
+} from "./integrationSchemas.generated.js";
+export * from "./integrationSchemas.generated.js";
 /** A company connection a version declares, bound to its identity and metadata revision. */
-export const ConnectionDeclaration = Schema.Union([
-  PostgresDeclaration,
-  PostHogDeclaration,
-  PidgeonDeclaration,
-  AttioDeclaration,
-  NotionDeclaration,
-  ImapDeclaration,
-  GithubDeclaration,
-  ModelsDeclaration
-]);
+export const ConnectionDeclaration = Schema.Union([...connectionDeclarations, ModelsDeclaration]);
 export type ConnectionDeclaration = typeof ConnectionDeclaration.Type;
+export const isConnectionDeclaration = Schema.is(ConnectionDeclaration);
 /** Stable shared-table identity; a patch name never participates in resolution. */
 export const sharedTableId = (patchId: string, table: string): string => `${patchId}/${table}`;
 
@@ -732,13 +688,7 @@ export const Manifest = Schema.Struct({
   files: definitions(FileStoreDefinition),
   uses: definitions(
     Schema.Union([
-      PostgresDeclaration,
-      PostHogDeclaration,
-      PidgeonDeclaration,
-      AttioDeclaration,
-      NotionDeclaration,
-      ImapDeclaration,
-      GithubDeclaration,
+      ...connectionDeclarations,
       ModelsDeclaration,
       SharedTableDeclaration,
       SharedStoreDeclaration,
@@ -777,46 +727,8 @@ export const GenerationManifest = Schema.Struct({
   uses: definitions(
     Schema.Union([
       MembersDeclaration,
-      Schema.Struct({
-        ...PostgresDeclaration.fields,
-        id: Schema.optionalKey(NonEmptyText),
-        revision: Schema.optionalKey(Revision)
-      }),
-      Schema.Struct({
-        ...PostHogDeclaration.fields,
-        id: Schema.optionalKey(NonEmptyText),
-        revision: Schema.optionalKey(Revision)
-      }),
-      Schema.Struct({
-        ...PidgeonDeclaration.fields,
-        id: Schema.optionalKey(NonEmptyText),
-        revision: Schema.optionalKey(Revision)
-      }),
-      Schema.Struct({
-        ...AttioDeclaration.fields,
-        id: Schema.optionalKey(NonEmptyText),
-        revision: Schema.optionalKey(Revision)
-      }),
-      Schema.Struct({
-        ...NotionDeclaration.fields,
-        id: Schema.optionalKey(NonEmptyText),
-        revision: Schema.optionalKey(Revision)
-      }),
-      Schema.Struct({
-        ...ImapDeclaration.fields,
-        id: Schema.optionalKey(NonEmptyText),
-        revision: Schema.optionalKey(Revision)
-      }),
-      Schema.Struct({
-        ...GithubDeclaration.fields,
-        id: Schema.optionalKey(NonEmptyText),
-        revision: Schema.optionalKey(Revision)
-      }),
-      Schema.Struct({
-        ...ModelsDeclaration.fields,
-        id: Schema.optionalKey(NonEmptyText),
-        revision: Schema.optionalKey(Revision)
-      }),
+      ...generationDeclarations,
+      ModelsGenerationDeclaration,
       Schema.Struct({
         ...SharedTableDeclaration.fields,
         id: Schema.optionalKey(NonEmptyText),
@@ -837,16 +749,7 @@ export const GenerationManifest = Schema.Struct({
  * switch is on. The model providers a role maps to are kept by the integrations store and are
  * never one of these.
  */
-export const integrations = [
-  "postgres",
-  "posthog",
-  "pidgeon",
-  "attio",
-  "imap",
-  "github",
-  "models",
-  "notion"
-] as const;
+export const integrations = integrationKinds;
 export const Integration = Schema.Literals(integrations);
 export type Integration = typeof Integration.Type;
 
@@ -904,44 +807,7 @@ export const Connections = Schema.Struct({
   )
 });
 
-const detail = <const I extends Integration, F extends Schema.Struct.Fields>(
-  integration: I,
-  snapshot: F
-) =>
-  Schema.Struct({
-    integration: Schema.Literal(integration),
-    handle: ConnectionSummary.fields.handle,
-    description: ConnectionSummary.fields.description,
-    status: ConnectionSummary.fields.status,
-    snapshot: Schema.NullOr(
-      Schema.Struct({ ...snapshot, revision: Revision, takenAt: Schema.String })
-    )
-  });
-/** What the legacy `/connections/:handle` route answers, as CLIs from before PostHog decode it. */
-export const PostgresConnectionDetail = detail("postgres", Snapshot.fields);
-export const PostHogConnectionDetail = detail("posthog", PostHogSnapshot.fields);
-export const PidgeonConnectionDetail = detail("pidgeon", PidgeonSnapshot.fields);
-export const AttioConnectionDetail = detail("attio", AttioSnapshot.fields);
-export const NotionConnectionDetail = detail("notion", NotionSnapshot.fields);
-export const ImapConnectionDetail = Schema.Struct({
-  ...detail("imap", ImapSnapshot.fields).fields,
-  /** When its mail server refused the password; calls fail `auth_failed` until it's fixed. */
-  paused: Schema.optionalKey(Schema.Struct({ at: Schema.String }))
-});
-export const GithubConnectionDetail = detail("github", GithubSnapshot.fields);
-/** A model role; `disconnected` while it or its provider is paused. */
-export const ModelsConnectionDetail = detail("models", ModelsSnapshot.fields);
-/** One connection and its current metadata, in its integration's shape. */
-export const ConnectionDetail = Schema.Union([
-  PostgresConnectionDetail,
-  PostHogConnectionDetail,
-  PidgeonConnectionDetail,
-  AttioConnectionDetail,
-  NotionConnectionDetail,
-  ImapConnectionDetail,
-  GithubConnectionDetail,
-  ModelsConnectionDetail
-]);
+export const ConnectionDetail = Schema.Union([...connectionDetails, ModelsConnectionDetail]);
 export type ConnectionDetail = typeof ConnectionDetail.Type;
 
 export const ConnectionUnavailable = failure(503, {
@@ -972,44 +838,8 @@ export const isManagedOutputPath = (path: string): boolean => {
   );
 };
 export const DeclarationMetadata = Schema.Struct({
-  postgres: Schema.Record(
-    Schema.String,
-    Schema.Struct({ declaration: PostgresDeclaration, snapshot: Snapshot })
-  ),
-  posthog: Schema.Record(
-    Schema.String,
-    Schema.Struct({ declaration: PostHogDeclaration, snapshot: PostHogSnapshot })
-  ),
-  // A release before Pidgeon generates none, which reads as no Pidgeon declarations: after a
-  // rollback, this CLI still reads that release's generation.
-  pidgeon: Schema.Record(
-    Schema.String,
-    Schema.Struct({ declaration: PidgeonDeclaration, snapshot: PidgeonSnapshot })
-  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
-  // As for Pidgeon: a release before Attio generates none.
-  attio: Schema.Record(
-    Schema.String,
-    Schema.Struct({ declaration: AttioDeclaration, snapshot: AttioSnapshot })
-  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
-  notion: Schema.Record(
-    Schema.String,
-    Schema.Struct({ declaration: NotionDeclaration, snapshot: NotionSnapshot })
-  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
-  // As for Pidgeon: a release before IMAP generates none.
-  imap: Schema.Record(
-    Schema.String,
-    Schema.Struct({ declaration: ImapDeclaration, snapshot: ImapSnapshot })
-  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
-  // As for Pidgeon: a release before GitHub generates none.
-  github: Schema.Record(
-    Schema.String,
-    Schema.Struct({ declaration: GithubDeclaration, snapshot: GithubSnapshot })
-  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
-  // As for Pidgeon: a release before Models generates none.
-  models: Schema.Record(
-    Schema.String,
-    Schema.Struct({ declaration: ModelsDeclaration, snapshot: ModelsSnapshot })
-  ).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
+  ...declarationMetadataFields,
+  models: ModelsMetadata,
   // `companyWide`: whether everyone in the company can open the source, so `patchy dev`'s
   // colleague, on none of the developer's teams, can read it. A release before teams sends none,
   // which reads as everyone.

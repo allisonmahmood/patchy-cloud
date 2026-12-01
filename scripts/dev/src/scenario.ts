@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { acceptCurrentTerms } from "@patchy/auth/seed";
 import { Cryptography } from "@patchy/core";
+import { integrationNames } from "../../../packages/api/src/integrationSchemas.generated.js";
 import { Models } from "@patchy/integrations";
 
 const Slug = Schema.String.check(Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/));
@@ -186,15 +187,7 @@ export type LiveConnection = typeof LiveConnection.Type;
  * Pidgeon and Notion keep no such reason; a Pidgeon test key is its own, `test`.
  */
 export const OfflineConnection = Schema.Struct({
-  integration: Schema.Literals([
-    "postgres",
-    "posthog",
-    "attio",
-    "pidgeon",
-    "imap",
-    "github",
-    "notion"
-  ]),
+  integration: Schema.Literals(integrationNames),
   handle: Slug,
   description: Schema.NonEmptyString,
   state: Schema.Literals(["connected", "needs-attention", "paused"]),

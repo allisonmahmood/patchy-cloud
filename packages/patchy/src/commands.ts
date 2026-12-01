@@ -1,3 +1,4 @@
+import { integrationNames } from "./integrations.generated.js";
 /**
  * Each command handler yields what it needs — the resolved
  * `Instance`, the `State` dir, the derived client — and fails only with a
@@ -2239,7 +2240,7 @@ const add = Command.make(
   {
     integration: Argument.String("integration").pipe(
       Argument.withDescription(
-        "members, postgres/<handle>, posthog/<handle>, pidgeon/<handle>, attio/<handle>, imap/<handle>, github/<handle>, notion/<handle>, shared-table or shared-store"
+        `members, ${integrationNames.map((name) => `${name}/<handle>`).join(", ")}, shared-table or shared-store`
       )
     ),
     target: Argument.String("target").pipe(

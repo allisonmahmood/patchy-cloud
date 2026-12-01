@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import * as Schema from "effect/Schema";
 import { ReleaseToolchain } from "@patchy/api";
+import { GuestAliases } from "./guestAliases.js";
 import { LocalError } from "./CliError.js";
 import { runToolchain } from "./toolchain.js";
 import { buildServer } from "./serverBuild.js";
@@ -13,19 +14,7 @@ import { withWorkerdBuildDeclined } from "./workerdBuild.js";
 
 const decodeToolchain = Schema.decodeUnknownSync(Schema.fromJsonString(ReleaseToolchain));
 const decodeModules = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Array(Schema.String)));
-const decodeAliases = Schema.decodeUnknownSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      sharedStores: Schema.Array(Schema.String),
-      pidgeon: Schema.Array(Schema.String),
-      attio: Schema.Array(Schema.String),
-      imap: Schema.Array(Schema.String),
-      github: Schema.Array(Schema.String),
-      models: Schema.Record(Schema.String, Schema.Literals(["decision", "text"])),
-      notion: Schema.Array(Schema.String)
-    })
-  )
-);
+const decodeAliases = Schema.decodeUnknownSync(Schema.fromJsonString(GuestAliases));
 const isLocalError = Schema.is(LocalError);
 const isBuildFailure = Schema.is(Schema.Struct({ errors: Schema.Array(Schema.Unknown) }));
 const isUnresolvedImport = Schema.is(

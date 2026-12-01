@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { Teams } from "@patchy/companies";
 import { assert, it } from "@effect/vitest";
 import { DEV_SEED } from "@patchy/auth/seed";
@@ -8,15 +9,11 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { inject } from "vitest";
-import * as AttioSource from "../src/attio/Source.js";
-import * as NotionSource from "../src/notion/Source.js";
 import type * as ConnectionStore from "../src/ConnectionStore.js";
 import * as CredentialKeys from "../src/CredentialKeys.js";
 import * as ImapNetwork from "../src/imap/Network.js";
 import * as Source from "../src/imap/Source.js";
-import * as PidgeonSource from "../src/pidgeon/Source.js";
 import * as PostgresSource from "../src/postgres/Source.js";
-import * as PostHogSource from "../src/posthog/Source.js";
 import * as SqlConnectionStore from "../src/SqlConnectionStore.js";
 import { UNNAMED_HOST, type LiveServer } from "./imapHarness.js";
 import * as GithubTest from "../src/test/github.js";
@@ -42,6 +39,7 @@ const network = ImapNetwork.loopback(() => [
   { host: UNNAMED_HOST, ports: { 993: mail.dovecot.tls }, ca: mail.ca }
 ]);
 const services = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 6).toString("base64")}`)),
   RuntimeLog.layer,
   GithubTest.unconfigured,
@@ -53,10 +51,6 @@ const services = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   Source.layer.pipe(Layer.provide(network))
 ).pipe(Layer.provideMerge(Testing.layer()), Layer.provideMerge(NodeCryptography.layer));
 

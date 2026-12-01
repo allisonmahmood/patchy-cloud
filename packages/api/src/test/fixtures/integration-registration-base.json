@@ -1,0 +1,42 @@
+{
+  "ConnectionDeclaration": {
+    "bytes": 2434,
+    "sha256": "1eaab82bfb489e4589aad1124b59f4c316ba6309cecbb736b54e3c75e4dfdeb5"
+  },
+  "Manifest": {
+    "bytes": 8378,
+    "sha256": "e34aed813c89e8a576dc146cd016035f29eb429217800b754dd18237aa0e2b9f"
+  },
+  "GenerationManifest": {
+    "bytes": 8218,
+    "sha256": "dc8c832396f3775be7c80fd5e7696d370914df7a12e52b0cf4eb1678077e361d"
+  },
+  "Integration": {
+    "bytes": 153,
+    "sha256": "db40732b050fbcf52ad89ad2fe04da30681768f61642dbc4da8aeba6c3de17b0"
+  },
+  "ConnectionSummary": {
+    "bytes": 700,
+    "sha256": "1f817abb8973aea0616fbb76a6fe7ddda25029c4a648f3a006afea0a230c6539"
+  },
+  "Connections": {
+    "bytes": 1107,
+    "sha256": "7bbd506dc84b76af2b905ee42b4cb47dea71fd5f5ef304c2796d8ef27a0e9f27"
+  },
+  "ConnectionDetail": {
+    "bytes": 15859,
+    "sha256": "75bd66e0ee6716e9d46cc616312e7533dc2083eaafc13be82d8c17ab9d37b366"
+  },
+  "DeclarationMetadata": {
+    "bytes": 19568,
+    "sha256": "d8bf6a33c6c22cb2719bb32c2299053218ae9e48c630c579edbd2049648a3c56"
+  },
+  "GenerateRequest": {
+    "bytes": 8715,
+    "sha256": "baf18b094521ac3a0a0bdbfd12d6059f3547552fc43ae4eae46579ec0804e222"
+  },
+  "Generated": {
+    "bytes": 20163,
+    "sha256": "a5294c9cdd074d2d8380d3f1e3911faacef164e7019cf91690d5fb4b99b6ba4f"
+  }
+}

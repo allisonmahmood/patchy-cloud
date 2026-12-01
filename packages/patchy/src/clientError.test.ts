@@ -33,6 +33,17 @@ it("keeps write outcome alongside provider reasons and relay metadata", () => {
   >();
 });
 
+it("gives code narrowed alone the details only one integration's refusal of it carries", () => {
+  expectTypeOf<ErrorDetails<"idempotency_conflict">["reason"]>().toEqualTypeOf<
+    "mismatch" | "in_progress" | "unconfirmed"
+  >();
+  expectTypeOf<ErrorDetails<"invalid_query">["sqlstate"]>().toEqualTypeOf<string>();
+  expectTypeOf<ErrorDetails<"relation_unknown">["relation"]>().toEqualTypeOf<{
+    readonly schema: string;
+    readonly name: string;
+  }>();
+});
+
 it("keeps required applied details aligned with the wire's write operations", () => {
   type Operation = IntegrationWireRow["op"];
   type RequiredApplied = {

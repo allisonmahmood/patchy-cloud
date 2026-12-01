@@ -28,7 +28,7 @@ import * as Queue from "effect/Queue";
 import * as Scope from "effect/Scope";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
-import type { PidgeonDev } from "@patchy/integrations/dev";
+import type { Simulated } from "@patchy/integrations/dev";
 import type { Prepared } from "./devPreparation.js";
 import * as DevResources from "./devResources.js";
 import type { ServerBinding } from "./devExecution.js";
@@ -527,7 +527,7 @@ it.live(
         handle: "support",
         revision: 1
       };
-      const simulated: Array<PidgeonDev.Simulated> = [];
+      const simulated: Array<Simulated> = [];
       const resources = yield* DevResources.prepare(
         {
           ...prepared,
@@ -578,7 +578,7 @@ const readOnly = action({ readOnly: true, args: {}, result: t.json(), handler: a
   await inbox.threads.list({ status: "open" });
   return inbox.messages.reply("msg_1", { text: "Must not be sent", idempotencyKey: "read-only-draft" });
 }});
-export default createGuest({desk:{answer, readOnly}}, [], {}, ["support"]);`)
+export default createGuest({desk:{answer, readOnly}}, [], {}, { support: "pidgeon" });`)
         }
       );
       const invocation = Context.getUnsafe(resources.context, Invocation.Invocation);
@@ -762,7 +762,7 @@ const deals = action({args:{},result:t.json(),handler:async (ctx) => {
   const page = await ctx.connections.crm.objects.deals.list({ eq: { stage: "Lead" }, limit: 5 });
   return { viewer: ctx.viewer.user.id, names: page.rows.map((row) => row.values.name), cursor: page.cursor };
 }});
-export default createGuest({desk:{deals}}, [], {}, [], ["crm"]);`)
+export default createGuest({desk:{deals}}, [], {}, { crm: "attio" });`)
         }
       );
       const invocation = Context.getUnsafe(resources.context, Invocation.Invocation);

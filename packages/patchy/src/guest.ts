@@ -1,3 +1,6 @@
+import { createIntegrationClient } from "./integrationGuest.generated.js";
+import type { IntegrationName } from "./integrations.generated.js";
+import { connectionClient } from "./connectionClient.js";
 import * as GuestProtocol from "@patchy/api/guest";
 import { canonicalArgs } from "@patchy/api/canonical-args";
 import * as Schema from "effect/Schema";
@@ -6,11 +9,6 @@ import type { MemberListOptions, MemberSearchOptions } from "./client.js";
 import { decodeError, PatchyError } from "./clientError.js";
 import { extractHandlerDescriptors, foldAgentArea } from "./handlerDescriptors.js";
 import { InvalidManifestError } from "./invalidManifestError.js";
-import { createPidgeonClient } from "./pidgeon.js";
-import { createAttioClient } from "./attio.js";
-import { createNotionClient } from "./notion.js";
-import { createImapClient } from "./imap.js";
-import { createGithubClient } from "./github.js";
 import { createModelScheduler, createModelsClient } from "./models.js";
 import { decodeHandlerError, isHandlerError } from "./handlerError.js";
 import type { Handler, HandlerKindName } from "./server.js";
@@ -166,118 +164,6 @@ const fileStore = (call: Call, callback: Callback, store: string, writable: bool
     : read;
 };
 
-// Match the generated connection clients: Postgres's relations and schema namespaces, and the
-// query member every integration has.
-const connectionClient = (
-  call: Call,
-  connection: string,
-  invalidRequest: (message: string) => never
-) => {
-  const rows = async (op: string, args: Readonly<Record<string, unknown>>) => {
-    const value = await call(op, args);
-    if (
-      value === null ||
-      typeof value !== "object" ||
-      Array.isArray(value) ||
-      !("ok" in value) ||
-      value.ok !== true ||
-      !("rows" in value) ||
-      !Array.isArray(value.rows)
-    )
-      throw new Error("Invalid Postgres callback reply.");
-    return value.rows;
-  };
-  const relation = (schema: string, name: string) => {
-    const identity = { connection, relation: { schema, name } };
-    return {
-      list: (options: object = {}) => call("postgres.list", { ...options, ...identity }),
-      get: async (key: Json) => (await rows("postgres.get", { ...identity, key }))[0] ?? null,
-      getMany: (keys: readonly Json[]) => rows("postgres.getMany", { ...identity, keys })
-    };
-  };
-  return new Proxy(Object.create(null) as Record<string, unknown>, {
-    get(target, name: string | symbol) {
-      if (typeof name !== "string") return undefined;
-      if (Object.hasOwn(target, name)) return target[name];
-      if (name === "query") {
-        type Shape = Readonly<
-          Record<
-            string,
-            {
-              readonly kind: string;
-              readonly optional?: boolean;
-              readonly isOptional?: boolean;
-              readonly hasDefault?: boolean;
-            }
-          >
-        >;
-        const wireShape = (shape: Shape) =>
-          Object.fromEntries(
-            Object.entries(shape).map(([column, value]) => {
-              if (
-                value.kind === "ref" ||
-                value.kind === "member" ||
-                ("hasDefault" in value && value.hasDefault)
-              )
-                invalidRequest("Query shapes do not accept references, members or defaults.");
-              if (
-                !("isOptional" in value) &&
-                Object.keys(value).some((key) => key !== "kind" && key !== "optional")
-              )
-                invalidRequest("Query shapes accept only kind and optional fields.");
-              const optional = "isOptional" in value ? value.isOptional : value.optional;
-              return [
-                column,
-                { kind: value.kind, ...(optional === undefined ? {} : { optional }) }
-              ];
-            })
-          );
-        // PostHog's query takes one request object; Postgres's takes SQL, parameters and a shape.
-        // The host checks the alias's declared kind, so a mismatch is refused there.
-        return (target[name] = (
-          request:
-            | string
-            | {
-                readonly name: string;
-                readonly query: string;
-                readonly values?: Readonly<Record<string, Json>>;
-                readonly shape: Shape;
-              },
-          params?: readonly Json[],
-          shape?: Shape
-        ) =>
-          typeof request === "string"
-            ? call("postgres.query", {
-                connection,
-                sql: request,
-                params,
-                shape: wireShape(shape ?? {})
-              })
-            : call("posthog.query", {
-                connection,
-                name: request.name,
-                query: request.query,
-                ...(request.values === undefined ? {} : { values: request.values }),
-                shape: wireShape(request.shape)
-              }));
-      }
-      // A name is either a public relation or a non-public schema. Its next property selects it.
-      const publicRelation = relation("public", name);
-      const schemas = names((table) => relation(name, table));
-      return (target[name] = new Proxy(publicRelation, {
-        get(operations, member: string | symbol) {
-          if (typeof member !== "string") return undefined;
-          if (!Object.hasOwn(operations, member)) return schemas[member];
-          const operation = operations[member as keyof typeof operations];
-          // A schema can itself contain a relation named get, getMany or list.
-          if (!Object.hasOwn(operation, "list")) Object.assign(operation, schemas[member]);
-          return operation;
-        }
-      }));
-    }
-  });
-};
-
 const containsUpload = (descriptor: ValueDescriptor): boolean => {
   switch (descriptor.kind) {
     case "upload":
@@ -347,8 +233,9 @@ const dispatch = (modules: Modules, agentFiles: Modules) => {
 /**
  * Worker entry for server bundles, without importing privileged Workers APIs. The build passes
  * `server/` modules by name and `agent/` files by filename stem; the files fold into `agent`.
- * Shared stores and Pidgeon, Attio, IMAP and GitHub connections come by alias, since their clients
- * differ from a table's and a Postgres connection's; model roles by alias with their kind.
+ * Shared stores come by alias, and integration connections and model roles by alias with their
+ * kind, since their clients differ from a table's. An alias is looked up as an own property only,
+ * so one named like an object builtin (`constructor`) still gets its connection's client.
  *
  * Modules that break the handler contract, such as a name two agent files export, are refused
  * by answering every request with the refusal. A throw here would reach inspection only as a
@@ -358,12 +245,8 @@ export function createGuest(
   modules: Modules,
   sharedStores: readonly string[] = [],
   agentFiles: Modules = {},
-  pidgeon: readonly string[] = [],
-  attio: readonly string[] = [],
-  imap: readonly string[] = [],
-  github: readonly string[] = [],
-  models: Readonly<Record<string, "decision" | "text">> = {},
-  notion: readonly string[] = []
+  integrations: Readonly<Record<string, IntegrationName>> = {},
+  models: Readonly<Record<string, "decision" | "text">> = {}
 ) {
   let handlers: ReturnType<typeof dispatch>;
   try {
@@ -504,17 +387,14 @@ export function createGuest(
               connections: names((connection) =>
                 Object.hasOwn(models, connection)
                   ? createModelsClient(connection, models[connection]!, scheduler)
-                  : pidgeon.includes(connection)
-                    ? createPidgeonClient(connection, call, "send")
-                    : attio.includes(connection)
-                      ? createAttioClient(connection, call)
-                      : imap.includes(connection)
-                        ? createImapClient(connection, call)
-                        : github.includes(connection)
-                          ? createGithubClient(connection, call)
-                          : notion.includes(connection)
-                            ? createNotionClient(connection, call)
-                            : connectionClient(call, connection, invalidRequest)
+                  : Object.hasOwn(integrations, connection)
+                    ? createIntegrationClient(
+                        integrations[connection]!,
+                        connection,
+                        call,
+                        invalidRequest
+                      )
+                    : connectionClient(call, connection, invalidRequest)
               ),
               run: names((module) =>
                 names(

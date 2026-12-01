@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import { assert, it } from "@effect/vitest";
 import { CURRENT_RELEASE, WIRE_VERSION, type AttioSnapshot } from "@patchy/api";
@@ -14,12 +15,9 @@ import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
-import * as PidgeonSource from "../pidgeon/Source.js";
-import * as NotionSource from "../notion/Source.js";
 import * as ImapTest from "../test/imap.js";
 import * as GithubTest from "../test/github.js";
 import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import * as Reads from "../test/attioReads.js";
 import * as Operations from "./Operations.js";
@@ -33,6 +31,7 @@ import { NodeCryptography } from "@patchy/core";
 
 const who = { companyId: DEV_SEED.companyId, userId: DEV_SEED.userId };
 const fixture = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 7).toString("base64")}`)),
   RuntimeLog.layer,
   // Never called: these connections reach no database, PostHog project or Pidgeon address.
@@ -43,9 +42,6 @@ const fixture = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  NotionSource.layer,
   ImapTest.offline,
   GithubTest.unconfigured,
   Teams.layer

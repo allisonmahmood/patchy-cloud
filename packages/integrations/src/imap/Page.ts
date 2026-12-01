@@ -266,3 +266,15 @@ export const credentials = (
     password
   });
 };
+
+/** The provider-owned content inside the shared connection page. */
+export const connectionAbout = (
+  connection: Connection,
+  people: ReadonlyMap<string, string>,
+  now: number
+) => ({
+  source: source(connection),
+  facts: facts(connection),
+  credential: credential(connection),
+  attention: attention(connection, people, now)
+});

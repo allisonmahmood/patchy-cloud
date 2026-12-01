@@ -1,5 +1,7 @@
 import { posthogWire } from "@patchy/api";
 import * as Call from "../Call.js";
+import type * as DevDoor from "../DevDoor.js";
+import { readHandlers } from "../DevReadHandlers.js";
 import { PostgresRows, PostHogQuery } from "@patchy/api";
 import { registry } from "@patchy/limits/registry";
 import { Runtime } from "@patchy/runtime/core";
@@ -10,6 +12,7 @@ import * as ConnectionStore from "../ConnectionStore.js";
 import { ViewerRefusal } from "../definition.js";
 import * as Mapping from "./Mapping.js";
 import * as Source from "./Source.js";
+import { target } from "./Registration.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "PostHogConnectionNotDeclared",
@@ -233,7 +236,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: posthogWire,
   operations,
-  target: (display) => `${display.region}:${display.projectId}`,
+  target,
   parseCredentials: (secret) =>
     Source.parseCredentials(secret).pipe(
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
@@ -275,3 +278,6 @@ export const makeHandlers = Effect.gen(function* () {
     () => new ConnectionNotDeclared({})
   );
 });
+/** What `patchy dev` runs: every read live through the instance's dev door. */
+export const devHandlers = (instance: DevDoor.Instance) =>
+  readHandlers(posthogWire, { instance, notDeclared: () => new ConnectionNotDeclared({}) });

@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { afterAll, assert, describe, it } from "@effect/vitest";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Companies, Teams, Users } from "@patchy/companies";
@@ -10,14 +11,10 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as ConnectionStore from "../src/ConnectionStore.js";
 import * as CredentialKeys from "../src/CredentialKeys.js";
-import * as AttioSource from "../src/attio/Source.js";
-import * as NotionSource from "../src/notion/Source.js";
 import * as Access from "../src/github/Access.js";
 import * as Github from "../src/github/index.js";
 import * as Operations from "../src/github/Operations.js";
-import * as PidgeonSource from "../src/pidgeon/Source.js";
 import * as PostgresSource from "../src/postgres/Source.js";
-import * as PostHogSource from "../src/posthog/Source.js";
 import * as SqlConnectionStore from "../src/SqlConnectionStore.js";
 import * as GithubDouble from "../src/test/github.js";
 import * as ImapTest from "../src/test/imap.js";
@@ -46,6 +43,7 @@ const keys = CredentialKeys.layerFromKeys(
   Redacted.make(`test:${Buffer.alloc(32, 8).toString("base64")}`)
 );
 const services = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   keys,
   RuntimeLog.layer,
   Companies.layer,
@@ -58,10 +56,6 @@ const services = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   ImapTest.offline,
   // Production's GitHub, configured from the host settings this run was given.
   Github.layer.pipe(Layer.provide(keys))

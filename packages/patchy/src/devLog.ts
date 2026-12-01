@@ -1,6 +1,6 @@
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { integrationWires } from "@patchy/api";
-import type { PidgeonDev } from "@patchy/integrations/dev";
+import type { Simulated } from "@patchy/integrations/dev";
 import type { Invocation } from "@patchy/runtime/dev";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
@@ -48,10 +48,7 @@ const integrationLabel = (name: string) =>
  * A write dev answered itself instead of sending, such as a Pidgeon send: who made it, on which
  * connection, and its recipients and subject as recent calls name them.
  */
-export const simulated = Effect.fn("DevLog.simulated")(function* (
-  write: PidgeonDev.Simulated,
-  json: boolean
-) {
+export const simulated = Effect.fn("DevLog.simulated")(function* (write: Simulated, json: boolean) {
   yield* Console.log(
     json
       ? encodeJson({ type: "simulated", ...write })

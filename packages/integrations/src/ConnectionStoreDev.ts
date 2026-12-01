@@ -3,6 +3,8 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as ConnectionStore from "./ConnectionStore.js";
 
+import { stampDetail } from "./ConnectionFields.js";
+
 export interface DevConnection {
   readonly connection: ConnectionStore.Connection;
   readonly snapshots: ReadonlyArray<{
@@ -50,56 +52,7 @@ export const layer = (metadata: ReadonlyArray<DevConnection> = []) => {
       return Effect.succeed({ ...base, integration, snapshot: null });
     const stamp = { revision, takenAt: found.takenAt };
     const kept = found.metadata;
-    switch (kept.integration) {
-      case "postgres":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "posthog":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "pidgeon":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "attio":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "imap":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "notion":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "github":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-      case "models":
-        return Effect.succeed({
-          ...base,
-          integration: kept.integration,
-          snapshot: { ...kept.snapshot, ...stamp }
-        });
-    }
+    return Effect.succeed({ ...base, ...stampDetail(kept, stamp) });
   };
   return Layer.succeed(
     ConnectionStore.ConnectionStore,

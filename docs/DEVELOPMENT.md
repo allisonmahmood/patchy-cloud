@@ -1214,3 +1214,7 @@ with a closed environment: the plan, `NODE_ENV=development`, a keyring generated
 once per worktree in `.local/dev/dev.env`, and either the personas secret or
 Clerk's keys. Development instances execute tier 2 handlers with the local
 workerd executor; production refuses it.
+
+### Integration catalogs
+
+Integration membership is declared once in `scripts/integration-manifest.mjs`. After adding an integration's own files, run `pnpm integrations:generate`; `pnpm integrations:check` verifies that the committed catalogs match. The generator writes one catalog per boundary, so provider services stay out of browser and shell bundles. See ADR-0017 for the files an integration owns and the compatibility rules. The dev runner's invented connection seeds live under `scripts/dev/src/providers/` and register through the same manifest.

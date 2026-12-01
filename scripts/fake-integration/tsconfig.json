@@ -1,0 +1,7 @@
+{
+  // Checked only in the workspace copy integrationCatalogs.test.ts makes, where the fake
+  // integration these files import exists; the repo's own programs leave them out.
+  "extends": "../../tsconfig.test.json",
+  "compilerOptions": { "incremental": false, "tsBuildInfoFile": null },
+  "include": ["**/*.ts"]
+}

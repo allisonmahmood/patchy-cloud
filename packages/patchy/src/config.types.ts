@@ -4,14 +4,8 @@ import {
   executeConfig,
   files,
   members,
-  postgres,
-  pidgeon,
-  posthog,
-  attio,
-  imap,
-  github,
   models,
-  notion,
+  postgres,
   sharedStore,
   sharedTable,
   t,
@@ -21,6 +15,8 @@ import type { Id, Insert, Row, Update } from "./config.js";
 import type { Manifest } from "@patchy/api";
 import type { ExecutedManifest } from "./executeConfig.js";
 import type { Client } from "./client.js";
+import type * as PatchyConfig from "./config.js";
+import type { IntegrationName } from "./integrations.generated.js";
 
 type Equal<A, B> =
   (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
@@ -68,20 +64,24 @@ const config = defineConfig({
   files: { attachments: files("Note attachments keyed by filename.", { shared: true }) },
   uses: {
     members: members(),
-    sales: postgres("warehouse"),
-    product: posthog("warehouse"),
-    support: pidgeon("support"),
-    crm: attio("crm"),
-    invoices: imap("invoices"),
-    repos: github("platform"),
     triage: models("triage"),
-    tasks: notion("probe"),
+    sales: postgres("warehouse"),
     customers: sharedTable("abcdefghijkl", "customers"),
     logos: sharedStore("abcdefghijkl", "logos")
   }
 });
 type Note = Row<typeof config, "notes">;
+/** `patchy/config` exports each integration's helper, keeping its kind and its handle's literal. */
+type IntegrationHelpersKeepKindAndHandle = {
+  readonly [K in IntegrationName]: (typeof PatchyConfig)[K] extends <const H extends string>(
+    handle: H
+  ) => { readonly kind: K; readonly handle: H }
+    ? true
+    : false;
+};
+
 export type ConfigAssertions = [
+  Assert<Equal<IntegrationHelpersKeepKindAndHandle, { readonly [K in IntegrationName]: true }>>,
   Assert<Equal<Note["title"], string>>,
   Assert<Equal<Note["titleOptional"], string | null>>,
   Assert<Equal<Note["titleDefault"], string>>,
@@ -110,21 +110,10 @@ export type ConfigAssertions = [
   Assert<Equal<Note["createdAt"] | Note["updatedAt"], string>>,
   Assert<Equal<typeof config.tables.notes.indexes.byTitle.columns, readonly ["title"]>>,
   Assert<Equal<typeof config.tables.notes.indexes.byCount.unique, true>>,
-  Assert<Equal<typeof config.uses.sales.handle, "warehouse">>,
-  Assert<Equal<typeof config.uses.product.kind, "posthog">>,
-  Assert<Equal<typeof config.uses.product.handle, "warehouse">>,
-  Assert<Equal<typeof config.uses.support.kind, "pidgeon">>,
-  Assert<Equal<typeof config.uses.support.handle, "support">>,
-  Assert<Equal<typeof config.uses.crm.kind, "attio">>,
-  Assert<Equal<typeof config.uses.invoices.kind, "imap">>,
-  Assert<Equal<typeof config.uses.invoices.handle, "invoices">>,
-  Assert<Equal<typeof config.uses.repos.kind, "github">>,
-  Assert<Equal<typeof config.uses.repos.handle, "platform">>,
   Assert<Equal<typeof config.uses.triage.kind, "models">>,
   Assert<Equal<typeof config.uses.triage.handle, "triage">>,
-  Assert<Equal<typeof config.uses.tasks.kind, "notion">>,
-  Assert<Equal<typeof config.uses.tasks.handle, "probe">>,
-  Assert<Equal<typeof config.uses.crm.handle, "crm">>,
+  Assert<Equal<typeof config.uses.sales.kind, "postgres">>,
+  Assert<Equal<typeof config.uses.sales.handle, "warehouse">>,
   Assert<Equal<typeof config.uses.logos.store, "logos">>,
   Assert<Equal<typeof config.uses.logos.kind, "sharedStore">>,
   Assert<Equal<typeof executeConfig, (path: string) => Promise<ExecutedManifest>>>,

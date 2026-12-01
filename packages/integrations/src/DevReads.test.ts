@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import * as NotionSource from "./notion/Source.js";
 import * as NotionDouble from "./test/notion.js";
 import { readHandlers } from "./DevReadHandlers.js";
@@ -26,7 +27,7 @@ import { Authorization, MachineTokens } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Directory, Teams } from "@patchy/companies";
 import { ContractLimits, Limits } from "@patchy/limits";
-import { Binding, LoadedVersions, Runtime, RuntimeLog } from "@patchy/runtime";
+import { Binding, FileStaging, LoadedVersions, Runtime, RuntimeLog } from "@patchy/runtime";
 import * as Testing from "@patchy/sql/testing";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -49,11 +50,9 @@ import * as DevDoor from "./DevDoor.js";
 import * as Call from "./Call.js";
 import * as DevHandlers from "./DevHandlers.js";
 import * as DevReads from "./DevReads.js";
-import * as PidgeonDev from "./pidgeon/Dev.js";
 import * as PidgeonOperations from "./pidgeon/Operations.js";
 import type * as PidgeonSource from "./pidgeon/Source.js";
-import * as PostgresSource from "./postgres/Source.js";
-import * as ImapDev from "./imap/Dev.js";
+import * as ImapOperations from "./imap/Operations.js";
 import * as ImapSessions from "./imap/Sessions.js";
 import * as ImapSource from "./imap/Source.js";
 import * as ImapTest from "./test/imap.js";
@@ -305,13 +304,13 @@ const serve = (
     Layer.provideMerge(events),
     Layer.provideMerge(
       SqlConnectionStore.layer.pipe(
-        Layer.provide(PostgresSource.layer),
         Layer.provideMerge(double.layer),
         Layer.provideMerge(mail.layer),
         Layer.provideMerge(workspace.layer),
         Layer.provideMerge(NotionDouble.layer),
         Layer.provideMerge(imap),
-        Layer.provideMerge(github)
+        Layer.provideMerge(github),
+        Layer.provideMerge(IntegrationTesting.defaultLayer)
       )
     ),
     Layer.provideMerge(Layer.mergeAll(MachineTokens.layer, log, Limits.layer)),
@@ -452,8 +451,8 @@ const publishedDesk = (now: number) => ({
  * the writes it simulated, and one call through it as the given viewer.
  */
 const desk = Effect.fn("test.devReads.desk")(function* (token: string) {
-  const simulated: PidgeonDev.Simulated[] = [];
-  const handlers = yield* PidgeonDev.handlers(
+  const simulated: DevHandlers.Simulated[] = [];
+  const handlers = yield* PidgeonOperations.devHandlers(
     { apiUrl: yield* origin, token: Option.some(Redacted.make(token)) },
     {
       support: { declaration: desks.support, snapshot: snapshot(support.email, "send") },
@@ -2064,10 +2063,13 @@ it.layer(serve(RuntimeLog.layer, scriptedImap), {
           })
         });
         const staging = ImapTest.recordingStaging();
-        const handlers = yield* ImapDev.handlers(
-          { apiUrl: yield* origin, token: Option.some(Redacted.make(DEV_SEED.token)) },
-          staging.service
-        ).pipe(Effect.provide(FetchHttpClient.layer));
+        const handlers = yield* ImapOperations.devHandlers({
+          apiUrl: yield* origin,
+          token: Option.some(Redacted.make(DEV_SEED.token))
+        }).pipe(
+          Effect.provideService(FileStaging.FileStaging, staging.service),
+          Effect.provide(FetchHttpClient.layer)
+        );
         const answer = yield* handlers["imap.stageAttachment"]
           .run({
             connection: "mail",

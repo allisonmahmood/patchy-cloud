@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { assert } from "@effect/vitest";
 import { Analytics } from "@patchy/analytics";
 import { Session } from "@patchy/auth";
@@ -18,8 +19,6 @@ import * as ConnectionPages from "../ConnectionPages.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
 import type * as PidgeonSource from "../pidgeon/Source.js";
-import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
 import * as AttioSource from "../attio/Source.js";
 import * as NotionSource from "../notion/Source.js";
 import type * as ImapSource from "../imap/Source.js";
@@ -82,20 +81,8 @@ export const services = (
   ).pipe(
     Layer.provideMerge(RuntimeLog.layer),
     Layer.provideMerge(
-      Layer.succeed(
-        PostgresSource.Source,
-        PostgresSource.Source.of({
-          test: () => Effect.die("no Postgres here"),
-          inspect: () => Effect.die("no Postgres here")
-        })
-      )
+      Layer.mergeAll(IntegrationTesting.defaultLayer, attio, imap, pidgeon, github, notion)
     ),
-    Layer.provideMerge(PostHogSource.layer),
-    Layer.provideMerge(attio),
-    Layer.provideMerge(notion),
-    Layer.provideMerge(imap),
-    Layer.provideMerge(pidgeon),
-    Layer.provideMerge(github),
     Layer.provideMerge(
       CredentialKeys.layerFromKeys(
         Redacted.make("test:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=")

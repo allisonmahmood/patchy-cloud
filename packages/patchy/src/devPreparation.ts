@@ -1,4 +1,10 @@
-import { DeclarationMetadata, Identity, Manifest, PatchInventory } from "@patchy/api";
+import {
+  integrationWires,
+  DeclarationMetadata,
+  Identity,
+  Manifest,
+  PatchInventory
+} from "@patchy/api";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -37,22 +43,16 @@ export type Prepared = typeof Prepared.Type;
  * model role's calls are made for real.
  */
 export const readsLive = (metadata: Prepared["metadata"]) =>
-  Object.keys(metadata.models).length +
-    Object.keys(metadata.posthog).length +
-    Object.keys(metadata.pidgeon).length +
-    Object.keys(metadata.attio).length +
-    Object.keys(metadata.imap).length +
-    Object.keys(metadata.github).length +
-    Object.keys(metadata.notion).length >
-  0;
+  Object.keys(metadata.models).length > 0 ||
+  integrationWires.some(
+    (wire) =>
+      Object.values(wire.operations).some((row) => "liveDev" in row && row.liveDev === true) &&
+      Object.keys(metadata[wire.name]).length > 0
+  );
 
-export class FixtureMissing extends Schema.TaggedError<FixtureMissing>()("DevFixtureMissing", {
-  path: Schema.String
-}) {
-  override get message() {
-    return `Write the required fixture at ${this.path}.`;
-  }
-}
+export { FixtureMissing } from "./devFixture.js";
+import { FixtureMissing } from "./devFixture.js";
+import * as DevPostgres from "./devPostgres.js";
 
 const io = <A>(operation: string, run: () => Promise<A>) =>
   Effect.tryPromise({
@@ -100,25 +100,23 @@ export const prepare = Effect.fn("DevPreparation.prepare")(function* (
         const refused = lowerTierUses(unresolved);
         if (refused !== undefined) return yield* refused;
         for (const [alias, declaration] of Object.entries(unresolved.uses)) {
-          // PostHog, Pidgeon, Attio, IMAP, GitHub and Notion have no fixture: dev reads the real
-          // connection. A model role has none either: dev calls the real role.
-          if (
-            declaration.kind !== "postgres" &&
-            declaration.kind !== "sharedTable" &&
-            declaration.kind !== "sharedStore"
-          )
-            continue;
-          const relative =
+          // Postgres reads a local fixture. Every other integration and a model role have none:
+          // dev reads the real connection and calls the real role.
+          const fixtures =
             declaration.kind === "postgres"
-              ? `fixtures/postgres-${declaration.handle}.sql`
+              ? [DevPostgres.fixturePath(declaration.handle)]
               : declaration.kind === "sharedStore"
-                ? `fixtures/shared-${alias}`
-                : `fixtures/shared-${alias}.sql`;
-          const fixture = yield* io("Read fixture path", () => safePath(root, relative));
-          if (!(yield* fs.exists(fixture))) return yield* new FixtureMissing({ path: relative });
-          const info = yield* fs.stat(fixture);
-          if (info.type !== (declaration.kind === "sharedStore" ? "Directory" : "File"))
-            return yield* new FixtureMissing({ path: relative });
+                ? [`fixtures/shared-${alias}`]
+                : declaration.kind === "sharedTable"
+                  ? [`fixtures/shared-${alias}.sql`]
+                  : [];
+          for (const relative of fixtures) {
+            const fixture = yield* io("Read fixture path", () => safePath(root, relative));
+            if (!(yield* fs.exists(fixture))) return yield* new FixtureMissing({ path: relative });
+            const info = yield* fs.stat(fixture);
+            if (info.type !== (declaration.kind === "sharedStore" ? "Directory" : "File"))
+              return yield* new FixtureMissing({ path: relative });
+          }
         }
         const skills = yield* io("Read project skills", () => presentSkills(root));
         const serverModules = unresolved.tier === 2 ? yield* discoverServerModules(root) : [];

@@ -60,7 +60,7 @@ const inspectedChanges = Effect.fn("test.inspectedChanges")(function* (root: str
   const next = yield* watch(
     root,
     toolchain,
-    { sharedStores: [], pidgeon: [], attio: [], imap: [], github: [], models: {}, notion: [] },
+    { sharedStores: [], integrations: {}, models: {} },
     tables
   );
   const observed = next.pipe(
@@ -309,12 +309,8 @@ it.live(
       const published = yield* Effect.tryPromise(() =>
         buildServer(root, ["leads"], ["intake", "leads", "more"], toolchain, {
           sharedStores: [],
-          pidgeon: [],
-          attio: [],
-          imap: [],
-          github: [],
-          models: {},
-          notion: []
+          integrations: {},
+          models: {}
         })
       );
       assert.deepInclude(yield* Inspection.inspect(published.server).pipe(Effect.flip), {
@@ -378,12 +374,8 @@ it.live(
       const built = yield* Effect.tryPromise(() =>
         buildServer(root, [], ["__proto__", "leads", "more"], toolchain, {
           sharedStores: [],
-          pidgeon: [],
-          attio: [],
-          imap: [],
-          github: [],
-          models: {},
-          notion: []
+          integrations: {},
+          models: {}
         })
       );
       assert.deepStrictEqual(built.agentTools, { count: "__proto__", read: "leads" });
@@ -492,12 +484,8 @@ export const read = query({ args: {}, result: t.json(), handler: () => optionalM
         try: () =>
           buildServer(root, ["leads"], [], toolchain, {
             sharedStores: [],
-            pidgeon: [],
-            attio: [],
-            imap: [],
-            github: [],
-            models: {},
-            notion: []
+            integrations: {},
+            models: {}
           }),
         catch: (cause) => cause
       });
@@ -534,12 +522,8 @@ export const run = action({ args: {}, result: t.json(), handler: async ctx => ({
       const built = yield* Effect.tryPromise(() =>
         buildServer(root, ["check"], [], toolchain, {
           sharedStores: [],
-          pidgeon: [],
-          attio: [],
-          imap: [],
-          github: [],
-          models: { triage: "decision" },
-          notion: ["tasks"]
+          integrations: { tasks: "notion" },
+          models: { triage: "decision" }
         })
       );
       const module = yield* Effect.promise(

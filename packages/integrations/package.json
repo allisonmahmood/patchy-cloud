@@ -20,6 +20,11 @@
       "development": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./testing": {
+      "development": "./src/TestingCatalog.ts",
+      "types": "./dist/TestingCatalog.d.ts",
+      "import": "./dist/TestingCatalog.js"
     }
   },
   "files": [

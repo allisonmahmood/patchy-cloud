@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { assert, it } from "@effect/vitest";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { RuntimeLog } from "@patchy/runtime";
@@ -20,8 +21,6 @@ import * as SourceClient from "./postgres/SourceClient.js";
 import * as NotionSource from "./notion/Source.js";
 import * as NotionDouble from "./test/notion.js";
 import * as PostHogDouble from "./test/posthog.js";
-import * as PidgeonSource from "./pidgeon/Source.js";
-import * as AttioSource from "./attio/Source.js";
 import * as ImapTest from "./test/imap.js";
 import * as GithubTest from "./test/github.js";
 import { Teams } from "@patchy/companies";
@@ -86,12 +85,11 @@ const posthog = PostHogDouble.make(PostHogDouble.project(product, other));
 const fixture = SqlConnectionStore.layer.pipe(
   Layer.provideMerge(
     Layer.mergeAll(
+      IntegrationTesting.defaultLayer,
       CredentialKeys.layerFromKeys(Redacted.make(`old:${oldKey}`)),
       RuntimeLog.layer,
       Layer.succeed(Source.Source, source),
       posthog.layer,
-      PidgeonSource.layer,
-      AttioSource.layer,
       NotionDouble.layer,
       ImapTest.offline,
       GithubTest.unconfigured
@@ -103,6 +101,42 @@ const fixture = SqlConnectionStore.layer.pipe(
 );
 
 it.layer(fixture)("ConnectionStore", (it) => {
+  it.effect("rejects a Replace anyway confirmation after another credential replacement", () =>
+    Effect.gen(function* () {
+      const store = yield* ConnectionStore.ConnectionStore;
+      const connection = yield* store.connect({
+        ...who,
+        integration: "notion",
+        handle: "stale-notion-confirmation",
+        description: "Probe workspace",
+        credentials: NotionSource.connectSecret({ key: NotionDouble.internalToken, access: "read" })
+      });
+      const target = identity(connection);
+      const refused = yield* store
+        .rotate({
+          ...target,
+          credentials: NotionSource.changeSecret({ key: NotionDouble.limitedToken })
+        })
+        .pipe(Effect.flip);
+      if (refused._tag !== "ConnectionLosesReach")
+        return assert.fail("Expected reach confirmation");
+      const replaced = yield* store.rotate({
+        ...target,
+        credentials: NotionSource.changeSecret({ key: NotionDouble.internalToken })
+      });
+      const stale = yield* store
+        .rotate({ ...target, confirmation: Redacted.value(refused.confirmation) })
+        .pipe(Effect.flip);
+      assert.equal(stale._tag, "InvalidReplacementConfirmation");
+      const current = yield* store.get(who.companyId, connection.id);
+      assert.equal(current.credentialRevision, replaced.credentialRevision);
+      assert.equal(current.metadataRevision, replaced.metadataRevision);
+      assert.equal(
+        current.integration === "notion" && current.display.botId,
+        replaced.integration === "notion" && replaced.display.botId
+      );
+    })
+  );
   it.effect("rejects a Notion confirmation that expires while waiting for its save lock", () =>
     Effect.gen(function* () {
       const store = yield* ConnectionStore.ConnectionStore;

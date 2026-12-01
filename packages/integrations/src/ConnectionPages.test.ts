@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { assert, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -30,7 +31,6 @@ import * as CredentialKeys from "./CredentialKeys.js";
 import * as Source from "./postgres/Source.js";
 import * as SourceClient from "./postgres/SourceClient.js";
 import * as PostHogDouble from "./test/posthog.js";
-import * as PidgeonSource from "./pidgeon/Source.js";
 import * as AttioSource from "./attio/Source.js";
 import * as NotionSource from "./notion/Source.js";
 import * as ImapTest from "./test/imap.js";
@@ -146,11 +146,11 @@ const services = Layer.mergeAll(
   Layer.provideMerge(RuntimeLog.layer),
   Layer.provideMerge(source),
   Layer.provideMerge(posthog.layer),
-  Layer.provideMerge(PidgeonSource.layer),
   Layer.provideMerge(AttioSource.layer),
   Layer.provideMerge(NotionSource.layer),
   Layer.provideMerge(ImapTest.offline),
   Layer.provideMerge(GithubTest.unconfigured),
+  Layer.provideMerge(IntegrationTesting.defaultLayer),
   Layer.provideMerge(
     CredentialKeys.layerFromKeys(Redacted.make("test:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE="))
   ),

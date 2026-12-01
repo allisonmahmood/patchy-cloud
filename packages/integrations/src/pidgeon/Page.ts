@@ -351,3 +351,17 @@ export const credentials = (
   if (access !== "read" && access !== "send") return refused("access", copy.access.missing);
   return Keys.connectSecret({ key, email, access });
 };
+
+/** The provider-owned content inside the shared connection page. */
+export const connectionAbout: (
+  connection: Connection,
+  people: ReadonlyMap<string, string>,
+  now: number
+) => import("../ConnectionPage.js").About = (connection) => ({
+  source: source(connection),
+  facts: facts(connection),
+  credential: credential(connection),
+  access: allowed(connection),
+  attention: attention(connection),
+  tag: tag(connection)
+});

@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 // First: the harness keeps Node's own fetch before anything replaces it.
 import { Teams } from "@patchy/companies";
 import * as Live from "./pidgeonHarness.js";
@@ -25,10 +26,10 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ConnectionStore from "../src/ConnectionStore.js";
 import * as CredentialKeys from "../src/CredentialKeys.js";
 import * as DevReads from "../src/DevReads.js";
-import * as PidgeonDev from "../src/pidgeon/Dev.js";
+import type * as DevHandlers from "../src/DevHandlers.js";
+import * as PidgeonOperations from "../src/pidgeon/Operations.js";
 import * as Keys from "../src/pidgeon/Keys.js";
 import * as PostgresSource from "../src/postgres/Source.js";
-import * as PostHogSource from "../src/posthog/Source.js";
 import * as AttioSource from "../src/attio/Source.js";
 import * as NotionSource from "../src/notion/Source.js";
 import * as ImapTest from "../src/test/imap.js";
@@ -94,12 +95,12 @@ const door = HttpRouter.serve(routes, { disableLogger: true, disableListenLog: t
           })
         )
       ),
-      Layer.provideMerge(PostHogSource.layer),
       Layer.provideMerge(AttioSource.layer),
       Layer.provideMerge(NotionSource.layer),
       Layer.provideMerge(ImapTest.offline),
       Layer.provideMerge(GithubTest.unconfigured),
-      Layer.provideMerge(Live.layer)
+      Layer.provideMerge(Live.layer),
+      Layer.provideMerge(IntegrationTesting.defaultLayer)
     )
   ),
   Layer.provideMerge(Layer.mergeAll(MachineTokens.layer, RuntimeLog.layer, Limits.layer)),
@@ -151,8 +152,8 @@ const desk = Effect.fn("live.dev.desk")(function* (connection: Pidgeon) {
     test: true,
     labels: []
   };
-  const simulated: PidgeonDev.Simulated[] = [];
-  const handlers = yield* PidgeonDev.handlers(
+  const simulated: DevHandlers.Simulated[] = [];
+  const handlers = yield* PidgeonOperations.devHandlers(
     { apiUrl: yield* origin, token: Option.some(Redacted.make(DEV_SEED.token)) },
     { support: { declaration, snapshot } },
     (write) => Effect.sync(() => void simulated.push(write))

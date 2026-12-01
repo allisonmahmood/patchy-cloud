@@ -1,3 +1,5 @@
+import { generateCatalogs } from "./generate-integration-catalogs.mjs";
+await generateCatalogs();
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";

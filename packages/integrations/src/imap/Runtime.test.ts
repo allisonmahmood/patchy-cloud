@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { createHash } from "node:crypto";
 import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -30,13 +31,9 @@ import type { ImapClient } from "../../../patchy/src/imap.js";
 import * as MutationTransaction from "../../../primitives/src/MutationTransaction.js";
 import * as QuerySnapshot from "../../../primitives/src/QuerySnapshot.js";
 import * as TestWakes from "../../../primitives/src/test/wakes.js";
-import * as AttioSource from "../attio/Source.js";
-import * as NotionSource from "../notion/Source.js";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
-import * as PidgeonSource from "../pidgeon/Source.js";
 import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import * as ImapTest from "../test/imap.js";
 import * as RuntimeTest from "../test/runtime.js";
@@ -118,6 +115,7 @@ const connected = (handle: string) =>
   });
 
 const credentials = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 3).toString("base64")}`)),
   // Never called: these connections reach no database, PostHog project, Pidgeon address or Attio.
   Layer.succeed(
@@ -127,10 +125,6 @@ const credentials = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  AttioSource.layer,
-  NotionSource.layer,
   GithubTest.unconfigured,
   // No IMAP source here: layers memoize by reference, so an outer one would stand in for the
   // scripted mailbox's.
@@ -448,7 +442,7 @@ const importWindow = action({
   }
 });
 const peek = action({ readOnly: true, args: {}, result: t.json(), handler: async (ctx) => (await ctx.connections.mail.folderStatus("INBOX")).messages });
-export default createGuest({ desk: { importWindow, peek } }, [], {}, [], [], ["mail"]);
+export default createGuest({ desk: { importWindow, peek } }, [], {}, { mail: "imap" });
 `;
 
 it.layer(tier2, { excludeTestServices: true, timeout: 60_000 })("IMAP in a tier 2 action", (it) => {

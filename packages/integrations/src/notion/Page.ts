@@ -205,3 +205,15 @@ export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map([
 export const credentialNextSteps: ReadonlyMap<string, string> = new Map([
   ["notion_key_refused", "Replace token…"]
 ]);
+
+/** The provider-owned content inside the shared connection page. */
+export const connectionAbout: (
+  connection: Connection,
+  people: ReadonlyMap<string, string>,
+  now: number
+) => import("../ConnectionPage.js").About = (connection) => ({
+  source: source(connection),
+  facts: facts(connection),
+  credential: credential(connection),
+  access: allowed(connection)
+});

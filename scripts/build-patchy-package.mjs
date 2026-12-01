@@ -266,6 +266,19 @@ try {
   if (emit.status !== 0 && diagnostics.length === 0)
     throw new Error(`Declaration emit failed: ${emit.stderr || emit.stdout}`);
   record(lines.filter((line) => path.isAbsolute(line)));
+  // Authored declaration companions (for service-free JS config helpers) are inputs, not tsc
+  // outputs. Keep them beside the emitted declarations before bundling the public surface.
+  for (const source of lines.filter(
+    (line) =>
+      path.isAbsolute(line) &&
+      line.endsWith(".d.ts") &&
+      line.startsWith(path.join(packageDir, "src") + path.sep)
+  )) {
+    const target = path.join(declarationDir, path.relative(repoRoot, source));
+    await mkdir(path.dirname(target), { recursive: true });
+    await copyFile(source, target);
+  }
+
   const declarations = await rolldown({
     // Temporary emitter paths must not leak into published declarations or chunk hashes.
     experimental: { attachDebugInfo: "none" },
@@ -302,6 +315,15 @@ try {
     });
     if (blocking.length > 0)
       throw new Error(`Published declarations failed to emit:\n${blocking.join("\n")}`);
+    // A workspace type the bundler couldn't inline reaches consumers as an import they can't
+    // resolve (TS2307), so the release refuses it here instead.
+    const leaked = output.filter(
+      (chunk) => chunk.type === "chunk" && /(?:from|import\()\s*["']@patchy\//.test(chunk.code)
+    );
+    if (leaked.length > 0)
+      throw new Error(
+        `Published declarations import a workspace package:\n${leaked.map((chunk) => chunk.fileName).join("\n")}`
+      );
   } finally {
     await declarations.close();
   }

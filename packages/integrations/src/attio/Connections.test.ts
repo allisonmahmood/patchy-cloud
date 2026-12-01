@@ -1,3 +1,4 @@
+import * as IntegrationTesting from "@patchy/integrations/testing";
 import { Teams } from "@patchy/companies";
 import { assert, it } from "@effect/vitest";
 import { DEV_SEED } from "@patchy/auth/seed";
@@ -11,12 +12,9 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
 import * as ConnectionStore from "../ConnectionStore.js";
 import * as CredentialKeys from "../CredentialKeys.js";
-import * as PidgeonSource from "../pidgeon/Source.js";
-import * as NotionSource from "../notion/Source.js";
 import * as ImapTest from "../test/imap.js";
 import * as GithubTest from "../test/github.js";
 import * as PostgresSource from "../postgres/Source.js";
-import * as PostHogSource from "../posthog/Source.js";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
 import * as AttioDouble from "../test/attio.js";
 import * as Source from "./Source.js";
@@ -35,6 +33,7 @@ const who: { readonly companyId: string; readonly userId: string } = {
 /** A second admin, whose Refresh or Test finds what the first admin's key became. */
 const other = { ...who, userId: "usr_attio_other" };
 const fixture = Layer.mergeAll(
+  IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 7).toString("base64")}`)),
   RuntimeLog.layer,
   // Never called: these connections reach no database, PostHog project or Pidgeon address.
@@ -45,9 +44,6 @@ const fixture = Layer.mergeAll(
       inspect: () => Effect.die("no Postgres here")
     })
   ),
-  PostHogSource.layer,
-  PidgeonSource.layer,
-  NotionSource.layer,
   ImapTest.offline,
   GithubTest.unconfigured
 ).pipe(

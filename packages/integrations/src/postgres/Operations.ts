@@ -1,5 +1,6 @@
 import { postgresWire } from "@patchy/api";
 import * as Call from "../Call.js";
+import { readHandlers } from "../DevReadHandlers.js";
 import * as Source from "./Source.js";
 import * as SourceClient from "./SourceClient.js";
 import { Buffer } from "node:buffer";
@@ -29,6 +30,7 @@ import {
   typeMapping
 } from "./Mapping.js";
 import type { Column, Relation, Snapshot } from "@patchy/api/postgres-snapshot";
+import { target } from "./Registration.js";
 
 export class ConnectionNotDeclared extends Schema.TaggedError<ConnectionNotDeclared>()(
   "PostgresConnectionNotDeclared",
@@ -660,7 +662,7 @@ export const callDefinition: Call.Integration<
 > = {
   wire: postgresWire,
   operations,
-  target: (display) => JSON.stringify([display.host, display.port, display.database]),
+  target,
   parseCredentials: (secret) =>
     Source.parseCredentials(secret).pipe(
       Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause }))
@@ -680,4 +682,11 @@ export const makeHandlers = Effect.gen(function* () {
       ),
     () => new ConnectionNotDeclared({})
   );
+});
+
+/** Postgres reads use local fixtures, never the live development door. */
+export const devReads = {};
+/** What `patchy dev` runs: reads against the local fixture database, never the company's. */
+export const devHandlers = Effect.fn("PostgresDev.handlers")(function* () {
+  return yield* readHandlers(postgresWire, { fixture: yield* makeHandlers });
 });
