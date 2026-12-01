@@ -63,6 +63,7 @@ import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as ChatCompletions from "./ChatCompletions.js";
 import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
@@ -225,11 +226,13 @@ const refusals = {
 // ---------- text ----------
 
 /*
- * The reader's one rule, for text and decisions alike: an answer fails only when it positively
- * shows what Patchy must not pass off as a plain answer (a refusal, a tool that was called or
- * ran, an error), or when a field Patchy returns to the patch can't be read. A value that only
- * says "nothing here" is nothing, however it is spelled (left out, null, empty). A field Patchy
- * discards is ignored, whatever its shape. Every check below is one case of it.
+ * The reader's one rule, for text and decisions alike, is the one `ChatCompletions` keeps for the
+ * protocol: an answer fails only when it positively shows what Patchy must not pass off as a
+ * plain answer (a refusal, a tool that was called or ran, an error), or when a field Patchy
+ * returns to the patch can't be read. A value that only says "nothing here" is nothing, however
+ * it is spelled (left out, null, empty). A field Patchy discards is ignored, whatever its shape.
+ * The protocol's part of a text answer is read there; every check below is OpenRouter's own case
+ * of it: its content parts, its errors and its server tools.
  */
 
 /** A Chat Completions answer as Patchy reads it, each field on its own. */
@@ -329,29 +332,19 @@ const tooled = (message: Readonly<Record<string, unknown>> | undefined, usage: u
 
 const chat: Wire.Reading<Chat> = {
   ...refusals,
+  // The protocol's reading, with OpenRouter's content parts, then its errors and server tools.
   envelope: (body) => {
-    const whole = parsed(body);
-    if (!isRecord(whole)) return undefined;
-    // Patchy asks for one completion: a body with any other count of choices holds none.
-    const choices = Array.isArray(whole.choices) ? whole.choices : [];
-    const choice = choices.length === 1 && isRecord(choices[0]) ? choices[0] : undefined;
-    const message = choice !== undefined && isRecord(choice.message) ? choice.message : undefined;
-    const errors = [reportedOf(whole.error), reportedOf(choice?.error)];
-    const refusal = message?.refusal;
-    const toolCalls = message?.tool_calls;
+    const answer = ChatCompletions.read(body, textOf);
+    if (answer === undefined) return undefined;
+    const errors = [reportedOf(answer.body.error), reportedOf(answer.choice?.error)];
     return {
-      finish: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined,
+      finish: answer.finish,
       error: errors.find((error) => error !== undefined && error !== "broken"),
-      // A refusal left out, null or empty is none; tool calls left out, null or an empty list.
-      refused: typeof refusal === "string" && refusal !== "",
-      content: textOf(message?.content),
+      refused: answer.refused,
+      content: answer.content,
       broken:
-        (message !== undefined && message.role !== "assistant") ||
-        (!unset(refusal) && typeof refusal !== "string") ||
-        (!unset(toolCalls) && !(Array.isArray(toolCalls) && toolCalls.length === 0)) ||
-        tooled(message, whole.usage) ||
-        errors.includes("broken"),
-      usage: usageOf(whole.usage, "prompt_tokens", "completion_tokens")
+        answer.broken || tooled(answer.message, answer.body.usage) || errors.includes("broken"),
+      usage: answer.usage
     };
   },
   usage: (answer) => answer?.usage ?? { inputTokens: null, outputTokens: null }
@@ -660,17 +653,6 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
 export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
 
-  /**
-   * Whether the wire holds a 2xx answer read whole under its bound: then Patchy's reading decides
-   * how the call ended, whatever Effect made of the same body.
-   */
-  const answered = <E, A>(wire: Wire.Wire<E, A>) =>
-    wire.refused === undefined &&
-    wire.oversized === undefined &&
-    wire.status !== undefined &&
-    wire.status >= 200 &&
-    wire.status < 300;
-
   const generate = <E>(
     target: Source.Target,
     args: typeof ModelsGenerateArgs.Type,
@@ -764,7 +746,7 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
             // defect Effect raised reading an answer Patchy reads itself doesn't.
             Exit.isFailure(exit) &&
             !Cause.hasFails(exit.cause) &&
-            (Cause.hasInterrupts(exit.cause) || !answered(wire))
+            (Cause.hasInterrupts(exit.cause) || !Wire.answered(wire))
               ? Effect.orDie(Effect.failCause(exit.cause))
               : finished(exit)
           )

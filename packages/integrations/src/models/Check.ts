@@ -46,7 +46,9 @@ export const suggested: { readonly [P in Models.Provider]: ReadonlyArray<ModelRo
   // Its foundation models are suggestions alone: a newer model is called by an inference
   // profile's id, which the list doesn't hold.
   bedrock: ["text"],
-  openrouter: ["text", "decision"]
+  openrouter: ["text", "decision"],
+  // The models its list gives, for the one kind it serves.
+  "openai-compatible": ["text"]
 };
 
 /**
@@ -82,6 +84,26 @@ export class KeyCheckRefused extends Schema.TaggedError<KeyCheckRefused>()(
   }
   override get message() {
     const label = Models.labels[this.provider];
+    // A company's own endpoint, by what it is rather than the protocol's name.
+    if (this.provider === "openai-compatible")
+      switch (this.reason) {
+        case "key":
+          return "The endpoint doesn't accept this key.";
+        case "permission":
+          return "This key may not list the endpoint's models, which Patchy reads to check it. Give it permission to list models, or connect a key that has it.";
+        // Nothing at all, or an address Patchy never dials: a private network's, loopback,
+        // link-local or a cloud's metadata.
+        case "address":
+          return "This address doesn't resolve to a public address, which is all Patchy dials.";
+        case "quota":
+          return "The endpoint refused for the account's billing, credit or spend limit.";
+        case "rate":
+          return "The endpoint is refusing this key's requests for now. Try again shortly.";
+        case "unavailable":
+          return "The endpoint couldn't be reached, or didn't answer as the protocol documents. Try again shortly.";
+        default:
+          return "The endpoint refused Patchy's request.";
+      }
     switch (this.reason) {
       case "key":
         return this.provider === "bedrock"

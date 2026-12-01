@@ -11,14 +11,20 @@
  * press is the switcher's until it takes the keyboard, so the page never hears one; at the top it toggles this page's own switcher, and lets a shell's waiting frame
  * take clicks and focus once that frame's document can claim the key. When the shell says the
  * switcher closed, the relay puts focus and the selection back where the press found them.
+ *
+ * In a frame it also catches a click on a link to another site, which the frame's sandbox would
+ * turn into a blank frame or nothing at all, and sends the address to the shell instead. The
+ * shell asks the person before it opens a tab.
  */
 import { activates, claims, platformOf } from "./key.js";
-import { switcherMessage, switcherMessageKind, toggleSwitcher } from "./messages.js";
+import { linkMessage, switcherMessage, switcherMessageKind, toggleSwitcher } from "./messages.js";
 
 const platform = platformOf(navigator);
 // Read once, before page code runs, which could shadow them.
 const shell = parent;
 const framed = shell !== window;
+// The address this document was served from. Its own origin is opaque, so `window.origin` is null.
+const served = location.origin;
 const now = performance.now.bind(performance);
 
 /** The shell said it has a switcher that takes the keyboard when it opens. */
@@ -153,6 +159,29 @@ if (framed) {
     },
     true
   );
+  // After the page's own listeners, on the way back up: a link the page handled itself, as a
+  // router does, is the page's. A click with a modifier or another button is the browser's, which
+  // opens its own tab. What is left would load another site in this frame. This script registers
+  // first, so a listener of the page's on the window itself hears the click after this one: a
+  // link is the page's when it is cancelled on the link, above it or on the document.
+  addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event
+      .composedPath()
+      .find((target) => target instanceof HTMLAnchorElement || target instanceof HTMLAreaElement);
+    // A link in text being edited is text: the browser doesn't follow it.
+    if (link === undefined || link.hasAttribute("download") || link.isContentEditable) return;
+    let url: URL;
+    try {
+      url = new URL(link.href);
+    } catch {
+      return;
+    }
+    if ((url.protocol !== "https:" && url.protocol !== "http:") || url.origin === served) return;
+    event.preventDefault();
+    shell.postMessage(linkMessage(url.href), "*");
+  });
   shell.postMessage(switcherMessage("hello"), "*");
 } else {
   // A shell's frame waits hidden (`data-waiting`), out of reach of a click or Tab, until its

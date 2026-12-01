@@ -5,6 +5,7 @@
  * each, and come from the runner's own checkout for every side, so a base and
  * a head are graded by the same suite.
  */
+import type * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import type { FrameLocator, Page } from "@playwright/test";
 import type { Barrier } from "./barrier.js";
@@ -89,7 +90,64 @@ export interface JsonSchema {
 /** What a tool call answered: its result, or the refusal a person's agent would read. */
 export type AgentCall =
   | { readonly ok: true; readonly result: unknown }
-  | { readonly ok: false; readonly code: string; readonly message: string };
+  | {
+      readonly ok: false;
+      readonly code: string;
+      readonly message: string;
+      /** Who refused, where the answer says: `patch` for the patch's own code, `patchy` for Patchy. */
+      readonly from?: string;
+    };
+
+/**
+ * One model call of the run's company, as Patchy recorded it: the role by its handle
+ * (`triage` for `models/triage`), the call its kind gives, whether `patchy dev` made it or a
+ * published patch did, and how it ended (`success`, or a failure with its code).
+ */
+export interface ModelCall {
+  readonly role: string;
+  readonly call: "decide" | "generate";
+  readonly via: "dev" | "published";
+  readonly outcome: string;
+  readonly code: string | null;
+}
+
+/** A model call as the journal (`runtime_calls`) keeps it, with the handler call that made it. */
+export interface JournaledCall extends ModelCall {
+  /** The published handler call it was made in; none for one `patchy dev` made. */
+  readonly invocation: {
+    readonly id: string;
+    readonly handler: string;
+    /** Who called the handler, by user id. */
+    readonly viewer: string;
+    readonly outcome: string;
+    readonly code: string | null;
+    readonly startedAt: string;
+  } | null;
+}
+
+/**
+ * One request that reached the fake model provider carrying a check's `[fake:tag=<tag>]`, as the
+ * fake's own record keeps it: the provider's receipt, not Patchy's word about itself.
+ */
+export interface ServedRequest {
+  readonly tag: string;
+  /** A decision role's request or a text role's, by the provider path it came to. */
+  readonly kind: "decision" | "text";
+  /** What the fake answered: 200, or 429 for `[fake:rate]`; `dropped` or `held` for no answer. */
+  readonly status: number | "dropped" | "held";
+  /** The marker that chose its ending, such as `rate`; empty for the usual answer. */
+  readonly mode: string;
+  /** A decision's answers, by question: each choice's option and each scale's level. */
+  readonly answers: Readonly<Record<string, string>>;
+  /** A decision's offered options and levels, by question. */
+  readonly offered: Readonly<Record<string, ReadonlyArray<string>>>;
+}
+
+/** The run's company's model calls in Patchy's journal, and the check's requests the fake served. */
+export interface ModelRecords {
+  readonly journal: ReadonlyArray<JournaledCall>;
+  readonly served: ReadonlyArray<ServedRequest>;
+}
 
 /** A person's own agent on the target, through Patchy MCP, as a worker agent reaches it. */
 export interface Agent {
@@ -116,6 +174,35 @@ export interface CheckContext {
   /** `person`'s agent, for a person the check names in its `agents`. */
   readonly agent: (person: string) => Agent;
   /**
+   * Calls one of the published repo's agent tools through `patchy dev agent` once for each of
+   * `calls`, in order, as its builder's agent would while building: in the run's sandbox, in the
+   * published source the grader pulled, `patchy dev` started once, each call made as the run's
+   * publisher, and dev stopped, in one command. Each call's answer, or the refusal `patchy dev
+   * agent` printed for it. A single-file page has none.
+   */
+  readonly devAgent: (
+    tool: string,
+    calls: ReadonlyArray<Readonly<Record<string, unknown>>>
+  ) => Promise<ReadonlyArray<AgentCall>>;
+  /**
+   * The model calls the run's company made from `since` as Patchy's journal keeps them, and the
+   * requests from the run's own keys carrying one of `tags` (`[fake:tag=<tag>]` in a request's
+   * words) that reached the fake meanwhile, as its own record keeps them, once both have settled:
+   * no call pending, no mutation or action of the company's running, the journal's answered and
+   * rate-refused calls matching the fake's exactly, and nothing new for 2 s once every tag has
+   * been served and nothing refused, or for 12 s otherwise, long enough for a page that waits out
+   * a refusal's `retryAfter`. A page still working at 90 s fails the check as never stopping;
+   * records that disagree, a stuck call or an unreadable record are the grader's trouble, never a
+   * verdict. Given `settled`, records this already answered, it answers at once when nothing has
+   * changed since. A check that pressed a page's button keeps the barrier down and the page open
+   * until this answers, since a page's own loop over rows runs in it.
+   */
+  readonly modelCalls: (
+    since: DateTime.Utc,
+    tags: ReadonlyArray<string>,
+    settled?: ModelRecords
+  ) => Promise<ModelRecords>;
+  /**
    * Notes one refusal the check provoked and asserts itself, such as a
    * member trying an admin's decision: `person`'s refusal in `handler` with
    * `code`, around `at` (the time Patchy answered, as its `Date` header gave
@@ -131,6 +218,8 @@ export interface ExpectedRefusal {
   readonly handler: string;
   readonly code: string;
   readonly at: string | null;
+  /** Whether the page's browser logs it as a refused 429 response, as it does a relayed rate refusal. */
+  readonly refusedInBrowser?: boolean;
 }
 
 export type CheckOutcome =

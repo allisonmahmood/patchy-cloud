@@ -299,13 +299,32 @@ query subscriptions use the same document stream in
 local dev and hosted company pages. Read `patchy-server` for handler and
 subscription limits.
 
+## Links to other sites
+
+Write a link as a plain `<a href="https://…">`; `target` changes nothing. When
+the viewer clicks it, Patchy shows them the address in its own dialog and opens
+a new tab if they agree. They can choose Always for that site in this patch.
+From a button or other handler, call the generated client's
+`patchy.openLink(url)` during the viewer's click:
+
+```tsx
+<a href={lead.postUrl}>Open post</a>
+<button type="button" onClick={() => patchy.openLink(lead.postUrl)}>Open post</button>
+```
+
+`openLink` returns nothing and the page never learns whether the tab opened.
+Only http(s) addresses on other sites are offered, and only right after a
+click or key press, so a link can't be opened on load or from a timer.
+`window.open()` and assigning `location` don't work in the frame; `patchy dev`
+logs a warning in `dev.log` for each, and publish lists them in `warnings`.
+
 ## Tier 1 constraints
 
 A tier 1 patch acts as the viewer only through Patchy and never holds their login. Use the generated client through the shell's broker; there is no direct runtime HTTP access from a frame.
 
-- No outbound fetches, external links, external scripts, styles or assets. Bundle code and styles into one HTML file; use embedded data or blob URLs for images, fonts and media. Outside systems, other patches and the member directory are tier 2's.
+- No outbound fetches, external scripts, styles or assets. Bundle code and styles into one HTML file; use embedded data or blob URLs for images, fonts and media. Outside systems, other patches and the member directory are tier 2's.
 - No client storage: `localStorage`, IndexedDB and cookies are unavailable. Save durable state in declared tables and file stores; keep transient UI state in memory.
-- No popups, `target=_blank`, top navigation, in-frame downloads or workers. Shell-mediated routing and downloads belong to the broker; do not invent unsupported client methods or navigate around the sandbox. Address segments beginning with `~` belong to Patchy.
+- No popups (`window.open` does nothing), top navigation, in-frame downloads or workers. For another site, see Links to other sites above. Shell-mediated routing and downloads belong to the broker; do not invent unsupported client methods or navigate around the sandbox. Address segments beginning with `~` belong to Patchy.
 - Native form submission is blocked, including its `submit` event. Use `type="button"` click handlers and an Enter hotkey within each input, `useHotkey("Enter", save, { within: field })` from `patchy/hotkeys`, calling the generated client. `reportValidity()` still checks fields; `patchy-look` says how a failing one shows as invalid.
 - No camera, microphone or geolocation. Clipboard writes must be user-triggered and have a visible failure state.
 - Access loss is not a broken patch. The shell owns notices for `access_denied`, `session_expired` and `principal_changed`; a changed session needs a fresh page under the new identity. Once the patch is company-only again, a page opened while it was public gets `principal_changed` (a member or guest) or `session_expired` (signed out) with no notice; show the refusal. A reload checks access again, as any company link does. Never swallow these into an empty success result.
