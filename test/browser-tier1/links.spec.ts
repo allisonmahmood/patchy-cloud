@@ -19,8 +19,13 @@ test("a link out of a patch asks in Patchy's dialog, opens a tab that can't reac
 const client = createClient({tables:{},files:{},uses:{}},{shared:{},connections:{}});
 document.getElementById("button").onclick = () => client.openLink("${outside}/from-button");
 document.getElementById("routed").onclick = (event) => event.preventDefault();
+// A router listening on the window, the last place a click reaches.
+addEventListener("click", (event) => {
+  if (event.target.id === "windowed") event.preventDefault();
+});
 // With no press behind it, as a page that loads and asks by itself.
-client.openLink("${outside}/unasked");`,
+client.openLink("${outside}/unasked");
+console.log("asked unasked");`,
       resolveDir: packageRoot
     },
     bundle: true,
@@ -34,24 +39,30 @@ client.openLink("${outside}/unasked");`,
 <a id="plain" href="${outside}/post?lead=7">Post</a>
 <a id="blank" href="${outside}/blank" target="_blank" rel="noopener">Post in a tab</a>
 <a id="routed" href="${outside}/routed">Handled by the page</a>
+<a id="windowed" href="${outside}/windowed">Handled on the window</a>
 <a id="same" href="#top">Top</a>
 <button id="button">Open post</button>
 <script>${built.outputFiles[0]!.text.replaceAll("</script", "<\\/script")}</script></body></html>`
   );
-  await page.goto(patch.address);
+  // Playwright reading a page counts as a press there, so nothing reads this one until what it
+  // asked for as it loaded has reached the shell: the page says when, and `goto` doesn't wait for
+  // load, which in WebKit looks for the frame.
+  const asked = page.waitForEvent("console", (message) => message.text() === "asked unasked");
+  await page.goto(patch.address, { waitUntil: "domcontentloaded" });
+  await asked;
+  await page.waitForTimeout(300);
   const frame = page.frameLocator("#patch");
   const heading = frame.getByRole("heading", { name: "Leads" });
-  await expect(heading).toBeVisible();
   const dialog = page.getByRole("dialog", { name: "Open this link from Leads?" });
   // What Patchy's dialog ignores in its first moment, and how long a frame waits to raise another.
   const settled = () => page.waitForTimeout(600);
 
-  // What the page asked for as it loaded, with no press, raises nothing.
-  await page.waitForTimeout(300);
+  // With no press, it raised nothing.
   await expect(dialog).toHaveCount(0);
-  // Nor does a link the page handles itself, or one within the page.
+  await expect(heading).toBeVisible();
+  // Nor does a link the page handles itself, on the link or on the window.
   await frame.locator("#routed").click();
-  await frame.locator("#same").click();
+  await frame.locator("#windowed").click();
   await page.waitForTimeout(300);
   await expect(dialog).toHaveCount(0);
 
@@ -110,4 +121,12 @@ client.openLink("${outside}/unasked");`,
   await frame.locator("#plain").click();
   await expect(dialog).toBeVisible();
   expect(context.pages()).toHaveLength(1);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+
+  // A link within the page is the page's own. Last, because in WebKit it ends the frame's
+  // session (#1668).
+  await settled();
+  await frame.locator("#same").click();
+  await page.waitForTimeout(300);
+  await expect(dialog).toHaveCount(0);
 });

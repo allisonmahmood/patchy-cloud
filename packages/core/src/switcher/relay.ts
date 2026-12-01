@@ -159,10 +159,10 @@ if (framed) {
     },
     true
   );
-  // After the page's own listeners, on the way back up: a link the page handled itself, as a
-  // router does, is the page's. A click with a modifier or another button is the browser's, which
-  // opens its own tab. What is left would load another site in this frame.
-  addEventListener("click", (event) => {
+  // A link the page handled itself, as a router does, is the page's. A click with a modifier or
+  // another button is the browser's, which opens its own tab. What is left would load another
+  // site in this frame.
+  const follow = (event: MouseEvent) => {
     if (event.defaultPrevented || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     const link = event
@@ -179,7 +179,17 @@ if (framed) {
     if ((url.protocol !== "https:" && url.protocol !== "http:") || url.origin === served) return;
     event.preventDefault();
     shell.postMessage(linkMessage(url.href), "*");
-  });
+  };
+  // It has to hear a click after every listener the page has, the window's own included, and this
+  // script registers first. So each click, on its way down, moves it to the end of the window's.
+  addEventListener(
+    "click",
+    () => {
+      removeEventListener("click", follow);
+      addEventListener("click", follow);
+    },
+    true
+  );
   shell.postMessage(switcherMessage("hello"), "*");
 } else {
   // A shell's frame waits hidden (`data-waiting`), out of reach of a click or Tab, until its
