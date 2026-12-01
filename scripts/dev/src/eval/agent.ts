@@ -94,7 +94,13 @@ const ToolCallAnswer = Schema.Struct({
           })
         )
       ),
-      error: Schema.optionalKey(Schema.Struct({ code: Schema.String, message: Schema.String }))
+      error: Schema.optionalKey(
+        Schema.Struct({
+          code: Schema.String,
+          message: Schema.String,
+          from: Schema.optionalKey(Schema.String)
+        })
+      )
     })
   })
 });
@@ -171,7 +177,12 @@ export const doorAgent = (input: {
       );
       return answer.error === undefined
         ? { ok: true, result: answer.result }
-        : { ok: false, code: answer.error.code, message: answer.error.message };
+        : {
+            ok: false,
+            code: answer.error.code,
+            message: answer.error.message,
+            ...(answer.error.from === undefined ? {} : { from: answer.error.from })
+          };
     }
   };
 };

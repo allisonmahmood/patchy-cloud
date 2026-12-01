@@ -16,11 +16,12 @@ import {
 } from "@patchy/api";
 import type { RuntimeBodyLimitId, RuntimeCode, RuntimeMe, RuntimePrincipal } from "@patchy/api";
 import { serverReplyTimeoutMs } from "@patchy/api/query-config";
-import { openSwitcher, switcherMessageKind } from "@patchy/core/switcher";
+import { linkMessageUrl, openSwitcher, switcherMessageKind } from "@patchy/core/switcher";
 import * as Schema from "effect/Schema";
 import { registry } from "@patchy/limits/registry";
 import { openDocumentStream, type DocumentStream } from "./stream.js";
 import { createDownloads } from "./downloads.js";
+import { createLinks } from "./links.js";
 import { createShortcutSetting, decodeShortcutsQuestion, showShortcutsNote } from "./shortcuts.js";
 
 const MAX_HELD = registry["frame.heldBytes"].default;
@@ -250,10 +251,12 @@ function mount(frame: HTMLIFrameElement): void {
   const handleDownloads = createDownloads(frame, reserve, release);
   // Tier 2's starting cover is up, or about to be, until its tools are ready.
   const shortcuts = createShortcutSetting(frame, () => execution !== "ready");
+  const links = createLinks(frame, () => execution !== "ready");
   const stop = () => {
     if (closed) return;
     closed = true;
     shortcuts?.close();
+    links.close();
     stream?.close();
     port?.close();
     port = undefined;
@@ -881,10 +884,13 @@ function mount(frame: HTMLIFrameElement): void {
     });
   });
   // The relay's window messages, apart from the port. They carry no authority: a document that
-  // fakes one only takes focus it could take by being clicked, or asks for Patchy's own switcher.
+  // fakes one only takes focus it could take by being clicked, asks for Patchy's own switcher, or
+  // names an address for Patchy to put to the person.
   let explained = false;
   window.addEventListener("message", (event) => {
     if (event.source !== frame.contentWindow || event.origin !== "null") return;
+    const link = linkMessageUrl(event.data);
+    if (link !== undefined) return links.ask(link);
     const kind = switcherMessageKind(event.data, ["hello", "open"]);
     if (kind === "hello") return handOffKeys();
     if (kind !== "open") return;

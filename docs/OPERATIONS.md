@@ -233,9 +233,10 @@ guest block refuses comes back as a plain 400 without its code. Both are structu
 (exit 2), and `patchy refresh` brings the CLI to one that names `models`.
 
 A provider is a connection of its provider's own integration, `openai`, `anthropic`,
-`azure-openai`, `bedrock` or `openrouter`, holding the company's key, sealed under this keyring;
-an Azure OpenAI one holds its resource's name with the key, and a Bedrock one is an AWS region
-with an access key id and secret access key, sealed together. A role is a `models`
+`azure-openai`, `bedrock`, `openrouter` or `openai-compatible`, holding the company's key, sealed
+under this keyring; an Azure OpenAI one holds its resource's name with the key, a Bedrock one is an
+AWS region with an access key id and secret access key, and an OpenAI-compatible one the address
+its admin typed with its key, each sealed together. A role is a `models`
 connection whose mapping to a provider and a model id is a `model_roles` row;
 its foreign key keeps a provider a role points at from being deleted. The
 migration that adds it waits at most three seconds for `connections`' lock:
@@ -298,7 +299,13 @@ Production's entrypoint reaches only `https://api.openai.com/v1`,
 Bedrock provider, `https://bedrock-runtime.<region>.amazonaws.com/model/<model>/converse` in the
 region its admin chose, and `https://openrouter.ai` (`/api/v1/chat/completions` and
 `/api/alpha/decisions`), so a host's egress needs those addresses, Azure's for any resource under
-`openai.azure.com`. The Models page's key checks and a role's suggestions add free reads at the
+`openai.azure.com`. An OpenAI-compatible provider adds the address its admin typed, `https` on port
+443 alone (`POST <address>/chat/completions`, and `GET <address>/models` for its check and
+suggestions), reached only through the pinned dial (`packages/integrations/src/models/Network.ts`):
+its name resolved once per call, every answer checked public, the connection made to that address
+with the name for TLS, never through a proxy or past a redirect. So a host whose egress allows only
+the providers' own addresses refuses those calls, and one that allows any public address on 443
+serves them. The Models page's key checks and a role's suggestions add free reads at the
 same hosts, OpenAI's and Anthropic's `GET /v1/models`, a resource's `GET /openai/v1/models`, and
 OpenRouter's `GET /api/v1/key` and `GET /api/v1/models/user`, and one at a host calls never use:
 Bedrock's `GET https://bedrock.<region>.amazonaws.com/foundation-models`, its control plane, not

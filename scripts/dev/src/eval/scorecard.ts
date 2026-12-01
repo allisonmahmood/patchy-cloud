@@ -40,9 +40,7 @@ export const RunRecord = Schema.Struct({
   source: Schema.NullOr(Schema.String),
   screenshots: Schema.Array(Schema.String),
   /** Each judge's scores; empty until judged, and for a run with nothing to judge. */
-  judges: Schema.Array(JudgeRecord),
-  /** What the harness set up differently for this run, such as no model roles on a side without Models. */
-  notes: Schema.optionalKey(Schema.Array(Schema.String))
+  judges: Schema.Array(JudgeRecord)
 });
 export type RunRecord = typeof RunRecord.Type;
 
@@ -105,6 +103,14 @@ export const scorecardRun = (record: RunRecord): ScorecardRun => ({
         }
 });
 
+/** A task the suite didn't run on a side, and why, such as one needing model roles on a side without Models. */
+export const Skipped = Schema.Struct({
+  task: Schema.String,
+  side: Schema.String,
+  reason: Schema.String
+});
+export type Skipped = typeof Skipped.Type;
+
 export const Scorecard = Schema.Struct({
   suite: Schema.String,
   /** `HEAD`'s commit. */
@@ -113,7 +119,8 @@ export const Scorecard = Schema.Struct({
   base: Schema.NullOr(Schema.String),
   startedAt: Schema.String,
   toolchain: Schema.Array(ToolVersion),
-  runs: Schema.Array(ScorecardRun)
+  runs: Schema.Array(ScorecardRun),
+  skipped: Schema.optionalKey(Schema.Array(Skipped))
 });
 export type Scorecard = typeof Scorecard.Type;
 
@@ -201,6 +208,9 @@ const thousands = (value: number) => `${Math.round(value / 1000)}k`;
  * The scorecard as Markdown: what ran, then each builder against each task
  * (with a base, each figure as base → head and its change), then every run.
  */
+/** The checks grading runs on every build, whose notes on a pass the scorecard leaves out. */
+const GRADING_CHECKS = new Set(["published", "typechecks", "opens ready"]);
+
 export const scorecardMarkdown = (card: Scorecard) => {
   const builders = [...new Set(card.runs.map((run) => run.builder))];
   const tasks = [...new Set(card.runs.map((run) => run.task))];
@@ -216,7 +226,11 @@ export const scorecardMarkdown = (card: Scorecard) => {
     `### Eval \`${card.suite}\``,
     "",
     `${where} ${models.join("; ")}. Tools: ${card.toolchain.map((tool) => `${tool.name} ${tool.version}`).join(", ")}.`,
-    ""
+    "",
+    ...(card.skipped ?? []).map(
+      (each) => `Didn't run \`${each.task}\` on ${each.side}: ${each.reason}.`
+    ),
+    ...((card.skipped ?? []).length === 0 ? [] : [""])
   ];
   const of = (task: string, builder: string, side: "base" | "head") =>
     summarize(
@@ -293,10 +307,14 @@ export const scorecardMarkdown = (card: Scorecard) => {
   lines.push("| Run | Outcome | Checks | Minutes | Notes |", "| --- | --- | --- | --- | --- |");
   for (const run of card.runs) {
     const failedChecks = run.checks.filter((check) => check.status === "fail");
-    // A long detail or a long run of failures is cut on its own, so the harness's notes stay whole.
+    // A task check's own note on a pass, such as a step it couldn't try; grading's own checks say
+    // nothing a pass needs.
+    const passNotes = run.checks.filter(
+      (check) => check.status === "pass" && check.detail !== null && !GRADING_CHECKS.has(check.name)
+    );
+    // A long detail, a long run of failures and long notes on a pass are each cut on their own.
     const notes = [
       ...(run.detail === null ? [] : [run.detail.slice(0, 160)]),
-      ...(run.notes ?? []),
       [
         ...failedChecks.map((check) => `${check.name}: ${check.detail ?? ""}`),
         ...run.judges.flatMap((each) => [
@@ -307,7 +325,11 @@ export const scorecardMarkdown = (card: Scorecard) => {
         ])
       ]
         .join("; ")
-        .slice(0, 240)
+        .slice(0, 240),
+      passNotes
+        .map((check) => check.detail ?? "")
+        .join("; ")
+        .slice(0, 480)
     ]
       .filter((note) => note !== "")
       .join("; ")

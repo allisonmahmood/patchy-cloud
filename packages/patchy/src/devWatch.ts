@@ -9,7 +9,13 @@ import { LocalError } from "./CliError.js";
 import { validateRepoBundle } from "./repoBuild.js";
 import { runToolchain } from "./toolchain.js";
 
-type Build = { readonly files: readonly string[]; readonly html: string } | LocalError;
+type Build =
+  | {
+      readonly files: readonly string[];
+      readonly html: string;
+      readonly warnings: readonly string[];
+    }
+  | LocalError;
 const isLocalError = Schema.is(LocalError);
 
 /** A completed Rollup generation, not a partially written index.html, is the swap boundary. */
@@ -19,6 +25,8 @@ export const watch = Effect.fn("Dev.watch")(function* (
   toolchain: typeof ReleaseToolchain.Type
 ) {
   const builds = yield* Queue.sliding<Build>(1);
+  // The toolchain's warnings about the build that just completed, once it has loaded.
+  let buildWarnings = (): readonly string[] => [];
   yield* Effect.acquireRelease(
     Effect.tryPromise({
       try: async () => {
@@ -41,11 +49,16 @@ export const watch = Effect.fn("Dev.watch")(function* (
                       ? output.source
                       : new TextDecoder().decode(output.source)
                     : "";
-                Queue.offerUnsafe(builds, { files: Object.keys(bundle), html });
+                Queue.offerUnsafe(builds, {
+                  files: Object.keys(bundle),
+                  html,
+                  warnings: buildWarnings()
+                });
               }
             }
           ]
         });
+        buildWarnings = () => loaded.warnings;
         const watcher = loaded.result;
         if (!watcher || !("on" in watcher)) throw new Error("Vite did not start a build watcher.");
         watcher.on("event", (event) => {
@@ -104,8 +117,9 @@ export const watch = Effect.fn("Dev.watch")(function* (
       return yield* new LocalError({
         message: `Vite must emit only index.html; found ${files.join(", ") || "no HTML output"}. Inline every asset with vite-plugin-singlefile; remove public files, sourcemaps and extra entrypoints.`
       });
-    return result.html;
+    return { html: result.html, warnings: result.warnings };
   });
+  /** The next completed build's page, with what the build warns about its source. */
   return (manifest: typeof Manifest.Type) =>
-    next.pipe(Effect.tap((html) => validateRepoBundle(root, manifest, html)));
+    next.pipe(Effect.tap(({ html }) => validateRepoBundle(root, manifest, html)));
 });

@@ -375,6 +375,7 @@ export const modelsRoutes = (
       for (const action of [
         "add-role",
         "rotate",
+        "readdress",
         "disconnect",
         "reconnect",
         "delete",

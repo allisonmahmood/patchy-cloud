@@ -62,6 +62,35 @@ document.body.textContent = "Types stay outside the page graph";
   expect(script).not.toContain("lodash");
 });
 
+it("collects where the company's page source tries to leave the frame, file by file", async () => {
+  const root = page(`import { useState } from "patchy/preact";
+import { popup } from "./popup.js";
+popup(useState);
+`);
+  writeFileSync(
+    path.join(root, "popup.ts"),
+    "export const popup = (_: unknown) => window.open('/');\n"
+  );
+  writeFileSync(
+    path.join(root, "index.html"),
+    `<!doctype html><html><body><script>
+      onhashchange = () => { location.href = "https://example.com"; };
+    </script><script type="module" src="/main.ts"></script></body></html>`
+  );
+  const navigation = new Map<string, readonly string[]>();
+  await build({
+    root,
+    configFile: false,
+    logLevel: "silent",
+    plugins: [pageImports(root, () => {}, { navigation })],
+    build: { write: false }
+  });
+  expect([...navigation.values()].flat().sort()).toEqual([
+    expect.stringMatching(/^index\.html:2: navigating with location leaves the patch blank/),
+    expect.stringMatching(/^popup\.ts:1: window\.open\(\) does nothing in a patch/)
+  ]);
+});
+
 it("builds what browsers and TypeScript accept: data blocks, HTML comments, decorators", async () => {
   const root = page(`function sealed(target: Function) { Object.seal(target); }
 @sealed class Model {}
