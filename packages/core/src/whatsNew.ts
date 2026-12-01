@@ -60,6 +60,44 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 50,
+    date: "2026-12-01",
+    through: "71f983ac689d9b1256dfc737f9b3851b7c77caec",
+    changes: [
+      {
+        kind: "New",
+        title: "Connect Notion",
+        detail:
+          "An admin can connect a Notion workspace in Settings › Integrations. Tools can then read the databases, pages and people it shares with Patchy. Once the admin allows writing, they can also add, change, trash and restore database rows.",
+        prs: [1621]
+      },
+      {
+        kind: "Improved",
+        title: "Replacing a key warns what tools would lose",
+        detail:
+          "Suppose an admin replaces an Attio key or a Notion token with one that reaches fewer lists, objects or databases. Patchy now names what would be lost and which tools may be affected, and asks before switching. Cancel keeps the current key.",
+        prs: [1598, 1621]
+      },
+      {
+        kind: "Improved",
+        title: "A failed email or Notion change says whether it went through",
+        detail:
+          "When a tool's email or Notion change fails, the tool now learns whether nothing happened or whether it may have gone through. That tells it when trying again is safe. A connection's Recent calls shows Unknown when Patchy can't tell.",
+        prs: [1594, 1621]
+      }
+    ],
+    behindTheScenes: [
+      "Every integration now handles its calls the same way. It checks who's asking, waits its turn, opens its key only when it must, and reports what happened. Adding an integration now takes one entry instead of edits across the codebase.",
+      "A tool call that only read and failed is always recorded as Failed."
+    ],
+    patchChanges: [
+      "A failed integration write's error now carries `details.applied`. It's `false` when the write didn't take effect, and `\"unknown\"` when it may have, counting an earlier attempt with the same `idempotencyKey`. Read it before sending a failed Pidgeon `messages.send` or `messages.reply` again. If you send again, use the same `idempotencyKey`.",
+      'Patchy\'s own refusals now carry `details.reason`: one of `read_only_action`, `read_only_connection`, `connection_paused`, `connection_removed`, `owner_cannot_use` or `connection_changed`. Their messages changed too. For example, "so nothing was sent" now reads "so this call sent nothing". Branch on `code` and `details.reason`, never on the message.',
+      'Suppose Pidgeon answers a send\'s final request with 404 or 409. The send now fails with `details.applied: "unknown"`, because the email may have left. To find out, send the same draft again later with the same `idempotencyKey`.',
+      "On a paused IMAP connection, a `getMessages` or `stageAttachment` call that passes a ref from another connection now gets that ref's refusal, not `connection_paused`."
+    ]
+  },
+  {
     id: 49,
     date: "2026-12-01",
     through: "2f74f83d20e79f6826807896c09b7ac1e4e8cd35",
