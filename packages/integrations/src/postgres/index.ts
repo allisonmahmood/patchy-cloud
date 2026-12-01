@@ -25,7 +25,6 @@ export const postgres: {
   readonly operations: typeof operations;
   readonly generate: typeof generate;
   readonly dev?: typeof dev;
-  readonly live?: ReadonlyArray<keyof typeof operations>;
 } = defineIntegration({
   name: "postgres",
   modes: ["company"],

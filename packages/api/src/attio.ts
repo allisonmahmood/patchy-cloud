@@ -1,3 +1,4 @@
+import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 /**
  * Attio: one workspace's CRM, read through operations Patchy writes. Patch code names an object or
  * list by its slug and filters by attribute slugs and plain values, never a path, filter JSON or
@@ -152,97 +153,95 @@ const rows = <Row extends Schema.Top>(row: Row) =>
   Schema.Struct({ ok: Schema.Literal(true), rows: Schema.Array(row) });
 
 /** Each operation's arguments, without the alias, and its result. */
-export const attioReads = {
-  listRecords: {
-    input: Schema.Struct({ object: AttioSlug, ...filters }),
-    output: page(AttioRecord)
-  },
-  /** At most one row: none when the record is missing or another object's. */
-  getRecord: {
-    input: Schema.Struct({ object: AttioSlug, id: AttioRecordId }),
-    output: rows(AttioRecord)
-  },
-  /** One row per id asked, in order, `null` for a missing one. */
-  getManyRecords: {
-    input: Schema.Struct({
-      object: AttioSlug,
-      ids: Schema.Array(AttioRecordId).check(Schema.isMaxLength(500))
-    }),
-    output: rows(Schema.NullOr(AttioRecord))
-  },
-  listEntries: {
-    input: Schema.Struct({
-      list: AttioSlug,
-      ...filters,
-      /** One parent record's entries: `{ object, id }`, or its id when the list has one parent. */
-      parent: Schema.optionalKey(Schema.Union([AttioRecordRef, AttioRecordId]))
-    }),
-    output: page(AttioEntry)
-  },
-  getEntry: {
-    input: Schema.Struct({ list: AttioSlug, id: AttioRecordId }),
-    output: rows(AttioEntry)
-  },
-  // No arguments: an empty Struct would let any key through, so this one refuses every key.
-  listMembers: { input: Schema.Record(Schema.String, Schema.Never), output: rows(AttioMember) }
-} as const;
-export type AttioRead = keyof typeof attioReads;
-export const attioOperationNames = [
-  "listRecords",
-  "getRecord",
-  "getManyRecords",
-  "listEntries",
-  "getEntry",
-  "listMembers"
-] as const satisfies ReadonlyArray<AttioRead>;
-
-/** An operation's arguments on a declared connection: its alias beside the input. */
 const withAlias = <F extends Schema.Struct.Fields>(input: Schema.Struct<F>) =>
   Schema.Struct({ connection: DefinitionName, ...input.fields });
-export const AttioListRecords = withAlias(attioReads.listRecords.input);
-export const AttioGetRecord = withAlias(attioReads.getRecord.input);
-export const AttioGetManyRecords = withAlias(attioReads.getManyRecords.input);
-export const AttioListEntries = withAlias(attioReads.listEntries.input);
-export const AttioGetEntry = withAlias(attioReads.getEntry.input);
-export const AttioListMembers = Schema.Struct({ connection: DefinitionName });
-
-const operation = <const Op extends string, Args extends Schema.Top, Output extends Schema.Top>(
-  op: Op,
-  args: Args,
-  response: Output
-) =>
-  ({
-    request: Schema.Struct({ op: Schema.Literal(op), args }),
-    response,
-    kind: "integration"
-  }) as const;
-
-/**
- * The runtime operations, flat as the runtime and dev-read grammar take them. Each result encodes
- * through its operation's own schema, so a field outside it never leaves the host.
- */
-export const attioOperations = {
-  "attio.listRecords": operation(
-    "attio.listRecords",
-    AttioListRecords,
-    attioReads.listRecords.output
-  ),
-  "attio.getRecord": operation("attio.getRecord", AttioGetRecord, attioReads.getRecord.output),
-  "attio.getManyRecords": operation(
-    "attio.getManyRecords",
-    AttioGetManyRecords,
-    attioReads.getManyRecords.output
-  ),
-  "attio.listEntries": operation(
-    "attio.listEntries",
-    AttioListEntries,
-    attioReads.listEntries.output
-  ),
-  "attio.getEntry": operation("attio.getEntry", AttioGetEntry, attioReads.getEntry.output),
-  "attio.listMembers": operation(
-    "attio.listMembers",
-    AttioListMembers,
-    attioReads.listMembers.output
-  )
-} as const;
+const listRecordsInput = Schema.Struct({ object: AttioSlug, ...filters });
+const getRecordInput = Schema.Struct({ object: AttioSlug, id: AttioRecordId });
+const getManyRecordsInput = Schema.Struct({
+  object: AttioSlug,
+  ids: Schema.Array(AttioRecordId).check(Schema.isMaxLength(500))
+});
+const listEntriesInput = Schema.Struct({
+  list: AttioSlug,
+  ...filters,
+  /** One parent record's entries: `{ object, id }`, or its id when the list has one parent. */
+  parent: Schema.optionalKey(Schema.Union([AttioRecordRef, AttioRecordId]))
+});
+const getEntryInput = Schema.Struct({ list: AttioSlug, id: AttioRecordId });
+const listMembersInput = Schema.Record(Schema.String, Schema.Never);
+export const attioWire = integrationWire({
+  name: "attio",
+  label: "Attio",
+  operations: {
+    listRecords: {
+      op: "attio.listRecords",
+      access: "read",
+      input: listRecordsInput,
+      guest: withAlias(listRecordsInput),
+      output: page(AttioRecord),
+      argsLimitId: "runtime.attio.bytes",
+      liveDev: true,
+      revision: true
+    },
+    getRecord: {
+      op: "attio.getRecord",
+      access: "read",
+      input: getRecordInput,
+      guest: withAlias(getRecordInput),
+      output: rows(AttioRecord),
+      argsLimitId: "runtime.attio.bytes",
+      liveDev: true,
+      revision: true
+    },
+    getManyRecords: {
+      op: "attio.getManyRecords",
+      access: "read",
+      input: getManyRecordsInput,
+      guest: withAlias(getManyRecordsInput),
+      output: rows(Schema.NullOr(AttioRecord)),
+      argsLimitId: "runtime.attio.bytes",
+      liveDev: true,
+      revision: true
+    },
+    listEntries: {
+      op: "attio.listEntries",
+      access: "read",
+      input: listEntriesInput,
+      guest: withAlias(listEntriesInput),
+      output: page(AttioEntry),
+      argsLimitId: "runtime.attio.bytes",
+      liveDev: true,
+      revision: true
+    },
+    getEntry: {
+      op: "attio.getEntry",
+      access: "read",
+      input: getEntryInput,
+      guest: withAlias(getEntryInput),
+      output: rows(AttioEntry),
+      argsLimitId: "runtime.attio.bytes",
+      liveDev: true,
+      revision: true
+    },
+    listMembers: {
+      op: "attio.listMembers",
+      access: "read",
+      input: listMembersInput,
+      guest: Schema.Struct({ connection: DefinitionName }),
+      output: rows(AttioMember),
+      argsLimitId: "runtime.attio.bytes",
+      liveDev: true,
+      revision: true
+    }
+  }
+});
+export const attioReads = attioWire.operations;
+export type AttioRead = keyof typeof attioReads;
+export const AttioListRecords = attioReads.listRecords.guest;
+export const AttioGetRecord = attioReads.getRecord.guest;
+export const AttioGetManyRecords = attioReads.getManyRecords.guest;
+export const AttioListEntries = attioReads.listEntries.guest;
+export const AttioGetEntry = attioReads.getEntry.guest;
+export const AttioListMembers = attioReads.listMembers.guest;
+export const attioOperations = wireRuntimeOperations(attioWire.operations);
 export type AttioOperation = keyof typeof attioOperations;

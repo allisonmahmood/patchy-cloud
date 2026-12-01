@@ -74,7 +74,7 @@ export const connectionRecheck = (binding: Binding.Binding["Service"], id: strin
   viewerRecheck(binding).pipe(Effect.andThen(ownerCheck(binding, id)));
 
 /**
- * A `live` operation as the instance's dev door runs it (ADR-0013): its arguments arrive without
+ * A `liveDev` read as the instance's dev door runs it (ADR-0013): its arguments arrive without
  * the repo's alias and are decoded here, the caller is the door's, never a loaded version's, and
  * the door's refusal of that caller and the connection's absence come back as they are, for the
  * door to say. `R` is the integration's source, which the door shares with published patches.
@@ -150,18 +150,10 @@ export const defineIntegration = <
   readonly generate: (declaration: Declaration, metadata: NoInfer<Metadata["Type"]>) => Generated;
   /**
    * The local binding over fixtures: how dev runs an integration by default (ADR-0013). Absent
-   * when dev reads the real connection instead, through `live`.
+   * when the wire table marks reads as live in dev.
    */
   readonly dev?: (
     metadata: NoInfer<Metadata["Type"]>,
     fixture: Fixture
   ) => Layer.Layer<Dev, DevError, DevRequirements>;
-  /**
-   * The operations `patchy dev` runs on the real connection, through the instance's dev door as
-   * the machine token's person (ADR-0013). Only reads, and only for an integration whose fixtures
-   * wouldn't resemble production: PostHog's events can't be known ahead, and mail a builder's
-   * agent invents never resembles a company's. Writes never run live in dev; the door runs
-   * nothing else.
-   */
-  readonly live?: ReadonlyArray<keyof Operations & string>;
 }) => definition;

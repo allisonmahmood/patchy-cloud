@@ -44,3 +44,6 @@ export * as ModelsDevCalls from "./models/DevCalls.js";
 export * as ModelsGenerate from "./models/Generate.js";
 export { migrations } from "./migrations.js";
 export * as PatchVisibility from "./PatchVisibility.js";
+
+export { integrationCapabilities } from "./Capabilities.js";
+export type { SdkCapability } from "./Capability.js";

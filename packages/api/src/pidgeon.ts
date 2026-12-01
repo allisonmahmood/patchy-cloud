@@ -6,6 +6,7 @@
  * refuses before Pidgeon sees anything.
  */
 import * as Schema from "effect/Schema";
+import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 import { PidgeonLabel } from "./pidgeonSnapshot.js";
 import { DefinitionName } from "./schemas.js";
 
@@ -235,21 +236,33 @@ export type PidgeonWrite = typeof PidgeonWrite.Type;
  * The runtime operations. A response lists every result its operations can give; the host encodes
  * each operation's result with that operation's own schema, so a field outside it never leaves.
  */
-export const pidgeonOperations = {
-  "pidgeon.read": {
-    request: Schema.Struct({ op: Schema.Literal("pidgeon.read"), args: PidgeonRead }),
-    response: Schema.Union([
-      pidgeonReads["threads.list"].output,
-      pidgeonReads["threads.get"].output,
-      PidgeonMessage,
-      pidgeonReads["messages.search"].output,
-      Labels
-    ]),
-    kind: "integration"
-  },
-  "pidgeon.write": {
-    request: Schema.Struct({ op: Schema.Literal("pidgeon.write"), args: PidgeonWrite }),
-    response: Schema.Union([PidgeonSent, PidgeonThread, Labels]),
-    kind: "integration"
+export const pidgeonWire = integrationWire({
+  name: "pidgeon",
+  label: "Pidgeon",
+  operations: {
+    read: {
+      op: "pidgeon.read",
+      access: "read",
+      input: PidgeonDevRead,
+      guest: PidgeonRead,
+      output: Schema.Union([
+        pidgeonReads["threads.list"].output,
+        pidgeonReads["threads.get"].output,
+        PidgeonMessage,
+        pidgeonReads["messages.search"].output,
+        Labels
+      ]),
+      argsLimitId: "runtime.pidgeon.bytes",
+      liveDev: true
+    },
+    write: {
+      op: "pidgeon.write",
+      access: "write",
+      input: PidgeonWrite,
+      guest: PidgeonWrite,
+      output: Schema.Union([PidgeonSent, PidgeonThread, Labels]),
+      argsLimitId: "runtime.pidgeon.bytes"
+    }
   }
-} as const;
+});
+export const pidgeonOperations = wireRuntimeOperations(pidgeonWire.operations);

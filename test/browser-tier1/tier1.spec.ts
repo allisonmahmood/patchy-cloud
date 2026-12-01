@@ -1,3 +1,5 @@
+import { integrationRows } from "../../packages/api/src/integrationWires.js";
+import { registry } from "../../packages/limits/src/registry.js";
 import { readFile } from "node:fs/promises";
 import type { FixtureWindow } from "./fixture-client.js";
 import { test, expect, open, notice, prepare, streamAdmitted } from "./fixtures.js";
@@ -1001,4 +1003,40 @@ test("cross-site simple POST refusal, response CSP and one terminal stale public
   expect(page.url()).toBe(unbound.address);
   await expect(page.locator("#patch")).toHaveCount(1);
   expect(instance.runtimeRequests).toHaveLength(callsBefore);
+});
+
+test("broker refuses each integration at its wire row's argument limit before forwarding", async ({
+  page,
+  instance
+}) => {
+  const patch = await instance.publish();
+  const frame = await open(page, patch);
+  await streamAdmitted(frame);
+  const before = instance.runtimeRequests.length;
+  const rows = [...new Map(integrationRows.map((row) => [row.argsLimitId, row])).values()];
+  for (const row of rows) {
+    const id = `size-${row.op}`;
+    await frame.evaluate(
+      ({ wire, op, id, maxBytes }) => {
+        (window as unknown as FixtureWindow).harness.raw({
+          v: wire,
+          id,
+          op,
+          args: { padding: "x".repeat(maxBytes + 1) }
+        });
+      },
+      { wire: instance.wire, op: row.op, id, maxBytes: registry[row.argsLimitId].default }
+    );
+    await expect
+      .poll(() =>
+        frame.evaluate(
+          (id) =>
+            (window as unknown as FixtureWindow).harness.replies.find((reply) => reply.id === id)
+              ?.error,
+          id
+        )
+      )
+      .toMatchObject({ code: "too_large", limitId: row.argsLimitId });
+  }
+  expect(instance.runtimeRequests.length).toBe(before);
 });

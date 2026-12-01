@@ -18,6 +18,7 @@
  * Pidgeon hasn't said whether an email left, the answer says so, rather than send it again.
  */
 import {
+  pidgeonWire,
   PidgeonDevRead,
   PidgeonRead,
   PidgeonWrite,
@@ -51,6 +52,7 @@ import {
   ViewerRefusal,
   type DevRead
 } from "../definition.js";
+import { wireHandlers } from "../WireHandlers.js";
 import * as Calls from "./Calls.js";
 import type * as Ledger from "./Ledger.js";
 import * as Source from "./Source.js";
@@ -1143,15 +1145,15 @@ export const recorded = {
 const decodeDevRead = Schema.decodeUnknownEffect(PidgeonDevRead, { onExcessProperty: "error" });
 
 /**
- * The read the definition's `live` names, for `patchy dev` through the instance's dev door
+ * The read the wire table marks `liveDev`, for `patchy dev` through the instance's dev door
  * (ADR-0013): the caller is the door's, never a loaded version's, and the alias stays in the
  * repo. It reads as a published read does, with the inbox's checks and slots, and held mail stays
  * empty. Writes never come here: dev simulates them without reaching the instance.
  */
 export const devReads: {
-  readonly "pidgeon.read": DevRead<Source.Source | Cryptography.Cryptography>;
+  readonly [pidgeonWire.operations.read.op]: DevRead<Source.Source | Cryptography.Cryptography>;
 } = {
-  "pidgeon.read": {
+  [pidgeonWire.operations.read.op]: {
     ...recorded,
     run: (target, args) =>
       decodeDevRead(args).pipe(
@@ -1177,28 +1179,8 @@ export const makeHandlers = Effect.gen(function* () {
       Effect.provideService(ConnectionStore.ConnectionStore, connections),
       Effect.provideService(Cryptography.Cryptography, cryptography)
     );
-  return {
-    "pidgeon.read": Runtime.handler(
-      {
-        kind: "integration",
-        access: "read",
-        argsLimitId: "runtime.pidgeon.bytes",
-        ...readOperation,
-        ...recorded,
-        connectionId
-      },
-      (args) => provide(readOperation.run(args))
-    ),
-    "pidgeon.write": Runtime.handler(
-      {
-        kind: "integration",
-        access: "write",
-        argsLimitId: "runtime.pidgeon.bytes",
-        ...writeOperation,
-        ...recorded,
-        connectionId
-      },
-      (args) => provide(writeOperation.run(args))
-    )
-  };
+  return wireHandlers<
+    typeof pidgeonWire,
+    Binding.Binding | Source.Source | ConnectionStore.ConnectionStore | Cryptography.Cryptography
+  >(pidgeonWire, operations, provide, () => ({ ...recorded, connectionId }));
 });

@@ -1,4 +1,6 @@
 import * as Schema from "effect/Schema";
+import * as Struct from "effect/Struct";
+import { integrationWire, wireRuntimeOperations } from "./integrationWire.js";
 import { DefinitionName, PostgresText } from "./schemas.js";
 
 const Name = PostgresText.check(Schema.isMaxLength(63));
@@ -65,25 +67,42 @@ export const PostgresKeyRows = Schema.Struct({
   ok: Schema.Literal(true),
   rows: Schema.Array(Schema.NullOr(Row))
 });
-export const postgresOperations = {
-  "postgres.list": {
-    request: Schema.Struct({ op: Schema.Literal("postgres.list"), args: PostgresList }),
-    response: PostgresPage,
-    kind: "integration"
-  },
-  "postgres.get": {
-    request: Schema.Struct({ op: Schema.Literal("postgres.get"), args: PostgresGet }),
-    response: PostgresKeyRows,
-    kind: "integration"
-  },
-  "postgres.getMany": {
-    request: Schema.Struct({ op: Schema.Literal("postgres.getMany"), args: PostgresGetMany }),
-    response: PostgresKeyRows,
-    kind: "integration"
-  },
-  "postgres.query": {
-    request: Schema.Struct({ op: Schema.Literal("postgres.query"), args: PostgresQuery }),
-    response: PostgresRows,
-    kind: "integration"
+export const postgresWire = integrationWire({
+  name: "postgres",
+  label: "Postgres",
+  operations: {
+    list: {
+      op: "postgres.list",
+      access: "read",
+      input: Schema.Struct(Struct.omit(PostgresList.fields, ["connection"])),
+      guest: PostgresList,
+      output: PostgresPage,
+      argsLimitId: "runtime.postgres.bytes"
+    },
+    get: {
+      op: "postgres.get",
+      access: "read",
+      input: Schema.Struct(Struct.omit(PostgresGet.fields, ["connection"])),
+      guest: PostgresGet,
+      output: PostgresKeyRows,
+      argsLimitId: "runtime.postgres.bytes"
+    },
+    getMany: {
+      op: "postgres.getMany",
+      access: "read",
+      input: Schema.Struct(Struct.omit(PostgresGetMany.fields, ["connection"])),
+      guest: PostgresGetMany,
+      output: PostgresKeyRows,
+      argsLimitId: "runtime.postgres.bytes"
+    },
+    query: {
+      op: "postgres.query",
+      access: "read",
+      input: Schema.Struct(Struct.omit(PostgresQuery.fields, ["connection"])),
+      guest: PostgresQuery,
+      output: PostgresRows,
+      argsLimitId: "runtime.postgres.bytes"
+    }
   }
-} as const;
+});
+export const postgresOperations = wireRuntimeOperations(postgresWire.operations);

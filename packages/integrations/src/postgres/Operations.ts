@@ -1,3 +1,5 @@
+import { postgresWire } from "@patchy/api";
+import { wireHandlers } from "../WireHandlers.js";
 import { Buffer } from "node:buffer";
 import {
   PostgresGet,
@@ -664,28 +666,18 @@ export const makeHandlers = Effect.gen(function* () {
       Effect.provideService(Execution.Execution, execution),
       Effect.provideService(ConnectionStore.ConnectionStore, connections)
     );
-  const metadata = {
-    kind: "integration",
-    access: "read",
-    argsLimitId: "runtime.postgres.bytes",
+  return wireHandlers<
+    typeof postgresWire,
+    Binding.Binding | Execution.Execution | ConnectionStore.ConnectionStore
+  >(postgresWire, operations, capture, (name) => ({
     resource,
     connectionId,
-    rowCount
-  } as const;
-  return {
-    "postgres.list": Runtime.handler({ ...metadata, ...list }, (args) => capture(list.run(args))),
-    "postgres.get": Runtime.handler({ ...metadata, ...get }, (args) => capture(get.run(args))),
-    "postgres.getMany": Runtime.handler({ ...metadata, ...getMany }, (args) =>
-      capture(getMany.run(args))
-    ),
-    "postgres.query": Runtime.handler(
-      {
-        ...metadata,
-        ...query,
-        sql: (args: unknown) =>
-          Predicate.isObject(args) && typeof args.sql === "string" ? args.sql : undefined
-      },
-      (args) => capture(query.run(args))
-    )
-  };
+    rowCount,
+    ...(name === "query"
+      ? {
+          sql: (args: unknown) =>
+            Predicate.isObject(args) && typeof args.sql === "string" ? args.sql : undefined
+        }
+      : {})
+  }));
 });

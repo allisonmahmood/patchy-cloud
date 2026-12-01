@@ -18,6 +18,8 @@ import {
   DevAttachment,
   DevAttachmentMeta,
   DevReadEnvelope,
+  liveDevOperations,
+  type DevRead as DevReadRequest,
   PatchyApi,
   RuntimeSuccess,
   runtimeBodyLimitId
@@ -39,21 +41,15 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as ConnectionStore from "./ConnectionStore.js";
-import { attio } from "./attio/index.js";
 import * as AttioOperations from "./attio/Operations.js";
 import * as AttioSource from "./attio/Source.js";
-import { imap } from "./imap/index.js";
 import * as ImapOperations from "./imap/Operations.js";
 import * as ImapSessions from "./imap/Sessions.js";
 import type { DevRead, Target } from "./definition.js";
-import { github } from "./github/index.js";
 import * as GithubAccess from "./github/Access.js";
 import * as GithubOperations from "./github/Operations.js";
-import { pidgeon } from "./pidgeon/index.js";
 import * as PidgeonOperations from "./pidgeon/Operations.js";
 import * as PidgeonSource from "./pidgeon/Source.js";
-import { postgres } from "./postgres/index.js";
-import { posthog } from "./posthog/index.js";
 import * as PostHogOperations from "./posthog/Operations.js";
 import * as PostHogSource from "./posthog/Source.js";
 
@@ -90,23 +86,12 @@ export class ConnectionNotConnected extends Schema.TaggedError<ConnectionNotConn
 }
 
 /**
- * Only what a definition's `live` names reaches this door: every Postgres operation and every
+ * Only what the wire table marks `liveDev` reaches this door: every Postgres operation and every
  * Pidgeon write is refused.
  */
-const live = new Set(
-  [postgres, posthog, pidgeon, attio, imap, github].flatMap((integration) =>
-    (integration.live ?? []).map((operation) => `${integration.name}.${operation}`)
-  )
-);
+const live = new Set<string>(liveDevOperations);
 const runners: {
-  readonly [
-    Op in
-      | "posthog.query"
-      | "pidgeon.read"
-      | keyof typeof AttioOperations.devReads
-      | keyof typeof ImapOperations.devReads
-      | keyof typeof GithubOperations.devReads
-  ]: DevRead<
+  readonly [Op in DevReadRequest["op"]]: DevRead<
     | PostHogSource.Source
     | PidgeonSource.Source
     | AttioSource.Source

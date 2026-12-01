@@ -1,3 +1,5 @@
+import { imapWire, mapWireRows } from "@patchy/api";
+import { wireHandlers } from "../WireHandlers.js";
 /**
  * The operations patch code calls on one IMAP mailbox: its folders, a folder's status, the
  * ascending import, newest-first lists and searches, and whole messages. Every command is built
@@ -889,7 +891,7 @@ export const recorded = {
 } satisfies { readonly [K in ImapRead | "stageAttachment"]: unknown };
 
 /**
- * One read the definition's `live` names, for `patchy dev` through the instance's dev door
+ * One read the wire table marks `liveDev`, for `patchy dev` through the instance's dev door
  * (ADR-0013): the caller is the door's, never a loaded version's, and the alias stays in the repo.
  */
 const devRead = <K extends ImapRead>(
@@ -906,14 +908,7 @@ const devRead = <K extends ImapRead>(
       )
   };
 };
-export const devReads = {
-  "imap.listFolders": devRead("listFolders", imapReads.listFolders.input),
-  "imap.folderStatus": devRead("folderStatus", imapReads.folderStatus.input),
-  "imap.scanMessages": devRead("scanMessages", imapReads.scanMessages.input),
-  "imap.listMessages": devRead("listMessages", imapReads.listMessages.input),
-  "imap.searchMessages": devRead("searchMessages", imapReads.searchMessages.input),
-  "imap.getMessages": devRead("getMessages", imapReads.getMessages.input)
-};
+export const devReads = mapWireRows(imapReads, (row, name) => devRead(name, row.input));
 
 /** Published patches and the dev door share one pool, so a mailbox's gates span them all. */
 export const makeHandlers = Effect.gen(function* () {
@@ -928,44 +923,16 @@ export const makeHandlers = Effect.gen(function* () {
       Effect.provideService(Cryptography.Cryptography, cryptography),
       Effect.provideService(FileStaging.FileStaging, staging)
     );
-  const handler = <I extends Schema.Top & Schema.Codec<unknown, unknown>>(
-    definition: {
-      readonly input: I;
-      readonly output: typeof Schema.Json;
-      readonly run: (
-        args: I["Type"]
-      ) => Effect.Effect<
-        Json,
-        Runtime.RuntimeError,
-        | Binding.Binding
-        | Sessions.Sessions
-        | ConnectionStore.ConnectionStore
-        | Cryptography.Cryptography
-        | FileStaging.FileStaging
-      >;
-    },
-    record: (typeof recorded)[ImapRead | "stageAttachment"],
-    tracksEffect?: true
-  ) =>
-    Runtime.handler(
-      {
-        kind: "integration",
-        access: "read",
-        argsLimitId: "runtime.imap.bytes",
-        ...definition,
-        ...record,
-        connectionId,
-        ...(tracksEffect ? { tracksEffect } : {})
-      },
-      (args) => provide(definition.run(args))
-    );
-  return {
-    "imap.listFolders": handler(listFolders, recorded.listFolders),
-    "imap.folderStatus": handler(folderStatus, recorded.folderStatus),
-    "imap.scanMessages": handler(scanMessages, recorded.scanMessages),
-    "imap.listMessages": handler(listMessages, recorded.listMessages),
-    "imap.searchMessages": handler(searchMessages, recorded.searchMessages),
-    "imap.getMessages": handler(getMessages, recorded.getMessages),
-    "imap.stageAttachment": handler(stageAttachment, recorded.stageAttachment, true)
-  };
+  return wireHandlers<
+    typeof imapWire,
+    | Binding.Binding
+    | Sessions.Sessions
+    | ConnectionStore.ConnectionStore
+    | Cryptography.Cryptography
+    | FileStaging.FileStaging
+  >(imapWire, operations, provide, (name) => ({
+    ...recorded[name],
+    connectionId,
+    ...(name === "stageAttachment" ? { tracksEffect: true } : {})
+  }));
 });

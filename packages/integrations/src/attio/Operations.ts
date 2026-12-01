@@ -1,3 +1,5 @@
+import { attioWire, mapWireRows } from "@patchy/api";
+import { wireHandlers } from "../WireHandlers.js";
 /**
  * The operations patch code calls on one Attio workspace: records of an object, entries of a list,
  * and the workspace's members, read and never written. Each call is checked against the snapshot
@@ -760,7 +762,7 @@ export const recorded = {
 } satisfies { readonly [K in AttioRead]: unknown };
 
 /**
- * One read the definition's `live` names, for `patchy dev` through the instance's dev door
+ * One read the wire table marks `liveDev`, for `patchy dev` through the instance's dev door
  * (ADR-0013): the caller is the door's, never a loaded version's, and the alias stays in the
  * repo. The dev read carries its declaration's revision, so a client generated before a Refresh
  * decodes by its own snapshot; a revision of another connection isn't found.
@@ -789,14 +791,7 @@ const devRead = <K extends AttioRead>(
     }
   };
 };
-export const devReads = {
-  "attio.listRecords": devRead("listRecords", attioReads.listRecords.input),
-  "attio.getRecord": devRead("getRecord", attioReads.getRecord.input),
-  "attio.getManyRecords": devRead("getManyRecords", attioReads.getManyRecords.input),
-  "attio.listEntries": devRead("listEntries", attioReads.listEntries.input),
-  "attio.getEntry": devRead("getEntry", attioReads.getEntry.input),
-  "attio.listMembers": devRead("listMembers", attioReads.listMembers.input)
-};
+export const devReads = mapWireRows(attioWire.operations, (row, name) => devRead(name, row.input));
 
 /**
  * Published patches, the dev door and connection administration share one Source, so a
@@ -812,40 +807,8 @@ export const makeHandlers = Effect.gen(function* () {
       Effect.provideService(ConnectionStore.ConnectionStore, connections),
       Effect.provideService(Cryptography.Cryptography, cryptography)
     );
-  const handler = <I extends Schema.Top & Schema.Codec<unknown, unknown>>(
-    definition: {
-      readonly input: I;
-      readonly output: typeof Schema.Json;
-      readonly run: (
-        args: I["Type"]
-      ) => Effect.Effect<
-        Json,
-        Runtime.RuntimeError,
-        | Binding.Binding
-        | Source.Source
-        | ConnectionStore.ConnectionStore
-        | Cryptography.Cryptography
-      >;
-    },
-    record: ReturnType<typeof recordedBy>
-  ) =>
-    Runtime.handler(
-      {
-        kind: "integration",
-        access: "read",
-        argsLimitId: "runtime.attio.bytes",
-        ...definition,
-        ...record,
-        connectionId
-      },
-      (args) => provide(definition.run(args))
-    );
-  return {
-    "attio.listRecords": handler(listRecords, recorded.listRecords),
-    "attio.getRecord": handler(getRecord, recorded.getRecord),
-    "attio.getManyRecords": handler(getManyRecords, recorded.getManyRecords),
-    "attio.listEntries": handler(listEntries, recorded.listEntries),
-    "attio.getEntry": handler(getEntry, recorded.getEntry),
-    "attio.listMembers": handler(listMembers, recorded.listMembers)
-  };
+  return wireHandlers<
+    typeof attioWire,
+    Binding.Binding | Source.Source | ConnectionStore.ConnectionStore | Cryptography.Cryptography
+  >(attioWire, operations, provide, (name) => ({ ...recorded[name], connectionId }));
 });
