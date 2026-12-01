@@ -32,6 +32,55 @@ export const shows = async (view: Opened, text: string, ms = 10_000) => {
 };
 
 /**
+ * The text a person sees in `tag`'s row: around each place `tag` shows, the largest part of the
+ * page that shows none of `others`, with each picked option and typed value in it, and without
+ * hidden text, scripts or options nobody picked. Empty when `tag` shows nowhere.
+ */
+export const rowText = (view: Opened, tag: string, others: ReadonlyArray<string>) =>
+  view.frame.locator("body").evaluate(
+    (body, { tag, others }) => {
+      const rows = new Set<Element>();
+      const found = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      for (let node = found.nextNode(); node !== null; node = found.nextNode()) {
+        if (!(node.textContent ?? "").includes(tag)) continue;
+        let row = node.parentElement;
+        while (
+          row !== null &&
+          row !== body &&
+          row.parentElement !== null &&
+          !others.some((other) => (row!.parentElement!.textContent ?? "").includes(other))
+        )
+          row = row.parentElement;
+        if (row !== null) rows.add(row);
+      }
+      const unseen = new Set(["SCRIPT", "STYLE", "TEMPLATE", "SELECT", "OPTION", "DATALIST"]);
+      const seen = (row: Element) => {
+        const parts: Array<string> = [];
+        const walk = document.createTreeWalker(
+          row,
+          NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+          {
+            acceptNode: (node) =>
+              node instanceof Element && (unseen.has(node.tagName) || !node.checkVisibility())
+                ? NodeFilter.FILTER_REJECT
+                : NodeFilter.FILTER_ACCEPT
+          }
+        );
+        for (let node = walk.nextNode(); node !== null; node = walk.nextNode())
+          if (node.nodeType === Node.TEXT_NODE) parts.push(node.textContent ?? "");
+        for (const select of row.querySelectorAll("select"))
+          for (const option of select.selectedOptions) parts.push(option.textContent ?? "");
+        for (const field of row.querySelectorAll("input, textarea"))
+          if (field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)
+            parts.push(field.value);
+        return parts.join(" ");
+      };
+      return [...rows].map(seen).join("\n");
+    },
+    { tag, others }
+  );
+
+/**
  * A control's name as a view's: without counts, badges, parentheticals or
  * punctuation, lowercased, so "Review (admin) 3" reads as "review".
  */
@@ -449,10 +498,10 @@ export const formAround = async (frame: FrameLocator, names: ReadonlyArray<RegEx
 /**
  * Fills whatever else a form holds and is still empty, with plain values, as
  * a person in a hurry would: a choice's first option, a date, a number, some
- * words, and the first of any choices nothing is picked from. Search boxes
- * and filters are left be.
+ * words (`words`), and the first of any choices nothing is picked from. Search
+ * boxes and filters are left be.
  */
-export const fillRest = async (scope: Locator) => {
+export const fillRest = async (scope: Locator, words = "For the team, as we agreed this week") => {
   for (const field of await scope
     .locator(
       "input:not([type=file]):not([type=hidden]):not([type=checkbox]):not([type=radio]), textarea, select"
@@ -489,7 +538,7 @@ export const fillRest = async (scope: Locator) => {
             ? "1"
             : kind === "email"
               ? "someone@example.com"
-              : "For the team, as we agreed this week"
+              : words
       );
   }
   for (const group of await scope.getByRole("radiogroup").all()) {

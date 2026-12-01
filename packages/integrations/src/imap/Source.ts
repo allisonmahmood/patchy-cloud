@@ -14,6 +14,7 @@ import {
   type ImapSnapshot,
   imapSpecialUses
 } from "@patchy/api";
+import { DNS_NAME } from "@patchy/core";
 import { ContractLimits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
 import * as Context from "effect/Context";
@@ -42,11 +43,7 @@ const SecretCause = Schema.Redacted(Schema.Unknown, { disallowJsonEncode: true }
  * A mail server's name, as an admin types it: a DNS name with at least one dot, lowercased,
  * never an address. The certificate must name it.
  */
-export const Host = Schema.String.check(
-  Schema.isPattern(
-    /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/
-  )
-);
+export const Host = Schema.String.check(Schema.isPattern(DNS_NAME));
 /** A login name, often the whole address. No control characters. */
 export const Username = Schema.String.check(Schema.isPattern(/^[^\x00-\x1f\x7f]{1,320}$/));
 /** A password or app password. No NUL, CR or LF: IMAP can't carry them in a login. */

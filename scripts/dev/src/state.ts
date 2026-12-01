@@ -18,13 +18,34 @@ export const layout = (plan: Plan, path: Path.Path) => ({
   postgresDir: path.join(plan.stateDir, "postgres"),
   storageDir: path.join(plan.stateDir, "storage"),
   /** The mail servers `up` started on this machine, which the server reaches on loopback. */
-  mailboxes: path.join(plan.stateDir, "mailboxes.json")
+  mailboxes: path.join(plan.stateDir, "mailboxes.json"),
+  /** The fake model provider's own record of the requests it settled: see `FakeStart`. */
+  modelsRecord: path.join(plan.stateDir, "models.jsonl")
 });
+
+/**
+ * The fake model provider's own record, `models.jsonl` beside `dev.log`. Its first line names the
+ * supervisor that started the fake and where it listens; each line after is one request the fake
+ * settled (`FakeServed`). Each supervisor start writes it afresh, so a record whose first line
+ * names another supervisor is a stale one.
+ */
+export const FakeStart = Schema.Struct({ supervisor: Schema.Number, url: Schema.String });
+/** One request the fake settled, as its entry keeps it (`Fake.Entry`): never its content. */
+export const FakeServed = Schema.Struct({
+  at: Schema.Number,
+  path: Schema.String,
+  mode: Schema.String,
+  status: Schema.Union([Schema.Number, Schema.Literals(["dropped", "held"])]),
+  tag: Schema.optionalKey(Schema.String),
+  /** `Fake.keyMark` of the key it came with: which run's provider sent it. */
+  key: Schema.optionalKey(Schema.String),
+  answers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  offered: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String)))
+});
+export type FakeServed = typeof FakeServed.Type;
 
 /** Starts the supervisor's `[dev]` line in `dev.log` that says why it stopped. */
 export const FAILED = "error: ";
-/** What the supervisor's `[dev]` line naming its fake model provider starts with; `sideFake` reads it. */
-export const FAKE_PROVIDER = "fake model provider ";
 /** A `dev.log` line as the supervisor writes every service's: when, whose, what. */
 export const logLine = (at: string, service: string, line: string) =>
   `${at} [${service}] ${line}\n`;
@@ -35,20 +56,6 @@ export const logLine = (at: string, service: string, line: string) =>
  * another run's failure is never reported for this one. `start` prints it when
  * the supervisor exits before the server is healthy.
  */
-/**
- * The part of a `dev.log` the supervisor with `pid` wrote, from its start line to the next start,
- * or the last supervisor's when `pid` is unknown: the log is appended to across restarts.
- */
-export const sectionOf = (log: string, pid: number | undefined) => {
-  const start =
-    pid === undefined
-      ? log.lastIndexOf("[dev] supervisor pid=")
-      : log.lastIndexOf(`[dev] supervisor pid=${pid} `);
-  if (start === -1) return "";
-  const next = log.indexOf("[dev] supervisor pid=", start + 1);
-  return log.slice(start, next === -1 ? undefined : next);
-};
-
 export const failureOf = (log: string, pid: number) => {
   const start = log.lastIndexOf(`[dev] supervisor pid=${pid} `);
   if (start === -1) return undefined;

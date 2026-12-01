@@ -46,3 +46,11 @@ export const isPublicAddress = (address: string): boolean => {
     family === 6 && globalIpv6.check(address, "ipv6") && !privateAddresses.check(address, "ipv6")
   );
 };
+
+/**
+ * A host's name as a stranger may give it for Patchy to dial: a lowercase DNS name with at least
+ * one dot, every label 1 to 63 letters, digits or inner hyphens, the last starting with a letter,
+ * 253 characters at most. No trailing or leading dot, no empty label, never an IP address.
+ */
+export const DNS_NAME =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
