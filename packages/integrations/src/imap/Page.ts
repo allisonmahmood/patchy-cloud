@@ -178,6 +178,11 @@ export const connect: ConnectFrame.ConnectSpec = {
   }
 };
 
+/** Refusals a new password fixes, with the next step that offers one. */
+export const credentialNextSteps: ReadonlyMap<string, string> = new Map([
+  ["auth_failed", "Replace password…"]
+]);
+
 /** Refusals about the login, shown under the field they're about rather than atop the page. */
 export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map([
   ["imap_host_not_found", "host"],

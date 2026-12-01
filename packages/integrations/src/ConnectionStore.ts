@@ -621,7 +621,44 @@ export class RoleKindUnsupported extends Schema.TaggedError<RoleKindUnsupported>
 }
 export type ResolveError =
   ConnectionAccessDenied | ConnectionNotConnected | StaleGenerated | ConnectionStorageFailed;
+/** Something patches rely on a connection to reach, by a stable id, as Replace key compares it. */
+export const Reach = Schema.Struct({ id: Schema.String, name: Schema.String });
+export type Reach = typeof Reach.Type;
+
+/**
+ * A replacement whose discovery misses what the current snapshot reaches. The current credentials
+ * stay; `patches` are the live ones that declare the connection, and `confirmation` is the sealed
+ * value Replace anyway submits (`Replacement.ts`).
+ */
+export class ConnectionLosesReach extends Schema.TaggedError<ConnectionLosesReach>()(
+  "ConnectionLosesReach",
+  {
+    missing: Schema.Array(Reach),
+    patches: Schema.Array(Schema.String),
+    confirmation: Schema.Redacted(Schema.String, { disallowJsonEncode: true })
+  }
+) {
+  readonly code = "connection_loses_reach";
+  readonly status = 409;
+  override get message() {
+    return "The replacement would lose access, so nothing was replaced.";
+  }
+}
+
+export class InvalidReplacementConfirmation extends Schema.TaggedError<InvalidReplacementConfirmation>()(
+  "InvalidReplacementConfirmation",
+  { cause: Schema.optionalKey(Schema.Redacted(Schema.Defect(), { disallowJsonEncode: true })) }
+) {
+  readonly code = "invalid_replacement_confirmation";
+  readonly status = 422;
+  override get message() {
+    return "This confirmation is no longer valid. Enter the replacement again to check its access.";
+  }
+}
+
 export type ConnectionError =
+  | ConnectionLosesReach
+  | InvalidReplacementConfirmation
   | ConnectionAdministrationDenied
   | ConnectionAdministrationUnreadable
   | InvalidConnectionAudience
@@ -702,6 +739,8 @@ export interface ConnectInput {
   readonly description: string;
   readonly credentials: Redacted.Redacted<string>;
 }
+export type RotateInput = CredentialsInput | (Identity & { readonly confirmation: string });
+
 export interface CredentialsInput extends Identity {
   readonly credentials: Redacted.Redacted<string>;
 }
@@ -965,7 +1004,7 @@ export class ConnectionStore extends Context.Service<
      * New credentials for the same target. A Pidgeon connection takes a new key for the same inbox
      * (Replace key), or no key and the access patches have now (Change access).
      */
-    readonly rotate: (input: CredentialsInput) => Effect.Effect<Connection, ConnectionError>;
+    readonly rotate: (input: RotateInput) => Effect.Effect<Connection, ConnectionError>;
     readonly retarget: (input: CredentialsInput) => Effect.Effect<Connection, ConnectionError>;
     readonly refresh: (input: Identity) => Effect.Effect<Connection, ConnectionError>;
     readonly disconnect: (input: Identity) => Effect.Effect<Connection, ConnectionError>;

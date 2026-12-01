@@ -90,6 +90,13 @@ interface IntegrationPage {
   readonly removal?: (
     connection: ConnectionStore.Connection
   ) => { readonly href: string; readonly label: string } | undefined;
+  /**
+   * What an admin pastes to replace the credentials, as Replace anyway names it: "key", "token".
+   * Given where the definition declares `reaches`.
+   */
+  readonly credentialNoun?: string;
+  /** Refusal codes new credentials fix, by the label of the next step that replaces them. */
+  readonly credentialNextSteps?: ReadonlyMap<string, string>;
   /** Refusal codes about the credentials, by the field they are shown under. */
   readonly credentialRefusals: ReadonlyMap<string, View.Field>;
   /** A refusal's bold first line, by its code, where the integration gives one. */
@@ -274,6 +281,7 @@ const results = {
   connect: "Database connected and schema discovered.",
   test: "Connection tested successfully.",
   rotate: "Credentials replaced. The connection keeps its identity and what patches can read.",
+  "rotate-confirmed": "Credentials replaced.",
   retarget:
     "Pointed elsewhere and its schema discovered. Existing patches keep the schema they were published with.",
   access: "Access changed. Existing patches keep what they were published with until refreshed.",
@@ -835,6 +843,8 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
     readonly audience?: AudienceChoice;
     /** The live patches that save would cut off, to submit again past. */
     readonly cutOff?: ReadonlyArray<string>;
+    /** A replacement that would lose access, drawn as Replace anyway to submit again past. */
+    readonly loss?: ConnectionStore.ConnectionLosesReach;
   } = {}
 ) {
   if (action === "description")
@@ -907,23 +917,25 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
     connection: view,
     action,
     actions: page.actions,
-    ...(credentials === undefined
-      ? {}
-      : {
-          form: {
-            title: credentials.title(name),
-            consequence:
-              typeof credentials.consequence === "string"
-                ? credentials.consequence
-                : credentials.consequence(connection),
-            fields: credentials.fields(
-              form.submitted ?? credentials.initial?.(connection) ?? {},
-              notice
-            ),
-            ...(credentials.submit === undefined ? {} : { submit: credentials.submit }),
-            ...(credentials.outside === undefined ? {} : { outside: credentials.outside })
-          }
-        }),
+    ...(form.loss !== undefined
+      ? { loss: { refused: form.loss, credential: page.credentialNoun ?? "credentials" } }
+      : credentials === undefined
+        ? {}
+        : {
+            form: {
+              title: credentials.title(name),
+              consequence:
+                typeof credentials.consequence === "string"
+                  ? credentials.consequence
+                  : credentials.consequence(connection),
+              fields: credentials.fields(
+                form.submitted ?? credentials.initial?.(connection) ?? {},
+                notice
+              ),
+              ...(credentials.submit === undefined ? {} : { submit: credentials.submit }),
+              ...(credentials.outside === undefined ? {} : { outside: credentials.outside })
+            }
+          }),
     ...(page.consequences === undefined
       ? {}
       : { consequences: yield* consequencesOf(page.consequences, connection, action) }),
@@ -935,7 +947,7 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
   });
   const page_ = yield* connectionPage(viewer, id, "settings", undefined, {
     overlay,
-    status: notice?.status,
+    status: notice?.status ?? form.loss?.status,
     loaded
   });
   // GitHub's Reconnect and Change repositories sign in there first.
@@ -1205,19 +1217,19 @@ const act = Effect.fn("ConnectionPage.act")(function* (
         case "allow-guests":
           return yield* connectionPage(viewer, id, "settings", notice);
         default: {
-          // A key that stopped working, an Attio key that can write, or a password a mail server
-          // refused, is fixed by replacing it.
-          const replace =
-            notice.code === "pidgeon_key_stopped" ||
-            notice.code === "attio_key_unknown" ||
-            notice.code === "attio_write_scopes"
-              ? { next: { href: View.connectionPath(id, "rotate"), label: "Replace key…" } }
-              : notice.code === "auth_failed"
-                ? { next: { href: View.connectionPath(id, "rotate"), label: "Replace password…" } }
-                : notice.code === "github_installation_gone"
-                  ? { next: { href: View.connectionPath(id, "rotate"), label: "Reconnect…" } }
-                  : {};
-          return yield* connectionPage(viewer, id, "overview", { ...notice, ...replace });
+          // A refusal that new credentials fix offers the integration's way to replace them.
+          const loaded = yield* connectionView(viewer, id);
+          const label =
+            notice.code === undefined
+              ? undefined
+              : loaded.page.credentialNextSteps?.get(notice.code);
+          const next =
+            label === undefined
+              ? {}
+              : {
+                  next: { href: View.connectionPath(id, "rotate"), label }
+                };
+          return yield* connectionPage(viewer, id, "overview", { ...notice, ...next }, { loaded });
         }
       }
     });
@@ -1239,6 +1251,16 @@ const act = Effect.fn("ConnectionPage.act")(function* (
       yield* pageConnection(viewer, id);
     if (kind === "rotate" || kind === "retarget" || kind === "access") {
       const current = yield* pageConnection(viewer, id);
+      if (kind === "rotate" && form.confirmation !== undefined) {
+        if (typeof form.confirmation !== "string")
+          return yield* new ConnectionStore.InvalidReplacementConfirmation({});
+        yield* store.rotate({ ...input, confirmation: form.confirmation });
+        return {
+          title: "Integrations",
+          body: "",
+          redirect: `${View.connectionPath(id)}?result=rotate-confirmed`
+        } satisfies Page;
+      }
       // Replacing credentials keeps where they point; pointing elsewhere names it anew.
       const credentials = pages[current.integration].credentials(
         current.integration === "github" ? withTicks(submitted, form) : submitted,
@@ -1286,22 +1308,28 @@ const act = Effect.fn("ConnectionPage.act")(function* (
     return { title: "Integrations", body: "", redirect: `${settled}${done}` } satisfies Page;
   }).pipe(
     Effect.catch((error) =>
-      refused(
-        error._tag === "SchemaError"
-          ? incomplete
-          : error._tag === "ConnectionRetargetRequired"
-            ? // Credentials for another target belong to pointing elsewhere; say so where refused.
-              {
-                ...refusal(error),
-                next: {
-                  href: View.connectionPath(id, "retarget"),
-                  label: "Point it elsewhere instead"
-                }
-              }
-            : error._tag === "SqlError"
-              ? { message: "Company service unavailable.", code: "source_unavailable", status: 503 }
-              : refusal(error)
-      )
+      error._tag === "ConnectionLosesReach"
+        ? confirmationPage(viewer, id, "rotate", { loss: error })
+        : refused(
+            error._tag === "SchemaError"
+              ? incomplete
+              : error._tag === "ConnectionRetargetRequired"
+                ? // Credentials for another target belong to pointing elsewhere; say so where refused.
+                  {
+                    ...refusal(error),
+                    next: {
+                      href: View.connectionPath(id, "retarget"),
+                      label: "Point it elsewhere instead"
+                    }
+                  }
+                : error._tag === "SqlError"
+                  ? {
+                      message: "Company service unavailable.",
+                      code: "source_unavailable",
+                      status: 503
+                    }
+                  : refusal(error)
+          )
     )
   );
 });

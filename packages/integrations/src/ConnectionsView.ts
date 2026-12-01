@@ -42,7 +42,8 @@ import {
   tellPatchyHref
 } from "@patchy/core";
 import type { RuntimeLog } from "@patchy/runtime";
-import type { Usage } from "./ConnectionStore.js";
+import * as Redacted from "effect/Redacted";
+import type { ConnectionLosesReach, Usage } from "./ConnectionStore.js";
 import * as Fields from "./Fields.js";
 
 /**
@@ -1212,7 +1213,8 @@ export type Confirmation =
  * Replace key, Change project or Point elsewhere, Change access, Who can build with it, Pause and
  * Disconnect. Each has its own address and works without script; a refusal draws it again with
  * what was typed, never a secret. The integration supplies a credentials form's title, meaning
- * and fields.
+ * and fields. A replacement that would lose access draws Replace key's second look, Replace
+ * anyway, from its refusal.
  */
 export const renderDialog = (input: {
   readonly connection: Connection;
@@ -1233,6 +1235,12 @@ export const renderDialog = (input: {
   readonly consequences?: Partial<Record<"delete" | "disconnect", string>>;
   /** Where to remove what Disconnect leaves in the other system, such as a GitHub App's installation. */
   readonly removal?: { readonly href: string; readonly label: string };
+  /**
+   * Replace anyway, in Replace key's place: what the new credentials can't read and the patches
+   * that may rely on it, with the sealed confirmation that submits them again. `credential` is
+   * what the integration calls them: "key", "token".
+   */
+  readonly loss?: { readonly refused: ConnectionLosesReach; readonly credential: string };
   readonly notice?: Notice;
 }): string => {
   const { connection, action } = input;
@@ -1251,18 +1259,27 @@ export const renderDialog = (input: {
     body: `${input.form?.consequence === undefined ? "" : `<p class="prose">${escapeHtml(input.form.consequence)}</p>`}${input.form?.fields ?? ""}${input.form?.warning ?? refusal}`,
     foot: `${cancel(false)}${button(input.form?.submit ?? submit, { kind: "primary" })}`
   });
-  const affected =
-    connection.usedBy.length === 0
+  const patches = (lead: string, names: ReadonlyArray<string>) =>
+    names.length === 0
       ? `<p class="meta">No live patch declares it now.</p>`
-      : `<p>These patches lose access on their next call:</p>${rows(
-          connection.usedBy.map((patch) =>
-            row({ name: patch, href: `/patches/${encodeURIComponent(patch)}` })
-          ),
+      : `<p>${lead}</p>${rows(
+          names.map((patch) => row({ name: patch, href: `/patches/${encodeURIComponent(patch)}` })),
           true
         )}`;
+  const affected = patches("These patches lose access on their next call:", connection.usedBy);
+  const replaceAnyway = ({ refused, credential }: NonNullable<typeof input.loss>) => ({
+    title: `${input.actions.rotate} anyway?`,
+    body: `<input type="hidden" name="confirmation" value="${escapeAttribute(Redacted.value(refused.confirmation))}"><p class="prose">The new ${escapeHtml(credential)} can't read these, and patches that rely on them lose that access:</p>${rows(
+      refused.missing.map(({ name }) => row({ name })),
+      true
+    )}${patches("These patches may be affected:", refused.patches)}<p class="prose">Cancel keeps the current ${escapeHtml(credential)}.</p>${refusal}`,
+    foot: `${cancel(true)}${button("Replace anyway", { kind: "danger", pendingLabel: "Checking access…" })}`
+  });
   const page =
     action === "rotate"
-      ? credentials(`Test and ${input.actions.rotate.toLowerCase()}`)
+      ? input.loss === undefined
+        ? credentials(`Test and ${input.actions.rotate.toLowerCase()}`)
+        : replaceAnyway(input.loss)
       : action === "retarget"
         ? credentials(`Test and ${(input.actions.retarget ?? "point it elsewhere").toLowerCase()}`)
         : action === "access" || action === "audience"

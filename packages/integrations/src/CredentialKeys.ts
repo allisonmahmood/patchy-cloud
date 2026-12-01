@@ -60,11 +60,13 @@ export class CredentialKeys extends Context.Service<
   {
     readonly encrypt: (
       identity: Identity,
-      credentials: Redacted.Redacted<string>
+      credentials: Redacted.Redacted<string>,
+      purpose?: "replacement"
     ) => Effect.Effect<EncryptedCredentials, CredentialEncryptionFailed>;
     readonly decrypt: (
       identity: Identity,
-      encrypted: EncryptedCredentials
+      encrypted: EncryptedCredentials,
+      purpose?: "replacement"
     ) => Effect.Effect<Redacted.Redacted<string>, CredentialDecryptionFailed>;
   }
 >()("@patchy/integrations/CredentialKeys") {}
@@ -76,8 +78,14 @@ const isBase64 = Schema.is(
     Schema.isPattern(/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/)
   )
 );
-const associatedData = (identity: Identity, keyId: string) =>
-  JSON.stringify([identity.companyId, identity.id, identity.integration, keyId]);
+const associatedData = (identity: Identity, keyId: string, purpose?: "replacement") =>
+  JSON.stringify([
+    identity.companyId,
+    identity.id,
+    identity.integration,
+    keyId,
+    ...(purpose === undefined ? [] : [purpose])
+  ]);
 
 const parseKeys = Effect.fn("CredentialKeys.parseKeys")(function* (
   configuration: Redacted.Redacted<string>
@@ -110,9 +118,9 @@ export const makeFromKeys = Effect.fn("CredentialKeys.makeFromKeys")(function* (
   const cryptography = yield* Cryptography.Cryptography;
 
   const encrypt = Effect.fn("CredentialKeys.encrypt")(
-    (identity: Identity, credentials: Redacted.Redacted<string>) =>
+    (identity: Identity, credentials: Redacted.Redacted<string>, purpose?: "replacement") =>
       cryptography
-        .seal(activeKey, Redacted.value(credentials), associatedData(identity, activeId))
+        .seal(activeKey, Redacted.value(credentials), associatedData(identity, activeId, purpose))
         .pipe(
           Effect.map((sealed) => ({ keyId: activeId, credentials: sealed })),
           Effect.mapError(
@@ -123,7 +131,8 @@ export const makeFromKeys = Effect.fn("CredentialKeys.makeFromKeys")(function* (
 
   const decrypt = Effect.fn("CredentialKeys.decrypt")(function* (
     identity: Identity,
-    encrypted: EncryptedCredentials
+    encrypted: EncryptedCredentials,
+    purpose?: "replacement"
   ) {
     const key = keys.get(encrypted.keyId);
     if (
@@ -134,7 +143,7 @@ export const makeFromKeys = Effect.fn("CredentialKeys.makeFromKeys")(function* (
       return yield* new CredentialDecryptionFailed({});
     // Authentication failures deliberately do not retain crypto implementation diagnostics.
     return yield* cryptography
-      .open(key, encrypted.credentials, associatedData(identity, encrypted.keyId))
+      .open(key, encrypted.credentials, associatedData(identity, encrypted.keyId, purpose))
       .pipe(
         Effect.map(Redacted.make),
         Effect.catchTags({ OpenFailed: () => Effect.fail(new CredentialDecryptionFailed({})) })

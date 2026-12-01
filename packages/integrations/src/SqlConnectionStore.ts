@@ -78,6 +78,8 @@ import * as PostHogSource from "./posthog/Source.js";
 import * as PidgeonKeys from "./pidgeon/Keys.js";
 import * as PidgeonLedger from "./pidgeon/Ledger.js";
 import * as PidgeonSource from "./pidgeon/Source.js";
+import { attio as attioDefinition } from "./attio/index.js";
+import * as Replacement from "./Replacement.js";
 import * as AttioSource from "./attio/Source.js";
 import * as ImapSource from "./imap/Source.js";
 import * as GithubAccess from "./github/Access.js";
@@ -1102,14 +1104,25 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     /** Replace key: the new key's check and discovery, saved together or not at all. */
     const attioReplace = Effect.fn("ConnectionStore.attioReplace")(function* (
       input: CredentialsInput,
-      current: StoredAttio
+      current: StoredAttio,
+      confirmed?: Replacement.Confirmation
     ) {
-      const { self, snapshot } = yield* audited(
+      const { self, snapshot: discovered } = yield* audited(
         { ...input, integration: "attio" },
         "attio.discover",
         attio.inspect(input.credentials)
       );
       yield* sameWorkspace(current, self);
+      const previous = yield* snapshot(input.companyId, input.id, current.metadataRevision);
+      if (previous.integration !== "attio") return yield* new ConnectionChanged({});
+      yield* Replacement.check({
+        connection: current,
+        key: Redacted.value(input.credentials),
+        before: attioDefinition.reaches(previous.snapshot),
+        after: attioDefinition.reaches(discovered),
+        confirmed,
+        patches: liveOwners(input)
+      }).pipe(Effect.provideService(CredentialKeys.CredentialKeys, keys));
       const encrypted = yield* keys.encrypt(
         current,
         AttioSource.credentials({
@@ -1121,8 +1134,14 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
       return yield* sql.withTransaction(
         Effect.gen(function* () {
           yield* lock(input, current);
+          if (confirmed !== undefined) yield* Replacement.checkExpiry(confirmed);
           const revision = current.metadataRevision + 1;
-          yield* writeSnapshot(input, revision, { integration: "attio", snapshot }, now);
+          yield* writeSnapshot(
+            input,
+            revision,
+            { integration: "attio", snapshot: discovered },
+            now
+          );
           // A disconnected connection stays disconnected; the new key was checked read-only.
           const display = attioDisplay(self, AttioSource.keyHint(input.credentials));
           yield* sql`UPDATE connections SET metadata_revision = ${revision},
@@ -1923,8 +1942,21 @@ export const knowing = (known: ReadonlyArray<Models.Kind>) =>
     );
 
     const rotate = Effect.fn("ConnectionStore.rotate")(
-      function* (input: CredentialsInput) {
+      function* (input: ConnectionStore.RotateInput) {
         const current = yield* stored(input);
+        if ("confirmation" in input) {
+          if (current.integration !== "attio")
+            return yield* new ConnectionStore.InvalidReplacementConfirmation({});
+          const confirmed = yield* Replacement.open(current, input.confirmation).pipe(
+            Effect.provideService(CredentialKeys.CredentialKeys, keys)
+          );
+          const { companyId, userId, id } = input;
+          return yield* attioReplace(
+            { companyId, userId, id, credentials: Redacted.make(confirmed.key) },
+            current,
+            confirmed
+          );
+        }
         if (current.integration === "models") return yield* notFound(input);
         if (current.integration === "pidgeon") return yield* pidgeonChange(input, current);
         if (current.integration === "attio") return yield* attioReplace(input, current);

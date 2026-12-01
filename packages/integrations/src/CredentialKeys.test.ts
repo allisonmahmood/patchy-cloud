@@ -1,9 +1,11 @@
 import { assert, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import { NodeCryptography } from "@patchy/core";
 import * as CredentialKeys from "./CredentialKeys.js";
+import * as Replacement from "./Replacement.js";
 
 const oldKey = Buffer.alloc(32, 11).toString("base64");
 const newKey = Buffer.alloc(32, 29).toString("base64");
@@ -132,4 +134,33 @@ it.effect("rejects invalid keyrings before startup without exposing their conten
       .pipe(Effect.flip);
     assert.strictEqual(missing._tag, "ConfigError");
   })
+);
+
+it.effect("opens replacement confirmations only with the issuing instance's key material", () =>
+  Effect.gen(function* () {
+    const issuer = yield* CredentialKeys.makeFromKeys(Redacted.make(`current:${oldKey}`));
+    const other = yield* CredentialKeys.makeFromKeys(Redacted.make(`current:${newKey}`));
+    const payload = {
+      key: "replacement-token",
+      missing: ["list:one"],
+      expires: (yield* Clock.currentTimeMillis) + Replacement.lifetime,
+      credentialRevision: 1
+    };
+    const connection = { ...identity, credentialRevision: payload.credentialRevision };
+    const seal = yield* Replacement.seal(identity, payload).pipe(
+      Effect.provideService(CredentialKeys.CredentialKeys, issuer)
+    );
+    assert.deepEqual(
+      yield* Replacement.open(connection, Redacted.value(seal)).pipe(
+        Effect.provideService(CredentialKeys.CredentialKeys, issuer)
+      ),
+      payload
+    );
+    const refusal = yield* Replacement.open(connection, Redacted.value(seal)).pipe(
+      Effect.provideService(CredentialKeys.CredentialKeys, other),
+      Effect.flip
+    );
+    assert.strictEqual(refusal.code, "invalid_replacement_confirmation");
+    assert.isTrue(Redacted.isRedacted(refusal.cause));
+  }).pipe(Effect.provide(NodeCryptography.layer))
 );

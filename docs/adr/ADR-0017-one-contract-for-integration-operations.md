@@ -33,14 +33,14 @@ Dev reads use fixtures or opt in to the live machine-token door, with the releva
 
 ## Replace key
 
-Notion and Attio replacements must point at the same workspace. Compare discovery with the current snapshot and name missing data sources, objects or lists and the live declaring patches that might be affected. Replace anyway uses a short-lived seal bound to the connection and the missing IDs the admin confirmed. Rediscover on submit and ask again if more is missing. Cancel preserves the old key, and an expired seal requires entering the key again. Integrations without reach declarations keep their current replacement rule.
+Notion and Attio replacements must point at the same workspace. Compare discovery with the current snapshot and name missing data sources, objects or lists and the live declaring patches that might be affected. Replace anyway uses a short-lived seal bound to the connection, its credential revision, and the missing IDs the admin confirmed. Rediscover on submit and ask again if more is missing. Cancel preserves the old key, and an expired seal requires entering the key again. Integrations without reach declarations keep their current replacement rule.
 
 ## Considered options
 
 - An extra write check before dispatch, or fencing a downgrade between the access check and decryption, would create a second cutoff. The after-wait check defines the cutoff even when provider preflights take time.
 - A separate permission probe would duplicate the provider's decision. The actual request supplies the provider's refusal.
 - A request without the caller's deadline could outlast its action. Keep the gateway deadline and pass the remaining deadline to the send.
-- Binding Replace anyway to credential and metadata revisions adds bookkeeping. Rediscovery and comparison with the confirmed missing IDs cover changed reach.
+- A successful replacement advances the credential revision, which prevents another submit from saving the same confirmation again. Refresh can advance the metadata revision while a confirmation is open. Rediscovery compares with the latest snapshot before saving.
 
 ## Rollout
 

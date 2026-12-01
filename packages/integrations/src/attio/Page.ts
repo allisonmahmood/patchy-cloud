@@ -22,7 +22,13 @@ export const offer = { integration, line: "CRM records, lists and members" };
 export const logged =
   "Each call keeps the object or list it read and how many rows came back; filters, ids, values and records are never logged.";
 export const actions: View.Actions = { refresh: "Refresh workspace", rotate: "Replace key" };
+/** What an admin pastes to replace its credentials. */
+export const credentialNoun = "key";
 export const results = {
+  "rotate-confirmed": (connection: ConnectionStore.Connection) =>
+    connection.status === "connected"
+      ? "Key replaced. To restore access, grant it to the key in Attio and choose Refresh, or replace the key again."
+      : "Key replaced. The connection is still paused. To restore access, grant it to the key in Attio, then resume the connection and choose Refresh. You can also replace the key again.",
   connect: "Attio connected and its workspace discovered.",
   rotate: (connection: ConnectionStore.Connection) =>
     connection.status === "connected"
@@ -285,6 +291,12 @@ const required = [
 ];
 
 type Submitted = Readonly<Record<string, string | undefined>>;
+
+/** Refusals a new key fixes, with the next step that offers one. */
+export const credentialNextSteps: ReadonlyMap<string, string> = new Map([
+  ["attio_key_unknown", "Replace key…"],
+  ["attio_write_scopes", "Replace key…"]
+]);
 
 /** Refusals about the key, shown under its field rather than atop the page. */
 export const credentialRefusals: ReadonlyMap<string, View.Field> = new Map([

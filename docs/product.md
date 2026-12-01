@@ -1537,7 +1537,11 @@ protection work as for Postgres.
 **Lifecycle.** Test runs the check. Refresh runs the check and discovery, as
 the admin who asked. Replace key runs both for the new key and saves the key and
 snapshot together or not at all; it refuses a key for another workspace, since a
-connection never moves, and a paused connection stays paused. Pause and
+connection never moves, and a paused connection stays paused. If the new key
+would lose access to an object or list, Patchy shows what it would lose and which
+live patches may be affected. Cancel keeps the current key. Replace anyway
+checks the new key again and saves only if it would lose no additional access.
+Pause and
 Disconnect work as for PostHog; there is no retarget. A check at Test, Refresh or
 Resume that finds the stored key has gained a write scope pauses the connection
 exactly as Pause does, unless a newer key replaced it meanwhile, and the page says
