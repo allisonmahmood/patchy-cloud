@@ -310,6 +310,43 @@ it.layer(tier1)("Pidgeon from a tier 2 action's callbacks", (it) => {
         const seen = yield* everything(logs);
         assert.isAbove(seen.rows, 5);
         assert.notInclude(seen.text, SENTINEL);
+
+        const callReadOnly = yield* RuntimeTest.page(built, patchId, versionId, true);
+        for (const [op, handler] of Object.entries(built)) {
+          const writing = op === "pidgeon.write";
+          assert.include(handler, {
+            kind: "integration",
+            access: writing ? "write" : "read",
+            argsLimitId: "runtime.pidgeon.bytes"
+          });
+          const before = requests.length;
+          const reply = yield* Effect.promise(() =>
+            callReadOnly(
+              op,
+              writing
+                ? {
+                    connection: "support",
+                    operation: "messages.reply",
+                    input: {
+                      id: mail.messageId,
+                      text: "Must not send",
+                      idempotencyKey: "read-only-draft"
+                    }
+                  }
+                : { connection: "support", operation: "threads.list", input: {} }
+            )
+          );
+          if (writing) {
+            assert.deepInclude(reply, {
+              ok: false,
+              code: "access_denied",
+              error: "A read-only action cannot write."
+            });
+          } else {
+            assert.property(reply, "threads");
+          }
+          assert.strictEqual(requests.length, before + (writing ? 0 : 1));
+        }
       }).pipe(
         Effect.provide(
           Logger.layer([Logger.make((event) => void logs.push(JSON.stringify(event.message)))], {

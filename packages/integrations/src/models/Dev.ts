@@ -74,6 +74,8 @@ export const handlers = Effect.fn("ModelsDev.handlers")(function* (instance: Dev
     ) => DevModelCall
   ): Runtime.JsonHandler => ({
     kind: "integration",
+    access: "read",
+    argsLimitId: "models.ingress.bytes",
     fence: "action",
     resource: () => null,
     run: (raw) =>

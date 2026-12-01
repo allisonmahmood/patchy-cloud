@@ -1,12 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Buffer counts UTF-8 bytes without allocating another encoded body.
 import { Buffer } from "node:buffer";
-import {
-  FilePutUpload,
-  limitRefusal,
-  runtimeBodyLimitId,
-  type HandlerKind,
-  type RuntimeFailure
-} from "@patchy/api";
+import { FilePutUpload, limitRefusal, type HandlerKind, type RuntimeFailure } from "@patchy/api";
 import * as GuestProtocol from "@patchy/api/guest";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Cryptography } from "@patchy/core";
@@ -79,50 +73,13 @@ const actionFile: Readonly<Record<string, true>> = {
   "files.delete": true,
   "files.inspectUpload": true
 };
-const connections: Readonly<Record<string, true>> = {
-  "postgres.list": true,
-  "postgres.get": true,
-  "postgres.getMany": true,
-  "postgres.query": true,
-  "posthog.query": true,
-  "pidgeon.read": true,
-  "pidgeon.write": true,
-  "attio.listRecords": true,
-  "attio.getRecord": true,
-  "attio.getManyRecords": true,
-  "attio.listEntries": true,
-  "attio.getEntry": true,
-  "attio.listMembers": true,
-  "imap.listFolders": true,
-  "imap.folderStatus": true,
-  "imap.scanMessages": true,
-  "imap.listMessages": true,
-  "imap.searchMessages": true,
-  "imap.getMessages": true,
-  "imap.stageAttachment": true,
-  "github.listRepos": true,
-  "github.getRepo": true,
-  "github.listWorkflows": true,
-  "github.listRuns": true,
-  "github.getRun": true,
-  "github.listJobs": true,
-  "github.getJobLog": true,
-  "github.listChecks": true,
-  "github.listPulls": true,
-  "github.getPull": true,
-  "github.listPullFiles": true,
-  "github.listPullReviews": true,
-  // A model call is an action's alone, read-only ones included: it writes nothing.
-  "models.decide": true,
-  "models.generate": true
-};
 const isModelCall = (op: unknown) => op === "models.decide" || op === "models.generate";
 /** A model call's refusal given before its handler ran: nothing was sent. */
 const unsent = (reply: GuestProtocol.CallbackReply): GuestProtocol.CallbackReply =>
   reply.ok || reply.source !== "patchy" || (reply.details !== undefined && "sent" in reply.details)
     ? reply
     : { ...reply, details: { ...reply.details, sent: false } };
-const allowed = (kind: HandlerKind, op: string) =>
+const allowed = (kind: HandlerKind, op: string, integration: boolean) =>
   op === "log" ||
   Object.hasOwn(readTable, op) ||
   Object.hasOwn(members, op) ||
@@ -132,32 +89,25 @@ const allowed = (kind: HandlerKind, op: string) =>
     (op === "server.call" ||
       op === "shared.files.get" ||
       Object.hasOwn(actionFile, op) ||
-      Object.hasOwn(connections, op)));
+      integration));
+type IntegrationHandler = Extract<Runtime.Handler, { kind: "integration" }>;
 /** What a read-only action may not do; everything else an action may stays open to it. */
-const writes = (op: string) =>
+const writes = (op: string, integrationHandler: IntegrationHandler | undefined) =>
   Object.hasOwn(writeTable, op) ||
   op === "files.put" ||
   op === "files.delete" ||
-  op === "pidgeon.write";
-const viewerAuthority = (op: string) =>
+  integrationHandler?.access === "write";
+const viewerAuthority = (op: string, integration: boolean) =>
   Object.hasOwn(shared, op) ||
   op === "shared.files.get" ||
   Object.hasOwn(members, op) ||
-  Object.hasOwn(connections, op);
+  integration;
 const refused = (
   code: "access_denied" | "invalid_request" | "source_unavailable",
   error: string
 ): RuntimeFailure => ({ ok: false, source: "patchy", code, error });
 const bounded = (
-  id:
-    | "tier2.callbacks.fileBytes"
-    | "tier2.log.bytes"
-    | "runtime.postgres.bytes"
-    | "runtime.posthog.bytes"
-    | "runtime.pidgeon.bytes"
-    | "runtime.attio.bytes"
-    | "runtime.imap.bytes"
-    | "runtime.github.bytes",
+  id: IntegrationHandler["argsLimitId"] | "tier2.callbacks.fileBytes" | "tier2.log.bytes",
   value: number
 ): RuntimeFailure => ({
   ok: false,
@@ -242,13 +192,6 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
     logBytes: ContractLimits.get("tier2.log.bytes"),
     mutationDeadline: ContractLimits.get("runtime.mutation.deadline"),
     integrationDeadline: ContractLimits.get("integration.deadline"),
-    postgresBytes: ContractLimits.get("runtime.postgres.bytes"),
-    posthogBytes: ContractLimits.get("runtime.posthog.bytes"),
-    pidgeonBytes: ContractLimits.get("runtime.pidgeon.bytes"),
-    attioBytes: ContractLimits.get("runtime.attio.bytes"),
-    imapBytes: ContractLimits.get("runtime.imap.bytes"),
-    githubBytes: ContractLimits.get("runtime.github.bytes"),
-    modelIngress: ContractLimits.get("models.ingress.bytes"),
     modelsInFlight: ContractLimits.get("models.calls.inFlight"),
     modelCalls: ContractLimits.get("models.calls.perAction"),
     modelCutoff: ContractLimits.get("models.cutoff")
@@ -369,7 +312,8 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         }
       }
     }
-    if (request.op === "log" || request.op === "server.call" || Object.hasOwn(handlers, request.op))
+    const operation = Object.hasOwn(handlers, request.op) ? handlers[request.op] : undefined;
+    if (request.op === "log" || request.op === "server.call" || operation !== undefined)
       capability.counters.operations.add(request.op);
     if (request.body !== undefined)
       capability.counters.peakFileBytes = Math.max(
@@ -386,31 +330,40 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
       stored: !modelCall
     });
     if (bytesRefusal !== undefined) return modelCall ? remember(bytesRefusal, 429) : bytesRefusal;
-    if (!allowed(capability.kind, request.op))
+    const integrationHandler = operation?.kind === "integration" ? operation : undefined;
+    // An integration read changes nothing the action's outcome depends on. Staging an attachment
+    // reads from IMAP but creates a temporary Patchy upload, so it is tracked as an effect.
+    const untrackedRead =
+      integrationHandler?.access === "read" &&
+      integrationHandler.tracksEffect !== true &&
+      !modelCall;
+    // Model handlers are omitted while Models is off. Keep their existing missing-handler reply.
+    if (!allowed(capability.kind, request.op, integrationHandler !== undefined || modelCall))
       return remember(
         refused("access_denied", "The handler kind cannot use this callback operation."),
         403
       );
-    if (capability.readOnly && writes(request.op))
+    if (capability.readOnly && writes(request.op, integrationHandler))
       return remember(refused("access_denied", "A read-only action cannot write."), 403);
-    const operation = Object.hasOwn(handlers, request.op) ? handlers[request.op] : undefined;
-    if (request.op !== "log" && request.op !== "server.call" && operation === undefined)
+    if (
+      (modelCall && integrationHandler === undefined) ||
+      (request.op !== "log" && request.op !== "server.call" && operation === undefined)
+    )
       return remember(refused("invalid_request", "Unknown callback operation."), 400);
-    if (operation?.kind === "integration") integration = request.op;
+    if (integrationHandler !== undefined) integration = request.op;
     if (capability.kind === "query" && operation?.transport !== undefined)
       return remember(refused("access_denied", "Queries cannot transfer file bytes."), 403);
     // A model call's own bounds, before anything is queued for it: its arguments and the
     // action's attempts across every role alias, refused ones included. The four it may have
     // running are a place its work takes as it is handed off, below. The patch's client holds the
     // rest, so a refusal here means a client past its contract.
-    const model = isModelCall(request.op);
     // A model call from an execution task must carry the task's mark for it. One that arrives
     // without came through a task of an older release, whose proxy holds no model permit and whose
     // loader can't read every reply a model call gets, so it is refused in words that loader reads,
     // nothing sent; the task is replaced as Patchy updates. A mark naming another operation is a
     // fault in the task.
-    if (wire !== undefined && wire.modelCall !== (model ? request.op : undefined))
-      return model && wire.modelCall === undefined
+    if (wire !== undefined && wire.modelCall !== (modelCall ? request.op : undefined))
+      return modelCall && wire.modelCall === undefined
         ? remember(
             {
               ok: false,
@@ -423,49 +376,26 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             503
           )
         : remember(refused("invalid_request", "Malformed callback."), 400);
-    if (model) {
-      if (
-        Buffer.byteLength(encodeJson({ op: request.op, args: request.args })) > limits.modelIngress
-      )
+    if (integrationHandler !== undefined) {
+      const { argsLimitId } = integrationHandler;
+      const maxBytes = yield* ContractLimits.get(argsLimitId);
+      if (Buffer.byteLength(encodeJson({ op: request.op, args: request.args })) > maxBytes)
         return remember(
-          {
-            ok: false,
-            source: "patchy",
-            error: "The model call exceeds models.ingress.bytes, so nothing was sent.",
-            ...limitRefusal("models.ingress.bytes", limits.modelIngress),
-            details: { sent: false }
-          },
+          modelCall
+            ? {
+                ok: false,
+                source: "patchy",
+                error: "The model call exceeds models.ingress.bytes, so nothing was sent.",
+                ...limitRefusal(argsLimitId, maxBytes),
+                details: { sent: false }
+              }
+            : bounded(argsLimitId, maxBytes),
           413
         );
-      // A call from an execution task was counted as the listener admitted it; one from in
-      // process is counted here.
-      if (wire === undefined && countAttempt(capability)) return remember(attemptsRefusal(), 429);
     }
-    // Integration arguments keep the caps they have on tier 1; nothing past them is sent.
-    const argsLimitId = runtimeBodyLimitId(request.op);
-    if (
-      argsLimitId === "runtime.postgres.bytes" ||
-      argsLimitId === "runtime.posthog.bytes" ||
-      argsLimitId === "runtime.pidgeon.bytes" ||
-      argsLimitId === "runtime.attio.bytes" ||
-      argsLimitId === "runtime.imap.bytes" ||
-      argsLimitId === "runtime.github.bytes"
-    ) {
-      const maxBytes =
-        argsLimitId === "runtime.postgres.bytes"
-          ? limits.postgresBytes
-          : argsLimitId === "runtime.posthog.bytes"
-            ? limits.posthogBytes
-            : argsLimitId === "runtime.pidgeon.bytes"
-              ? limits.pidgeonBytes
-              : argsLimitId === "runtime.attio.bytes"
-                ? limits.attioBytes
-                : argsLimitId === "runtime.imap.bytes"
-                  ? limits.imapBytes
-                  : limits.githubBytes;
-      if (Buffer.byteLength(encodeJson({ op: request.op, args: request.args })) > maxBytes)
-        return remember(bounded(argsLimitId, maxBytes), 413);
-    }
+    // The listener counts wire calls at admission. Count in-process calls here.
+    if (modelCall && wire === undefined && countAttempt(capability))
+      return remember(attemptsRefusal(), 429);
     const run = Effect.gen(function* (): Effect.fn.Return<
       GuestProtocol.CallbackReply,
       Runtime.RuntimeError | InvocationCapabilities.CapabilityRefused
@@ -493,13 +423,8 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         return { ok: true, value: null };
       }
       const handler = operation!;
-      // An effect the action's outcome depends on: a write, or an integration call that may
-      // change what it reaches, interrupted, leaves the action's outcome unknown. A model call
-      // changes nothing in Patchy or the company's systems; how it ended, and whether it was sent
-      // and may be charged, is its own, on its attempt record and journal row. Left open when its
-      // action ends, it is closed with the action and leaves the action's outcome as it was.
       const perform = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-        handler.kind === "read" || capability.kind === "mutation" || modelCall
+        handler.kind === "read" || capability.kind === "mutation" || modelCall || untrackedRead
           ? effect
           : capabilities.performEffect(capability, effect);
       const now = yield* Clock.currentTimeMillis;
@@ -517,9 +442,8 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
       );
       // A model call's dispatch, which its source marks as the request reaches the transport.
       const dispatch: NonNullable<Binding.Binding["Service"]["modelDispatch"]> = { sent: false };
-      const effectivePrincipal = viewerAuthority(request.op)
-        ? capability.binding.identity!.user.id
-        : "patch";
+      const requiresViewer = viewerAuthority(request.op, integrationHandler !== undefined);
+      const effectivePrincipal = requiresViewer ? capability.binding.identity!.user.id : "patch";
       let binding = Binding.Binding.of({
         ...capability.binding,
         effectivePrincipal,
@@ -544,7 +468,7 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
         GuestProtocol.CallbackReply,
         Runtime.RuntimeError | InvocationCapabilities.CapabilityRefused
       > {
-        if (viewerAuthority(request.op)) {
+        if (requiresViewer) {
           // A model call's door is asked within its cut-off, as the rest of the call is: what is
           // left is measured as the door is entered, and nothing is left refuses at once.
           const cutoff = () =>
@@ -688,9 +612,12 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
             Exit.isFailure(result) &&
             Cause.hasInterrupts(result.cause) &&
             (yield* Effect.result(capabilities.resolve(token, attempt)))._tag === "Failure";
+          // An untracked read that failed, however it ended, changed nothing. Staging that was
+          // cut off may have created its upload, as a write may have landed.
           const uncertain =
             lost ||
-            (!unsent &&
+            (!untrackedRead &&
+              !unsent &&
               Exit.isFailure(result) &&
               (Cause.hasInterrupts(result.cause) ||
                 Cause.hasDies(result.cause) ||
@@ -791,20 +718,24 @@ export const make = Effect.fn("CallbackGateway.make")(function* (
       capabilities.execute(
         capability,
         operationRun,
-        !model
-          ? undefined
-          : place !== undefined
-            ? { take: place.handOff, give: place.give }
-            : {
-                take: () => {
-                  if (capability.counters.modelsInFlight >= limits.modelsInFlight) return false;
-                  capability.counters.modelsInFlight++;
-                  return true;
-                },
-                give: () => {
-                  capability.counters.modelsInFlight--;
-                }
-              }
+        !modelCall
+          ? { untracked: untrackedRead }
+          : {
+              hold:
+                place !== undefined
+                  ? { take: place.handOff, give: place.give }
+                  : {
+                      take: () => {
+                        if (capability.counters.modelsInFlight >= limits.modelsInFlight)
+                          return false;
+                        capability.counters.modelsInFlight++;
+                        return true;
+                      },
+                      give: () => {
+                        capability.counters.modelsInFlight--;
+                      }
+                    }
+            }
       )
     );
     let reply: GuestProtocol.CallbackReply;

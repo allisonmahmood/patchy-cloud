@@ -9,8 +9,10 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as Binding from "./Binding.js";
 import * as CallbackGateway from "./CallbackGateway.js";
+import * as FileStaging from "./FileStaging.js";
 import * as InvocationCapabilities from "./InvocationCapabilities.js";
 import * as Runtime from "./Runtime.js";
 import * as RuntimeLog from "./RuntimeLog.js";
@@ -88,7 +90,46 @@ it.layer(
       }).pipe(Effect.scoped)
   );
 
-  it.effect("a read-only action keeps its reads and is refused every table and file write", () =>
+  it.effect("keeps exact replies for unknown, unavailable and disallowed operations", () =>
+    Effect.gen(function* () {
+      const capabilities = yield* InvocationCapabilities.make;
+      const gateway = yield* CallbackGateway.make({
+        "example.read": {
+          kind: "integration",
+          access: "read",
+          argsLimitId: "runtime.postgres.bytes",
+          run: () => Effect.die("Disallowed integration must not execute.")
+        }
+      }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
+      const denied = {
+        ok: false,
+        source: "patchy",
+        code: "access_denied",
+        error: "The handler kind cannot use this callback operation."
+      } as const;
+      for (const [kind, op] of [
+        ["action", "not.an.operation"],
+        ["mutation", "example.read"],
+        ["query", "example.read"]
+      ] as const) {
+        const { token, attempt } = yield* Fixtures.issue(capabilities, { kind });
+        assert.deepStrictEqual(yield* gateway.callback(token, attempt, { op, args: {} }), denied);
+      }
+      const { token, attempt } = yield* Fixtures.issue(capabilities, { kind: "action" });
+      assert.deepStrictEqual(
+        yield* gateway.callback(token, attempt, { op: "models.generate", args: {} }),
+        {
+          ok: false,
+          source: "patchy",
+          code: "invalid_request",
+          error: "Unknown callback operation.",
+          details: { sent: false }
+        }
+      );
+    }).pipe(Effect.scoped)
+  );
+
+  it.effect("a read-only action can read and is refused writes", () =>
     Effect.gen(function* () {
       const capabilities = yield* InvocationCapabilities.make;
       const ran: Array<string> = [];
@@ -107,8 +148,7 @@ it.layer(
         "shared.list",
         "files.list",
         "files.stat",
-        "postgres.query",
-        "posthog.query"
+        "example.read"
       ];
       const writes = [
         "tables.insert",
@@ -118,8 +158,24 @@ it.layer(
         "files.delete"
       ];
       const gateway = yield* CallbackGateway.make({
-        ...Object.fromEntries(reads.map((op) => [op, { kind: "read", run: record(op) }])),
+        ...Object.fromEntries(
+          reads
+            .filter((op) => op !== "example.read")
+            .map((op) => [op, { kind: "read", run: record(op) }])
+        ),
         ...Object.fromEntries(writes.map((op) => [op, { kind: "mutation", run: record(op) }])),
+        "example.read": {
+          kind: "integration",
+          access: "read",
+          argsLimitId: "runtime.postgres.bytes",
+          run: record("example.read")
+        },
+        "example.write": {
+          kind: "integration",
+          access: "write",
+          argsLimitId: "runtime.postgres.bytes",
+          run: record("example.write")
+        },
         "files.get": {
           kind: "read",
           transport: "bytes-get",
@@ -137,7 +193,7 @@ it.layer(
       }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
       const readOnly = yield* Fixtures.issue(capabilities, { kind: "action", readOnly: true });
       assert.isTrue(readOnly.readOnly);
-      for (const op of [...writes, "files.put"])
+      for (const op of [...writes, "files.put", "example.write"])
         assert.deepInclude(
           yield* gateway.callback(readOnly.token, readOnly.attempt, {
             op,
@@ -149,12 +205,12 @@ it.layer(
           { ok: false, code: "access_denied", error: "A read-only action cannot write." }
         );
       assert.deepStrictEqual(ran, []);
-      for (const op of [...reads, "files.get"])
+      for (const op of [...reads, "example.read", "files.get"])
         assert.isTrue(
           (yield* gateway.callback(readOnly.token, readOnly.attempt, { op, args: {} })).ok,
           op
         );
-      assert.deepStrictEqual(ran, [...reads, "files.get"]);
+      assert.deepStrictEqual(ran, [...reads, "example.read", "files.get"]);
       // The same writes stay open to an ordinary action.
       const action = yield* Fixtures.issue(capabilities, { kind: "action" });
       assert.isFalse(action.readOnly);
@@ -679,36 +735,153 @@ it.layer(
       )
   );
 
-  it.effect("a fenced integration records an unknown outcome rather than a confirmed failure", () =>
+  it.effect(
+    "a fenced integration read records failure; fenced staging stays tracked and records unknown",
+    () =>
+      Effect.gen(function* () {
+        const capabilities = yield* InvocationCapabilities.make;
+        const log = yield* RuntimeLog.RuntimeLog;
+        const uploads: Array<string> = [];
+        // Host staging as Files does it, reduced to the uploads it created.
+        const staging = FileStaging.FileStaging.of({
+          admits: () => Effect.void,
+          stage: (binding, bytes, contentType) =>
+            Effect.sync(() => {
+              uploads.push(binding.correlationId);
+              return {
+                upload: { token: `upload-${uploads.length}`, size: bytes.byteLength, contentType },
+                sha256: "0".repeat(64)
+              };
+            })
+        });
+        for (const [op, argsLimitId, tracksEffect] of [
+          ["postgres.query", "runtime.postgres.bytes", false],
+          ["imap.stageAttachment", "runtime.imap.bytes", true]
+        ] as const) {
+          const started = yield* Deferred.make<string>();
+          const journaled = yield* Deferred.make<void>();
+          const gateway = yield* CallbackGateway.make({
+            [op]: {
+              kind: "integration",
+              access: "read",
+              argsLimitId,
+              ...(tracksEffect ? { tracksEffect: true } : {}),
+              run: () =>
+                Effect.gen(function* () {
+                  const binding = yield* Binding.Binding;
+                  // Staging's effect has really started: its upload exists before the fence.
+                  if (tracksEffect) yield* staging.stage(binding, new Uint8Array(3), "text/plain");
+                  yield* Deferred.succeed(started, binding.correlationId);
+                  return yield* Effect.never;
+                })
+            }
+          }).pipe(
+            Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+            Effect.provideService(RuntimeLog.RuntimeLog, {
+              ...log,
+              finish: (input) =>
+                log.finish(input).pipe(Effect.ensuring(Deferred.succeed(journaled, undefined)))
+            })
+          );
+          const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+          const callback = yield* gateway
+            .callback(capability.token, capability.attempt, {
+              op,
+              args: {}
+            })
+            .pipe(Effect.forkChild);
+          const correlationId = yield* Deferred.await(started);
+          assert.deepStrictEqual(uploads, tracksEffect ? [correlationId] : []);
+          assert.strictEqual(
+            yield* capabilities.settle(capability.token, "deadline"),
+            !tracksEffect
+          );
+          assert.include(yield* Fiber.join(callback), { ok: false, code: "access_denied" });
+          // Settling awaits only the tracked staging call, so wait for the read's journal.
+          yield* Deferred.await(journaled);
+          // Staging cut off after it started may have created its upload.
+          assert.include(
+            yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }),
+            tracksEffect
+              ? { outcome: "unknown", outcomeCode: "unknown_outcome" }
+              : { outcome: "failure", outcomeCode: "source_unavailable" },
+            op
+          );
+        }
+      }).pipe(Effect.scoped)
+  );
+
+  it.effect(
+    "a failed integration read keeps its reply and records failure, however it failed",
+    () =>
+      Effect.gen(function* () {
+        const capabilities = yield* InvocationCapabilities.make;
+        const log = yield* RuntimeLog.RuntimeLog;
+        const timeout = new Runtime.Timeout({ deadlineMs: 1, limitId: "integration.deadline" });
+        for (const [failure, outcomeCode] of [
+          [Effect.fail(timeout), "timeout"],
+          [
+            Effect.fail(new Runtime.UnknownOutcome({ cause: "lost", correlationId: "read" })),
+            "unknown_outcome"
+          ],
+          [Effect.die("The read broke."), "source_unavailable"]
+        ] as const) {
+          let correlationId = "";
+          const gateway = yield* CallbackGateway.make({
+            "example.read": {
+              kind: "integration",
+              access: "read",
+              argsLimitId: "runtime.postgres.bytes",
+              run: () =>
+                Effect.gen(function* () {
+                  correlationId = (yield* Binding.Binding).correlationId;
+                  return yield* failure;
+                })
+            }
+          }).pipe(
+            Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities)
+          );
+          const { token, attempt } = yield* Fixtures.issue(capabilities, { kind: "action" });
+          const reply = yield* gateway.callback(token, attempt, { op: "example.read", args: {} });
+          if (outcomeCode === "timeout") assert.deepInclude(reply, Runtime.toFailure(timeout));
+          assert.deepInclude(
+            yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }),
+            { outcome: "failure", outcomeCode },
+            outcomeCode
+          );
+        }
+      }).pipe(Effect.scoped)
+  );
+
+  it.effect("a stalled read journal leaves its action settled; a write's does not", () =>
     Effect.gen(function* () {
       const capabilities = yield* InvocationCapabilities.make;
       const log = yield* RuntimeLog.RuntimeLog;
-      const started = yield* Deferred.make<string>();
-      const gateway = yield* CallbackGateway.make({
-        "postgres.query": {
-          kind: "integration",
-          run: () =>
-            Effect.gen(function* () {
-              const binding = yield* Binding.Binding;
-              yield* Deferred.succeed(started, binding.correlationId);
-              return yield* Effect.never;
-            })
-        }
-      }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
-      const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
-      const callback = yield* gateway
-        .callback(capability.token, capability.attempt, {
-          op: "postgres.query",
-          args: {}
-        })
-        .pipe(Effect.forkChild);
-      const correlationId = yield* Deferred.await(started);
-      assert.isFalse(yield* capabilities.settle(capability.token, "deadline"));
-      assert.include(yield* Fiber.join(callback), { ok: false, code: "access_denied" });
-      assert.include(yield* log.find({ companyId: Fixtures.identity.company.id, correlationId }), {
-        outcome: "unknown",
-        outcomeCode: "unknown_outcome"
-      });
+      for (const access of ["read", "write"] as const) {
+        const ran = yield* Deferred.make<void>();
+        const gateway = yield* CallbackGateway.make({
+          "example.call": {
+            kind: "integration",
+            access,
+            argsLimitId: "runtime.postgres.bytes",
+            run: () => Deferred.succeed(ran, undefined)
+          }
+        }).pipe(
+          Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities),
+          Effect.provideService(RuntimeLog.RuntimeLog, { ...log, finish: () => Effect.never })
+        );
+        const { token, attempt } = yield* Fixtures.issue(capabilities, { kind: "action" });
+        const callback = yield* gateway
+          .callback(token, attempt, { op: "example.call", args: {} })
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(ran);
+        const settling = yield* capabilities.settle(token, "returned", 5).pipe(Effect.forkChild);
+        yield* TestClock.adjust(5);
+        assert.strictEqual(yield* Fiber.join(settling), access === "read", access);
+        yield* Fiber.join(callback);
+        // The callback's own cleanup bound ends its wait for the journal.
+        yield* TestClock.adjust(60_000);
+      }
     }).pipe(Effect.scoped)
   );
 
@@ -737,6 +910,8 @@ it.layer(
         },
         "postgres.query": {
           kind: "integration",
+          access: "read",
+          argsLimitId: "runtime.postgres.bytes",
           connectionId: () => "integration-order",
           run: () => Effect.die("A refused viewer must not execute an integration")
         }
@@ -810,6 +985,8 @@ it.layer(
       const gateway = yield* CallbackGateway.make({
         "postgres.query": {
           kind: "integration",
+          access: "read",
+          argsLimitId: "runtime.postgres.bytes",
           run: () =>
             Effect.sync(() => {
               runs++;
@@ -851,6 +1028,8 @@ it.layer(
         const gateway = yield* CallbackGateway.make({
           "posthog.query": {
             kind: "integration",
+            access: "read",
+            argsLimitId: "runtime.posthog.bytes",
             connectionId: () => "posthog-connection",
             resource: () => "dailyVisits",
             run: () =>
@@ -916,6 +1095,8 @@ it.layer(
         const ran: Array<string> = [];
         const handler = (op: string): Runtime.JsonHandler => ({
           kind: "integration",
+          access: op === "pidgeon.write" ? "write" : "read",
+          argsLimitId: "runtime.pidgeon.bytes",
           connectionId: () => "pidgeon-connection",
           run: () =>
             Effect.sync(() => {
@@ -989,6 +1170,8 @@ it.layer(
             op,
             {
               kind: "integration",
+              access: "read",
+              argsLimitId: "runtime.attio.bytes",
               connectionId: () => "attio-connection",
               run: () =>
                 Effect.sync(() => {
@@ -1045,6 +1228,8 @@ it.layer(
         let held = 0;
         const handler = (op: string): Runtime.JsonHandler => ({
           kind: "integration",
+          access: "read",
+          argsLimitId: "models.ingress.bytes",
           fence: "action",
           connectionId: () => "role",
           run: () =>
@@ -1149,6 +1334,8 @@ it.layer(
         const gateway = yield* CallbackGateway.make({
           "models.generate": {
             kind: "integration",
+            access: "read",
+            argsLimitId: "models.ingress.bytes",
             fence: "action",
             connectionId: () => "role",
             run: () =>
@@ -1190,6 +1377,8 @@ it.layer(
         const gateway = yield* CallbackGateway.make({
           "models.generate": {
             kind: "integration",
+            access: "read",
+            argsLimitId: "models.ingress.bytes",
             fence: "action",
             connectionId: () => "role",
             run: () =>
@@ -1238,6 +1427,8 @@ it.layer(
         const gateway = yield* CallbackGateway.make({
           "models.generate": {
             kind: "integration",
+            access: "read",
+            argsLimitId: "models.ingress.bytes",
             fence: "action",
             connectionId: () => "role",
             run: () => Effect.die("A fenced model call must not reach its handler.")
@@ -1263,6 +1454,8 @@ it.layer(
       const gateway = yield* CallbackGateway.make({
         "models.generate": {
           kind: "integration",
+          access: "read",
+          argsLimitId: "models.ingress.bytes",
           fence: "action",
           connectionId: () => "role",
           run: () =>
@@ -1319,6 +1512,8 @@ it.layer(
             op,
             {
               kind: "integration",
+              access: "read",
+              argsLimitId: "runtime.imap.bytes",
               connectionId: () => "imap-connection",
               run: () =>
                 Effect.sync(() => {

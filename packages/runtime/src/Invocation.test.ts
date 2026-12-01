@@ -1193,6 +1193,8 @@ it.layer(services)("Invocation", (it) => {
         const gateway = yield* CallbackGateway.make({
           "models.generate": {
             kind: "integration",
+            access: "read",
+            argsLimitId: "models.ingress.bytes",
             fence: "action",
             connectionId: () => "role",
             run: () =>

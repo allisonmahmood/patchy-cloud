@@ -1179,11 +1179,25 @@ export const makeHandlers = Effect.gen(function* () {
     );
   return {
     "pidgeon.read": Runtime.handler(
-      { kind: "integration", ...readOperation, ...recorded, connectionId },
+      {
+        kind: "integration",
+        access: "read",
+        argsLimitId: "runtime.pidgeon.bytes",
+        ...readOperation,
+        ...recorded,
+        connectionId
+      },
       (args) => provide(readOperation.run(args))
     ),
     "pidgeon.write": Runtime.handler(
-      { kind: "integration", ...writeOperation, ...recorded, connectionId },
+      {
+        kind: "integration",
+        access: "write",
+        argsLimitId: "runtime.pidgeon.bytes",
+        ...writeOperation,
+        ...recorded,
+        connectionId
+      },
       (args) => provide(writeOperation.run(args))
     )
   };

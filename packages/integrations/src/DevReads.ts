@@ -30,6 +30,7 @@ import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -152,7 +153,8 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
     const githubAccess = yield* GithubAccess.Access;
     const settings = yield* Effect.all({
       callsPerMinute: ContractLimits.get("runtime.calls.perMinute"),
-      deadlineMs: ContractLimits.get("integration.deadline")
+      deadlineMs: ContractLimits.get("integration.deadline"),
+      cleanupMs: ContractLimits.get("tier2.settlement.cleanup")
     });
     const sizes = new Map(
       yield* Effect.forEach(bounds, (limitId) =>
@@ -298,23 +300,37 @@ export const layer = HttpApiBuilder.group(PatchyApi, "devReads", (handlers) =>
             )
         })
       );
-      const result = yield* Effect.exit(run);
-      // A lost client or shutdown leaves the row pending, and so unknown, as the runtime's do.
-      if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
-        return yield* Effect.failCause(result.cause);
-      const failure = Exit.isFailure(result)
-        ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
-        : undefined;
-      yield* log
-        .finish({
-          correlationId,
-          outcome: Exit.isSuccess(result) ? "success" : "failure",
-          outcomeCode: Exit.isSuccess(result) ? null : (failure?.code ?? "source_unavailable"),
-          durationMs: (yield* Clock.currentTimeMillis) - startedAt,
-          rowCount: Exit.isSuccess(result) ? call.rowCount(result.value) : null,
-          bytes: Exit.isSuccess(result) ? (call.bytes?.(result.value) ?? null) : null
+      const { result, failure } = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          const result = yield* Effect.exit(restore(run));
+          const failure = Exit.isFailure(result)
+            ? Option.getOrUndefined(Cause.findErrorOption(result.cause))
+            : undefined;
+          const journal = yield* log
+            .finish({
+              correlationId,
+              outcome: Exit.isSuccess(result) ? "success" : "failure",
+              outcomeCode: Exit.isSuccess(result) ? null : (failure?.code ?? "source_unavailable"),
+              durationMs: (yield* Clock.currentTimeMillis) - startedAt,
+              rowCount: Exit.isSuccess(result) ? call.rowCount(result.value) : null,
+              bytes: Exit.isSuccess(result) ? (call.bytes?.(result.value) ?? null) : null
+            })
+            .pipe(Effect.interruptible, Effect.forkDetach);
+          const recorded = yield* Effect.exit(
+            Fiber.join(journal).pipe(Effect.timeout(settings.cleanupMs))
+          );
+          if (Exit.isFailure(recorded)) journal.interruptUnsafe();
+          if (Exit.isFailure(result) && Cause.hasInterrupts(result.cause))
+            return yield* Effect.failCause(result.cause);
+          // A call whose outcome couldn't be journaled answers unknown_outcome, however it ended.
+          if (Exit.isFailure(recorded))
+            return yield* new Runtime.UnknownOutcome({
+              cause: Option.getOrElse(Cause.findErrorOption(recorded.cause), () => recorded.cause),
+              correlationId
+            });
+          return { result, failure };
         })
-        .pipe(Effect.mapError((cause) => new Runtime.UnknownOutcome({ cause, correlationId })));
+      );
       if (Exit.isFailure(result))
         // A refusal of a live operation names it, as a published patch's refusal reaches its
         // caller, so the patch reads that integration's details in dev too.

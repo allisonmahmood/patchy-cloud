@@ -492,6 +492,8 @@ export const makeHandlers = Effect.gen(function* () {
     plan: (input: I) => Plan<A>
   ): Runtime.JsonHandler => ({
     kind: "integration",
+    access: "read",
+    argsLimitId: "models.ingress.bytes",
     fence: "action",
     connectionId,
     resource: () => null,

@@ -18,7 +18,13 @@ export const handlers = Effect.fn("PostHogDev.handlers")(function* (instance: De
   const http = yield* HttpClient.HttpClient;
   return {
     "posthog.query": Runtime.handler(
-      { kind: "integration", input: PostHogQuery, output: PostgresRows },
+      {
+        kind: "integration",
+        access: "read",
+        argsLimitId: "runtime.posthog.bytes",
+        input: PostHogQuery,
+        output: PostgresRows
+      },
       Effect.fn("PostHogDev.query")(function* ({ connection: alias, ...args }) {
         const binding = yield* Binding.Binding;
         const declaration = binding.manifest.uses[alias];

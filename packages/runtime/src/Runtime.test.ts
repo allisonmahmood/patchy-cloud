@@ -120,6 +120,8 @@ it.effect(
             "postgres.query": Runtime.handler(
               {
                 kind: "integration",
+                access: "read",
+                argsLimitId: "runtime.postgres.bytes",
                 input: PostgresQuery,
                 output: PostgresRows,
                 connectionId,
@@ -142,7 +144,7 @@ it.effect(
 it.effect("refuses a page's call to a host operation that is not on the page list", () =>
   Effect.gen(function* () {
     let executions = 0;
-    const added = (kind: Runtime.Handler["kind"]) => ({
+    const added = (kind: "read" | "mutation") => ({
       kind,
       run: () =>
         Effect.sync(() => {
@@ -176,7 +178,12 @@ it.effect("refuses a page's call to a host operation that is not on the page lis
           me,
           "added.read": added("read"),
           "added.write": added("mutation"),
-          "added.integration": added("integration")
+          "added.integration": {
+            ...added("read"),
+            kind: "integration",
+            access: "read",
+            argsLimitId: "runtime.postgres.bytes"
+          }
         })
       )
     );
@@ -287,6 +294,8 @@ it.effect(
             "postgres.query": Runtime.handler(
               {
                 kind: "integration",
+                access: "read",
+                argsLimitId: "runtime.postgres.bytes",
                 input: PostgresQuery,
                 output: PostgresRows,
                 connectionId,
@@ -547,7 +556,12 @@ it.effect("operation body bounds count UTF-8 bytes and allow only the operation'
         me,
         "tables.insert": { kind: "mutation", run: () => Effect.succeed(null) },
         "tables.insertMany": { kind: "mutation", run: () => Effect.succeed(null) },
-        "postgres.query": { kind: "integration", run: () => Effect.succeed(null) }
+        "postgres.query": {
+          kind: "integration",
+          access: "read",
+          argsLimitId: "runtime.postgres.bytes",
+          run: () => Effect.succeed(null)
+        }
       })
     )
   )

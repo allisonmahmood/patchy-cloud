@@ -4,7 +4,14 @@ import { assert, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PgliteClient from "@effect/sql-pglite/PgliteClient";
 import { build } from "esbuild";
-import { CURRENT_RELEASE, Identity, Upload, type RuntimeStreamFrame } from "@patchy/api";
+import {
+  CURRENT_RELEASE,
+  Identity,
+  Upload,
+  runtimeBodyLimitId,
+  runtimeOperations,
+  type RuntimeStreamFrame
+} from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import * as Inspection from "@patchy/execution/inspection";
 import { ContractLimits } from "@patchy/limits";
@@ -561,7 +568,12 @@ const answer = action({args:{draft:t.text()},result:t.json(),handler:async (ctx,
   const sent = await inbox.messages.reply("msg_1", { text: "On its way.", idempotencyKey: args.draft });
   return { viewer: ctx.viewer.user.id, threads: threads.map((thread) => thread.id), sent };
 }});
-export default createGuest({desk:{answer}}, [], {}, ["support"]);`)
+const readOnly = action({ readOnly: true, args: {}, result: t.json(), handler: async (ctx) => {
+  const inbox = ctx.connections.support;
+  await inbox.threads.list({ status: "open" });
+  return inbox.messages.reply("msg_1", { text: "Must not be sent", idempotencyKey: "read-only-draft" });
+}});
+export default createGuest({desk:{answer, readOnly}}, [], {}, ["support"]);`)
         }
       );
       const invocation = Context.getUnsafe(resources.context, Invocation.Invocation);
@@ -591,10 +603,42 @@ export default createGuest({desk:{answer}}, [], {}, ["support"]);`)
         assert.deepInclude(value.sent, { status: "sent", replayed: false });
         assert.match(value.sent.messageId, /^dev_/);
       }
+      const expected = Object.entries(runtimeOperations)
+        .filter(([, row]) => row.kind === "integration")
+        .map(([op]) => op)
+        .sort();
+      const actual = Object.entries(resources.handlers).flatMap(([op, row]) => {
+        if (row.kind !== "integration") return [];
+        assert.strictEqual(row.access, op === "pidgeon.write" ? "write" : "read", op);
+        assert.strictEqual(
+          row.argsLimitId,
+          op.startsWith("models.") ? "models.ingress.bytes" : runtimeBodyLimitId(op),
+          op
+        );
+        assert.strictEqual(row.tracksEffect, op === "imap.stageAttachment" ? true : undefined, op);
+        return [op];
+      });
+      assert.deepStrictEqual(actual.sort(), expected);
+      const readOnly = yield* invocation
+        .call(
+          { handler: "desk.readOnly", args: {} },
+          {
+            ...resources.version,
+            identity: viewer,
+            reauthorize: Effect.succeed(viewer),
+            principal: { userId: viewer.user.id },
+            correlationId: "dev-pidgeon-read-only"
+          }
+        )
+        .pipe(Effect.flip);
+      assert.deepInclude(Runtime.toFailure(readOnly), {
+        code: "access_denied",
+        error: "A read-only action cannot write."
+      });
       // Each read went to the instance with the key; no reply did, and each shows in dev's output.
       assert.deepStrictEqual(
         seen.map((request) => request.authorization),
-        ["Bearer pp_machine_key", "Bearer pp_machine_key"]
+        ["Bearer pp_machine_key", "Bearer pp_machine_key", "Bearer pp_machine_key"]
       );
       assert.deepStrictEqual(seen[0]!.body, {
         op: "pidgeon.read",

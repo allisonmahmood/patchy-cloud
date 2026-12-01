@@ -84,7 +84,13 @@ export const handlers = Effect.fn("PidgeonDev.handlers")(function* (
   });
   return {
     "pidgeon.read": Runtime.handler(
-      { kind: "integration", input: PidgeonRead, output: Schema.Json },
+      {
+        kind: "integration",
+        access: "read",
+        argsLimitId: "runtime.pidgeon.bytes",
+        input: PidgeonRead,
+        output: Schema.Json
+      },
       Effect.fn("PidgeonDev.read")(function* ({ connection: alias, ...read }) {
         const { declaration } = yield* declared(alias);
         return yield* DevDoor.read(
@@ -99,7 +105,13 @@ export const handlers = Effect.fn("PidgeonDev.handlers")(function* (
       })
     ),
     "pidgeon.write": Runtime.handler(
-      { kind: "integration", input: PidgeonWrite, output: Schema.Json },
+      {
+        kind: "integration",
+        access: "write",
+        argsLimitId: "runtime.pidgeon.bytes",
+        input: PidgeonWrite,
+        output: Schema.Json
+      },
       Effect.fn("PidgeonDev.write")(function* (write) {
         const { binding, declaration } = yield* declared(write.connection);
         const snapshot = snapshots.get(declaration.id);
