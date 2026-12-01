@@ -48,7 +48,15 @@ import * as ProviderPage from "./ProviderPage.js";
  * posts with no dialog; `test` is a role's test call.
  */
 export type Action =
-  "add-role" | "rotate" | "disconnect" | "reconnect" | "delete" | "edit" | "check" | "test";
+  | "add-role"
+  | "rotate"
+  | "readdress"
+  | "disconnect"
+  | "reconnect"
+  | "delete"
+  | "edit"
+  | "check"
+  | "test";
 
 export const path = View.modelsPath;
 /** The providers Patchy can keep a key for, to connect another, at the page's own address. */
@@ -228,12 +236,20 @@ const failed: { readonly [O in Exclude<ConnectionStore.KeyCheckOutcome, "ok">]: 
  * When a provider's key was last checked, and how that ended; nothing before its first. A free
  * read accepting a key says nothing of calls, which only a call shows.
  */
-const checked = (check: ConnectionStore.KeyCheck | undefined, now: number) =>
+const checked = (
+  provider: ConnectionStore.ModelProvider,
+  check: ConnectionStore.KeyCheck | undefined,
+  now: number
+) =>
   check === undefined
     ? ""
     : check.outcome === "ok"
       ? ` · Key accepted ${ago(check.at, now)}`
-      : ` · Key refused ${ago(check.at, now)}: ${failed[check.outcome]}`;
+      : // An OpenAI-compatible provider's address that resolves to nothing or to no public
+        // address, or that Patchy can't read: its key was never sent, so it wasn't refused.
+        check.outcome === "address" && provider.integration === "openai-compatible"
+        ? ` · Key not sent ${ago(check.at, now)}: Patchy can't dial its address`
+        : ` · Key refused ${ago(check.at, now)}: ${failed[check.outcome]}`;
 
 /**
  * One provider: a row with its mark, its type, its state and its key's last check, Add role or
@@ -263,6 +279,17 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
         pendingLabel: "Checking key…"
       },
       { kind: "link", label: "Replace key…", href: dialogPath(provider.id, "rotate") },
+      // A key is bound to its address, so moving it is its own change, for the one provider an
+      // admin typed an address for.
+      ...(provider.integration === "openai-compatible"
+        ? [
+            {
+              kind: "link" as const,
+              label: "Change address…",
+              href: dialogPath(provider.id, "readdress")
+            }
+          ]
+        : []),
       ...(connected
         ? [{ kind: "link" as const, label: "Pause…", href: dialogPath(provider.id, "disconnect") }]
         : []),
@@ -278,6 +305,7 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
         lead: productMark(ProviderPage.pages[provider.integration].integration.mark),
         name,
         description: `${connected ? "Connected" : "Paused, so its roles are stopped"}${checked(
+          provider,
           records.checks.get(provider.id),
           records.now
         )}`,
@@ -706,15 +734,25 @@ export const deleteRole = (
 };
 
 /**
- * Replace key: the provider's own connect fields, but for where its calls go, its resource or
- * region, which it shows and keeps; a paused one stays paused. One whose stored credentials
- * don't say where its calls go can't keep it, so it says so instead and asks for nothing.
+ * What a key's dialog showed, sent back with its form: the revision of the key it was drawn at
+ * and where its calls went, read together, so the change is refused, nothing sent, once either has
+ * changed since.
+ */
+const shown = (at: ConnectionStore.ProviderDestination) =>
+  `${hiddenField("credentialRevision", String(at.credentialRevision))}${hiddenField("destination", at.destination?.name ?? "")}`;
+
+/**
+ * Replace key: the provider's own connect fields, but for where its calls go, its resource,
+ * region or address, which it shows and keeps; a paused one stays paused. One whose stored
+ * credentials don't say where its calls go can't keep it, so it says so instead and asks for
+ * nothing, pointing an OpenAI-compatible one to Change address.
  */
 export const replaceKey = (
   provider: ConnectionStore.ModelProvider,
-  destination: Models.Destination | undefined,
+  at: ConnectionStore.ProviderDestination,
   form: Form
 ) => {
+  const destination = at.destination;
   const unkept = ConnectionStore.keptDestination(destination);
   if (unkept !== undefined) {
     return shell({
@@ -724,7 +762,11 @@ export const replaceKey = (
       form: false,
       body: refusal(View.feedback({ message: unkept.message, code: unkept.code, status: 409 })),
       // The refusal takes the focus, as a refused dialog's does.
-      foot: linkButton("Close", path, { kind: "quiet" })
+      foot: `${linkButton("Close", path, { kind: "quiet" })}${
+        provider.integration === "openai-compatible"
+          ? linkButton("Change address", dialogPath(provider.id, "readdress"))
+          : ""
+      }`
     });
   }
   const page = ProviderPage.pages[provider.integration];
@@ -739,8 +781,45 @@ export const replaceKey = (
     action: "rotate",
     id: provider.id,
     title: `Replace the key for ${providerName(provider)}`,
-    body: `<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${kept === undefined || destination?.name === undefined ? "" : facts([[kept.label, `<code>${escapeHtml(destination.name)}</code>`]])}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
+    body: `${shown(at)}<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${kept === undefined || destination?.name === undefined ? "" : facts([[kept.label, `<code>${escapeHtml(destination.name)}</code>`]])}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
     foot: `${cancel(false)}${button("Replace key", { kind: "primary", pendingLabel: "Replacing…" })}`
+  });
+};
+
+/**
+ * Change address, for an OpenAI-compatible provider: the address it has now, and a new one with a
+ * key for it, since a key is bound to the address it was checked at and never sent to another.
+ * Nothing is saved until the new address answers its key's check through the same dial as every
+ * call; a paused provider stays paused.
+ */
+export const changeAddress = (
+  provider: ConnectionStore.ModelProvider,
+  at: ConnectionStore.ProviderDestination,
+  form: Form
+) => {
+  const destination = at.destination;
+  const fields = Fields.flat(ProviderPage.pages[provider.integration].connect.paste.fields).map(
+    (spec) => (spec.field === "address" ? { ...spec, label: "New address" } : spec)
+  );
+  const notice = placed(
+    form.notice,
+    fields.map((spec) => spec.field)
+  );
+  return shell({
+    action: "readdress",
+    id: provider.id,
+    title: `Change the address of ${providerName(provider)}`,
+    body: `${shown(at)}<p class="prose">Its key goes only to the address it was checked at, so give the new address's key too. Patchy checks it there before anything changes${provider.status === "connected" ? ", and its roles call the new address from their next call" : "; it stays paused until you resume it"}.</p>${facts(
+      [
+        [
+          "Address now",
+          destination?.name === undefined
+            ? "Unreadable"
+            : `<code>${escapeHtml(destination.name)}</code>`
+        ]
+      ]
+    )}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
+    foot: `${cancel(false)}${button("Change address", { kind: "primary", pendingLabel: "Checking…" })}`
   });
 };
 

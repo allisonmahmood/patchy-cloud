@@ -11,12 +11,14 @@ import { createQueryRegistry } from "./queryRegistry.js";
 import type { HandlerKindName, ServerClient } from "./server.js";
 import { createServerFiles, type ServerFiles } from "./serverFiles.js";
 import { createDownload, type Download } from "./download.js";
+import { openLink, type OpenLink } from "./openLink.js";
 
 export interface ServerOnlyClient<Modules> {
   readonly server: ServerClient<Modules>;
   readonly files: ServerFiles;
   readonly route: Transport["route"];
   readonly download: Download;
+  readonly openLink: OpenLink;
   me(): Promise<Me>;
   close(): void;
 }
@@ -122,6 +124,7 @@ export function createServerClient<Modules>(
     files,
     route: transport.route,
     download: createDownload(transport.call),
+    openLink,
     me: () =>
       (identity ??= transport.call("me", {}).then((value) => {
         if (value === null)

@@ -403,7 +403,7 @@ outside this release's supported runtime.
 
 Code runs in the viewer's browser and, on a company version, acts **as the viewer**. It never holds the Clerk session or an integration credential. It can learn the viewer's user and company claims; an admin hint is for presentation, not an extra permission. It reaches only its own patch: the patch's own tables and files through Patchy, which authorizes the call against the loaded version and the viewer's current access, the viewer's identity and the shell's route bridge. Other patches' shared tables and stores, the member directory and company integrations are tier 2's, reached through handlers; a browser call to any of them is refused `server_required` at every tier, including on retained and restored versions that declared them. It cannot use the viewer's broader account or admin powers. There is no direct outbound to third-party APIs, credentialed or not.
 
-**A tier 1 patch acts as you, only through Patchy, and never holds your login. What you do inside it can be saved in its own tables, which your colleagues can read, and every write is logged for your company's admins. It reaches nothing outside its own patch.** Public shells load no analytics and no session. Company shells maintain the session.
+**A tier 1 patch acts as you, only through Patchy, and never holds your login. What you do inside it can be saved in its own tables, which your colleagues can read, and every write is logged for your company's admins. It reaches nothing outside its own patch, and a link in it opens another site only when you agree.** Public shells load no analytics and no session. Company shells maintain the session.
 
 The shell binds one document, patch and version through a nonce-checked message
 channel. Tier 1 content is served on the same host in a sandboxed, opaque-origin
@@ -452,9 +452,21 @@ data. Post-commit hints reach other hosts through Postgres; reconciliation check
 revisions every 30 seconds by default and on reconnect, so a missed hint cannot
 leave a document permanently stale. Reconnect never replays a mutation.
 
-Unsupported: outbound fetches, external links, popups and `target=_blank`, top
+A link to another site opens through the shell. A click on an `<a href>` to an
+http(s) address elsewhere, whatever its `target`, and the client's `openLink(url)`
+from a button, send the address to the shell, which asks the viewer in its own
+link dialog and opens a new tab, with no opener or referrer, only when they
+agree. The switcher relay catches the click, so this holds for every page Patchy
+serves, single HTML files and versions already published included. Always
+remembers the site for that viewer and patch in that browser: its later links
+open at once under a chip whose Ask each time undoes it. The dialog appears only
+right after the viewer pressed something. Links to Patchy's own pages and
+`mailto:` are not offered.
+
+Unsupported: outbound fetches, popups (`window.open`), top
 navigation, in-frame downloads, cookies, localStorage, IndexedDB, workers,
-camera, microphone and geolocation. Clipboard write is delegated, not clipboard
+camera, microphone and geolocation. Builds warn where a page's script opens a
+window or navigates with `location`. Clipboard write is delegated, not clipboard
 read; copying must be user-triggered and show a visible failure when refused.
 Routes, back/forward and downloads belong to the shell; own-file images use
 frame-local blob URLs. Public company-data refusals are errors for patch code
@@ -2022,8 +2034,9 @@ state, base, head, orderBy, limit, cursor })`, `pulls.get`, `pulls.files` and
 Models is built behind one host setting, the Models switch (`PATCHY_MODELS`),
 which is off in production; off, the server hides any model provider or role it
 holds and none is made or used, as a release before Models would. On, a company connects **model
-providers**, its own key for OpenAI, Anthropic, Azure OpenAI, Amazon Bedrock or
-OpenRouter, and makes **model roles** on them, the connections patches declare.
+providers**, its own key for OpenAI, Anthropic, Azure OpenAI, Amazon Bedrock,
+OpenRouter or its own endpoint speaking OpenAI's protocol, and makes **model
+roles** on them, the connections patches declare.
 Patchy has no key of its own and sets no spend ceiling: every call spends on the
 company's key, under its account's own limits and data policy, which each
 provider's connect page states in that provider's terms.
@@ -2031,15 +2044,15 @@ provider's connect page states in that provider's terms.
 **The Models page.** Admins manage both at `/settings/integrations/models`,
 reached from Connect an integration: each provider a section with its state and
 when its key was last checked, Add role or Resume, and Check key, Replace key,
-Pause and Delete, over a table of its roles with Edit, Test call, Pause or
-Resume and Delete.
-A key is checked, by a free read its provider gives, on connect, on Replace key and
-with Check key, and Resume checks it first, leaving a provider whose key is
-refused paused. Add role and Edit suggest the models the provider lists, as advice:
+Change address for an OpenAI-compatible one, Pause and Delete, over a table of
+its roles with Edit, Test call, Pause or Resume and Delete.
+A key is checked, by a free read its provider gives, on connect, on Replace key, on
+Change address and with Check key, and Resume checks it first, leaving a provider
+whose key is refused paused. Add role and Edit suggest the models the provider lists, as advice:
 a save never asks the provider about its model. An Azure OpenAI provider is the company's own
 resource there, by name, never a typed host; a Bedrock one is an AWS region and an
-IAM user's access key id and secret access key; Replace key keeps the resource or
-region. Pausing a provider stops every role on it at once, and Resume brings back
+IAM user's access key id and secret access key; Replace key keeps the resource,
+region or address. Pausing a provider stops every role on it at once, and Resume brings back
 those that aren't paused themselves; a role's own Pause stops it alone. A role a stored version declares can't
 be deleted, nor a provider a role points at, so pausing is how to stop one.
 Members and signed-out people get what a host without Models gives.
@@ -2051,9 +2064,28 @@ model at any time: new calls resolve the current mapping, since a role's snapsho
 holds only its kind, and a call already past its final check may still go to the
 previous one. A decision role goes only where a model decides:
 OpenAI's `gpt-6-luna`, an Azure OpenAI deployment or an OpenRouter model;
-Anthropic and Bedrock hold text roles only. On OpenRouter a role names a model by
-its author and slug, never a router, OpenRouter's own `openrouter/` routers and
-tools, or the `:online` variant that searches the web.
+Anthropic, Bedrock and an OpenAI-compatible endpoint hold text roles only. On
+OpenRouter a role names a model by its author and slug, never a router,
+OpenRouter's own `openrouter/` routers and tools, or the `:online` variant that
+searches the web.
+
+**An OpenAI-compatible endpoint.** A company's own gateway or hosted models
+connect by the address of their API, such as `https://llm.example.com/v1`, and a
+key, sealed together: the one place Patchy's host dials somewhere a company
+chose, with its key attached. Patchy dials it only over `https`, on port 443, by
+its name and never an IP address, and only while that name resolves to public
+addresses: each dial, at connect, its key check, suggestions, a test call and
+every call, resolves the name once, checks every answer and connects to the
+address it checked, never through a proxy and never following a redirect. Its
+key goes to that address alone: Replace key keeps the address, and Change
+address asks for a key for the new one and checks it there before anything
+changes. A key's dialog drawn before its key or address changed sends nothing.
+Its free check lists models, which can't show that it answers a decision, so it
+holds text roles only. A typed text call asks for JSON in its instructions, never
+as structured output, which not every endpoint takes, and Patchy checks the
+answer against the type itself. Every answer is asked for uncompressed and read
+by the rule OpenRouter's is read by: what no plain answer holds, such as a tool
+call, fails, and a field Patchy doesn't return is ignored.
 
 **A test call.** Test call, in a role's menu, shows an admin exactly what it
 sends and to which model on which provider, then sends it when they press Run

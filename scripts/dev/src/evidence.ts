@@ -469,12 +469,19 @@ const serveSide = Effect.fn("Evidence.serveSide")(function* (
   commit: Commit,
   scenario: string,
   runDir: string,
-  personasKey: string | undefined
+  personasKey: string | undefined,
+  apiRateLimit: number | undefined
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const dir = path.join((yield* evidencePaths(root)).dir, name);
-  const env = yield* cloneEnv(root);
+  const env = {
+    ...(yield* cloneEnv(root)),
+    // Its runner hands this to its server (`supervise`): the protected API's per-address budget.
+    ...(apiRateLimit === undefined
+      ? {}
+      : { PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE: String(apiRateLimit) })
+  };
   yield* prepare(root, dir, name, commit, env);
   yield* Effect.addFinalizer(() =>
     hasInstance(dir).pipe(
@@ -525,6 +532,11 @@ export const evidence = Effect.fn("Evidence.evidence")(function* (input: {
   readonly runDir: string;
   /** Closes each side's personas door to requests without this key (`pnpm dev eval`). */
   readonly personasKey?: string;
+  /**
+   * Each side's protected API budget per address and minute, in place of the server's default
+   * (`pnpm dev eval`, whose sandboxed runs all reach a side from one address).
+   */
+  readonly apiRateLimit?: number;
 }) {
   yield* acquireLock((yield* evidencePaths(input.root)).lock, input.command);
   const [before, after] = yield* Effect.all(
@@ -540,7 +552,8 @@ export const evidence = Effect.fn("Evidence.evidence")(function* (input: {
             commit,
             input.scenario,
             input.runDir,
-            input.personasKey
+            input.personasKey,
+            input.apiRateLimit
           ).pipe(
             Effect.map((side): Before => ({ status: "served", side })),
             // The reason goes in a public PR, so it names the step, never its output.
@@ -555,7 +568,15 @@ export const evidence = Effect.fn("Evidence.evidence")(function* (input: {
           );
         }
       }),
-      serveSide(input.root, "after", input.after, input.scenario, input.runDir, input.personasKey)
+      serveSide(
+        input.root,
+        "after",
+        input.after,
+        input.scenario,
+        input.runDir,
+        input.personasKey,
+        input.apiRateLimit
+      )
     ],
     { concurrency: "unbounded" }
   );

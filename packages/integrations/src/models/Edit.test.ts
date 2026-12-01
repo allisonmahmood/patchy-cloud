@@ -856,6 +856,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
             )
           );
         const drawn = yield* Pages.read(dialog(role.id, "edit"), owner.user);
+        const replacing = yield* Pages.read(dialog(main.id, "rotate"), owner.user);
         yield* store.changeModels({ ...who, id: backup.id, change: { kind: "pause" } });
         // Each answers as a member's post there is answered: a provider's connect as a missing
         // connection, a change under the page as no address at all.
@@ -876,7 +877,7 @@ it.layer(Pages.services(PidgeonSource.layer))("a role's Edit and every Models wr
           yield* posted(record(backup.id, "reconnect")),
           yield* posted(record(role.id, "disconnect")),
           yield* posted(record(role.id, "delete")),
-          yield* posted(record(main.id, "rotate"), { key: "sk-former" }),
+          yield* posted(record(main.id, "rotate"), { ...hidden(replacing.html), key: "sk-former" }),
           yield* posted(record(main.id, "check")),
           yield* posted(record(role.id, "edit"), {
             ...hidden(drawn.html),

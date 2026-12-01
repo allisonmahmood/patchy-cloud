@@ -168,6 +168,36 @@ describe("the graded target", () => {
     ]);
   });
 
+  it("excuses an expected rate refusal its handler relayed, which the log keeps as a failure", () => {
+    // As the runtime writes them: a relayed refusal fails the handler call, outcome `failure`
+    // with the refusal's code; one the handler raised as its own declared error is `handler_error`.
+    const relayed = (viewer: string, startedAt: string) => ({
+      startedAt,
+      version: 2,
+      handler: "requests.triageOne",
+      outcome: "failure",
+      code: "source_rate_limited",
+      viewer: { id: viewer },
+      agent: null
+    });
+    const at = "Sun, 01 Nov 2026 10:00:10 GMT";
+    expect(
+      failedCalls(
+        [
+          relayed("usr_ben", "2026-11-01T10:00:09.500Z"),
+          relayed("usr_ben", "2026-11-01T10:00:09.700Z")
+        ],
+        {
+          from: "2026-11-01T10:00:00Z",
+          version: 2,
+          expected: [
+            { userId: "usr_ben", handler: "requests.triageOne", code: "source_rate_limited", at }
+          ]
+        }
+      )
+    ).toEqual(["requests.triageOne: source_rate_limited"]);
+  });
+
   it("fails a target at a tier the task rules out, and still checks it", () => {
     const target = { id: "p_new", name: "new", address: "", tier: 1, version: 1 };
     expect(publishedCheck({ target: { create: "repo" }, tier: 2 }, target, staged)).toMatchObject({

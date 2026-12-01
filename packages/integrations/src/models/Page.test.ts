@@ -605,7 +605,10 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         // A paused provider keeps its key and stays paused through Replace key.
         const replaced = yield* Pages.send(
           record(openai.id, "rotate"),
-          Pages.post(owner.user, { key: "sk-stops-replaced" })
+          Pages.post(owner.user, {
+            ...Pages.hidden((yield* Pages.read(dialog(openai.id, "rotate"), owner.user)).html),
+            key: "sk-stops-replaced"
+          })
         );
         assert.strictEqual(replaced.status, 303);
         assert.strictEqual((yield* providersOf(owner))[0]!.status, "disconnected");
