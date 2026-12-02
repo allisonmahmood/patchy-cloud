@@ -727,8 +727,8 @@ importers:
         specifier: 0.27.1
         version: 0.27.1(patch_hash=8c7afdc2812d563cc2dc8586a53b7c8114c0294564f208dc1ab496085abdae5c)
       '@tanstack/preact-hotkeys':
-        specifier: 0.21.1
-        version: 0.21.1(preact@11.2.0)
+        specifier: 0.26.1
+        version: 0.26.1(preact@11.2.0)
       '@types/css-tree':
         specifier: ^3.2.0
         version: 3.2.0
@@ -2035,8 +2035,12 @@ packages:
     resolution: {integrity: sha512-ZgZWw1jcAYwukEwF9Fk7JQSLh4dunfI5ElP48/YoRFBnXqtMwP9MmTKazMKcyW6tOLYZ1gx9bWe9KfQdPuRZMA==}
     engines: {node: '>=20'}
 
-  '@tanstack/preact-hotkeys@0.21.1':
-    resolution: {integrity: sha512-OwBR/nga/lyODH86F84Hs1Nqc4l3BzSGxJWw26w7eaCfzp7T4J4c6C0wsTxd02OBDgCX3RYoybDEt/9Hua0bpQ==}
+  '@tanstack/hotkeys@0.39.0':
+    resolution: {integrity: sha512-Imp0Acjvd3QTr4tzbYgrq/Lu19RVJsrhSRUbSatgXfweE4glLLnwB1uAyv8Rm8ETEzttkZ4zGLauAn2yOX2AXQ==}
+    engines: {node: '>=20'}
+
+  '@tanstack/preact-hotkeys@0.26.1':
+    resolution: {integrity: sha512-BpqXWe1oubwGm/unCx7t7DmTDAz541ll6pofAOQBXlbZ9gDbCaDWeDlabj6JLvE1tVT0vqLsObSpMDCEQQT3mw==}
     engines: {node: '>=20'}
     peerDependencies:
       preact: '>=10.5.2'
@@ -3857,9 +3861,11 @@ snapshots:
 
   '@tanstack/hotkeys@0.27.1(patch_hash=8c7afdc2812d563cc2dc8586a53b7c8114c0294564f208dc1ab496085abdae5c)': {}
 
-  '@tanstack/preact-hotkeys@0.21.1(preact@11.2.0)':
+  '@tanstack/hotkeys@0.39.0': {}
+
+  '@tanstack/preact-hotkeys@0.26.1(preact@11.2.0)':
     dependencies:
-      '@tanstack/hotkeys': 0.27.1(patch_hash=8c7afdc2812d563cc2dc8586a53b7c8114c0294564f208dc1ab496085abdae5c)
+      '@tanstack/hotkeys': 0.39.0
       preact: 11.2.0
 
   '@tanstack/query-core@5.104.0': {}
