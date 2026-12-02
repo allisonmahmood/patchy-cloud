@@ -1,4 +1,4 @@
-# Personal brain PROTOTYPE — #1683
+# Personal brain PROTOTYPE — #1683 / #1684
 
 Throwaway experiment on `prototype/personal-brain-1682`. Do not merge into main.
 A Tier 2 patch, separate from company-brain, for Srikar's trusted viewer identity only.
@@ -35,8 +35,8 @@ backups/WAL are outside the brain's deletion boundary.
 Lesson ids are random opaque SHA-256 hex ids. Evidence sourceId is SHA-256 of a
 namespaced source client + conversation id + authored event id, never changing prose.
 Use the same identity across transcript edits and reimports; references/observations
-are stored only inside retained revisions. For this slice, all evidence is invented.
-Later importers must distinguish authored user messages from instructions and tool
+are stored only inside retained revisions. The importer below uses this contract.
+Importers must distinguish authored user messages from instructions and tool
 output and exclude secrets. This patch does no inference itself.
 
 Every derived write MUST declare all parent lesson ids and its supporting source ids.
@@ -56,6 +56,89 @@ One aggregate in one atomic mutation: maximum 30 lessons, 10 revisions per lesso
 not a multi-user framework. Status is storage health, not importer progress (#1685).
 Ordinary corrections preserve revisions. An explicit forget has no undo. Search is
 literal substring matching, without embeddings or persistent derived caches.
-No dashboard, history importer, background capture, task handoff, hosted inference
-or platform changes are included. Real import waits for the access and hosted
-persistence checks required by #1683.
+No dashboard, background capture, task handoff, hosted inference
+or platform changes are included. Real import follows the access and hosted
+persistence checks recorded on #1683.
+
+## Initial learning PROTOTYPE — #1684
+
+Run from the repository root (requires Python 3 and an installed, signed-in Codex):
+
+```sh
+python3 prototypes/personal-brain-prototype/scripts/learn.py
+```
+
+This is an agent-first logic/persistence experiment, overriding the prototype skill's
+HTML/in-memory defaults as #1682 requires. It changes no hosting-platform packages.
+The installed Codex app-server supplies the supported readable history surface:
+`thread/list` for both active and archived history under the current account, then
+`thread/items/list` with every cursor followed, including paginated histories.
+No direct SQLite adapter, hosted-archive claim, folder/topic filter, inference provider,
+vector service or transcript upload is involved. `CODEX` in the script resolves the CLI
+from PATH, falling back to the installed ChatGPT app's bundled CLI on this Mac.
+It uses the existing Codex login and configured Patchy MCP connection; authorize
+`patchy` with `codex mcp login patchy` if needed. The importer creates an ephemeral
+app-server thread for tool transport, opens the existing patch and calls its tools.
+It never extracts credentials. The standalone patch does not need a dev server running.
+
+`--scan` reports coverage without analysis or cloud access. `--smoke` first exercises
+an invented correction through the same analyzer and hosted remember/inspect/forget
+path, verifies suppressed replay, and leaves no retained invented lesson. Do this
+before importing a real archive. The #1683 evidence records the independent-session
+retrieval and the directly exercised colleague/private-resource checks.
+
+Each bounded analysis receives at most 60,000 serialized characters (whole events),
+current private memory and nearby assistant context explicitly marked as non-user
+context. Oversized events stop the run instead of silently truncating user evidence.
+The existing coding agent runs ephemerally, with a structured result and instructions
+to analyze all events, distinguish stated/inferred/context and personal/project/company/
+temporary scope, retain brief support, omit secrets, and consolidate against current
+memory. This is a small agent prompt, not a generic ingestion framework. It retains
+at most two useful writes per batch within the cloud slice's 30-lesson limit; reviewing
+an event does not imply that a lasting preference was found. A correction exceeding
+the evidence/revision capacity is explicitly reported as an omitted write; existing
+provenance is preserved and no duplicate lesson is created to escape the limit. Model judgment remains
+fallible: inspect/correct/forget are the review surface. No dashboard or tests added.
+
+Supplied instruction/environment blocks and tool output are not personal evidence.
+The history API already separates authored user items from most supplied context;
+additional recognizable instruction blocks are excluded conservatively. Attachments
+and images are reported but not opened, so their contents are not claimed as analyzed.
+User selections recorded only inside tool output are not inferred as authored text.
+Subagent/attached threads are excluded; repeated inherited item ids are deduplicated.
+The first-seen conversation origin plus the stable authored item id gives the evidence
+identity; changing prose changes only its local revision digest. References are
+`codex://threads/<origin>/items/<item>`: an agent can retrieve the cited original item
+through the same history API. No original transcript is modified. Secret patterns
+are redacted before analysis and rejected in writes; the agent must also omit secrets.
+These heuristics do not prove arbitrary text is secret-free.
+
+All local state is fixed at `~/.patchy/personal-brain-prototype/import`, mode 0700,
+with private files mode 0600. Do not copy it into this patch or an issue/PR. The ledger
+contains opaque ids/revision digests and excluded analysis thread ids. Temporary agent
+input/output/logs are removed after analysis; prepared prose exists only in private
+`pending.json` until delivery completes. This repository and its published snapshots
+contain source only, never learned content. Analysis threads use an explicit marker
+and `--ephemeral`; importer implementation sessions are also excluded, avoiding a
+self-learning loop. An agent-created manual learning session must be added to the
+private ledger's `excluded` ids before another scan.
+
+The cloud forget epoch is captured before preparing analysis. Every write carries it,
+the current revision, all evidence/parents, a random stable lesson id and a persisted
+transport replay key. Only a successful cloud receipt (or an exact retained revision
+when recovering a lost receipt) acknowledges delivery. A suppression refusal is reported
+as suppressed, not delivered, and never retried with new ids. A failed batch stays
+pending; rerunning resumes it before discovering new work. An epoch change discards
+prepared analysis; it must be analyzed afresh. Completed source revisions are skipped
+on repeat runs. Deleting the local ledger loses processing progress, but the cloud's
+opaque source suppression still prevents replay of the same forgotten evidence identities.
+Keep the ledger: its first-seen origins preserve identities when inherited originals become
+unavailable or move between archives; a fresh adapter must preserve that mapping too.
+
+`--prepare-only` leaves one private batch prepared without claiming delivery; rerun
+the normal command to demonstrate recovery. `--max-batches N` bounds a trial run.
+Terminal output and `coverage.json` show discovery, reviewed/pending events, per-batch
+writes/suppression and body-free cloud status. Missing history is listed explicitly;
+completion is never reported when a discovered history source is unavailable. This
+slice is an initial run and reusable processing path: background cadence, pause/resume,
+automatic consolidation policy and fresh-agent usefulness are #1685/#1686.
