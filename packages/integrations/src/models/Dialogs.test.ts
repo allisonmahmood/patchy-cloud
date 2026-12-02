@@ -213,6 +213,48 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
   );
 
   it.effect(
+    "OpenRouter's Replace key says what a key from another workspace brings, until a refusal is the dialog's notice; no other provider's says it",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, openai } = yield* setup("dialogs-workspace");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: Redacted.make("sk-or-v1-workspace")
+        });
+        const brings =
+          "A key from another workspace brings that workspace's privacy settings and billing.";
+        const asked = dialogOf((yield* Pages.read(dialog(router.id, "rotate"), owner.user)).html);
+        // Directly under what its roles do with the new key.
+        assert.include(
+          asked,
+          'Its roles call with the new key from their next call.</p><div class="notice notice-info" role="status">'
+        );
+        assert.include(asked, `<p class="notice-title">${brings}</p>`);
+        assert.notInclude(
+          dialogOf((yield* Pages.read(dialog(openai.id, "rotate"), owner.user)).html),
+          'class="notice'
+        );
+        // Sent from a drawing its key has since moved past, the refusal is the one notice.
+        const shown = yield* shownFor(router.id, owner);
+        assert.strictEqual(
+          (yield* submit(record(router.id, "rotate"), owner, { ...shown, key: "sk-or-v1-first" }))
+            .status,
+          303
+        );
+        const stale = yield* submit(record(router.id, "rotate"), owner, {
+          ...shown,
+          key: "sk-or-v1-second"
+        });
+        assert.strictEqual(stale.status, 409);
+        const refused = dialogOf(stale.html);
+        assert.include(refused, "connection_changed");
+        assert.lengthOf(refused.match(/class="notice /g) ?? [], 1);
+        assert.notInclude(refused, brings);
+      })
+  );
+
+  it.effect(
     "Replace key refuses a destination stored in a form today's rules don't take, or can't read",
     () =>
       Effect.gen(function* () {
