@@ -11,6 +11,7 @@ import type * as Prompt from "effect/ai/Prompt";
 import * as Effect from "effect/Effect";
 import type * as JsonSchema from "effect/JsonSchema";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Errors from "./Errors.js";
 import type * as Source from "./Source.js";
@@ -18,7 +19,8 @@ import * as Wire from "./Wire.js";
 
 /**
  * A typed output as the JSON Schema a model is sent, natively or in the ask for JSON, by
- * `convert`: `toCodecOpenAI` or `toCodecAnthropic`, as the provider's client converts.
+ * `convert`: `toCodecOpenAI` or `toCodecAnthropic`, as the provider's client converts. One the
+ * converter refuses is refused `invalid_request`, nothing sent, its exception the cause.
  */
 export const jsonSchemaOf = (
   schema: Source.Output,
@@ -26,7 +28,8 @@ export const jsonSchemaOf = (
 ) =>
   Effect.try({
     try: () => convert(schema).jsonSchema,
-    catch: () => new Errors.InvalidRequest({ reason: "output", sent: false })
+    catch: (error) =>
+      new Errors.InvalidRequest({ reason: "output", sent: false, cause: Redacted.make(error) })
   });
 
 const encodeSchema = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));

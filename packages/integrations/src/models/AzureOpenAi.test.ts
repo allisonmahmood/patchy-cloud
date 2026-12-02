@@ -504,6 +504,68 @@ describe("Azure OpenAI text calls", () => {
       })
   );
 
+  it.effect(
+    "sends five levels of nesting as structured output and asks for JSON past them, counting each anyOf",
+    () =>
+      Effect.gen(function* () {
+        const object = (fields: Record<string, HandlerSchema>): HandlerSchema => ({
+          kind: "object",
+          fields
+        });
+        const text: HandlerSchema = { kind: "text" };
+        // The root, a, b, c and d: five levels, the text at the bottom no level of its own.
+        const five = object({
+          a: object({ b: object({ c: object({ d: object({ e: text }) }) }) })
+        });
+        // The same with `a` nullable: its `anyOf` is a sixth level, though Patchy's own depth,
+        // which a nullable doesn't add to, is the same.
+        const nullable = object({
+          a: {
+            kind: "nullable",
+            value: object({ b: object({ c: object({ d: object({ e: text }) }) }) })
+          }
+        });
+        // An array, its element and a nullable inside it: the root, the array, the element, the
+        // `anyOf`, b and c.
+        const listed = object({
+          a: {
+            kind: "array",
+            element: object({
+              b: { kind: "nullable", value: object({ c: object({ d: text }) }) }
+            })
+          }
+        });
+        const chain = { a: { b: { c: { d: { e: "v" } } } } };
+        const cases: ReadonlyArray<readonly [string, HandlerSchema, unknown, boolean]> = [
+          ["five levels", five, chain, true],
+          ["a nullable's anyOf a sixth", nullable, chain, false],
+          [
+            "an array and a nullable's anyOf past five",
+            listed,
+            { a: [{ b: { c: { d: "v" } } }] },
+            false
+          ]
+        ];
+        for (const [name, output, value, native] of cases) {
+          const fake = provider(() => json(responses([textPart(JSON.stringify(value))])));
+          const source = yield* fake.source;
+          const answer = yield* source.generate(
+            target,
+            generateArgs({ output }),
+            yield* dispatch()
+          );
+          assert.deepStrictEqual<unknown>(
+            answer,
+            { value, usage: { inputTokens: 12, outputTokens: 7 } },
+            name
+          );
+          const body = fake.sent[0]!.body as { readonly input: ReadonlyArray<unknown> };
+          assert.strictEqual("text" in body, native, name);
+          assert.strictEqual(body.input.length, native ? 2 : 3, name);
+        }
+      })
+  );
+
   it.effect("finishes each way the answer and its guardrail results say, before any decode", () =>
     Effect.gen(function* () {
       // Each case's code, and for `source_unavailable` its reason, so `answer` and `stopped` can't

@@ -2207,14 +2207,17 @@ on the host.
 provider a role maps to, so remapping a role asks nothing of the patches that call
 it. It goes as the provider's own structured output where the provider documents
 one for the call: always on OpenAI and OpenRouter, on Anthropic to a model and
-schema its documentation covers, and on Azure OpenAI within its 100 object
-properties. Otherwise it goes as a request for JSON in the instructions: always on
-Bedrock and an OpenAI-compatible endpoint, on Anthropic to any other model or
-schema, and on Azure OpenAI past those 100 properties. Either way Patchy checks
-the answer against the type itself, and a field the type doesn't declare, at any
-depth, or text around the JSON makes it `shape_mismatch`. Sent as structured
-output to a model or deployment that doesn't take it, the call is the provider's
-to refuse, `invalid_request` with `sent: true`.
+schema its documentation covers, and on Azure OpenAI within its documented 100
+object properties and five levels of nesting, counted the careful way. Otherwise
+it goes as a request for JSON in the instructions: always on Bedrock and an
+OpenAI-compatible endpoint, on Anthropic to any other model or schema, and on
+Azure OpenAI past either limit. Either way Patchy checks the answer against the
+type itself, and a field the type doesn't declare, at any depth, or text around
+the JSON makes it `shape_mismatch`. Sent as structured output, the call is the
+provider's to refuse, `invalid_request` with `sent: true`, when the model or
+deployment doesn't take it or the schema is past a limit of the provider's own
+that Patchy doesn't check, such as OpenAI's on the total length of field names and
+enum values, or an OpenRouter endpoint's upstream provider's.
 
 **At most one request, never retried.** Each call makes at most one provider
 request on the company's key, which never leaves the host. It is checked before it takes capacity and again

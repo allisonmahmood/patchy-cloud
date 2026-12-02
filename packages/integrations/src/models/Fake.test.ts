@@ -5,6 +5,8 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Fake from "./Fake.js";
 import * as Models from "./Models.js";
 import * as Source from "./Source.js";
@@ -105,5 +107,127 @@ describe("the fake model provider's tag and pick", () => {
         assert.strictEqual(fake.entries.at(-1)?.tag, "four");
         assert.strictEqual(fake.entries.at(-1)?.key, Fake.keyMark("AKIAIOSFODNN7EXAMPLE"));
       }).pipe(Effect.scoped)
+  );
+});
+
+/**
+ * The fake's typed answers: it reads Patchy's ask for JSON only where the provider can be sent one
+ * and only as the last system message, no instructions make it throw, a marker's field more
+ * never takes a declared name, and Azure refuses structured output past its documented limits.
+ */
+describe("the fake model provider's typed answers", () => {
+  it.live(
+    "reads Patchy's ask only where it can arrive, never throws, and refuses Azure's schemas past its limits",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* Fake.start();
+        const http = yield* HttpClient.HttpClient;
+        const ask = (schema: unknown) =>
+          `Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ${JSON.stringify(schema)}`;
+        const object = (properties: Record<string, unknown>) => ({
+          type: "object",
+          properties,
+          required: Object.keys(properties),
+          additionalProperties: false
+        });
+        const team = object({ team: { type: "string" } });
+        /** A Responses request with these system messages and an input, as Patchy sends one. */
+        const body = (system: ReadonlyArray<string>, input: string, format?: unknown) => ({
+          model: "juniper-writer",
+          max_output_tokens: 1000,
+          input: [
+            ...system.map((text) => ({ role: "system", content: [{ type: "input_text", text }] })),
+            { role: "user", content: [{ type: "input_text", text: input }] }
+          ],
+          ...(format === undefined
+            ? {}
+            : {
+                text: {
+                  format: { type: "json_schema", name: "output", schema: format, strict: true }
+                }
+              })
+        });
+        const post = (path: string, payload: unknown) =>
+          http
+            .execute(
+              HttpClientRequest.post(`${fake.url}${path}`).pipe(
+                HttpClientRequest.setHeaders(
+                  path.startsWith("/openai/")
+                    ? { "api-key": "azure-key" }
+                    : { authorization: "Bearer sk-test" }
+                ),
+                HttpClientRequest.bodyText(JSON.stringify(payload), "application/json")
+              )
+            )
+            .pipe(
+              Effect.flatMap((response) =>
+                Effect.map(response.json, (json) => {
+                  const output = (
+                    json as {
+                      readonly output?: ReadonlyArray<{
+                        readonly content?: ReadonlyArray<{ readonly text?: string }>;
+                      }>;
+                    }
+                  ).output;
+                  return { status: response.status, text: output?.[0]?.content?.[0]?.text };
+                })
+              )
+            );
+
+        // OpenAI is never sent Patchy's ask, so its fake doesn't read one; Azure's does.
+        const openai = yield* post("/v1/responses", body([ask(team)], "Toner"));
+        assert.strictEqual(openai.status, 200);
+        assert.match(openai.text ?? "", /^Read /);
+        const azure = yield* post("/openai/v1/responses", body([ask(team)], "Toner"));
+        assert.deepStrictEqual(JSON.parse(azure.text ?? ""), { team: "toner" });
+        // Instructions that mention a JSON Schema, alone or before the ask, are instructions.
+        const mentioned = yield* post("/openai/v1/responses", body(["JSON Schema: null"], "Toner"));
+        assert.strictEqual(mentioned.status, 200);
+        assert.match(mentioned.text ?? "", /^Read /);
+        const before = yield* post(
+          "/openai/v1/responses",
+          body(["Mind the JSON Schema: {}", ask(team)], "Toner")
+        );
+        assert.deepStrictEqual(JSON.parse(before.text ?? ""), { team: "toner" });
+        // An ask naming no schema object answers plain text rather than throwing.
+        for (const named of [null, 5, "text", []]) {
+          const odd = yield* post("/openai/v1/responses", body([ask(named)], "Toner"));
+          assert.strictEqual(odd.status, 200, JSON.stringify(named));
+          assert.match(odd.text ?? "", /^Read /);
+        }
+
+        // `[fake:extra]` adds a field under a name the value doesn't have.
+        const declared = object({ undeclared: { type: "string" }, team: { type: "string" } });
+        const extra = yield* post(
+          "/openai/v1/responses",
+          body([ask(declared)], "Toner [fake:extra]")
+        );
+        assert.deepStrictEqual(Object.keys(JSON.parse(extra.text ?? "")), [
+          "undeclared",
+          "team",
+          "undeclared_"
+        ]);
+
+        // Structured output past Azure's 100 object properties or five levels is refused.
+        const wide = (count: number) =>
+          object(
+            Object.fromEntries(
+              Array.from({ length: count }, (_, i) => [`f${i}`, { type: "string" }])
+            )
+          );
+        const nest = (levels: number): Record<string, unknown> =>
+          levels === 1 ? object({ e: { type: "string" } }) : object({ next: nest(levels - 1) });
+        const nullable = object({ a: { anyOf: [nest(4), { type: "null" }] } });
+        for (const [name, format, status] of [
+          ["100 properties", wide(100), 200],
+          ["101 properties", wide(101), 400],
+          ["five levels", nest(5), 200],
+          ["six levels", nest(6), 400],
+          ["a nullable's anyOf a sixth level", nullable, 400]
+        ] as const) {
+          const answered = yield* post("/openai/v1/responses", body([], "Toner", format));
+          assert.strictEqual(answered.status, status, name);
+        }
+      }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped)
   );
 });
