@@ -13,6 +13,7 @@
     "integrations:generate": "node scripts/generate-integration-catalogs.mjs",
     "integrations:check": "node scripts/generate-integration-catalogs.mjs --check",
     "build": "node scripts/generate-integration-catalogs.mjs && turbo run build",
+    "prototype:composition": "node --import tsx --conditions=development packages/execution/prototype-composition/run.mjs",
     "beta-links": "bun --conditions=development packages/auth/scripts/beta-links.ts",
     "dev": "bun --conditions=development scripts/dev/src/main.ts",
     "patchy": "node --import tsx --conditions=development packages/patchy/src/index.ts",
