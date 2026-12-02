@@ -5,8 +5,9 @@
  * own listener off the request as the client leaves; Bun, having counted that listener just
  * before, emits the request's `aborted` error anyway, and an error nothing hears throws out of the
  * process. Effect's adapter keeps a listener for every request's `error`, so nothing is thrown;
- * before Effect 4.1.5 it kept none, and this took the server down. Node never emits the error, so
- * only the Bun run, `test (bun)`, can fail here: it does if a dependency bump drops that listener.
+ * before Effect 4.1.5 it kept none, and this took the server down. Under Node nothing is thrown
+ * with or without that listener, so only the Bun run, `test (bun)`, can fail here: it does if a
+ * dependency bump drops it.
  * The text parser's case passed even then. Each case waits for the server's reader to have the
  * body's first byte, leaves, and asks the same route again: the server answers, nothing reached
  * the process uncaught, and the request that was left is recorded as interrupted, having run no
@@ -113,8 +114,8 @@ const interrupted = Effect.gen(function* () {
 }).pipe(Effect.timeout("5 seconds"), TestClock.withLive);
 
 /**
- * What reached the process uncaught while `effect` ran: what ends a server, though vitest keeps
- * its worker alive and reports it after the run.
+ * What reached the process uncaught while `effect` ran: what ends a server. While this listener
+ * is on, the error comes here and the case's own assertion is what fails.
  */
 const uncaughtDuring = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
