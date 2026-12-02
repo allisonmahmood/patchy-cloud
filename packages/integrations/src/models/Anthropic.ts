@@ -43,6 +43,7 @@ import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import type * as Source from "./Source.js";
+import * as Typed from "./Typed.js";
 import * as Wire from "./Wire.js";
 
 /** Anthropic's one origin; no admin types a host. */
@@ -241,23 +242,6 @@ const declaredCase = (descriptor: HandlerSchema, value: unknown): unknown => {
 };
 
 /**
- * The typed answer, checked on the host against the call's output, or nothing if it isn't one. A
- * field the output doesn't declare, at any depth, makes it none, as the schema sent says with
- * `additionalProperties: false`.
- */
-const typedValue = (schema: Source.Output, output: HandlerSchema, text: string) =>
-  Option.flatMap(decodeJson(text), (parsed) =>
-    Schema.decodeUnknownOption(schema, { onExcessProperty: "error" })(declaredCase(output, parsed))
-  );
-
-/** A typed output as the JSON Schema Anthropic is sent, natively or in the ask for JSON. */
-const jsonSchemaOf = (schema: Source.Output) =>
-  Effect.try({
-    try: () => toCodecAnthropic(schema).jsonSchema,
-    catch: () => new Errors.InvalidRequest({ reason: "output", sent: false })
-  });
-
-/**
  * The explicit limits structured outputs put on a request's schemas, from the documentation's
  * schema complexity limits: parameters not listed in `required`, and parameters that use `anyOf`
  * or a list of types. Past either the API answers 400, so such a schema goes as the ask for JSON.
@@ -375,20 +359,15 @@ export const make = Effect.fn("ModelsAnthropic.make")(function* (origin: string)
     dispatch: Source.Dispatch<E>
   ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
     Effect.gen(function* () {
-      const jsonSchema = schema === undefined ? undefined : yield* jsonSchemaOf(schema);
+      // The JSON Schema Anthropic is sent, natively or in the ask for JSON.
+      const jsonSchema =
+        schema === undefined ? undefined : yield* Typed.jsonSchemaOf(schema, toCodecAnthropic);
       // Natively only to a model documented for it, and only a schema the documented rules and
       // limits cover; any other typed output is asked for as JSON, in the one request.
       const native =
         jsonSchema !== undefined && structured.includes(target.model) && sendable(jsonSchema);
-      const ask = jsonSchema === undefined || native ? undefined : Wire.askForJson(jsonSchema);
       // Instructions and Patchy's own ask go in `system`, the input alone in the user turn.
-      const prompt = [
-        ...(args.instructions === undefined
-          ? []
-          : [{ role: "system" as const, content: args.instructions }]),
-        ...(ask === undefined ? [] : [{ role: "system" as const, content: ask }]),
-        { role: "user" as const, content: Wire.inputText(args.input) }
-      ];
+      const prompt = Typed.prompt(args, native ? undefined : jsonSchema);
       const wire: Wire.Wire<E, Envelope> = {};
       // `structuredOutputs` is set from the documented list, never guessed from the model id,
       // so Effect never falls back to a tool for a typed output.
@@ -413,12 +392,15 @@ export const make = Effect.fn("ModelsAnthropic.make")(function* (origin: string)
         const text = textOf(wire.envelope);
         if (text === undefined)
           return Effect.fail(new Errors.Unavailable({ reason: "answer", sent: true, usage }));
-        if (schema === undefined || args.output === undefined)
-          return Effect.succeed({ text, usage });
-        return Option.match(typedValue(schema, args.output, text), {
-          onNone: () => Effect.fail(new Errors.ShapeMismatch({ usage })),
-          onSome: (value) => Effect.succeed({ value: value as typeof Schema.Json.Type, usage })
-        });
+        const output = args.output;
+        if (schema === undefined || output === undefined) return Effect.succeed({ text, usage });
+        return Option.match(
+          Typed.valueOf(schema, text, (parsed) => declaredCase(output, parsed)),
+          {
+            onNone: () => Effect.fail(new Errors.ShapeMismatch({ usage })),
+            onSome: (value) => Effect.succeed({ value: value as typeof Schema.Json.Type, usage })
+          }
+        );
       };
       const request: Effect.Effect<unknown, AiError.AiError, LanguageModel.LanguageModel> =
         native && schema !== undefined

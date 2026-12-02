@@ -11,7 +11,8 @@
  * with the spend cap's code, and an overload as 529. A typed call answers the schema in
  * `output_config.format`, or the one a system block asks for as JSON. Azure OpenAI's
  * `POST /openai/v1/responses`, OpenAI's answers with the guardrail results Azure adds in
- * `content_filters`, and `POST /openai/v1/decisions` for any deployment, the key required in
+ * `content_filters`, a typed call answering the schema in `text.format` or the one a system
+ * message asks for as JSON, and `POST /openai/v1/decisions` for any deployment, the key required in
  * `api-key`, and Azure's `{ error: { code, message } }` bodies. Bedrock's Converse,
  * `POST /model/{modelId}/converse`, and ListFoundationModels, `GET /foundation-models`, for every
  * region: a request must carry a Signature Version 4 `Authorization` for service `bedrock` in its
@@ -61,7 +62,8 @@
  *   complete with usage equal to it. A client that reads a cut-off from the token count instead of
  *   the stop reason gets both wrong.
  * - `[fake:mismatch]`: a typed answer outside its schema, or a list of models that isn't one;
- *   `[fake:huge]`: an answer past 1 MiB.
+ *   `[fake:extra]`: a typed answer of its schema with one field more; `[fake:prose]`: a typed
+ *   answer with words around it; `[fake:huge]`: an answer past 1 MiB.
  * - `[fake:forbidden]`: a 403: OpenAI's unsupported country, Anthropic's `permission_error`,
  *   Azure's network rules, and OpenRouter's key read refused at the global address.
  * - `[fake:management]` and `[fake:regional]`: an OpenRouter management key, and one whose
@@ -346,6 +348,34 @@ const sample = (schema: JsonSchema, input: string, mismatch: boolean): Json => {
   }
 };
 
+/** The schema Patchy's ask for JSON names, in the first of `texts` that holds one. */
+const askedIn = (texts: ReadonlyArray<string>): JsonSchema | undefined => {
+  const asked = texts.find((text) => text.includes("JSON Schema: "));
+  if (asked === undefined) return undefined;
+  try {
+    return JSON.parse(asked.slice(asked.indexOf("JSON Schema: ") + 13)) as JsonSchema;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * A typed answer's text: a value of the schema made from the input's words, or as the marker asks,
+ * one outside it (`mismatch`), one with a field the schema doesn't declare (`extra`), or one with
+ * words around it (`prose`).
+ */
+const typedText = (schema: JsonSchema, input: string, mode: string) => {
+  const value = sample(schema, input, mode === "mismatch");
+  const text = JSON.stringify(
+    mode === "extra" && typeof value === "object" && value !== null && !Array.isArray(value)
+      ? { ...value, undeclared: "a field the schema doesn't declare" }
+      : value
+  );
+  return mode === "prose"
+    ? `Here is the JSON you asked for: ${text} Let me know if it helps.`
+    : text;
+};
+
 interface ResponsesBody {
   readonly model?: string;
   readonly max_output_tokens?: number;
@@ -363,10 +393,19 @@ const respond = (body: ResponsesBody, mode: string) => {
     .join("\n");
   const cap = body.max_output_tokens ?? 16;
   const format = body.text?.format;
+  // A typed call's schema: as structured output, or asked for in a system message.
+  const schema =
+    format?.type === "json_schema" && format.schema !== undefined
+      ? format.schema
+      : askedIn(
+          (body.input ?? [])
+            .filter((message) => message.role === "system")
+            .flatMap((message) => message.content.map((part) => part.text ?? ""))
+        );
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
-    format?.type === "json_schema" && format.schema !== undefined
-      ? JSON.stringify(sample(format.schema, input, mode === "mismatch"))
+    schema !== undefined
+      ? typedText(schema, input, mode)
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))
@@ -437,13 +476,7 @@ const textsOf = (content: string | ReadonlyArray<Block> | undefined) =>
 const askedSchema = (body: MessagesBody): JsonSchema | undefined => {
   const format = body.output_config?.format;
   if (format?.type === "json_schema" && format.schema !== undefined) return format.schema;
-  const asked = textsOf(body.system).find((text) => text.includes("JSON Schema: "));
-  if (asked === undefined) return undefined;
-  try {
-    return JSON.parse(asked.slice(asked.indexOf("JSON Schema: ") + 13)) as JsonSchema;
-  } catch {
-    return undefined;
-  }
+  return askedIn(textsOf(body.system));
 };
 
 /** An answer to `POST /v1/messages`, as Anthropic's Messages API documents one. */
@@ -457,7 +490,7 @@ const respondMessages = (body: MessagesBody, mode: string) => {
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
     schema !== undefined
-      ? JSON.stringify(sample(schema, input, mode === "mismatch"))
+      ? typedText(schema, input, mode)
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))
@@ -561,7 +594,7 @@ const respondConverse = (body: ConverseBody, mode: string) => {
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
     schema !== undefined
-      ? JSON.stringify(sample(schema, input, mode === "mismatch"))
+      ? typedText(schema, input, mode)
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))
@@ -681,7 +714,7 @@ const respondChat = (body: ChatBody, mode: string) => {
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
     schema !== undefined
-      ? JSON.stringify(sample(schema, input, mode === "mismatch"))
+      ? typedText(schema, input, mode)
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))

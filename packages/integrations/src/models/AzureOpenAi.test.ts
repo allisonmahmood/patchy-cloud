@@ -24,6 +24,8 @@ interface Sent {
   readonly method: string;
   readonly headers: Readonly<Record<string, string>>;
   readonly body: Record<string, unknown>;
+  /** The body's bytes as sent, as text. */
+  readonly raw: string;
 }
 
 const KEY = "azure-key-marker-5d1e";
@@ -111,7 +113,8 @@ const provider = (answer: (sent: Sent) => Response | "hang") => {
         url: url.href,
         method: request.method,
         headers: Object.fromEntries(Object.entries(request.headers)),
-        body: JSON.parse(body)
+        body: JSON.parse(body),
+        raw: body
       };
       sent.push(call);
       const reply = answer(call);
@@ -334,39 +337,170 @@ describe("Azure OpenAI text calls", () => {
   );
 
   it.effect(
-    "refuses a typed output past Azure's 100 object properties with nothing sent, and sends one at 100",
+    "sends a typed output of 100 object properties as structured output, byte for byte",
     () =>
       Effect.gen(function* () {
         const fake = provider(() => json(responses([textPart("{}")])));
         const source = yield* fake.source;
-        const nested: HandlerSchema = {
-          kind: "object",
-          fields: {
-            ...(fieldsOutput(60) as { fields: Record<string, HandlerSchema> }).fields,
-            more: {
-              kind: "array",
-              element: { kind: "nullable", value: fieldsOutput(40) }
-            }
-          }
-        };
-        for (const output of [fieldsOutput(101), nested]) {
-          const refused = failed(
-            yield* Effect.exit(source.generate(target, generateArgs({ output }), yield* dispatch()))
-          );
-          assert.strictEqual(refused.code, "invalid_request");
-          assert.deepStrictEqual(refused.details, { sent: false, reason: "output" });
-          assert.include(refused.message, "100");
-        }
-        assert.strictEqual(fake.sent.length, 0);
-        // Exactly at the limit it goes, natively.
         yield* Effect.exit(
           source.generate(target, generateArgs({ output: fieldsOutput(100) }), yield* dispatch())
         );
         assert.strictEqual(fake.sent.length, 1);
-        assert.deepInclude(
-          (fake.sent[0]!.body.text as { format: Record<string, unknown> }).format,
-          { type: "json_schema", strict: true }
+        const names = Array.from({ length: 100 }, (_, i) => `f${i}`);
+        // The body's bytes, key order included: the schema in `text.format` and no ask for JSON.
+        assert.strictEqual(
+          fake.sent[0]!.raw,
+          JSON.stringify({
+            model: "juniper-writer",
+            max_output_tokens: 200,
+            input,
+            text: {
+              format: {
+                type: "json_schema",
+                name: "output",
+                description: "Response with a JSON object",
+                schema: {
+                  type: "object",
+                  properties: Object.fromEntries(names.map((name) => [name, { type: "string" }])),
+                  required: names,
+                  additionalProperties: false
+                },
+                strict: true
+              }
+            }
+          })
         );
+      })
+  );
+
+  it.effect(
+    "asks for JSON in the instructions past 100 object properties, and checks the answer on the host",
+    () =>
+      Effect.gen(function* () {
+        // 101 at the root, and 101 counting every object's: 60, the array's, and 40 within it.
+        const wide = fieldsOutput(101);
+        const nested: HandlerSchema = {
+          kind: "object",
+          fields: {
+            ...(fieldsOutput(60) as { fields: Record<string, HandlerSchema> }).fields,
+            more: { kind: "array", element: { kind: "nullable", value: fieldsOutput(40) } }
+          }
+        };
+        const texts = (count: number) =>
+          Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, `v${i}`]));
+        const wideValue = texts(101);
+        const nestedValue = { ...texts(60), more: [texts(40), null] };
+        const call = (output: HandlerSchema, answer: Record<string, unknown>) =>
+          Effect.gen(function* () {
+            const fake = provider(() => json(answer));
+            const source = yield* fake.source;
+            const sent = yield* dispatch();
+            const exit = yield* Effect.exit(
+              source.generate(target, generateArgs({ output }), sent)
+            );
+            return { exit, sent: fake.sent, attempt: sent.attempt };
+          });
+        const prefix =
+          "Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ";
+
+        for (const [output, value] of [
+          [wide, wideValue],
+          [nested, nestedValue]
+        ] as const) {
+          const { exit, sent, attempt } = yield* call(
+            output,
+            responses([textPart(JSON.stringify(value))])
+          );
+          assert.isTrue(Exit.isSuccess(exit), String(exit));
+          if (Exit.isSuccess(exit))
+            assert.deepStrictEqual(exit.value, {
+              value,
+              usage: { inputTokens: 12, outputTokens: 7 }
+            });
+          assert.isTrue(attempt.sent);
+          assert.strictEqual(sent.length, 1);
+          assertHeaders(sent[0]!);
+          // No structured output: the instructions, Patchy's ask for JSON of its own, then the
+          // input alone, and nothing else in the body.
+          const body = sent[0]!.body as {
+            readonly input: ReadonlyArray<{
+              readonly role: string;
+              readonly content: ReadonlyArray<{ readonly type: string; readonly text: string }>;
+            }>;
+          };
+          assert.sameMembers(Object.keys(body), ["input", "max_output_tokens", "model"]);
+          assert.strictEqual(body.input.length, 3);
+          assert.deepStrictEqual(body.input[0], input[0]);
+          assert.deepStrictEqual(body.input[2], input[1]);
+          assert.strictEqual(body.input[1]!.role, "system");
+          assert.strictEqual(body.input[1]!.content.length, 1);
+          const ask = body.input[1]!.content[0]!;
+          assert.strictEqual(ask.type, "input_text");
+          assert.isTrue(ask.text.startsWith(prefix), ask.text);
+          // The schema structured output would have sent: every object closed and every field
+          // required.
+          const schema = JSON.parse(ask.text.slice(prefix.length)) as {
+            readonly properties: Record<string, unknown>;
+            readonly required: ReadonlyArray<string>;
+            readonly additionalProperties: boolean;
+          };
+          assert.strictEqual(schema.additionalProperties, false);
+          assert.deepStrictEqual(schema.required, Object.keys(value));
+          if (output === wide)
+            assert.deepStrictEqual(
+              schema.properties,
+              Object.fromEntries(Object.keys(value).map((name) => [name, { type: "string" }]))
+            );
+        }
+
+        // An answer that isn't one JSON object of the output's shape is the wrong shape, sent.
+        const mismatches: ReadonlyArray<readonly [string, HandlerSchema, string]> = [
+          ["an undeclared field", wide, JSON.stringify({ ...wideValue, extra: "x" })],
+          [
+            "an undeclared nested field",
+            nested,
+            JSON.stringify({ ...nestedValue, more: [{ ...texts(40), why: "x" }] })
+          ],
+          ["prose around it", wide, `Here it is: ${JSON.stringify(wideValue)} Hope it helps.`],
+          ["a code fence around it", wide, `\`\`\`json\n${JSON.stringify(wideValue)}\n\`\`\``],
+          ["a field missing", wide, JSON.stringify(texts(100))],
+          ["not JSON", wide, "{ not json"]
+        ];
+        for (const [name, output, text] of mismatches) {
+          const { exit, attempt } = yield* call(output, responses([textPart(text)]));
+          const refused = failed(exit);
+          assert.strictEqual(refused.code, "shape_mismatch", name);
+          assert.deepStrictEqual(refused.details, { sent: true }, name);
+          assert.isTrue(attempt.sent, name);
+        }
+
+        // How it ended is read first, as for any answer.
+        const endings: ReadonlyArray<readonly [string, Record<string, unknown>, string]> = [
+          [
+            "a partial answer",
+            responses([textPart(JSON.stringify(wideValue).slice(0, 40))], {
+              status: "incomplete",
+              incomplete_details: { reason: "max_output_tokens" }
+            }),
+            "output_truncated"
+          ],
+          [
+            "blocked though completed",
+            responses([textPart(JSON.stringify(wideValue))], {
+              content_filters: [guardrail("prompt"), guardrail("completion", true)]
+            }),
+            "model_refused"
+          ],
+          [
+            "a refusal",
+            responses([{ type: "refusal", refusal: "I can't help with that." }]),
+            "model_refused"
+          ]
+        ];
+        for (const [name, answer, code] of endings) {
+          const { exit } = yield* call(wide, answer);
+          assert.strictEqual(failed(exit).code, code, name);
+        }
       })
   );
 
@@ -1309,6 +1443,60 @@ describe("Azure OpenAI at the fake", () => {
         assert.deepStrictEqual(entry.bodyKeys, ["input", "max_output_tokens", "model"]);
       }
     }).pipe(Effect.scoped)
+  );
+
+  it.live(
+    "asks for JSON past 100 object properties at the fake's Azure path, and checks the answer on the host",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* Fake.start();
+        const source = yield* Source.makeAt(fake.url).pipe(
+          Effect.provide([FetchHttpClient.layer, NodeCryptography.layer])
+        );
+        const ask = (text: string, output: HandlerSchema) =>
+          Effect.flatMap(dispatch(), (call) =>
+            Effect.exit(
+              source.generate(
+                target,
+                // Room for a hundred fields, which the fake would otherwise cut off at the cap.
+                generateArgs({ input: text, output, maxOutputTokens: 2000 }),
+                call
+              )
+            )
+          );
+        // The fake fills each text field with the input's first six words.
+        const filled = (count: number) =>
+          Object.fromEntries(
+            Array.from({ length: count }, (_, i) => [`f${i}`, "the printer on floor two is"])
+          );
+        const printer = "The printer on floor two is out of toner";
+        const wide = yield* ask(printer, fieldsOutput(101));
+        assert.isTrue(Exit.isSuccess(wide), String(wide));
+        if (Exit.isSuccess(wide)) assert.deepInclude(wide.value, { value: filled(101) });
+        // A field the output doesn't declare, words around the JSON, or another shape: sent, and
+        // the wrong shape.
+        for (const marker of ["[fake:extra]", "[fake:prose]", "[fake:mismatch]"]) {
+          const refused = failed(yield* ask(`Help ${marker}`, fieldsOutput(101)));
+          assert.strictEqual(refused.code, "shape_mismatch", marker);
+          assert.deepStrictEqual(refused.details, { sent: true }, marker);
+        }
+        // At 100 it goes as structured output, its answer checked the same way.
+        const native = yield* ask(printer, fieldsOutput(100));
+        assert.isTrue(Exit.isSuccess(native), String(native));
+        if (Exit.isSuccess(native)) assert.deepInclude(native.value, { value: filled(100) });
+        assert.strictEqual(
+          failed(yield* ask("Help [fake:extra]", fieldsOutput(100))).code,
+          "shape_mismatch"
+        );
+        const asked = ["input", "max_output_tokens", "model"];
+        assert.deepStrictEqual(
+          fake.entries.map((entry) => [entry.path, entry.status, entry.bodyKeys]),
+          [
+            ...Array.from({ length: 4 }, () => ["/openai/v1/responses", 200, asked]),
+            ...Array.from({ length: 2 }, () => ["/openai/v1/responses", 200, [...asked, "text"]])
+          ]
+        );
+      }).pipe(Effect.scoped)
   );
 
   it.live("decides at the fake's Azure path through the real fetch, its key in api-key alone", () =>

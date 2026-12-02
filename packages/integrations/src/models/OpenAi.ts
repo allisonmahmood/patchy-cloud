@@ -25,6 +25,7 @@ import type * as AiError from "effect/ai/AiError";
 import * as Decision from "effect/ai/Decision";
 import * as DecisionModel from "effect/ai/DecisionModel";
 import * as LanguageModel from "effect/ai/LanguageModel";
+import { toCodecOpenAI } from "effect/ai/OpenAiStructuredOutput";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -38,6 +39,7 @@ import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import type * as Source from "./Source.js";
+import * as Typed from "./Typed.js";
 import * as Wire from "./Wire.js";
 
 /** OpenAI's one origin; its API is under `/v1`, and no admin types a host. */
@@ -229,14 +231,22 @@ export interface Serving<A extends Envelope> {
   readonly reading: Wire.Reading<A>;
 }
 
-/** A provider of OpenAI's Responses API: how an answer ended, and its text where it differs. */
+/**
+ * A provider of OpenAI's Responses API: how an answer ended, its text where it differs, and
+ * whether this call's typed output is asked for as JSON.
+ */
 export interface Responses<A extends Envelope> extends Serving<A> {
   readonly ending: (
     envelope: A | undefined,
     maxOutputTokens: number
   ) => Errors.CallError | undefined;
-  /** A plain answer's text as its `reading` reads it, where that differs from Effect's. */
+  /** An answer's text as its `reading` reads it, where that differs from Effect's. */
   readonly text?: (envelope: A | undefined) => string | undefined;
+  /**
+   * A typed output goes as a request for JSON in the instructions, not as structured output, and
+   * its answer's text is checked on the host (`Typed.valueOf`). Structured output unless set.
+   */
+  readonly asksForJson?: boolean;
 }
 
 /** A provider of OpenAI's Decisions API, and its own check of an answer, where it has one. */
@@ -270,7 +280,8 @@ const clientOf = <E, A extends Envelope>(
 /**
  * Text calls on `serving`'s Responses API, over the process's HTTP client: one turn, the
  * instructions as a system message and the input alone in the user turn, a typed output as
- * structured output (strict `json_schema`).
+ * structured output (strict `json_schema`), or where `serving` asks for JSON, as Patchy's ask for
+ * JSON in a system message of its own, its answer checked on the host.
  */
 export const generating =
   <A extends Envelope>(http: HttpClient.HttpClient, serving: Responses<A>) =>
@@ -281,12 +292,13 @@ export const generating =
     dispatch: Source.Dispatch<E>
   ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
     Effect.gen(function* () {
-      const prompt = [
-        ...(args.instructions === undefined
-          ? []
-          : [{ role: "system" as const, content: args.instructions }]),
-        { role: "user" as const, content: Wire.inputText(args.input) }
-      ];
+      // Asked for as JSON, the schema is the one structured output would send, by Effect's own
+      // transformer for OpenAI's protocol.
+      const asked =
+        schema !== undefined && serving.asksForJson === true
+          ? yield* Typed.jsonSchemaOf(schema, toCodecOpenAI)
+          : undefined;
+      const prompt = Typed.prompt(args, asked);
       const wire: Wire.Wire<E, A> = {};
       // One turn on any model id: no developer role and no reasoning state to send back later.
       const model = OpenAiLanguageModel.layer({
@@ -326,12 +338,19 @@ export const generating =
           ),
           dispatch
         );
-      if (schema === undefined) {
+      if (schema === undefined || asked !== undefined) {
         const response = yield* settle(LanguageModel.generateText({ prompt }));
-        return {
-          text: serving.text?.(wire.envelope) ?? response.text,
-          usage: serving.reading.usage(wire.envelope)
-        } satisfies ModelsGenerated;
+        const text = serving.text?.(wire.envelope) ?? response.text;
+        const usage = serving.reading.usage(wire.envelope);
+        if (schema === undefined) return { text, usage } satisfies ModelsGenerated;
+        return yield* Option.match(Typed.valueOf(schema, text), {
+          onNone: () => Effect.fail(new Errors.ShapeMismatch({ usage })),
+          onSome: (value) =>
+            Effect.succeed({
+              value: value as typeof Schema.Json.Type,
+              usage
+            } satisfies ModelsGenerated)
+        });
       }
       const response = yield* settle(
         LanguageModel.generateObject({ prompt, schema, objectName: "output" })

@@ -13,13 +13,14 @@
  * How a call ended is read from the answer's own fields before anything decodes it, each on its
  * own, so one Patchy can't read leaves a readable refusal or cut-off and its counts; then as
  * OpenAI's ends. A success is an answer that says it completed, read whole, with text in it, and a
- * typed one is checked on the host, an undeclared field making it the wrong shape. The text is the
- * answer's messages but those marked `commentary`, a preamble before the final answer, for plain
- * text as for typed, as Effect reads typed text. Azure's
- * guardrails (content filters) are its refusals: a blocked input answers 400 `content_filter`, a
- * blocked output stops `incomplete` for `content_filter`, and any of the answer's
- * `content_filters` saying `blocked` is a refusal too. Its 429 is its rate limit, waited out by
- * `retry-after-ms`; its quota and error pages give no credit or spend refusal.
+ * typed one is checked on the host, an undeclared field making it the wrong shape. A typed output
+ * goes as structured output within its documented 100 object properties, and past them as a
+ * request for JSON in the instructions, as on Bedrock. The text is the answer's messages but those
+ * marked `commentary`, a preamble before the final answer, for plain text as for typed, as Effect
+ * reads typed text. Azure's guardrails (content filters) are its refusals: a blocked input answers
+ * 400 `content_filter`, a blocked output stops `incomplete` for `content_filter`, and any of the
+ * answer's `content_filters` saying `blocked` is a refusal too. Its 429 is its rate limit, waited
+ * out by `retry-after-ms`; its quota and error pages give no credit or spend refusal.
  */
 import type { HandlerSchema, ModelQuestion } from "@patchy/api";
 import * as Effect from "effect/Effect";
@@ -36,6 +37,7 @@ import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
 import type * as Source from "./Source.js";
+import * as Typed from "./Typed.js";
 import * as Wire from "./Wire.js";
 
 /** Where `{resource}` is the resource's name; no admin types a host. */
@@ -43,7 +45,10 @@ export const ORIGIN = "https://{resource}.openai.azure.com";
 const RESOURCE = "{resource}";
 /** The header the key goes in, which Effect doesn't redact by default. */
 const KEY_HEADER = "api-key";
-/** The documented limit on a structured output's schema: object properties in all. */
+/**
+ * The documented limit on a structured output's schema: object properties in all. A typed output
+ * past it is asked for as JSON instead.
+ */
 const FIELDS = 100;
 
 /**
@@ -282,17 +287,15 @@ const ending = (
 };
 
 /**
- * `ending`, and for a typed output its text checked on the host against the call's schema, a
- * field the output doesn't declare, at any depth, making it the wrong shape, as the schema sent
- * says with `additionalProperties: false`.
+ * `ending`, and for a typed output sent as structured output its text checked on the host against
+ * the call's schema (`Typed.valueOf`), as an answer asked for as JSON is.
  */
 const endingOf = (schema: Source.Output | undefined) => {
   if (schema === undefined) return ending;
-  const strictly = Schema.decodeUnknownOption(schema, { onExcessProperty: "error" });
   return (envelope: Envelope | undefined, maxOutputTokens: number) => {
     const ended = ending(envelope, maxOutputTokens);
     if (ended !== undefined || envelope?.text === undefined) return ended;
-    return Option.isSome(Option.flatMap(decodeJson(envelope.text), strictly))
+    return Option.isSome(Typed.valueOf(schema, envelope.text))
       ? undefined
       : new Errors.ShapeMismatch({ usage: OpenAi.usageOf(envelope) });
   };
@@ -374,18 +377,20 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
     check,
     models: () => Effect.succeed([]),
     decide: (target, args, dispatch) => redacted(decide(target, args, dispatch)),
-    // A schema past the documented object properties isn't one structured outputs take.
-    generate: (target, args, schema, dispatch) =>
-      args.output !== undefined && fieldsOf(args.output) > FIELDS
-        ? Effect.fail(new Errors.InvalidRequest({ reason: "output", sent: false, fields: FIELDS }))
-        : redacted(
-            OpenAi.generating(http, {
-              api,
-              credential,
-              reading,
-              ending: endingOf(schema),
-              text: (envelope) => envelope?.text
-            })(target, args, schema, dispatch)
-          )
+    generate: (target, args, schema, dispatch) => {
+      // A schema past the documented object properties isn't one structured outputs take, so
+      // that output is asked for as JSON in the instructions, its answer checked on the host.
+      const asksForJson = args.output !== undefined && fieldsOf(args.output) > FIELDS;
+      return redacted(
+        OpenAi.generating(http, {
+          api,
+          credential,
+          reading,
+          ending: asksForJson ? ending : endingOf(schema),
+          text: (envelope) => envelope?.text,
+          asksForJson
+        })(target, args, schema, dispatch)
+      );
+    }
   } satisfies Source.Adapter;
 });
