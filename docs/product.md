@@ -2145,7 +2145,8 @@ audience and a block-guests setting, as any connection has, and is mapped to one
 of the company's providers and a model there. An admin can remap it or change its
 model at any time: new calls resolve the current mapping, since a role's snapshot
 holds only its kind, and a call already past its final check may still go to the
-previous one. A decision role goes only where a model decides:
+previous one. A text role's typed calls go to whichever provider it maps to, as
+[Calling models](#calling-models) says. A decision role goes only where a model decides:
 OpenAI's `gpt-6-luna`, an Azure OpenAI deployment or an OpenRouter model;
 Anthropic, Bedrock and an OpenAI-compatible endpoint hold text roles only. On
 OpenRouter a role names a model by its author and slug, never a router,
@@ -2201,6 +2202,22 @@ instructions and input apart, with a required integer `maxOutputTokens` the
 provider enforces as its output cap, which a provider can count a model's thinking
 toward, and answers text or, with a typed `output`, a value of its shape, checked
 on the host.
+
+**Typed outputs.** Patchy sends any typed output within its bounds to whichever
+provider a role maps to, so remapping a role asks nothing of the patches that call
+it. It goes as the provider's own structured output where the provider documents
+one for the call: always on OpenAI and OpenRouter, on Anthropic to a model and
+schema its documentation covers, and on Azure OpenAI within its documented 100
+object properties and five levels of nesting, counted the careful way. Otherwise
+it goes as a request for JSON in the instructions: always on Bedrock and an
+OpenAI-compatible endpoint, on Anthropic to any other model or schema, and on
+Azure OpenAI past either limit. Either way Patchy checks the answer against the
+type itself, and a field the type doesn't declare, at any depth, or text around
+the JSON makes it `shape_mismatch`. Sent as structured output, the call is the
+provider's to refuse, `invalid_request` with `sent: true`, when the model or
+deployment doesn't take it or the schema is past a limit of the provider's own
+that Patchy doesn't check, such as OpenAI's on the total length of field names and
+enum values, or an OpenRouter endpoint's upstream provider's.
 
 **At most one request, never retried.** Each call makes at most one provider
 request on the company's key, which never leaves the host. It is checked before it takes capacity and again

@@ -167,11 +167,18 @@ export const capabilities = {
       models: "any",
       /**
        * Structured outputs are documented for listed models and versions, and a deployment's name
-       * doesn't say which model it serves, so a typed output always goes as structured output
-       * (`text.format`, strict `json_schema`), within the documented 100 object properties. As on
-       * OpenAI, a deployment that refuses the format is the provider's to refuse, and a 4xx
-       * reaches the handler as `invalid_request`: a role has no setting for it, and one request
-       * per call leaves no second try another way.
+       * doesn't say which model it serves, so a typed output within the documented limits always
+       * goes as structured output (`text.format`, strict `json_schema`); past them it asks for
+       * JSON in the instructions, as on Bedrock. Either way it is checked on the host. The page's
+       * limits are "up to 100 object properties total, with up to five levels of nesting", and it
+       * defines neither count, so they are read the careful way, on the JSON Schema structured
+       * output would send: every object's properties at any depth, at most 100; and at most five
+       * levels, each object, array or `anyOf` layer one, the root's own object included, so a
+       * nullable, an `anyOf` around its value, is a level of its own. A shape that asks for JSON
+       * still answers; one sent natively past the real limit wouldn't. As on OpenAI, a deployment
+       * that refuses the format is the provider's to refuse, and a 4xx reaches the handler as
+       * `invalid_request`: a role has no setting for it, and one request per call leaves no second
+       * try another way.
        */
       typed: "the models and versions listed for structured outputs",
       documentation: "https://learn.microsoft.com/en-us/azure/foundry/openai/how-to/responses",

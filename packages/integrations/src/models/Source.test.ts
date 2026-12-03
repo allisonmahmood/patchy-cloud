@@ -165,6 +165,15 @@ const typed = {
     tags: { kind: "array", element: { kind: "text" } }
   }
 } as const;
+const nestedTyped = {
+  kind: "object",
+  fields: {
+    plan: {
+      kind: "array",
+      element: { kind: "object", fields: { team: { kind: "enum", values: ["billing"] } } }
+    }
+  }
+} as const;
 
 describe("OpenAI text calls", () => {
   it.effect("sends one Responses request with the key alone and nothing to keep or continue", () =>
@@ -310,6 +319,22 @@ describe("OpenAI text calls", () => {
           "wrong shape",
           responses([textPart(JSON.stringify({ team: "sales", summary: "x", tags: [] }))]),
           generateArgs({ output: typed }),
+          "shape_mismatch"
+        ],
+        // A field the output doesn't declare, at the root or nested, is the wrong shape, never
+        // dropped, as the strict schema sent says.
+        [
+          "an undeclared field",
+          responses([
+            textPart(JSON.stringify({ team: "billing", summary: "x", tags: [], extra: 1 }))
+          ]),
+          generateArgs({ output: typed }),
+          "shape_mismatch"
+        ],
+        [
+          "an undeclared nested field",
+          responses([textPart(JSON.stringify({ plan: [{ team: "billing", why: "x" }] }))]),
+          generateArgs({ output: nestedTyped }),
           "shape_mismatch"
         ],
         [
