@@ -249,7 +249,7 @@ describe("the fake model provider's typed answers", () => {
       }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped)
   );
 
-  it.live("refuses OpenAI's structured output past the guide's limits on a schema's strings", () =>
+  it.live("refuses OpenAI's structured output past the guide's limits, or one it can't read", () =>
     Effect.gen(function* () {
       const fake = yield* Fake.start();
       const http = yield* HttpClient.HttpClient;
@@ -297,13 +297,39 @@ describe("the fake model provider's typed answers", () => {
         { v: { $ref: "#/$defs/d" } },
         { $defs: { d: { type: "string", const: "x".repeat(119_999) } } }
       );
+      // The root, an `anyOf` and an object at each of four levels, then `e`'s `anyOf`: ten levels,
+      // and a described `anyOf` inside it an eleventh.
+      const nested = (e: unknown) => {
+        let below: unknown = e;
+        for (const name of ["e", "d", "c", "b"])
+          below = { anyOf: [object({ [name]: below }), { type: "null" }] };
+        return object({ a: below });
+      };
+      const nullable = { anyOf: [{ type: "string" }, { type: "null" }] };
       for (const [name, schema, expected] of [
         ["251 enum values in 15,000 characters", choice(strings(251, 15_000)), 200],
         ["251 enum values in 15,001 characters", choice(strings(251, 15_001)), 400],
         ["250 enum values in 17,500 characters", choice(strings(250, 17_500)), 200],
         ["120,000 characters of names and values", pair(120_000), 200],
         ["120,001 characters of names and values", pair(120_001), 400],
-        ["a definition's name tipping a const past 120,000", defined, 400]
+        ["a definition's name tipping a const past 120,000", defined, 400],
+        // The guide counts characters, so 251 values of 40, 77 bytes each, are within it.
+        [
+          "251 enum values in 10,040 characters and 19,327 bytes",
+          choice(
+            Array.from({ length: 251 }, (_, i) => String(i).padStart(3, "0") + "é".repeat(37))
+          ),
+          200
+        ],
+        ["ten levels", nested(nullable), 200],
+        [
+          "eleven levels",
+          nested({ anyOf: [{ ...nullable, description: "The note." }, { type: "null" }] }),
+          400
+        ],
+        // A keyword holding JSON it doesn't take is refused, never thrown on.
+        ["an enum that isn't a list", object({ c: { type: "string", enum: true } }), 400],
+        ["an anyOf that isn't a list", object({ c: { anyOf: "string" } }), 400]
       ] as const)
         assert.strictEqual(yield* status(schema), expected, name);
     }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped)

@@ -6,8 +6,8 @@
  * decision's output tokens counted 0, a stop in `incomplete_details.reason`, a refusal as its own
  * content part, documented error bodies and quota codes, `max_output_tokens` refused below
  * 16, a typed call answering the schema in `text.format` or the one Patchy's ask for JSON names in
- * the last system message, and a `text.format` schema past the guide's limits on its strings
- * refused with a 400. Anthropic's `POST /v1/messages`: `anthropic-version` and `max_tokens` required, a thinking
+ * the last system message, and a `text.format` schema past the guide's limits on its strings or
+ * nesting refused with a 400. Anthropic's `POST /v1/messages`: `anthropic-version` and `max_tokens` required, a thinking
  * block with no text before the answer as Claude 5 models return by default, the stop in
  * `stop_reason`, a refusal as an answer with `stop_details`, `{ type: "error", error }` bodies
  * with the spend cap's code, and an overload as 529. A typed call answers the schema in
@@ -453,32 +453,48 @@ const unsupportedOnAzure = (node: unknown): string | undefined => {
 };
 
 /**
- * Whether a schema is within OpenAI's documented limits on a structured output's strings, as its
- * guide words them: "total string length of all property names, definition names, enum values,
- * and const values cannot exceed 120,000 characters", and a single enum of more than 250 string
- * values may total at most 15,000.
+ * Why OpenAI's guide says its structured outputs refuse a schema, or nothing: a schema whose
+ * `properties`, `$defs`, `enum` or `anyOf` isn't the JSON its keyword takes; past "10 levels of
+ * nesting", a level being each object, array or `anyOf` layer, the root's own included; a single
+ * enum of more than 250 string values past 15,000 characters; or a "total string length of all
+ * property names, definition names, enum values, and const values" past 120,000. A character is
+ * counted as the sentence reads, one per code point, so the fake is never stricter than the guide.
  */
-const withinOpenAi = (schema: JsonSchema) => {
+const refusedByOpenAi = (schema: JsonSchema): string | undefined => {
   const counted: Array<string> = [];
+  let malformed = false;
   let longEnum = false;
-  const gather = (node: unknown) => {
-    if (!isSchema(node)) return;
-    const properties = node.properties ?? {};
-    const definitions = node.$defs ?? {};
-    counted.push(...Object.keys(properties), ...Object.keys(definitions));
-    const values = (node.enum ?? []).filter((value): value is string => typeof value === "string");
-    counted.push(...values);
-    if (values.length > 250 && values.join("").length > 15_000) longEnum = true;
-    if (typeof node.const === "string") counted.push(node.const);
-    [
-      ...Object.values(properties),
-      ...Object.values(definitions),
-      node.items,
-      ...(node.anyOf ?? [])
-    ].forEach(gather);
+  const characters = (text: string) => Array.from(text).length;
+  const depthOf = (node: unknown): number => {
+    if (!isSchema(node)) return 0;
+    const raw = node as Readonly<Record<string, unknown>>;
+    const { properties = {}, $defs = {}, enum: values = [], anyOf = [], items, type } = raw;
+    if (
+      !isSchema(properties) ||
+      !isSchema($defs) ||
+      !Array.isArray(values) ||
+      !Array.isArray(anyOf)
+    ) {
+      malformed = true;
+      return 0;
+    }
+    counted.push(...Object.keys(properties), ...Object.keys($defs));
+    const strings = values.filter((value): value is string => typeof value === "string");
+    counted.push(...strings);
+    if (strings.length > 250 && characters(strings.join("")) > 15_000) longEnum = true;
+    if (typeof raw.const === "string") counted.push(raw.const);
+    const kinds: ReadonlyArray<unknown> = Array.isArray(type) ? type : [type];
+    const own = kinds.includes("object") || kinds.includes("array") || "anyOf" in raw ? 1 : 0;
+    const below = [...Object.values(properties), ...Object.values($defs), items, ...anyOf];
+    return own + Math.max(0, ...below.map(depthOf));
   };
-  gather(schema);
-  return !longEnum && counted.join("").length <= 120_000;
+  const depth = depthOf(schema);
+  if (malformed) return "a keyword holds JSON it doesn't take";
+  if (depth > 10) return "it has more than 10 levels of nesting";
+  if (longEnum) return "an enum of more than 250 values totals more than 15,000 characters";
+  if (characters(counted.join("")) > 120_000)
+    return "its property names, definition names, enum values and const values total more than 120,000 characters";
+  return undefined;
 };
 
 /**
@@ -1943,18 +1959,17 @@ const serve = (
                     code: "integer_below_min_value"
                   }
                 });
-              // Structured output past the guide's limits on its strings is refused, as the guide
-              // says strict mode refuses a schema it doesn't support.
+              // Structured output past the guide's limits, or not a schema it can read, is refused,
+              // as the guide says strict mode refuses a schema it doesn't support.
               const format = (body as ResponsesBody).text?.format;
-              if (
-                format?.type === "json_schema" &&
-                isSchema(format.schema) &&
-                !withinOpenAi(format.schema)
-              )
+              const refused =
+                format?.type === "json_schema" && isSchema(format.schema)
+                  ? refusedByOpenAi(format.schema)
+                  : undefined;
+              if (refused !== undefined)
                 return reply(400, {
                   error: {
-                    message:
-                      "Invalid schema for response_format 'output': the total string length of property names, definition names, enum values and const values, or of one enum's values, is past its limit.",
+                    message: `Invalid schema for response_format 'output': ${refused}.`,
                     type: "invalid_request_error",
                     param: "text.format.schema",
                     code: "invalid_json_schema"

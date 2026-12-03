@@ -289,7 +289,16 @@ describe("OpenAI text calls", () => {
           ["251 enum values in 15,001 characters", choice(valuesOf(251, 15_001)), false],
           ["300 enum values in 18,000 characters", choice(valuesOf(300, 18_000)), false],
           ["120,000 characters of names and values", pair(120_000), true],
-          ["120,001 characters of names and values", pair(120_001), false]
+          ["120,001 characters of names and values", pair(120_001), false],
+          // Under by characters, over by bytes: each value three digits and 37 `é`, 40 characters
+          // and 77 bytes, 10,040 characters and 19,327 bytes in all.
+          [
+            "251 enum values in 10,040 characters and 19,327 bytes",
+            choice(
+              Array.from({ length: 251 }, (_, i) => String(i).padStart(3, "0") + "é".repeat(37))
+            ),
+            false
+          ]
         ];
         const prefix =
           "Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ";
@@ -348,6 +357,62 @@ describe("OpenAI text calls", () => {
           }
         }
       })
+  );
+
+  it.effect("asks for JSON past ten levels of nesting, counting each anyOf the schema keeps", () =>
+    Effect.gen(function* () {
+      const nullable = (value: HandlerSchema, description?: string): HandlerSchema => ({
+        kind: "nullable",
+        value,
+        ...(description === undefined ? {} : { description })
+      });
+      const object = (fields: Record<string, HandlerSchema>): HandlerSchema => ({
+        kind: "object",
+        fields
+      });
+      /** The root, then four nullable objects down to `e`, Patchy's five levels. */
+      const chain = (e: HandlerSchema) =>
+        object({
+          a: nullable(
+            object({ b: nullable(object({ c: nullable(object({ d: nullable(object({ e })) })) })) })
+          )
+        });
+      const text: HandlerSchema = { kind: "text" };
+      // Ten layers: the root, an `anyOf` and an object at each of four levels, and `e`'s `anyOf`.
+      // A described nullable inside a nullable keeps its own `anyOf`, an eleventh.
+      const cases: ReadonlyArray<readonly [string, HandlerSchema, boolean]> = [
+        ["ten levels", chain(nullable(text)), true],
+        ["eleven levels", chain(nullable(nullable(text, "The note, if any."))), false]
+      ];
+      const value = { a: { b: { c: { d: { e: "v" } } } } };
+      for (const [name, output, native] of cases) {
+        const call = (text: string) =>
+          Effect.gen(function* () {
+            const fake = provider(() => json(responses([textPart(text)])));
+            const exit = yield* Effect.exit(
+              (yield* fake.source).generate(target, generateArgs({ output }), yield* dispatch())
+            );
+            return { exit, sent: fake.sent };
+          });
+        const { exit, sent } = yield* call(JSON.stringify(value));
+        assert.isTrue(Exit.isSuccess(exit), `${name}: ${String(exit)}`);
+        if (Exit.isSuccess(exit))
+          assert.deepStrictEqual(
+            exit.value,
+            { value, usage: { inputTokens: 12, outputTokens: 7 } },
+            name
+          );
+        const body = sent[0]!.body as { readonly input: ReadonlyArray<unknown> };
+        assert.strictEqual("text" in body, native, name);
+        assert.strictEqual(body.input.length, native ? 2 : 3, name);
+        // Asked for as JSON, an answer of another shape is the wrong shape, sent.
+        if (!native) {
+          const refused = failed((yield* call(JSON.stringify({ a: { b: 1 } }))).exit);
+          assert.strictEqual(refused.code, "shape_mismatch", name);
+          assert.deepStrictEqual(refused.details, { sent: true }, name);
+        }
+      }
+    })
   );
 
   it.effect("finishes each way the answer says, from its own status before any decode", () =>

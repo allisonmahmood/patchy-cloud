@@ -4,7 +4,7 @@
  * `LanguageModel`, at its one fixed address with the company's key as a bearer token and nothing
  * else of Patchy's: no storage directive, no trace headers, no previous response, no tool
  * definition, no reasoning state to carry forward. A typed output goes as structured output within
- * the guide's limits on a schema's strings, and past them as a request for JSON in the
+ * the guide's limits on a schema's strings and nesting, and past them as a request for JSON in the
  * instructions, as on Azure past its own (`structurable`). `Models.capabilities.openai` names the
  * pages each behaviour was read from.
  *
@@ -465,47 +465,57 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
 /**
  * The structured-outputs guide's limits that an output inside Patchy's bounds can pass: "In a
  * schema, total string length of all property names, definition names, enum values, and const
- * values cannot exceed 120,000 characters", and "For a single enum property with string values,
- * the total string length of all enum values cannot exceed 15,000 characters when there are more
- * than 250 enum values." Its others, "up to 5000 object properties total, with up to 10 levels of
- * nesting" and "up to 1000 enum values across all enum properties", no output inside Patchy's 500
- * parts and five levels passes: its deepest reaches ten, each object, array or `anyOf` one.
+ * values cannot exceed 120,000 characters"; "For a single enum property with string values, the
+ * total string length of all enum values cannot exceed 15,000 characters when there are more than
+ * 250 enum values"; and "up to 10 levels of nesting", which a described nullable inside a nullable
+ * passes within Patchy's five levels, since its description keeps its `anyOf` a layer of its own.
+ * Its others, "up to 5000 object properties total" and "up to 1000 enum values across all enum
+ * properties", no output inside Patchy's 500 parts passes.
  */
 const STRINGS = 120_000;
 const ENUM_STRINGS = 15_000;
 const ENUM_VALUES = 250;
+const LEVELS = 10;
+const utf8 = new TextEncoder();
 
 /**
- * Whether a typed output's JSON Schema, as structured output would send it, is within the guide's
- * string limits, counted on that schema: every property name, definition name, enum value and
- * const value, at any depth, at most `STRINGS` characters in all, and no enum of more than
- * `ENUM_VALUES` string values over `ENUM_STRINGS` of its own. A character is a UTF-16 code unit,
- * never fewer than the guide could mean.
+ * Whether a typed output's JSON Schema, as structured output would send it, is within those
+ * limits, counted on that schema the careful way, since the guide defines neither its character
+ * nor its level. Every property name, definition name, enum value and const value, at any depth, at
+ * most `STRINGS` in all, and no enum of more than `ENUM_VALUES` string values over `ENUM_STRINGS`
+ * of its own, each counted in UTF-8 bytes, which no reading of a character exceeds. At most
+ * `LEVELS` levels, a level being each object, array or `anyOf` layer on the way down, the root's
+ * own included, as Azure's are counted.
  */
 const structurable = (jsonSchema: JsonSchema.JsonSchema) => {
   let strings = 0;
   let enums = true;
-  const visit = (node: unknown): void => {
-    if (typeof node !== "object" || node === null || Array.isArray(node)) return;
+  const bytes = (text: string) => utf8.encode(text).byteLength;
+  const levels = (node: unknown): number => {
+    if (typeof node !== "object" || node === null || Array.isArray(node)) return 0;
     const schema = node as Readonly<Record<string, unknown>>;
-    if (typeof schema.const === "string") strings += schema.const.length;
+    if (typeof schema.const === "string") strings += bytes(schema.const);
     if (Array.isArray(schema.enum)) {
       const values = schema.enum.filter((value): value is string => typeof value === "string");
-      const length = values.reduce((sum, value) => sum + value.length, 0);
+      const length = values.reduce((sum, value) => sum + bytes(value), 0);
       strings += length;
       if (values.length > ENUM_VALUES && length > ENUM_STRINGS) enums = false;
     }
+    const children: Array<unknown> = [schema.items];
+    if (Array.isArray(schema.anyOf)) children.push(...schema.anyOf);
     for (const holder of [schema.properties, schema.$defs])
       if (typeof holder === "object" && holder !== null)
         for (const [name, child] of Object.entries(holder)) {
-          strings += name.length;
-          visit(child);
+          strings += bytes(name);
+          children.push(child);
         }
-    visit(schema.items);
-    if (Array.isArray(schema.anyOf)) schema.anyOf.forEach(visit);
+    const types = Array.isArray(schema.type) ? schema.type : [schema.type];
+    const layer =
+      types.includes("object") || types.includes("array") || Array.isArray(schema.anyOf) ? 1 : 0;
+    return layer + Math.max(0, ...children.map(levels));
   };
-  visit(jsonSchema);
-  return enums && strings <= STRINGS;
+  const depth = levels(jsonSchema);
+  return depth <= LEVELS && enums && strings <= STRINGS;
 };
 
 /**
@@ -514,8 +524,8 @@ const structurable = (jsonSchema: JsonSchema.JsonSchema) => {
  */
 export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
-  // A schema past the guide's string limits isn't one structured outputs take, so that output is
-  // asked for as JSON in the instructions; every typed answer is checked on the host.
+  // A schema past the guide's limits isn't one structured outputs take, so that output is asked
+  // for as JSON in the instructions; every typed answer is checked on the host.
   const openai: Responses<Envelope> = {
     api: `${origin}/v1`,
     reading,

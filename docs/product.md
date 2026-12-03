@@ -2208,9 +2208,10 @@ provider a role maps to, so remapping a role asks nothing of the patches that ca
 it. It goes as the provider's own structured output where the provider documents
 one for the call: always on OpenRouter, on OpenAI within its documented limits on
 a schema's strings (120,000 characters across field names and enum values, and
-15,000 across one enum of more than 250 values), on Anthropic to a model and
-schema its documentation covers, and on Azure OpenAI within its documented 100
-object properties and five levels of nesting, counted the careful way. Otherwise
+15,000 across one enum of more than 250 values) and its 10 levels of nesting, on
+Anthropic to a model and schema its documentation covers, and on Azure OpenAI
+within its documented 100 object properties and five levels of nesting, each
+counted the careful way. Otherwise
 it goes as a request for JSON in the instructions: always on Bedrock and an
 OpenAI-compatible endpoint, on Anthropic to any other model or schema, and on
 OpenAI and Azure OpenAI past their limits. Either way Patchy checks the answer
