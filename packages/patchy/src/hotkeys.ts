@@ -5,6 +5,8 @@
  * Patchy's own API. Pages write `"Mod+K"`, `"?"` or `"G H"` and never see TanStack Hotkeys,
  * which does the matching underneath; an upstream change is absorbed here, not in patches.
  */
+// The adapter's `formatForDisplay` is deprecated for components; the core's is the same function.
+import { formatForDisplay } from "@tanstack/hotkeys";
 import {
   createHotkeyBindings,
   prepareHotkeyDefinitions,
@@ -13,7 +15,6 @@ import {
 import {
   HotkeysProvider,
   detectPlatform,
-  formatForDisplay,
   getHotkeyManager,
   matchesKeyboardEvent,
   parseHotkey,
@@ -261,8 +262,9 @@ const consume = (event: KeyboardEvent) => {
 };
 
 // From the metadata TanStack keeps for a labelled registration to the binding's `run` as last
-// rendered, so the sheet can run what it lists. TanStack keeps an older metadata object while a
-// newer one is equal to it; both lead to the same `run`.
+// rendered, so the sheet can run what it lists. A registration holds an older metadata object or
+// an equal newer one, which TanStack swaps in without telling subscribers; both lead to the same
+// `run`.
 const runs = new WeakMap<object, (event: KeyboardEvent) => void>();
 
 // What a binding registers. Its callback runs `current()`, the binding as last rendered, so a

@@ -7,8 +7,10 @@ import type { Instance } from "./instance.js";
 // packages/patchy/src/hotkeys.test.ts and hotkeyRules.test.ts own the types and the warnings'
 // words. These pages prove what only a browser shows: real key events reaching patchy/hotkeys in
 // the published frame, in fields, controls, a scope, an input method's composition, other layouts
-// and on a Mac, a held key across a remount, a re-render's new run, a native modal dialog's own
-// Escape, the conflict warning waiting until every hook's update has landed, and the sheet
+// and on a Mac, a held key across a remount, a re-render's new run, Escape for a live hotkey beside
+// a combobox, a menu and a native modal dialog, a key a sequence took across a closed shadow root
+// and a focus move, the conflict warning waiting until every hook's update has landed, and the
+// sheet
 // behaving as a dialog.
 // Pressing a key as another layout reports it, composing with an input method, dragging a touch
 // and reading the accessibility tree all go through Chromium's DevTools protocol. Playwright has
@@ -56,6 +58,8 @@ function App() {
   useHotkey("Mod+Enter", log("Mod+Enter"), { label: "Send" });
   useHotkey("?", () => setSheet(true), { label: "Show shortcuts" });
   useHotkey("J", log("J"));
+  // Starts with G H's last step, so G H J completes G H and leaves J to the chord.
+  useHotkey("H J", log("H J"));
   useHotkey("Space", log("Space"));
   useHotkey("ArrowRight", log("ArrowRight"));
   useHotkey("ArrowDown", log("ArrowDown"));
@@ -158,7 +162,8 @@ render(<App />, document.getElementById("app")!);
 `;
 
 // A native modal dialog in a scope that closes from its own Escape hotkey's run, which the hotkeys
-// skill offers beside closing from onCancel. O opens it from the page.
+// skill offers beside closing from onCancel. O opens it from the page. The page's own Escape sits
+// beside an open combobox and a menu, which close on Escape in the ARIA patterns.
 const nativeEscape = `import { render, useLayoutEffect, useRef, useState } from "patchy/preact";
 import { HotkeyScope, useHotkey } from "patchy/hotkeys";
 
@@ -179,7 +184,13 @@ function Edit(props: { close: () => void }) {
 function App() {
   const [editing, setEditing] = useState(false);
   useHotkey("O", () => { fired.push("page O"); setEditing(true); });
-  return <main>{editing && <HotkeyScope><Edit close={() => setEditing(false)} /></HotkeyScope>}</main>;
+  useHotkey("Escape", () => { fired.push("page Escape"); });
+  return <main>
+    <input id="find" role="combobox" aria-expanded="true" aria-controls="results" aria-label="Find" />
+    <ul id="results" role="listbox" aria-label="Results"><li role="option">One</li></ul>
+    <div id="menu" role="menu" tabIndex={0} aria-label="Actions"><div role="menuitem">Rename</div></div>
+    {editing && <HotkeyScope><Edit close={() => setEditing(false)} /></HotkeyScope>}
+  </main>;
 }
 render(<App />, document.getElementById("app")!);
 `;
@@ -477,12 +488,13 @@ test("patchy/hotkeys fires in the published frame across fields, scopes, layouts
   const view = page.frameLocator("#patch");
   await expect(view.locator("#route")).toHaveText("/");
 
-  await test.step("a G H sequence changes the route, on the first press with no click", async () => {
+  await test.step("a G H sequence changes the route, on the first press with no click, and its H starts no other sequence", async () => {
     await page.keyboard.press("g");
     await page.keyboard.press("h");
     await expect(view.locator("#route")).toHaveText("/home");
     await expect(page).toHaveURL(/\/home$/);
-    await firedNext(frame, ["page G H"]);
+    await page.keyboard.press("j");
+    await firedNext(frame, ["page G H", "J"]);
   });
 
   await test.step("a single key waits in a text field while Mod+Enter fires there", async () => {
@@ -686,14 +698,24 @@ test("a component's hotkeys are live from the commit that mounts it to the one t
   });
 });
 
-test("a native modal dialog's own Escape hotkey takes the key, so its run closes it and the scope goes", async ({
+test("a live Escape hotkey takes the key from an open combobox, a menu and a native modal dialog, whose own run closes it and lets the scope go", async ({
   page,
   instance
 }) => {
   const patch = await publish(instance, nativeEscape);
   expect((await page.goto(patch.address))?.status()).toBe(200);
   const frame = contentFrame(page);
-  const edit = page.frameLocator("#patch").locator("#edit");
+  const view = page.frameLocator("#patch");
+  const edit = view.locator("#edit");
+  // Patchy gives Escape to the narrowest hotkey that listens, as for any key: a combobox or menu
+  // that closes on Escape registers it within itself.
+  await view.locator("#find").focus();
+  await page.keyboard.press("Escape");
+  await view.locator("#menu").focus();
+  await page.keyboard.press("Escape");
+  await firedNext(frame, ["page Escape", "page Escape"]);
+  // The menu keeps printable keys for typeahead, so O opens the dialog from the page.
+  await frame.evaluate(() => (document.activeElement as HTMLElement).blur());
   await page.keyboard.press("o");
   await expect(edit).toBeVisible();
   await page.keyboard.press("Escape");
@@ -1537,6 +1559,327 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
     await expect(view.locator("#native")).toHaveCount(0);
     await firedNext(frame, []);
   });
+});
+
+// Keys a sequence takes where listeners see different paths: a list in a closed shadow root,
+// focused three levels in, inside a panel with a sequence of its own, which sees the list's
+// host where the list sees itself; and the page's G H, whose run moves focus out of a deep
+// button while H is held.
+const owned = `import { render, useLayoutEffect, useRef } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function Panel() {
+  const panel = useRef<HTMLDivElement>(null);
+  const host = useRef<HTMLDivElement>(null);
+  const list = useRef<Element | null>(null);
+  // Ahead of the hotkeys, which read the list's ref as they register.
+  useLayoutEffect(() => {
+    const root = host.current!.attachShadow({ mode: "closed" });
+    root.innerHTML = "<div><span><span><button>deep</button></span></span></div>";
+    list.current = root.firstElementChild;
+    Object.assign(window, { deep: root.querySelector("button") });
+  }, []);
+  useHotkey("X H Y", log("list X H Y"), { within: list });
+  useHotkey("H J", log("panel H J"), { within: panel });
+  return <div id="panel" ref={panel}><div ref={host} /></div>;
+}
+
+function App() {
+  useHotkey("G H", () => {
+    fired.push("page G H");
+    (document.activeElement as HTMLElement).blur();
+  });
+  useHotkey("H", log("page H"));
+  return <main><section><div><div><button id="far">far</button></div></div></section><Panel /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a step a sequence in a closed shadow root takes is no step for its panel's sequence", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, owned);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await frame.evaluate(() => (window as unknown as { deep: HTMLElement }).deep.focus());
+  // The list's X H Y takes H, so the panel's H J doesn't start on it, and J completes nothing.
+  for (const key of ["x", "h", "j", "x", "h", "y"]) await page.keyboard.press(key);
+  await firedNext(frame, ["list X H Y"]);
+});
+
+test("a held key whose press completed a sequence stays the sequence's after focus moves out", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, owned);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#far").focus();
+  await page.keyboard.press("g");
+  // G H's run moves focus to the body; each further down is a key repeat, as holding H sends.
+  for (let press = 0; press < 3; press++) await page.keyboard.down("h");
+  await page.keyboard.up("h");
+  await page.keyboard.press("h");
+  await firedNext(frame, ["page G H", "page H"]);
+});
+
+test("a key event dispatched again steps a sequence again, as it did the first time", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, owned);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  // G starts G H and J resets it; the same G object, dispatched again, starts it over.
+  await frame.evaluate(() => {
+    const press = (key: string) =>
+      new KeyboardEvent("keydown", {
+        key,
+        code: `Key${key.toUpperCase()}`,
+        bubbles: true,
+        cancelable: true
+      });
+    const g = press("g");
+    for (const event of [g, press("j"), g, press("h")]) document.dispatchEvent(event);
+  });
+  await firedNext(frame, ["page G H"]);
+});
+
+// The page's G H beside two panels: one whose H X takes H as its first step, and one with an H of
+// its own.
+const lost = `import { render, useRef } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function First() {
+  const panel = useRef<HTMLDivElement>(null);
+  useHotkey("H X", log("first H X"), { within: panel });
+  return <div id="first" ref={panel} tabIndex={0}>first</div>;
+}
+
+function Second() {
+  const panel = useRef<HTMLDivElement>(null);
+  useHotkey("H", log("second H"), { within: panel });
+  return <div id="second" ref={panel} tabIndex={0}>second</div>;
+}
+
+function App() {
+  useHotkey("G H", log("page G H"));
+  return <main><First /><Second /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a held key a sequence further in took from the page's sequence repeats for where focus moves", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, lost);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  const view = page.frameLocator("#patch");
+  await view.locator("#first").focus();
+  // The first panel's H X takes H, so the page's G H under way doesn't advance and doesn't keep
+  // the held key: its repeats in the second panel are that panel's H.
+  await page.keyboard.press("g");
+  await page.keyboard.down("h");
+  await view.locator("#second").focus();
+  for (let press = 0; press < 2; press++) await page.keyboard.down("h");
+  await page.keyboard.up("h");
+  await firedNext(frame, ["second H", "second H"]);
+});
+
+// A button's Z H whose run re-renders the button away, as a new key does, beside the page's H.
+// The button it replaced is kept in a WeakRef.
+const replaced = `import { render, useRef, useState } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function Renamer() {
+  const [round, setRound] = useState(0);
+  const button = useRef<HTMLButtonElement>(null);
+  useHotkey("Z H", () => {
+    fired.push("button Z H");
+    Object.assign(window, { replaced: new WeakRef(button.current!) });
+    setRound(round + 1);
+  }, { within: button });
+  return <button id="rename" key={round} ref={button}>rename</button>;
+}
+
+function App() {
+  useHotkey("H", log("page H"));
+  return <main><Renamer /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a held key whose press completed a sequence stays the sequence's after a re-render replaces its element", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, replaced);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#rename").focus();
+  await page.keyboard.press("z");
+  for (let press = 0; press < 3; press++) await page.keyboard.down("h");
+  await page.keyboard.up("h");
+  await page.keyboard.press("h");
+  await firedNext(frame, ["button Z H", "page H"]);
+});
+
+test("hotkeys hold no element a re-render replaced, while its key is held or after, with no press since", async ({
+  page,
+  context,
+  instance,
+  browserName
+}) => {
+  test.skip(...needsCdp(browserName));
+  const patch = await publish(instance, replaced);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#rename").focus();
+  await page.keyboard.press("z");
+  const session = await context.newCDPSession(frame).catch(() => context.newCDPSession(page));
+  const collected = () =>
+    expect
+      .poll(async () => {
+        await session.send("HeapProfiler.collectGarbage");
+        return frame.evaluate(
+          () => (window as unknown as { replaced: WeakRef<Element> }).replaced.deref() === undefined
+        );
+      })
+      .toBe(true);
+  // H's press is the last one the page hears, its release not yet.
+  await page.keyboard.down("h");
+  await collected();
+  await page.keyboard.up("h");
+  await collected();
+  await session.detach();
+  await firedNext(frame, ["button Z H"]);
+});
+
+// A list in a closed shadow root, focused three levels in, whose V H B is under way when a
+// listener on its host takes the list away on H, beside the page's H J.
+const removed = `import { render, useLayoutEffect, useRef } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function Removed() {
+  const host = useRef<HTMLDivElement>(null);
+  const list = useRef<Element | null>(null);
+  useLayoutEffect(() => {
+    const root = host.current!.attachShadow({ mode: "closed" });
+    root.innerHTML = "<div><span><span><button>deep</button></span></span></div>";
+    list.current = root.firstElementChild;
+    Object.assign(window, { deep: root.querySelector("button") });
+    // Hears H after the list's own listener and before the page's.
+    host.current!.addEventListener("keydown", (event) => {
+      if (event.key === "h") list.current?.remove();
+    });
+  }, []);
+  useHotkey("V H B", log("list V H B"), { within: list });
+  return <div ref={host} />;
+}
+
+function App() {
+  useHotkey("H J", log("page H J"));
+  return <main><Removed /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a step a sequence took is no step for the page's sequence, though a listener takes the sequence's element away", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, removed);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await frame.evaluate(() => (window as unknown as { deep: HTMLElement }).deep.focus());
+  // The list's V H B takes H, so the page's H J doesn't start on it; once the list is gone, H J
+  // starts on the next H.
+  for (const key of ["v", "h", "j", "h", "j"]) await page.keyboard.press(key);
+  await firedNext(frame, ["page H J"]);
+});
+
+// A button slotted into a host whose closed shadow root wraps the slot beside a button of its own.
+// The slotted button's Q K moves focus to that sibling; the wrapper has X H Y and a K of its own;
+// the page has H.
+const slotted = `import { render, useLayoutEffect, useRef } from "patchy/preact";
+import { useHotkey } from "patchy/hotkeys";
+
+const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
+Object.assign(window, { fired });
+
+function Slotted() {
+  const host = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const wrap = useRef<Element | null>(null);
+  const sibling = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const root = host.current!.attachShadow({ mode: "closed" });
+    root.innerHTML = "<div><slot></slot><button>sibling</button></div>";
+    wrap.current = root.firstElementChild;
+    sibling.current = root.querySelector("button");
+  }, []);
+  useHotkey("Q K", () => {
+    fired.push("button Q K");
+    sibling.current!.focus();
+  }, { within: button });
+  useHotkey("X H Y", log("wrap X H Y"), { within: wrap });
+  useHotkey("K", log("wrap K"), { within: wrap });
+  return <div ref={host}><button id="slotted" ref={button}>slotted</button></div>;
+}
+
+function App() {
+  useHotkey("H", log("page H"));
+  return <main><Slotted /></main>;
+}
+render(<App />, document.getElementById("app")!);
+`;
+
+test("a held key a slotted element's sequence took stays the sequence's after focus moves into the closed root around it", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, slotted);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#slotted").focus();
+  await page.keyboard.press("q");
+  for (let press = 0; press < 3; press++) await page.keyboard.down("k");
+  await page.keyboard.up("k");
+  // A fresh K, in the wrapper now, is the wrapper's.
+  await page.keyboard.press("k");
+  await firedNext(frame, ["button Q K", "wrap K"]);
+});
+
+test("a step of a sequence in a closed root around a slotted element is the sequence's, though the slotted element listens first", async ({
+  page,
+  instance
+}) => {
+  const patch = await publish(instance, slotted);
+  expect((await page.goto(patch.address))?.status()).toBe(200);
+  const frame = contentFrame(page);
+  await page.frameLocator("#patch").locator("#slotted").focus();
+  for (const key of ["x", "h", "y"]) await page.keyboard.press(key);
+  await firedNext(frame, ["wrap X H Y"]);
 });
 
 // Page-wide character shortcuts, Mod and named keys, a key within an element, a narrower Mod+/

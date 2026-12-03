@@ -126,6 +126,113 @@ it.each<[HotkeyChord, Partial<KeyboardEvent>]>([
   }
 );
 
+// The hotkeys skill's Keyboard layouts rules, as TanStack's matching applies them. Each press is
+// the key, code and legacy keyCode its layout reports, with the modifiers held named in `held`.
+type Press = [
+  press: string,
+  fires: string[],
+  doesnt: string[],
+  platform: "mac" | "windows" | "linux",
+  key: string,
+  code: string,
+  keyCode: number,
+  held: string
+];
+it.each<Press>([
+  ["Russian о on J's key", ["J"], [], "windows", "о", "KeyJ", 74, ""],
+  ["Mac ⌥- typing –", ["Alt+-"], [], "mac", "–", "Minus", 189, "Alt"],
+  ["US Mac ⌘⇧=", ["Mod++", "Mod+Shift+="], ["Mod+="], "mac", "=", "Equal", 187, "Cmd Shift"],
+  ["US Mac ⌘⇧/", ["Mod+?", "Mod+Shift+/"], ["Mod+/"], "mac", "/", "Slash", 191, "Cmd Shift"],
+  ["US Mac ⌘=", ["Mod+="], ["Mod++"], "mac", "=", "Equal", 187, "Cmd"],
+  ["US Mac ⌘/", ["Mod+/"], ["Mod+?"], "mac", "/", "Slash", 191, "Cmd"],
+  ["US Mac ⌘⇧,", ["Mod+Shift+,"], ["Mod+<", "Mod+,"], "mac", ",", "Comma", 188, "Cmd Shift"],
+  ["US Mac ⌘⇧.", ["Mod+Shift+."], ["Mod+>", "Mod+."], "mac", ".", "Period", 190, "Cmd Shift"],
+  ["US Mac ⌘⇧-", ["Mod+_", "Mod+Shift+-"], ["Mod+-"], "mac", "-", "Minus", 189, "Cmd Shift"],
+  ["US Mac ⌘⇧1", ["Mod+Shift+1"], ["Mod+!"], "mac", "1", "Digit1", 49, "Cmd Shift"],
+  ["German Mac ⌘<, on its own key", ["Mod+<"], [], "mac", "<", "IntlBackslash", 226, "Cmd"],
+  ["Ctrl+Shift+1", ["Mod+Shift+1", "Mod+!"], [], "windows", "!", "Digit1", 49, "Ctrl Shift"],
+  ["AZERTY Ctrl+& on 1's key", ["Mod+1"], [], "windows", "&", "Digit1", 49, "Ctrl"],
+  ["AZERTY Ctrl+- on 6's key", ["Mod+-"], ["Mod+6"], "windows", "-", "Digit6", 54, "Ctrl"],
+  ["a dead key alone on 6's key", ["6"], [], "windows", "Dead", "Digit6", 54, ""],
+  [
+    "Persian's zero-width non-joiner",
+    [],
+    ["Mod+Shift+2"],
+    "windows",
+    "\u{200C}",
+    "Digit2",
+    50,
+    "Ctrl Shift"
+  ],
+  ["Swiss German dead ^ alone on ='s key", [], ["="], "windows", "Dead", "Equal", 221, ""],
+  ["French dead ^ alone on ['s key", [], ["["], "windows", "Dead", "BracketLeft", 221, ""],
+  ["a dead key alone on '", ["'"], [], "windows", "Dead", "Quote", 222, ""],
+  ["a dead key with Ctrl on ['s key", ["Mod+["], [], "windows", "Dead", "BracketLeft", 221, "Ctrl"],
+  [
+    "UK Ctrl+Shift+' typing @",
+    ["Mod+Shift+'"],
+    ["Mod+Shift+2"],
+    "windows",
+    "@",
+    "Quote",
+    192,
+    "Ctrl Shift"
+  ],
+  ["Greek Ctrl on Q typing ;", ["Mod+Q"], [], "windows", ";", "KeyQ", 81, "Ctrl"],
+  [
+    "Greek Ctrl+Shift on Q typing :",
+    ["Mod+Shift+Q"],
+    ["Mod+Shift+;"],
+    "windows",
+    ":",
+    "KeyQ",
+    81,
+    "Ctrl Shift"
+  ],
+  ["Mac ⌘⌥N typing ~", ["Mod+Alt+N"], [], "mac", "~", "KeyN", 78, "Cmd Alt"],
+  ["Mac ⌥A typing å", ["Alt+A"], [], "mac", "å", "KeyA", 65, "Alt"],
+  ["German ⌘Ü", ["Mod+["], [], "mac", "ü", "BracketLeft", 186, "Cmd"],
+  [
+    "Wayland's Unidentified Ctrl+`",
+    ["Mod+`"],
+    [],
+    "linux",
+    "Unidentified",
+    "Backquote",
+    192,
+    "Ctrl"
+  ],
+  ["US Ctrl+Shift+/", ["Mod+Shift+/"], [], "windows", "?", "Slash", 191, "Ctrl Shift"],
+  [
+    "AZERTY Ctrl+Shift+, typing ?",
+    ["Mod+Shift+/"],
+    ["Mod+Shift+M"],
+    "windows",
+    "?",
+    "KeyM",
+    188,
+    "Ctrl Shift"
+  ],
+  ["German Shift+ß typing ?", ["?", "Shift+/"], ["Shift+-"], "windows", "?", "Minus", 219, "Shift"],
+  ["AZERTY Ctrl+= on /'s key", ["Mod+="], ["Mod+/"], "windows", "=", "Slash", 187, "Ctrl"],
+  ["German AltGr+Q typing @", ["@"], ["Q"], "linux", "@", "KeyQ", 81, "AltGr"],
+  ["Turkish ı", ["I"], [], "windows", "ı", "KeyI", 73, ""]
+])("%s fires %j and not %j", (_, fires, doesnt, platform, key, code, keyCode, held) => {
+  const event = {
+    key,
+    code,
+    keyCode,
+    ctrlKey: held.includes("Ctrl"),
+    metaKey: held.includes("Cmd"),
+    altKey: held.includes("Alt"),
+    shiftKey: held.includes("Shift"),
+    isComposing: false,
+    getModifierState: (modifier: string) => modifier === "AltGraph" && held.includes("AltGr")
+  } as unknown as KeyboardEvent;
+  const matches = (hotkey: string) => matchesKeyboardEvent(event, hotkey as HotkeyChord, platform);
+  expect([fires.filter(matches), doesnt.filter(matches)]).toEqual([fires, []]);
+});
+
 it("shows Enter, Space, Backspace, Delete and Tab as words off a Mac, and as symbols on one", () => {
   for (const platform of ["Win32", "Linux x86_64"]) {
     on(platform);
