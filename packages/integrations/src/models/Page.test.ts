@@ -280,7 +280,7 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
             "yes Builders' agents read it while they build, as themselves",
             "yes Guests of those patches too, unless you block guests",
             "yes A call may go to more than one upstream provider",
-            "yes Calls search the web where the workspace locks search on, or the model is built to search",
+            "yes Calls may search the web where the workspace turns search on, or the model is built to search",
             "no Nothing sent to a model, or answered, is kept by Patchy",
             "no Patchy sends no data-policy field"
           ]
