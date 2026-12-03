@@ -134,9 +134,14 @@ const isInvalidRequest = Schema.is(Errors.InvalidRequest);
  * field required and every object holding at least one, of the kinds every provider's structured
  * outputs take, within `models.output.depth` and `models.output.nodes`. Checked before anything is
  * converted or sent. An object of no fields asks nothing of a model and no provider's structured
- * output takes it as one, so it is refused at the root and at any depth.
+ * output takes it as one, so it is refused at the root and at any depth. A whole number is
+ * `integer`: Effect's `Schema.Int` unless a provider is sent the same check another way
+ * (`AzureOpenAi.Integer`).
  */
-export const outputSchema = (output: HandlerSchema): Output | Errors.InvalidRequest => {
+export const outputSchema = (
+  output: HandlerSchema,
+  integer: OutputSchema = Schema.Int
+): Output | Errors.InvalidRequest => {
   let nodes = 0;
   const refuse = (path: string) =>
     new Errors.InvalidRequest({ reason: "output", sent: false, path });
@@ -156,7 +161,7 @@ export const outputSchema = (output: HandlerSchema): Output | Errors.InvalidRequ
       case "text":
         return described(Schema.String);
       case "integer":
-        return described(Schema.Int);
+        return described(integer);
       case "number":
         return described(Schema.Finite);
       case "boolean":
@@ -261,7 +266,13 @@ const makeWith = Effect.fn("ModelsSource.make")(function* (at: (provider: Fixed)
         : Effect.succeed([]),
     decide: (target, args, dispatch) => adapters[target.provider].decide(target, args, dispatch),
     generate: (target, args, dispatch) => {
-      const output = args.output === undefined ? undefined : outputSchema(args.output);
+      const output =
+        args.output === undefined
+          ? undefined
+          : outputSchema(
+              args.output,
+              target.provider === "azure-openai" ? AzureOpenAi.Integer : undefined
+            );
       return isInvalidRequest(output)
         ? Effect.fail(output)
         : adapters[target.provider].generate(target, args, output, dispatch);
