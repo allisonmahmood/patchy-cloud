@@ -290,9 +290,14 @@ export const make = Effect.gen(function* () {
                   }
                 };
           return callback;
-        })
+        }),
+        { endsWithWaiter: true }
       )
       .pipe(
+        // Effect's server serves this handler uninterruptibly. A caller that leaves interrupts
+        // only the body read, queued or running, which ends with it, so a place it took goes
+        // back at once; once the call is read and handed on, it runs as it would have.
+        Effect.interruptible,
         Effect.flatMap((callback) =>
           gateway.callback(token, identity.success, callback, {
             modelCall: marked,
