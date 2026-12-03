@@ -1,0 +1,95 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Patch composition prototype</title>
+<style>
+  body {
+    font: 17px system-ui;
+    max-width: 850px;
+    margin: 50px auto;
+    padding: 20px;
+    color: #192934;
+    background: #fafafa;
+  }
+  button,
+  input {
+    font: inherit;
+    padding: 8px;
+    margin: 5px;
+  }
+  button {
+    cursor: pointer;
+  }
+  pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    padding: 20px;
+    background: #edf1f4;
+  }
+  output {
+    display: block;
+    margin: 20px 0;
+    font-size: 24px;
+  }
+</style>
+<h1>Sales proposal · throwaway prototype</h1>
+<p>
+  Can an independent sales patch use the pricing patch’s exposed function without opening its page?
+  Both handlers run in separate workerd processes. Pricing owns the rules; sales uses its answer.
+</p>
+<p>
+  Synthetic data, one fixed demo member. This is a runtime experiment, with no production
+  permissions or publishing.
+</p>
+<label>Seats <input id="seats" type="number" min="1" max="1000" value="3" /></label>
+<button id="quote">Build proposal</button>
+<h2>Walkthroughs</h2>
+<button data-seats="3">1. Small team</button>
+<button data-seats="12">2. Volume discount</button>
+<button id="disable">3. Disable pricing calls</button>
+<button id="restore">4. Restore calls</button>
+<p>
+  Try small team ($72/month), then volume discount ($216/month). Disable calls and build again to
+  see refusal. Restore and retry. Your seats stay in place.
+</p>
+<output id="answer" aria-live="polite">Build a proposal to start.</output>
+<h2>Full result and execution trace</h2>
+<pre id="state">No calls yet.</pre>
+<script>
+  const seats = document.querySelector("#seats");
+  const answer = document.querySelector("#answer");
+  const state = document.querySelector("#state");
+  async function post(path, value) {
+    const response = await fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(value)
+    });
+    return response.json();
+  }
+  async function quote() {
+    answer.textContent = "Calling pricing…";
+    try {
+      const value = await post("/proposal", { seats: Number(seats.value) });
+      state.textContent = JSON.stringify(value, null, 2);
+      answer.textContent = value.result?.ok
+        ? value.result.value.summary
+        : value.result?.error || value.error;
+    } catch (error) {
+      answer.textContent = error.message;
+    }
+  }
+  document.querySelector("#quote").onclick = quote;
+  for (const button of document.querySelectorAll("[data-seats]"))
+    button.onclick = () => {
+      seats.value = button.dataset.seats;
+      quote();
+    };
+  for (const [id, enabled] of [
+    ["disable", false],
+    ["restore", true]
+  ])
+    document.getElementById(id).onclick = async () => {
+      await post("/enabled", { enabled });
+      await quote();
+    };
+</script>
