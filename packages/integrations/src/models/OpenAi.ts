@@ -3,8 +3,10 @@
  * `DecisionModel.decideSettled`, text on its Responses API (`POST /v1/responses`) through
  * `LanguageModel`, at its one fixed address with the company's key as a bearer token and nothing
  * else of Patchy's: no storage directive, no trace headers, no previous response, no tool
- * definition, no reasoning state to carry forward. `Models.capabilities.openai` names the pages
- * each behaviour was read from.
+ * definition, no reasoning state to carry forward. A typed output goes as structured output within
+ * the guide's limits on a schema's strings, and past them as a request for JSON in the
+ * instructions, as on Azure past its own (`structurable`). `Models.capabilities.openai` names the
+ * pages each behaviour was read from.
  *
  * Its text and decision calls serve any provider of OpenAI's Responses and Decisions APIs
  * (`generating`, `deciding`), each saying where its API is, how its key goes and how its answers
@@ -421,10 +423,6 @@ export const deciding =
       return { answers, usage } satisfies ModelsDecided;
     });
 
-/**
- * OpenAI's adapter over the process's HTTP client, at `origin`. A published call passes the
- * host's admission queue before it gets here.
- */
 // ---------- the key's check and its models ----------
 
 /**
@@ -462,9 +460,68 @@ const checking = (http: HttpClient.HttpClient, origin: string) => {
   } satisfies Pick<Source.Adapter, "check" | "models">;
 };
 
+// ---------- what a typed output can go as ----------
+
+/**
+ * The structured-outputs guide's limits that an output inside Patchy's bounds can pass: "In a
+ * schema, total string length of all property names, definition names, enum values, and const
+ * values cannot exceed 120,000 characters", and "For a single enum property with string values,
+ * the total string length of all enum values cannot exceed 15,000 characters when there are more
+ * than 250 enum values." Its others, "up to 5000 object properties total, with up to 10 levels of
+ * nesting" and "up to 1000 enum values across all enum properties", no output inside Patchy's 500
+ * parts and five levels passes: its deepest reaches ten, each object, array or `anyOf` one.
+ */
+const STRINGS = 120_000;
+const ENUM_STRINGS = 15_000;
+const ENUM_VALUES = 250;
+
+/**
+ * Whether a typed output's JSON Schema, as structured output would send it, is within the guide's
+ * string limits, counted on that schema: every property name, definition name, enum value and
+ * const value, at any depth, at most `STRINGS` characters in all, and no enum of more than
+ * `ENUM_VALUES` string values over `ENUM_STRINGS` of its own. A character is a UTF-16 code unit,
+ * never fewer than the guide could mean.
+ */
+const structurable = (jsonSchema: JsonSchema.JsonSchema) => {
+  let strings = 0;
+  let enums = true;
+  const visit = (node: unknown): void => {
+    if (typeof node !== "object" || node === null || Array.isArray(node)) return;
+    const schema = node as Readonly<Record<string, unknown>>;
+    if (typeof schema.const === "string") strings += schema.const.length;
+    if (Array.isArray(schema.enum)) {
+      const values = schema.enum.filter((value): value is string => typeof value === "string");
+      const length = values.reduce((sum, value) => sum + value.length, 0);
+      strings += length;
+      if (values.length > ENUM_VALUES && length > ENUM_STRINGS) enums = false;
+    }
+    for (const holder of [schema.properties, schema.$defs])
+      if (typeof holder === "object" && holder !== null)
+        for (const [name, child] of Object.entries(holder)) {
+          strings += name.length;
+          visit(child);
+        }
+    visit(schema.items);
+    if (Array.isArray(schema.anyOf)) schema.anyOf.forEach(visit);
+  };
+  visit(jsonSchema);
+  return enums && strings <= STRINGS;
+};
+
+/**
+ * OpenAI's adapter over the process's HTTP client, at `origin`. A published call passes the
+ * host's admission queue before it gets here.
+ */
 export const make = Effect.fn("ModelsOpenAi.make")(function* (origin: string) {
   const http = yield* HttpClient.HttpClient;
-  const openai: Responses<Envelope> = { api: `${origin}/v1`, reading, ending };
+  // A schema past the guide's string limits isn't one structured outputs take, so that output is
+  // asked for as JSON in the instructions; every typed answer is checked on the host.
+  const openai: Responses<Envelope> = {
+    api: `${origin}/v1`,
+    reading,
+    ending,
+    asksForJson: (jsonSchema) => !structurable(jsonSchema)
+  };
   return {
     decide: deciding(http, openai, decisionModels),
     generate: generating(http, openai),

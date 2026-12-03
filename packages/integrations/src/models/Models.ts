@@ -83,7 +83,13 @@ export const capabilities = {
       /**
        * A typed output (strict `json_schema`) is documented for "gpt-4o-mini, gpt-4o-2024-08-06
        * and later", a lower bound rather than a list, so it isn't checked before sending: a
-       * model that refuses it answers 400, which reaches the handler as `invalid_request`.
+       * model that refuses it answers 400, which reaches the handler as `invalid_request`. It goes
+       * as structured output within the guide's limits on a schema's strings, and past either as
+       * JSON asked for in the instructions, as on Azure; either way it is checked on the host. The
+       * limits are 120,000 characters across every property name, definition name, enum value and
+       * const value, and 15,000 across one enum's values when it has more than 250, counted on the
+       * JSON Schema structured output would send. Its limits on object properties, nesting and enum
+       * values are past what Patchy's own bounds on an output allow.
        */
       typed: "gpt-4o-mini, gpt-4o-2024-08-06 and later",
       documentation:
@@ -109,7 +115,11 @@ export const capabilities = {
       /**
        * The models documented for structured outputs (`output_config.format`, no beta header);
        * a typed output to any other model asks for JSON in the instructions instead, and both
-       * are checked on the host. Never a tool.
+       * are checked on the host. Never a tool. To a listed model it goes natively only when its
+       * JSON Schema is an object at its root with every node typed, within the documentation's
+       * schema complexity limits: at most 24 parameters outside `required`, and 16 that use
+       * `anyOf` or a list of types. Otherwise it asks for JSON too. Patchy makes every field
+       * required, so a nullable field, an `anyOf`, is what counts toward a limit.
        */
       typed: [
         "claude-fable-5-2",

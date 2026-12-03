@@ -4,8 +4,10 @@
  * load runs, on one loopback origin at each provider's documented paths, in the shapes its documentation
  * gives and its adapter's tests hold. OpenAI's `POST /v1/responses` and `POST /v1/decisions`: usage with its detail objects, a
  * decision's output tokens counted 0, a stop in `incomplete_details.reason`, a refusal as its own
- * content part, documented error bodies and quota codes, and `max_output_tokens` refused below
- * 16. Anthropic's `POST /v1/messages`: `anthropic-version` and `max_tokens` required, a thinking
+ * content part, documented error bodies and quota codes, `max_output_tokens` refused below
+ * 16, a typed call answering the schema in `text.format` or the one Patchy's ask for JSON names in
+ * the last system message, and a `text.format` schema past the guide's limits on its strings
+ * refused with a 400. Anthropic's `POST /v1/messages`: `anthropic-version` and `max_tokens` required, a thinking
  * block with no text before the answer as Claude 5 models return by default, the stop in
  * `stop_reason`, a refusal as an answer with `stop_details`, `{ type: "error", error }` bodies
  * with the spend cap's code, and an overload as 529. A typed call answers the schema in
@@ -114,6 +116,7 @@ import * as Schema from "effect/Schema";
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 interface JsonSchema {
   readonly type?: string | readonly string[];
+  readonly const?: Json;
   readonly properties?: Readonly<Record<string, JsonSchema>>;
   readonly items?: JsonSchema;
   readonly enum?: readonly Json[];
@@ -450,6 +453,35 @@ const unsupportedOnAzure = (node: unknown): string | undefined => {
 };
 
 /**
+ * Whether a schema is within OpenAI's documented limits on a structured output's strings, as its
+ * guide words them: "total string length of all property names, definition names, enum values,
+ * and const values cannot exceed 120,000 characters", and a single enum of more than 250 string
+ * values may total at most 15,000.
+ */
+const withinOpenAi = (schema: JsonSchema) => {
+  const counted: Array<string> = [];
+  let longEnum = false;
+  const gather = (node: unknown) => {
+    if (!isSchema(node)) return;
+    const properties = node.properties ?? {};
+    const definitions = node.$defs ?? {};
+    counted.push(...Object.keys(properties), ...Object.keys(definitions));
+    const values = (node.enum ?? []).filter((value): value is string => typeof value === "string");
+    counted.push(...values);
+    if (values.length > 250 && values.join("").length > 15_000) longEnum = true;
+    if (typeof node.const === "string") counted.push(node.const);
+    [
+      ...Object.values(properties),
+      ...Object.values(definitions),
+      node.items,
+      ...(node.anyOf ?? [])
+    ].forEach(gather);
+  };
+  gather(schema);
+  return !longEnum && counted.join("").length <= 120_000;
+};
+
+/**
  * A typed answer's text: a value of the schema made from the input's words, or as the marker asks,
  * one outside it (`mismatch`), one with a field the schema doesn't declare, under a name the value
  * doesn't have (`extra`), or one with words around it (`prose`).
@@ -480,10 +512,10 @@ interface ResponsesBody {
 }
 
 /**
- * An answer to `POST /v1/responses`, as OpenAI's reference documents one. Only where the provider
- * can be sent Patchy's ask for JSON, `asks`, is a system message read for one.
+ * An answer to `POST /v1/responses`, as OpenAI's reference documents one, OpenAI's and Azure's
+ * alike: either can be sent Patchy's ask for JSON, so a system message is read for one.
  */
-const respond = (body: ResponsesBody, mode: string, asks = false) => {
+const respond = (body: ResponsesBody, mode: string) => {
   const input = (body.input ?? [])
     .filter((message) => message.role === "user")
     .flatMap((message) => message.content.map((part) => part.text ?? ""))
@@ -494,17 +526,15 @@ const respond = (body: ResponsesBody, mode: string, asks = false) => {
   const schema =
     format?.type === "json_schema" && format.schema !== undefined
       ? format.schema
-      : asks
-        ? askedIn(
-            (body.input ?? [])
-              .filter((message) => message.role === "system")
-              .map((message) =>
-                Array.isArray(message.content)
-                  ? message.content.map((part) => part.text ?? "").join("")
-                  : ""
-              )
-          )
-        : undefined;
+      : askedIn(
+          (body.input ?? [])
+            .filter((message) => message.role === "system")
+            .map((message) =>
+              Array.isArray(message.content)
+                ? message.content.map((part) => part.text ?? "").join("")
+                : ""
+            )
+        );
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
     schema !== undefined
@@ -673,7 +703,7 @@ const guardrail = (source: "prompt" | "completion", blocked: boolean) => ({
 });
 /** An answer to Azure's `POST /openai/v1/responses`: OpenAI's, with Azure's guardrail results. */
 const respondAzure = (body: ResponsesBody, mode: string) => ({
-  ...respond(body, mode, true),
+  ...respond(body, mode),
   content_filters: [guardrail("prompt", false), guardrail("completion", mode === "filter")]
 });
 
@@ -1911,6 +1941,23 @@ const serve = (
                     type: "invalid_request_error",
                     param: "max_output_tokens",
                     code: "integer_below_min_value"
+                  }
+                });
+              // Structured output past the guide's limits on its strings is refused, as the guide
+              // says strict mode refuses a schema it doesn't support.
+              const format = (body as ResponsesBody).text?.format;
+              if (
+                format?.type === "json_schema" &&
+                isSchema(format.schema) &&
+                !withinOpenAi(format.schema)
+              )
+                return reply(400, {
+                  error: {
+                    message:
+                      "Invalid schema for response_format 'output': the total string length of property names, definition names, enum values and const values, or of one enum's values, is past its limit.",
+                    type: "invalid_request_error",
+                    param: "text.format.schema",
+                    code: "invalid_json_schema"
                   }
                 });
               return reply(200, respond(body as ResponsesBody, mode));

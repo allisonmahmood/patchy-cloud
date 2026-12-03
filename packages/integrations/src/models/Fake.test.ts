@@ -175,10 +175,9 @@ describe("the fake model provider's typed answers", () => {
               )
             );
 
-        // OpenAI is never sent Patchy's ask, so its fake doesn't read one; Azure's does.
+        // OpenAI and Azure can each be sent Patchy's ask, so each fake reads one.
         const openai = yield* post("/v1/responses", body([ask(team)], "Toner"));
-        assert.strictEqual(openai.status, 200);
-        assert.match(openai.text ?? "", /^Read /);
+        assert.deepStrictEqual(JSON.parse(openai.text ?? ""), { team: "toner" });
         const azure = yield* post("/openai/v1/responses", body([ask(team)], "Toner"));
         assert.deepStrictEqual(JSON.parse(azure.text ?? ""), { team: "toner" });
         // Instructions that mention a JSON Schema, alone or before the ask, are instructions.
@@ -248,5 +247,65 @@ describe("the fake model provider's typed answers", () => {
           assert.strictEqual(answered.status, status, name);
         }
       }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped)
+  );
+
+  it.live("refuses OpenAI's structured output past the guide's limits on a schema's strings", () =>
+    Effect.gen(function* () {
+      const fake = yield* Fake.start();
+      const http = yield* HttpClient.HttpClient;
+      /** The status of a Responses request whose `text.format` holds `schema`. */
+      const status = (schema: unknown) =>
+        http
+          .execute(
+            HttpClientRequest.post(`${fake.url}/v1/responses`).pipe(
+              HttpClientRequest.setHeaders({ authorization: "Bearer sk-test" }),
+              HttpClientRequest.bodyText(
+                JSON.stringify({
+                  model: "gpt-5-mini",
+                  max_output_tokens: 1000,
+                  input: [{ role: "user", content: [{ type: "input_text", text: "Toner" }] }],
+                  text: { format: { type: "json_schema", name: "output", schema, strict: true } }
+                }),
+                "application/json"
+              )
+            )
+          )
+          .pipe(Effect.map((response) => response.status));
+      /** `count` distinct strings, `total` characters in all. */
+      const strings = (count: number, total: number) =>
+        Array.from({ length: count }, (_, i) =>
+          String(i).padEnd(Math.floor(total / count) + (i < total % count ? 1 : 0), "x")
+        );
+      const object = (properties: Record<string, unknown>, extra: object = {}) => ({
+        type: "object",
+        properties,
+        required: Object.keys(properties),
+        additionalProperties: false,
+        ...extra
+      });
+      const choice = (values: ReadonlyArray<string>) =>
+        object({ c: { type: "string", enum: values } });
+      // The names `a` and `b` and two enums of 248 values: `total` characters in all.
+      const pair = (total: number) =>
+        object({
+          a: { type: "string", enum: strings(248, Math.floor((total - 2) / 2)) },
+          b: { type: "string", enum: strings(248, Math.ceil((total - 2) / 2)) }
+        });
+      // A definition's name and a const value count too: `v`, a const of 119,999, and the
+      // definition's name `d`, one past the limit.
+      const defined = object(
+        { v: { $ref: "#/$defs/d" } },
+        { $defs: { d: { type: "string", const: "x".repeat(119_999) } } }
+      );
+      for (const [name, schema, expected] of [
+        ["251 enum values in 15,000 characters", choice(strings(251, 15_000)), 200],
+        ["251 enum values in 15,001 characters", choice(strings(251, 15_001)), 400],
+        ["250 enum values in 17,500 characters", choice(strings(250, 17_500)), 200],
+        ["120,000 characters of names and values", pair(120_000), 200],
+        ["120,001 characters of names and values", pair(120_001), 400],
+        ["a definition's name tipping a const past 120,000", defined, 400]
+      ] as const)
+        assert.strictEqual(yield* status(schema), expected, name);
+    }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped)
   );
 });

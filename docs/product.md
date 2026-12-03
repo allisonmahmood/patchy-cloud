@@ -2206,18 +2206,22 @@ on the host.
 **Typed outputs.** Patchy sends any typed output within its bounds to whichever
 provider a role maps to, so remapping a role asks nothing of the patches that call
 it. It goes as the provider's own structured output where the provider documents
-one for the call: always on OpenAI and OpenRouter, on Anthropic to a model and
+one for the call: always on OpenRouter, on OpenAI within its documented limits on
+a schema's strings (120,000 characters across field names and enum values, and
+15,000 across one enum of more than 250 values), on Anthropic to a model and
 schema its documentation covers, and on Azure OpenAI within its documented 100
 object properties and five levels of nesting, counted the careful way. Otherwise
 it goes as a request for JSON in the instructions: always on Bedrock and an
 OpenAI-compatible endpoint, on Anthropic to any other model or schema, and on
-Azure OpenAI past either limit. Either way Patchy checks the answer against the
-type itself, and a field the type doesn't declare, at any depth, or text around
-the JSON makes it `shape_mismatch`. Sent as structured output, the call is the
-provider's to refuse, `invalid_request` with `sent: true`, when the model or
-deployment doesn't take it or the schema is past a limit of the provider's own
-that Patchy doesn't check, such as OpenAI's on the total length of field names and
-enum values, or an OpenRouter endpoint's upstream provider's.
+OpenAI and Azure OpenAI past their limits. Either way Patchy checks the answer
+against the type itself, and a field the type doesn't declare, at any depth, or
+text around the JSON makes it `shape_mismatch`. Sent as structured output, the
+call is the provider's to refuse, `invalid_request` with `sent: true`, when the
+model or deployment doesn't take it or the schema is past a limit of the
+provider's own that Patchy doesn't check. On OpenRouter a typed output inherits
+the limits of whichever upstream provider serves it, which isn't known before
+the call is sent; when no endpoint takes every parameter sent, OpenRouter's 503
+reaches the handler as `source_unavailable` and its 404 as `invalid_request`.
 
 **At most one request, never retried.** Each call makes at most one provider
 request on the company's key, which never leaves the host. It is checked before it takes capacity and again

@@ -39,6 +39,9 @@ const whole = object({
   maybe: { kind: "nullable", value: integer },
   counts: { kind: "array", element: integer }
 });
+/** Past OpenAI's 15,000 characters across one enum of more than 250 values: 300 of 60. */
+const choices = Array.from({ length: 300 }, (_, i) => String(i).padEnd(60, "x"));
+const long = object({ choice: { kind: "enum", values: choices } });
 
 /** Each provider type that holds text roles: a model there, and its credentials as stored. */
 const roles: ReadonlyArray<readonly [string, Source.Target, Redacted.Redacted<string>]> = [
@@ -77,24 +80,26 @@ const roles: ReadonlyArray<readonly [string, Source.Target, Redacted.Redacted<st
 ];
 
 describe("a typed output inside Patchy's bounds", () => {
-  it.live("is answered by every provider type that holds text roles, wide, deep and whole", () =>
+  it.live("is answered by every provider type that holds text roles, in every shape", () =>
     Effect.gen(function* () {
       const fake = yield* Fake.start({ gateway: true });
       const source = yield* Source.makeAt(fake.url, () =>
         fake.gateway === undefined ? [] : [fake.gateway]
       ).pipe(Effect.provide([FetchHttpClient.layer, NodeCryptography.layer]));
-      // The fake fills each text field with the input's first words, and each whole number with
-      // how many there are.
+      // The fake fills each text field with the input's first words, each whole number with how
+      // many there are, and picks an enum's first value when the input shares no word with any.
       const answers = {
         wide: Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`f${i}`, "toner"])),
         deep: { a: { b: { c: { d: { e: "toner" } } } } },
-        whole: { n: 1, maybe: 1, counts: [1] }
+        whole: { n: 1, maybe: 1, counts: [1] },
+        long: { choice: choices[0]! }
       };
       for (const [name, target, sealed] of roles)
         for (const [shape, output] of [
           ["wide", wide],
           ["deep", deep],
-          ["whole", whole]
+          ["whole", whole],
+          ["long", long]
         ] as const) {
           const now = yield* Clock.currentTimeMillis;
           const exit = yield* Effect.exit(
@@ -126,7 +131,14 @@ describe("a typed output inside Patchy's bounds", () => {
         }
       // Each one reached its provider's own path and was answered there.
       assert.isTrue(fake.entries.every((entry) => entry.status === 200));
-      assert.strictEqual(fake.entries.length, roles.length * 3);
+      assert.strictEqual(fake.entries.length, roles.length * 4);
+      // The long enum: OpenAI asks for JSON, no structured output in its body. OpenRouter can't
+      // know its upstream before sending, so it sends it natively, and the fake answers it there,
+      // holding no upstream's limits; a real upstream past its own would refuse it.
+      const sentLong = (name: string) =>
+        fake.entries[roles.findIndex(([role]) => role === name) * 4 + 3]!.bodyKeys;
+      assert.notInclude(sentLong("OpenAI"), "text");
+      assert.include(sentLong("OpenRouter"), "response_format");
     }).pipe(Effect.scoped)
   );
 
