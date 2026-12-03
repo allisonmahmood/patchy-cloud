@@ -1025,7 +1025,8 @@ export const addRole = (input: {
 
 /**
  * Edit a role: its name and kind shown fixed; its provider, model, description, audience and
- * guests editable; and the live patches that follow from their next call. A role whose provider
+ * guests editable; and the live patches that follow from their next call. A decision role's
+ * Provider says what the pages of those it may be on say of a decision role. A role whose provider
  * isn't among the company's that serve its kind, such as one this server doesn't know, offers no
  * provider until one is chosen. A narrower audience that cuts patches off says which, to save
  * again past; the form carries the revision it was drawn from and what its warning showed.
@@ -1059,9 +1060,20 @@ export const editRole = (input: {
   const mapped = eligible.some((provider) => provider.id === role.role.providerId);
   const chosen = eligible.find((provider) => provider.id === submitted.providerId);
   const providerError = Fields.errorAt("provider", notice);
+  // What the pages of the providers a decision role may be on say of one, as Add role's Kind
+  // does, each line once.
+  const decision =
+    role.role.kind === "decision"
+      ? [
+          ...new Set(
+            eligible.flatMap((each) => ProviderPage.pages[each.integration].kind?.decision ?? [])
+          )
+        ].join(" ")
+      : "";
   const provider = field({
     id: "role-provider",
     label: "Provider",
+    ...(decision === "" ? {} : { hint: decision }),
     ...(providerError === undefined ? {} : { error: providerError }),
     control: (aria) =>
       select(aria, {

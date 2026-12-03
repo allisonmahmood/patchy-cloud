@@ -11,8 +11,9 @@ import type * as ProviderPage from "./ProviderPage.js";
  * asks for the web plugin off, which a workspace default with "Prevent overrides" on beats; a
  * decision request has no field to ask with; and a model built to search searches. So calls may
  * search where the workspace turns search on. Replace key says a key from another workspace or
- * account brings its own privacy settings, limits and billing, and Add role's Kind that decisions
- * run on an endpoint OpenRouter marks alpha.
+ * account brings its own privacy settings, limits and billing; and Add role's Kind, and Edit role's
+ * Provider for a decision role it is among the choices for, that decisions run on an endpoint
+ * OpenRouter marks alpha.
  */
 export const page: ProviderPage.ProviderPage = {
   integration: { key: "openrouter", label: "OpenRouter", mark: "OR" },
