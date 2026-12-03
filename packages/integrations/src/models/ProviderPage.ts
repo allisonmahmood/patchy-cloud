@@ -15,7 +15,7 @@ import * as OpenRouterPage from "./OpenRouterPage.js";
  * What the Models page says about one model provider; the page around it is the same for every
  * one. A provider that lands adds its definition to `pages` and nothing to the page: its connect
  * page in the shared frame, how its fields become what the store seals, its word for a role's
- * model, and anything more its Add role and Replace key say. The kinds it serves are the
+ * model, and anything more its role dialogs and Replace key say. The kinds it serves are the
  * capability matrix's (`Models.serves`), never restated here.
  */
 export interface ProviderPage {
@@ -36,7 +36,10 @@ export interface ProviderPage {
    * a form shows only where the role is, or may be, a decision role.
    */
   readonly model: { readonly label: string; readonly hint?: string; readonly decision?: string };
-  /** What Add role's Kind says of a decision role there, shown only where one may be chosen. */
+  /**
+   * What it says of a decision role there: under Add role's Kind where one may be chosen, and
+   * under a decision role's Provider in Edit role where it is among the choices.
+   */
   readonly kind?: { readonly decision: string };
   /**
    * An info notice in its Replace key dialog, under what its roles do with the new key: what a new

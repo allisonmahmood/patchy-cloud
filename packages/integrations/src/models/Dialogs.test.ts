@@ -476,6 +476,38 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
   );
 
   it.effect(
+    "a decision role's Provider says OpenRouter marks decisions alpha only while OpenRouter is among its choices; a text role's never does",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, openai, role } = yield* setup("dialogs-alpha");
+        const alpha = "OpenRouter marks decisions alpha.";
+        const decision = yield* role("sorter", "decision", openai.id, "gpt-6-luna");
+        const text = yield* role("notes", "text", openai.id, "gpt-5-mini");
+        // OpenAI and Azure serve decisions, and their pages say nothing of them.
+        const without = dialogOf((yield* Pages.read(dialog(decision.id, "edit"), owner.user)).html);
+        assert.notInclude(without, "role-provider-hint");
+        assert.notInclude(without, alpha);
+        yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: Redacted.make("sk-or-v1-dialogs-alpha")
+        });
+        // Under Provider, describing the choice, while the role is still on OpenAI.
+        assert.match(
+          dialogOf((yield* Pages.read(dialog(decision.id, "edit"), owner.user)).html),
+          new RegExp(
+            `<label class="field-label" for="role-provider">Provider</label><p class="field-hint" id="role-provider-hint">${alpha}</p><select[^>]*aria-describedby="role-provider-hint"`
+          )
+        );
+        // OpenRouter serves text roles too, and a text role's Provider says nothing of decisions.
+        const textual = dialogOf((yield* Pages.read(dialog(text.id, "edit"), owner.user)).html);
+        assert.include(textual, ">OpenRouter</option>");
+        assert.notInclude(textual, "role-provider-hint");
+        assert.notInclude(textual, alpha);
+      })
+  );
+
+  it.effect(
     "Add role types its name exactly, says once what can't change, and an incomplete form mentions no credentials",
     () =>
       Effect.gen(function* () {
