@@ -181,12 +181,18 @@ export class InvocationCapabilities extends Context.Service<
      * and gives it back when its fiber exits, however it ends, before its first step included;
      * no place free refuses `HoldRefused` and hands nothing off. `untracked` work, an integration
      * read, is cancelled with the rest but never awaited to decide whether the action settled:
-     * nothing the action did depends on it.
+     * nothing the action did depends on it. Work that `endsWithWaiter`, a callback's body read,
+     * is interrupted, and awaited, when its waiter is interrupted, queued or running: only the
+     * request waiting for it needs it.
      */
     readonly execute: <A, E, R>(
       capability: Capability,
       effect: Effect.Effect<A, E, R>,
-      options?: { readonly hold?: Hold; readonly untracked?: boolean }
+      options?: {
+        readonly hold?: Hold;
+        readonly untracked?: boolean;
+        readonly endsWithWaiter?: boolean;
+      }
     ) => Effect.Effect<A, E | CapabilityRefused | HoldRefused, R>;
   }
 >()("@patchy/runtime/InvocationCapabilities") {}
@@ -436,7 +442,11 @@ export const make = Effect.gen(function* () {
   const execute = <A, E, R>(
     capability: Capability,
     effect: Effect.Effect<A, E, R>,
-    options?: { readonly hold?: Hold; readonly untracked?: boolean }
+    options?: {
+      readonly hold?: Hold;
+      readonly untracked?: boolean;
+      readonly endsWithWaiter?: boolean;
+    }
   ) =>
     Effect.gen(function* () {
       const hold = options?.hold;
@@ -451,25 +461,45 @@ export const make = Effect.gen(function* () {
               queueWaitMs: Math.max(0, (yield* Clock.currentTimeMillis) - queuedAt)
             })
           );
-          capability.counters.outstanding++;
-          capability.counters.peakOutstanding = Math.max(
-            capability.counters.peakOutstanding,
-            capability.counters.outstanding
-          );
-          return yield* capability.observe(effect).pipe(
-            Effect.ensuring(
+          // The count and the release that gives it back are taken in one step: an interrupt,
+          // the action's end or a waiter that leaves, can't land between them.
+          return yield* Effect.acquireUseRelease(
+            Effect.sync(() => {
+              capability.counters.outstanding++;
+              capability.counters.peakOutstanding = Math.max(
+                capability.counters.peakOutstanding,
+                capability.counters.outstanding
+              );
+            }),
+            () => capability.observe(effect),
+            () =>
               Effect.sync(() => {
                 capability.counters.outstanding--;
               })
-            )
           );
         })
       );
+      const wait = (fiber: Fiber.Fiber<A, E | CapabilityRefused>) =>
+        Fiber.await(fiber).pipe(
+          Effect.flatMap((exit): Effect.Effect<A, E | CapabilityRefused> => {
+            if (entry.reason !== undefined)
+              return Effect.fail(new CapabilityRefused({ reason: entry.reason }));
+            return Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause);
+          }),
+          Effect.raceFirst(
+            Deferred.await(entry.ended).pipe(
+              Effect.flatMap((reason) => Effect.fail(new CapabilityRefused({ reason })))
+            )
+          )
+        );
       // The hand-off alone can't be interrupted: taking the place, forking the work the service
       // owns, putting it in the set the action's end cancels and tying the place to the fiber's
-      // exit. Before it a waiter that goes away forks nothing; after it, only its wait ends. The
-      // fiber's observer runs however the fiber exits, interrupted before its first step
-      // included, where an `ensuring` inside it would never run.
+      // exit. Before it a waiter that goes away forks nothing; after it, only its wait ends,
+      // unless the work `endsWithWaiter`: then its cleanup is tied to the wait before the wait
+      // can be interrupted, so a waiter that goes away interrupts the work and waits for it to
+      // end. The wait is as interruptible as the caller made it. The fiber's observer runs
+      // however the fiber exits, interrupted before its first step included, where an `ensuring`
+      // inside it would never run.
       //
       // The scheduler may still run other fibers between the fork and the `map` that registers
       // it. An action ended in that gap doesn't cancel the new fiber, and `settle` doesn't wait
@@ -477,7 +507,7 @@ export const make = Effect.gen(function* () {
       // anything, as the gateway does again before entering a handler, so it is refused there and
       // ends, and its observer gives the place back. The waiter's continuation is queued ahead of
       // anything the new fiber awaits, so it registers the fiber before the work gets further.
-      const fiber = yield* Effect.uninterruptible(
+      const value = yield* Effect.uninterruptibleMask((restore) =>
         Effect.suspend(() => {
           if (hold !== undefined && !hold.take()) return Effect.fail(new HoldRefused());
           return Effect.forkIn(job, scope).pipe(
@@ -492,17 +522,11 @@ export const make = Effect.gen(function* () {
               return forked;
             })
           );
-        })
-      );
-      const value = yield* Fiber.await(fiber).pipe(
-        Effect.flatMap((exit): Effect.Effect<A, E | CapabilityRefused> => {
-          if (entry.reason !== undefined)
-            return Effect.fail(new CapabilityRefused({ reason: entry.reason }));
-          return Exit.isSuccess(exit) ? Effect.succeed(exit.value) : Effect.failCause(exit.cause);
-        }),
-        Effect.raceFirst(
-          Deferred.await(entry.ended).pipe(
-            Effect.flatMap((reason) => Effect.fail(new CapabilityRefused({ reason })))
+        }).pipe(
+          Effect.flatMap((fiber) =>
+            options?.endsWithWaiter === true
+              ? restore(wait(fiber)).pipe(Effect.onInterrupt(() => Fiber.interrupt(fiber)))
+              : restore(wait(fiber))
           )
         )
       );

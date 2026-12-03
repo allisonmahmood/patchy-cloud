@@ -6,7 +6,9 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import * as CallbackGateway from "./CallbackGateway.js";
 import * as CallbackGatewayApi from "./CallbackGatewayApi.js";
@@ -15,7 +17,7 @@ import * as Runtime from "./Runtime.js";
 import * as RuntimeLog from "./RuntimeLog.js";
 import * as Fixtures from "./test/callbacks.js";
 import { NodeCryptography } from "@patchy/core";
-import { stalledUpload, twoRequests } from "../../../test/socket.js";
+import { leftUpload, stalledUpload, twoRequests } from "../../../test/socket.js";
 
 const headers = (capability: InvocationCapabilities.Capability) => ({
   authorization: `Bearer ${capability.token}`,
@@ -622,6 +624,173 @@ it.layer(
         assert.deepInclude(yield* call("{"), { code: "invalid_request", details: { sent: false } });
         assert.strictEqual(capability.counters.modelsInFlight, 0);
       }).pipe(Effect.scoped, Effect.provideService(ContractLimits.overrides, {}))
+  );
+
+  it.effect(
+    "a marked model call whose caller leaves before it is read gives its place back at once, queued or reading",
+    () =>
+      Effect.gen(function* () {
+        const capabilities = yield* InvocationCapabilities.make;
+        const holding = yield* Deferred.make<void>();
+        const unblock = yield* Deferred.make<void>();
+        let ran = 0;
+        const gateway = yield* CallbackGateway.make({
+          "tables.get": {
+            kind: "read",
+            run: () =>
+              Deferred.succeed(holding, undefined).pipe(
+                Effect.andThen(Deferred.await(unblock)),
+                Effect.as(null)
+              )
+          },
+          "models.generate": {
+            kind: "integration",
+            access: "read",
+            argsLimitId: "models.ingress.bytes",
+            fence: "action",
+            connectionId: () => "role",
+            run: () =>
+              Effect.sync(() => {
+                ran++;
+                return { text: "ok", usage: { inputTokens: null, outputTokens: null } };
+              })
+          }
+        }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
+        // The server's word that a call took its place, that the read `firstByteOf` names had its
+        // body's first byte, and that the request `givenBackOf` names gave its place back. Body
+        // reads are numbered as the listener submits them, places as marked calls are admitted;
+        // with one slot only one read runs at a time, so the read running when a byte is charged
+        // is the one that read it.
+        const admitted = Promise.withResolvers<void>();
+        let firstByte = Promise.withResolvers<void>();
+        let firstByteOf = 0;
+        let givenBack = Promise.withResolvers<void>();
+        let givenBackOf = 1;
+        let admissions = 0;
+        let submitted = 0;
+        let reading: number | undefined;
+        const begun: number[] = [];
+        const listener = yield* CallbackGatewayApi.listen().pipe(
+          Effect.provideService(InvocationCapabilities.InvocationCapabilities, {
+            ...capabilities,
+            execute: (capability, read, options) => {
+              const number = ++submitted;
+              return capabilities.execute(
+                capability,
+                Effect.sync(() => {
+                  begun.push(number);
+                  reading = number;
+                }).pipe(
+                  Effect.andThen(read),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      reading = undefined;
+                    })
+                  )
+                ),
+                options
+              );
+            },
+            chargeBytes: (capability, bytes, options) => {
+              if (reading === firstByteOf) firstByte.resolve();
+              return capabilities.chargeBytes(capability, bytes, options);
+            }
+          }),
+          Effect.provideService(CallbackGateway.CallbackGateway, {
+            ...gateway,
+            admitModelCall: (capability, operation) =>
+              gateway.admitModelCall(capability, operation).pipe(
+                Effect.map((admission) => {
+                  if (!("place" in admission)) return admission;
+                  admitted.resolve();
+                  const { place } = admission;
+                  const number = ++admissions;
+                  return {
+                    place: {
+                      ...place,
+                      release: () => {
+                        place.release();
+                        if (number === givenBackOf) givenBack.resolve();
+                      }
+                    }
+                  };
+                })
+              )
+          })
+        );
+        // A failed assertion never strands the blocker below.
+        yield* Effect.addFinalizer(() => Deferred.succeed(unblock, undefined));
+        const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+        const marked = {
+          ...headers(capability),
+          "content-type": "application/json",
+          "x-patchy-model-call": "models.generate"
+        };
+        const head = [
+          "POST /callback HTTP/1.1",
+          "host: 127.0.0.1",
+          ...Object.entries(marked).map(([name, value]) => `${name}: ${value}`)
+        ].join("\n");
+        /** Sends the marked call's first byte, leaves once `settled`, and waits for its place. */
+        const leave = Effect.fnUntraced(function* (settled: Promise<void>) {
+          yield* Effect.promise(() =>
+            leftUpload(Number(new URL(listener.url).port), head, "declared", settled)
+          );
+          // A bound only a place kept for a caller that left reaches.
+          const cameBack = yield* Effect.promise(() => givenBack.promise).pipe(
+            Effect.timeoutOption("3 seconds"),
+            TestClock.withLive
+          );
+          assert.isTrue(Option.isSome(cameBack), "The place stayed with a caller that left.");
+          assert.strictEqual(capability.counters.modelsInFlight, 0);
+        });
+        // One ordinary callback, blocked in its handler, holds the attempt's only callback slot.
+        const blocker = yield* fetchJson(listener.url, {
+          method: "POST",
+          headers: { ...headers(capability), "content-type": "application/json" },
+          body: JSON.stringify({ op: "tables.get", args: { table: "notes", id: "row_one" } })
+        }).pipe(Effect.forkChild);
+        yield* Deferred.await(holding);
+        // Admitted with the only place, its read queued behind the blocker, its caller leaves.
+        yield* leave(admitted.promise);
+        // The blocker still holds the slot, and the attempt is live.
+        assert.strictEqual(capability.counters.outstanding, 1);
+        assert.isUndefined(blocker.pollUnsafe());
+        yield* capabilities.resolve(capability.token, capability.attempt);
+        yield* Deferred.succeed(unblock, undefined);
+        assert.deepStrictEqual(yield* Fiber.join(blocker), { ok: true, value: null });
+        // With the slot free, its caller leaves once its own read has the body's first byte.
+        firstByte = Promise.withResolvers<void>();
+        firstByteOf = submitted + 1;
+        givenBack = Promise.withResolvers<void>();
+        givenBackOf = admissions + 1;
+        yield* leave(firstByte.promise);
+        assert.strictEqual(capability.counters.outstanding, 0);
+        // Submitted were the blocker's read, the abandoned queued one and this upload's. The
+        // abandoned one never took the freed slot.
+        assert.deepStrictEqual(begun, [1, 3]);
+        // Neither left call reached its handler; the next takes the place and runs.
+        assert.strictEqual(ran, 0);
+        assert.deepStrictEqual(
+          yield* fetchJson(listener.url, {
+            method: "POST",
+            headers: marked,
+            body: JSON.stringify({
+              op: "models.generate",
+              args: { connection: "writer", input: "x" }
+            })
+          }),
+          { ok: true, value: { text: "ok", usage: { inputTokens: null, outputTokens: null } } }
+        );
+        assert.strictEqual(ran, 1);
+        assert.strictEqual(capability.counters.modelsInFlight, 0);
+      }).pipe(
+        Effect.scoped,
+        Effect.provideService(ContractLimits.overrides, {
+          "tier2.callbacks.outstanding": 1,
+          "models.calls.inFlight": 1
+        })
+      )
   );
 
   it.effect("an ordinary callback refused before its body is read keeps its connection", () =>

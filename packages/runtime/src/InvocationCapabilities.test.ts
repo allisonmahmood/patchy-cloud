@@ -9,6 +9,7 @@ import * as TestClock from "effect/testing/TestClock";
 import * as InvocationCapabilities from "./InvocationCapabilities.js";
 import * as Fixtures from "./test/callbacks.js";
 import { NodeCryptography } from "@patchy/core";
+import { ContractLimits } from "@patchy/limits";
 
 it.effect("capabilities keep their original attempt and explain every ended reason", () =>
   Effect.gen(function* () {
@@ -272,5 +273,128 @@ it.effect("work cancelled before its first step still gives its place back, once
       assert.isAtMost(taken, 1, `step ${step}`);
       assert.strictEqual(given, taken, `step ${step}`);
     }
+  }).pipe(Effect.scoped, Effect.provide(NodeCryptography.layer))
+);
+
+/** A place for one piece of work that counts the times it is taken and given back. */
+const countedHold = () => {
+  const counts = { taken: 0, given: 0 };
+  const hold: InvocationCapabilities.Hold = {
+    take: () => {
+      counts.taken++;
+      return true;
+    },
+    give: () => {
+      counts.given++;
+    }
+  };
+  return { counts, hold };
+};
+
+it.effect("work that ends with its waiter, queued when its waiter leaves, never starts", () =>
+  Effect.gen(function* () {
+    const capabilities = yield* InvocationCapabilities.make;
+    const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+    const holding = yield* Deferred.make<void>();
+    const open = yield* Deferred.make<void>();
+    // Other work holds the attempt's only callback slot.
+    const holder = yield* Effect.forkChild(
+      capabilities.execute(
+        capability,
+        Deferred.succeed(holding, undefined).pipe(Effect.andThen(Deferred.await(open)))
+      )
+    );
+    yield* Deferred.await(holding);
+    const { counts, hold } = countedHold();
+    let entered = 0;
+    const waiter = yield* Effect.forkChild(
+      capabilities.execute(
+        capability,
+        Effect.sync(() => void entered++),
+        { hold, endsWithWaiter: true }
+      )
+    );
+    // Handed off, then queued behind the holder.
+    while (counts.taken === 0) yield* Effect.yieldNow;
+    for (let wait = 0; wait < 5; wait++) yield* Effect.yieldNow;
+    yield* Fiber.interrupt(waiter);
+    // Its work has ended by the time its waiter's interruption returns.
+    assert.strictEqual(counts.given, 1);
+    yield* Deferred.succeed(open, undefined);
+    yield* Fiber.join(holder);
+    // Work queued after it runs; had it still been queued, it would have run first.
+    yield* capabilities.execute(capability, Effect.void);
+    assert.strictEqual(entered, 0);
+    assert.strictEqual(capability.counters.outstanding, 0);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(NodeCryptography.layer),
+    Effect.provideService(ContractLimits.overrides, { "tier2.callbacks.outstanding": 1 })
+  )
+);
+
+/**
+ * A waiter leaving work that ends with it, interrupted at successive scheduler yields: the waiter
+ * and its work yield after each operation, and each round the test interrupts the waiter one
+ * yield later, until the work has started. At each point sampled, from before the hand-off up to
+ * the work's start, the waiter's interruption returns only once the work has ended: its finalizer
+ * has run if it started, and its place and the outstanding count are given back.
+ */
+it.effect("work that ends with its waiter has ended when its waiter's interruption returns", () =>
+  Effect.gen(function* () {
+    const capabilities = yield* InvocationCapabilities.make;
+    let reached = false;
+    for (let step = 0; step < 1_000 && !reached; step++) {
+      const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+      const { counts, hold } = countedHold();
+      let started = 0;
+      let finalized = 0;
+      // Started and given its finalizer in one step, so the two counts can be compared.
+      const work = Effect.acquireUseRelease(
+        Effect.sync(() => void started++),
+        () => Effect.never,
+        () => Effect.sync(() => void finalized++)
+      );
+      const waiter = yield* Effect.forkChild(
+        capabilities
+          .execute(capability, work, { hold, endsWithWaiter: true })
+          .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1))
+      );
+      for (let wait = 0; wait < step; wait++) yield* Effect.yieldNow;
+      yield* Fiber.interrupt(waiter);
+      assert.strictEqual(counts.given, counts.taken, `place, step ${step}`);
+      assert.strictEqual(finalized, started, `finalizer, step ${step}`);
+      assert.strictEqual(capability.counters.outstanding, 0, `outstanding, step ${step}`);
+      reached = started === 1;
+    }
+    assert.isTrue(reached, "No step reached the work itself.");
+  }).pipe(Effect.scoped, Effect.provide(NodeCryptography.layer))
+);
+
+it.effect("work that doesn't end with its waiter carries on after its waiter is interrupted", () =>
+  Effect.gen(function* () {
+    const capabilities = yield* InvocationCapabilities.make;
+    const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
+    const { counts, hold } = countedHold();
+    const started = yield* Deferred.make<void>();
+    const proceed = yield* Deferred.make<void>();
+    const finished = yield* Deferred.make<void>();
+    const waiter = yield* Effect.forkChild(
+      capabilities.execute(
+        capability,
+        Deferred.succeed(started, undefined).pipe(
+          Effect.andThen(Deferred.await(proceed)),
+          Effect.andThen(Deferred.succeed(finished, undefined))
+        ),
+        { hold }
+      )
+    );
+    yield* Deferred.await(started);
+    yield* Fiber.interrupt(waiter);
+    // Only the wait ended: the work still holds its place and its slot, and runs to its end.
+    assert.strictEqual(counts.given, 0);
+    assert.strictEqual(capability.counters.outstanding, 1);
+    yield* Deferred.succeed(proceed, undefined);
+    yield* Deferred.await(finished);
   }).pipe(Effect.scoped, Effect.provide(NodeCryptography.layer))
 );
