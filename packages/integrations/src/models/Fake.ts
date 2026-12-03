@@ -1852,8 +1852,9 @@ const serve = (
               req.method === "POST" &&
               url === "/openai/v1/responses"
             ) {
-              // Structured output past the documented limits, or carrying a keyword the page lists
-              // as unsupported, is refused, as Azure refuses it.
+              // Structured output past the documented limits is refused, and so is one carrying a
+              // keyword the page lists as unsupported: the fake enforces the documented list, which
+              // may be stricter than a deployment that ignores such a keyword.
               const format = (body as ResponsesBody).text?.format;
               const schema =
                 format?.type === "json_schema" && isSchema(format.schema)

@@ -377,8 +377,15 @@ describe("Azure OpenAI text calls", () => {
     "asks for JSON in the instructions past 100 object properties, and checks the answer on the host",
     () =>
       Effect.gen(function* () {
-        // 101 at the root, and 101 counting every object's: 60, the array's, and 40 within it.
-        const wide = fieldsOutput(101);
+        // 101 at the root, one a whole number, and 101 counting every object's: 60, the array's,
+        // and 40 within it.
+        const wide: HandlerSchema = {
+          kind: "object",
+          fields: {
+            ...(fieldsOutput(100) as { fields: Record<string, HandlerSchema> }).fields,
+            count: { kind: "integer" }
+          }
+        };
         const nested: HandlerSchema = {
           kind: "object",
           fields: {
@@ -388,7 +395,7 @@ describe("Azure OpenAI text calls", () => {
         };
         const texts = (count: number) =>
           Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}`, `v${i}`]));
-        const wideValue = texts(101);
+        const wideValue = { ...texts(100), count: 7 };
         const nestedValue = { ...texts(60), more: [texts(40), null] };
         const call = (output: HandlerSchema, answer: Record<string, unknown>) =>
           Effect.gen(function* () {
@@ -446,11 +453,14 @@ describe("Azure OpenAI text calls", () => {
           };
           assert.strictEqual(schema.additionalProperties, false);
           assert.deepStrictEqual(schema.required, Object.keys(value));
+          // A whole number asked for as JSON carries no bounds either.
           if (output === wide)
-            assert.deepStrictEqual(
-              schema.properties,
-              Object.fromEntries(Object.keys(value).map((name) => [name, { type: "string" }]))
-            );
+            assert.deepStrictEqual(schema.properties, {
+              ...Object.fromEntries(
+                Object.keys(texts(100)).map((name) => [name, { type: "string" }])
+              ),
+              count: { type: "integer" }
+            });
         }
 
         // An answer that isn't one JSON object of the output's shape is the wrong shape, sent.
@@ -464,6 +474,12 @@ describe("Azure OpenAI text calls", () => {
           ["prose around it", wide, `Here it is: ${JSON.stringify(wideValue)} Hope it helps.`],
           ["a code fence around it", wide, `\`\`\`json\n${JSON.stringify(wideValue)}\n\`\`\``],
           ["a field missing", wide, JSON.stringify(texts(100))],
+          ["not a whole number", wide, JSON.stringify({ ...wideValue, count: 1.5 })],
+          [
+            "past the safe-integer range",
+            wide,
+            JSON.stringify({ ...wideValue, count: Number.MAX_SAFE_INTEGER + 1 })
+          ],
           ["not JSON", wide, "{ not json"]
         ];
         for (const [name, output, text] of mismatches) {

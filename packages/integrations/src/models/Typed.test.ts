@@ -1,9 +1,9 @@
 /**
  * One typed output inside Patchy's bounds at every provider type that holds text roles, through
  * the fake and the real fetch: each answers it, natively or asked for as JSON, so a role an admin
- * moves from one provider to another keeps its patches' typed calls working. Each is sent a whole
- * number as Effect's converter for it makes one, but Azure OpenAI, whose page lists the bounds that
- * converter adds as unsupported.
+ * moves from one provider to another keeps its patches' typed calls working. And of the provider
+ * types Patchy reaches over the process's HTTP client, which a whole number's safe-integer bound is
+ * sent to: OpenAI and OpenRouter, but not Azure OpenAI, whose page lists it as unsupported.
  */
 import { assert, describe, it } from "@effect/vitest";
 import type { HandlerSchema } from "@patchy/api";
@@ -131,11 +131,11 @@ describe("a typed output inside Patchy's bounds", () => {
   );
 
   it.live(
-    "sends a whole number to Azure OpenAI without its bounds, and to every other provider type as before",
+    "sends a whole number's safe-integer bound to OpenAI and OpenRouter, and not to Azure OpenAI, Anthropic or Bedrock",
     () =>
       Effect.gen(function* () {
         const fake = yield* Fake.start();
-        // Each request's body as it leaves for the provider.
+        // Each request's body as it leaves for the provider, searched for the bound's digits.
         const bodies: Array<string> = [];
         const http = (yield* HttpClient.HttpClient).pipe(
           HttpClient.tapRequest((request) =>
