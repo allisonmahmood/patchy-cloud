@@ -1,7 +1,9 @@
 /**
  * One typed output inside Patchy's bounds at every provider type that holds text roles, through
  * the fake and the real fetch: each answers it, natively or asked for as JSON, so a role an admin
- * moves from one provider to another keeps its patches' typed calls working.
+ * moves from one provider to another keeps its patches' typed calls working. Each is sent a whole
+ * number as Effect's converter for it makes one, but Azure OpenAI, whose page lists the bounds that
+ * converter adds as unsupported.
  */
 import { assert, describe, it } from "@effect/vitest";
 import type { HandlerSchema } from "@patchy/api";
@@ -11,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import * as Fake from "./Fake.js";
 import * as Models from "./Models.js";
 import * as Source from "./Source.js";
@@ -28,6 +31,13 @@ const wide = object(Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`f
  */
 const deep = object({
   a: { kind: "nullable", value: object({ b: object({ c: object({ d: object({ e: text }) }) }) }) }
+});
+/** Whole numbers, alone, nullable and in an array. */
+const integer: HandlerSchema = { kind: "integer" };
+const whole = object({
+  n: integer,
+  maybe: { kind: "nullable", value: integer },
+  counts: { kind: "array", element: integer }
 });
 
 /** Each provider type that holds text roles: a model there, and its credentials as stored. */
@@ -67,21 +77,24 @@ const roles: ReadonlyArray<readonly [string, Source.Target, Redacted.Redacted<st
 ];
 
 describe("a typed output inside Patchy's bounds", () => {
-  it.live("is answered by every provider type that holds text roles, wide and deep", () =>
+  it.live("is answered by every provider type that holds text roles, wide, deep and whole", () =>
     Effect.gen(function* () {
       const fake = yield* Fake.start({ gateway: true });
       const source = yield* Source.makeAt(fake.url, () =>
         fake.gateway === undefined ? [] : [fake.gateway]
       ).pipe(Effect.provide([FetchHttpClient.layer, NodeCryptography.layer]));
-      // The fake fills each text field with the input's first words.
+      // The fake fills each text field with the input's first words, and each whole number with
+      // how many there are.
       const answers = {
         wide: Object.fromEntries(Array.from({ length: 120 }, (_, i) => [`f${i}`, "toner"])),
-        deep: { a: { b: { c: { d: { e: "toner" } } } } }
+        deep: { a: { b: { c: { d: { e: "toner" } } } } },
+        whole: { n: 1, maybe: 1, counts: [1] }
       };
       for (const [name, target, sealed] of roles)
         for (const [shape, output] of [
           ["wide", wide],
-          ["deep", deep]
+          ["deep", deep],
+          ["whole", whole]
         ] as const) {
           const now = yield* Clock.currentTimeMillis;
           const exit = yield* Effect.exit(
@@ -113,7 +126,62 @@ describe("a typed output inside Patchy's bounds", () => {
         }
       // Each one reached its provider's own path and was answered there.
       assert.isTrue(fake.entries.every((entry) => entry.status === 200));
-      assert.strictEqual(fake.entries.length, roles.length * 2);
+      assert.strictEqual(fake.entries.length, roles.length * 3);
     }).pipe(Effect.scoped)
+  );
+
+  it.live(
+    "sends a whole number to Azure OpenAI without its bounds, and to every other provider type as before",
+    () =>
+      Effect.gen(function* () {
+        const fake = yield* Fake.start();
+        // Each request's body as it leaves for the provider.
+        const bodies: Array<string> = [];
+        const http = (yield* HttpClient.HttpClient).pipe(
+          HttpClient.tapRequest((request) =>
+            Effect.sync(() => {
+              bodies.push(
+                request.body._tag === "Uint8Array"
+                  ? new TextDecoder().decode(request.body.body)
+                  : ""
+              );
+            })
+          )
+        );
+        const source = yield* Source.makeAt(fake.url).pipe(
+          Effect.provideService(HttpClient.HttpClient, http),
+          Effect.provide(NodeCryptography.layer)
+        );
+        // Effect's OpenAI converter adds the safe-integer range, which OpenAI's guide takes; its
+        // Anthropic converter, for Anthropic and Bedrock, never did.
+        const bounded: Readonly<Record<string, boolean>> = {
+          OpenAI: true,
+          Anthropic: false,
+          "Anthropic, asked for JSON": false,
+          "Azure OpenAI": false,
+          "Amazon Bedrock": false,
+          OpenRouter: true
+        };
+        for (const [name, target, sealed] of roles) {
+          // Dialled through its pinned connection, never the process's client.
+          if (target.provider === "openai-compatible") continue;
+          const now = yield* Clock.currentTimeMillis;
+          yield* source.generate(
+            target,
+            { instructions: "Count.", input: "Toner", output: whole, maxOutputTokens: 4000 },
+            {
+              deadline: now + 20_000,
+              attempt: { sent: false } as Source.Attempt,
+              beforeSend: Effect.succeed(sealed)
+            }
+          );
+          assert.strictEqual(
+            bodies.at(-1)?.includes(String(Number.MAX_SAFE_INTEGER)),
+            bounded[name],
+            name
+          );
+        }
+        assert.lengthOf(bodies, Object.keys(bounded).length);
+      }).pipe(Effect.provide(FetchHttpClient.layer), Effect.scoped)
   );
 });

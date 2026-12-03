@@ -113,11 +113,12 @@ describe("the fake model provider's tag and pick", () => {
 /**
  * The fake's typed answers: it reads Patchy's ask for JSON only where the provider can be sent one
  * and only as the last system message, no instructions make it throw, a marker's field more
- * never takes a declared name, and Azure refuses structured output past its documented limits.
+ * never takes a declared name, and Azure refuses structured output past its documented limits or
+ * carrying a keyword its page lists as unsupported.
  */
 describe("the fake model provider's typed answers", () => {
   it.live(
-    "reads Patchy's ask only where it can arrive, never throws, and refuses Azure's schemas past its limits",
+    "reads Patchy's ask only where it can arrive, never throws, and refuses Azure's schemas past its limits or its keywords",
     () =>
       Effect.gen(function* () {
         const fake = yield* Fake.start();
@@ -223,7 +224,25 @@ describe("the fake model provider's typed answers", () => {
           ["101 properties", wide(101), 400],
           ["five levels", nest(5), 200],
           ["six levels", nest(6), 400],
-          ["a nullable's anyOf a sixth level", nullable, 400]
+          ["a nullable's anyOf a sixth level", nullable, 400],
+          // A keyword the page lists as unsupported, in any schema the format holds, is refused;
+          // a property of that name is not one.
+          ["a whole number", object({ n: { type: "integer" } }), 200],
+          ["a property named minimum", object({ minimum: { type: "integer" } }), 200],
+          ["a whole number's minimum", object({ n: { type: "integer", minimum: 0 } }), 400],
+          [
+            "a maximum inside an anyOf",
+            object({ n: { anyOf: [{ type: "number", maximum: 9 }, { type: "null" }] } }),
+            400
+          ],
+          ["a string's pattern", object({ s: { type: "string", pattern: "^a" } }), 400],
+          [
+            "an array's minItems inside an array",
+            object({
+              a: { type: "array", items: { type: "array", items: { type: "string" }, minItems: 1 } }
+            }),
+            400
+          ]
         ] as const) {
           const answered = yield* post("/openai/v1/responses", body([], "Toner", format));
           assert.strictEqual(answered.status, status, name);

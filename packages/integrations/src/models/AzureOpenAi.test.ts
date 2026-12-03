@@ -566,6 +566,124 @@ describe("Azure OpenAI text calls", () => {
       })
   );
 
+  it.effect(
+    "sends every kind a typed output takes without a keyword Azure's page lists as unsupported",
+    () =>
+      Effect.gen(function* () {
+        // The structured-outputs page's unsupported keywords, for strings, numbers, objects and
+        // arrays.
+        const unsupported = new Set([
+          ...["minLength", "maxLength", "pattern", "format"],
+          ...["minimum", "maximum", "multipleOf"],
+          ...["patternProperties", "unevaluatedProperties", "propertyNames"],
+          ...["minProperties", "maxProperties"],
+          ...["unevaluatedItems", "contains", "minContains", "maxContains"],
+          ...["minItems", "maxItems", "uniqueItems"]
+        ]);
+        // Each kind, alone, nullable, in an array and described.
+        const kinds: ReadonlyArray<readonly [string, HandlerSchema]> = [
+          ["text", { kind: "text" }],
+          ["integer", { kind: "integer" }],
+          ["number", { kind: "number" }],
+          ["boolean", { kind: "boolean" }],
+          ["enum", { kind: "enum", values: ["billing", "technical"] }],
+          ["object", { kind: "object", fields: { n: { kind: "integer" } } }]
+        ];
+        const fields: Record<string, HandlerSchema> = {};
+        for (const [name, kind] of kinds) {
+          fields[name] = kind;
+          fields[`${name}Nullable`] = { kind: "nullable", value: kind };
+          fields[`${name}List`] = { kind: "array", element: kind };
+          fields[`${name}Described`] = { ...kind, description: `A ${name}.` };
+        }
+        const fake = provider(() => json(responses([textPart("{}")])));
+        const source = yield* fake.source;
+        yield* Effect.exit(
+          source.generate(
+            target,
+            generateArgs({ output: { kind: "object", fields } }),
+            yield* dispatch()
+          )
+        );
+        const sent = (
+          fake.sent[0]!.body as {
+            readonly text?: { readonly format?: { readonly schema?: unknown } };
+          }
+        ).text?.format?.schema;
+        assert.isDefined(sent, "sent as structured output");
+        // Every schema the format holds, by its path.
+        const carried: Array<string> = [];
+        const integers: Array<ReadonlyArray<string>> = [];
+        const walk = (node: unknown, path: string): void => {
+          if (typeof node !== "object" || node === null || Array.isArray(node)) return;
+          const schema = node as Record<string, unknown>;
+          for (const key of Object.keys(schema))
+            if (unsupported.has(key)) carried.push(`${path} ${key}`);
+          if (schema.type === "integer")
+            integers.push(Object.keys(schema).filter((key) => key !== "description"));
+          for (const [name, value] of Object.entries(
+            (schema.properties ?? {}) as Record<string, unknown>
+          ))
+            walk(value, `${path}.${name}`);
+          walk(schema.items, `${path}[]`);
+          for (const [index, value] of ((schema.anyOf ?? []) as Array<unknown>).entries())
+            walk(value, `${path}|${index}`);
+        };
+        walk(sent, "");
+        assert.deepStrictEqual(carried, []);
+        // A whole number, however it is held, says `type: "integer"` and nothing else but its
+        // description.
+        assert.deepStrictEqual(
+          integers,
+          Array.from({ length: 8 }, () => ["type"])
+        );
+      })
+  );
+
+  it.effect(
+    "sends a whole number as structured output without its bounds, and checks the answer's on the host",
+    () =>
+      Effect.gen(function* () {
+        const output: HandlerSchema = { kind: "object", fields: { n: { kind: "integer" } } };
+        const call = (text: string) =>
+          Effect.gen(function* () {
+            const fake = provider(() => json(responses([textPart(text)])));
+            const source = yield* fake.source;
+            const exit = yield* Effect.exit(
+              source.generate(target, generateArgs({ output }), yield* dispatch())
+            );
+            return { exit, sent: fake.sent };
+          });
+        for (const n of [42, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER]) {
+          const { exit, sent } = yield* call(JSON.stringify({ n }));
+          assert.isTrue(Exit.isSuccess(exit), String(exit));
+          if (Exit.isSuccess(exit))
+            assert.deepStrictEqual(exit.value, {
+              value: { n },
+              usage: { inputTokens: 12, outputTokens: 7 }
+            });
+          // Structured output, the whole number `type: "integer"` alone.
+          assert.deepStrictEqual(
+            (sent[0]!.body as { readonly text: { readonly format: { readonly schema: unknown } } })
+              .text.format.schema,
+            {
+              type: "object",
+              properties: { n: { type: "integer" } },
+              required: ["n"],
+              additionalProperties: false
+            }
+          );
+        }
+        // Not a whole number, or one past the safe-integer range either way: sent, and the wrong
+        // shape.
+        for (const n of ["1.5", "9007199254740992", "-9007199254740992"]) {
+          const refused = failed((yield* call(`{"n":${n}}`)).exit);
+          assert.strictEqual(refused.code, "shape_mismatch", n);
+          assert.deepStrictEqual(refused.details, { sent: true }, n);
+        }
+      })
+  );
+
   it.effect("finishes each way the answer and its guardrail results say, before any decode", () =>
     Effect.gen(function* () {
       // Each case's code, and for `source_unavailable` its reason, so `answer` and `stopped` can't

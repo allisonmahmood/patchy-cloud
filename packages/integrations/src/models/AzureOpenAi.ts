@@ -15,7 +15,8 @@
  * OpenAI's ends. A success is an answer that says it completed, read whole, with text in it, and a
  * typed one is checked on the host, an undeclared field making it the wrong shape. A typed output
  * goes as structured output within its documented 100 object properties and five levels of
- * nesting, and past either as a request for JSON in the instructions, as on Bedrock. The text is
+ * nesting, and past either as a request for JSON in the instructions, as on Bedrock; its whole
+ * numbers go without the bounds the page lists as unsupported (`Integer`). The text is
  * the answer's messages but those marked `commentary`, a preamble before the final answer, for
  * plain text as for typed, as Effect reads typed text. Azure's guardrails (content filters) are its refusals: a blocked input answers
  * 400 `content_filter`, a blocked output stops `incomplete` for `content_filter`, and any of the
@@ -52,6 +53,15 @@ const KEY_HEADER = "api-key";
  */
 const PROPERTIES = 100;
 const LEVELS = 5;
+/**
+ * A typed output's whole number as Azure is sent it: the safe-integer check Effect's `Schema.Int`
+ * makes, with `type: "integer"` alone as its JSON Schema. `Schema.Int` also sends the safe-integer
+ * range as `minimum` and `maximum`, which the structured-outputs page lists as unsupported; that
+ * range is Patchy's, not the builder's, and the host's check of every answer enforces it either way.
+ */
+export const Integer = Schema.Number.check(
+  Schema.isInt({ toJsonSchema: () => ({ type: "integer" }) })
+);
 
 /**
  * A 2xx answer as Patchy reads it, in OpenAI's envelope's terms: its status, why it stopped short,

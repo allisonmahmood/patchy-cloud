@@ -175,7 +175,10 @@ export const capabilities = {
        * output would send: every object's properties at any depth, at most 100; and at most five
        * levels, each object, array or `anyOf` layer one, the root's own object included, so a
        * nullable, an `anyOf` around its value, is a level of its own. A shape that asks for JSON
-       * still answers; one sent natively past the real limit wouldn't. As on OpenAI, a deployment
+       * still answers; one sent natively past the real limit wouldn't. The page lists `minimum` and
+       * `maximum` among the keywords it doesn't support, so a whole number goes as
+       * `type: "integer"` alone, without the safe-integer range Effect's schema adds, which the
+       * host's check enforces; no other keyword it lists is sent. As on OpenAI, a deployment
        * that refuses the format is the provider's to refuse, and a 4xx reaches the handler as
        * `invalid_request`: a role has no setting for it, and one request per call leaves no second
        * try another way.

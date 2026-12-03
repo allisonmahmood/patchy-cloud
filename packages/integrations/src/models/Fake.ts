@@ -13,7 +13,8 @@
  * `POST /openai/v1/responses`, OpenAI's answers with the guardrail results Azure adds in
  * `content_filters`, a typed call answering the schema in `text.format` or the one Patchy's ask
  * for JSON names in the last system message, and refusing with a 400 a `text.format` schema past
- * Azure's documented 100 object properties or five levels of nesting, and `POST /openai/v1/decisions` for any deployment, the key required in
+ * Azure's documented 100 object properties or five levels of nesting, or carrying a keyword its page
+ * lists as unsupported, and `POST /openai/v1/decisions` for any deployment, the key required in
  * `api-key`, and Azure's `{ error: { code, message } }` bodies. Bedrock's Converse,
  * `POST /model/{modelId}/converse`, and ListFoundationModels, `GET /foundation-models`, for every
  * region: a request must carry a Signature Version 4 `Authorization` for service `bedrock` in its
@@ -117,6 +118,7 @@ interface JsonSchema {
   readonly items?: JsonSchema;
   readonly enum?: readonly Json[];
   readonly anyOf?: readonly JsonSchema[];
+  readonly $defs?: Readonly<Record<string, JsonSchema>>;
 }
 
 /** One request, as the fake saw it: never its input, instructions or key. */
@@ -398,6 +400,53 @@ const withinAzure = (schema: JsonSchema) => {
     return layer + Math.max(0, ...children.map(levels));
   };
   return levels(schema) <= 5 && properties <= 100;
+};
+
+/**
+ * The keywords Azure's structured-outputs page lists as unsupported, by type: for strings (the
+ * page spells the first `minlength`), numbers, objects and arrays.
+ */
+const AZURE_UNSUPPORTED = new Set([
+  "minLength",
+  "maxLength",
+  "pattern",
+  "format",
+  "minimum",
+  "maximum",
+  "multipleOf",
+  "patternProperties",
+  "unevaluatedProperties",
+  "propertyNames",
+  "minProperties",
+  "maxProperties",
+  "unevaluatedItems",
+  "contains",
+  "minContains",
+  "maxContains",
+  "minItems",
+  "maxItems",
+  "uniqueItems"
+]);
+
+/**
+ * The first keyword Azure's page lists as unsupported that a schema carries, in any schema it
+ * holds, or none. A property's name is never a keyword.
+ */
+const unsupportedOnAzure = (node: unknown): string | undefined => {
+  if (!isSchema(node)) return undefined;
+  const own = Object.keys(node).find((key) => AZURE_UNSUPPORTED.has(key));
+  if (own !== undefined) return own;
+  const children = [
+    ...(isSchema(node.properties) ? Object.values(node.properties) : []),
+    ...(isSchema(node.$defs) ? Object.values(node.$defs) : []),
+    ...(node.items === undefined ? [] : [node.items]),
+    ...(Array.isArray(node.anyOf) ? node.anyOf : [])
+  ];
+  for (const child of children) {
+    const found = unsupportedOnAzure(child);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 };
 
 /**
@@ -1803,18 +1852,27 @@ const serve = (
               req.method === "POST" &&
               url === "/openai/v1/responses"
             ) {
-              // Structured output past the documented limits is refused, as Azure refuses it.
+              // Structured output past the documented limits, or carrying a keyword the page lists
+              // as unsupported, is refused, as Azure refuses it.
               const format = (body as ResponsesBody).text?.format;
-              if (
-                format?.type === "json_schema" &&
-                isSchema(format.schema) &&
-                !withinAzure(format.schema)
-              )
+              const schema =
+                format?.type === "json_schema" && isSchema(format.schema)
+                  ? format.schema
+                  : undefined;
+              if (schema !== undefined && !withinAzure(schema))
                 return reply(400, {
                   error: {
                     code: "invalid_json_schema",
                     message:
                       "Invalid schema for text.format: a schema can have up to 100 object properties total, with up to five levels of nesting."
+                  }
+                });
+              const unsupported = unsupportedOnAzure(schema);
+              if (unsupported !== undefined)
+                return reply(400, {
+                  error: {
+                    code: "invalid_json_schema",
+                    message: `Invalid schema for text.format: '${unsupported}' is not supported.`
                   }
                 });
               return reply(200, respondAzure(body as ResponsesBody, mode));
