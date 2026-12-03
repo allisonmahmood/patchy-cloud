@@ -461,17 +461,21 @@ export const make = Effect.gen(function* () {
               queueWaitMs: Math.max(0, (yield* Clock.currentTimeMillis) - queuedAt)
             })
           );
-          capability.counters.outstanding++;
-          capability.counters.peakOutstanding = Math.max(
-            capability.counters.peakOutstanding,
-            capability.counters.outstanding
-          );
-          return yield* capability.observe(effect).pipe(
-            Effect.ensuring(
+          // The count and the release that gives it back are taken in one step: an interrupt,
+          // the action's end or a waiter that leaves, can't land between them.
+          return yield* Effect.acquireUseRelease(
+            Effect.sync(() => {
+              capability.counters.outstanding++;
+              capability.counters.peakOutstanding = Math.max(
+                capability.counters.peakOutstanding,
+                capability.counters.outstanding
+              );
+            }),
+            () => capability.observe(effect),
+            () =>
               Effect.sync(() => {
                 capability.counters.outstanding--;
               })
-            )
           );
         })
       );

@@ -657,13 +657,20 @@ it.layer(
           }
         }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
         // The server's word that a call took its place, that a reader had a body's first byte,
-        // and that the call's request gave its place back.
+        // and that the call's request gave its place back; and how many body reads began.
         const admitted = Promise.withResolvers<void>();
         let firstByte = Promise.withResolvers<void>();
         let givenBack = Promise.withResolvers<void>();
+        let reads = 0;
         const listener = yield* CallbackGatewayApi.listen().pipe(
           Effect.provideService(InvocationCapabilities.InvocationCapabilities, {
             ...capabilities,
+            execute: (capability, read, options) =>
+              capabilities.execute(
+                capability,
+                Effect.sync(() => void reads++).pipe(Effect.andThen(read)),
+                options
+              ),
             chargeBytes: (capability, bytes, options) => {
               firstByte.resolve();
               return capabilities.chargeBytes(capability, bytes, options);
@@ -690,6 +697,8 @@ it.layer(
               )
           })
         );
+        // A failed assertion never strands the blocker below.
+        yield* Effect.addFinalizer(() => Deferred.succeed(unblock, undefined));
         const capability = yield* Fixtures.issue(capabilities, { kind: "action" });
         const marked = {
           ...headers(capability),
@@ -734,6 +743,10 @@ it.layer(
         givenBack = Promise.withResolvers<void>();
         yield* leave(firstByte.promise);
         assert.strictEqual(capability.counters.outstanding, 0);
+        // The abandoned queued read never took the freed slot: only the blocker's body and this
+        // one were read. Had it run, it would have read the byte that came before its caller
+        // left and waited for the rest for as long as the attempt lasted.
+        assert.strictEqual(reads, 2);
         // Neither left call reached its handler; the next takes the place and runs.
         assert.strictEqual(ran, 0);
         assert.deepStrictEqual(
