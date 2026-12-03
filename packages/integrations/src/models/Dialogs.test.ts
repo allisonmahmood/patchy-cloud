@@ -131,6 +131,11 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
         });
         assert.strictEqual(routerSpaced.status, 400);
         assert.include(errorAt(routerSpaced.html, "connection-key") ?? "", "no spaces");
+        // Its notice stays beside an error under the key: only a refusal no field owns takes it.
+        assert.include(
+          dialogOf(routerSpaced.html),
+          '<p class="notice-title">A key from another workspace or account brings its own privacy settings, limits and billing.</p>'
+        );
         assert.strictEqual(
           (yield* submit(record(router.id, "rotate"), owner, {
             ...(yield* shownFor(router.id, owner)),
@@ -209,6 +214,48 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page's dialogs", (it) 
             `openrouter ${router.credentialRevision + 1}`
           ]
         );
+      })
+  );
+
+  it.effect(
+    "OpenRouter's Replace key says what a key from another workspace or account brings, until a refusal is the dialog's notice; no other provider's says it",
+    () =>
+      Effect.gen(function* () {
+        const { owner, store, who, openai } = yield* setup("dialogs-workspace");
+        const router = yield* store.connectProvider({
+          ...who,
+          provider: "openrouter",
+          credentials: Redacted.make("sk-or-v1-workspace")
+        });
+        const brings =
+          "A key from another workspace or account brings its own privacy settings, limits and billing.";
+        const asked = dialogOf((yield* Pages.read(dialog(router.id, "rotate"), owner.user)).html);
+        // Directly under what its roles do with the new key.
+        assert.include(
+          asked,
+          'Its roles call with the new key from their next call.</p><div class="notice notice-info" role="status">'
+        );
+        assert.include(asked, `<p class="notice-title">${brings}</p>`);
+        assert.notInclude(
+          dialogOf((yield* Pages.read(dialog(openai.id, "rotate"), owner.user)).html),
+          'class="notice'
+        );
+        // Sent from a drawing its key has since moved past, the refusal is the one notice.
+        const shown = yield* shownFor(router.id, owner);
+        assert.strictEqual(
+          (yield* submit(record(router.id, "rotate"), owner, { ...shown, key: "sk-or-v1-first" }))
+            .status,
+          303
+        );
+        const stale = yield* submit(record(router.id, "rotate"), owner, {
+          ...shown,
+          key: "sk-or-v1-second"
+        });
+        assert.strictEqual(stale.status, 409);
+        const refused = dialogOf(stale.html);
+        assert.include(refused, "connection_changed");
+        assert.lengthOf(refused.match(/class="notice /g) ?? [], 1);
+        assert.notInclude(refused, brings);
       })
   );
 

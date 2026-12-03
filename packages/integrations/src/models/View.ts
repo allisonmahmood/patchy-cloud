@@ -16,6 +16,7 @@ import {
   input,
   linkButton,
   menu,
+  notice as noticeBox,
   prefixInput,
   productMark,
   radio,
@@ -743,7 +744,8 @@ const shown = (at: ConnectionStore.ProviderDestination) =>
 
 /**
  * Replace key: the provider's own connect fields, but for where its calls go, its resource,
- * region or address, which it shows and keeps; a paused one stays paused. One whose stored
+ * region or address, which it shows and keeps; a paused one stays paused. Any notice its page
+ * gives sits under that, unless a refusal holds the dialog's one notice. One whose stored
  * credentials don't say where its calls go can't keep it, so it says so instead and asks for
  * nothing, pointing an OpenAI-compatible one to Change address.
  */
@@ -777,11 +779,16 @@ export const replaceKey = (
     form.notice,
     fields.map((spec) => spec.field)
   );
+  const refused = refusalBlock(notice);
+  const said =
+    page.replaceKey === undefined || refused !== ""
+      ? ""
+      : noticeBox({ tone: "info", title: page.replaceKey.notice });
   return shell({
     action: "rotate",
     id: provider.id,
     title: `Replace the key for ${providerName(provider)}`,
-    body: `${shown(at)}<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${kept === undefined || destination?.name === undefined ? "" : facts([[kept.label, `<code>${escapeHtml(destination.name)}</code>`]])}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
+    body: `${shown(at)}<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${said}${kept === undefined || destination?.name === undefined ? "" : facts([[kept.label, `<code>${escapeHtml(destination.name)}</code>`]])}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refused}`,
     foot: `${cancel(false)}${button("Replace key", { kind: "primary", pendingLabel: "Replacing…" })}`
   });
 };
@@ -934,7 +941,8 @@ const access = (input: {
 
 /**
  * Add role, from a provider's section: its name and kind, which never change, a description, its
- * model there, who can build with it and its guest block. Only the kinds the provider serves.
+ * model there, who can build with it and its guest block. Only the kinds the provider serves, with
+ * what its page says of a decision role under Kind where one is among them.
  */
 export const addRole = (input: {
   readonly provider: ConnectionStore.ModelProvider;
@@ -952,9 +960,13 @@ export const addRole = (input: {
   const chosen = submitted.kind ?? (kinds.length === 1 ? kinds[0] : undefined);
   const handleError = Fields.errorAt("handle", notice);
   const kindError = Fields.errorAt("kind", notice);
+  const decision = kinds.includes("decision")
+    ? ProviderPage.pages[provider.integration].kind?.decision
+    : undefined;
   const kind = choiceGroup({
     id: "role-kind",
     legend: "Kind",
+    ...(decision === undefined ? {} : { hint: decision }),
     ...(kindError === undefined ? {} : { error: kindError }),
     choices: (aria) =>
       kinds

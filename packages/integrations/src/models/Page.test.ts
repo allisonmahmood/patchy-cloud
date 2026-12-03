@@ -259,15 +259,37 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
           html.match(new RegExp(`<p class="field-error" id="${id}-error">([^<]*)</p>`))?.[1];
         const form = yield* Pages.read(connectPath("openrouter"), owner.user);
         assert.include(form.html, "Connect OpenRouter");
-        assert.include(form.html, "set the account's privacy settings first");
-        assert.include(form.html, "A management key can't call models.");
+        assert.include(
+          form.html,
+          '<p class="prose">In OpenRouter, make an API key for Patchy. A management key can\'t call models.</p>'
+        );
+        assert.notInclude(form.html, "privacy settings first");
         assert.include(form.html, "Calls spend on this key, and Patchy sets no spend ceiling.");
         assert.include(
           form.html,
           "The limits are the ones set in OpenRouter on the key and its workspace, and charges on the account's own provider keys count toward them only when that is switched on."
         );
-        assert.include(form.html, "Patchy sends no data-policy field");
-        assert.include(form.html, "whether those may keep or train on it");
+        // What the account's own settings decide, as lines of Once connected after the frame's
+        // own, and its one caveat.
+        assert.deepStrictEqual(
+          [...form.html.matchAll(/<li class="can-(yes|no)">.*?<span>([^<]*)<\/span><\/li>/g)].map(
+            ([, can, text]) => `${can} ${text}`
+          ),
+          [
+            "yes Every member reads its models' answers through patches that use it",
+            "yes Builders' agents read it while they build, as themselves",
+            "yes Guests of those patches too, unless you block guests",
+            "yes A call may go to more than one upstream provider",
+            "yes Calls may search the web where the workspace turns search on, or the model is built to search",
+            "no Nothing sent to a model, or answered, is kept by Patchy",
+            "no Patchy sends no data-policy field"
+          ]
+        );
+        assert.include(
+          form.html,
+          '<p class="meta">Keeping prompts and training on them are separate settings in OpenRouter.</p>'
+        );
+        assert.notInclude(form.html, "whether those may keep or train on it");
         assert.notInclude(form.html, "Name it");
         assert.include(form.html, 'id="connection-key"');
         // A key no header can carry is refused under it, and nothing is kept.
@@ -282,10 +304,19 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         assert.lengthOf(yield* providersOf(owner), 0);
         const router = yield* connect(owner, "openrouter", { key: "sk-or-v1-models-page" });
 
-        // Both kinds, and any id OpenRouter's rule takes: it lists no models of its own.
+        // Both kinds, and any id OpenRouter's rule takes: it lists no models of its own. Under
+        // Kind, describing each choice, it says its decisions are alpha.
         const offered = yield* Pages.read(dialog(router.id, "add-role"), owner.user);
         assert.include(offered.html, 'value="decision"');
         assert.include(offered.html, 'value="text"');
+        const alpha =
+          '<legend class="field-label">Kind</legend><p class="field-hint" id="role-kind-hint">OpenRouter marks decisions alpha.</p>';
+        assert.include(offered.html, alpha);
+        assert.lengthOf(
+          offered.html.match(/type="radio" name="kind"[^>]*aria-describedby="role-kind-hint"/g) ??
+            [],
+          2
+        );
         const add = (providerId: string, handle: string, kind: string, model: string) =>
           Effect.gen(function* () {
             const response = yield* Pages.send(
@@ -350,6 +381,11 @@ it.layer(Pages.services(PidgeonSource.layer))("the Models page", (it) => {
         // Moved onto OpenRouter keeping a name its rule refuses, a role is refused at once, never
         // asked whether that is its name there too.
         const openai = yield* connect(owner, "openai", { key: "sk-models-page-moves" });
+        // OpenAI offers decisions too, and says nothing under Kind.
+        const openaiOffered = yield* Pages.read(dialog(openai.id, "add-role"), owner.user);
+        assert.include(openaiOffered.html, 'value="decision"');
+        assert.notInclude(openaiOffered.html, "role-kind-hint");
+        assert.notInclude(openaiOffered.html, "marks decisions alpha");
         const anthropic = yield* connect(owner, "anthropic", { key: "sk-ant-models-page-moves" });
         assert.strictEqual((yield* add(openai.id, "noted", "text", "gpt-5-mini")).status, 303);
         // A name Anthropic hasn't, which its save would refuse: made in the store, as a role
