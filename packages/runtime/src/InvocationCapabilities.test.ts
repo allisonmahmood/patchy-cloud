@@ -334,10 +334,11 @@ it.effect("work that ends with its waiter, queued when its waiter leaves, never 
 );
 
 /**
- * A waiter leaving work that ends with it, cut at every step: the waiter and its work yield after
- * each operation, and the test interrupts the waiter that many steps in. Wherever the work had
- * got to, queued, starting or running, the waiter's interruption returns only once the work has
- * ended: its finalizer has run, and its place and the outstanding count are given back.
+ * A waiter leaving work that ends with it, interrupted at successive scheduler yields: the waiter
+ * and its work yield after each operation, and each round the test interrupts the waiter one
+ * yield later, until the work has started. At each point sampled, from before the hand-off up to
+ * the work's start, the waiter's interruption returns only once the work has ended: its finalizer
+ * has run if it started, and its place and the outstanding count are given back.
  */
 it.effect("work that ends with its waiter has ended when its waiter's interruption returns", () =>
   Effect.gen(function* () {

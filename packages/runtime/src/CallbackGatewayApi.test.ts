@@ -656,23 +656,43 @@ it.layer(
               })
           }
         }).pipe(Effect.provideService(InvocationCapabilities.InvocationCapabilities, capabilities));
-        // The server's word that a call took its place, that a reader had a body's first byte,
-        // and that the call's request gave its place back; and how many body reads began.
+        // The server's word that a call took its place, that the read `firstByteOf` names had its
+        // body's first byte, and that the request `givenBackOf` names gave its place back. Body
+        // reads are numbered as the listener submits them, places as marked calls are admitted;
+        // with one slot only one read runs at a time, so the read running when a byte is charged
+        // is the one that read it.
         const admitted = Promise.withResolvers<void>();
         let firstByte = Promise.withResolvers<void>();
+        let firstByteOf = 0;
         let givenBack = Promise.withResolvers<void>();
-        let reads = 0;
+        let givenBackOf = 1;
+        let admissions = 0;
+        let submitted = 0;
+        let reading: number | undefined;
+        const begun: number[] = [];
         const listener = yield* CallbackGatewayApi.listen().pipe(
           Effect.provideService(InvocationCapabilities.InvocationCapabilities, {
             ...capabilities,
-            execute: (capability, read, options) =>
-              capabilities.execute(
+            execute: (capability, read, options) => {
+              const number = ++submitted;
+              return capabilities.execute(
                 capability,
-                Effect.sync(() => void reads++).pipe(Effect.andThen(read)),
+                Effect.sync(() => {
+                  begun.push(number);
+                  reading = number;
+                }).pipe(
+                  Effect.andThen(read),
+                  Effect.ensuring(
+                    Effect.sync(() => {
+                      reading = undefined;
+                    })
+                  )
+                ),
                 options
-              ),
+              );
+            },
             chargeBytes: (capability, bytes, options) => {
-              firstByte.resolve();
+              if (reading === firstByteOf) firstByte.resolve();
               return capabilities.chargeBytes(capability, bytes, options);
             }
           }),
@@ -684,12 +704,13 @@ it.layer(
                   if (!("place" in admission)) return admission;
                   admitted.resolve();
                   const { place } = admission;
+                  const number = ++admissions;
                   return {
                     place: {
                       ...place,
                       release: () => {
                         place.release();
-                        givenBack.resolve();
+                        if (number === givenBackOf) givenBack.resolve();
                       }
                     }
                   };
@@ -738,15 +759,16 @@ it.layer(
         yield* capabilities.resolve(capability.token, capability.attempt);
         yield* Deferred.succeed(unblock, undefined);
         assert.deepStrictEqual(yield* Fiber.join(blocker), { ok: true, value: null });
-        // With the slot free, its caller leaves once a reader has the body's first byte.
+        // With the slot free, its caller leaves once its own read has the body's first byte.
         firstByte = Promise.withResolvers<void>();
+        firstByteOf = submitted + 1;
         givenBack = Promise.withResolvers<void>();
+        givenBackOf = admissions + 1;
         yield* leave(firstByte.promise);
         assert.strictEqual(capability.counters.outstanding, 0);
-        // The abandoned queued read never took the freed slot: only the blocker's body and this
-        // one were read. Had it run, it would have read the byte that came before its caller
-        // left and waited for the rest for as long as the attempt lasted.
-        assert.strictEqual(reads, 2);
+        // Submitted were the blocker's read, the abandoned queued one and this upload's. The
+        // abandoned one never took the freed slot.
+        assert.deepStrictEqual(begun, [1, 3]);
         // Neither left call reached its handler; the next takes the place and runs.
         assert.strictEqual(ran, 0);
         assert.deepStrictEqual(
