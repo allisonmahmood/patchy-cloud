@@ -4,8 +4,10 @@
  * load runs, on one loopback origin at each provider's documented paths, in the shapes its documentation
  * gives and its adapter's tests hold. OpenAI's `POST /v1/responses` and `POST /v1/decisions`: usage with its detail objects, a
  * decision's output tokens counted 0, a stop in `incomplete_details.reason`, a refusal as its own
- * content part, documented error bodies and quota codes, and `max_output_tokens` refused below
- * 16. Anthropic's `POST /v1/messages`: `anthropic-version` and `max_tokens` required, a thinking
+ * content part, documented error bodies and quota codes, `max_output_tokens` refused below
+ * 16, a typed call answering the schema in `text.format` or the one Patchy's ask for JSON names in
+ * the last system message, and a `text.format` schema past the guide's limits on its strings or
+ * nesting refused with a 400. Anthropic's `POST /v1/messages`: `anthropic-version` and `max_tokens` required, a thinking
  * block with no text before the answer as Claude 5 models return by default, the stop in
  * `stop_reason`, a refusal as an answer with `stop_details`, `{ type: "error", error }` bodies
  * with the spend cap's code, and an overload as 529. A typed call answers the schema in
@@ -114,6 +116,7 @@ import * as Schema from "effect/Schema";
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 interface JsonSchema {
   readonly type?: string | readonly string[];
+  readonly const?: Json;
   readonly properties?: Readonly<Record<string, JsonSchema>>;
   readonly items?: JsonSchema;
   readonly enum?: readonly Json[];
@@ -450,6 +453,51 @@ const unsupportedOnAzure = (node: unknown): string | undefined => {
 };
 
 /**
+ * Why OpenAI's guide says its structured outputs refuse a schema, or nothing: a schema whose
+ * `properties`, `$defs`, `enum` or `anyOf` isn't the JSON its keyword takes; past "10 levels of
+ * nesting", a level being each object, array or `anyOf` layer, the root's own included; a single
+ * enum of more than 250 string values past 15,000 characters; or a "total string length of all
+ * property names, definition names, enum values, and const values" past 120,000. A character is
+ * counted as the sentence reads, one per code point, so the fake is never stricter than the guide.
+ */
+const refusedByOpenAi = (schema: JsonSchema): string | undefined => {
+  const counted: Array<string> = [];
+  let malformed = false;
+  let longEnum = false;
+  const characters = (text: string) => Array.from(text).length;
+  const depthOf = (node: unknown): number => {
+    if (!isSchema(node)) return 0;
+    const raw = node as Readonly<Record<string, unknown>>;
+    const { properties = {}, $defs = {}, enum: values = [], anyOf = [], items, type } = raw;
+    if (
+      !isSchema(properties) ||
+      !isSchema($defs) ||
+      !Array.isArray(values) ||
+      !Array.isArray(anyOf)
+    ) {
+      malformed = true;
+      return 0;
+    }
+    counted.push(...Object.keys(properties), ...Object.keys($defs));
+    const strings = values.filter((value): value is string => typeof value === "string");
+    counted.push(...strings);
+    if (strings.length > 250 && characters(strings.join("")) > 15_000) longEnum = true;
+    if (typeof raw.const === "string") counted.push(raw.const);
+    const kinds: ReadonlyArray<unknown> = Array.isArray(type) ? type : [type];
+    const own = kinds.includes("object") || kinds.includes("array") || "anyOf" in raw ? 1 : 0;
+    const below = [...Object.values(properties), ...Object.values($defs), items, ...anyOf];
+    return own + Math.max(0, ...below.map(depthOf));
+  };
+  const depth = depthOf(schema);
+  if (malformed) return "a keyword holds JSON it doesn't take";
+  if (depth > 10) return "it has more than 10 levels of nesting";
+  if (longEnum) return "an enum of more than 250 values totals more than 15,000 characters";
+  if (characters(counted.join("")) > 120_000)
+    return "its property names, definition names, enum values and const values total more than 120,000 characters";
+  return undefined;
+};
+
+/**
  * A typed answer's text: a value of the schema made from the input's words, or as the marker asks,
  * one outside it (`mismatch`), one with a field the schema doesn't declare, under a name the value
  * doesn't have (`extra`), or one with words around it (`prose`).
@@ -480,10 +528,10 @@ interface ResponsesBody {
 }
 
 /**
- * An answer to `POST /v1/responses`, as OpenAI's reference documents one. Only where the provider
- * can be sent Patchy's ask for JSON, `asks`, is a system message read for one.
+ * An answer to `POST /v1/responses`, as OpenAI's reference documents one, OpenAI's and Azure's
+ * alike: either can be sent Patchy's ask for JSON, so a system message is read for one.
  */
-const respond = (body: ResponsesBody, mode: string, asks = false) => {
+const respond = (body: ResponsesBody, mode: string) => {
   const input = (body.input ?? [])
     .filter((message) => message.role === "user")
     .flatMap((message) => message.content.map((part) => part.text ?? ""))
@@ -494,17 +542,15 @@ const respond = (body: ResponsesBody, mode: string, asks = false) => {
   const schema =
     format?.type === "json_schema" && format.schema !== undefined
       ? format.schema
-      : asks
-        ? askedIn(
-            (body.input ?? [])
-              .filter((message) => message.role === "system")
-              .map((message) =>
-                Array.isArray(message.content)
-                  ? message.content.map((part) => part.text ?? "").join("")
-                  : ""
-              )
-          )
-        : undefined;
+      : askedIn(
+          (body.input ?? [])
+            .filter((message) => message.role === "system")
+            .map((message) =>
+              Array.isArray(message.content)
+                ? message.content.map((part) => part.text ?? "").join("")
+                : ""
+            )
+        );
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
     schema !== undefined
@@ -673,7 +719,7 @@ const guardrail = (source: "prompt" | "completion", blocked: boolean) => ({
 });
 /** An answer to Azure's `POST /openai/v1/responses`: OpenAI's, with Azure's guardrail results. */
 const respondAzure = (body: ResponsesBody, mode: string) => ({
-  ...respond(body, mode, true),
+  ...respond(body, mode),
   content_filters: [guardrail("prompt", false), guardrail("completion", mode === "filter")]
 });
 
@@ -1911,6 +1957,22 @@ const serve = (
                     type: "invalid_request_error",
                     param: "max_output_tokens",
                     code: "integer_below_min_value"
+                  }
+                });
+              // Structured output past the guide's limits, or not a schema it can read, is refused,
+              // as the guide says strict mode refuses a schema it doesn't support.
+              const format = (body as ResponsesBody).text?.format;
+              const refused =
+                format?.type === "json_schema" && isSchema(format.schema)
+                  ? refusedByOpenAi(format.schema)
+                  : undefined;
+              if (refused !== undefined)
+                return reply(400, {
+                  error: {
+                    message: `Invalid schema for response_format 'output': ${refused}.`,
+                    type: "invalid_request_error",
+                    param: "text.format.schema",
+                    code: "invalid_json_schema"
                   }
                 });
               return reply(200, respond(body as ResponsesBody, mode));

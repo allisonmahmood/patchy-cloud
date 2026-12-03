@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- a local HTTP server proves what the real fetch transport does with a redirect.
 import { createServer } from "node:http";
 import { assert, describe, it } from "@effect/vitest";
-import type { ModelsDecideArgs, ModelsGenerateArgs } from "@patchy/api";
+import type { HandlerSchema, ModelsDecideArgs, ModelsGenerateArgs } from "@patchy/api";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -259,6 +259,159 @@ describe("OpenAI text calls", () => {
           }
         }
       });
+    })
+  );
+
+  it.effect(
+    "asks for JSON past the guide's limits on a schema's strings, and goes natively just inside them",
+    () =>
+      Effect.gen(function* () {
+        /** `count` distinct enum values, `total` characters in all. */
+        const valuesOf = (count: number, total: number) =>
+          Array.from({ length: count }, (_, i) =>
+            String(i).padEnd(Math.floor(total / count) + (i < total % count ? 1 : 0), "x")
+          );
+        const choice = (values: ReadonlyArray<string>): HandlerSchema => ({
+          kind: "object",
+          fields: { choice: { kind: "enum", values: [...values] } }
+        });
+        /** Two enums of 248 values, and the names `a` and `b`: `total` characters in all. */
+        const pair = (total: number): HandlerSchema => ({
+          kind: "object",
+          fields: {
+            a: { kind: "enum", values: valuesOf(248, Math.floor((total - 2) / 2)) },
+            b: { kind: "enum", values: valuesOf(248, Math.ceil((total - 2) / 2)) }
+          }
+        });
+        const cases: ReadonlyArray<readonly [string, HandlerSchema, boolean]> = [
+          ["251 enum values in 15,000 characters", choice(valuesOf(251, 15_000)), true],
+          ["250 enum values in 17,500 characters", choice(valuesOf(250, 17_500)), true],
+          ["251 enum values in 15,001 characters", choice(valuesOf(251, 15_001)), false],
+          ["300 enum values in 18,000 characters", choice(valuesOf(300, 18_000)), false],
+          ["120,000 characters of names and values", pair(120_000), true],
+          ["120,001 characters of names and values", pair(120_001), false],
+          // Under by characters, over by bytes: each value three digits and 37 `é`, 40 characters
+          // and 77 bytes, 10,040 characters and 19,327 bytes in all.
+          [
+            "251 enum values in 10,040 characters and 19,327 bytes",
+            choice(
+              Array.from({ length: 251 }, (_, i) => String(i).padStart(3, "0") + "é".repeat(37))
+            ),
+            false
+          ]
+        ];
+        const prefix =
+          "Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ";
+        for (const [name, output, native] of cases) {
+          const fields = (output as { fields: Record<string, { values: ReadonlyArray<string> }> })
+            .fields;
+          const value = Object.fromEntries(
+            Object.entries(fields).map(([field, { values }]) => [field, values[3]!])
+          );
+          const call = (text: string) =>
+            Effect.gen(function* () {
+              const fake = provider(() => json(responses([textPart(text)])));
+              const sent = yield* dispatch();
+              const exit = yield* Effect.exit(
+                (yield* fake.source).generate(target, generateArgs({ output }), sent)
+              );
+              return { exit, sent: fake.sent, attempt: sent.attempt };
+            });
+          const { exit, sent } = yield* call(JSON.stringify(value));
+          assert.isTrue(Exit.isSuccess(exit), `${name}: ${String(exit)}`);
+          if (Exit.isSuccess(exit))
+            assert.deepStrictEqual(
+              exit.value,
+              { value, usage: { inputTokens: 12, outputTokens: 7 } },
+              name
+            );
+          const body = sent[0]!.body as {
+            readonly input: ReadonlyArray<{
+              readonly role: string;
+              readonly content: ReadonlyArray<{ readonly text: string }>;
+            }>;
+          };
+          // Natively, the schema in `text.format`; past a limit, no structured output, and
+          // Patchy's ask for JSON between the instructions and the input.
+          assert.strictEqual("text" in body, native, name);
+          assert.strictEqual(body.input.length, native ? 2 : 3, name);
+          if (!native) {
+            assert.strictEqual(body.input[1]!.role, "system", name);
+            const ask = body.input[1]!.content[0]!.text;
+            assert.isTrue(ask.startsWith(prefix), name);
+            const asked = JSON.parse(ask.slice(prefix.length)) as {
+              readonly properties: Record<string, { readonly enum: ReadonlyArray<string> }>;
+            };
+            for (const [field, { values }] of Object.entries(fields))
+              assert.deepStrictEqual(asked.properties[field]!.enum, values, name);
+            // A value the output doesn't take is the wrong shape, sent.
+            const { exit: wrong, attempt } = yield* call(
+              JSON.stringify(
+                Object.fromEntries(Object.keys(fields).map((field) => [field, "none of these"]))
+              )
+            );
+            const refused = failed(wrong);
+            assert.strictEqual(refused.code, "shape_mismatch", name);
+            assert.deepStrictEqual(refused.details, { sent: true }, name);
+            assert.isTrue(attempt.sent, name);
+          }
+        }
+      })
+  );
+
+  it.effect("asks for JSON past ten levels of nesting, counting each anyOf the schema keeps", () =>
+    Effect.gen(function* () {
+      const nullable = (value: HandlerSchema, description?: string): HandlerSchema => ({
+        kind: "nullable",
+        value,
+        ...(description === undefined ? {} : { description })
+      });
+      const object = (fields: Record<string, HandlerSchema>): HandlerSchema => ({
+        kind: "object",
+        fields
+      });
+      /** The root, then four nullable objects down to `e`, Patchy's five levels. */
+      const chain = (e: HandlerSchema) =>
+        object({
+          a: nullable(
+            object({ b: nullable(object({ c: nullable(object({ d: nullable(object({ e })) })) })) })
+          )
+        });
+      const text: HandlerSchema = { kind: "text" };
+      // Ten layers: the root, an `anyOf` and an object at each of four levels, and `e`'s `anyOf`.
+      // A described nullable inside a nullable keeps its own `anyOf`, an eleventh.
+      const cases: ReadonlyArray<readonly [string, HandlerSchema, boolean]> = [
+        ["ten levels", chain(nullable(text)), true],
+        ["eleven levels", chain(nullable(nullable(text, "The note, if any."))), false]
+      ];
+      const value = { a: { b: { c: { d: { e: "v" } } } } };
+      for (const [name, output, native] of cases) {
+        const call = (text: string) =>
+          Effect.gen(function* () {
+            const fake = provider(() => json(responses([textPart(text)])));
+            const exit = yield* Effect.exit(
+              (yield* fake.source).generate(target, generateArgs({ output }), yield* dispatch())
+            );
+            return { exit, sent: fake.sent };
+          });
+        const { exit, sent } = yield* call(JSON.stringify(value));
+        assert.isTrue(Exit.isSuccess(exit), `${name}: ${String(exit)}`);
+        if (Exit.isSuccess(exit))
+          assert.deepStrictEqual(
+            exit.value,
+            { value, usage: { inputTokens: 12, outputTokens: 7 } },
+            name
+          );
+        const body = sent[0]!.body as { readonly input: ReadonlyArray<unknown> };
+        assert.strictEqual("text" in body, native, name);
+        assert.strictEqual(body.input.length, native ? 2 : 3, name);
+        // Asked for as JSON, an answer of another shape is the wrong shape, sent.
+        if (!native) {
+          const refused = failed((yield* call(JSON.stringify({ a: { b: 1 } }))).exit);
+          assert.strictEqual(refused.code, "shape_mismatch", name);
+          assert.deepStrictEqual(refused.details, { sent: true }, name);
+        }
+      }
     })
   );
 

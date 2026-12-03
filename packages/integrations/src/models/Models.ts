@@ -83,7 +83,17 @@ export const capabilities = {
       /**
        * A typed output (strict `json_schema`) is documented for "gpt-4o-mini, gpt-4o-2024-08-06
        * and later", a lower bound rather than a list, so it isn't checked before sending: a
-       * model that refuses it answers 400, which reaches the handler as `invalid_request`.
+       * model that refuses it answers 400, which reaches the handler as `invalid_request`. Within
+       * the guide's limits on a schema's strings and nesting a typed output goes as structured
+       * output, and past any of them as JSON asked for in the instructions, as on Azure; either way
+       * it is checked on the host. The limits are 120,000 characters across every property name,
+       * definition name, enum value and const value, 15,000 across one enum's values when it has
+       * more than 250, and 10 levels of nesting, counted on the JSON Schema structured output would
+       * send, a character as a UTF-8 byte and a level as each object, array or `anyOf` layer, since
+       * the guide defines neither. Its limits on object properties and enum values are past what
+       * Patchy's own bounds on an output allow. A schema within them can still be one a model
+       * refuses: the guide lists `minimum` and `maximum`, which a whole number carries, among the
+       * keywords fine-tuned models don't support.
        */
       typed: "gpt-4o-mini, gpt-4o-2024-08-06 and later",
       documentation:
@@ -109,7 +119,12 @@ export const capabilities = {
       /**
        * The models documented for structured outputs (`output_config.format`, no beta header);
        * a typed output to any other model asks for JSON in the instructions instead, and both
-       * are checked on the host. Never a tool.
+       * are checked on the host. Never a tool. To a listed model it goes natively only when its
+       * JSON Schema is an object at its root with every node typed, within the documentation's
+       * schema complexity limits: at most 24 parameters outside `required`, and 16 that use
+       * `anyOf` or a list of types. Otherwise it asks for JSON too. Patchy makes every field
+       * required, so it is the 16 that can bind: a nullable field is one node that counts, and an
+       * enum of a single value, which converts to an `anyOf`, is another.
        */
       typed: [
         "claude-fable-5-2",
