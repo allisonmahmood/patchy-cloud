@@ -45,6 +45,7 @@ import * as Check from "./Check.js";
 import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import type * as Source from "./Source.js";
+import * as Typed from "./Typed.js";
 import * as Wire from "./Wire.js";
 
 /** The Bedrock Runtime endpoint of a region; an admin picks the region, never the host. */
@@ -319,26 +320,6 @@ const completed = (envelope: Envelope | undefined): string | undefined => {
   return text;
 };
 
-/**
- * The typed answer, checked on the host against the call's output, or nothing if it isn't one. A
- * field the output doesn't declare, at any depth, makes it none, as the schema asked for says
- * with `additionalProperties: false`.
- */
-const typedValue = (schema: Source.Output, text: string) =>
-  Option.flatMap(decodeJson(text), (parsed) =>
-    Schema.decodeUnknownOption(schema, { onExcessProperty: "error" })(parsed)
-  );
-
-/**
- * A typed output as the JSON Schema the model is asked to match, by the transformer Effect's
- * Bedrock model converts with.
- */
-const jsonSchemaOf = (schema: Source.Output) =>
-  Effect.try({
-    try: () => toCodecAnthropic(schema).jsonSchema,
-    catch: () => new Errors.InvalidRequest({ reason: "output", sent: false })
-  });
-
 /** A failure carrying nothing, for Effect's client; the refusal it stands for waits in the wire. */
 const withheld = () =>
   AiError.make({
@@ -418,17 +399,11 @@ export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
     dispatch: Source.Dispatch<E>
   ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
     Effect.gen(function* () {
-      const jsonSchema = schema === undefined ? undefined : yield* jsonSchemaOf(schema);
+      // By the transformer Effect's Bedrock model converts with.
+      const jsonSchema =
+        schema === undefined ? undefined : yield* Typed.jsonSchemaOf(schema, toCodecAnthropic);
       // Instructions and Patchy's ask for JSON go in `system`, the input alone in the user turn.
-      const prompt = [
-        ...(args.instructions === undefined
-          ? []
-          : [{ role: "system" as const, content: args.instructions }]),
-        ...(jsonSchema === undefined
-          ? []
-          : [{ role: "system" as const, content: Wire.askForJson(jsonSchema) }]),
-        { role: "user" as const, content: Wire.inputText(args.input) }
-      ];
+      const prompt = Typed.prompt(args, jsonSchema);
       const wire: Wire.Wire<E, Envelope> = {};
       // Text alone, `generateText` even for a typed output, so Effect never asks through a tool.
       const model = AmazonBedrockLanguageModel.layer({
@@ -449,7 +424,7 @@ export const make = Effect.fn("ModelsBedrock.make")(function* (origin: string) {
         if (text === undefined)
           return Effect.fail(new Errors.Unavailable({ reason: "answer", sent: true, usage }));
         if (schema === undefined) return Effect.succeed({ text, usage });
-        return Option.match(typedValue(schema, text), {
+        return Option.match(Typed.valueOf(schema, text), {
           onNone: () => Effect.fail(new Errors.ShapeMismatch({ usage })),
           onSome: (value) => Effect.succeed({ value: value as typeof Schema.Json.Type, usage })
         });

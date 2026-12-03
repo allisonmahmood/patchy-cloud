@@ -69,6 +69,7 @@ import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import * as OpenAi from "./OpenAi.js";
 import type * as Source from "./Source.js";
+import * as Typed from "./Typed.js";
 import * as Wire from "./Wire.js";
 
 /** OpenRouter's one origin; its API is under `/api/v1`, its Decisions API under `/api/alpha`. */
@@ -661,12 +662,7 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
   ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
     Effect.gen(function* () {
       // Instructions as a system message, the input alone in the user turn.
-      const prompt = [
-        ...(args.instructions === undefined
-          ? []
-          : [{ role: "system" as const, content: args.instructions }]),
-        { role: "user" as const, content: Wire.inputText(args.input) }
-      ];
+      const prompt = Typed.prompt(args);
       // A model the store wouldn't map is never sent, whatever mapped it.
       if (Models.ineligible("openrouter", target.model) !== undefined)
         return yield* new Errors.Unavailable({ reason: "model", sent: false });
@@ -722,16 +718,10 @@ export const make = Effect.fn("ModelsOpenRouter.make")(function* (origin: string
         if (text === undefined || text === "")
           return Effect.fail(new Errors.Unavailable({ reason: "answer", sent: true, usage }));
         if (schema === undefined) return Effect.succeed({ text, usage });
-        return Option.match(
-          Option.flatMap(
-            decodeJson(text),
-            Schema.decodeUnknownOption(schema, { onExcessProperty: "error" })
-          ),
-          {
-            onNone: () => Effect.fail(new Errors.ShapeMismatch({ usage })),
-            onSome: (value) => Effect.succeed({ value: value as typeof Schema.Json.Type, usage })
-          }
-        );
+        return Option.match(Typed.valueOf(schema, text), {
+          onNone: () => Effect.fail(new Errors.ShapeMismatch({ usage })),
+          onSome: (value) => Effect.succeed({ value: value as typeof Schema.Json.Type, usage })
+        });
       };
       const request: Effect.Effect<unknown, AiError.AiError, LanguageModel.LanguageModel> =
         schema === undefined

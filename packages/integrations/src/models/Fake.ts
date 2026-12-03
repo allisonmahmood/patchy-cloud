@@ -11,7 +11,9 @@
  * with the spend cap's code, and an overload as 529. A typed call answers the schema in
  * `output_config.format`, or the one a system block asks for as JSON. Azure OpenAI's
  * `POST /openai/v1/responses`, OpenAI's answers with the guardrail results Azure adds in
- * `content_filters`, and `POST /openai/v1/decisions` for any deployment, the key required in
+ * `content_filters`, a typed call answering the schema in `text.format` or the one Patchy's ask
+ * for JSON names in the last system message, and refusing with a 400 a `text.format` schema past
+ * Azure's documented 100 object properties or five levels of nesting, and `POST /openai/v1/decisions` for any deployment, the key required in
  * `api-key`, and Azure's `{ error: { code, message } }` bodies. Bedrock's Converse,
  * `POST /model/{modelId}/converse`, and ListFoundationModels, `GET /foundation-models`, for every
  * region: a request must carry a Signature Version 4 `Authorization` for service `bedrock` in its
@@ -61,7 +63,8 @@
  *   complete with usage equal to it. A client that reads a cut-off from the token count instead of
  *   the stop reason gets both wrong.
  * - `[fake:mismatch]`: a typed answer outside its schema, or a list of models that isn't one;
- *   `[fake:huge]`: an answer past 1 MiB.
+ *   `[fake:extra]`: a typed answer of its schema with one field more, under a name it doesn't
+ *   have; `[fake:prose]`: a typed answer with words around it; `[fake:huge]`: an answer past 1 MiB.
  * - `[fake:forbidden]`: a 403: OpenAI's unsupported country, Anthropic's `permission_error`,
  *   Azure's network rules, and OpenRouter's key read refused at the global address.
  * - `[fake:management]` and `[fake:regional]`: an OpenRouter management key, and one whose
@@ -308,15 +311,23 @@ const decide = (
     };
   });
 
-/** A value of the shape a JSON schema describes, made from the input's words. */
+/** Whether a value is a schema object at all: anything else is read as text. */
+const isSchema = (value: unknown): value is JsonSchema =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * A value of the shape a JSON schema describes, made from the input's words. A node that isn't a
+ * schema object reads as text, so no schema makes it throw.
+ */
 const sample = (schema: JsonSchema, input: string, mismatch: boolean): Json => {
-  if (schema.anyOf !== undefined && schema.anyOf.length > 0)
+  if (!isSchema(schema)) return wordsOf(input).slice(0, 6).join(" ") || "nothing";
+  if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0)
     return sample(
-      schema.anyOf.find((branch) => branch.type !== "null") ?? schema.anyOf[0]!,
+      schema.anyOf.find((branch) => isSchema(branch) && branch.type !== "null") ?? schema.anyOf[0]!,
       input,
       mismatch
     );
-  if (schema.enum !== undefined && schema.enum.length > 0)
+  if (Array.isArray(schema.enum) && schema.enum.length > 0)
     return mismatch
       ? "none of these"
       : (schema.enum.find((value) => typeof value === "string" && shares(input, value) > 0) ??
@@ -328,10 +339,9 @@ const sample = (schema: JsonSchema, input: string, mismatch: boolean): Json => {
       return mismatch
         ? { unexpected: true }
         : Object.fromEntries(
-            Object.entries(schema.properties ?? {}).map(([key, value]) => [
-              key,
-              sample(value, input, false)
-            ])
+            Object.entries(isSchema(schema.properties) ? schema.properties : {}).map(
+              ([key, value]) => [key, sample(value, input, false)]
+            )
           );
     case "array":
       return words.slice(0, 2).map(() => sample(schema.items ?? {}, input, false));
@@ -346,6 +356,70 @@ const sample = (schema: JsonSchema, input: string, mismatch: boolean): Json => {
   }
 };
 
+/** Patchy's ask for JSON, as `Typed.prompt` words it; the schema it names follows. */
+const ASK =
+  "Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ";
+
+/**
+ * The schema Patchy's ask for JSON names, when the last of a request's system messages, `system`
+ * in order, is that ask, as Patchy adds it after the call's own instructions. None when it isn't,
+ * or what it names isn't a schema object.
+ */
+const askedIn = (system: ReadonlyArray<string>): JsonSchema | undefined => {
+  const last = system.at(-1);
+  if (last === undefined || !last.startsWith(ASK)) return undefined;
+  try {
+    const named: unknown = JSON.parse(last.slice(ASK.length));
+    return isSchema(named) ? named : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Whether a schema is within Azure's documented limits on a structured output, read as its
+ * adapter reads them: at most 100 object properties at any depth, and at most five levels, each
+ * object, array or `anyOf` layer one, the root's own included.
+ */
+const withinAzure = (schema: JsonSchema) => {
+  let properties = 0;
+  const levels = (node: unknown): number => {
+    if (!isSchema(node)) return 0;
+    const types = Array.isArray(node.type) ? node.type : [node.type];
+    const fields = isSchema(node.properties) ? Object.values(node.properties) : [];
+    properties += fields.length;
+    const children = [
+      ...fields,
+      ...(node.items === undefined ? [] : [node.items]),
+      ...(Array.isArray(node.anyOf) ? node.anyOf : [])
+    ];
+    const layer =
+      types.includes("object") || types.includes("array") || Array.isArray(node.anyOf) ? 1 : 0;
+    return layer + Math.max(0, ...children.map(levels));
+  };
+  return levels(schema) <= 5 && properties <= 100;
+};
+
+/**
+ * A typed answer's text: a value of the schema made from the input's words, or as the marker asks,
+ * one outside it (`mismatch`), one with a field the schema doesn't declare, under a name the value
+ * doesn't have (`extra`), or one with words around it (`prose`).
+ */
+const typedText = (schema: JsonSchema, input: string, mode: string) => {
+  const value = sample(schema, input, mode === "mismatch");
+  let extra = "undeclared";
+  if (typeof value === "object" && value !== null && !Array.isArray(value))
+    while (Object.hasOwn(value, extra)) extra = `${extra}_`;
+  const text = JSON.stringify(
+    mode === "extra" && typeof value === "object" && value !== null && !Array.isArray(value)
+      ? { ...value, [extra]: "a field the schema doesn't declare" }
+      : value
+  );
+  return mode === "prose"
+    ? `Here is the JSON you asked for: ${text} Let me know if it helps.`
+    : text;
+};
+
 interface ResponsesBody {
   readonly model?: string;
   readonly max_output_tokens?: number;
@@ -356,17 +430,36 @@ interface ResponsesBody {
   readonly text?: { readonly format?: { readonly type?: string; readonly schema?: JsonSchema } };
 }
 
-const respond = (body: ResponsesBody, mode: string) => {
+/**
+ * An answer to `POST /v1/responses`, as OpenAI's reference documents one. Only where the provider
+ * can be sent Patchy's ask for JSON, `asks`, is a system message read for one.
+ */
+const respond = (body: ResponsesBody, mode: string, asks = false) => {
   const input = (body.input ?? [])
     .filter((message) => message.role === "user")
     .flatMap((message) => message.content.map((part) => part.text ?? ""))
     .join("\n");
   const cap = body.max_output_tokens ?? 16;
   const format = body.text?.format;
+  // A typed call's schema: as structured output, or asked for in a system message.
+  const schema =
+    format?.type === "json_schema" && format.schema !== undefined
+      ? format.schema
+      : asks
+        ? askedIn(
+            (body.input ?? [])
+              .filter((message) => message.role === "system")
+              .map((message) =>
+                Array.isArray(message.content)
+                  ? message.content.map((part) => part.text ?? "").join("")
+                  : ""
+              )
+          )
+        : undefined;
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
-    format?.type === "json_schema" && format.schema !== undefined
-      ? JSON.stringify(sample(format.schema, input, mode === "mismatch"))
+    schema !== undefined
+      ? typedText(schema, input, mode)
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))
@@ -437,13 +530,7 @@ const textsOf = (content: string | ReadonlyArray<Block> | undefined) =>
 const askedSchema = (body: MessagesBody): JsonSchema | undefined => {
   const format = body.output_config?.format;
   if (format?.type === "json_schema" && format.schema !== undefined) return format.schema;
-  const asked = textsOf(body.system).find((text) => text.includes("JSON Schema: "));
-  if (asked === undefined) return undefined;
-  try {
-    return JSON.parse(asked.slice(asked.indexOf("JSON Schema: ") + 13)) as JsonSchema;
-  } catch {
-    return undefined;
-  }
+  return askedIn(textsOf(body.system));
 };
 
 /** An answer to `POST /v1/messages`, as Anthropic's Messages API documents one. */
@@ -457,7 +544,7 @@ const respondMessages = (body: MessagesBody, mode: string) => {
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
     schema !== undefined
-      ? JSON.stringify(sample(schema, input, mode === "mismatch"))
+      ? typedText(schema, input, mode)
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))
@@ -537,7 +624,7 @@ const guardrail = (source: "prompt" | "completion", blocked: boolean) => ({
 });
 /** An answer to Azure's `POST /openai/v1/responses`: OpenAI's, with Azure's guardrail results. */
 const respondAzure = (body: ResponsesBody, mode: string) => ({
-  ...respond(body, mode),
+  ...respond(body, mode, true),
   content_filters: [guardrail("prompt", false), guardrail("completion", mode === "filter")]
 });
 
@@ -561,7 +648,7 @@ const respondConverse = (body: ConverseBody, mode: string) => {
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
     schema !== undefined
-      ? JSON.stringify(sample(schema, input, mode === "mismatch"))
+      ? typedText(schema, input, mode)
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))
@@ -661,27 +748,29 @@ interface ChatBody {
   };
 }
 /** An answer to OpenRouter's `POST /api/v1/chat/completions`, as its API reference gives one. */
-const respondChat = (body: ChatBody, mode: string) => {
+const respondChat = (body: ChatBody, mode: string, asks = false) => {
   const input = (body.messages ?? [])
     .filter((message) => message.role === "user")
     .map((message) => (typeof message.content === "string" ? message.content : ""))
     .join("\n");
   const cap = body.max_completion_tokens ?? body.max_tokens ?? 16;
   const format = body.response_format;
-  // A typed call's schema: as structured output, or asked for in a system message.
+  // A typed call's schema: as structured output, or, where the provider can be sent one (`asks`,
+  // an OpenAI-compatible gateway), asked for in a system message.
   const schema =
     format?.type === "json_schema" && format.json_schema?.schema !== undefined
       ? format.json_schema.schema
-      : askedSchema({
-          system: (body.messages ?? [])
-            .filter((message) => message.role === "system")
-            .map((message) => (typeof message.content === "string" ? message.content : ""))
-            .join("\n")
-        });
+      : asks
+        ? askedIn(
+            (body.messages ?? [])
+              .filter((message) => message.role === "system")
+              .map((message) => (typeof message.content === "string" ? message.content : ""))
+          )
+        : undefined;
   const words = wordsOf(input.replace(/\[fake:[^\]]*\]/g, ""));
   let text =
     schema !== undefined
-      ? JSON.stringify(sample(schema, input, mode === "mismatch"))
+      ? typedText(schema, input, mode)
       : `Read ${words.length} words, starting "${words
           .slice(0, 5)
           .map((word) => word.slice(0, 24))
@@ -1534,7 +1623,7 @@ const serve = (
                     JSON.stringify(
                       req.method === "GET"
                         ? listOf(gatewayModels)
-                        : respondChat(body as ChatBody, "")
+                        : respondChat(body as ChatBody, "", true)
                     )
                   )
                 );
@@ -1552,7 +1641,7 @@ const serve = (
               if (req.method === "POST" && url.endsWith("/chat/completions"))
                 return mode === "shapeless"
                   ? reply(200, { output: "An answer in a shape of the gateway's own." })
-                  : reply(200, respondChat(body as ChatBody, mode));
+                  : reply(200, respondChat(body as ChatBody, mode, true));
               return reply(404, {
                 error: { message: "Unknown request URL.", type: "invalid_request_error" }
               });
@@ -1709,12 +1798,31 @@ const serve = (
                     ? { error: { code: "500", message: "An error answered as a success." } }
                     : listOf(["gpt-6-luna", "gpt-5-mini"])
               );
+            if (
+              provider === "azure-openai" &&
+              req.method === "POST" &&
+              url === "/openai/v1/responses"
+            ) {
+              // Structured output past the documented limits is refused, as Azure refuses it.
+              const format = (body as ResponsesBody).text?.format;
+              if (
+                format?.type === "json_schema" &&
+                isSchema(format.schema) &&
+                !withinAzure(format.schema)
+              )
+                return reply(400, {
+                  error: {
+                    code: "invalid_json_schema",
+                    message:
+                      "Invalid schema for text.format: a schema can have up to 100 object properties total, with up to five levels of nesting."
+                  }
+                });
+              return reply(200, respondAzure(body as ResponsesBody, mode));
+            }
             if (provider === "azure-openai")
-              return req.method === "POST" && req.url === "/openai/v1/responses"
-                ? reply(200, respondAzure(body as ResponsesBody, mode))
-                : req.method === "POST" && req.url === "/openai/v1/decisions"
-                  ? decided()
-                  : reply(404, { error: { code: "404", message: "Resource not found" } });
+              return req.method === "POST" && req.url === "/openai/v1/decisions"
+                ? decided()
+                : reply(404, { error: { code: "404", message: "Resource not found" } });
             if (req.method === "GET" && url === "/v1/models")
               return reply(
                 200,

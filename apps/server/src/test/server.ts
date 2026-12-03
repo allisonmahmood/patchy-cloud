@@ -30,13 +30,15 @@ import { NodeCryptography } from "@patchy/core";
  * that connects agents serves fixtures (`layerClientDocumentNetwork`). `mail` is where
  * mailboxes are reached: production's network unless a test serves loopback ones. `models` is
  * where model calls go: nowhere, each refused at once, unless a test serves the fake, so no test
- * reaches a real provider.
+ * reaches a real provider. `listener` is the socket the server serves on and a client pointed at
+ * it: `NodeHttpServer.layerTest` unless a test watches the Node server's requests.
  */
 export const server = (
   env: Record<string, string | undefined> = {},
   network: Layer.Layer<Server.DocumentNetwork> = ClientDocumentNetwork.layer,
   mail: Layer.Layer<Server.MailNetwork> = ImapNetwork.layer,
-  models: Layer.Layer<Server.ModelProviders, never, ModelsSource.Signing> = ModelsSource.refusing
+  models: Layer.Layer<Server.ModelProviders, never, ModelsSource.Signing> = ModelsSource.refusing,
+  listener: typeof NodeHttpServer.layerTest = NodeHttpServer.layerTest
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -44,7 +46,7 @@ export const server = (
       const storageDir = yield* fs.makeTempDirectoryScoped({ prefix: "patchy-server-" });
       return Server.layer.pipe(
         Layer.provide([network, mail, models]),
-        Layer.provideMerge(NodeHttpServer.layerTest),
+        Layer.provideMerge(listener),
         Layer.provideMerge(Teams.layer),
         Layer.provideMerge(Testing.layer()),
         Layer.provide(

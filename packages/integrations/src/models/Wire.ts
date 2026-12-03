@@ -585,11 +585,3 @@ export const loopback = (origin: string): boolean => {
     ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)
   );
 };
-
-const encodeSchema = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-/**
- * What a model is asked, as instructions of its own, when a typed output doesn't go as the
- * provider's own structured output: one JSON object matching the output's JSON Schema.
- */
-export const askForJson = (jsonSchema: unknown) =>
-  `Answer with one JSON object and nothing else: no other text and no code fence. It must match this JSON Schema: ${encodeSchema(jsonSchema)}`;

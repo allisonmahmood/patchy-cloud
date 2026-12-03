@@ -13,16 +13,18 @@
  * How a call ended is read from the answer's own fields before anything decodes it, each on its
  * own, so one Patchy can't read leaves a readable refusal or cut-off and its counts; then as
  * OpenAI's ends. A success is an answer that says it completed, read whole, with text in it, and a
- * typed one is checked on the host, an undeclared field making it the wrong shape. The text is the
- * answer's messages but those marked `commentary`, a preamble before the final answer, for plain
- * text as for typed, as Effect reads typed text. Azure's
- * guardrails (content filters) are its refusals: a blocked input answers 400 `content_filter`, a
- * blocked output stops `incomplete` for `content_filter`, and any of the answer's
- * `content_filters` saying `blocked` is a refusal too. Its 429 is its rate limit, waited out by
- * `retry-after-ms`; its quota and error pages give no credit or spend refusal.
+ * typed one is checked on the host, an undeclared field making it the wrong shape. A typed output
+ * goes as structured output within its documented 100 object properties and five levels of
+ * nesting, and past either as a request for JSON in the instructions, as on Bedrock. The text is
+ * the answer's messages but those marked `commentary`, a preamble before the final answer, for
+ * plain text as for typed, as Effect reads typed text. Azure's guardrails (content filters) are its refusals: a blocked input answers
+ * 400 `content_filter`, a blocked output stops `incomplete` for `content_filter`, and any of the
+ * answer's `content_filters` saying `blocked` is a refusal too. Its 429 is its rate limit, waited
+ * out by `retry-after-ms`; its quota and error pages give no credit or spend refusal.
  */
-import type { HandlerSchema, ModelQuestion } from "@patchy/api";
+import type { ModelQuestion } from "@patchy/api";
 import * as Effect from "effect/Effect";
+import type * as JsonSchema from "effect/JsonSchema";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import type * as Redacted from "effect/Redacted";
@@ -43,8 +45,13 @@ export const ORIGIN = "https://{resource}.openai.azure.com";
 const RESOURCE = "{resource}";
 /** The header the key goes in, which Effect doesn't redact by default. */
 const KEY_HEADER = "api-key";
-/** The documented limit on a structured output's schema: object properties in all. */
-const FIELDS = 100;
+/**
+ * The documented limits on a structured output's schema: "A schema can have up to 100 object
+ * properties total, with up to five levels of nesting." A typed output past either is asked for as
+ * JSON instead (`structurable`).
+ */
+const PROPERTIES = 100;
+const LEVELS = 5;
 
 /**
  * A 2xx answer as Patchy reads it, in OpenAI's envelope's terms: its status, why it stopped short,
@@ -282,23 +289,6 @@ const ending = (
 };
 
 /**
- * `ending`, and for a typed output its text checked on the host against the call's schema, a
- * field the output doesn't declare, at any depth, making it the wrong shape, as the schema sent
- * says with `additionalProperties: false`.
- */
-const endingOf = (schema: Source.Output | undefined) => {
-  if (schema === undefined) return ending;
-  const strictly = Schema.decodeUnknownOption(schema, { onExcessProperty: "error" });
-  return (envelope: Envelope | undefined, maxOutputTokens: number) => {
-    const ended = ending(envelope, maxOutputTokens);
-    if (ended !== undefined || envelope?.text === undefined) return ended;
-    return Option.isSome(Option.flatMap(decodeJson(envelope.text), strictly))
-      ? undefined
-      : new Errors.ShapeMismatch({ usage: OpenAi.usageOf(envelope) });
-  };
-};
-
-/**
  * The stored credentials on the request: the resource's name in its address and the key in
  * `api-key`. Credentials that don't name a resource as Azure does send nothing.
  */
@@ -323,18 +313,36 @@ const ModelList = Schema.Struct({
 const decodeModelList = Schema.decodeUnknownOption(Schema.fromJsonString(ModelList));
 const listed = Check.listReading(reading, (body) => Option.getOrUndefined(decodeModelList(body)));
 
-/** Every object's fields in an output, nested ones included. */
-const fieldsOf = (descriptor: HandlerSchema): number => {
-  switch (descriptor.kind) {
-    case "object":
-      return Object.values(descriptor.fields).reduce((sum, field) => sum + 1 + fieldsOf(field), 0);
-    case "array":
-      return fieldsOf(descriptor.element);
-    case "nullable":
-      return fieldsOf(descriptor.value);
-    default:
-      return 0;
-  }
+const isNode = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Whether a typed output's JSON Schema, as structured output would send it, is within the
+ * documented limits, read the careful way, since the page defines neither count: every object's
+ * properties, at any depth, at most `PROPERTIES`; and at most `LEVELS` levels, a level being each
+ * object, array or `anyOf` layer on the way down, the root's own object included. So a
+ * `t.nullable(...)`, which converts to an `anyOf` around its value, is a level of its own. A
+ * schema that refers to itself or a definition (`$ref`) can't be counted, so it isn't one.
+ */
+const structurable = (jsonSchema: JsonSchema.JsonSchema) => {
+  let properties = 0;
+  let counted = true;
+  const levels = (node: unknown): number => {
+    if (!isNode(node)) return 0;
+    if ("$ref" in node) counted = false;
+    const types = Array.isArray(node.type) ? node.type : [node.type];
+    const children: Array<unknown> = [];
+    if (isNode(node.properties)) {
+      properties += Object.keys(node.properties).length;
+      children.push(...Object.values(node.properties));
+    }
+    if (node.items !== undefined) children.push(node.items);
+    if (Array.isArray(node.anyOf)) children.push(...node.anyOf);
+    const layer =
+      types.includes("object") || types.includes("array") || Array.isArray(node.anyOf) ? 1 : 0;
+    return layer + Math.max(0, ...children.map(levels));
+  };
+  return levels(jsonSchema) <= LEVELS && properties <= PROPERTIES && counted;
 };
 
 /**
@@ -370,22 +378,21 @@ export const make = Effect.fn("ModelsAzureOpenAi.make")(function* (origin: strin
       })
     );
 
+  // A schema past the documented limits isn't one structured outputs take, so that output is
+  // asked for as JSON in the instructions; every typed answer is checked on the host.
+  const generate = OpenAi.generating(http, {
+    api,
+    credential,
+    reading,
+    ending,
+    text: (envelope) => envelope?.text,
+    asksForJson: (jsonSchema) => !structurable(jsonSchema)
+  });
+
   return {
     check,
     models: () => Effect.succeed([]),
     decide: (target, args, dispatch) => redacted(decide(target, args, dispatch)),
-    // A schema past the documented object properties isn't one structured outputs take.
-    generate: (target, args, schema, dispatch) =>
-      args.output !== undefined && fieldsOf(args.output) > FIELDS
-        ? Effect.fail(new Errors.InvalidRequest({ reason: "output", sent: false, fields: FIELDS }))
-        : redacted(
-            OpenAi.generating(http, {
-              api,
-              credential,
-              reading,
-              ending: endingOf(schema),
-              text: (envelope) => envelope?.text
-            })(target, args, schema, dispatch)
-          )
+    generate: (target, args, schema, dispatch) => redacted(generate(target, args, schema, dispatch))
   } satisfies Source.Adapter;
 });

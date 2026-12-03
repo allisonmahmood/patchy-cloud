@@ -1,7 +1,7 @@
 // @effect-diagnostics nodeBuiltinImport:off -- a raw socket sends what no HTTP client will.
 /**
  * Requests on a raw socket, for what an HTTP client won't send or wait out: here, an upload whose
- * body never finishes.
+ * body never finishes, and one whose client leaves partway through.
  */
 import { connect } from "node:net";
 
@@ -76,6 +76,77 @@ export const stalledUpload = (
         ? `${start}transfer-encoding: chunked\r\n\r\n${body.chunked.toString(16)}\r\n${"x".repeat(body.chunked)}\r\n`
         : `${start}content-length: ${body.declared}\r\n\r\n`
     );
+  });
+
+/** How a left upload frames its body: as chunks, at a declared length, or after `100 Continue`. */
+export type LeftFraming = "chunked" | "declared" | "continue";
+
+/**
+ * Sends `head` and the first byte of a body that would go on, then leaves once `read` settles,
+ * destroying the connection without reading an answer. `read` is the server's word that a reader
+ * has that byte. `chunked` sends it as a chunk; `declared` declares 200 bytes; `continue` declares
+ * 200 bytes, expects `100 Continue`, and sends the byte only once that has arrived. Resolves once
+ * the connection has closed; rejects when the server closes it first, or when `read` hasn't
+ * settled within `waitMs`.
+ */
+export const leftUpload = (
+  port: number,
+  head: string,
+  framing: LeftFraming,
+  read: Promise<void>,
+  waitMs = 5_000
+): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const socket = connect(port, "127.0.0.1");
+    let answer = "";
+    let continued = false;
+    let leaving = false;
+    const leave = (error?: Error) => {
+      if (leaving) return;
+      leaving = true;
+      clearTimeout(timer);
+      socket.destroy();
+      if (error !== undefined) reject(error);
+    };
+    const timer = setTimeout(
+      () =>
+        leave(
+          new Error(
+            `No reader had the body's first byte within ${waitMs} ms; the server sent ${JSON.stringify(answer)}.`
+          )
+        ),
+      waitMs
+    );
+    socket.on("error", () => {});
+    socket.on("close", () => {
+      if (!leaving)
+        leave(
+          new Error(
+            `The server closed the connection first, having sent ${JSON.stringify(answer)}.`
+          )
+        );
+      resolve();
+    });
+    socket.on("data", (chunk) => {
+      answer += chunk.toString("latin1");
+      if (
+        framing === "continue" &&
+        !continued &&
+        answer.startsWith("HTTP/1.1 100 Continue\r\n\r\n")
+      ) {
+        continued = true;
+        socket.write("{");
+      }
+    });
+    const start = `${head.trim().replaceAll("\n", "\r\n")}\r\n`;
+    socket.write(
+      framing === "chunked"
+        ? `${start}transfer-encoding: chunked\r\n\r\n1\r\n{\r\n`
+        : framing === "declared"
+          ? `${start}content-length: 200\r\n\r\n{`
+          : `${start}content-length: 200\r\nexpect: 100-continue\r\n\r\n`
+    );
+    void read.then(() => leave());
   });
 
 /** A request head without its length, and its whole body. */

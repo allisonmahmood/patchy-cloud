@@ -55,6 +55,7 @@ import * as Errors from "./Errors.js";
 import * as Models from "./Models.js";
 import * as Network from "./Network.js";
 import type * as Source from "./Source.js";
+import * as Typed from "./Typed.js";
 import * as Wire from "./Wire.js";
 
 const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -188,16 +189,6 @@ const unreached = (refused: Network.AddressRefused): Errors.CallError =>
 const unreadable = unreached(new Network.AddressRefused({ reason: "form" }));
 
 /**
- * A typed output as the JSON Schema the model is asked in its instructions to match, by Effect's
- * own transformer for OpenAI's protocol.
- */
-const jsonSchemaOf = (schema: Source.Output) =>
-  Effect.try({
-    try: () => toCodecOpenAI(schema).jsonSchema,
-    catch: () => new Errors.InvalidRequest({ reason: "output", sent: false })
-  });
-
-/**
  * The key check's word for an address the pinned dial refused: one that resolves to nothing or to
  * no public address is the address's, one that couldn't be resolved for now an outage.
  */
@@ -309,17 +300,12 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
     dispatch: Source.Dispatch<E>
   ): Effect.Effect<ModelsGenerated, Errors.CallError | E> =>
     Effect.gen(function* () {
-      const jsonSchema = schema === undefined ? undefined : yield* jsonSchemaOf(schema);
+      // The JSON Schema the model is asked in its instructions to match, by Effect's own
+      // transformer for OpenAI's protocol.
+      const jsonSchema =
+        schema === undefined ? undefined : yield* Typed.jsonSchemaOf(schema, toCodecOpenAI);
       // Instructions and Patchy's ask for JSON as system messages, the input alone in the user turn.
-      const prompt = [
-        ...(args.instructions === undefined
-          ? []
-          : [{ role: "system" as const, content: args.instructions }]),
-        ...(jsonSchema === undefined
-          ? []
-          : [{ role: "system" as const, content: Wire.askForJson(jsonSchema) }]),
-        { role: "user" as const, content: Wire.inputText(args.input) }
-      ];
+      const prompt = Typed.prompt(args, jsonSchema);
       const wire: Wire.Wire<E, Chat> = {};
       const model = OpenAiCompatLanguageModel.layer({
         model: target.model,
@@ -339,16 +325,10 @@ export const make = Effect.fn("ModelsOpenAiCompatible.make")(function* () {
         if (text === undefined || text === "")
           return Effect.fail(new Errors.Unavailable({ reason: "answer", sent: true, usage }));
         if (schema === undefined) return Effect.succeed({ text, usage });
-        return Option.match(
-          Option.flatMap(
-            decodeJson(text),
-            Schema.decodeUnknownOption(schema, { onExcessProperty: "error" })
-          ),
-          {
-            onNone: () => Effect.fail(new Errors.ShapeMismatch({ usage })),
-            onSome: (value) => Effect.succeed({ value: value as typeof Schema.Json.Type, usage })
-          }
-        );
+        return Option.match(Typed.valueOf(schema, text), {
+          onNone: () => Effect.fail(new Errors.ShapeMismatch({ usage })),
+          onSome: (value) => Effect.succeed({ value: value as typeof Schema.Json.Type, usage })
+        });
       };
       // Text alone, even for a typed output, so nothing asks the endpoint for `response_format`.
       return yield* Wire.sending(
