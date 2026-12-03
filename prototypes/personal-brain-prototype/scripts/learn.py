@@ -13,6 +13,10 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+import datetime
+import signal
+import threading
+import time
 
 CODEX = shutil.which('codex') or '/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex'
 STATE = Path.home() / '.patchy/personal-brain-prototype/import'
@@ -299,6 +303,8 @@ def deliver(rpc, state, pending, path):
         write(path, pending)
     for event in pending['events']:
         state['done'][event['sourceId']] = event['revision']
+    if len(pending['writes']) > len(pending.get('suppressed', [])):
+        state['lastCloudUpdate'] = datetime.datetime.now(datetime.timezone.utc).isoformat()
     state['batches'] += 1
     state['suppressedWrites'] += len(pending.get('suppressed', []))
     write(STATE / 'state.json', state)
@@ -307,6 +313,17 @@ def deliver(rpc, state, pending, path):
                       'suppressedWrites': len(pending.get('suppressed', [])), 'reviewedEvents': len(pending['events'])}), flush=True)
 
 def main():
+    # If the polling supervisor crashes, do not leave an orphan analyzer committing
+    # after a later pause. Only continuous.py sets this dedicated process group.
+    supervisor = os.environ.get('PERSONAL_BRAIN_SUPERVISOR')
+    if supervisor:
+        def watch_supervisor():
+            while True:
+                if os.getppid() != int(supervisor):
+                    os.killpg(os.getpgrp(), signal.SIGTERM)
+                    return
+                time.sleep(.2)
+        threading.Thread(target=watch_supervisor, daemon=True).start()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--scan', action='store_true', help='Coverage only; no analysis or cloud writes')
     parser.add_argument('--max-batches', type=int, default=0, help='0 processes all pending batches')
@@ -355,6 +372,9 @@ def main():
                 return
             if not args.scan and pending_path.exists():
                 deliver(rpc, state, json.loads(pending_path.read_text()), pending_path)
+            health = rpc.cloud('status') if not args.scan else None
+            if health:
+                state['lastCloudUpdate'] = health['lastSuccessfulUpdate']
             events, coverage = scan(rpc, state)
             coverage['pendingEvents'] = len(events)
             write(STATE / 'coverage.json', coverage)

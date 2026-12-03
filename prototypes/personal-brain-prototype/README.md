@@ -142,3 +142,62 @@ writes/suppression and body-free cloud status. Missing history is listed explici
 completion is never reported when a discovered history source is unavailable. This
 slice is an initial run and reusable processing path: background cadence, pause/resume,
 automatic consolidation policy and fresh-agent usefulness are #1685/#1686.
+
+## Continuous learning PROTOTYPE — #1685
+
+From the repository root:
+
+```sh
+python3 prototypes/personal-brain-prototype/scripts/continuous.py start
+python3 prototypes/personal-brain-prototype/scripts/continuous.py status
+python3 prototypes/personal-brain-prototype/scripts/continuous.py pause
+python3 prototypes/personal-brain-prototype/scripts/continuous.py resume
+python3 prototypes/personal-brain-prototype/scripts/continuous.py stop
+```
+
+`start` runs detached. Each reconciliation reuses `learn.py`, its private ledger,
+source identities, prepared batches and cloud epoch fence. One bounded batch per
+worker keeps backlog observable; another starts immediately while backlog remains.
+Otherwise polling waits 60 seconds after completion, including failures. A scan,
+analysis and network delivery add to that interval; it is not a 60-second delivery
+promise. `status` reports the last reconciliation, pending count at that scan,
+prepared events, failure and last known successful cloud update. “Current” means
+caught up at the reported scan, not that history is watched continuously.
+
+`pause` and `stop` wait for the active worker process group (including analyzer and
+app-server) to exit before acknowledging. Resume reconciles history again. An
+already admitted remote mutation can complete during cancellation; stopping a local
+process cannot undo it. The cloud serves its last saved state independently. An
+interrupted analysis is analyzed again; a prepared delivery retains its original
+keys. Timed out attempts (15 minutes by default) fail visibly and retry. `start
+--interval 30 --timeout 600` selects initial settings before the first start; existing
+settings persist in private `continuous.json`. This prototype has no generic config UI.
+
+On this Mac, `continuous.py install` installs only
+`~/Library/LaunchAgents/com.patchy.personal-brain-prototype-1685.plist`: login startup,
+restart on unexpected supervisor exit, with existing login credentials. Sleep needs
+no hook: the next scan reconciles missed history. `stop` leaves learning stopped at
+next login; `resume` enables it again. `continuous.py remove` stops the process,
+unloads and removes only that plist. No Codex hooks, agent instructions or MCP
+configuration are edited. Import checkpoints remain outside the repository to
+preserve source identities and forgetting across reinstalls. Remove is not a cloud
+memory deletion operation. A supervisor crash causes its worker to terminate itself;
+restart resumes durable pending work. The Mac must be awake and logged in, Codex
+signed in, and Patchy MCP authorized. The installer copies these two scripts to private `continuous-runtime/` outside
+Downloads (macOS blocks launch agents reading Downloads). Reinstall after code changes;
+remove deletes those copies too. No cloud unattended runtime is added.
+
+The existing analyzer prompt consolidates into current lessons and revises contrary
+evidence while retaining scope, tentative status and provenance. Existing storage
+limits (30 lessons, 10 revisions, 8 evidence per revision) still apply; omitted
+capacity-bound writes remain visible in the private attempt log. This is a throwaway
+experiment, not an unbounded memory service. Do not run the one-shot importer beside
+the continuous controller: pause/stop govern this controller's workers.
+
+With learning stopped, `python3 prototypes/personal-brain-prototype/scripts/exercise_continuous.py`
+exercises an invented scoped correction, revision consolidation, failed-write retry,
+prepared-batch invalidation and forgotten-source replay against the actual cloud.
+It deletes the invented lesson through forget, leaving only opaque suppression ids.
+Real sleep/reboot and a new Srikar-authored correction followed by a later work session
+remain human-use trials; restart/reconciliation and independent cloud retrieval are
+the automated evidence, not a claim those human trials already occurred.
