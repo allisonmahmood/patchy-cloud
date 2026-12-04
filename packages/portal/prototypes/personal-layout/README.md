@@ -42,6 +42,19 @@ A proposal has `id`, positive `revision`, `contractVersion`, `baseRevision`, and
 `design`. Revisions use the current saved base revision and contract version.
 
 Design keeps navigation/search/Settings as maintained units with single homes.
+`navigationOrder` optionally prioritizes stable destination ids (`home`,
+`all-patches`, `your-agents`, `whats-new`, `what-you-sent`). Unlisted and future
+maintained destinations remain available after them. It changes only link order.
+
+An agent can also return a sparse change request as `#change=` plus URL-encoded
+`{id, revision, changes}`. The browser replaces only the supplied top-level design
+fields in its current design and immediately converts this into an identity,
+contract and base-revision-bound `#proposal` snapshot. The person reviews that
+snapshot; Apply still saves exactly that version. A request link is not an old
+proposal being rebased: copy the resulting proposal URL for immutable review.
+Opening a request in a new tab uses that browser's saved design; a same-tab hash
+change can revise the current preview. No changes are applied automatically.
+
 It also supports an optional `workspace` with a personal heading, 1–3 columns and
 1–10 ordered sections. Each section has a unique slug `id`, `title`, `source`
 (`all`, `Tool`, `Page`, or `group`), `presentation` (`rows`, `tiles`, `compact`),

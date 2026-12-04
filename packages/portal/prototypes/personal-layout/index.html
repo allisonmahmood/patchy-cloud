@@ -866,22 +866,28 @@
             "Missing or unknown fields. Read the current contract; each unit has one placement."
           );
       }
+      const designFields = [
+        "navigation",
+        "search",
+        "catalog",
+        "settings",
+        "groups",
+        "density",
+        "featuredGroup",
+        "workspace",
+        "theme",
+        "navigationOrder"
+      ];
+      const navigationIds = ["home", "all-patches", "your-agents", "whats-new", "what-you-sent"];
       function validateDesign(design) {
-        keys(
-          design,
-          [
-            "navigation",
-            "search",
-            "catalog",
-            "settings",
-            "groups",
-            "density",
-            "featuredGroup",
-            "workspace",
-            "theme"
-          ],
-          ["navigation", "search", "catalog", "settings", "groups"]
-        );
+        keys(design, designFields, ["navigation", "search", "catalog", "settings", "groups"]);
+        if (
+          design.navigationOrder !== undefined &&
+          (!Array.isArray(design.navigationOrder) ||
+            new Set(design.navigationOrder).size !== design.navigationOrder.length ||
+            design.navigationOrder.some((id) => !navigationIds.includes(id)))
+        )
+          throw Error("Navigation order uses unique supported destination ids.");
         if (design.density !== undefined && !["comfortable", "compact"].includes(design.density))
           throw Error("Unsupported density.");
         if (
@@ -1036,6 +1042,8 @@
           units: {
             navigation: {
               placement: ["left", "right", "top"],
+              navigationOrder:
+                "Optional ordered priority list: home, all-patches, your-agents, whats-new, what-you-sent. Listed destinations come first; all others and newly released destinations remain available in their maintained order.",
               contains: ["search (optional)", "settings (optional)", "maintained destinations"]
             },
             search: {
@@ -1521,8 +1529,19 @@
           ...(release >= 4 ? ["What you sent"] : [])
         ];
         if (!destinations.includes(place)) place = "All patches";
+        const priority = design.navigationOrder || [];
+        const orderedDestinations = destinations
+          .map((name, index) => ({ name, index, id: navigationIds[index] }))
+          .sort((a, b) => {
+            const first = priority.indexOf(a.id),
+              second = priority.indexOf(b.id);
+            return (
+              (first < 0 ? priority.length : first) - (second < 0 ? priority.length : second) ||
+              a.index - b.index
+            );
+          });
         byId("destinations").replaceChildren(
-          ...destinations.map((name, index) => {
+          ...orderedDestinations.map(({ name, index }) => {
             const item = button(
               name,
               () => {
@@ -1690,6 +1709,8 @@
           instructions:
             "Author a separate proposal from currentDesign, preserving unrelated choices. Use saved.revision for baseRevision and contract.version for contractVersion. Increment preview.revision when revising. Do not select a preset by name or edit product source. Return reviewLink.baseUrl plus #proposal= plus URL-encoded JSON {company, viewer, proposal}. The optional preview.py helper does this if you have the prototype checkout. Only the person applies the reviewed design. Explain unsupported requests.",
           reviewLink: {
+            changeRequest:
+              "Optional #change= plus URL-encoded JSON {id, revision, changes}. Only supplied top-level design fields are replaced; other fields are preserved. On first open this uses the current browser design and becomes a bound #proposal snapshot. Copy the resulting proposal URL for exact-revision review; do not treat the original change request as an immutable proposal.",
             baseUrl: location.href.split("#")[0].split("?")[0],
             fragment:
               "proposal=" + "encodeURIComponent(JSON.stringify({ company, viewer, proposal }))",
@@ -1914,15 +1935,45 @@
         }
       };
       function openReviewLink() {
-        const raw = new URLSearchParams(location.hash.slice(1)).get("proposal");
-        if (!raw) return;
+        const parameters = new URLSearchParams(location.hash.slice(1));
+        const raw = parameters.get("proposal"),
+          change = parameters.get("change");
+        if (!raw && !change) return;
         try {
-          const review = JSON.parse(raw);
+          let review,
+            reviewUrl = location.href;
+          if (change && !raw) {
+            // A sparse request is materialized against this browser's current design ONCE.
+            // Replace its URL with a bound, exact snapshot before the person reviews/applies.
+            const request = JSON.parse(change);
+            keys(request, ["id", "revision", "changes"]);
+            keys(request.changes, designFields, []);
+            if (!Object.keys(request.changes).length)
+              throw Error("A change request needs a design change.");
+            const design = clone(
+              effectiveDesign(draft ? draft.design : saved.design, release).design
+            );
+            Object.assign(design, clone(request.changes));
+            review = {
+              company: "Northstar",
+              viewer,
+              proposal: {
+                id: request.id,
+                revision: request.revision,
+                contractVersion: release,
+                baseRevision: saved.revision,
+                design
+              }
+            };
+            const url = new URL(location);
+            url.searchParams.delete("variant");
+            url.hash = "proposal=" + encodeURIComponent(JSON.stringify(review));
+            reviewUrl = url.href;
+          } else review = JSON.parse(raw);
           if (review.company !== "Northstar" || review.viewer !== viewer)
             throw Error(
               "Proposal belongs to a different fixture viewer/company. Switch to that viewer before opening its review link."
             );
-          const reviewUrl = location.href;
           preview(review.proposal);
           history.replaceState(null, "", reviewUrl);
         } catch (error) {
