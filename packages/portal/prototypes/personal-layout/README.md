@@ -18,7 +18,8 @@ and local interactions only; designs persist per fixture person in this browser.
 3. Open that link. Use the workspace while reviewing. Nothing is applied yet.
 4. Ask for revisions using fresh context from the preview; it includes both the
    saved workspace and the design being reviewed. Apply the exact revision, or
-   discard. Reload opens the saved design. Restore standard is always outside it.
+   discard. Reloading a review link reopens that preview. After Apply or Discard,
+   reload opens the saved design. Restore standard is always outside it.
 
 The agent makes a review link without changing product source:
 
@@ -97,7 +98,10 @@ current context to the agent to adapt, preview, then approve explicitly.
 
 Release 3 adds a shared View activity simulation after the earlier `proposals/`
 freeze at `2bb97d1c`. The new `agent-proposals/` designs were frozen at `50b50d71`
-before choosing Release 4's **What you sent** navigation item. Switch to Release 4
+before choosing Release 4's **What you sent** navigation item. The four example
+snapshots remain unchanged. Review later corrected reading-desk's owner rule from
+Alex to `$viewer`; that is a recorded authoring correction, not a compatibility
+repair caused by the navigation update. Switch to Release 4
 after saving a design; the maintained navigation gains it in the chosen home.
 The destination is a labelled simulation. Source order/results belong in #1712/#1711. Corrupt saved designs fall back to standard; independent recovery
 also works when browser storage is unavailable.

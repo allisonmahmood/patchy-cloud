@@ -1688,13 +1688,13 @@
           effective: effectiveDesign(saved.design, release),
           request: byId("design-request").value,
           instructions:
-            "Author a separate proposal from currentDesign, preserving unrelated choices. Use saved.revision for baseRevision and contract.version for contractVersion. Increment preview.revision when revising. Do not select a preset by name or edit product source. Return a review link using preview.py with this context and your proposal. Only the person applies the reviewed design. Explain unsupported requests.",
+            "Author a separate proposal from currentDesign, preserving unrelated choices. Use saved.revision for baseRevision and contract.version for contractVersion. Increment preview.revision when revising. Do not select a preset by name or edit product source. Return reviewLink.baseUrl plus #proposal= plus URL-encoded JSON {company, viewer, proposal}. The optional preview.py helper does this if you have the prototype checkout. Only the person applies the reviewed design. Explain unsupported requests.",
           reviewLink: {
             baseUrl: location.href.split("#")[0].split("?")[0],
             fragment:
               "proposal=" + "encodeURIComponent(JSON.stringify({ company, viewer, proposal }))",
             helper:
-              "python3 packages/portal/prototypes/personal-layout/preview.py --context context.json proposal.json"
+              "Optional in the prototype checkout: python3 packages/portal/prototypes/personal-layout/preview.py --context context.json proposal.json"
           },
           contract: contract(release),
           catalog,
