@@ -1,0 +1,68 @@
+{
+  "id": "daily",
+  "revision": 1,
+  "contractVersion": 1,
+  "baseRevision": 0,
+  "design": {
+    "navigation": "right",
+    "search": "main",
+    "catalog": "tabs",
+    "settings": {
+      "placement": "header",
+      "menu": "standard"
+    },
+    "groups": [
+      {
+        "name": "Daily work",
+        "patchIds": ["invoice-follow-up", "field-notes"]
+      },
+      {
+        "name": "My tools",
+        "rule": {
+          "owner": "$viewer",
+          "kind": "Tool"
+        }
+      }
+    ],
+    "workspace": {
+      "title": "A good day at Northstar",
+      "columns": 3,
+      "sections": [
+        {
+          "id": "daily",
+          "title": "Daily work",
+          "source": "group",
+          "group": "Daily work",
+          "presentation": "tiles",
+          "span": 2
+        },
+        {
+          "id": "mine",
+          "title": "My tools",
+          "source": "group",
+          "group": "My tools",
+          "presentation": "compact",
+          "span": 1
+        },
+        {
+          "id": "catalog",
+          "title": "Full catalog",
+          "source": "all",
+          "presentation": "rows",
+          "span": 3
+        }
+      ]
+    },
+    "theme": {
+      "paper": "#fff3df",
+      "surface": "#fffdf8",
+      "ink": "#49321d",
+      "muted": "#795e40",
+      "border": "#dfc9aa",
+      "selected": "#f3d69a",
+      "accent": "#82502c",
+      "font": "serif",
+      "radius": 18
+    }
+  }
+}

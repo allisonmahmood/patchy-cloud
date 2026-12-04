@@ -1,0 +1,23 @@
+{
+  "id": "daily",
+  "revision": 1,
+  "contractVersion": 1,
+  "baseRevision": 0,
+  "design": {
+    "navigation": "right",
+    "search": "main",
+    "catalog": "tabs",
+    "settings": {
+      "placement": "header",
+      "menu": "standard"
+    },
+    "groups": [
+      {
+        "name": "Daily work",
+        "patchIds": ["invoice-follow-up", "field-notes"]
+      }
+    ],
+    "density": "comfortable",
+    "featuredGroup": "Daily work"
+  }
+}

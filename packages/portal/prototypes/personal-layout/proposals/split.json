@@ -1,0 +1,17 @@
+{
+  "id": "split",
+  "revision": 1,
+  "contractVersion": 1,
+  "baseRevision": 0,
+  "design": {
+    "navigation": "left",
+    "search": "main",
+    "catalog": "split",
+    "settings": {
+      "placement": "header",
+      "menu": "standard"
+    },
+    "groups": [],
+    "density": "comfortable"
+  }
+}

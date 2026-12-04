@@ -1,0 +1,54 @@
+{
+  "id": "split",
+  "revision": 1,
+  "contractVersion": 1,
+  "baseRevision": 0,
+  "design": {
+    "navigation": "left",
+    "search": "main",
+    "catalog": "tabs",
+    "settings": {
+      "placement": "header",
+      "menu": "standard"
+    },
+    "groups": [],
+    "workspace": {
+      "title": "Tools & Pages",
+      "columns": 2,
+      "sections": [
+        {
+          "id": "tools",
+          "title": "Tools",
+          "source": "Tool",
+          "presentation": "tiles",
+          "span": 1
+        },
+        {
+          "id": "pages",
+          "title": "Pages",
+          "source": "Page",
+          "presentation": "rows",
+          "span": 1
+        },
+        {
+          "id": "catalog",
+          "title": "Full catalog",
+          "source": "all",
+          "presentation": "compact",
+          "span": 2
+        }
+      ]
+    },
+    "theme": {
+      "paper": "#edf2fa",
+      "surface": "#ffffff",
+      "ink": "#182d54",
+      "muted": "#4e6381",
+      "border": "#c3cfe0",
+      "selected": "#d6e5fc",
+      "accent": "#234fa0",
+      "font": "sans",
+      "radius": 14
+    }
+  }
+}

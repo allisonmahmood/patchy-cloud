@@ -44,7 +44,8 @@
     "typecheck:tests": "effect-tsgo tsc -p tsconfig.test.json",
     "ui:report": "bun --conditions=development scripts/ui-report.ts",
     "format": "bun fmt",
-    "format:check": "bun fmt --check"
+    "format:check": "bun fmt --check",
+    "prototype:layout": "python3 -m http.server 8171 --bind 127.0.0.1 --directory packages/portal/prototypes/personal-layout"
   },
   "devDependencies": {
     "@babel/parser": "8.1.3",
