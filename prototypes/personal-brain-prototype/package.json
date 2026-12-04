@@ -1,0 +1,19 @@
+{
+  "name": "personal-brain-prototype",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "lint": "oxlint"
+  },
+  "devDependencies": {
+    "patchy": "https://cloud.patchyhq.com/sdk/patchy-0.51.0-2b704f1c6b473518ef6bafd752ec168b7a722f7059d6a1e322545ddff7ed8235.tgz",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.0",
+    "vite-plugin-singlefile": "^2.3.3",
+    "@types/node": "^22.19.0",
+    "oxlint": "^1.90.0",
+    "workerd": "1.20261128.1"
+  }
+}
