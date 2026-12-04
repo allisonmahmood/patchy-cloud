@@ -1427,13 +1427,38 @@
       byId("settings-unit").addEventListener("toggle", () =>
         updateState(effectiveDesign(draft ? draft.design : saved.design, release))
       );
-      byId("settings-unit").addEventListener("keydown", (event) => {
+      // Arrow keys provide a route into disclosures even when macOS Tab skips buttons.
+      function disclosureKeys(event, disclosure) {
+        if (!disclosure) return;
+        const trigger = disclosure.querySelector("summary");
+        const items = Array.from(disclosure.querySelectorAll("button"));
         if (event.key === "Escape") {
           event.preventDefault();
-          byId("settings-unit").open = false;
-          byId("settings-trigger").focus();
+          disclosure.open = false;
+          trigger.focus();
+        } else if (event.target === trigger && ["Enter", " "].includes(event.key)) {
+          event.preventDefault();
+          disclosure.open = !disclosure.open;
+        } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+          event.preventDefault();
+          disclosure.open = true;
+          const current = items.indexOf(event.target);
+          const index =
+            event.key === "Home"
+              ? 0
+              : event.key === "End"
+                ? items.length - 1
+                : event.key === "ArrowDown"
+                  ? (current + 1) % items.length
+                  : current <= 0
+                    ? items.length - 1
+                    : current - 1;
+          items[index]?.focus();
         }
-      });
+      }
+      byId("settings-unit").addEventListener("keydown", (event) =>
+        disclosureKeys(event, byId("settings-unit"))
+      );
       byId("settings-menu").onclick = (event) => {
         if (event.target.tagName === "BUTTON") {
           announce(
@@ -1448,16 +1473,9 @@
           byId("settings-trigger").focus();
         }
       };
-      byId("rows").addEventListener("keydown", (event) => {
-        if (event.key === "Escape") {
-          const menu = event.target.closest("details");
-          if (menu) {
-            event.preventDefault();
-            menu.open = false;
-            menu.querySelector("summary").focus();
-          }
-        }
-      });
+      byId("rows").addEventListener("keydown", (event) =>
+        disclosureKeys(event, event.target.closest("details"))
+      );
       matchMedia("(max-width: 680px)").addEventListener("change", () => render());
       try {
         release = localStorage.getItem(storagePrefix + "release") === "2" ? 2 : 1;

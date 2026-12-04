@@ -50,7 +50,8 @@ All patches are labelled simulations. Copy patch link copies a fictional
 `northstar.example` address, or displays it when clipboard access is unavailable.
 
 Keyboard: Tab follows DOM order (main before right navigation on desktop),
-Enter/Space toggles native disclosures, Escape closes Settings/row menus and
+Enter/Space toggles disclosures; Down/Up enters or moves within their controls
+(including when macOS Tab skips buttons), Home/End selects first/last, Escape closes Settings/row menus and
 returns focus to their trigger. Dialogs use native modal focus behavior and
 return focus to the opener. Moving the open Settings probe keeps its People
 control focused. Phone navigation flows above main using the same DOM instance;
