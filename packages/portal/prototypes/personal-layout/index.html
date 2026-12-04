@@ -579,7 +579,8 @@
           >Simulated release
           <select id="release">
             <option value="1">Release 1</option>
-            <option value="2">Release 2</option>
+            <option value="2">Release 2 · Settings contract change</option>
+            <option value="3">Release 3 · adds View activity</option>
           </select></label
         >
         <label
@@ -617,6 +618,7 @@
       <label
         >Preview
         <select id="variant">
+          <option value="" disabled>Saved workspace</option>
           <option value="standard">Standard</option>
           <option value="compact">Compact workspace</option>
           <option value="split">Split workspace</option>
@@ -806,7 +808,7 @@
       function effectiveDesign(saved, release) {
         try {
           const design = validateDesign(saved);
-          if (release === 2 && design.settings.menu === "legacy") {
+          if (release >= 2 && design.settings.menu === "legacy") {
             design.settings = clone(standard.settings);
             return {
               design,
@@ -862,14 +864,19 @@
             design: standard
           },
           changes:
-            release === 1
-              ? ["Initial contract. Legacy Settings menu supported."]
-              : [
-                  "People action now reads People & teams and opens an updated simulation.",
-                  "Catalog row actions gain Copy patch link for every accessible fixture patch.",
-                  "Navigation gains What’s new.",
-                  "Breaking: legacy Settings menus removed. Only Settings falls back to standard; read context and propose menu: standard."
-                ],
+            release === 3
+              ? [
+                  "Compatible component update after proposal freeze 2bb97d1c: maintained catalog actions add View activity for every accessible fixture patch. No layout fields changed.",
+                  "Release 2 Settings changes remain in force."
+                ]
+              : release === 1
+                ? ["Initial contract. Legacy Settings menu supported."]
+                : [
+                    "People action now reads People & teams and opens an updated simulation.",
+                    "Catalog row actions gain Copy patch link for every accessible fixture patch.",
+                    "Navigation gains What’s new.",
+                    "Breaking: legacy Settings menus removed. Only Settings falls back to standard; read context and propose menu: standard."
+                  ],
           apply:
             "Apply exactly the reviewed snapshot only if its contractVersion and baseRevision still match. Release switches never apply a proposal."
         };
@@ -976,6 +983,13 @@
         byId("patch-owner").textContent = patch.kind + " · " + patch.owner;
         byId("patch-dialog").showModal();
       }
+      function showSimulation(title, description, origin) {
+        dialogOrigin = origin;
+        byId("patch-title").textContent = title;
+        byId("patch-description").textContent = description;
+        byId("patch-owner").textContent = "Local simulation only";
+        byId("patch-dialog").showModal();
+      }
       function closeDialog(id) {
         byId(id).close();
       }
@@ -1040,6 +1054,7 @@
                   if (pins.has(pinKey)) pins.delete(pinKey);
                   else pins.set(pinKey, true);
                   renderRows(design);
+                  updateState(effectiveDesign(draft ? draft.design : saved.design, release));
                   announce("Fixture pin updated for " + patch.title + ".");
                 },
                 "pin-" + sectionKey + "-" + patch.id
@@ -1051,11 +1066,13 @@
                   button(
                     action,
                     () =>
-                      announce(
+                      showSimulation(
+                        action + " · " + patch.title,
                         action +
-                          " simulation for " +
-                          patch.title +
-                          ": available to its fixture owner; no live change."
+                          " simulation: available to " +
+                          patch.owner +
+                          ", the fixture owner. No message sent, access changed or live patch modified.",
+                        byId(action.toLowerCase() + "-" + sectionKey + "-" + patch.id)
                       ),
                     action.toLowerCase() + "-" + sectionKey + "-" + patch.id
                   )
@@ -1069,7 +1086,22 @@
                     ". Read-only for this fixture viewer."
                 )
               );
-            if (release === 2)
+            if (release >= 3)
+              menu.append(
+                button(
+                  "View activity",
+                  () =>
+                    showSimulation(
+                      "Activity · " + patch.title,
+                      "Simulated activity: opened by " +
+                        patch.owner +
+                        "; fixture updated today. No production log was read.",
+                      byId("activity-" + sectionKey + "-" + patch.id)
+                    ),
+                  "activity-" + sectionKey + "-" + patch.id
+                )
+              );
+            if (release >= 2)
               menu.append(
                 button(
                   "Copy patch link",
@@ -1137,7 +1169,8 @@
             query: byId("query").value,
             group: groupName,
             kind: byId("kind").value,
-            destination: place
+            destination: place,
+            pins: Array.from(pins.keys()).filter((key) => key.startsWith(viewer + ":"))
           },
           null,
           2
@@ -1174,14 +1207,14 @@
           byId("settings-unit"),
           byId(design.settings.placement === "header" ? "header-settings" : "nav-settings")
         );
-        byId("people").textContent = release === 2 ? "People & teams" : "People";
+        byId("people").textContent = release >= 2 ? "People & teams" : "People";
         byId("fallback").hidden = !effective.fallback;
         byId("fallback").textContent = effective.fallback;
         const destinations = [
           "Home",
           "All patches",
           "Your agents",
-          ...(release === 2 ? ["What’s new"] : [])
+          ...(release >= 2 ? ["What’s new"] : [])
         ];
         if (!destinations.includes(place)) place = "All patches";
         byId("destinations").replaceChildren(
@@ -1253,6 +1286,7 @@
       }
       function preview(proposal) {
         draft = validateProposal(proposal, release, saved.revision); // Snapshot detached from editable file/text.
+        clearVariant();
         place = "All patches";
         render(
           "Previewing " +
@@ -1346,7 +1380,11 @@
         standard: {
           name: "Standard",
           request: "Standard Patchy",
-          change: (d) => Object.assign(d, clone(standard))
+          change: (d) => {
+            delete d.featuredGroup;
+            delete d.density;
+            Object.assign(d, clone(standard));
+          }
         },
         compact: {
           name: "Compact workspace",
@@ -1653,6 +1691,7 @@
       byId("release").onchange = (event) => changeRelease(Number(event.target.value));
       byId("viewer").onchange = (event) => {
         viewer = event.target.value;
+        clearVariant();
         groupName = "All";
         place = "All patches";
         byId("query").value = "";
@@ -1707,7 +1746,7 @@
           announce(
             event.target.textContent +
               " simulation · " +
-              (release === 2 && event.target.id === "people"
+              (release >= 2 && event.target.id === "people"
                 ? "Release 2 includes team management. "
                 : "") +
               "No live change."
@@ -1721,7 +1760,8 @@
       );
       matchMedia("(max-width: 680px)").addEventListener("change", () => render());
       try {
-        release = localStorage.getItem(storagePrefix + "release") === "2" ? 2 : 1;
+        release = Number(localStorage.getItem(storagePrefix + "release")) || 1;
+        if (![1, 2, 3].includes(release)) release = 1;
       } catch {
         /* Recovery remains usable without storage. */
       }

@@ -38,6 +38,20 @@ group rules, preview/apply/reset and restrained paper/ink visual language. The
 composition and proposal lifecycle are extended here; the old trial skill is
 not treated as validated. Agent comparison belongs to #1554.
 
+## Update after the freeze
+
+The four proposal files were committed at `2bb97d1c` before choosing the additional
+update. Release 3 adds **View activity** once in the maintained row action area;
+select it in Inspect after applying a Release 1 proposal, then reopen the saved
+layout. It opens a labelled fictional activity dialog in every section, including
+the mixed featured group. No proposal file or layout-specific action code changed.
+Release 3 retains Release 2's targeted legacy Settings fallback and refuses old
+proposal envelopes until an agent adapts and the person previews again.
+
+Share and Manage also open labelled local dialogs. Pins are memory-only and
+shared between repeated presentations; layouts alone persist across reloads.
+Browser-local keys simulate a person within a company, without real permissions.
+
 ## Try it
 
 The header always offers recovery, proposal import, context download, apply and
