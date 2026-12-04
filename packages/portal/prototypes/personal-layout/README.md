@@ -1,4 +1,30 @@
-# Personal Patchy layout · throwaway prototype
+# Personal Patchy layout · hands-on throwaway prototype
+
+Follow-up [#1711](https://github.com/allisonmahmood/patchy-cloud/issues/1711) builds on PR #1710.
+Run `pnpm prototype:layout`, then open http://127.0.0.1:8171. The file still works directly.
+No production routes or APIs are involved.
+
+The bottom switcher previews Standard, Compact, Split and Daily work on this same
+page, with shareable `?variant=compact|split|daily|standard` links. Apply removes
+the preview parameter so reload opens the saved workspace. Discard and Restore
+also clear it. Technical controls live in the collapsed Inspect panel.
+
+Prepared proposals in `proposals/` freeze the four designs before a further
+component update. They are directly importable into a fresh Release 1 fixture;
+for a changed saved revision/release, download current context and adjust the
+envelope before previewing. The switcher constructs a proposal using the current
+revision and contract without asking the reviewer to edit JSON.
+
+The small extension adds `catalog: split`, optional `density: compact`, and
+optional `featuredGroup` naming an existing group. Split changes section geometry;
+featuredGroup puts that group above the full catalog. Both use the same row and
+action renderer. A patch may appear twice, with section-scoped DOM ids but one
+pin state. Daily work deliberately mixes Invoice follow-up (Tool) and Field notes
+(Page). Groups and the full catalog share search. Old proposals remain readable.
+
+This does not support arbitrary markup, nested layouts, arbitrary CSS or
+independent positioning of every element. It tests bounded composition through
+maintained units. No winner or production design has been selected.
 
 For [#1709](https://github.com/allisonmahmood/patchy-cloud/issues/1709), under PRD
 [#1552](https://github.com/allisonmahmood/patchy-cloud/issues/1552). Open
@@ -15,7 +41,7 @@ not treated as validated. Agent comparison belongs to #1554.
 ## Try it
 
 The header always offers recovery, proposal import, context download, apply and
-discard. The state panel identifies the fixture viewer, simulated release,
+discard. The collapsed Inspect panel identifies the fixture viewer, simulated release,
 saved revision, preview revision, effective placements and fallback. Expand the
 state/contract panels to inspect everything the agent needs.
 
@@ -59,7 +85,7 @@ search and Settings stay in their chosen parent. There is no second mobile nav.
 
 ## Small composition model
 
-`navigation`, `search`, `catalog` and `settings` each have one identity. Navigation
+`navigation`, `search`, `catalog` and `settings` each have one identity. Catalog sections may repeat a patch presentation while sharing its state. Navigation
 can contain search and Settings; their alternative homes are main and its header.
 Tools and Pages belong to catalog, whose row action areas are maintained by the
 release. Scalar placement fields rule out duplicate parents and cycles. Unknown
@@ -108,7 +134,7 @@ snapshot: editing the file or import text afterwards cannot change what Apply
 saves. Apply checks the contract and base revision again, then saves exactly
 that snapshot. Discard leaves the saved revision unchanged; Restore increments
 it so an older proposal can't undo recovery. The demo stores separate Northstar/
-Alex and Northstar/Maya keys and a simulated release key. Reopen defaults to
+Alex and Northstar/Maya keys in the separate #1711 namespace and a simulated release key. Reopen defaults to
 Alex; select Maya to reopen hers. `file:` storage behavior depends on browser;
 keep the file at the same path, with storage enabled.
 

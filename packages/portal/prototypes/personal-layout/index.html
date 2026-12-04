@@ -416,15 +416,99 @@
           padding: 20px 16px;
         }
       }
+      body {
+        padding-bottom: 110px;
+      }
+      .try-this {
+        padding: 12px clamp(16px, 4vw, 48px);
+        border-bottom: 1px solid var(--border);
+        background: var(--surface);
+      }
+      .try-this p {
+        max-width: 880px;
+        margin-top: 10px;
+      }
+      #variant-bar {
+        position: fixed;
+        z-index: 10;
+        bottom: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        width: max-content;
+        max-width: calc(100% - 16px);
+        padding: 8px;
+        border-radius: 12px;
+        background: var(--ink);
+        color: var(--surface);
+        box-shadow: 0 4px 24px #0003;
+      }
+      #variant-bar button,
+      #variant-bar select {
+        color: var(--ink);
+      }
+      #variant-bar label {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      #variant-bar select {
+        max-width: 210px;
+      }
+      #rows[data-mode="split"] {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 24px;
+      }
+      #rows > section {
+        min-width: 0;
+      }
+      #rows [data-section="featured"] {
+        grid-column: 1 / -1;
+        padding: 16px;
+        background: var(--selected);
+        border-radius: 12px;
+        margin-bottom: 24px;
+      }
+      [data-density="compact"] .row {
+        padding: 6px 12px;
+      }
+      [data-density="compact"] .row > p {
+        display: none;
+      }
+      [data-nav="top"] #destinations {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      @media (max-width: 1000px) {
+        #rows[data-mode="split"] {
+          grid-template-columns: minmax(0, 1fr);
+        }
+      }
+      @media (max-width: 680px) {
+        button,
+        summary {
+          min-height: 44px;
+        }
+        #variant-bar label {
+          font-size: 0;
+        }
+        #variant-bar select {
+          font-size: 16px;
+          max-width: 220px;
+        }
+      }
     </style>
   </head>
   <body>
     <header id="recovery">
-      <p><strong>Personal Patchy · throwaway prototype · #1709</strong></p>
+      <p><strong>Personal Patchy · throwaway prototype · #1711</strong></p>
       <p>
-        Can complete controls move once, keep their state, and survive a release? Fictional
-        Northstar company; actions and access checks are simulated. Only this browser saves a
-        design.
+        Try a personal workspace. Fictional Northstar data; all actions and permissions are
+        simulated. Designs save only in this browser.
       </p>
       <div class="toolbar">
         <button id="open-proposal">Open agent proposal</button>
@@ -435,7 +519,61 @@
       </div>
       <p id="status" role="status"></p>
     </header>
-    <section class="lab" aria-label="Prototype controls and state">
+    <details class="try-this">
+      <summary>Try this · repeat in every design</summary>
+      <p>
+        Search “invoice”, then “Maya”, then “nothing”; clear search. Open a Tool and a Page and
+        return. Pin a patch, switch designs, and check its Actions. Open Settings, switch designs
+        while it is open, then close it. Share or Manage an owned patch; switch to Maya in Inspect
+        to compare controls.
+      </p>
+      <p>
+        Choose a design below to preview. Choose another to revise; Discard keeps your saved
+        workspace. Apply, reload, then Restore standard. In Inspect, switch releases to test the
+        saved design.
+      </p>
+      <p>
+        For your own request: Download agent context, ask your agent for a proposal JSON file, then
+        Open agent proposal. You review the preview before applying.
+      </p>
+    </details>
+    <div class="frame" id="frame">
+      <nav id="nav" aria-label="Patchy" data-unit="navigation">
+        <strong>Patchy · Northstar</strong>
+        <div id="nav-search"></div>
+        <div id="destinations"></div>
+        <div id="nav-settings"></div>
+      </nav>
+      <main id="main">
+        <p id="fallback" role="status" hidden></p>
+        <div class="workspace-head">
+          <h1 id="heading" tabindex="-1">All patches</h1>
+          <div id="header-settings"></div>
+        </div>
+        <div id="main-search"></div>
+        <section id="catalog" aria-label="Patch catalog">
+          <div id="controls">
+            <div id="catalog-tabs" class="toolbar" role="group" aria-label="Catalog kind"></div>
+            <label id="kind-label"
+              >Kind
+              <select id="kind">
+                <option value="">All kinds</option>
+                <option>Tool</option>
+                <option>Page</option>
+              </select></label
+            >
+          </div>
+          <div id="groups" role="group" aria-label="Patch groups"></div>
+          <p id="count" class="muted" aria-live="polite"></p>
+          <div id="rows" data-unit="catalog"></div>
+        </section>
+        <p id="place-note" class="muted" hidden>
+          This destination is simulated. Choose All patches to return to the working catalog.
+        </p>
+      </main>
+    </div>
+    <details class="lab" id="inspector">
+      <summary>Inspect prototype · viewer, releases, state and agent contract</summary>
       <div class="toolbar">
         <label
           >Simulated release
@@ -473,41 +611,19 @@
         <summary>Current component contract and release changes (for agents)</summary>
         <pre id="contract-state"></pre>
       </details>
-    </section>
-    <div class="frame" id="frame">
-      <nav id="nav" aria-label="Patchy" data-unit="navigation">
-        <strong>Patchy · Northstar</strong>
-        <div id="nav-search"></div>
-        <div id="destinations"></div>
-        <div id="nav-settings"></div>
-      </nav>
-      <main id="main">
-        <p id="fallback" role="status" hidden></p>
-        <div class="workspace-head">
-          <h1 id="heading" tabindex="-1">All patches</h1>
-          <div id="header-settings"></div>
-        </div>
-        <div id="main-search"></div>
-        <section id="catalog" aria-label="Patch catalog">
-          <div id="controls">
-            <div id="catalog-tabs" class="toolbar" role="group" aria-label="Catalog kind"></div>
-            <label id="kind-label"
-              >Kind
-              <select id="kind">
-                <option value="">All kinds</option>
-                <option>Tool</option>
-                <option>Page</option>
-              </select></label
-            >
-          </div>
-          <div id="groups" role="group" aria-label="Patch groups"></div>
-          <p id="count" class="muted" aria-live="polite"></p>
-          <div id="rows" data-unit="catalog"></div>
-        </section>
-        <p id="place-note" class="muted" hidden>
-          This destination is simulated. Choose All patches to return to the working catalog.
-        </p>
-      </main>
+    </details>
+    <div id="variant-bar" aria-label="Prototype designs">
+      <button id="previous-variant" aria-label="Previous design">←</button>
+      <label
+        >Preview
+        <select id="variant">
+          <option value="standard">Standard</option>
+          <option value="compact">Compact workspace</option>
+          <option value="split">Split workspace</option>
+          <option value="daily">Daily work</option>
+        </select></label
+      >
+      <button id="next-variant" aria-label="Next design">→</button>
     </div>
     <template id="search-template"
       ><label id="search-unit" data-unit="search"
@@ -554,6 +670,7 @@
       <button id="close-patch">Back to catalog</button>
     </dialog>
     <script id="composition-model">
+      // #1711: standard + three structural variants on ?variant=; fictional, throwaway only.
       // Pure prototype model. Layout owns placement, maintained units own capabilities.
       const clone = (value) => JSON.parse(JSON.stringify(value));
       const catalog = [
@@ -625,11 +742,23 @@
           );
       }
       function validateDesign(design) {
-        keys(design, ["navigation", "search", "catalog", "settings", "groups"]);
+        keys(
+          design,
+          ["navigation", "search", "catalog", "settings", "groups", "density", "featuredGroup"],
+          ["navigation", "search", "catalog", "settings", "groups"]
+        );
+        if (design.density !== undefined && !["comfortable", "compact"].includes(design.density))
+          throw Error("Unsupported density.");
+        if (
+          design.featuredGroup !== undefined &&
+          (typeof design.featuredGroup !== "string" ||
+            !design.groups?.some((g) => g.name === design.featuredGroup))
+        )
+          throw Error("Featured group must name an existing group.");
         for (const [key, values] of Object.entries({
           navigation: ["left", "right", "top"],
           search: ["navigation", "main"],
-          catalog: ["tabs", "combined"]
+          catalog: ["tabs", "combined", "split"]
         })) {
           if (!values.includes(design[key]))
             throw Error("Unsupported " + key + " placement or mode. Use one supported value.");
@@ -707,7 +836,10 @@
               contains: ["label", "input", "query state"]
             },
             catalog: {
-              mode: ["tabs", "combined"],
+              mode: ["tabs", "combined", "split"],
+              density: ["comfortable", "compact"],
+              featuredGroup:
+                "Optional existing group name; rendered above full catalog using the same rows/actions. Split displays kinds side by side, stacked on phones.",
               contains: ["Tools", "Pages", "maintained row actions"],
               order:
                 "Tools then Pages; title A–Z within each; one query and group filter across both"
@@ -786,7 +918,7 @@
     </script>
     <script>
       const byId = (id) => document.getElementById(id);
-      const storagePrefix = "patchy-personal-layout-1709-prototype:northstar:";
+      const storagePrefix = "patchy-personal-layout-1711-prototype:northstar:";
       let release = 1,
         viewer = "alex",
         saved = { revision: 0, design: clone(standard) },
@@ -859,19 +991,32 @@
         );
         const patches = results(design, groupName, byId("query").value, byId("kind").value);
         const content = [];
-        const kinds =
-          design.catalog === "combined" ? ["Tool", "Page"] : [byId("kind").value || "All"];
-        for (const kind of kinds) {
-          const section = node("section", undefined, {
-            "aria-label": kind === "All" ? "All patches" : kind + "s"
+        const kinds = design.catalog !== "tabs" ? ["Tool", "Page"] : [byId("kind").value || "All"];
+        const sections = kinds.map((kind) => ({
+          key: kind,
+          title: kind === "All" ? "Full catalog" : kind + "s",
+          rows: kind === "All" ? patches : patches.filter((p) => p.kind === kind)
+        }));
+        if (design.featuredGroup)
+          sections.unshift({
+            key: "featured",
+            title: design.featuredGroup,
+            rows: results(design, design.featuredGroup, byId("query").value, byId("kind").value)
           });
-          const rows = kind === "All" ? patches : patches.filter((patch) => patch.kind === kind);
-          if (design.catalog === "combined")
-            section.append(node("h2", kind + "s · " + rows.length));
+        for (const { key: sectionKey, title: sectionTitle, rows } of sections) {
+          const section = node("section", undefined, {
+            "aria-label": sectionTitle,
+            "data-section": sectionKey
+          });
+          if (design.catalog !== "tabs" || design.featuredGroup)
+            section.append(node("h2", sectionTitle + " · " + rows.length));
           const card = node("div", undefined, { class: "card" });
           for (const patch of rows) {
             const row = node("div", undefined, { class: "row", "data-patch": patch.id });
-            const title = node("a", patch.title, { href: "#" + patch.id, id: "open-" + patch.id });
+            const title = node("a", patch.title, {
+              href: "#" + patch.id,
+              id: "open-" + sectionKey + "-" + patch.id
+            });
             title.onclick = (event) => {
               event.preventDefault();
               showPatch(patch, title);
@@ -882,7 +1027,9 @@
               node("span", patch.owner + " · " + patch.kind, { class: "owner" })
             );
             const actions = node("div", undefined, { class: "actions" });
-            const menu = node("details", undefined, { id: "actions-" + patch.id });
+            const menu = node("details", undefined, {
+              id: "actions-" + sectionKey + "-" + patch.id
+            });
             menu.open = openMenus.has(menu.id);
             menu.append(node("summary", "Actions", { "aria-label": "Actions for " + patch.title }));
             const pinKey = viewer + ":" + patch.id;
@@ -895,7 +1042,7 @@
                   renderRows(design);
                   announce("Fixture pin updated for " + patch.title + ".");
                 },
-                "pin-" + patch.id
+                "pin-" + sectionKey + "-" + patch.id
               )
             );
             if (patch.ownerId === viewer) {
@@ -910,7 +1057,7 @@
                           patch.title +
                           ": available to its fixture owner; no live change."
                       ),
-                    action.toLowerCase() + "-" + patch.id
+                    action.toLowerCase() + "-" + sectionKey + "-" + patch.id
                   )
                 );
             } else
@@ -935,7 +1082,7 @@
                       announce("Fictional link (clipboard unavailable): " + link);
                     }
                   },
-                  "copy-" + patch.id
+                  "copy-" + sectionKey + "-" + patch.id
                 )
               );
             actions.append(menu);
@@ -948,7 +1095,8 @@
               : node(
                   "p",
                   "No " +
-                    (kind === "All" ? "patches" : kind.toLowerCase() + "s") +
+                    "patches in " +
+                    sectionTitle +
                     " match this search and group. Clear search or choose All.",
                   { class: "empty" }
                 )
@@ -1009,6 +1157,9 @@
         const effective = effectiveDesign(draft ? draft.design : saved.design, release);
         const design = effective.design;
         byId("frame").dataset.nav = design.navigation;
+        byId("frame").dataset.density = design.density || "comfortable";
+        byId("rows").dataset.mode = design.catalog;
+        byId("variant").value = draft && variants[draft.id] ? draft.id : "";
         const phone = matchMedia("(max-width: 680px)").matches;
         move(byId("nav"), byId("frame"), design.navigation !== "right" || phone);
         // When navigation moves right it must follow main in both visual and DOM order.
@@ -1129,12 +1280,14 @@
           const reviewed = validateProposal(draft, release, saved.revision);
           save({ revision: saved.revision + 1, design: reviewed.design });
           draft = null;
+          clearVariant();
           render("Applied the exact reviewed revision. Reopen this file to see your saved layout.");
         } catch (error) {
           announce(error.message);
         }
       }
       function restore() {
+        clearVariant();
         try {
           // Increment revision so an old proposal cannot overwrite a reset.
           save({ revision: saved.revision + 1, design: clone(standard) });
@@ -1188,6 +1341,95 @@
             "All fixture patches can open and pin. Only ownerId === viewer can share/manage. Simulated only."
         };
       }
+      // Prepared proposals share the catalog implementation; only composition data differs.
+      const variants = {
+        standard: {
+          name: "Standard",
+          request: "Standard Patchy",
+          change: (d) => Object.assign(d, clone(standard))
+        },
+        compact: {
+          name: "Compact workspace",
+          request:
+            "Put navigation across the top, keep Settings there, and make the patch list compact with search above it.",
+          change: (d) => {
+            d.navigation = "top";
+            d.search = "main";
+            d.catalog = "tabs";
+            d.density = "compact";
+            d.settings.placement = "navigation";
+            delete d.featuredGroup;
+          }
+        },
+        split: {
+          name: "Split workspace",
+          request:
+            "Put Tools and Pages beside each other, with search near the heading and Settings in the header.",
+          change: (d) => {
+            d.navigation = "left";
+            d.search = "main";
+            d.catalog = "split";
+            d.density = "comfortable";
+            d.settings.placement = "header";
+            delete d.featuredGroup;
+          }
+        },
+        daily: {
+          name: "Daily work",
+          request:
+            "Put Invoice follow-up and Field notes together at the top as Daily work, with the full catalog underneath. Keep Settings and search easy to find.",
+          change: (d) => {
+            d.navigation = "right";
+            d.search = "main";
+            d.catalog = "tabs";
+            d.density = "comfortable";
+            d.settings.placement = "header";
+            d.groups = d.groups.filter((g) => g.name !== "Daily work");
+            d.groups.push({ name: "Daily work", patchIds: ["invoice-follow-up", "field-notes"] });
+            d.featuredGroup = "Daily work";
+          }
+        }
+      };
+      function clearVariant() {
+        const url = new URL(location);
+        url.searchParams.delete("variant");
+        history.replaceState(null, "", url);
+      }
+      function chooseVariant(key) {
+        if (!variants[key]) return;
+        byId("kind").value = "";
+        groupName = "All";
+        propose(variants[key].change, key);
+        const url = new URL(location);
+        url.searchParams.set("variant", key);
+        history.replaceState(null, "", url);
+        announce(
+          variants[key].request + " Preview only; saved revision " + saved.revision + " unchanged."
+        );
+      }
+      function cycleVariant(delta) {
+        const keys = Object.keys(variants);
+        const index = keys.indexOf(byId("variant").value);
+        chooseVariant(keys[(index + delta + keys.length) % keys.length]);
+      }
+      byId("variant").onchange = (e) => chooseVariant(e.target.value);
+      byId("previous-variant").onclick = () => cycleVariant(-1);
+      byId("next-variant").onclick = () => cycleVariant(1);
+      document.addEventListener("keydown", (e) => {
+        if (
+          e.target.closest(
+            "input,textarea,select,button,summary,details,[contenteditable],dialog"
+          ) ||
+          e.altKey ||
+          e.metaKey ||
+          e.ctrlKey
+        )
+          return;
+        if (["ArrowLeft", "ArrowRight"].includes(e.key)) {
+          e.preventDefault();
+          cycleVariant(e.key === "ArrowLeft" ? -1 : 1);
+        }
+      });
       const walkthroughs = {
         move: {
           note: "Start from standard. Each button makes a proposal; explore the workspace before applying. Existing groups are preserved by unrelated proposals.",
@@ -1404,6 +1646,7 @@
       byId("apply").onclick = apply;
       byId("discard").onclick = () => {
         draft = null;
+        clearVariant();
         render("Preview discarded. Saved design unchanged.");
       };
       byId("reset").onclick = restore;
@@ -1485,7 +1728,9 @@
       byId("release").value = String(release);
       load();
       showScenario();
-      render("Browser-local prototype loaded. Choose a walkthrough or open an agent proposal.");
+      render("Choose a design below to preview, or use your saved workspace.");
+      const initialVariant = new URL(location).searchParams.get("variant");
+      if (variants[initialVariant]) chooseVariant(initialVariant);
     </script>
   </body>
 </html>

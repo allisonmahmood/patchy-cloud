@@ -1,0 +1,17 @@
+{
+  "id": "compact",
+  "revision": 1,
+  "contractVersion": 1,
+  "baseRevision": 0,
+  "design": {
+    "navigation": "top",
+    "search": "main",
+    "catalog": "tabs",
+    "settings": {
+      "placement": "navigation",
+      "menu": "standard"
+    },
+    "groups": [],
+    "density": "compact"
+  }
+}
