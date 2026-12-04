@@ -681,6 +681,7 @@
             <option value="1">Release 1</option>
             <option value="2">Release 2 · Settings contract change</option>
             <option value="3">Release 3 · adds View activity</option>
+            <option value="4">Release 4 · adds What you sent</option>
           </select></label
         >
         <label
@@ -1089,19 +1090,24 @@
             design: standard
           },
           changes:
-            release === 3
+            release === 4
               ? [
-                  "Compatible component update after proposal freeze 2bb97d1c: maintained catalog actions add View activity for every accessible fixture patch. No layout fields changed.",
-                  "Release 2 Settings changes remain in force."
+                  "Navigation gains What you sent after agent-proposals freeze 50b50d71. No proposal or layout fields changed.",
+                  "Release 2 Settings fallback and Release 3 View activity remain in force."
                 ]
-              : release === 1
-                ? ["Initial contract. Legacy Settings menu supported."]
-                : [
-                    "People action now reads People & teams and opens an updated simulation.",
-                    "Catalog row actions gain Copy patch link for every accessible fixture patch.",
-                    "Navigation gains What’s new.",
-                    "Breaking: legacy Settings menus removed. Only Settings falls back to standard; read context and propose menu: standard."
-                  ],
+              : release === 3
+                ? [
+                    "Compatible component update after proposal freeze 2bb97d1c: maintained catalog actions add View activity for every accessible fixture patch. No layout fields changed.",
+                    "Release 2 Settings changes remain in force."
+                  ]
+                : release === 1
+                  ? ["Initial contract. Legacy Settings menu supported."]
+                  : [
+                      "People action now reads People & teams and opens an updated simulation.",
+                      "Catalog row actions gain Copy patch link for every accessible fixture patch.",
+                      "Navigation gains What’s new.",
+                      "Breaking: legacy Settings menus removed. Only Settings falls back to standard; read context and propose menu: standard."
+                    ],
           apply:
             "Apply exactly the reviewed snapshot only if its contractVersion and baseRevision still match. Release switches never apply a proposal."
         };
@@ -1511,7 +1517,8 @@
           "Home",
           "All patches",
           "Your agents",
-          ...(release >= 2 ? ["What’s new"] : [])
+          ...(release >= 2 ? ["What’s new"] : []),
+          ...(release >= 4 ? ["What you sent"] : [])
         ];
         if (!destinations.includes(place)) place = "All patches";
         byId("destinations").replaceChildren(
@@ -1957,6 +1964,7 @@
       byId("previous-variant").onclick = () => cycleVariant(-1);
       byId("next-variant").onclick = () => cycleVariant(1);
       document.addEventListener("keydown", (e) => {
+        if (byId("variant-bar").hidden) return;
         if (
           e.target.closest(
             "input,textarea,select,button,summary,details,[contenteditable],dialog"
@@ -2269,7 +2277,7 @@
       matchMedia("(max-width: 680px)").addEventListener("change", () => render());
       try {
         release = Number(localStorage.getItem(storagePrefix + "release")) || 1;
-        if (![1, 2, 3].includes(release)) release = 1;
+        if (![1, 2, 3, 4].includes(release)) release = 1;
       } catch {
         /* Recovery remains usable without storage. */
       }

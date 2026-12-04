@@ -96,9 +96,10 @@ rest of the saved design survives. An old proposal cannot apply silently. Give
 current context to the agent to adapt, preview, then approve explicitly.
 
 Release 3 adds a shared View activity simulation after the earlier `proposals/`
-freeze at `2bb97d1c`. The new `agent-proposals/` designs are frozen separately before
-choosing their next component update. Source order and observed results belong
-in #1712/#1711. Corrupt saved designs fall back to standard; independent recovery
+freeze at `2bb97d1c`. The new `agent-proposals/` designs were frozen at `50b50d71`
+before choosing Release 4's **What you sent** navigation item. Switch to Release 4
+after saving a design; the maintained navigation gains it in the chosen home.
+The destination is a labelled simulation. Source order/results belong in #1712/#1711. Corrupt saved designs fall back to standard; independent recovery
 also works when browser storage is unavailable.
 
 Pins are memory-only. Share, Manage, Activity, Settings destinations and navigation
