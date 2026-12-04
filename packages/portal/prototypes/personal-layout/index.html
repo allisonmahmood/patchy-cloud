@@ -422,7 +422,7 @@
         overflow: hidden;
       }
       body {
-        height: calc(100dvh - 88px);
+        height: 100dvh;
         overflow-y: auto;
         padding-bottom: 24px;
       }
@@ -508,21 +508,109 @@
           max-width: 220px;
         }
       }
+      body[data-examples="true"] {
+        height: calc(100dvh - 88px);
+      }
+      #recovery {
+        padding: 12px 20px;
+      }
+      .workspace-toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .workspace-toolbar .toolbar {
+        margin-top: 0;
+      }
+      #status {
+        font-size: 13px;
+      }
+      #review-bar {
+        border-top: 1px solid var(--border);
+        padding-top: 12px;
+      }
+      #design-request {
+        min-height: 110px;
+        width: 100%;
+        margin-top: 8px;
+      }
+      #frame[data-composed="true"] {
+        background: var(--paper);
+        color: var(--ink);
+        font-family: var(--personal-font, system-ui, sans-serif);
+      }
+      #frame[data-composed="true"] main {
+        width: min(100%, 1380px);
+      }
+      #frame[data-composed="true"] :is(button, input, select, .card, #settings-unit) {
+        border-radius: var(--personal-radius, 8px);
+      }
+      #rows[data-composed="true"] {
+        display: grid;
+        grid-template-columns: repeat(var(--section-columns), minmax(0, 1fr));
+        gap: 28px;
+        align-items: start;
+      }
+      [data-presentation="tiles"] .card {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+        gap: 12px;
+        border: 0;
+        background: transparent;
+        overflow: visible;
+      }
+      [data-presentation="tiles"] .row {
+        padding: 20px;
+        border: 1px solid var(--border);
+        border-radius: var(--personal-radius, 8px);
+        background: var(--surface);
+        grid-template-columns: minmax(0, 1fr);
+        gap: 10px;
+      }
+      [data-presentation="tiles"] .row > a {
+        font-size: 22px;
+        line-height: 1.2;
+      }
+      [data-presentation="tiles"] .row .actions {
+        grid-column: 1;
+        grid-row: auto;
+      }
+      [data-presentation="compact"] .row {
+        padding: 7px 12px;
+      }
+      [data-presentation="compact"] .row > p {
+        display: none;
+      }
+      [data-nav="top"] #nav-settings {
+        width: auto;
+        margin-left: auto;
+      }
+      @media (max-width: 1000px) {
+        #rows[data-composed="true"] {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        #rows[data-composed="true"] > section {
+          grid-column: auto !important;
+        }
+      }
     </style>
   </head>
   <body>
     <header id="recovery">
-      <p><strong>Personal Patchy · throwaway prototype · #1711</strong></p>
-      <p>
-        Try a personal workspace. Fictional Northstar data; all actions and permissions are
-        simulated. Designs save only in this browser.
-      </p>
-      <div class="toolbar">
-        <button id="open-proposal">Open agent proposal</button>
-        <button id="export-context">Download agent context</button>
+      <div class="workspace-toolbar">
+        <strong>Northstar <span class="muted">· Personal Patchy prototype</span></strong>
+        <div class="toolbar">
+          <button id="customize">Customize Patchy with your agent</button>
+          <button id="toggle-examples" aria-expanded="false">Example requests</button>
+          <button id="reset">Restore standard Patchy</button>
+        </div>
+      </div>
+      <div id="review-bar" class="toolbar" hidden>
+        <strong id="review-label"></strong>
         <button id="apply" class="primary" disabled>Apply reviewed revision</button>
         <button id="discard" disabled>Discard preview</button>
-        <button id="reset">Restore standard Patchy</button>
       </div>
       <p id="status" role="status"></p>
     </header>
@@ -540,8 +628,9 @@
         saved design.
       </p>
       <p>
-        For your own request: Download agent context, ask your agent for a proposal JSON file, then
-        Open agent proposal. You review the preview before applying.
+        Choose Customize Patchy with your agent, describe the redesign, and copy the request and
+        context into your own agent. Open its returned review link, use the design, then ask for a
+        revision or apply it. Examples below are starting requests. All data/actions are fictional.
       </p>
     </details>
     <div class="frame" id="frame">
@@ -582,6 +671,10 @@
     <details class="lab" id="inspector">
       <summary>Inspect prototype · viewer, releases, state and agent contract</summary>
       <div class="toolbar">
+        <button id="open-proposal">Open proposal file (alternative)</button
+        ><button id="export-context">Download agent context</button>
+      </div>
+      <div class="toolbar">
         <label
           >Simulated release
           <select id="release">
@@ -620,7 +713,7 @@
         <pre id="contract-state"></pre>
       </details>
     </details>
-    <div id="variant-bar" aria-label="Prototype designs">
+    <div id="variant-bar" aria-label="Example requests" hidden>
       <button id="previous-variant" aria-label="Previous design">←</button>
       <label
         >Preview
@@ -651,6 +744,28 @@
         </div>
       </details></template
     >
+    <dialog id="customize-dialog" aria-labelledby="customize-title">
+      <h2 id="customize-title">Make Patchy fit the way you work</h2>
+      <p>
+        Tell your own agent what to change. It gets your current design and available components,
+        and returns a link to a proposed workspace. Try it before you apply it.
+      </p>
+      <label for="design-request">What would you like?</label>
+      <textarea
+        id="design-request"
+        placeholder="Move navigation across the top. Put the tools I own first, with customer notes beside them…"
+      ></textarea>
+      <p class="muted">
+        Use this chat or another agent you already work with. This prototype does not run an AI
+        service. Data, access and actions are fictional; only this browser saves your design.
+      </p>
+      <div class="toolbar">
+        <button id="copy-handoff" class="primary">Copy request and context</button>
+        <button id="download-handoff">Download for your agent</button
+        ><button id="close-customize">Back to workspace</button>
+      </div>
+      <p id="handoff-status" role="status"></p>
+    </dialog>
     <dialog id="proposal-dialog" aria-labelledby="proposal-title">
       <h2 id="proposal-title">Open agent proposal</h2>
       <p>
@@ -753,7 +868,17 @@
       function validateDesign(design) {
         keys(
           design,
-          ["navigation", "search", "catalog", "settings", "groups", "density", "featuredGroup"],
+          [
+            "navigation",
+            "search",
+            "catalog",
+            "settings",
+            "groups",
+            "density",
+            "featuredGroup",
+            "workspace",
+            "theme"
+          ],
           ["navigation", "search", "catalog", "settings", "groups"]
         );
         if (design.density !== undefined && !["comfortable", "compact"].includes(design.density))
@@ -804,10 +929,82 @@
             if (
               !Object.keys(group.rule).length ||
               Object.entries(group.rule).some(
-                ([key, value]) => !catalog.some((patch) => patch[key] === value)
+                ([key, value]) =>
+                  !(key === "owner" && value === "$viewer") &&
+                  !catalog.some((patch) => patch[key] === value)
               )
             )
-              throw Error("Rules match a catalog owner, kind, or both.");
+              throw Error("Rules match a catalog owner (or $viewer), kind, or both.");
+          }
+        }
+        if (design.workspace !== undefined) {
+          const workspace = design.workspace;
+          keys(workspace, ["title", "columns", "sections"]);
+          if (
+            typeof workspace.title !== "string" ||
+            !workspace.title.trim() ||
+            workspace.title.length > 80 ||
+            ![1, 2, 3].includes(workspace.columns)
+          )
+            throw Error("Workspace needs a title and 1–3 columns.");
+          if (
+            !Array.isArray(workspace.sections) ||
+            !workspace.sections.length ||
+            workspace.sections.length > 10
+          )
+            throw Error("Use 1–10 workspace sections.");
+          const sectionIds = new Set();
+          for (const section of workspace.sections) {
+            keys(
+              section,
+              ["id", "title", "source", "group", "presentation", "span"],
+              ["id", "title", "source", "presentation", "span"]
+            );
+            if (
+              typeof section.id !== "string" ||
+              !/^[a-z][a-z0-9-]{0,49}$/.test(section.id) ||
+              sectionIds.has(section.id)
+            )
+              throw Error("Section ids must be unique lowercase slugs.");
+            sectionIds.add(section.id);
+            if (
+              typeof section.title !== "string" ||
+              !section.title.trim() ||
+              section.title.length > 80 ||
+              !["all", "Tool", "Page", "group"].includes(section.source) ||
+              !["rows", "tiles", "compact"].includes(section.presentation) ||
+              !Number.isInteger(section.span) ||
+              section.span < 1 ||
+              section.span > workspace.columns
+            )
+              throw Error("Unsupported section configuration.");
+            if (
+              section.source === "group"
+                ? !design.groups.some((g) => g.name === section.group)
+                : section.group !== undefined
+            )
+              throw Error("Only group sections name an existing group.");
+          }
+          if (!workspace.sections.some((section) => section.source === "all"))
+            throw Error("Keep an all-patches section so the full catalog remains reachable.");
+        }
+        if (design.theme !== undefined) {
+          keys(
+            design.theme,
+            ["paper", "surface", "ink", "muted", "border", "selected", "accent", "font", "radius"],
+            []
+          );
+          for (const [key, value] of Object.entries(design.theme)) {
+            if (
+              key === "font"
+                ? !["sans", "serif", "mono"].includes(value)
+                : key === "radius"
+                  ? !Number.isInteger(value) || value < 0 || value > 24
+                  : typeof value !== "string" || !/^#[0-9a-f]{6}$/i.test(value)
+            )
+              throw Error(
+                "Theme uses six-digit hex colors, sans/serif/mono font, and radius 0–24."
+              );
           }
         }
         return clone(design);
@@ -859,10 +1056,31 @@
               contains: ["trigger", "menu", "open state", "focus behavior"]
             }
           },
+          workspace: {
+            optional: true,
+            title: "Personal heading",
+            columns: "1–3; one column on narrow screens",
+            sections:
+              "1–10 ordered { id: unique lowercase slug, title, source: all|Tool|Page|group, group: existing group name only for group source, presentation: rows|tiles|compact, span: 1..columns }. At least one source: all is mandatory. All sections share search, fixture access and maintained row actions. When present, sections replace the legacy catalog/featuredGroup arrangement.",
+            example: {
+              title: "My workspace",
+              columns: 1,
+              sections: [
+                { id: "all", title: "All patches", source: "all", presentation: "rows", span: 1 }
+              ]
+            }
+          },
+          theme: {
+            optional: true,
+            colors: "paper, surface, ink, muted, border, selected, accent: six-digit hex",
+            font: ["sans", "serif", "mono"],
+            radius:
+              "integer 0–24; applies only inside customized workspace, never recovery/review controls"
+          },
           containment:
             "Only navigation may contain movable search or settings. Main holds catalog; main/header holds detached Settings. Scalar placements forbid duplicates and cycles. Recovery is outside the design.",
           groups:
-            "Preserve existing groups unless requested. Each has name and patchIds OR rule matching owner/kind. All remains available.",
+            "Preserve existing groups unless requested. Each has name and patchIds OR rule matching owner/kind. owner: $viewer means the current fixture person. All remains available.",
           proposal: {
             id: "nonempty string",
             revision: "positive integer",
@@ -912,7 +1130,7 @@
           );
         return { ...clone(proposal), design };
       }
-      function results(design, groupName, query, kind) {
+      function results(design, groupName, query, kind, viewerId = "alex") {
         const group = design.groups.find((group) => group.name === groupName);
         const text = query.trim().toLowerCase();
         return catalog
@@ -921,7 +1139,11 @@
               (!group ||
                 (group.patchIds
                   ? group.patchIds.includes(patch.id)
-                  : Object.entries(group.rule).every(([key, value]) => patch[key] === value))) &&
+                  : Object.entries(group.rule).every(([key, value]) =>
+                      key === "owner" && value === "$viewer"
+                        ? patch.ownerId === viewerId
+                        : patch[key] === value
+                    ))) &&
               [patch.title, patch.description, patch.owner].some((value) =>
                 value.toLowerCase().includes(text)
               ) &&
@@ -1000,7 +1222,7 @@
       function closeDialog(id) {
         byId(id).close();
       }
-      for (const id of ["patch-dialog", "proposal-dialog"])
+      for (const id of ["patch-dialog", "proposal-dialog", "customize-dialog"])
         byId(id).addEventListener("close", () => {
           if (dialogOrigin?.isConnected) dialogOrigin.focus();
           else byId("heading").focus();
@@ -1010,10 +1232,10 @@
         const openMenus = new Set(
           Array.from(byId("rows").querySelectorAll("details[open]")).map((item) => item.id)
         );
-        const patches = results(design, groupName, byId("query").value, byId("kind").value);
+        const patches = results(design, groupName, byId("query").value, byId("kind").value, viewer);
         const content = [];
         const kinds = design.catalog !== "tabs" ? ["Tool", "Page"] : [byId("kind").value || "All"];
-        const sections = kinds.map((kind) => ({
+        let sections = kinds.map((kind) => ({
           key: kind,
           title: kind === "All" ? "Full catalog" : kind + "s",
           rows: kind === "All" ? patches : patches.filter((p) => p.kind === kind)
@@ -1022,14 +1244,44 @@
           sections.unshift({
             key: "featured",
             title: design.featuredGroup,
-            rows: results(design, design.featuredGroup, byId("query").value, byId("kind").value)
+            rows: results(
+              design,
+              design.featuredGroup,
+              byId("query").value,
+              byId("kind").value,
+              viewer
+            )
           });
-        for (const { key: sectionKey, title: sectionTitle, rows } of sections) {
+        if (design.workspace)
+          sections = design.workspace.sections.map((section) => ({
+            key: section.id,
+            title: section.title,
+            presentation: section.presentation,
+            span: section.span,
+            rows: results(
+              design,
+              section.source === "group" ? section.group : groupName,
+              byId("query").value,
+              byId("kind").value,
+              viewer
+            ).filter(
+              (patch) => !["Tool", "Page"].includes(section.source) || patch.kind === section.source
+            )
+          }));
+        for (const {
+          key: sectionKey,
+          title: sectionTitle,
+          rows,
+          presentation = "rows",
+          span = 1
+        } of sections) {
           const section = node("section", undefined, {
             "aria-label": sectionTitle,
-            "data-section": sectionKey
+            "data-section": sectionKey,
+            "data-presentation": presentation
           });
-          if (design.catalog !== "tabs" || design.featuredGroup)
+          if (design.workspace) section.style.gridColumn = "span " + span;
+          if (design.workspace || design.catalog !== "tabs" || design.featuredGroup)
             section.append(node("h2", sectionTitle + " · " + rows.length));
           const card = node("div", undefined, { class: "card" });
           for (const patch of rows) {
@@ -1197,8 +1449,46 @@
         const effective = effectiveDesign(draft ? draft.design : saved.design, release);
         const design = effective.design;
         byId("frame").dataset.nav = design.navigation;
-        byId("frame").dataset.density = design.density || "comfortable";
+        byId("frame").dataset.density = design.workspace
+          ? "comfortable"
+          : design.density || "comfortable";
         byId("rows").dataset.mode = design.catalog;
+        byId("rows").dataset.composed = String(Boolean(design.workspace));
+        byId("rows").style.setProperty("--section-columns", design.workspace?.columns || 1);
+        byId("frame").dataset.composed = String(Boolean(design.workspace || design.theme));
+        for (const key of [
+          "paper",
+          "surface",
+          "ink",
+          "muted",
+          "border",
+          "selected",
+          "blue",
+          "personal-font",
+          "personal-radius"
+        ])
+          byId("frame").style.removeProperty("--" + key);
+        for (const [key, value] of Object.entries(design.theme || {})) {
+          const property =
+            key === "accent"
+              ? "blue"
+              : key === "font"
+                ? "personal-font"
+                : key === "radius"
+                  ? "personal-radius"
+                  : key;
+          const cssValue =
+            key === "font"
+              ? {
+                  sans: "system-ui, sans-serif",
+                  serif: "Georgia, serif",
+                  mono: "ui-monospace, monospace"
+                }[value]
+              : key === "radius"
+                ? value + "px"
+                : value;
+          byId("frame").style.setProperty("--" + property, cssValue);
+        }
         byId("variant").value = draft && variants[draft.id] ? draft.id : "";
         const phone = matchMedia("(max-width: 680px)").matches;
         move(byId("nav"), byId("frame"), design.navigation !== "right" || phone);
@@ -1239,7 +1529,8 @@
             return item;
           })
         );
-        byId("heading").textContent = place;
+        byId("heading").textContent =
+          place === "All patches" && design.workspace ? design.workspace.title : place;
         byId("catalog").hidden = place !== "All patches";
         byId("place-note").hidden = place === "All patches";
         if (!design.groups.some((group) => group.name === groupName)) groupName = "All";
@@ -1277,6 +1568,14 @@
             return item;
           })
         );
+        byId("review-bar").hidden = !draft;
+        byId("review-label").textContent = draft
+          ? "Reviewing “" +
+            draft.id +
+            "” · revision " +
+            draft.revision +
+            " · saved workspace unchanged"
+          : "";
         byId("apply").disabled = !draft;
         byId("apply").textContent = draft
           ? "Apply " + draft.id + " r" + draft.revision
@@ -1374,77 +1673,274 @@
           prototype: true,
           company: "Northstar",
           viewer,
-          saved,
+          saved: clone(saved),
+          preview: draft ? clone(draft) : null,
+          currentDesign: clone(
+            effectiveDesign(draft ? draft.design : saved.design, release).design
+          ),
           effective: effectiveDesign(saved.design, release),
+          request: byId("design-request").value,
+          instructions:
+            "Author a separate proposal from currentDesign, preserving unrelated choices. Use saved.revision for baseRevision and contract.version for contractVersion. Increment preview.revision when revising. Do not select a preset by name or edit product source. Return a review link using preview.py with this context and your proposal. Only the person applies the reviewed design. Explain unsupported requests.",
+          reviewLink: {
+            baseUrl: location.href.split("#")[0].split("?")[0],
+            fragment:
+              "proposal=" + "encodeURIComponent(JSON.stringify({ company, viewer, proposal }))",
+            helper:
+              "python3 packages/portal/prototypes/personal-layout/preview.py --context context.json proposal.json"
+          },
           contract: contract(release),
           catalog,
           access:
             "All fixture patches can open and pin. Only ownerId === viewer can share/manage. Simulated only."
         };
       }
-      // Prepared proposals share the catalog implementation; only composition data differs.
+      // Example proposal DATA, using exactly the same authoring contract as any agent.
       const variants = {
         standard: {
           name: "Standard",
           request: "Standard Patchy",
-          change: (d) => {
-            delete d.featuredGroup;
-            delete d.density;
-            Object.assign(d, clone(standard));
+          design: {
+            navigation: "left",
+            search: "navigation",
+            catalog: "tabs",
+            settings: {
+              placement: "navigation",
+              menu: "standard"
+            },
+            groups: []
           }
         },
         compact: {
           name: "Compact workspace",
           request:
             "Put navigation across the top, keep Settings there, and make the patch list compact with search above it.",
-          change: (d) => {
-            d.navigation = "top";
-            d.search = "main";
-            d.catalog = "tabs";
-            d.density = "compact";
-            d.settings.placement = "navigation";
-            delete d.featuredGroup;
+          design: {
+            navigation: "top",
+            search: "main",
+            catalog: "tabs",
+            settings: {
+              placement: "navigation",
+              menu: "standard"
+            },
+            groups: [],
+            density: "comfortable",
+            workspace: {
+              title: "All patches",
+              columns: 1,
+              sections: [
+                {
+                  id: "catalog",
+                  title: "Your patch index",
+                  source: "all",
+                  presentation: "compact",
+                  span: 1
+                }
+              ]
+            },
+            theme: {
+              paper: "#f4f5f6",
+              surface: "#ffffff",
+              ink: "#182028",
+              muted: "#555e66",
+              border: "#d5d9dd",
+              selected: "#dde6ed",
+              accent: "#1458a0",
+              font: "mono",
+              radius: 2
+            }
           }
         },
         split: {
           name: "Split workspace",
           request:
             "Put Tools and Pages beside each other, with search near the heading and Settings in the header.",
-          change: (d) => {
-            d.navigation = "left";
-            d.search = "main";
-            d.catalog = "split";
-            d.density = "comfortable";
-            d.settings.placement = "header";
-            delete d.featuredGroup;
+          design: {
+            navigation: "left",
+            search: "main",
+            catalog: "tabs",
+            settings: {
+              placement: "header",
+              menu: "standard"
+            },
+            groups: [],
+            workspace: {
+              title: "Tools & Pages",
+              columns: 2,
+              sections: [
+                {
+                  id: "tools",
+                  title: "Tools",
+                  source: "Tool",
+                  presentation: "tiles",
+                  span: 1
+                },
+                {
+                  id: "pages",
+                  title: "Pages",
+                  source: "Page",
+                  presentation: "rows",
+                  span: 1
+                },
+                {
+                  id: "catalog",
+                  title: "Full catalog",
+                  source: "all",
+                  presentation: "compact",
+                  span: 2
+                }
+              ]
+            },
+            theme: {
+              paper: "#edf2fa",
+              surface: "#ffffff",
+              ink: "#182d54",
+              muted: "#4e6381",
+              border: "#c3cfe0",
+              selected: "#d6e5fc",
+              accent: "#234fa0",
+              font: "sans",
+              radius: 14
+            }
           }
         },
         daily: {
           name: "Daily work",
           request:
             "Put Invoice follow-up and Field notes together at the top as Daily work, with the full catalog underneath. Keep Settings and search easy to find.",
-          change: (d) => {
-            d.navigation = "right";
-            d.search = "main";
-            d.catalog = "tabs";
-            d.density = "comfortable";
-            d.settings.placement = "header";
-            d.groups = d.groups.filter((g) => g.name !== "Daily work");
-            d.groups.push({ name: "Daily work", patchIds: ["invoice-follow-up", "field-notes"] });
-            d.featuredGroup = "Daily work";
+          design: {
+            navigation: "right",
+            search: "main",
+            catalog: "tabs",
+            settings: {
+              placement: "header",
+              menu: "standard"
+            },
+            groups: [
+              {
+                name: "Daily work",
+                patchIds: ["invoice-follow-up", "field-notes"]
+              },
+              {
+                name: "My tools",
+                rule: {
+                  owner: "Alex",
+                  kind: "Tool"
+                }
+              }
+            ],
+            workspace: {
+              title: "A good day at Northstar",
+              columns: 3,
+              sections: [
+                {
+                  id: "daily",
+                  title: "Daily work",
+                  source: "group",
+                  group: "Daily work",
+                  presentation: "tiles",
+                  span: 2
+                },
+                {
+                  id: "mine",
+                  title: "My tools",
+                  source: "group",
+                  group: "My tools",
+                  presentation: "compact",
+                  span: 1
+                },
+                {
+                  id: "catalog",
+                  title: "Full catalog",
+                  source: "all",
+                  presentation: "rows",
+                  span: 3
+                }
+              ]
+            },
+            theme: {
+              paper: "#fff3df",
+              surface: "#fffdf8",
+              ink: "#49321d",
+              muted: "#795e40",
+              border: "#dfc9aa",
+              selected: "#f3d69a",
+              accent: "#82502c",
+              font: "serif",
+              radius: 18
+            }
           }
         }
       };
       function clearVariant() {
         const url = new URL(location);
         url.searchParams.delete("variant");
+        url.hash = "";
         history.replaceState(null, "", url);
       }
+      function showExamples(show) {
+        byId("variant-bar").hidden = !show;
+        byId("toggle-examples").setAttribute("aria-expanded", String(show));
+        document.body.dataset.examples = String(show);
+      }
+      byId("toggle-examples").onclick = () => showExamples(byId("variant-bar").hidden);
+      byId("customize").onclick = () => {
+        dialogOrigin = byId("customize");
+        byId("handoff-status").textContent = draft
+          ? "Your agent will get the proposal you are reviewing as well as your saved workspace."
+          : "Your agent will get your current saved workspace.";
+        byId("customize-dialog").showModal();
+      };
+      byId("close-customize").onclick = () => closeDialog("customize-dialog");
+      byId("download-handoff").onclick = () => download("patchy-design-context.json", context());
+      byId("copy-handoff").onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(
+            "Redesign my personal Patchy workspace. Read the request, currentDesign, component contract and reviewLink below. Preserve unrelated choices and return a review link.\n\n" +
+              JSON.stringify(context(), null, 2)
+          );
+          byId("handoff-status").textContent =
+            "Copied. Paste into your agent, then open the review link it returns. To revise, copy fresh context from the preview.";
+        } catch {
+          byId("handoff-status").textContent =
+            "Clipboard unavailable. Download the context and give that file to your agent.";
+        }
+      };
+      function openReviewLink() {
+        const raw = new URLSearchParams(location.hash.slice(1)).get("proposal");
+        if (!raw) return;
+        try {
+          const review = JSON.parse(raw);
+          if (review.company !== "Northstar" || review.viewer !== viewer)
+            throw Error(
+              "Proposal belongs to a different fixture viewer/company. Switch to that viewer before opening its review link."
+            );
+          const reviewUrl = location.href;
+          preview(review.proposal);
+          history.replaceState(null, "", reviewUrl);
+        } catch (error) {
+          announce("Could not preview design: " + error.message);
+        }
+      }
+      window.addEventListener("hashchange", openReviewLink);
       function chooseVariant(key) {
         if (!variants[key]) return;
+        showExamples(true);
         byId("kind").value = "";
         groupName = "All";
-        propose(variants[key].change, key);
+        propose((design) => {
+          const example = clone(variants[key].design);
+          // Retain unrelated groups when trying another request. Standard is an explicit reset preview.
+          if (key !== "standard")
+            example.groups = [
+              ...design.groups.filter(
+                (group) => !example.groups.some((next) => next.name === group.name)
+              ),
+              ...example.groups
+            ];
+          for (const field of Object.keys(design)) delete design[field];
+          Object.assign(design, example);
+        }, key);
         const url = new URL(location);
         url.searchParams.set("variant", key);
         history.replaceState(null, "", url);
@@ -1521,7 +2017,7 @@
                   d.settings.placement = "header";
                   d.groups = [
                     { name: "Daily work", patchIds: ["invoice-follow-up", "renewal-calendar"] },
-                    { name: "My tools", rule: { owner: "Alex", kind: "Tool" } }
+                    { name: "My tools", rule: { owner: "$viewer", kind: "Tool" } }
                   ];
                 })
             ],
@@ -1698,6 +2194,11 @@
       byId("release").onchange = (event) => changeRelease(Number(event.target.value));
       byId("viewer").onchange = (event) => {
         viewer = event.target.value;
+        try {
+          localStorage.setItem(storagePrefix + "viewer", viewer);
+        } catch {
+          /* Session fixture remains usable. */
+        }
         clearVariant();
         groupName = "All";
         place = "All patches";
@@ -1772,12 +2273,20 @@
       } catch {
         /* Recovery remains usable without storage. */
       }
+      try {
+        viewer = localStorage.getItem(storagePrefix + "viewer") === "maya" ? "maya" : "alex";
+      } catch {
+        /* Alex fixture is the default. */
+      }
+      byId("viewer").value = viewer;
       byId("release").value = String(release);
       load();
       showScenario();
-      render("Choose a design below to preview, or use your saved workspace.");
+      showExamples(false);
+      render("Your workspace · fictional data and actions. Ask your agent to make it yours.");
       const initialVariant = new URL(location).searchParams.get("variant");
       if (variants[initialVariant]) chooseVariant(initialVariant);
+      openReviewLink();
     </script>
   </body>
 </html>

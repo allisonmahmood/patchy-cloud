@@ -1,0 +1,63 @@
+{
+  "id": "reading-desk",
+  "revision": 1,
+  "contractVersion": 1,
+  "baseRevision": 0,
+  "design": {
+    "navigation": "top",
+    "search": "main",
+    "catalog": "tabs",
+    "settings": {
+      "placement": "header",
+      "menu": "standard"
+    },
+    "groups": [
+      {
+        "name": "Mine",
+        "rule": {
+          "owner": "Alex",
+          "kind": "Tool"
+        }
+      }
+    ],
+    "workspace": {
+      "title": "My reading desk",
+      "columns": 2,
+      "sections": [
+        {
+          "id": "owned",
+          "title": "Tools I own",
+          "source": "group",
+          "group": "Mine",
+          "presentation": "tiles",
+          "span": 1
+        },
+        {
+          "id": "reading",
+          "title": "Reading room",
+          "source": "Page",
+          "presentation": "rows",
+          "span": 1
+        },
+        {
+          "id": "everything",
+          "title": "Every patch",
+          "source": "all",
+          "presentation": "compact",
+          "span": 2
+        }
+      ]
+    },
+    "theme": {
+      "paper": "#eaf2ee",
+      "surface": "#ffffff",
+      "ink": "#183c32",
+      "muted": "#416859",
+      "border": "#b8cfc3",
+      "selected": "#d5e9dc",
+      "accent": "#12593f",
+      "font": "serif",
+      "radius": 16
+    }
+  }
+}

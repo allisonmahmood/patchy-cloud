@@ -1,0 +1,41 @@
+{
+  "id": "compact",
+  "revision": 1,
+  "contractVersion": 1,
+  "baseRevision": 0,
+  "design": {
+    "navigation": "top",
+    "search": "main",
+    "catalog": "tabs",
+    "settings": {
+      "placement": "navigation",
+      "menu": "standard"
+    },
+    "groups": [],
+    "density": "comfortable",
+    "workspace": {
+      "title": "All patches",
+      "columns": 1,
+      "sections": [
+        {
+          "id": "catalog",
+          "title": "Your patch index",
+          "source": "all",
+          "presentation": "compact",
+          "span": 1
+        }
+      ]
+    },
+    "theme": {
+      "paper": "#f4f5f6",
+      "surface": "#ffffff",
+      "ink": "#182028",
+      "muted": "#555e66",
+      "border": "#d5d9dd",
+      "selected": "#dde6ed",
+      "accent": "#1458a0",
+      "font": "mono",
+      "radius": 2
+    }
+  }
+}

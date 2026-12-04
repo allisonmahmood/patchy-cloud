@@ -1,0 +1,16 @@
+{
+  "id": "standard",
+  "revision": 1,
+  "contractVersion": 1,
+  "baseRevision": 0,
+  "design": {
+    "navigation": "left",
+    "search": "navigation",
+    "catalog": "tabs",
+    "settings": {
+      "placement": "navigation",
+      "menu": "standard"
+    },
+    "groups": []
+  }
+}
