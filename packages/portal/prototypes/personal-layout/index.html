@@ -416,8 +416,15 @@
           padding: 20px 16px;
         }
       }
+      /* Reserve an evaluator-only footer so the floating switcher never covers actions. */
+      html {
+        height: 100%;
+        overflow: hidden;
+      }
       body {
-        padding-bottom: 110px;
+        height: calc(100dvh - 88px);
+        overflow-y: auto;
+        padding-bottom: 24px;
       }
       .try-this {
         padding: 12px clamp(16px, 4vw, 48px);
