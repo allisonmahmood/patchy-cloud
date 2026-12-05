@@ -10,9 +10,11 @@
  *
  * What the deployment allows, who signs people in, where mailboxes are reached, and where model
  * calls go are the entrypoint's: `start.ts` brings Patchy Cloud's deployment, Clerk, production's
- * network and each model provider's address; `development.ts` brings development's deployment
- * with production's networks; and the dev runner's entrypoint development's deployment, its
- * loopback mailboxes and its fake provider. Nothing a host reads chooses between them.
+ * network and each model provider's address; `selfhost.ts` the self-hosted deployment with
+ * production's networks, and settings and a database check of its own; `development.ts`
+ * development's deployment with production's networks; and the dev runner's entrypoint
+ * development's deployment, its loopback mailboxes and its fake provider. Nothing a host reads
+ * chooses between them.
  */
 // @effect-diagnostics nodeBuiltinImport:off -- the Node server is Node's to create.
 import { createServer } from "node:http";
@@ -63,12 +65,18 @@ export const personasOrClerk = Layer.unwrap(
   )
 );
 
-/** What an entrypoint brings to the server. */
-export interface Entry<E, F, G> {
+/** What an entrypoint brings to the server. Only the self-hosted one brings the optional parts. */
+export interface Entry<E, F, G, H = never, I = never> {
   readonly deployment: Layer.Layer<Deployment.Deployment>;
   readonly signIn: Layer.Layer<Server.SignIn, G, Cryptography.Cryptography | Deployment.Deployment>;
+  /** The routes who signs people in serves, beside the app's own. */
+  readonly signInPages?: Server.SignInPages;
   readonly mail: Layer.Layer<Server.MailNetwork, E>;
   readonly models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>;
+  /** A config provider over the environment's, for settings the entrypoint fills in itself. */
+  readonly settings?: Layer.Layer<never, H>;
+  /** What the entrypoint checks of the platform database once settings pass, before serving. */
+  readonly checkDatabase?: Effect.Effect<void, I>;
 }
 
 /** The line the packed-CLI e2e and the dev runner wait for, exactly as written. */
@@ -84,6 +92,7 @@ const httpServer = Layer.unwrap(
 );
 
 const server = <E, F>(
+  signInPages: Server.SignInPages,
   mail: Layer.Layer<Server.MailNetwork, E>,
   models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>
 ) =>
@@ -111,17 +120,18 @@ const server = <E, F>(
       yield* announce;
     })
   ).pipe(
-    Layer.provideMerge(Server.layer),
+    Layer.provideMerge(Server.layerWith(signInPages)),
     Layer.provide([Sql.layer, ClientDocumentNetwork.layer, mail, models]),
     Layer.provide(httpServer)
   );
 
 /**
- * Checks required settings and builds who signs people in before acquiring Postgres, so an
- * unreachable database cannot hide a missing Clerk key (or personas secret) or public origin
- * behind a connection error, then runs the server until a signal.
+ * Fills in the entrypoint's settings, checks required settings and builds who signs people in
+ * before acquiring Postgres, so an unreachable database cannot hide a missing Clerk key (or
+ * personas secret) or public origin behind a connection error. Then the entrypoint checks the
+ * database, if it does, and the server runs until a signal.
  */
-export const launch = <E, F, G>(entry: Entry<E, F, G>) =>
+export const launch = <E, F, G, H, I>(entry: Entry<E, F, G, H, I>) =>
   NodeRuntime.runMain(
     Effect.gen(function* () {
       yield* Config.all([
@@ -140,12 +150,18 @@ export const launch = <E, F, G>(entry: Entry<E, F, G>) =>
       // Where the deployment requires it, patch bytes go to Neon Object Storage, never to a disk
       // the next deploy discards.
       if ((yield* Deployment.Deployment).requiresObjectStorage) yield* S3ContentStore.config;
+      if (entry.checkDatabase !== undefined) yield* entry.checkDatabase;
       return yield* Layer.launch(
-        server(entry.mail, entry.models).pipe(Layer.provide(Layer.succeedContext(signIn)))
+        server(entry.signInPages ?? Layer.empty, entry.mail, entry.models).pipe(
+          Layer.provide(Layer.succeedContext(signIn))
+        )
       );
     }).pipe(
       Effect.scoped,
       // The one crypto layer, for sign-in, the server and signing a model provider's requests.
-      Effect.provide(Layer.merge(entry.deployment, NodeCryptography.layer))
+      Effect.provide(Layer.merge(entry.deployment, NodeCryptography.layer)),
+      // Outermost, so every setting read above and in the server reads through it.
+      (program) =>
+        entry.settings === undefined ? program : Effect.provide(program, entry.settings)
     )
   );

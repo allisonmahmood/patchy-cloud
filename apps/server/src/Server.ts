@@ -8,7 +8,8 @@
  * Needs a `SqlClient`, an `HttpServer`, the deployment, who signs people in,
  * the client document network and the mail network from whoever launches it:
  * `start.ts` brings Postgres from `DATABASE_URL`, a Node server on `PORT`,
- * Patchy Cloud's deployment, Clerk and production's networks; the dev runner
+ * Patchy Cloud's deployment, Clerk and production's networks; `selfhost.ts`
+ * the self-hosted deployment, with sign-in pages of its own; the dev runner
  * the same as development, with its loopback mailboxes; a test brings a fresh
  * database, `NodeHttpServer.layerTest`, development unless it says otherwise
  * and, when it connects agents, fixture documents.
@@ -550,48 +551,61 @@ const landing = HttpRouter.use((router) =>
   })
 );
 
+/** Routes an entrypoint brings with who signs people in, such as the page its Sign in leads to. */
+export type SignInPages = Layer.Layer<never, never, HttpRouter.HttpRouter>;
+
 /**
  * The routes and middleware as one router application. Request events wrap
  * every route from outside, so a route's own middleware runs inside its event.
  */
-const app = Layer.mergeAll(
+const app = (signInPages: SignInPages) =>
   Layer.mergeAll(
-    api,
-    SdkApi.tarballLayer,
-    FrontDoor.layer.pipe(Layer.provide(SetupPickup.layer)),
-    Pages.layer,
-    PortalPages.layer,
-    Fonts.layer,
-    landing,
-    Moved.routes,
-    AuthPages.layer,
-    DemoLink.routes(Pages.notFound),
-    BetaLinkPages.routes(Pages.notFound),
-    OAuthMetadata.layer,
-    OAuthEndpoints.layer,
-    Door.layer,
-    Layer.unwrap(
-      // The persona picker and the `/~ui` gallery exist only where personas sign people in.
-      Effect.map(DevPersonas.enabled, (personas) =>
-        personas ? Layer.mergeAll(DevPersonas.routes, Gallery.layer) : Layer.empty
-      )
-    ),
-    ConnectionPages.layer,
-    ConnectionPages.modelsRoutes(Pages.notFound)
-  ).pipe(Layer.provide(RequestEvents.layer)),
-  middleware
-);
+    Layer.mergeAll(
+      api,
+      SdkApi.tarballLayer,
+      FrontDoor.layer.pipe(Layer.provide(SetupPickup.layer)),
+      Pages.layer,
+      PortalPages.layer,
+      Fonts.layer,
+      landing,
+      Moved.routes,
+      AuthPages.layer,
+      DemoLink.routes(Pages.notFound),
+      BetaLinkPages.routes(Pages.notFound),
+      OAuthMetadata.layer,
+      OAuthEndpoints.layer,
+      Door.layer,
+      Layer.unwrap(
+        // The persona picker and the `/~ui` gallery exist only where personas sign people in.
+        Effect.map(DevPersonas.enabled, (personas) =>
+          personas ? Layer.mergeAll(DevPersonas.routes, Gallery.layer) : Layer.empty
+        )
+      ),
+      ConnectionPages.layer,
+      ConnectionPages.modelsRoutes(Pages.notFound),
+      signInPages
+    ).pipe(Layer.provide(RequestEvents.layer)),
+    middleware
+  );
 
 /**
- * The server: serving the app, sweeping, and closing both with the scope. Its runtime and guest
- * grants are the ones a test drives besides the socket.
+ * The server: serving the app, with the entrypoint's sign-in pages beside its own, sweeping, and
+ * closing both with the scope. Its runtime and guest grants are the ones a test drives besides the
+ * socket.
  */
-export const layer = Layer.mergeAll(
-  HttpRouter.serve(app, { disableLogger: true, disableListenLog: true }).pipe(
-    Layer.provide([ownedPatches, companyGuests, teamReach, PortalPages.navigation])
-  ),
-  sweeper,
-  Layer.effectContext(
-    Effect.context<Runtime.Runtime | RuntimeStream.RuntimeStream | GuestGrants.GuestGrants>()
-  )
-).pipe(Layer.provide(services));
+export const layerWith = (signInPages: SignInPages) =>
+  Layer.mergeAll(
+    HttpRouter.serve(app(signInPages), { disableLogger: true, disableListenLog: true }).pipe(
+      Layer.provide([ownedPatches, companyGuests, teamReach, PortalPages.navigation])
+    ),
+    sweeper,
+    Layer.effectContext(
+      Effect.context<Runtime.Runtime | RuntimeStream.RuntimeStream | GuestGrants.GuestGrants>()
+    )
+  ).pipe(Layer.provide(services));
+
+/**
+ * The server with no sign-in pages from its entrypoint: Clerk's are on its own site, and the
+ * personas' come with the app.
+ */
+export const layer = layerWith(Layer.empty);
