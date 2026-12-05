@@ -1,0 +1,50 @@
+# One company's Patchy and its Postgres, from the self-hosted image. Before the first start, write
+# a generated Postgres password into .env beside this file; compose refuses to start without one:
+#
+#   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
+#   docker compose up -d
+#
+# Patchy answers on http://127.0.0.1:8470 (PATCHY_PORT, PATCHY_BIND_ADDRESS). Put HTTPS in front
+# with a proxy of your own and set PATCHY_PUBLIC_BASE_URL to the address people use.
+name: patchy
+
+services:
+  postgres:
+    # Postgres 17 or newer: tier 2 mutations set `transaction_timeout`, which 16 lacks.
+    image: postgres:18
+    environment:
+      POSTGRES_USER: patchy
+      POSTGRES_DB: patchy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Write a generated POSTGRES_PASSWORD into .env first}
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: on a new volume the image first runs a setup server on its socket only, then
+      # restarts it. A socket check passes during that, and Patchy would start and be refused.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "patchy", "-d", "patchy"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+
+  patchy:
+    image: ${PATCHY_IMAGE:-patchy-self-hosted:local}
+    # An init process as PID 1 reaps the server's workerd children and forwards signals.
+    init: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      # The password goes into a URL, so it must need no escaping, as hex doesn't.
+      DATABASE_URL: postgres://patchy:${POSTGRES_PASSWORD:?Write a generated POSTGRES_PASSWORD into .env first}@postgres:5432/patchy
+      PATCHY_PUBLIC_BASE_URL: ${PATCHY_PUBLIC_BASE_URL:-http://127.0.0.1:${PATCHY_PORT:-8470}}
+    ports:
+      - "${PATCHY_BIND_ADDRESS:-127.0.0.1}:${PATCHY_PORT:-8470}:3000"
+    volumes:
+      # Patch files and the instance's secrets. Back it up with both databases, the server stopped.
+      - data:/data
+    restart: unless-stopped
+
+volumes:
+  postgres:
+  data:

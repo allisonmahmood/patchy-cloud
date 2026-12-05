@@ -70,3 +70,42 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  # A self-hosted instance's image, started as a person starts it: the compose file on new
+  # volumes with only a generated Postgres password. scripts/self-hosted-smoke.mjs.
+  self-hosted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: package.json
+      - name: Read the image-builder Node
+        run: bash scripts/image-builder-node.sh >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.IMAGE_NODE }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned crane
+        env:
+          CRANE_VERSION: v0.22.1
+          CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+        run: |
+          mkdir -p "$RUNNER_TEMP/crane-bin"
+          curl --fail --location --silent --show-error \
+            "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz" \
+            --output "$RUNNER_TEMP/crane.tar.gz"
+          echo "$CRANE_SHA256  $RUNNER_TEMP/crane.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/crane.tar.gz" -C "$RUNNER_TEMP/crane-bin" crane
+          echo "$RUNNER_TEMP/crane-bin" >> "$GITHUB_PATH"
+      # Never with the display font, which a self-hosted image doesn't carry.
+      - name: Build the self-hosted image
+        run: node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:ci --output "$RUNNER_TEMP/self-hosted.tar"
+      - name: Start it from the compose file
+        run: |
+          docker load --input "$RUNNER_TEMP/self-hosted.tar"
+          node scripts/self-hosted-smoke.mjs --image patchy-self-hosted:ci
