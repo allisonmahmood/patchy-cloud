@@ -61,10 +61,12 @@ That command starts the development entrypoint. Before it touches Postgres,
 Patchy Cloud's entrypoint also refuses a `PATCHY_PUBLIC_BASE_URL` that is not
 HTTPS and a missing or incomplete [Neon Object Storage](#neon-object-storage)
 configuration, since a container's disk is gone on the next deploy
-([Deployments](#deployments)). `PATCHY_ENVIRONMENT` names the Patchy Cloud
-deployment, such as `production` or `staging`; with `PATCHY_ENVIRONMENT=production`
-the host also refuses Clerk's `pk_test_`/`sk_test_` keys. Staging and the tier 2
-spike keep development or fake keys.
+([Deployments](#deployments)). `PATCHY_ENVIRONMENT` labels a Patchy Cloud host's
+environment, such as `production` or `staging`. It chooses no deployment: both
+run Patchy Cloud's. It is read for Clerk's keys alone: with
+`PATCHY_ENVIRONMENT=production` the host also refuses Clerk's
+`pk_test_`/`sk_test_` keys. Staging and the tier 2 spike keep development or
+fake keys.
 
 `GET /healthz` always answers `{ "ok": true }`: it is the load balancer's and
 ECS's check, so a database blip does not make ECS replace every host.
