@@ -25,13 +25,14 @@ const { values } = parseArgs({
   options: {
     output: { type: "string", default: ".local/server-image.tar" },
     tag: { type: "string", default: "patchy-server:local" },
+    target: { type: "string", default: "hosted" },
     stage: { type: "string" },
     help: { type: "boolean", default: false }
   }
 });
 if (values.help) {
-  console.log(`Usage: node scripts/build-server-image.mjs [--output FILE] [--tag TAG]
-       node scripts/build-server-image.mjs --stage DIRECTORY
+  console.log(`Usage: node scripts/build-server-image.mjs [--target hosted|self-hosted] [--output FILE] [--tag TAG]
+       node scripts/build-server-image.mjs [--target hosted|self-hosted] --stage DIRECTORY
 
 Requires Linux x64, Node 24.22.3, pnpm from packageManager, GNU tar and crane v0.22.1.
 Run pnpm install --frozen-lockfile first. Builds all server source dependencies.
@@ -43,9 +44,15 @@ The display font goes in only when packages/core/fonts holds it with the digest
 packages/core/fonts/display-font.json pins, as a production deploy puts it there.
 The server runs on the Bun the root package.json pins ("bun": "runtime:<version>").
 Host: bun dist/start.js (default, user bun, uid 1000). Exec: bun dist/exec.js.
-Fleet operations, such as a deploy's promote: bun dist/fleet.js.`);
+Fleet operations, such as a deploy's promote: bun dist/fleet.js.
+--target self-hosted builds a self-hosted instance's image instead: the same runtime with
+bun dist/selfhost.js as its command and its build revision in PATCHY_DEPLOYMENT_REVISION,
+never with the display font, and with patch files under the data directory it picks.`);
   process.exit(0);
 }
+if (values.target !== "hosted" && values.target !== "self-hosted")
+  throw new Error(`--target is hosted or self-hosted, not ${values.target}.`);
+const selfHosted = values.target === "self-hosted";
 if (process.platform !== "linux" || process.arch !== "x64") {
   throw new Error("The server image recipe requires Linux x64 (the ECS X86_64 target).");
 }
@@ -100,16 +107,18 @@ const metadata = {
   bun,
   // The deploy workflow promotes with fleetCommand, so a rollback to an image on
   // another runtime promotes with that image's own.
-  hostCommand: ["bun", "dist/start.js"],
+  hostCommand: selfHosted ? ["bun", "dist/selfhost.js"] : ["bun", "dist/start.js"],
   execCommand: ["bun", "dist/exec.js"],
   fleetCommand: ["bun", "dist/fleet.js"],
-  user: "bun"
+  user: "bun",
+  // Only a self-hosted image says so, so a hosted image's record reads as it always has.
+  ...(selfHosted ? { target: "self-hosted" } : {})
 };
 const buildEnv = { ...process.env, SOURCE_DATE_EPOCH: String(epoch), TZ: "UTC", LC_ALL: "C" };
 // The display font isn't in the repo (docs/OPERATIONS.md › The display font). A production deploy
 // puts it in core's fonts/ before building; elsewhere, as in CI, it is absent and so is the face.
-// Present, it must be the pinned bytes, and pnpm's package files carry it into the image beside the
-// committed fonts.
+// Present, it must be the pinned bytes, and pnpm's package files carry it into a hosted image beside
+// the committed fonts. A self-hosted image never carries it: its pages fall back to Geist.
 const displayFont = JSON.parse(
   await readFile(path.join(root, "packages/core/fonts/display-font.json"), "utf8")
 );
@@ -174,7 +183,7 @@ async function stageRuntime(destination) {
   }
   await normalize(destination);
 
-  for (const file of ["dist/start.js", "dist/exec.js", "dist/fleet.js"])
+  for (const file of ["dist/start.js", "dist/selfhost.js", "dist/exec.js", "dist/fleet.js"])
     await access(path.join(app, file));
   const executionRoot = path.join(app, "node_modules/@patchy/execution");
   const execution = createRequire(await realpath(path.join(executionRoot, "package.json")));
@@ -198,10 +207,18 @@ async function stageRuntime(destination) {
   // The Patchy look stands in for a company with none; it never ships Patchy's logo.
   for (const file of ["look.css", "LOOK.md"])
     await access(path.join(app, "node_modules/@patchy/companies/looks/patchy", file));
-  if (displayFontBytes !== undefined) {
-    const staged = await readFile(
-      path.join(app, "node_modules/@patchy/core/fonts", displayFont.file)
-    );
+  const stagedFont = path.join(app, "node_modules/@patchy/core/fonts", displayFont.file);
+  if (selfHosted) {
+    await rm(stagedFont, { force: true });
+    if (
+      await access(stagedFont).then(
+        () => true,
+        () => false
+      )
+    )
+      throw new Error("The self-hosted runtime still holds the display font.");
+  } else if (displayFontBytes !== undefined) {
+    const staged = await readFile(stagedFont);
     if (digest(staged) !== displayFont.sha256)
       throw new Error("The staged runtime lacks the display font the checkout holds.");
   }
@@ -305,7 +322,11 @@ try {
         ...config.config.Env,
         "NODE_ENV=production",
         "PORT=3000",
-        "PATCHY_STORAGE_DIR=/data/patches"
+        // The self-hosted entrypoint keeps patch files under its data directory, and reports the
+        // build in /healthz/deep, as a Patchy Cloud host reports the one its task definition names.
+        ...(selfHosted
+          ? [`PATCHY_DEPLOYMENT_REVISION=${revision}`]
+          : ["PATCHY_STORAGE_DIR=/data/patches"])
       ],
       ExposedPorts: { "3000/tcp": {} },
       Volumes: { "/data": {} },
