@@ -31,6 +31,7 @@ import {
 } from "@patchy/runtime";
 import * as TestMemberDirectory from "../../primitives/src/test/memberDirectory.js";
 import { at, call, company, door, harness, objectAt, PRODUCTION, publish } from "./test/door.js";
+import { Deployment } from "@patchy/core";
 
 const source = `import { query, mutation, action, createGuest, t } from "patchy/server";
 const logCalls = mutation({description:"Logs calls, one row each.",args:{calls:t.array(t.text())},result:t.json(),handler:async (ctx, args) => {
@@ -107,9 +108,8 @@ it.layer(services, { excludeTestServices: true, timeout: 90_000 })(
           };
           const executor = yield* Local.make({
             companyId: acme.id,
-            callbackUrls: [listener.url],
-            environment: "test"
-          }).pipe(Effect.provide(WideEvents.layerNoop));
+            callbackUrls: [listener.url]
+          }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
           yield* executor.bind(bundle);
           /** One replica: its own invocation and door, over the shared database. */
           const replica = (address: string) =>

@@ -30,7 +30,8 @@ import cliPackage from "../packages/patchy/package.json" with { type: "json" };
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cliPackageDir = path.join(repoRoot, "packages/patchy");
-const serverEntry = path.join(repoRoot, "apps/server/dist/start.js");
+// The production build, run as development: a plain-HTTP origin, files on disk, patch code here.
+const serverEntry = path.join(repoRoot, "apps/server/dist/development.js");
 // npm is a pinned root devDependency so this test can pack bundled dependencies
 // and install the CLI tarball hermetically, without publishing it to a registry.
 const npmCliEntry = path.join(repoRoot, "node_modules/npm/bin/npm-cli.js");

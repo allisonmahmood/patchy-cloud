@@ -32,7 +32,7 @@ import { NodeCryptography } from "@patchy/core";
 
 const BASE = "http://patchy-door.localhost:29276";
 const HOST = "patchy-door.localhost:29276";
-const env = { PATCHY_PUBLIC_BASE_URL: BASE, PATCHY_DEV_PERSONAS_SECRET: "door", NODE_ENV: "test" };
+const env = { PATCHY_PUBLIC_BASE_URL: BASE, PATCHY_DEV_PERSONAS_SECRET: "door" };
 
 class Lines extends Context.Service<Lines, Queue.Queue<string>>()("test/McpDoor/Lines") {}
 
@@ -519,7 +519,7 @@ it.layer(
   );
 });
 
-it.layer(server({ ...env, NODE_ENV: "development" }), { excludeTestServices: true })(
+it.layer(server(env), { excludeTestServices: true })(
   "the door's calls on a server that runs patch code",
   (it) => {
     it.effect(

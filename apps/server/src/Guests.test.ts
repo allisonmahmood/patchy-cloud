@@ -653,293 +653,288 @@ const live = Effect.fn("GuestsTest.live")(function* (
   };
 });
 
-it.layer(layer({ NODE_ENV: "development" }), { excludeTestServices: true })(
-  "a tier 2 patch's guest",
-  (it) => {
-    it.effect(
-      "starts only the handlers marked for guests, until the grant ends",
-      () =>
-        Effect.gen(function* () {
-          const grants = yield* GuestGrants.GuestGrants;
-          const guest = yield* outsider("tailspin");
-          const created = decodeCreated(
-            yield* (yield* publish(DEV_SEED.token, {
-              html: html("Guest handlers"),
-              server: yield* handlersServer,
-              manifest: handlers
-            })).json
-          );
-          const run = (handler: string, args?: Record<string, unknown>) =>
-            handle(created, guest, handler, args);
-          yield* grants.grant({
-            patchId: created.patchId,
-            userId: guest.user.id,
-            grantedBy: DEV_SEED.userId
-          });
+it.layer(layer(), { excludeTestServices: true })("a tier 2 patch's guest", (it) => {
+  it.effect(
+    "starts only the handlers marked for guests, until the grant ends",
+    () =>
+      Effect.gen(function* () {
+        const grants = yield* GuestGrants.GuestGrants;
+        const guest = yield* outsider("tailspin");
+        const created = decodeCreated(
+          yield* (yield* publish(DEV_SEED.token, {
+            html: html("Guest handlers"),
+            server: yield* handlersServer,
+            manifest: handlers
+          })).json
+        );
+        const run = (handler: string, args?: Record<string, unknown>) =>
+          handle(created, guest, handler, args);
+        yield* grants.grant({
+          patchId: created.patchId,
+          userId: guest.user.id,
+          grantedBy: DEV_SEED.userId
+        });
 
-          // A marked mutation runs as the guest, in the patch's company.
-          const added = yield* run("notes.add", { title: "From Tailspin" });
-          assert.strictEqual(added.status, 200);
-          assert.deepInclude(added.body, {
-            ok: true,
-            value: { by: guest.user.id, company: DEV_SEED.companyId, guest: true }
-          });
-          assert.deepStrictEqual(yield* run("notes.list"), {
-            status: 200,
-            body: { ok: true, value: ["From Tailspin"] }
-          });
-          assert.deepInclude((yield* run("notes.count")).body, { code: "access_denied" });
+        // A marked mutation runs as the guest, in the patch's company.
+        const added = yield* run("notes.add", { title: "From Tailspin" });
+        assert.strictEqual(added.status, 200);
+        assert.deepInclude(added.body, {
+          ok: true,
+          value: { by: guest.user.id, company: DEV_SEED.companyId, guest: true }
+        });
+        assert.deepStrictEqual(yield* run("notes.list"), {
+          status: 200,
+          body: { ok: true, value: ["From Tailspin"] }
+        });
+        assert.deepInclude((yield* run("notes.count")).body, { code: "access_denied" });
 
-          yield* grants.revoke({ patchId: created.patchId, userId: guest.user.id });
-          assert.deepInclude((yield* run("notes.list")).body, { code: "access_denied" });
-        }),
-      30_000
-    );
+        yield* grants.revoke({ patchId: created.patchId, userId: guest.user.id });
+        assert.deepInclude((yield* run("notes.list")).body, { code: "access_denied" });
+      }),
+    30_000
+  );
 
-    it.effect(
-      "subscribes live only to the queries marked for guests",
-      () =>
-        Effect.gen(function* () {
-          const grants = yield* GuestGrants.GuestGrants;
-          const guest = yield* outsider("contoso");
-          const created = decodeCreated(
-            yield* (yield* publish(DEV_SEED.token, {
-              html: html("Guest live queries"),
-              server: yield* handlersServer,
-              manifest: handlers
-            })).json
-          );
-          yield* grants.grant({
-            patchId: created.patchId,
-            userId: guest.user.id,
-            grantedBy: DEV_SEED.userId
-          });
-          const { subscribe, answered } = yield* live(created, guest, "guest_live_document");
-          assert.strictEqual((yield* subscribe("list", "notes.list")).status, 200);
-          assert.deepInclude(yield* answered("list"), { type: "snapshot", result: [] });
-          assert.strictEqual((yield* subscribe("count", "notes.count")).status, 200);
-          assert.deepNestedInclude(yield* answered("count"), {
-            type: "error",
-            "error.code": "access_denied"
-          });
-        }).pipe(Effect.scoped),
-      30_000
-    );
+  it.effect(
+    "subscribes live only to the queries marked for guests",
+    () =>
+      Effect.gen(function* () {
+        const grants = yield* GuestGrants.GuestGrants;
+        const guest = yield* outsider("contoso");
+        const created = decodeCreated(
+          yield* (yield* publish(DEV_SEED.token, {
+            html: html("Guest live queries"),
+            server: yield* handlersServer,
+            manifest: handlers
+          })).json
+        );
+        yield* grants.grant({
+          patchId: created.patchId,
+          userId: guest.user.id,
+          grantedBy: DEV_SEED.userId
+        });
+        const { subscribe, answered } = yield* live(created, guest, "guest_live_document");
+        assert.strictEqual((yield* subscribe("list", "notes.list")).status, 200);
+        assert.deepInclude(yield* answered("list"), { type: "snapshot", result: [] });
+        assert.strictEqual((yield* subscribe("count", "notes.count")).status, 200);
+        assert.deepNestedInclude(yield* answered("count"), {
+          type: "error",
+          "error.code": "access_denied"
+        });
+      }).pipe(Effect.scoped),
+    30_000
+  );
 
-    it.effect(
-      "turns guests away while a connection the patch uses blocks them, and lets them back after",
-      () =>
-        Effect.gen(function* () {
-          const grants = yield* GuestGrants.GuestGrants;
-          const guest = yield* outsider("woodgrove");
-          // Connecting needs a warehouse to reach; publish and the doors read only this row.
-          const connectionId = "con_guests_warehouse";
-          yield* (yield* SqlClient.SqlClient)`INSERT INTO connections (id, company_id,
+  it.effect(
+    "turns guests away while a connection the patch uses blocks them, and lets them back after",
+    () =>
+      Effect.gen(function* () {
+        const grants = yield* GuestGrants.GuestGrants;
+        const guest = yield* outsider("woodgrove");
+        // Connecting needs a warehouse to reach; publish and the doors read only this row.
+        const connectionId = "con_guests_warehouse";
+        yield* (yield* SqlClient.SqlClient)`INSERT INTO connections (id, company_id,
             integration, handle, description, mode, status, display, credentials, key_id,
             credential_revision, metadata_revision, created_by)
             VALUES (${connectionId}, ${DEV_SEED.companyId}, 'postgres', 'guests-warehouse',
               'Sales warehouse', 'company', 'connected',
               ${JSON.stringify({ host: "warehouse.invalid", port: 5432, database: "sales", role: "reader" })},
               'unused', 'unused', 1, 1, ${DEV_SEED.userId})`;
-          const created = decodeCreated(
-            yield* (yield* publish(DEV_SEED.token, {
-              html: html("Guests and the warehouse"),
-              server: yield* handlersServer,
-              manifest: {
-                ...handlers,
-                uses: {
-                  sales: {
-                    kind: "postgres",
-                    handle: "guests-warehouse",
-                    id: connectionId,
-                    revision: 1
-                  }
+        const created = decodeCreated(
+          yield* (yield* publish(DEV_SEED.token, {
+            html: html("Guests and the warehouse"),
+            server: yield* handlersServer,
+            manifest: {
+              ...handlers,
+              uses: {
+                sales: {
+                  kind: "postgres",
+                  handle: "guests-warehouse",
+                  id: connectionId,
+                  revision: 1
                 }
               }
-            })).json
+            }
+          })).json
+        );
+        yield* grants.grant({
+          patchId: created.patchId,
+          userId: guest.user.id,
+          grantedBy: DEV_SEED.userId
+        });
+        const list = (person: Person) =>
+          call(created, person, "server.call", { handler: "notes.list", args: {} });
+        /** The admin's Block guests or Allow guests, landing back on the connection's page. */
+        const set = (action: "block-guests" | "allow-guests") =>
+          send(
+            HttpClientRequest.post(`/settings/integrations/${connectionId}/${action}`).pipe(
+              HttpClientRequest.setHeaders({ origin, cookie: admin.cookie }),
+              HttpClientRequest.bodyUrlParams({})
+            )
           );
-          yield* grants.grant({
-            patchId: created.patchId,
-            userId: guest.user.id,
-            grantedBy: DEV_SEED.userId
-          });
-          const list = (person: Person) =>
-            call(created, person, "server.call", { handler: "notes.list", args: {} });
-          /** The admin's Block guests or Allow guests, landing back on the connection's page. */
-          const set = (action: "block-guests" | "allow-guests") =>
-            send(
-              HttpClientRequest.post(`/settings/integrations/${connectionId}/${action}`).pipe(
-                HttpClientRequest.setHeaders({ origin, cookie: admin.cookie }),
-                HttpClientRequest.bodyUrlParams({})
-              )
-            );
-          assert.deepStrictEqual((yield* list(guest)).body, { ok: true, value: [] });
+        assert.deepStrictEqual((yield* list(guest)).body, { ok: true, value: [] });
 
-          assert.strictEqual((yield* set("block-guests")).status, 200);
-          assert.deepInclude((yield* list(guest)).body, { code: "access_denied" });
-          assert.deepStrictEqual((yield* list(admin)).body, { ok: true, value: [] });
+        assert.strictEqual((yield* set("block-guests")).status, 200);
+        assert.deepInclude((yield* list(guest)).body, { code: "access_denied" });
+        assert.deepStrictEqual((yield* list(admin)).body, { ok: true, value: [] });
 
-          assert.strictEqual((yield* set("allow-guests")).status, 200);
-          assert.deepStrictEqual((yield* list(guest)).body, { ok: true, value: [] });
-        }),
-      30_000
-    );
+        assert.strictEqual((yield* set("allow-guests")).status, 200);
+        assert.deepStrictEqual((yield* list(guest)).body, { ok: true, value: [] });
+      }),
+    30_000
+  );
 
-    it.effect(
-      "can be the person in a member column while their grant stands",
-      () =>
-        Effect.gen(function* () {
-          const grants = yield* GuestGrants.GuestGrants;
-          const guest = yield* outsider("litware");
-          const created = yield* publishTasks("Team tasks");
-          const elsewhere = yield* publishTasks("Other tasks");
-          const share = grants.grant({
-            patchId: created.patchId,
-            userId: guest.user.id,
-            grantedBy: DEV_SEED.userId
-          });
-          const assign = (title: string) =>
-            handle(created, admin, "tasks.assign", { title, owner: guest.user.id });
-          const lookUp = handle(created, admin, "people.get", { id: guest.user.id });
-          const asGuest = inDirectory(guest);
-          yield* share;
+  it.effect(
+    "can be the person in a member column while their grant stands",
+    () =>
+      Effect.gen(function* () {
+        const grants = yield* GuestGrants.GuestGrants;
+        const guest = yield* outsider("litware");
+        const created = yield* publishTasks("Team tasks");
+        const elsewhere = yield* publishTasks("Other tasks");
+        const share = grants.grant({
+          patchId: created.patchId,
+          userId: guest.user.id,
+          grantedBy: DEV_SEED.userId
+        });
+        const assign = (title: string) =>
+          handle(created, admin, "tasks.assign", { title, owner: guest.user.id });
+        const lookUp = handle(created, admin, "people.get", { id: guest.user.id });
+        const asGuest = inDirectory(guest);
+        yield* share;
 
-          // The patch's picker offers them, as a guest; another patch's doesn't.
-          const offered = yield* handle(created, guest, "people.list", { text: "" });
-          assert.deepInclude(decodePeople(offered.body).value, asGuest);
-          assert.deepStrictEqual(
-            (yield* handle(created, guest, "people.list", { text: "gin" })).body,
-            { ok: true, value: [asGuest] }
+        // The patch's picker offers them, as a guest; another patch's doesn't.
+        const offered = yield* handle(created, guest, "people.list", { text: "" });
+        assert.deepInclude(decodePeople(offered.body).value, asGuest);
+        assert.deepStrictEqual(
+          (yield* handle(created, guest, "people.list", { text: "gin" })).body,
+          { ok: true, value: [asGuest] }
+        );
+        assert.deepStrictEqual(
+          (yield* handle(elsewhere, admin, "people.list", { text: "gin" })).body,
+          { ok: true, value: [] }
+        );
+
+        // They put themselves in a member column, and a member puts them in another row.
+        assert.deepInclude((yield* handle(created, guest, "tasks.claim", { title: "Mine" })).body, {
+          ok: true
+        });
+        assert.deepInclude((yield* assign("Theirs")).body, { ok: true });
+        assert.deepStrictEqual((yield* lookUp).body, { ok: true, value: asGuest });
+
+        // Ended: they resolve by name, inactive, and no one assigns them anew.
+        yield* grants.revoke({ patchId: created.patchId, userId: guest.user.id });
+        assert.deepStrictEqual((yield* lookUp).body, { ok: true, value: unshared(guest) });
+        assert.deepInclude((yield* assign("Too late")).body, { code: "invalid_row" });
+
+        // Shared again: active and assignable.
+        yield* share;
+        assert.deepStrictEqual((yield* lookUp).body, { ok: true, value: asGuest });
+        assert.deepInclude((yield* assign("Welcome back")).body, { ok: true });
+      }),
+    30_000
+  );
+
+  it.effect(
+    "is inactive where their grant ended, whatever their grant on another patch",
+    () =>
+      Effect.gen(function* () {
+        const grants = yield* GuestGrants.GuestGrants;
+        const guest = yield* outsider("proseware");
+        const first = yield* publishTasks("First tasks");
+        const second = yield* publishTasks("Second tasks");
+        const share = (patchId: string) =>
+          grants.grant({ patchId, userId: guest.user.id, grantedBy: DEV_SEED.userId });
+        const revoke = (patchId: string) => grants.revoke({ patchId, userId: guest.user.id });
+        const lookUp = (version: typeof first) =>
+          handle(version, admin, "people.get", { id: guest.user.id }).pipe(
+            Effect.map(({ body }) => body)
           );
-          assert.deepStrictEqual(
-            (yield* handle(elsewhere, admin, "people.list", { text: "gin" })).body,
-            { ok: true, value: [] }
-          );
+        yield* share(first.patchId);
+        yield* share(second.patchId);
 
-          // They put themselves in a member column, and a member puts them in another row.
-          assert.deepInclude(
-            (yield* handle(created, guest, "tasks.claim", { title: "Mine" })).body,
-            { ok: true }
-          );
-          assert.deepInclude((yield* assign("Theirs")).body, { ok: true });
-          assert.deepStrictEqual((yield* lookUp).body, { ok: true, value: asGuest });
+        yield* revoke(first.patchId);
+        assert.deepStrictEqual(yield* lookUp(first), { ok: true, value: unshared(guest) });
+        assert.deepStrictEqual(yield* lookUp(second), { ok: true, value: inDirectory(guest) });
 
-          // Ended: they resolve by name, inactive, and no one assigns them anew.
-          yield* grants.revoke({ patchId: created.patchId, userId: guest.user.id });
-          assert.deepStrictEqual((yield* lookUp).body, { ok: true, value: unshared(guest) });
-          assert.deepInclude((yield* assign("Too late")).body, { code: "invalid_row" });
+        // Sharing the other patch again doesn't bring them back in the first.
+        yield* revoke(second.patchId);
+        yield* share(second.patchId);
+        assert.deepStrictEqual(yield* lookUp(first), { ok: true, value: unshared(guest) });
+      }),
+    30_000
+  );
 
-          // Shared again: active and assignable.
-          yield* share;
-          assert.deepStrictEqual((yield* lookUp).body, { ok: true, value: asGuest });
-          assert.deepInclude((yield* assign("Welcome back")).body, { ok: true });
-        }),
-      30_000
-    );
-
-    it.effect(
-      "is inactive where their grant ended, whatever their grant on another patch",
-      () =>
-        Effect.gen(function* () {
-          const grants = yield* GuestGrants.GuestGrants;
-          const guest = yield* outsider("proseware");
-          const first = yield* publishTasks("First tasks");
-          const second = yield* publishTasks("Second tasks");
-          const share = (patchId: string) =>
-            grants.grant({ patchId, userId: guest.user.id, grantedBy: DEV_SEED.userId });
-          const revoke = (patchId: string) => grants.revoke({ patchId, userId: guest.user.id });
-          const lookUp = (version: typeof first) =>
-            handle(version, admin, "people.get", { id: guest.user.id }).pipe(
-              Effect.map(({ body }) => body)
-            );
-          yield* share(first.patchId);
-          yield* share(second.patchId);
-
-          yield* revoke(first.patchId);
-          assert.deepStrictEqual(yield* lookUp(first), { ok: true, value: unshared(guest) });
-          assert.deepStrictEqual(yield* lookUp(second), { ok: true, value: inDirectory(guest) });
-
-          // Sharing the other patch again doesn't bring them back in the first.
-          yield* revoke(second.patchId);
-          yield* share(second.patchId);
-          assert.deepStrictEqual(yield* lookUp(first), { ok: true, value: unshared(guest) });
-        }),
-      30_000
-    );
-
-    it.effect(
-      "is named, without their email, by another of the company's patches reading its shared table",
-      () =>
-        Effect.gen(function* () {
-          const grants = yield* GuestGrants.GuestGrants;
-          const guest = yield* outsider("adatum");
-          const source = yield* publishTasks("Shared tasks");
-          yield* grants.grant({
-            patchId: source.patchId,
-            userId: guest.user.id,
-            grantedBy: DEV_SEED.userId
-          });
-          assert.deepInclude(
-            (yield* handle(source, guest, "tasks.claim", { title: "Mine" })).body,
-            { ok: true }
-          );
-          const reader = decodeCreated(
-            yield* (yield* publish(DEV_SEED.token, {
-              html: html("Task owners"),
-              server: yield* bundle(`import { createGuest, query, t } from "patchy/server";
+  it.effect(
+    "is named, without their email, by another of the company's patches reading its shared table",
+    () =>
+      Effect.gen(function* () {
+        const grants = yield* GuestGrants.GuestGrants;
+        const guest = yield* outsider("adatum");
+        const source = yield* publishTasks("Shared tasks");
+        yield* grants.grant({
+          patchId: source.patchId,
+          userId: guest.user.id,
+          grantedBy: DEV_SEED.userId
+        });
+        assert.deepInclude((yield* handle(source, guest, "tasks.claim", { title: "Mine" })).body, {
+          ok: true
+        });
+        const reader = decodeCreated(
+          yield* (yield* publish(DEV_SEED.token, {
+            html: html("Task owners"),
+            server: yield* bundle(`import { createGuest, query, t } from "patchy/server";
 const list = query({ args: {}, result: t.json(), handler: async (ctx) =>
   ctx.members.getMany((await ctx.shared.tasks.list()).rows.map((row) => row.owner)) });
 export default createGuest({ owners: { list } });`),
-              manifest: {
-                ...manifest,
-                tier: 2,
-                tables: {},
-                uses: {
-                  tasks: {
-                    kind: "sharedTable",
-                    patchId: source.patchId,
-                    table: "tasks",
-                    id: sharedTableId(source.patchId, "tasks"),
-                    revision: source.schemaRevision
-                  },
-                  members: { kind: "members" }
+            manifest: {
+              ...manifest,
+              tier: 2,
+              tables: {},
+              uses: {
+                tasks: {
+                  kind: "sharedTable",
+                  patchId: source.patchId,
+                  table: "tasks",
+                  id: sharedTableId(source.patchId, "tasks"),
+                  revision: source.schemaRevision
                 },
-                handlers: { "owners.list": { kind: "query", args: {}, result: { kind: "json" } } }
-              }
-            })).json
-          );
-          assert.deepStrictEqual((yield* handle(reader, admin, "owners.list")).body, {
-            ok: true,
-            value: [unshared(guest)]
-          });
-        }),
-      30_000
-    );
+                members: { kind: "members" }
+              },
+              handlers: { "owners.list": { kind: "query", args: {}, result: { kind: "json" } } }
+            }
+          })).json
+        );
+        assert.deepStrictEqual((yield* handle(reader, admin, "owners.list")).body, {
+          ok: true,
+          value: [unshared(guest)]
+        });
+      }),
+    30_000
+  );
 
-    it.effect(
-      "joins and leaves a member's live picker as the grant starts and ends",
-      () =>
-        Effect.gen(function* () {
-          const grants = yield* GuestGrants.GuestGrants;
-          const guest = yield* outsider("fourthcoffee");
-          const created = yield* publishTasks("Live picker");
-          const grant = { patchId: created.patchId, userId: guest.user.id };
-          const { subscribe, answered } = yield* live(created, admin, "guest_picker_document");
-          /** Who the picker's next snapshot offers. */
-          const offered = Effect.gen(function* () {
-            const frame = yield* answered("people");
-            if (frame.type !== "snapshot") throw new Error(`Expected a snapshot: ${frame.type}`);
-            return decodeMembers(frame.result).map((member) => member.id);
-          });
-          assert.strictEqual((yield* subscribe("people", "people.list", { text: "" })).status, 200);
-          assert.notInclude(yield* offered, guest.user.id);
+  it.effect(
+    "joins and leaves a member's live picker as the grant starts and ends",
+    () =>
+      Effect.gen(function* () {
+        const grants = yield* GuestGrants.GuestGrants;
+        const guest = yield* outsider("fourthcoffee");
+        const created = yield* publishTasks("Live picker");
+        const grant = { patchId: created.patchId, userId: guest.user.id };
+        const { subscribe, answered } = yield* live(created, admin, "guest_picker_document");
+        /** Who the picker's next snapshot offers. */
+        const offered = Effect.gen(function* () {
+          const frame = yield* answered("people");
+          if (frame.type !== "snapshot") throw new Error(`Expected a snapshot: ${frame.type}`);
+          return decodeMembers(frame.result).map((member) => member.id);
+        });
+        assert.strictEqual((yield* subscribe("people", "people.list", { text: "" })).status, 200);
+        assert.notInclude(yield* offered, guest.user.id);
 
-          yield* grants.grant({ ...grant, grantedBy: DEV_SEED.userId });
-          assert.include(yield* offered, guest.user.id);
-          yield* grants.revoke(grant);
-          assert.notInclude(yield* offered, guest.user.id);
-        }).pipe(Effect.scoped),
-      30_000
-    );
-  }
-);
+        yield* grants.grant({ ...grant, grantedBy: DEV_SEED.userId });
+        assert.include(yield* offered, guest.user.id);
+        yield* grants.revoke(grant);
+        assert.notInclude(yield* offered, guest.user.id);
+      }).pipe(Effect.scoped),
+    30_000
+  );
+});
