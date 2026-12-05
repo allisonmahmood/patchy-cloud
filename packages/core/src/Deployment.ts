@@ -1,0 +1,51 @@
+/**
+ * What the deployment a server runs as allows. Each entrypoint provides one: Patchy Cloud's
+ * (`start.ts`), or development's (the dev runner, the development entrypoint and the test
+ * layers). A site asks the question it needs answered, never which deployment it is in, so
+ * another deployment is one more layer here and no change at the sites.
+ */
+import * as Context from "effect/Context";
+import * as Layer from "effect/Layer";
+
+export class Deployment extends Context.Service<
+  Deployment,
+  {
+    /** Whether the public origin may be plain HTTP; when not, the server refuses one at start. */
+    readonly allowsPlainHttp: boolean;
+    /**
+     * Whether patch bytes must go to object storage, never to a local disk the next deploy
+     * discards; when they must, the server refuses to start without its settings.
+     */
+    readonly requiresObjectStorage: boolean;
+    /**
+     * Whether patch code may run on the server's own machine: the in-process executor, or the
+     * fleet's local tasks. When not, it runs only in the ECS fleet's tasks, and without that fleet
+     * tier 2 is refused.
+     */
+    readonly allowsLocalExecution: boolean;
+    /** Whether dev personas may sign people in. */
+    readonly allowsDevPersonas: boolean;
+  }
+>()("@patchy/core/Deployment") {}
+
+/** Patchy Cloud: HTTPS, Neon Object Storage, patch code only on the ECS fleet, and Clerk. */
+export const layerPatchyCloud = Layer.succeed(
+  Deployment,
+  Deployment.of({
+    allowsPlainHttp: false,
+    requiresObjectStorage: true,
+    allowsLocalExecution: false,
+    allowsDevPersonas: false
+  })
+);
+
+/** Development: any origin, files on disk, patch code on this machine, and dev personas. */
+export const layerDevelopment = Layer.succeed(
+  Deployment,
+  Deployment.of({
+    allowsPlainHttp: true,
+    requiresObjectStorage: false,
+    allowsLocalExecution: true,
+    allowsDevPersonas: true
+  })
+);

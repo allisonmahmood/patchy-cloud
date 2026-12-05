@@ -5,11 +5,13 @@
  * and the deletion sweep forked in the same scope. Wiring only; every rule
  * lives in the package that owns it.
  *
- * Needs a `SqlClient`, an `HttpServer`, the client document network and the
- * mail network from whoever launches it: `start.ts` brings Postgres from
- * `DATABASE_URL`, a Node server on `PORT` and production's networks; the dev
- * runner the same with its loopback mailboxes; a test brings a fresh database,
- * `NodeHttpServer.layerTest` and, when it connects agents, fixture documents.
+ * Needs a `SqlClient`, an `HttpServer`, the deployment, who signs people in,
+ * the client document network and the mail network from whoever launches it:
+ * `start.ts` brings Postgres from `DATABASE_URL`, a Node server on `PORT`,
+ * Patchy Cloud's deployment, Clerk and production's networks; the dev runner
+ * the same as development, with its loopback mailboxes; a test brings a fresh
+ * database, `NodeHttpServer.layerTest`, development unless it says otherwise
+ * and, when it connects agents, fixture documents.
  */
 import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
@@ -24,7 +26,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { Analytics, WideEventsPostHog } from "@patchy/analytics";
 import { PatchyApi } from "@patchy/api";
-import { Cryptography } from "@patchy/core";
+import { Deployment } from "@patchy/core";
 import {
   AgentConnections,
   AuthApi,
@@ -41,13 +43,13 @@ import {
   OAuthEndpoints,
   OAuthMetadata,
   RequireSession,
-  Session,
+  type Session,
   ViewerApi
 } from "@patchy/auth";
 import {
   Companies,
   CompanyPage,
-  InviteMail,
+  type InviteMail,
   LookApi,
   Looks,
   Teams,
@@ -138,6 +140,11 @@ import * as SetupPickup from "./SetupPickup.js";
 /** Where client documents come from, which the launcher brings: the pinned network, or fixtures. */
 export type DocumentNetwork = ClientDocumentNetwork.ClientDocumentNetwork;
 /**
+ * Who signs people in and how their invitations reach them, which the launcher brings as well:
+ * Clerk from Patchy Cloud's entrypoint, or dev personas where development's sets their secret.
+ */
+export type SignIn = Session.Session | InviteMail.InviteMail;
+/**
  * Where mailboxes are reached, which the launcher brings too: production's network, or the
  * loopback one only the dev runner and tests provide.
  */
@@ -154,8 +161,8 @@ export const port = Config.Int("PORT").pipe(Config.withDefault(3000));
 /**
  * Where a patch's bytes go is wiring, not a setting: Neon Object Storage when
  * its S3 bucket is configured, the local filesystem otherwise. An incomplete
- * S3 configuration fails startup here rather than the first publish, and
- * `start.ts` refuses a production host without one.
+ * S3 configuration fails startup here rather than the first publish, and a
+ * deployment that requires object storage refuses to start without one.
  */
 const contentStore = Layer.unwrap(
   Effect.map(Config.option(S3ContentStore.bucket), (bucket) =>
@@ -165,36 +172,6 @@ const contentStore = Layer.unwrap(
 
 /** Every capability's migrations, applied before anything reads the database. */
 const migrated = Layer.effectDiscard(migrate(migrations));
-
-/** Persona environments record invitations instead of mailing them through Clerk. */
-const recordedInvites = Layer.effect(
-  InviteMail.InviteMail,
-  Effect.provide(Effect.service(InviteMail.InviteMail), InviteMail.layerRecording)
-);
-
-/**
- * Who signs people in. Clerk, unless the dev runner's environment set the
- * personas secret: then anyone signs in as any email. Personas refuse
- * production and public origins.
- */
-const identity = Layer.unwrap(
-  Effect.map(
-    DevPersonas.enabled,
-    (
-      personas
-    ): Layer.Layer<
-      Session.Session | InviteMail.InviteMail,
-      | Config.ConfigError
-      | Session.SessionError
-      | DevPersonas.DevPersonasOutsideDevelopment
-      | DevPersonas.DevPersonasOnPublicOrigin,
-      Cryptography.Cryptography
-    > =>
-      personas
-        ? Layer.merge(DevPersonas.layer, recordedInvites)
-        : Layer.merge(Session.layer, InviteMail.layer)
-  )
-);
 
 const resourceChanges = Layer.effect(
   ResourceChanges.ResourceChanges,
@@ -421,7 +398,8 @@ const services = Layer.mergeAll(
             FleetInvocation.layer(handlers).pipe(Layer.provide(Content.serverBundlesLayer))
           )
         );
-      return (yield* DevelopmentInvocation.enabled)
+      // Otherwise patch code runs in this process's children, where the deployment allows it.
+      return (yield* Deployment.Deployment).allowsLocalExecution
         ? runtime.pipe(
             Layer.provideMerge(
               DevelopmentInvocation.layer(handlers).pipe(Layer.provide(Content.serverBundlesLayer))
@@ -449,8 +427,7 @@ const services = Layer.mergeAll(
       // Sharing checks who may manage the patch, and who the email is, as every patch act does.
       GuestGrants.layer.pipe(Layer.provideMerge(Layer.mergeAll(Patches.layer, Users.layer))),
       Companies.layer,
-      Looks.layer,
-      identity
+      Looks.layer
     ).pipe(
       // One PostHog, Pidgeon, Attio, Notion, IMAP and GitHub source each, so connection
       // administration and patches share each project's, address's, workspace's, bot's,

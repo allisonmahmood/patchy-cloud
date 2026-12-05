@@ -28,6 +28,7 @@ import {
 } from "@patchy/runtime";
 import * as TestMemberDirectory from "../../primitives/src/test/memberDirectory.js";
 import { at, call, company, door, harness, PRODUCTION, publish } from "./test/door.js";
+import { Deployment } from "@patchy/core";
 
 const source = `import { query, mutation, action, createGuest, t } from "patchy/server";
 const countCalls = query({description:"Counts the calls.",args:{},result:t.json(),handler:async ctx =>
@@ -106,9 +107,8 @@ it.layer(services, { excludeTestServices: true, timeout: 90_000 })("the log on w
         };
         const executor = yield* Local.make({
           companyId: acme.id,
-          callbackUrls: [listener.url],
-          environment: "test"
-        }).pipe(Effect.provide(WideEvents.layerNoop));
+          callbackUrls: [listener.url]
+        }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
         yield* executor.bind(bundle);
         const invocation = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
           Effect.provideService(Executor.Executor, executor),

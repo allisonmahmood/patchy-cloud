@@ -302,10 +302,10 @@ export async function startInstance(clerkUserId: string): Promise<BrowserInstanc
     const origin = `http://127.0.0.1:${port}`;
     // Ignore the in-memory Vitest tier's URL; release our own reservation only at spawn.
     await serverPort.release();
-    // The server runs on production's runtime, the Bun the root package.json pins.
+    // The server runs on production's runtime, the Bun the root package.json pins, as development.
     const server = launch(
       path.join(repoRoot, "node_modules/bun/bun"),
-      [path.join(repoRoot, "apps/server/dist/start.js")],
+      [path.join(repoRoot, "apps/server/dist/development.js")],
       repoRoot,
       {
         ...runtimeEnv,

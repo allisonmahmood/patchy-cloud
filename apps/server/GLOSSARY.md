@@ -4,6 +4,10 @@ The vocabulary of Patchy Cloud's hosting boundaries. Capability ownership and pa
 
 ## Language
 
+**Deployment**:
+What a server runs as, which its entrypoint provides and nothing it reads chooses: Patchy Cloud (`start.ts`) or development (`development.ts`, the dev runner's entrypoint and the test layers). Each place that differs asks it a question: whether the public origin may be plain HTTP, whether patch bytes must go to object storage, whether patch code may run on the server's own machine, whether dev personas may sign people in. The entrypoint also chooses who signs people in. A new deployment is a new answer to the same questions, not a new check at each place.
+_Avoid_: environment, `NODE_ENV` (neither chooses it), `PATCHY_ENVIRONMENT` (which names a Patchy Cloud deployment such as staging, for Clerk's keys alone), deployment revision (the build a host runs)
+
 **API guard**:
 The boundary ahead of every API route: protected requests require a valid machine token before revealing malformed or unknown targets. Release discovery and device-login starts and polls are public; Runtime owns its browser-session admission and per-viewer limits instead of using the bearer guard.
 _Avoid_: firewall, auth middleware (that is the bearer middleware, which the guard sits ahead of)

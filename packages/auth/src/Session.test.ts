@@ -17,7 +17,7 @@ import {
   signHandshake,
   signSession
 } from "./testing.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const configured = (env: Record<string, string> = clerkEnv()) =>
   Session.layer.pipe(
@@ -429,7 +429,6 @@ for (const [setting, value] of [
 
 const live = { CLERK_PUBLISHABLE_KEY: publishableKey("live"), CLERK_SECRET_KEY: "sk_live_offline" };
 for (const [setting, env] of [
-  ["PATCHY_PUBLIC_BASE_URL", { NODE_ENV: "production" }],
   [
     "CLERK_PUBLISHABLE_KEY",
     { PATCHY_ENVIRONMENT: "production", CLERK_PUBLISHABLE_KEY: publishableKey() }
@@ -448,9 +447,29 @@ for (const [setting, env] of [
   );
 }
 
+it.effect("serves Patchy Cloud's origin over HTTPS only, and development's over either", () =>
+  Effect.gen(function* () {
+    const served = (deployment: typeof Deployment.layerDevelopment, origin: string) =>
+      Session.servedUrl.pipe(
+        Effect.provide([
+          ConfigProvider.layer(ConfigProvider.fromUnknown({ PATCHY_PUBLIC_BASE_URL: origin })),
+          deployment
+        ])
+      );
+    const refused = yield* served(Deployment.layerPatchyCloud, PUBLIC_BASE_URL).pipe(Effect.flip);
+    assert.include(refused.message, "PATCHY_PUBLIC_BASE_URL");
+    const https = "https://patchy.example";
+    assert.strictEqual((yield* served(Deployment.layerPatchyCloud, https)).origin, https);
+    assert.strictEqual(
+      (yield* served(Deployment.layerDevelopment, PUBLIC_BASE_URL)).origin,
+      PUBLIC_BASE_URL
+    );
+  })
+);
+
 it.effect("boots production on HTTPS with live keys, and staging with test keys", () =>
   Effect.gen(function* () {
-    const https = { NODE_ENV: "production", PATCHY_PUBLIC_BASE_URL: "https://patchy.example" };
+    const https = { PATCHY_PUBLIC_BASE_URL: "https://patchy.example" };
     for (const env of [
       { ...https, ...live, PATCHY_ENVIRONMENT: "production" },
       { ...https, PATCHY_ENVIRONMENT: "staging" }
