@@ -1,8 +1,9 @@
 /**
- * The dev instance's server entrypoint: the server as production's `start.ts` launches it, except
- * that mailboxes `pnpm dev up` started on this machine are reached on loopback, under the hosts
- * their certificates name. Only the dev runner's supervisor starts this file; no production host
- * runs it, and production's entrypoint never includes the loopback network.
+ * The dev instance's server entrypoint: the server as `launch.ts` starts it, as development, so
+ * patch code runs on this machine and the personas secret selects dev personas, and with
+ * mailboxes `pnpm dev up` started on this machine reached on loopback, under the hosts their
+ * certificates name. Only the dev runner's supervisor starts this file; no production host runs
+ * it, and Patchy Cloud's entrypoint never includes the loopback network.
  *
  * `PATCHY_DEV_MAILBOXES` names the file listing them, which is read again for every session, so
  * a mailbox added to a running instance works at once. A missing file means none.
@@ -17,8 +18,9 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { Deployment } from "@patchy/core";
 import { ImapNetwork } from "@patchy/integrations";
-import { launch } from "@patchy/server/launch";
+import { launch, personasOrClerk } from "@patchy/server/launch";
 import { devModels } from "./devModels.js";
 import { directLoopback } from "./directLoopback.js";
 
@@ -38,11 +40,13 @@ const listed = (file: string) => (): ReadonlyArray<ImapNetwork.LoopbackServer> =
   }
 };
 
-launch(
-  Layer.unwrap(
+launch({
+  deployment: Deployment.layerDevelopment,
+  signIn: personasOrClerk,
+  mail: Layer.unwrap(
     Effect.map(Config.option(Config.String("PATCHY_DEV_MAILBOXES")), (file) =>
       ImapNetwork.loopback(Option.isSome(file) ? listed(file.value) : () => [])
     )
   ),
-  devModels
-);
+  models: devModels
+});

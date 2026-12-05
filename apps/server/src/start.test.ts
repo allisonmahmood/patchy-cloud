@@ -4,8 +4,18 @@ import { expect, it } from "vitest";
 import { clerkEnv } from "@patchy/auth/testing";
 
 const subprocessTimeout = 60_000;
+const objectStorage = {
+  PATCHY_S3_BUCKET: "patchy",
+  PATCHY_S3_ENDPOINT: "https://storage.patchy.invalid",
+  PATCHY_S3_REGION: "auto",
+  PATCHY_S3_ACCESS_KEY_ID: "offline",
+  PATCHY_S3_SECRET_ACCESS_KEY: "offline"
+};
+/** Everything Patchy Cloud's entrypoint checks before Postgres, which is unreachable. */
 const validEnv = (): NodeJS.ProcessEnv => ({
   ...clerkEnv(),
+  PATCHY_PUBLIC_BASE_URL: "https://patchy.example",
+  ...objectStorage,
   DATABASE_URL: "postgresql://postgres:postgres@127.0.0.1:1/patchy",
   PATCHY_COMPANY_DB_ADMIN_URL: "postgresql://postgres:postgres@127.0.0.1:1/postgres",
   PATCHY_CREDENTIAL_KEYS: `test:${Buffer.alloc(32, 1).toString("base64")}`,
@@ -55,11 +65,13 @@ it("rejects an invalid company database URL without exposing its credential", ()
   expect(output).not.toContain(secret);
 }, 75_000);
 
-it("refuses a production host without Neon Object Storage before trying to connect to Postgres", () => {
-  const output = refusedStart({
-    ...validEnv(),
-    NODE_ENV: "production",
-    PATCHY_PUBLIC_BASE_URL: "https://patchy.example"
-  });
-  expect(output).toContain("PATCHY_S3_BUCKET");
+it("refuses to start without Neon Object Storage before trying to connect to Postgres", () => {
+  const env = validEnv();
+  for (const setting of Object.keys(objectStorage)) delete env[setting];
+  expect(refusedStart(env)).toContain("PATCHY_S3_BUCKET");
+}, 75_000);
+
+it("refuses a plain-HTTP public origin before trying to connect to Postgres", () => {
+  const output = refusedStart({ ...validEnv(), PATCHY_PUBLIC_BASE_URL: "http://patchy.example" });
+  expect(output).toContain("PATCHY_PUBLIC_BASE_URL");
 }, 75_000);

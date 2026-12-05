@@ -15,7 +15,6 @@ import { Transform, pipeline } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { build } from "esbuild";
 import { Client, escapeIdentifier } from "pg";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
@@ -31,6 +30,7 @@ import { clerkEnv, signedInCookies, signSession } from "../../packages/auth/src/
 import { WIRE_VERSION } from "../../packages/patchy/src/release.js";
 import { PG_FLAGS, PG_PASSWORD, PG_USER } from "../../scripts/dev/src/postgres.js";
 import { escapeAttribute } from "../../packages/core/src/html.js";
+import * as Deployment from "../../packages/core/src/Deployment.js";
 import * as NodeCryptography from "../../packages/core/src/NodeCryptography.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -374,7 +374,7 @@ export async function startInstance(options: {
             LocalTaskProvider.cleanup(fleetDirectory).pipe(
               Effect.provide(FetchHttpClient.layer),
               Effect.provide(NodeCryptography.layer),
-              Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ NODE_ENV: "test" })))
+              Effect.provide(Deployment.layerDevelopment)
             )
           );
       },
@@ -621,9 +621,9 @@ export async function startInstance(options: {
       }
       if (fleet) fleetStarted = true;
       let log = "";
-      // The server runs on production's runtime, the Bun the root package.json pins.
+      // The server runs on production's runtime, the Bun the root package.json pins, as development.
       const bun = path.join(root, "node_modules/bun/bun");
-      const server = spawn(bun, [path.join(root, "apps/server/dist/start.js")], {
+      const server = spawn(bun, [path.join(root, "apps/server/dist/development.js")], {
         cwd: root,
         env: {
           PATH: process.env.PATH,
