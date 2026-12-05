@@ -63,7 +63,9 @@ export const make: (
     return yield* new Executor.ExecutionError({ operation: "bind", reason: "production_refused" });
 
   const scope = yield* Effect.scope;
-  // The execution task's own model permits, from the same setting an execution task reads.
+  // The worker limits and model permits an execution task takes, from the same setting it reads:
+  // the registry's defaults unless `PATCHY_LIMITS_JSON` names them, or the self-hosted entrypoint
+  // derives them from its container's memory limit.
   const limits = yield* DeploymentConfig.load;
   const context = yield* Effect.context<
     | HttpClient.HttpClient
@@ -88,6 +90,9 @@ export const make: (
         companyId,
         callbackUrls: [listener.url],
         operatingLimits: {
+          "execution.residency.processes": limits.get("execution.residency.processes"),
+          "execution.residency.bytes": limits.get("execution.residency.bytes"),
+          "execution.process.rss": limits.get("execution.process.rss"),
           "models.execution.inFlight": limits.get("models.execution.inFlight")
         }
       }).pipe(Effect.provideContext(context), Scope.provide(scope), Effect.cached);
