@@ -15,7 +15,9 @@ services:
     volumes:
       - postgres:/var/lib/postgresql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U patchy -d patchy"]
+      # Over TCP: on a new volume the image first runs a setup server on its socket only, then
+      # restarts. A socket check passes during that, and Patchy then starts, is refused and exits.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U patchy -d patchy"]
       interval: 2s
       timeout: 3s
       retries: 30
