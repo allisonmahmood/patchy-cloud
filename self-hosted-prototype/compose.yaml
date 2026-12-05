@@ -4,14 +4,16 @@ name: patchy-selfhost-proto
 
 services:
   postgres:
-    image: postgres:16
+    # Postgres 17 or newer: tier 2 mutations set `transaction_timeout`, which 16 lacks. The dev
+    # runner and the tests run 18.
+    image: postgres:18
     container_name: patchy-selfhost-proto-postgres
     environment:
       POSTGRES_USER: patchy
       POSTGRES_PASSWORD: patchy
       POSTGRES_DB: patchy
     volumes:
-      - postgres:/var/lib/postgresql/data
+      - postgres:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U patchy -d patchy"]
       interval: 2s
