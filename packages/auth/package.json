@@ -37,11 +37,14 @@
     "@patchy/core": "workspace:*",
     "@patchy/limits": "workspace:*",
     "@patchy/sql": "workspace:*",
-    "effect": "catalog:"
+    "better-auth": "1.7.29",
+    "effect": "catalog:",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
+    "@types/pg": "^8.23.1",
     "tough-cookie": "^6.1.0",
     "vitest": "^5.1.2"
   }

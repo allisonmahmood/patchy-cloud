@@ -22,7 +22,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HttpServer from "effect/http/HttpServer";
-import { ClientDocumentNetwork, DemoLink, DevPersonas, Session } from "@patchy/auth";
+import { ClientDocumentNetwork, DemoLink, DevPersonas, SelfHosted, Session } from "@patchy/auth";
 import { PgCompanyDatabases } from "@patchy/company-database";
 import { S3ContentStore } from "@patchy/content-store";
 import { CredentialKeys, Models, ModelsSource } from "@patchy/integrations";
@@ -95,10 +95,15 @@ export const launch = <E, F>(
         DemoLink.config,
         Models.enabled
       ]);
+      // PROTOTYPE(self-hosted): a self-hosted instance signs in without Clerk and keeps patch bytes
+      // on its own data volume.
+      const selfHosted = yield* SelfHosted.enabled;
       if (yield* DevPersonas.enabled) yield* DevPersonas.config;
+      else if (selfHosted) yield* SelfHosted.config;
       else yield* Session.config;
       // A production host keeps patch bytes in Neon Object Storage, never on a disk the next deploy discards.
       if (
+        !selfHosted &&
         (yield* Config.String("NODE_ENV").pipe(Config.withDefault("development"))) === "production"
       )
         yield* S3ContentStore.config;

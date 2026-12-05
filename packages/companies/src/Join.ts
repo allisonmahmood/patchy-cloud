@@ -1,6 +1,8 @@
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { Analytics } from "@patchy/analytics";
 import { capBody } from "@patchy/api";
@@ -64,6 +66,22 @@ const suggestedHandle = (name: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 32)
     .replace(/-+$/, "");
+
+/**
+ * PROTOTYPE(self-hosted): on a self-hosted instance (`PATCHY_SELF_HOSTED`), the name of the one
+ * company setup made; elsewhere, or before setup, undefined.
+ */
+const selfHostedCompany = Effect.gen(function* () {
+  const selfHosted = yield* Config.Boolean("PATCHY_SELF_HOSTED").pipe(
+    Config.withDefault(false),
+    Effect.orDie
+  );
+  if (!selfHosted) return undefined;
+  const sql = yield* SqlClient.SqlClient;
+  const rows = yield* sql<{ readonly name: string }>`
+    SELECT name FROM companies ORDER BY created_at LIMIT 1`;
+  return rows[0]?.name;
+});
 
 /** Where the form posts back to, the instance whose address the handle opens, and the door's foot. */
 export interface Door {
@@ -132,7 +150,7 @@ const render = Effect.fn("Join.render")(function* (
   door: Door,
   fields?: { readonly name: string; readonly handle: string },
   refusal?: Refusal
-): Effect.fn.Return<JoinPage, SqlError, Companies.Companies | Users.Users> {
+): Effect.fn.Return<JoinPage, SqlError, Companies.Companies | Users.Users | SqlClient.SqlClient> {
   const companies = yield* Companies.Companies;
   const invites = yield* companies.findInvitesByEmail(claims.email);
   const action = `/join${door.returnTo ? `?return=${encodeURIComponent(door.returnTo)}` : ""}`;
@@ -195,6 +213,18 @@ const render = Effect.fn("Join.render")(function* (
       status: refusal?.status
     };
   }
+  // PROTOTYPE(self-hosted): one company per instance, made at setup; nobody creates another.
+  const only = yield* selfHostedCompany;
+  if (only !== undefined)
+    return {
+      title: `This Patchy is for ${only}`,
+      ...doorPage({
+        title: `This Patchy is for ${only}`,
+        body: `<p>No invitation is waiting for ${email}. This instance runs only ${escapeHtml(only)}; ask one of its admins for an invitation link.</p>${refused}`,
+        foot: door.foot
+      }),
+      status: refusal?.status ?? 403
+    };
   const name = fields?.name ?? `${displayName(claims)}'s company`;
   const handle = fields?.handle ?? suggestedHandle(name);
   const nameAt = fieldRefusal?.field === "name" ? fieldRefusal : undefined;
@@ -310,6 +340,12 @@ export const handle = Effect.fn("Join.handle")(function* (
           status: 409
         });
       }
+      // PROTOTYPE(self-hosted): refused; `render` says which company this instance is for.
+      if ((yield* selfHostedCompany) !== undefined)
+        return yield* render(claims, door, entered, {
+          message: "This instance runs one company. Creating another is refused.",
+          status: 403
+        });
       const created = companies.create({
         clerkUserId: claims.clerkUserId,
         email: claims.email,

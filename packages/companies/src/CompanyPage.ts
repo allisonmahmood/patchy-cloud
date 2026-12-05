@@ -1,4 +1,5 @@
 import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -16,6 +17,8 @@ import {
   card,
   choiceGroup,
   type Column,
+  copyLine,
+  copyScriptPath,
   dateLabel,
   dialog,
   emptyState,
@@ -425,6 +428,10 @@ const render = Effect.fn("CompanyPage.render")(function* (
   const now = yield* Clock.currentTimeMillis;
   const admin = viewer.role === "admin";
   const { show, query } = view.filter ?? { show: "all", query: "" };
+  // PROTOTYPE(self-hosted): where a copied invitation link points.
+  const publicBaseUrl = Option.getOrUndefined(
+    yield* Config.option(Config.String("PATCHY_PUBLIC_BASE_URL")).pipe(Effect.orDie)
+  );
 
   const byName = (a: Users.User, b: Users.User) =>
     a.name.localeCompare(b.name) || a.email.localeCompare(b.email);
@@ -563,11 +570,24 @@ const render = Effect.fn("CompanyPage.render")(function* (
           : badge("Invited");
     // Resend hands back the expiry it showed, so a second press of the same form sends nothing.
     const shown = `<input type="hidden" name="expires" value="${invite.expiresAt.getTime()}">`;
+    // PROTOTYPE(self-hosted): an invitation a self-hosted instance made is a link to copy; admins
+    // see it on the row. `link_` is the prefix `SelfHosted.inviteLinks` gives its ids.
+    const link =
+      admin &&
+      state === "waiting" &&
+      publicBaseUrl !== undefined &&
+      invite.clerkInvitationId?.startsWith("link_") === true
+        ? copyLine(
+            new URL(`/invite/${encodeURIComponent(invite.clerkInvitationId)}`, publicBaseUrl).href,
+            `Invitation link for ${invite.email}`,
+            "the invitation link"
+          )
+        : "";
     return [
       personCell({
         mark: avatar(invite.id, invite.email, "waiting"),
         name: invite.email,
-        line,
+        line: `${line}${link}`,
         after: status,
         role: roleLabel(invite.role)
       }),
@@ -721,7 +741,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
           }
         : {}),
       toolbar: `${filter}${search}`,
-      content: `${noticeHtml(view.notice)}${entries.length ? content : `<div class="box">${empty}</div>`}`
+      content: `${noticeHtml(view.notice)}${entries.length ? content : `<div class="box">${empty}</div>`}${content.includes('data-copy="') ? `<script defer src="${copyScriptPath}"></script>` : ""}`
     }),
     ...(overlay === undefined ? {} : { overlay }),
     ...(status === undefined ? {} : { status })

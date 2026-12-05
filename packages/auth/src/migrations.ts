@@ -158,5 +158,34 @@ export const migrations: Migrations = {
     )`,
     `CREATE UNIQUE INDEX beta_links_live_email_idx ON beta_links(email)
     WHERE revoked_at IS NULL AND email IS NOT NULL`
+  ),
+  // PROTOTYPE(self-hosted): better-auth's own tables for a self-hosted instance's email and
+  // password sign-in (`SelfHosted.ts`), exactly as better-auth 1.7.29's migration generator writes
+  // them for these model names, camelCase columns included. Every instance gets them; only a
+  // self-hosted one writes to them. A person here is linked to Patchy's `users` row by
+  // `users.clerk_user_id = 'ba_' || auth_users.id`.
+  "0052_self_hosted_auth": ddl(
+    `CREATE TABLE "auth_users" ("id" text not null primary key, "name" text not null,
+    "email" text not null unique, "emailVerified" boolean not null, "image" text,
+    "createdAt" timestamptz default CURRENT_TIMESTAMP not null,
+    "updatedAt" timestamptz default CURRENT_TIMESTAMP not null)`,
+    `CREATE TABLE "auth_sessions" ("id" text not null primary key, "expiresAt" timestamptz not null,
+    "token" text not null unique, "createdAt" timestamptz default CURRENT_TIMESTAMP not null,
+    "updatedAt" timestamptz not null, "ipAddress" text, "userAgent" text,
+    "userId" text not null references "auth_users" ("id") on delete cascade)`,
+    `CREATE TABLE "auth_accounts" ("id" text not null primary key, "accountId" text not null,
+    "providerId" text not null,
+    "userId" text not null references "auth_users" ("id") on delete cascade,
+    "accessToken" text, "refreshToken" text, "idToken" text,
+    "accessTokenExpiresAt" timestamptz, "refreshTokenExpiresAt" timestamptz, "scope" text,
+    "password" text, "createdAt" timestamptz default CURRENT_TIMESTAMP not null,
+    "updatedAt" timestamptz not null)`,
+    `CREATE TABLE "auth_verifications" ("id" text not null primary key, "identifier" text not null,
+    "value" text not null, "expiresAt" timestamptz not null,
+    "createdAt" timestamptz default CURRENT_TIMESTAMP not null,
+    "updatedAt" timestamptz default CURRENT_TIMESTAMP not null)`,
+    `CREATE INDEX "auth_sessions_userId_idx" ON "auth_sessions" ("userId")`,
+    `CREATE INDEX "auth_accounts_userId_idx" ON "auth_accounts" ("userId")`,
+    `CREATE INDEX "auth_verifications_identifier_idx" ON "auth_verifications" ("identifier")`
   )
 };

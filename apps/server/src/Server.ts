@@ -41,6 +41,7 @@ import {
   OAuthEndpoints,
   OAuthMetadata,
   RequireSession,
+  SelfHosted,
   Session,
   ViewerApi
 } from "@patchy/auth";
@@ -179,20 +180,22 @@ const recordedInvites = Layer.effect(
  */
 const identity = Layer.unwrap(
   Effect.map(
-    DevPersonas.enabled,
-    (
-      personas
-    ): Layer.Layer<
+    Config.all([DevPersonas.enabled, SelfHosted.enabled]),
+    ([personas, selfHosted]): Layer.Layer<
       Session.Session | InviteMail.InviteMail,
       | Config.ConfigError
       | Session.SessionError
+      | SelfHosted.SelfHostedAuthError
       | DevPersonas.DevPersonasOutsideDevelopment
       | DevPersonas.DevPersonasOnPublicOrigin,
       Cryptography.Cryptography
     > =>
       personas
         ? Layer.merge(DevPersonas.layer, recordedInvites)
-        : Layer.merge(Session.layer, InviteMail.layer)
+        : // PROTOTYPE(self-hosted): better-auth sign-in and copyable invitation links.
+          selfHosted
+          ? Layer.merge(SelfHosted.layer, SelfHosted.inviteLinks)
+          : Layer.merge(Session.layer, InviteMail.layer)
   )
 );
 
@@ -598,6 +601,10 @@ const app = Layer.mergeAll(
       Effect.map(DevPersonas.enabled, (personas) =>
         personas ? Layer.mergeAll(DevPersonas.routes, Gallery.layer) : Layer.empty
       )
+    ),
+    // PROTOTYPE(self-hosted): sign-in, first-run setup and invitation links.
+    Layer.unwrap(
+      Effect.map(SelfHosted.enabled, (selfHosted) => (selfHosted ? SelfHosted.routes : Layer.empty))
     ),
     ConnectionPages.layer,
     ConnectionPages.modelsRoutes(Pages.notFound)

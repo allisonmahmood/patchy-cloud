@@ -9,6 +9,7 @@ export { confirmForm } from "./DevicePages.js";
 export { migrations } from "./migrations.js";
 export * as Session from "./Session.js";
 export * as DevPersonas from "./DevPersonas.js";
+export * as SelfHosted from "./SelfHosted.js";
 export * as DemoLink from "./DemoLink.js";
 export * as BetaLinks from "./BetaLinks.js";
 export * as BetaLinkPages from "./BetaLinkPages.js";
