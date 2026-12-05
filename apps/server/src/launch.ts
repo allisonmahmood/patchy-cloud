@@ -4,31 +4,72 @@
  * Interruption closes the scope, and the scope closes everything in it: the listener, the sweep,
  * the analytics flush (bounded, so a slow backend never holds the exit), the database pool. A
  * missing `DATABASE_URL`, an incomplete S3 configuration or a migration that fails all fail here,
- * before the server listens. A `NODE_ENV=production` host also refuses to start without Neon
- * Object Storage or on a plain-HTTP public origin, and `PATCHY_ENVIRONMENT=production` refuses
- * Clerk's test keys.
+ * before the server listens. Patchy Cloud's deployment also refuses to start without Neon Object
+ * Storage or on a plain-HTTP public origin, and `PATCHY_ENVIRONMENT=production` refuses Clerk's
+ * test keys.
  *
- * Where mailboxes are reached, and where model calls go, are the launcher's: `start.ts` brings
- * production's network and each model provider's address, and the dev runner's entrypoint its
+ * What the deployment allows, who signs people in, where mailboxes are reached, and where model
+ * calls go are the entrypoint's: `start.ts` brings Patchy Cloud's deployment, Clerk, production's
+ * network and each model provider's address; `development.ts` brings development's deployment
+ * with production's networks; and the dev runner's entrypoint development's deployment, its
  * loopback mailboxes and its fake provider. Nothing a host reads chooses between them.
  */
 // @effect-diagnostics nodeBuiltinImport:off -- the Node server is Node's to create.
 import { createServer } from "node:http";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
-import { NodeCryptography } from "@patchy/core";
+import { type Cryptography, Deployment, NodeCryptography } from "@patchy/core";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HttpServer from "effect/http/HttpServer";
 import { ClientDocumentNetwork, DemoLink, DevPersonas, Session } from "@patchy/auth";
+import { InviteMail } from "@patchy/companies";
 import { PgCompanyDatabases } from "@patchy/company-database";
 import { S3ContentStore } from "@patchy/content-store";
 import { CredentialKeys, Models, ModelsSource } from "@patchy/integrations";
 import * as Sql from "@patchy/sql";
 import { Runtime, RuntimeStream } from "@patchy/runtime";
 import * as Server from "./Server.js";
+
+/** Patchy Cloud's sign-in: Clerk signs people in and sends their invitations. */
+export const clerk = Layer.merge(Session.layer, InviteMail.layer);
+
+/** Persona environments record invitations instead of mailing them through Clerk. */
+const recordedInvites = Layer.effect(
+  InviteMail.InviteMail,
+  Effect.provide(Effect.service(InviteMail.InviteMail), InviteMail.layerRecording)
+);
+
+/**
+ * Development's sign-in: Clerk, unless the dev runner's environment set the personas secret;
+ * then anyone signs in as any email. Personas refuse a deployment that doesn't allow them, and
+ * public origins.
+ */
+export const personasOrClerk = Layer.unwrap(
+  Effect.map(
+    DevPersonas.enabled,
+    (
+      personas
+    ): Layer.Layer<
+      Server.SignIn,
+      | Config.ConfigError
+      | Session.SessionError
+      | DevPersonas.DevPersonasOutsideDevelopment
+      | DevPersonas.DevPersonasOnPublicOrigin,
+      Cryptography.Cryptography | Deployment.Deployment
+    > => (personas ? Layer.merge(DevPersonas.layer, recordedInvites) : clerk)
+  )
+);
+
+/** What an entrypoint brings to the server. */
+export interface Entry<E, F, G> {
+  readonly deployment: Layer.Layer<Deployment.Deployment>;
+  readonly signIn: Layer.Layer<Server.SignIn, G, Cryptography.Cryptography | Deployment.Deployment>;
+  readonly mail: Layer.Layer<Server.MailNetwork, E>;
+  readonly models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>;
+}
 
 /** The line the packed-CLI e2e and the dev runner wait for, exactly as written. */
 const announce = HttpServer.addressFormattedWith((address) =>
@@ -72,20 +113,15 @@ const server = <E, F>(
   ).pipe(
     Layer.provideMerge(Server.layer),
     Layer.provide([Sql.layer, ClientDocumentNetwork.layer, mail, models]),
-    // The one crypto layer, for the server and for signing a model provider's requests.
-    Layer.provide(NodeCryptography.layer),
     Layer.provide(httpServer)
   );
 
 /**
- * Checks required settings before acquiring Postgres, so an unreachable database cannot hide a
- * missing Clerk key (or personas secret) or public origin behind a connection error, then runs
- * the server until a signal.
+ * Checks required settings and builds who signs people in before acquiring Postgres, so an
+ * unreachable database cannot hide a missing Clerk key (or personas secret) or public origin
+ * behind a connection error, then runs the server until a signal.
  */
-export const launch = <E, F>(
-  mail: Layer.Layer<Server.MailNetwork, E>,
-  models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>
-) =>
+export const launch = <E, F, G>(entry: Entry<E, F, G>) =>
   NodeRuntime.runMain(
     Effect.gen(function* () {
       yield* Config.all([
@@ -95,13 +131,21 @@ export const launch = <E, F>(
         DemoLink.config,
         Models.enabled
       ]);
-      if (yield* DevPersonas.enabled) yield* DevPersonas.config;
-      else yield* Session.config;
-      // A production host keeps patch bytes in Neon Object Storage, never on a disk the next deploy discards.
-      if (
-        (yield* Config.String("NODE_ENV").pipe(Config.withDefault("development"))) === "production"
-      )
-        yield* S3ContentStore.config;
-      return yield* Layer.launch(server(mail, models));
-    })
+      // A stray personas secret refuses here, whoever the entrypoint has signing people in,
+      // before a missing Clerk key or an unreachable database can be named in its place.
+      if ((yield* DevPersonas.enabled) && !(yield* Deployment.Deployment).allowsDevPersonas)
+        return yield* new DevPersonas.DevPersonasOutsideDevelopment();
+      yield* Session.servedUrl;
+      const signIn = yield* Layer.build(entry.signIn);
+      // Where the deployment requires it, patch bytes go to Neon Object Storage, never to a disk
+      // the next deploy discards.
+      if ((yield* Deployment.Deployment).requiresObjectStorage) yield* S3ContentStore.config;
+      return yield* Layer.launch(
+        server(entry.mail, entry.models).pipe(Layer.provide(Layer.succeedContext(signIn)))
+      );
+    }).pipe(
+      Effect.scoped,
+      // The one crypto layer, for sign-in, the server and signing a model provider's requests.
+      Effect.provide(Layer.merge(entry.deployment, NodeCryptography.layer))
+    )
   );

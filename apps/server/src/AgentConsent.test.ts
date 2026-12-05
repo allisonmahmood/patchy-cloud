@@ -21,7 +21,7 @@ import { send, server } from "./test/server.js";
 const BASE = "http://patchy-flow.localhost:29276";
 const CLAUDE_CODE = clientDocumentFixtures.claudeCode;
 const CALLBACK = "http://127.0.0.1:53682/callback";
-const env = { PATCHY_PUBLIC_BASE_URL: BASE, PATCHY_DEV_PERSONAS_SECRET: "flow", NODE_ENV: "test" };
+const env = { PATCHY_PUBLIC_BASE_URL: BASE, PATCHY_DEV_PERSONAS_SECRET: "flow" };
 const documents = layerClientDocumentNetwork([CLAUDE_CODE]);
 
 /** Agent connections on the server's database, to see who a token acts as. */

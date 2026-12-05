@@ -1,7 +1,7 @@
 import type * as WideEvents from "@patchy/analytics/wide-events";
 import { Users } from "@patchy/companies";
 import type { CompanyDatabases, Inventory } from "@patchy/company-database";
-import { Cryptography } from "@patchy/core";
+import { Cryptography, Deployment } from "@patchy/core";
 import * as ActiveMembers from "@patchy/execution/active-members";
 import * as Fleet from "@patchy/execution/fleet";
 import * as Ecs from "@patchy/execution/ecs";
@@ -56,6 +56,7 @@ export type StartupError =
 
 type Dependencies =
   | Cryptography.Cryptography
+  | Deployment.Deployment
   | Scope.Scope
   | SecureRandom.SecureRandom
   | Digest.Digest
@@ -78,8 +79,8 @@ export const enabled = Config.map(
 );
 
 /**
- * The same controller runs on ECS in production and isolated local tasks in development, with
- * the portal's prewarms beside it.
+ * The same controller runs on ECS on Patchy Cloud and on isolated local tasks where the
+ * deployment allows local execution, with the portal's prewarms beside it.
  */
 export const make: (
   handlers: Readonly<Record<string, Runtime.Handler>>
@@ -96,9 +97,9 @@ export const make: (
   handlers: Readonly<Record<string, Runtime.Handler>>
 ) {
   const cryptography = yield* Cryptography.Cryptography;
-  const environment = yield* Config.String("NODE_ENV").pipe(Config.withDefault("development"));
+  const deployment = yield* Deployment.Deployment;
   const providerKind = yield* Config.String("EXECUTION_PROVIDER");
-  if (environment === "production" && providerKind !== "ecs")
+  if (!deployment.allowsLocalExecution && providerKind !== "ecs")
     return yield* new Executor.ExecutionError({ operation: "bind", reason: "production_refused" });
   const replicaId = yield* Config.String("PATCHY_REPLICA").pipe(
     Config.withDefault(yield* cryptography.internalId("host"))
@@ -139,11 +140,9 @@ export const make: (
           const directory = yield* Config.String("EXECUTION_LOCAL_DIRECTORY");
           return yield* LocalTaskProvider.make({ directory, callbackUrls });
         });
-  const fleet = yield* Fleet.make({
-    replicaId,
-    deploymentRevision,
-    dev: environment === "development"
-  }).pipe(Effect.provideService(TaskProvider.TaskProvider, provider));
+  const fleet = yield* Fleet.make({ replicaId, deploymentRevision }).pipe(
+    Effect.provideService(TaskProvider.TaskProvider, provider)
+  );
   const invocation = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
     Effect.provideService(Executor.Executor, fleet.executor),
     Effect.provideService(ExecutionLifecycle.ExecutionLifecycle, fleet.lifecycle)
@@ -191,6 +190,7 @@ export const layer = (
   | SqlClient.SqlClient
   | WideEvents.WideEvents
   | Cryptography.Cryptography
+  | Deployment.Deployment
   | Digest.Digest
   | Users.Users
 > =>

@@ -554,7 +554,12 @@ const serve = async (worktree: string, log: string) => {
     proceed();
     throw new Error("Postgres did not start within a minute.");
   }
-  const entry = path.join("apps", "server", "src", "start.ts");
+  // The build's development entrypoint; a build from before it has start.ts, which it runs as
+  // development from the NODE_ENV below.
+  const development = path.join("apps", "server", "src", "development.ts");
+  const entry = (await stat(path.join(worktree, development)).catch(() => undefined))
+    ? development
+    : path.join("apps", "server", "src", "start.ts");
   const { scripts } = decodeServerPackage(
     await readFile(path.join(worktree, "apps", "server", "package.json"), "utf8")
   );

@@ -22,8 +22,9 @@ import { ClientDocumentNetwork } from "@patchy/auth";
 import { ImapNetwork, ModelsSource } from "@patchy/integrations";
 import { clerkEnv } from "@patchy/auth/testing";
 import * as Testing from "@patchy/sql/testing";
+import { personasOrClerk } from "../launch.js";
 import * as Server from "../Server.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 /**
  * `network` is where client documents come from: the real, pinned network unless a test
@@ -31,14 +32,18 @@ import { NodeCryptography } from "@patchy/core";
  * mailboxes are reached: production's network unless a test serves loopback ones. `models` is
  * where model calls go: nowhere, each refused at once, unless a test serves the fake, so no test
  * reaches a real provider. `listener` is the socket the server serves on and a client pointed at
- * it: `NodeHttpServer.layerTest` unless a test watches the Node server's requests.
+ * it: `NodeHttpServer.layerTest` unless a test watches the Node server's requests. `deployment`
+ * is development's, as the dev runner's, unless a test checks what Patchy Cloud refuses; people
+ * sign in as development's entrypoints sign them in, with dev personas when the env sets their
+ * secret and Clerk otherwise.
  */
 export const server = (
   env: Record<string, string | undefined> = {},
   network: Layer.Layer<Server.DocumentNetwork> = ClientDocumentNetwork.layer,
   mail: Layer.Layer<Server.MailNetwork> = ImapNetwork.layer,
   models: Layer.Layer<Server.ModelProviders, never, ModelsSource.Signing> = ModelsSource.refusing,
-  listener: typeof NodeHttpServer.layerTest = NodeHttpServer.layerTest
+  listener: typeof NodeHttpServer.layerTest = NodeHttpServer.layerTest,
+  deployment: Layer.Layer<Deployment.Deployment> = Deployment.layerDevelopment
 ) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -46,6 +51,8 @@ export const server = (
       const storageDir = yield* fs.makeTempDirectoryScoped({ prefix: "patchy-server-" });
       return Server.layer.pipe(
         Layer.provide([network, mail, models]),
+        Layer.provideMerge(personasOrClerk),
+        Layer.provideMerge(deployment),
         Layer.provideMerge(listener),
         Layer.provideMerge(Teams.layer),
         Layer.provideMerge(Testing.layer()),

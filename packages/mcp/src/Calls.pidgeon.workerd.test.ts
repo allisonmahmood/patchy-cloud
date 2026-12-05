@@ -42,6 +42,7 @@ import {
   publish,
   type Person
 } from "./test/door.js";
+import { Deployment } from "@patchy/core";
 
 const support = { id: "conn_agent_frozen", handle: "support" };
 const companyId = "cmp_door_frozen";
@@ -160,9 +161,8 @@ it.layer(services, { excludeTestServices: true, timeout: 90_000 })(
           };
           const executor = yield* Local.make({
             companyId: acme.id,
-            callbackUrls: [listener.url],
-            environment: "test"
-          }).pipe(Effect.provide(WideEvents.layerNoop));
+            callbackUrls: [listener.url]
+          }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
           const invocation = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
             Effect.provideService(Executor.Executor, executor),
             Effect.provideService(ServerBundles.ServerBundles, {

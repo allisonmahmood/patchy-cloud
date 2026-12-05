@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
-import { Cryptography } from "@patchy/core";
+import { Cryptography, Deployment } from "@patchy/core";
 
 export class SessionError extends Schema.TaggedError<SessionError>()("SessionError", {
   operation: Schema.Literals(["configuration", "authenticate", "recheck", "revoke"]),
@@ -133,15 +133,14 @@ const Origin = Schema.URLFromString.check(
   )
 );
 const HttpsOrigin = Origin.check(
-  Schema.makeFilter((url) => url.protocol === "https:", {
-    expected: "an https: origin with NODE_ENV=production"
-  })
+  Schema.makeFilter((url) => url.protocol === "https:", { expected: "an https: origin" })
 );
 const SafeReason = Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9_-]{0,127}$/));
 const isSafeReason = Schema.is(SafeReason);
 
-/** The origin readers use; shared with the dev personas Session, which refuses production itself. */
+/** The origin readers use; shared with the dev personas Session. */
 export const publicUrlConfig = Config.schema(Origin, "PATCHY_PUBLIC_BASE_URL");
+const httpsUrlConfig = Config.schema(HttpsOrigin, "PATCHY_PUBLIC_BASE_URL");
 
 /**
  * Whether the origin is this computer's, as only a dev instance is served: dev personas run
@@ -153,15 +152,14 @@ export const isLoopback = (url: URL) =>
   url.hostname === "127.0.0.1" ||
   url.hostname === "[::1]";
 
-/** A production host serves its origin over HTTPS only. */
-const servedUrl = Config.String("NODE_ENV").pipe(
-  Config.withDefault("development"),
-  Config.flatMap((environment) =>
-    environment === "production"
-      ? Config.schema(HttpsOrigin, "PATCHY_PUBLIC_BASE_URL")
-      : publicUrlConfig
-  )
-);
+/**
+ * The origin as the deployment serves it: over HTTPS only, unless the deployment allows plain
+ * HTTP. The entrypoint checks it before acquiring Postgres, whoever signs people in.
+ */
+export const servedUrl = Effect.gen(function* () {
+  const deployment = yield* Deployment.Deployment;
+  return yield* deployment.allowsPlainHttp ? publicUrlConfig : httpsUrlConfig;
+});
 
 /** The production deployment takes live Clerk keys only; staging and the spike keep test keys. */
 const liveKeys = Config.String("PATCHY_ENVIRONMENT").pipe(
@@ -169,9 +167,9 @@ const liveKeys = Config.String("PATCHY_ENVIRONMENT").pipe(
   Config.map((environment) => environment === "production")
 );
 
-/** Auth owns these settings; the entrypoint checks them before acquiring Postgres. */
-export const config = Config.all({
-  publicUrl: servedUrl,
+/** Clerk's settings, which Auth owns; the entrypoint builds this layer before Postgres. */
+const config = Config.all({
+  publicUrl: publicUrlConfig,
   publishableKey: Config.flatMap(liveKeys, (required) =>
     Config.schema(required ? LivePublishableKey : PublishableKey, "CLERK_PUBLISHABLE_KEY")
   ),

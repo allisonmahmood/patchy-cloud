@@ -33,8 +33,6 @@ import {
   NO_REFERRER_POLICY
 } from "@patchy/serving/shell";
 import * as Console from "effect/Console";
-import * as Config from "effect/Config";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -101,12 +99,6 @@ export const serve = Effect.fn("Dev.serve")(function* (
   token: Option.Option<Redacted.Redacted>
 ) {
   const cryptography = yield* Cryptography.Cryptography;
-  // Vite sets NODE_ENV while building. Execution uses the daemon's startup environment.
-  const environment = yield* Config.String("NODE_ENV").pipe(Config.withDefault("development"));
-  const executionConfig = ConfigProvider.orElse(
-    ConfigProvider.fromUnknown({ NODE_ENV: environment }),
-    yield* ConfigProvider.ConfigProvider
-  );
   const events = yield* Layer.build(DevLog.layer(record.logJson ?? false));
   const nextServer =
     prepared.manifest.tier === 2
@@ -139,11 +131,7 @@ export const serve = Effect.fn("Dev.serve")(function* (
     observe: (event) => DevLog.invocation(event, record.logJson ?? false),
     simulated: (write) => DevLog.simulated(write, record.logJson ?? false),
     instance: { apiUrl: record.instance, token }
-  }).pipe(
-    Effect.provideContext(events),
-    Effect.provideService(ConfigProvider.ConfigProvider, executionConfig),
-    Effect.provide(FetchHttpClient.layer)
-  );
+  }).pipe(Effect.provideContext(events), Effect.provide(FetchHttpClient.layer));
   // Each mount's person keeps their own single-key shortcut setting, as each account does.
   const shortcuts = new Map(
     Object.entries(

@@ -60,6 +60,7 @@ import { ContentStore } from "@patchy/content-store";
 import { Limits } from "@patchy/limits";
 import { InvocationLog, RuntimeLog } from "@patchy/runtime";
 import * as Testing from "@patchy/sql/testing";
+import { Deployment } from "@patchy/core";
 import { ConnectionStore, SqlConnectionStore, PostgresSource } from "@patchy/integrations";
 import * as PostHogDouble from "../../integrations/src/test/posthog.js";
 import * as PidgeonTest from "../../integrations/src/test/pidgeon.js";
@@ -210,15 +211,16 @@ const layer = Layer.mergeAll(PatchesApi.layer, HttpServer.layerServices).pipe(
     Layer.mergeAll(InvocationLog.layer, Layer.merge(Users.layer, Teams.layer), Companies.layer)
   ),
   Layer.provideMerge(Fixtures.database),
-  Layer.provide(
+  Layer.provide([
     ConfigProvider.layer(
       ConfigProvider.fromUnknown({
         PATCHY_PUBLIC_BASE_URL: "https://patchy.example/",
         PATCHY_PATCH_CREATE_RATE_LIMIT_PER_MINUTE: "3",
         PATCHY_LIVE_PATCHES_PER_USER: "2"
       })
-    )
-  )
+    ),
+    Deployment.layerDevelopment
+  ])
 );
 
 it.layer(layer)("patches group", (it) => {
@@ -524,7 +526,7 @@ const publishConfig = (
   createLimit = 100,
   bounds: Readonly<Record<string, string>> = {}
 ) =>
-  Layer.merge(
+  Layer.mergeAll(
     Layer.succeed(PatchesConfig.release, release),
     ConfigProvider.layer(
       ConfigProvider.fromUnknown({
@@ -534,7 +536,8 @@ const publishConfig = (
         PATCHY_LIVE_PATCHES_PER_USER: String(quota),
         ...bounds
       })
-    )
+    ),
+    Deployment.layerDevelopment
   );
 const publishLayer = Layer.mergeAll(PatchesApi.layer, HttpServer.layerServices).pipe(
   Layer.provideMerge(Fixtures.authorization),

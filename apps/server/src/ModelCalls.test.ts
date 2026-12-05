@@ -53,7 +53,6 @@ const suiteWith = (limits: Readonly<Record<string, number>>) =>
       const provider = yield* Provider;
       return server(
         {
-          NODE_ENV: "development",
           PATCHY_LIMITS_JSON: JSON.stringify(limits),
           // Each case publishes its own patch, more than the ten a minute one person may make.
           PATCHY_PATCH_CREATE_RATE_LIMIT_PER_MINUTE: "100"

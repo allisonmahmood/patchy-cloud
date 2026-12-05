@@ -28,7 +28,7 @@ import * as Scope from "effect/Scope";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import type * as SqlClient from "effect/sql/SqlClient";
-import { Cryptography } from "@patchy/core";
+import { Cryptography, Deployment } from "@patchy/core";
 
 export type StartupError =
   | Config.ConfigError
@@ -39,6 +39,7 @@ export type StartupError =
 
 type Dependencies =
   | Cryptography.Cryptography
+  | Deployment.Deployment
   | Scope.Scope
   | SecureRandom.SecureRandom
   | Digest.Digest
@@ -53,26 +54,22 @@ type Dependencies =
   | OperatingLimits.OperatingLimits
   | WideEvents.WideEvents;
 
-/** Every dev and test host uses the supervised local executor. */
-export const enabled = Config.map(
-  Config.String("NODE_ENV").pipe(Config.withDefault("development")),
-  (environment) => environment !== "production"
-);
-
 export const make: (
   handlers: Readonly<Record<string, Runtime.Handler>>
 ) => Effect.Effect<Invocation.Invocation["Service"], StartupError, Dependencies> = Effect.fn(
   "DevelopmentInvocation.make"
 )(function* (handlers: Readonly<Record<string, Runtime.Handler>>) {
-  const environment = yield* Config.String("NODE_ENV").pipe(Config.withDefault("development"));
-  if (environment === "production")
+  if (!(yield* Deployment.Deployment).allowsLocalExecution)
     return yield* new Executor.ExecutionError({ operation: "bind", reason: "production_refused" });
 
   const scope = yield* Effect.scope;
   // The execution task's own model permits, from the same setting an execution task reads.
-  const deployment = yield* DeploymentConfig.load;
+  const limits = yield* DeploymentConfig.load;
   const context = yield* Effect.context<
-    HttpClient.HttpClient | WideEvents.WideEvents | Cryptography.Cryptography
+    | HttpClient.HttpClient
+    | WideEvents.WideEvents
+    | Cryptography.Cryptography
+    | Deployment.Deployment
   >();
   const gateway = yield* CallbackGateway.make(handlers);
   const listener = yield* CallbackGatewayApi.listen().pipe(
@@ -91,19 +88,9 @@ export const make: (
         companyId,
         callbackUrls: [listener.url],
         operatingLimits: {
-          "models.execution.inFlight": deployment.get("models.execution.inFlight")
+          "models.execution.inFlight": limits.get("models.execution.inFlight")
         }
-      }).pipe(
-        Effect.provideContext(context),
-        Scope.provide(scope),
-        Effect.catchTags({
-          ConfigError: (cause) =>
-            Effect.fail(
-              new Executor.ExecutionError({ operation: "bind", reason: "load_failed", cause })
-            )
-        }),
-        Effect.cached
-      );
+      }).pipe(Effect.provideContext(context), Scope.provide(scope), Effect.cached);
       companies.set(companyId, cached);
     }
     return yield* cached;
@@ -136,6 +123,7 @@ export const layer = (
   | SqlClient.SqlClient
   | WideEvents.WideEvents
   | Cryptography.Cryptography
+  | Deployment.Deployment
   | Digest.Digest
 > =>
   Layer.effect(Invocation.Invocation, make(handlers)).pipe(

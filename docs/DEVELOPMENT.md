@@ -1077,7 +1077,7 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   folder, puts `mail.json`'s folders and messages in it over IMAP, and lists it
   in `.local/dev/mailboxes.json`. The dev instance's server runs from
   `scripts/dev/src/server.ts`, which reaches the listed mailboxes on loopback;
-  production's `start.ts` never includes that network. `up` skips the connection
+  Patchy Cloud's `start.ts` never includes that network. `up` skips the connection
   when Docker isn't answering, restarts a stopped mailbox, and `down` and `reset`
   remove it.
   Model calls go to a fake provider: the dev runner's supervisor starts it on
@@ -1085,7 +1085,7 @@ down` and `reset` delete those inboxes with the test key, needing no instance,
   `scripts/dev/src/server.ts` as `PATCHY_DEV_MODELS_URL`, so no dev instance
   reaches a real provider, and exempts loopback from any proxy in the server's
   environment, since Bun's fetch would otherwise send even a loopback call
-  through one; production's `start.ts` brings each provider at its own
+  through one; Patchy Cloud's `start.ts` brings each provider at its own
   address, Azure OpenAI's made from each company's resource and Bedrock's in
   the region its admin chose, and has no way to another. The fake answers
   OpenAI's and Azure OpenAI's Responses and Decisions calls, Anthropic's
@@ -1210,10 +1210,12 @@ spawns a detached supervisor that owns one scope holding Postgres and the
 server, so either exiting tears the other down. The supervisor migrates, applies
 the shared seed (`@patchy/auth/seed`, which the test template also applies),
 seeds an environment's scenario, stages the CLI release and starts the server
-with a closed environment: the plan, `NODE_ENV=development`, a keyring generated
-once per worktree in `.local/dev/dev.env`, and either the personas secret or
-Clerk's keys. Development instances execute tier 2 handlers with the local
-workerd executor; production refuses it.
+from `scripts/dev/src/server.ts`, which provides the development deployment
+([Deployments](OPERATIONS.md#deployments)), with a closed environment: the plan,
+`NODE_ENV=development`, a keyring generated once per worktree in
+`.local/dev/dev.env`, and either the personas secret or Clerk's keys. Development
+instances execute tier 2 handlers with the local workerd executor; Patchy Cloud's
+deployment refuses it.
 
 ### Integration catalogs
 

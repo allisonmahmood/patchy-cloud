@@ -56,7 +56,7 @@ export default createGuest({ team: { list } });`,
   })
 ).pipe(Effect.map((built) => built.outputFiles[0]!.text));
 const layer = Layer.mergeAll(Companies.layer, Users.layer).pipe(
-  Layer.provideMerge(server({ NODE_ENV: "development" })),
+  Layer.provideMerge(server()),
   Layer.provideMerge(NodeCryptography.layer)
 );
 

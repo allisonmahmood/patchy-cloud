@@ -878,8 +878,7 @@ it.layer(
   // Personas sign anyone in, so they run only on a loopback origin.
   server({
     PATCHY_PUBLIC_BASE_URL: "http://127.0.0.1:3000",
-    PATCHY_DEV_PERSONAS_SECRET: "gallery",
-    NODE_ENV: "test"
+    PATCHY_DEV_PERSONAS_SECRET: "gallery"
   })
 )("the server with dev personas", (it) => {
   it.effect(
