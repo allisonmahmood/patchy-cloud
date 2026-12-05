@@ -1,8 +1,8 @@
 # Operating Patchy Cloud
 
 Running the server outside `pnpm dev`: its configuration, Clerk, the stores, the
-execution service and fleet, production and its runbooks, and the tier 2 spike
-deploy. The local loop is in [Development](DEVELOPMENT.md). Production has run at
+execution service and fleet, production and its runbooks, the tier 2 spike
+deploy, and self-hosted instances. The local loop is in [Development](DEVELOPMENT.md). Production has run at
 `https://cloud.patchyhq.com` since its first release on 2026-10-05
 ([#416](https://github.com/allisonmahmood/patchy-cloud/issues/416)).
 
@@ -13,13 +13,13 @@ The server learns what it is from the entrypoint that starts it, never from
 and chooses who signs people in; each place that differs asks the deployment what
 it needs, not which deployment it is:
 
-| Question                                                                               | Patchy Cloud (`start.ts`)                          | Development                                       |
-| -------------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------- |
-| May the public origin be plain HTTP?                                                   | No, refused before Postgres                        | Yes                                               |
-| Must patch bytes go to [Neon Object Storage](#neon-object-storage)?                    | Yes, refused before Postgres without it            | No; without it they stay in `PATCHY_STORAGE_DIR`  |
-| May patch code run on the server's own machine (the in-process executor, local tasks)? | No; tier 2 runs only with `EXECUTION_PROVIDER=ecs` | Yes                                               |
-| May dev personas sign people in?                                                       | No                                                 | Yes, on a loopback origin                         |
-| Who signs people in                                                                    | Clerk                                              | Dev personas when their secret is set, else Clerk |
+| Question                                                                               | Patchy Cloud (`start.ts`)                          | Self-hosted (`selfhost.ts`)            | Development                                       |
+| -------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------- | ------------------------------------------------- |
+| May the public origin be plain HTTP?                                                   | No, refused before Postgres                        | Yes                                    | Yes                                               |
+| Must patch bytes go to [Neon Object Storage](#neon-object-storage)?                    | Yes, refused before Postgres without it            | No; they stay under the data directory | No; without it they stay in `PATCHY_STORAGE_DIR`  |
+| May patch code run on the server's own machine (the in-process executor, local tasks)? | No; tier 2 runs only with `EXECUTION_PROVIDER=ecs` | Yes, in the server's own container     | Yes                                               |
+| May dev personas sign people in?                                                       | No                                                 | No                                     | Yes, on a loopback origin                         |
+| Who signs people in                                                                    | Clerk                                              | Nobody yet: a stand-in until #1739     | Dev personas when their secret is set, else Clerk |
 
 Every Patchy Cloud host, production, staging and the tier 2 spike, runs `start.ts`;
 `PATCHY_ENVIRONMENT` tells them apart for Clerk's keys alone. Development is
@@ -28,7 +28,8 @@ development, which `pnpm --filter @patchy/server dev`, the browser tiers, the pa
 CLI e2e, the server-image smoke and the rollback rehearsal start; by the dev runner's
 own entrypoint, with its loopback mailboxes and fake model provider; and by the test
 layers. The image and the task definition still set `NODE_ENV=production`, which
-Patchy's own code doesn't read.
+Patchy's own code doesn't read. A [self-hosted instance](#self-hosted-instances) runs
+`selfhost.ts` from its own image.
 
 ## Running the server by hand
 
@@ -2182,3 +2183,74 @@ protocol. `down` stops run-owned tasks, removes run databases, published objects
 task definitions and image tags, and restores the snapshotted network settings.
 It stops controllers before inventorying exec tasks so they cannot replenish
 during teardown. Keep the private state until teardown succeeds.
+
+## Self-hosted instances
+
+A self-hosted instance is one company's own Patchy, run from the self-hosted image
+with `self-hosted/compose.yaml`: Postgres 18 and the server, a named volume each,
+the server bound to loopback and run under an init process. Nothing documents it
+for use yet: until sign-in lands ([#1739](https://github.com/allisonmahmood/patchy-cloud/issues/1739)),
+`apps/server/src/NoSignIn.ts` stands in, nobody is signed in, and the door's Sign in
+leads to a page saying this build can't sign anyone in.
+
+### Its settings
+
+`DATABASE_URL` and `PATCHY_PUBLIC_BASE_URL` are the only required settings. The
+compose file sets both, from the Postgres password it refuses to start without and
+from `PATCHY_PORT` (default 8470); `PATCHY_BIND_ADDRESS` (default `127.0.0.1`) is the
+address the port is published on. `selfhost.ts` fills in the rest beneath whatever
+the environment sets (`apps/server/src/SelfHosted.ts`):
+
+| Setting                                                | Self-hosted default                                                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| `PATCHY_DATA_DIR`                                      | `/data`, the image's data volume                                                                                         |
+| `PATCHY_STORAGE_DIR`                                   | `patches/` in the data directory                                                                                         |
+| `PATCHY_CREDENTIAL_KEYS`                               | made on first start, one key named `k1`, and kept in `secrets/credential-keys`                                           |
+| `PATCHY_SESSION_SECRET`                                | 32 random bytes made on first start and kept in `secrets/session-secret`, for sign-in; nothing reads it until #1739      |
+| `PATCHY_COMPANY_DB_ADMIN_URL`, `PATCHY_COMPANY_DB_URL` | `DATABASE_URL`, its own login, until [#1746](https://github.com/allisonmahmood/patchy-cloud/issues/1746) makes the roles |
+| `PATCHY_LIMITS_JSON`                                   | the worker limits the container's memory limit gives, with the setting's own entries over them                           |
+| `PATCHY_DEPLOYMENT_REVISION`                           | the build revision, which the image carries and `/healthz/deep` reports                                                  |
+
+The secrets directory is mode 0700 and each file 0600. A secret is written once,
+never over an existing file, and a setting given in its place is used instead, with
+no file made. Back up both databases and the data volume together, with the server
+stopped: losing `secrets/` makes saved integration credentials unreadable and ends
+every session.
+
+### Starting
+
+Before it opens its own pool, the server waits up to a minute for Postgres at
+`DATABASE_URL` to answer, logging once that it waits, as a new volume's Postgres
+starts listening on TCP only after its first-start setup. The compose file's health
+check runs `pg_isready` over TCP for the same reason; a socket check passes during
+that setup. A refused login or grant fails at once. A server older than Postgres 17
+is refused by name (`Patchy needs Postgres 17 or newer`): tier 2 mutations set
+`transaction_timeout`, which 16 lacks.
+
+### Worker limits
+
+Tier 2 runs in workerd children of the server, in its container, as the dev runner
+runs it ([ADR-0012](adr/ADR-0012-credential-free-execution-service.md#self-hosted-boundary)
+says what that boundary is). The in-process supervisor takes
+`execution.residency.processes`, `execution.residency.bytes` and
+`execution.process.rss` from the deployment configuration. On a container with a
+cgroup v2 memory limit, the server keeps 512 MiB, or half the limit below 1 GiB;
+the workers get the rest as their aggregate RSS, one process per 128 MiB of it, and
+each process the registry's 512 MiB, or the whole budget when that is smaller. A
+2 GiB container gets exactly the registry's defaults; 4 GiB gives 28 processes in
+3.5 GiB. With no limit the registry's defaults apply. `PATCHY_LIMITS_JSON`'s entries
+go over the derived ones, and start-up logs the limits it took.
+
+### The image
+
+`node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:local`
+builds it by the same recipe as Patchy Cloud's, then `docker load --input` the tar it
+writes. Its command is `bun dist/selfhost.js`, it carries its build revision as
+`PATCHY_DEPLOYMENT_REVISION`, and it never holds [the display font](#the-display-font),
+whose file this repository doesn't carry: its titles are Geist. It sets no
+`PATCHY_STORAGE_DIR`, so patch files follow the data directory. The default target,
+`hosted`, builds Patchy Cloud's image exactly as before. CI's `self-hosted` job, in
+`server-image.yml`, builds the self-hosted image and runs
+`scripts/self-hosted-smoke.mjs`: the compose file on new volumes with only a
+generated password, `/healthz/deep` answering `ok` with the revision, and a stop and
+start keeping both secrets. `PATCHY_IMAGE` names the image the compose file runs.
