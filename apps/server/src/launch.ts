@@ -131,6 +131,10 @@ export const launch = <E, F, G>(entry: Entry<E, F, G>) =>
         DemoLink.config,
         Models.enabled
       ]);
+      // A stray personas secret refuses here, whoever the entrypoint has signing people in,
+      // before a missing Clerk key or an unreachable database can be named in its place.
+      if ((yield* DevPersonas.enabled) && !(yield* Deployment.Deployment).allowsDevPersonas)
+        return yield* new DevPersonas.DevPersonasOutsideDevelopment();
       yield* Session.servedUrl;
       const signIn = yield* Layer.build(entry.signIn);
       // Where the deployment requires it, patch bytes go to Neon Object Storage, never to a disk

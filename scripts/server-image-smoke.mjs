@@ -239,8 +239,9 @@ try {
   });
 
   // 1. The default command is Patchy Cloud's entrypoint: it refuses these hosts' plain-HTTP
-  // origin before it touches Postgres.
-  const cloud = await once(host(portA, callbackA, "smoke-a"), []);
+  // origin before it touches Postgres. NODE_ENV says development here, so the refusal is the
+  // entrypoint's own and not something the image's environment chose.
+  const cloud = await once({ ...host(portA, callbackA, "smoke-a"), NODE_ENV: "development" }, []);
   if (cloud.code === 0 || !cloud.output.includes("PATCHY_PUBLIC_BASE_URL"))
     throw new Error(
       `The default command should refuse a plain-HTTP origin (${cloud.code}):\n${cloud.output}`
