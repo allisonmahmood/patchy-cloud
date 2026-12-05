@@ -93,13 +93,43 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const data = yield* scratch;
+        const before = "b".repeat(43);
         yield* fs.makeDirectory(`${data}/secrets`, { mode: 0o700 });
-        yield* fs.writeFileString(`${data}/secrets/session-secret`, "made before\n", {
+        yield* fs.writeFileString(`${data}/secrets/session-secret`, `${before}\n`, {
           mode: 0o600
         });
-        expect(yield* SelfHosted.keptSecret(data, "session-secret", () => "made again")).toBe(
-          "made before"
+        expect(yield* SelfHosted.keptSecret(data, SelfHosted.keptSecrets.sessionSecret)).toBe(
+          before
         );
+      })
+    );
+
+    it.effect("starts racing to make a secret all read the one complete value", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const data = yield* scratch;
+        const values = yield* Effect.all(
+          Array.from({ length: 16 }, () =>
+            SelfHosted.keptSecret(data, SelfHosted.keptSecrets.sessionSecret)
+          ),
+          { concurrency: "unbounded" }
+        );
+        expect(new Set(values).size).toBe(1);
+        expect(values[0]).toMatch(SelfHosted.keptSecrets.sessionSecret.shape);
+        // No temporary file outlives its start.
+        expect(yield* fs.readDirectory(`${data}/secrets`)).toEqual(["session-secret"]);
+      })
+    );
+
+    it.effect("refuses an empty kept file by name rather than use it as the secret", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const data = yield* scratch;
+        yield* fs.makeDirectory(`${data}/secrets`, { mode: 0o700 });
+        yield* fs.writeFileString(`${data}/secrets/credential-keys`, "", { mode: 0o600 });
+        const refused = yield* throughSettings({ PATCHY_DATA_DIR: data }, kept).pipe(Effect.flip);
+        expect(refused).toBeInstanceOf(SelfHosted.KeptSecretMalformed);
+        expect(refused.message).toContain(`${data}/secrets/credential-keys`);
       })
     );
 

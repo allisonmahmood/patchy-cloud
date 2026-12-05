@@ -42,6 +42,7 @@ services:
       - "${PATCHY_BIND_ADDRESS:-127.0.0.1}:${PATCHY_PORT:-8470}:3000"
     volumes:
       # Patch files and the instance's secrets. Back it up with both databases, the server stopped.
+      # A bind mount in its place must belong to the server's user, uid 1000.
       - data:/data
     restart: unless-stopped
 

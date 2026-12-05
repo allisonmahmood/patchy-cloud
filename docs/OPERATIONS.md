@@ -2211,11 +2211,15 @@ the environment sets (`apps/server/src/SelfHosted.ts`):
 | `PATCHY_LIMITS_JSON`                                   | the worker limits the container's memory limit gives, with the setting's own entries over them                           |
 | `PATCHY_DEPLOYMENT_REVISION`                           | the build revision, which the image carries and `/healthz/deep` reports                                                  |
 
-The secrets directory is mode 0700 and each file 0600. A secret is written once,
-never over an existing file, and a setting given in its place is used instead, with
-no file made. Back up both databases and the data volume together, with the server
-stopped: losing `secrets/` makes saved integration credentials unreadable and ends
-every session.
+The secrets directory is mode 0700 and each file 0600. A secret is written once:
+whole and synced under a temporary name, then linked to its own name, which never
+replaces an existing file, so the name only ever holds a complete value. A kept file
+that is empty or malformed stops the start, naming the file. A setting given in its
+place is used instead, with no file made. The data directory must belong to the
+server's user, uid 1000 in the image; a bind mount owned by root stops the start
+with a message naming the directory. Back up both databases and the data volume
+together, with the server stopped: losing `secrets/` makes saved integration
+credentials unreadable and ends every session.
 
 ### Starting
 

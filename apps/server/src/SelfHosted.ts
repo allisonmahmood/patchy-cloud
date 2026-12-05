@@ -13,6 +13,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -82,33 +83,106 @@ export const workerLimits = (memoryLimitBytes: number) => {
   };
 };
 
+/** A kept secret's file holds no secret: it is empty, or not the shape that secret has. */
+export class KeptSecretMalformed extends Schema.TaggedError<KeptSecretMalformed>()(
+  "KeptSecretMalformed",
+  { file: Schema.String }
+) {
+  override get message() {
+    return `The kept secret ${this.file} is empty or malformed. Restore it from a backup of the data directory.`;
+  }
+}
+
+/** The server's user can't read and write the data directory, so it can't keep its secrets. */
+export class DataDirectoryInaccessible extends Schema.TaggedError<DataDirectoryInaccessible>()(
+  "DataDirectoryInaccessible",
+  { dataDir: Schema.String, uid: Schema.optional(Schema.Number), cause: Schema.Defect() }
+) {
+  override get message() {
+    const user =
+      this.uid === undefined ? "The server's user" : `The server's user (uid ${this.uid})`;
+    return `${user} cannot read and write the data directory ${this.dataDir}, where it keeps its secrets and patch files. Make that user its owner; a bind mount owned by root is the usual cause.`;
+  }
+}
+
+/** A secret the instance makes from 32 random bytes, and the shape its encoding has. */
+export interface KeptSecret {
+  readonly file: string;
+  readonly encode: (bytes: Uint8Array) => string;
+  readonly shape: RegExp;
+}
+
+/** The secrets the self-hosted settings make and keep. */
+export const keptSecrets = {
+  credentialKeys: {
+    file: "credential-keys",
+    encode: (bytes) => `k1:${Buffer.from(bytes).toString("base64")}`,
+    shape: /^k1:[A-Za-z0-9+/]{43}=$/
+  },
+  sessionSecret: {
+    file: "session-secret",
+    encode: (bytes) => Buffer.from(bytes).toString("base64url"),
+    shape: /^[A-Za-z0-9_-]{43}$/
+  }
+} satisfies Record<string, KeptSecret>;
+
+const systemError =
+  (tag: PlatformError.SystemErrorTag) =>
+  (error: unknown): error is PlatformError.PlatformError =>
+    PlatformError.isPlatformError(error) && error.reason._tag === tag;
+
 /**
- * A secret made once from 32 random bytes and kept as `<data dir>/secrets/<file>`, mode 0600 in a
- * 0700 directory. It is written with `wx`, so nothing ever overwrites a kept one; a start that loses
- * the race to make it reads the winner's. Losing the file makes saved integration credentials
- * unreadable and ends every session.
+ * A secret made once and kept as `<data dir>/secrets/<file>`, mode 0600 in a 0700 directory. It is
+ * written whole and synced under a temporary name of its own, then hard-linked to the kept name,
+ * which a link never replaces: the kept name only ever holds a complete value, and when two starts
+ * race the first to link wins and both read its value. A kept file that is empty or not the
+ * secret's shape is refused by name, never used. Losing the file makes saved integration
+ * credentials unreadable and ends every session.
  */
 export const keptSecret = Effect.fn("SelfHosted.keptSecret")(function* (
   dataDir: string,
-  file: string,
-  encode: (bytes: Uint8Array) => string
+  secret: KeptSecret
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const directory = path.join(dataDir, "secrets");
-  const kept = path.join(directory, file);
-  if (!(yield* fs.exists(kept))) {
+  const kept = path.join(directory, secret.file);
+  const read = Effect.flatMap(fs.readFileString(kept), (text) =>
+    secret.shape.test(text.trim())
+      ? Effect.succeed(text.trim())
+      : Effect.fail(new KeptSecretMalformed({ file: kept }))
+  );
+  const make = Effect.gen(function* () {
     yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
-    const value = encode(yield* random.randomBytes(32));
-    yield* fs.writeFileString(kept, `${value}\n`, { flag: "wx", mode: 0o600 }).pipe(
-      Effect.catchIf(
-        (error) => error.reason._tag === "AlreadyExists",
-        () => Effect.void
-      )
+    const suffix = Buffer.from(yield* random.randomBytes(8)).toString("hex");
+    const temporary = path.join(directory, `.${secret.file}.${suffix}`);
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const file = yield* fs.open(temporary, { flag: "wx", mode: 0o600 });
+        const value = secret.encode(yield* random.randomBytes(32));
+        yield* file.writeAll(new TextEncoder().encode(`${value}\n`));
+        yield* file.sync;
+      })
+    ).pipe(
+      Effect.andThen(
+        fs.link(temporary, kept).pipe(
+          // Another start linked first: its value is the one kept.
+          Effect.catchIf(systemError("AlreadyExists"), () => Effect.void)
+        )
+      ),
+      Effect.ensuring(fs.remove(temporary, { force: true }).pipe(Effect.ignore))
     );
-  }
-  return (yield* fs.readFileString(kept)).trim();
+    // So the kept name, not only its bytes, survives a crash.
+    yield* Effect.scoped(Effect.flatMap(fs.open(directory), (opened) => opened.sync));
+    return yield* read;
+  });
+  return yield* read.pipe(
+    Effect.catchIf(systemError("NotFound"), () => make),
+    Effect.catchIf(systemError("PermissionDenied"), (cause) =>
+      Effect.fail(new DataDirectoryInaccessible({ dataDir, uid: process.getuid?.(), cause }))
+    )
+  );
 });
 
 /**
@@ -143,13 +217,10 @@ export const settings = (memoryMax: string = cgroupMemoryMax) =>
       if (Option.isNone(set.credentialKeys))
         defaults.PATCHY_CREDENTIAL_KEYS = yield* keptSecret(
           set.dataDir,
-          "credential-keys",
-          (bytes) => `k1:${Buffer.from(bytes).toString("base64")}`
+          keptSecrets.credentialKeys
         );
       if (Option.isNone(set.sessionSecret))
-        defaults.PATCHY_SESSION_SECRET = yield* keptSecret(set.dataDir, "session-secret", (bytes) =>
-          Buffer.from(bytes).toString("base64url")
-        );
+        defaults.PATCHY_SESSION_SECRET = yield* keptSecret(set.dataDir, keptSecrets.sessionSecret);
       if (Option.isSome(set.databaseUrl)) {
         defaults.PATCHY_COMPANY_DB_ADMIN_URL = set.databaseUrl.value;
         defaults.PATCHY_COMPANY_DB_URL = set.databaseUrl.value;
