@@ -9,13 +9,18 @@ export const release = Context.Reference<string>("@patchy/patches/Release", {
   defaultValue: () => CURRENT_RELEASE
 });
 
-/** Production admits server artifacts only when startup selects the ECS fleet. */
+/**
+ * Production admits server artifacts only when startup selects the ECS fleet.
+ * PROTOTYPE(self-hosted): or when the instance is self-hosted, running tier 2 in-process.
+ */
 export const tier2Enabled = Config.map(
   Config.all({
     environment: Config.String("NODE_ENV").pipe(Config.withDefault("development")),
-    provider: Config.String("EXECUTION_PROVIDER").pipe(Config.withDefault("local"))
+    provider: Config.String("EXECUTION_PROVIDER").pipe(Config.withDefault("local")),
+    selfHosted: Config.Boolean("PATCHY_SELF_HOSTED").pipe(Config.withDefault(false))
   }),
-  ({ environment, provider }) => environment !== "production" || provider === "ecs"
+  ({ environment, provider, selfHosted }) =>
+    environment !== "production" || provider === "ecs" || selfHosted
 );
 
 /** The required origin a patch's public URL is built on. */

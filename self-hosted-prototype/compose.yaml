@@ -1,0 +1,55 @@
+# PROTOTYPE(self-hosted) — throwaway. One company's Patchy and its Postgres, no Clerk, no S3.
+# See README.md in this folder. Everything it makes is named patchy-selfhost-proto*.
+name: patchy-selfhost-proto
+
+services:
+  postgres:
+    # Postgres 17 or newer: tier 2 mutations set `transaction_timeout`, which 16 lacks. The dev
+    # runner and the tests run 18.
+    image: postgres:18
+    container_name: patchy-selfhost-proto-postgres
+    environment:
+      POSTGRES_USER: patchy
+      POSTGRES_PASSWORD: patchy
+      POSTGRES_DB: patchy
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: on a new volume the image first runs a setup server on its socket only, then
+      # restarts. A socket check passes during that, and Patchy then starts, is refused and exits.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U patchy -d patchy"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [patchy]
+
+  patchy:
+    # Built from the repository's own server Dockerfile when the tag is missing; the image's
+    # default command is the hosted service's entrypoint, so this names the self-hosted one.
+    image: patchy-selfhost-proto-server:local
+    build:
+      context: ..
+      dockerfile: apps/server/Dockerfile
+    container_name: patchy-selfhost-proto-server
+    command: ["bun", "dist/selfhost.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://patchy:patchy@postgres:5432/patchy
+      PATCHY_PUBLIC_BASE_URL: http://127.0.0.1:${PATCHY_PORT:-38470}
+    ports:
+      - "127.0.0.1:${PATCHY_PORT:-38470}:3000"
+    volumes:
+      - data:/data
+    networks: [patchy]
+
+volumes:
+  postgres:
+    name: patchy-selfhost-proto-postgres
+  data:
+    name: patchy-selfhost-proto-data
+
+networks:
+  patchy:
+    name: patchy-selfhost-proto

@@ -1,0 +1,21 @@
+# PROTOTYPE(self-hosted) — a faster local build of the same image: the runtime that
+# `node scripts/build-server-image.mjs --stage <dir>` assembled on this machine, on the runner
+# apps/server/Dockerfile pins. The build context is that <dir>. See README.md.
+FROM oven/bun:1.4.5-slim@sha256:75cb48d65014f86c8586f86f7d909af4938c83c46138b5bd4b295f2d5f053675
+
+ENV NODE_ENV=production
+ENV PORT=3000
+ENV PATCHY_STORAGE_DIR=/data/patches
+
+WORKDIR /app
+
+COPY app/ ./
+COPY --chown=bun:bun data/ /data/
+
+VOLUME ["/data"]
+
+USER bun
+
+EXPOSE 3000
+
+CMD ["bun", "dist/selfhost.js"]

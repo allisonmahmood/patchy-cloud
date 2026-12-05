@@ -53,10 +53,16 @@ type Dependencies =
   | OperatingLimits.OperatingLimits
   | WideEvents.WideEvents;
 
+/**
+ * PROTOTYPE(self-hosted): a self-hosted instance runs tier 2 in-process too, as dev does.
+ * The image sets NODE_ENV=production, which otherwise refuses this executor.
+ */
+const selfHosted = Config.Boolean("PATCHY_SELF_HOSTED").pipe(Config.withDefault(false));
+
 /** Every dev and test host uses the supervised local executor. */
 export const enabled = Config.map(
-  Config.String("NODE_ENV").pipe(Config.withDefault("development")),
-  (environment) => environment !== "production"
+  Config.all([Config.String("NODE_ENV").pipe(Config.withDefault("development")), selfHosted]),
+  ([environment, selfHosted]) => environment !== "production" || selfHosted
 );
 
 export const make: (
@@ -64,8 +70,7 @@ export const make: (
 ) => Effect.Effect<Invocation.Invocation["Service"], StartupError, Dependencies> = Effect.fn(
   "DevelopmentInvocation.make"
 )(function* (handlers: Readonly<Record<string, Runtime.Handler>>) {
-  const environment = yield* Config.String("NODE_ENV").pipe(Config.withDefault("development"));
-  if (environment === "production")
+  if (!(yield* enabled))
     return yield* new Executor.ExecutionError({ operation: "bind", reason: "production_refused" });
 
   const scope = yield* Effect.scope;

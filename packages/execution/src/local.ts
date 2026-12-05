@@ -31,7 +31,9 @@ const executionError = (cause: Supervisor.SupervisorError) =>
 export const make = Effect.fn("LocalExecutor.make")(
   function* (options: Options) {
     const environment = yield* Config.String("NODE_ENV").pipe(Config.withDefault("development"));
-    if (environment === "production" || options.environment === "production")
+    // PROTOTYPE(self-hosted): a self-hosted instance runs this executor under NODE_ENV=production.
+    const selfHosted = yield* Config.Boolean("PATCHY_SELF_HOSTED").pipe(Config.withDefault(false));
+    if ((environment === "production" && !selfHosted) || options.environment === "production")
       return yield* new Executor.ExecutionError({
         operation: "bind",
         reason: "production_refused"
