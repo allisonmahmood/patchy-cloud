@@ -72,7 +72,8 @@ it("refuses to start without Neon Object Storage before trying to connect to Pos
 }, 75_000);
 
 it("refuses a stray dev personas secret before naming a missing Clerk key", () => {
-  const env = { ...validEnv(), PATCHY_DEV_PERSONAS_SECRET: "stray" };
+  const env = validEnv();
+  env.PATCHY_DEV_PERSONAS_SECRET = "stray";
   delete env.CLERK_SECRET_KEY;
   const output = refusedStart(env);
   expect(output).toContain("Dev personas run only in development.");
