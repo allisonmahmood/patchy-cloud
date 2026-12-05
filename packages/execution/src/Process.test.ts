@@ -37,6 +37,23 @@ it.live.skipIf(process.platform !== "linux" || process.getuid?.() === 0)(
   15_000
 );
 
+// The server's environment holds its database URL and credential keys; a child gets none of it.
+// workerd may re-execute itself with a glibc tunable of its own (`glibc.pthread.rseq=0`).
+it.live.skipIf(process.platform !== "linux")(
+  "starts workerd with none of the server's environment",
+  () =>
+    Effect.gen(function* () {
+      const child = yield* startWorkerd();
+      const environ = (pid: number | "self") =>
+        Effect.promise(async () =>
+          (await readFile(`/proc/${pid}/environ`)).toString("latin1").split("\0").filter(Boolean)
+        );
+      expect((yield* environ("self")).length).toBeGreaterThan(0);
+      const entries = yield* environ(child.child.pid!);
+      expect(entries.filter((entry) => !entry.startsWith("GLIBC_TUNABLES="))).toEqual([]);
+    }).pipe(Effect.scoped)
+);
+
 it.live.each([
   "file:///private/credential",
   "http://user:secret@127.0.0.1/callback",
