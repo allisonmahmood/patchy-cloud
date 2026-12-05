@@ -1,8 +1,9 @@
 /**
  * What the deployment a server runs as allows. Each entrypoint provides one: Patchy Cloud's
- * (`start.ts`), or development's (the dev runner, the development entrypoint and the test
- * layers). A site asks the question it needs answered, never which deployment it is in, so
- * another deployment is one more layer here and no change at the sites.
+ * (`start.ts`), a self-hosted instance's (`selfhost.ts`), or development's (the dev runner, the
+ * development entrypoint and the test layers). A site asks the question it needs answered, never
+ * which deployment it is in, so another deployment is one more layer here and no change at the
+ * sites.
  */
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
@@ -35,6 +36,21 @@ export const layerPatchyCloud = Layer.succeed(
     allowsPlainHttp: false,
     requiresObjectStorage: true,
     allowsLocalExecution: false,
+    allowsDevPersonas: false
+  })
+);
+
+/**
+ * Self-hosted: one company's own instance, from the image. Any origin, since HTTPS is the person's
+ * own proxy; files on the data volume; patch code in workerd children in the server's own
+ * container; and no dev personas.
+ */
+export const layerSelfHosted = Layer.succeed(
+  Deployment,
+  Deployment.of({
+    allowsPlainHttp: true,
+    requiresObjectStorage: false,
+    allowsLocalExecution: true,
     allowsDevPersonas: false
   })
 );
