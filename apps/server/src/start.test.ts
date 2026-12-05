@@ -71,6 +71,14 @@ it("refuses to start without Neon Object Storage before trying to connect to Pos
   expect(refusedStart(env)).toContain("PATCHY_S3_BUCKET");
 }, 75_000);
 
+it("refuses a stray dev personas secret before naming a missing Clerk key", () => {
+  const env = { ...validEnv(), PATCHY_DEV_PERSONAS_SECRET: "stray" };
+  delete env.CLERK_SECRET_KEY;
+  const output = refusedStart(env);
+  expect(output).toContain("Dev personas run only in development.");
+  expect(output).not.toContain("CLERK_SECRET_KEY");
+}, 75_000);
+
 it("refuses a plain-HTTP public origin before trying to connect to Postgres", () => {
   const output = refusedStart({ ...validEnv(), PATCHY_PUBLIC_BASE_URL: "http://patchy.example" });
   expect(output).toContain("PATCHY_PUBLIC_BASE_URL");
