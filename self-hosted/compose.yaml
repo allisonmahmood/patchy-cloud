@@ -5,7 +5,11 @@
 #   docker compose up -d
 #
 # Patchy answers on http://127.0.0.1:8470 (PATCHY_PORT, PATCHY_BIND_ADDRESS). Put HTTPS in front
-# with a proxy of your own and set PATCHY_PUBLIC_BASE_URL to the address people use.
+# with a proxy of your own, set PATCHY_PUBLIC_BASE_URL to the address people use, and set
+# PATCHY_TRUST_PROXY in .env to the proxy's address as Patchy sees it, comma-separated addresses or
+# CIDR blocks: for a proxy on this host, the gateway of the patchy_default network
+# (docker network inspect patchy_default). Without it every request seems to come from the proxy,
+# so twenty wrong passwords from anyone stop everyone signing in for 15 minutes.
 name: patchy
 
 services:
@@ -38,6 +42,8 @@ services:
       # The password goes into a URL, so it must need no escaping, as hex doesn't.
       DATABASE_URL: postgres://patchy:${POSTGRES_PASSWORD:?Write a generated POSTGRES_PASSWORD into .env first}@postgres:5432/patchy
       PATCHY_PUBLIC_BASE_URL: ${PATCHY_PUBLIC_BASE_URL:-http://127.0.0.1:${PATCHY_PORT:-8470}}
+      # Passed only when set: unset, Patchy believes no X-Forwarded-For; empty, it won't start.
+      PATCHY_TRUST_PROXY:
     ports:
       - "${PATCHY_BIND_ADDRESS:-127.0.0.1}:${PATCHY_PORT:-8470}:3000"
     volumes:
