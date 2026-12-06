@@ -190,3 +190,35 @@ it.effect(
     }).pipe(Effect.scoped),
   75_000
 );
+
+it.effect(
+  "reset-password prints a reset link for an account once, and says why when it makes none",
+  () =>
+    Effect.gen(function* () {
+      const databaseUrl = yield* Testing.templateUrl;
+      const directory = mkdtempSync(join(tmpdir(), "patchy-entrypoint-"));
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => rmSync(directory, { recursive: true, force: true }))
+      );
+      const run = (email: string) =>
+        spawnSync(process.execPath, [...command("./reset-password.ts"), email], {
+          env: {
+            DATABASE_URL: databaseUrl,
+            PATCHY_PUBLIC_BASE_URL: "http://patchy.example:8470",
+            PATCHY_LOADED_MODULES: join(directory, "loaded-modules")
+          },
+          encoding: "utf8",
+          timeout: subprocessTimeout
+        });
+      const made = run("dev@patchy.local");
+      expect(made.status, made.stderr).toBe(0);
+      expect(made.stdout).toMatch(
+        /^Reset link for dev@patchy\.local, working once until \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC:\nhttp:\/\/patchy\.example:8470\/reset\?token=[A-Za-z0-9_-]{43}\n$/
+      );
+      const refused = run("nobody@example.com");
+      expect(refused.status).toBe(1);
+      expect(refused.stdout).toBe("");
+      expect(refused.stderr).toBe("No one here has the email nobody@example.com.\n");
+    }).pipe(Effect.scoped),
+  75_000
+);
