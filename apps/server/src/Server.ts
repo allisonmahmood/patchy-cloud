@@ -229,6 +229,12 @@ const ownedPatches = Layer.effect(
   )
 );
 
+/** Signed-in pages offer Tell Patchy where the deployment reaches Patchy's team, as its pages are. */
+const tellPatchy = Layer.effect(
+  RequireSession.TellPatchy,
+  Effect.map(Deployment.Deployment, ({ reachesPatchysTeam }) => reachesPatchysTeam)
+);
+
 /** People's guests are Patches' grants, which Companies cannot depend on. */
 const companyGuests = Layer.effect(
   CompanyPage.Guests,
@@ -592,6 +598,12 @@ const app = Layer.mergeAll(
           : Layer.empty
       )
     ),
+    Layer.unwrap(
+      // Tell Patchy's pages, where what is sent to Patchy reaches Patchy's team.
+      Effect.map(Deployment.Deployment, ({ reachesPatchysTeam }) =>
+        reachesPatchysTeam ? PortalPages.tellPatchy : Layer.empty
+      )
+    ),
     OAuthMetadata.layer,
     OAuthEndpoints.layer,
     Door.layer,
@@ -615,7 +627,7 @@ const app = Layer.mergeAll(
  */
 export const layer = Layer.mergeAll(
   HttpRouter.serve(app, { disableLogger: true, disableListenLog: true }).pipe(
-    Layer.provide([ownedPatches, companyGuests, teamReach, PortalPages.navigation])
+    Layer.provide([ownedPatches, companyGuests, teamReach, tellPatchy, PortalPages.navigation])
   ),
   sweeper,
   Layer.effectContext(

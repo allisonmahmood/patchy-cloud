@@ -182,7 +182,8 @@ it.layer(socket)("the Share dialog on a socket", (it) => {
             company: { id: workspace.id, handle: workspace.handle, name: "Northwind" },
             role: "member",
             whatsNewSeen: 0,
-            singleKeyShortcuts: true
+            singleKeyShortcuts: true,
+            tellPatchy: true
           },
           publicBaseUrl: "https://patchy.example",
           back: "/patches",

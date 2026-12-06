@@ -32,10 +32,19 @@ export class Deployment extends Context.Service<
      * tokens, and its browser script, `/auth/session.js`.
      */
     readonly allowsClerk: boolean;
+    /**
+     * Whether what people and their agents tell Patchy reaches Patchy's team. When it doesn't,
+     * nothing offers Tell Patchy: not the sidebar, What you sent, Integrations' Ask, nor Patchy
+     * MCP's `tell_patchy` or its instructions.
+     */
+    readonly reachesPatchysTeam: boolean;
   }
 >()("@patchy/core/Deployment") {}
 
-/** Patchy Cloud: HTTPS, Neon Object Storage, patch code only on the ECS fleet, and Clerk. */
+/**
+ * Patchy Cloud: HTTPS, Neon Object Storage, patch code only on the ECS fleet, Clerk, and Patchy's
+ * team on the other end of Tell Patchy.
+ */
 export const layerPatchyCloud = Layer.succeed(
   Deployment,
   Deployment.of({
@@ -43,14 +52,15 @@ export const layerPatchyCloud = Layer.succeed(
     requiresObjectStorage: true,
     allowsLocalExecution: false,
     allowsDevPersonas: false,
-    allowsClerk: true
+    allowsClerk: true,
+    reachesPatchysTeam: true
   })
 );
 
 /**
  * Self-hosted: one company's own instance, from the image. Any origin, since HTTPS is the person's
  * own proxy; files on the data volume; patch code in workerd children in the server's own
- * container; and neither dev personas nor Clerk.
+ * container; no dev personas and no Clerk; and nobody from Patchy reading what is sent to it.
  */
 export const layerSelfHosted = Layer.succeed(
   Deployment,
@@ -59,11 +69,15 @@ export const layerSelfHosted = Layer.succeed(
     requiresObjectStorage: false,
     allowsLocalExecution: true,
     allowsDevPersonas: false,
-    allowsClerk: false
+    allowsClerk: false,
+    reachesPatchysTeam: false
   })
 );
 
-/** Development: any origin, files on disk, patch code on this machine, dev personas or Clerk. */
+/**
+ * Development: any origin, files on disk, patch code on this machine, dev personas or Clerk, and
+ * Patchy Cloud's own features, Tell Patchy among them, to build them against.
+ */
 export const layerDevelopment = Layer.succeed(
   Deployment,
   Deployment.of({
@@ -71,6 +85,7 @@ export const layerDevelopment = Layer.succeed(
     requiresObjectStorage: false,
     allowsLocalExecution: true,
     allowsDevPersonas: true,
-    allowsClerk: true
+    allowsClerk: true,
+    reachesPatchysTeam: true
   })
 );
