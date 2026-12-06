@@ -2378,7 +2378,7 @@ PostHog has merged it yet:
 ```sql
 SELECT day, count() AS instances, sum(people) AS people
 FROM (
-  SELECT toDate(timestamp) AS day, distinct_id, any(toInt(properties.people)) AS people
+  SELECT toDate(toTimeZone(timestamp, 'UTC')) AS day, distinct_id, any(toInt(properties.people)) AS people
   FROM events
   WHERE event = 'instance.heartbeat'
   GROUP BY day, distinct_id
@@ -2389,7 +2389,11 @@ ORDER BY day
 
 The counts are one statement over the platform database: the runtime log's top-level rows of the
 day before, through its index on company and start, and the query rollups' runs, which that index
-doesn't cover, so that one table is read whole, once a day.
+doesn't cover, so that one table is read whole, once a day. A day's counts are held while its
+heartbeat is refused, so an instance that can't reach the receiver counts once a day too, and again
+after a restart. The query above reads each event's day in UTC, whatever the project's time zone.
+PostHog moves a timestamp more than 23 hours ahead of its own clock to the time it received the
+event, so an instance whose clock runs days fast is counted on the day PostHog heard from it.
 
 | Setting            | What it does                                                                                                                                                                         |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2398,7 +2402,7 @@ doesn't cover, so that one table is read whole, once a day.
 
 The compose file passes both through when `.env` or the shell sets them. Start-up logs one line
 saying which state the instance is in: on, full, or off and what turned it off, `DO_NOT_TRACK`,
-`PATCHY_TELEMETRY=off` or an image built without a receiver key, which sends nothing at all; on and
+`PATCHY_TELEMETRY=off` or an instance with no receiver key, which sends nothing at all; on and
 full say how to turn it off. `full` is for Patchy's own test instances: the instance then sends the
 receiver everything Patchy Cloud's own reporting sends to its PostHog, every
 [wide event](#wide-events) and [business event](#business-events), with the ids they carry: of

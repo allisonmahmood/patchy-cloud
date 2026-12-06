@@ -281,7 +281,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
           const keyless: ReadonlyArray<Record<string, string>> = [{}, { PATCHY_TELEMETRY: "full" }];
           for (const setting of keyless)
             expect(yield* line(setting)).toEqual([
-              "Telemetry is off, as this image was built without a receiver key: this instance sends Patchy nothing."
+              "Telemetry is off, as this instance has no receiver key: it sends Patchy nothing."
             ]);
           // A value it doesn't know stops the start, naming the setting, rather than guess.
           const refused = yield* Effect.flip(line({ ...key, PATCHY_TELEMETRY: "of" }));
