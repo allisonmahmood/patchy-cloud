@@ -2241,13 +2241,19 @@ Tier 2 runs in workerd children of the server, in its container, as the dev runn
 runs it ([ADR-0012](adr/ADR-0012-credential-free-execution-service.md#self-hosted-boundary)
 says what that boundary is). The in-process supervisor takes
 `execution.residency.processes`, `execution.residency.bytes` and
-`execution.process.rss` from the deployment configuration. On a container with a
-cgroup v2 memory limit, the server keeps 512 MiB, or half the limit below 1 GiB;
-the workers get the rest as their aggregate RSS, one process per 128 MiB of it, and
-each process the registry's 512 MiB, or the whole budget when that is smaller. A
-2 GiB container gets exactly the registry's defaults; 4 GiB gives 28 processes in
+`execution.process.rss` from the deployment configuration. Under a cgroup v2
+memory limit, the smallest among the server's own cgroup and the ancestors it can
+see, the server keeps 512 MiB; the workers get the rest as their aggregate RSS, one
+process per 128 MiB of it, and each process the registry's 512 MiB, or the whole
+aggregate when that is smaller, so one process at its limit always fits. A 2 GiB
+container gets exactly the registry's defaults; 4 GiB gives 28 processes in
 3.5 GiB. With no limit the registry's defaults apply. `PATCHY_LIMITS_JSON`'s entries
 go over the derived ones, and start-up logs the limits it took.
+
+A self-hosted server needs at least 768 MiB: its 512 MiB, and room for one worker
+at the registry's smallest per-process RSS limit, 256 MiB. Below that no worker
+limits fit, so the workers get the 768 MiB ones (two processes in 256 MiB) and
+start-up logs one line saying the limit is below what Patchy supports.
 
 ### The image
 
