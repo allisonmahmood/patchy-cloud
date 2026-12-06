@@ -52,6 +52,7 @@ import {
   PatchGuests,
   PublishMetadata,
   PublishRequest,
+  PersonalBrainLookup,
   repoLimits,
   CompanyLook,
   LookNote,
@@ -95,6 +96,7 @@ import * as Instance from "./Instance.js";
 import * as Login from "./Login.js";
 import * as Output from "./Output.js";
 import * as State from "./State.js";
+import { PERSONAL_BRAIN_PURPOSE } from "./personalBrainTemplate.js";
 import { RELEASE, MANIFEST_VERSION } from "./release.js";
 import { requireCurrentCli } from "./ReleaseCheck.js";
 import * as Project from "./Project.js";
@@ -164,7 +166,8 @@ const decodePublishName = Schema.decodeUnknownEffect(PatchName);
 const guestLine = (guest: PatchGuest) => `${guest.name} (${guest.email}), ${guest.company.name}`;
 const scopeLines = {
   company: "Scope: company (signed-in colleagues in your company)",
-  public: "Scope: public (anyone with the link)"
+  public: "Scope: public (anyone with the link)",
+  personal: "Scope: personal (only you and agents authorized as you)"
 } satisfies Record<typeof SharingScope.Type, string>;
 /**
  * Who can open a patch, from the audience a response reports, or from its scope when the
@@ -573,7 +576,8 @@ const sendPublish = Effect.fn("sendPublish")(function* (
   token: Redacted.Redacted,
   ownerUserId: string,
   replay: boolean,
-  repoRoot?: string
+  repoRoot?: string,
+  quiet = false
 ) {
   const warnings = attempt.warnings ?? [];
   yield* Output.rememberWarnings(warnings);
@@ -640,6 +644,7 @@ const sendPublish = Effect.fn("sendPublish")(function* (
   yield* state.forgetPendingPublish(instance.apiUrl, attempt.request.publishKey, repo);
   const allWarnings =
     warnings.length === 0 ? published.warnings : [...published.warnings, ...warnings];
+  if (quiet) return { ...published, warnings: allWarnings };
   yield* Output.report(
     audienceFirst(
       warnings.length === 0 ? document : Object.assign({}, document, { warnings: allWarnings })
@@ -666,6 +671,64 @@ const sendPublish = Effect.fn("sendPublish")(function* (
     ]
   );
   for (const warning of allWarnings) yield* Output.warn(`Warning: ${warning}`);
+  return { ...published, warnings: allWarnings };
+});
+
+/** The same build, snapshot, durable key and request selection for ordinary and Brain creation. */
+const prepareRepoAttempt = Effect.fn("prepareRepoAttempt")(function* (
+  repo: string,
+  token: Redacted.Redacted,
+  ownerUserId: string,
+  options: {
+    readonly audience?: PatchAudience;
+    readonly force?: boolean;
+    readonly allowBehind?: boolean;
+    readonly personalBrain?: { readonly initialTemplateVersion: number };
+  }
+) {
+  const instance = yield* Instance.Instance;
+  const state = yield* State.State;
+  const cryptography = yield* Cryptography.Cryptography;
+  const project = yield* Project.readRepo(repo);
+  if (
+    project.personalBrain !== undefined &&
+    project.patch === undefined &&
+    options.personalBrain === undefined
+  )
+    return yield* new LocalError({
+      message:
+        "This working copy is awaiting private Brain creation. Run patchy brain setup with this directory to complete setup."
+    });
+  const { manifest, html, server, snapshot, warnings } = yield* prepareRepoPublish(repo, token);
+  const attempt = new State.PendingPublish({
+    ownerUserId: ownerUserId,
+    target: { mode: "repo" },
+    warnings,
+    request: new PublishRequest({
+      manifest,
+      html,
+      ...(server === undefined ? {} : { server }),
+      repo: snapshot.files,
+      ...(project.patch === undefined ? {} : { patchId: project.patch }),
+      // Left out, publish goes over whatever was published since this copy's version. A
+      // first publish has none, and a bound repo without one was refused above.
+      ...(project.version === undefined || options.allowBehind
+        ? {}
+        : { baseVersion: project.version }),
+      ...(options.audience === undefined ? {} : { audience: options.audience }),
+      ...(options.personalBrain === undefined ? {} : { personalBrain: options.personalBrain }),
+      ...(options.force ? { force: true } : {}),
+      publishKey: yield* cryptography.internalId("pub"),
+      metadata: new PublishMetadata({
+        ...(yield* Git.metadata(repo)),
+        cliVersion: RELEASE,
+        fileSha256: yield* cryptography.sha256(html),
+        ...(yield* publishLookStamp(repo))
+      })
+    })
+  });
+  const selected = yield* state.lockPublish(instance.apiUrl, attempt, repo);
+  return { selected, replay: selected.request.publishKey !== attempt.request.publishKey };
 });
 
 /**
@@ -841,48 +904,16 @@ const publish = Command.make(
         const audience = yield* chosenAudience(apiToken, options.share, options.team);
 
         if (repo !== undefined) {
-          const project = yield* checkRepoPublish(repo, options);
+          yield* checkRepoPublish(repo, options);
           yield* Output.notice(
             `Publishing to ${instance.apiUrl} (target came from ${Instance.describeSource(instance.source)}).`
           );
-          const { manifest, html, server, snapshot, warnings } = yield* prepareRepoPublish(
-            repo,
-            apiToken
-          );
-          const attempt = new State.PendingPublish({
-            ownerUserId: identity.user.id,
-            target: { mode: "repo" },
-            warnings,
-            request: new PublishRequest({
-              manifest,
-              html,
-              ...(server === undefined ? {} : { server }),
-              repo: snapshot.files,
-              ...(project.patch === undefined ? {} : { patchId: project.patch }),
-              // Left out, publish goes over whatever was published since this copy's version. A
-              // first publish has none, and a bound repo without one was refused above.
-              ...(project.version === undefined || options.allowBehind
-                ? {}
-                : { baseVersion: project.version }),
-              ...(audience === undefined ? {} : { audience }),
-              ...(options.force ? { force: true } : {}),
-              publishKey: yield* cryptography.internalId("pub"),
-              metadata: new PublishMetadata({
-                ...(yield* Git.metadata(repo)),
-                cliVersion: RELEASE,
-                fileSha256: yield* cryptography.sha256(html),
-                ...(yield* publishLookStamp(repo))
-              })
-            })
+          const { selected, replay } = yield* prepareRepoAttempt(repo, apiToken, identity.user.id, {
+            ...(audience === undefined ? {} : { audience }),
+            force: options.force,
+            allowBehind: options.allowBehind
           });
-          const selected = yield* state.lockPublish(instance.apiUrl, attempt, repo);
-          return yield* sendPublish(
-            selected,
-            apiToken,
-            identity.user.id,
-            selected.request.publishKey !== attempt.request.publishKey,
-            repo
-          );
+          return yield* sendPublish(selected, apiToken, identity.user.id, replay, repo);
         }
 
         if (options.allowBehind)
@@ -2110,6 +2141,179 @@ const look = Command.make("look", {}, () =>
 
 // --- patch repos ------------------------------------------------------------
 
+const encodePersonalBrainLookup = Schema.encodeSync(PersonalBrainLookup);
+const lookupBrain = Effect.fn("lookupBrain")(function* (client: Api.Client) {
+  return yield* client
+    .personalBrain()
+    .pipe(Effect.catch((error) => refused(error, "Could not find your Personal Brain.")));
+});
+
+const reportBrain = Effect.fn("reportBrain")(function* (
+  lookup: typeof PersonalBrainLookup.Type,
+  outcome: "created" | "existing",
+  warnings: ReadonlyArray<string> = []
+) {
+  const instance = yield* Instance.Instance;
+  const brain = lookup.brain;
+  if (brain === null)
+    return yield* new UnreachableError({
+      instanceUrl: instance.apiUrl,
+      reason: "response",
+      message:
+        "The instance did not confirm a persisted Personal Brain. Run patchy brain setup again to recover the saved attempt."
+    });
+  if (brain.state !== "live")
+    return yield* new RejectedError({
+      refusal: {
+        ok: false,
+        code: "personal_brain_unavailable",
+        error:
+          brain.state === "unavailable"
+            ? "Your Personal Brain is unavailable. Contact Patchy about access to this existing Brain, then run patchy brain setup again."
+            : `Your Personal Brain is ${brain.state}.${brain.purgeAt === undefined ? "" : ` Reclaim date: ${brain.purgeAt}.`} Restore the same Brain with patchy restore --patch ${brain.patchId}, then run patchy brain setup again.`
+      }
+    });
+  const mcpUrl = `${instance.apiUrl}/mcp`;
+  yield* Output.report(
+    {
+      ...encodePersonalBrainLookup(lookup),
+      outcome,
+      agentAccess: { verified: false, mcpUrl },
+      warnings
+    },
+    [
+      `${outcome === "created" ? "Created" : "Found"} your Personal Brain: ${brain.address}`,
+      `Patch ID: ${brain.patchId}`,
+      "Scope: personal (only you and agents authorized as you)",
+      `Initial template: ${brain.initialTemplateVersion}; current version: ${brain.versionNumber}`,
+      `Verify your agent's connection through ${mcpUrl}: find this patch, open its tools and read its brief tool. The publishing key does not establish agent access.`
+    ]
+  );
+  for (const warning of warnings) yield* Output.warn(`Warning: ${warning}`);
+});
+
+const brainSetup = Command.make(
+  "setup",
+  {
+    dir: Argument.String("dir").pipe(
+      Argument.withDescription(
+        "Empty directory for first creation; defaults to a working copy under CLI state for this person and company"
+      ),
+      Argument.optional
+    )
+  },
+  ({ dir }) =>
+    run(
+      Effect.gen(function* () {
+        const token = yield* requiredToken();
+        const client = yield* Api.client(token);
+        const identity = yield* client
+          .me()
+          .pipe(
+            Effect.catch((error) => refused(error, "Could not verify the publishing key's owner."))
+          );
+        const existing = yield* lookupBrain(client);
+        if (existing.brain !== null) return yield* reportBrain(existing, "existing");
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const state = yield* State.State;
+        const instance = yield* Instance.Instance;
+        const crypto = yield* Cryptography.Cryptography;
+        const owner = { userId: identity.user.id, companyId: identity.company.id };
+        const key = yield* crypto.sha256(`${instance.apiUrl}/${owner.companyId}/${owner.userId}`);
+        const repo = Option.isSome(dir)
+          ? path.resolve(yield* Cwd, dir.value)
+          : path.join(state.dir, "personal-brain", key);
+        const localFailure = (cause: unknown) =>
+          new LocalError({
+            message: `Could not inspect the Personal Brain working copy at ${repo}. Check its permissions; no replacement was created.`,
+            cause
+          });
+        const exists = yield* fs.exists(repo).pipe(Effect.mapError(localFailure));
+        const occupied =
+          exists && (yield* fs.readDirectory(repo).pipe(Effect.mapError(localFailure))).length > 0;
+        if (!occupied) {
+          if (Option.isNone(dir))
+            yield* fs
+              .makeDirectory(path.dirname(repo), { recursive: true, mode: 0o700 })
+              .pipe(Effect.mapError(localFailure));
+          const initialized = yield* Project.init(
+            yield* Cwd,
+            token,
+            Option.some(repo),
+            2,
+            Option.some(PERSONAL_BRAIN_PURPOSE),
+            owner
+          ).pipe(Effect.result);
+          // Concurrent setup can activate the same completed starter before this one does.
+          if (
+            initialized._tag === "Failure" &&
+            !(yield* fs.exists(path.join(repo, "patchy.json")).pipe(Effect.mapError(localFailure)))
+          )
+            return yield* initialized.failure;
+        }
+        const project = yield* Project.readRepo(repo);
+        if (
+          project.instance !== instance.apiUrl ||
+          project.personalBrain?.userId !== owner.userId ||
+          project.personalBrain.companyId !== owner.companyId
+        )
+          return yield* new LocalError({
+            message: `Refusing to use an unrelated directory: ${repo}. Choose an empty directory, or use the working copy that started this person's Brain setup.`
+          });
+        const pending = yield* state.readPendingPublish(instance.apiUrl, repo, true);
+        let selected: State.PendingPublish;
+        let replay: boolean;
+        if (Option.isSome(pending)) {
+          selected = pending.value;
+          replay = true;
+        } else {
+          if (project.patch !== undefined)
+            return yield* new LocalError({
+              message: `The working copy at ${repo} already names a patch, but the instance did not find your Brain. Resolve its access with Patchy's team; setup will not create a replacement.`
+            });
+          ({ selected, replay } = yield* prepareRepoAttempt(repo, token, owner.userId, {
+            personalBrain: { initialTemplateVersion: project.personalBrain.initialTemplateVersion }
+          }));
+        }
+        if (
+          selected.request.personalBrain === undefined ||
+          selected.request.patchId !== undefined ||
+          selected.target.mode !== "repo"
+        )
+          return yield* new LocalError({
+            message: `An unrelated publish is pending in ${repo}. Resolve it with patchy publish there before running Brain setup. Its attempt has been kept.`
+          });
+        const result = yield* sendPublish(selected, token, owner.userId, replay, repo, true).pipe(
+          Effect.result
+        );
+        if (
+          result._tag === "Failure" &&
+          !(
+            result.failure._tag === "RejectedError" &&
+            result.failure.refusal.code === "personal_brain_exists"
+          )
+        )
+          return yield* result.failure;
+        // A retained receipt can predate retirement, deletion or revocation: always inspect current state.
+        yield* reportBrain(
+          yield* lookupBrain(client),
+          result._tag === "Success" ? "created" : "existing",
+          result._tag === "Success" ? result.success.warnings : []
+        );
+      })
+    )
+).pipe(
+  Command.withDescription(
+    "Create or resume your private Personal Brain; preserve an existing Brain unchanged."
+  )
+);
+
+const brain = Command.make("brain").pipe(
+  Command.withDescription("Create or resume your private Personal Brain."),
+  Command.withSubcommands([brainSetup])
+);
+
 const init = Command.make(
   "init",
   {
@@ -2409,6 +2613,7 @@ export const root = Command.make("patchy").pipe(
     withCommandHeader(describe),
     withCommandHeader(logs),
     withCommandHeader(init),
+    withCommandHeader(brain),
     withCommandHeader(pull),
     withCommandHeader(dev),
     withCommandHeader(refresh),

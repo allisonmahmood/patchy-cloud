@@ -214,6 +214,7 @@ export const isDefinitivePublishRefusal = (error: ClientFailure, update: boolean
         error.errors !== undefined)) ||
     (error.status === 409 &&
       (error.code === "publish_key_conflict" ||
+        error.code === "personal_brain_exists" ||
         error.code === "name_taken" ||
         error.code === "behind" ||
         error.code === "has_dependants" ||

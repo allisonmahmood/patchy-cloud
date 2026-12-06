@@ -20,6 +20,7 @@ import {
   type Release
 } from "@patchy/api";
 import { workerdVersion } from "@patchy/api/guest";
+import { Cryptography } from "@patchy/core";
 import * as Api from "./Api.js";
 import {
   InstanceMismatch,
@@ -43,6 +44,7 @@ import {
   safePath
 } from "./ManagedProject.js";
 import { activateStarter, starterFiles, writeInitialGeneration } from "./initProject.js";
+import { personalBrainFiles } from "./personalBrainTemplate.js";
 import { RELEASE } from "./release.js";
 import { requireCurrentCli } from "./ReleaseCheck.js";
 import { updateGlobalCli } from "./globalCli.js";
@@ -59,6 +61,13 @@ const repoSchema = Schema.Struct({
   patch: Schema.optionalKey(Schema.String),
   /** The version this copy was last published as or pulled from. */
   version: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
+  personalBrain: Schema.optionalKey(
+    Schema.Struct({
+      userId: Schema.String,
+      companyId: Schema.String,
+      initialTemplateVersion: Schema.Int.check(Schema.isGreaterThan(0))
+    })
+  ),
   description: Schema.optionalKey(Schema.String),
   descriptionSyncedAt: Schema.optionalKey(Schema.NullOr(IsoTimestamp))
 });
@@ -1118,7 +1127,8 @@ export const init = Effect.fn("Project.init")(function* (
   token: Redacted.Redacted,
   directory: Option.Option<string>,
   tier: 1 | 2,
-  purposeOption: Option.Option<string>
+  purposeOption: Option.Option<string>,
+  personalBrain?: { readonly userId: string; readonly companyId: string }
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -1182,6 +1192,16 @@ export const init = Effect.fn("Project.init")(function* (
     tarball: pin.tarball,
     toolchain: release.toolchain
   });
+  if (personalBrain !== undefined) {
+    const crypto = yield* Cryptography.Cryptography;
+    delete files["server/notes.ts"];
+    const name = `personal-brain-${(yield* crypto.sha256(`${personalBrain.companyId}/${personalBrain.userId}`)).slice(0, 12)}`;
+    Object.assign(files, personalBrainFiles(instance.apiUrl, personalBrain, name));
+    files["index.html"] = files["index.html"]!.replace(
+      /<title>[^<]*<\/title>/,
+      "<title>Personal Brain</title>"
+    );
+  }
   yield* Effect.acquireUseRelease(
     fs
       .makeTempDirectory({ directory: parent, prefix: ".patchy-init-" })
@@ -1238,29 +1258,30 @@ export const init = Effect.fn("Project.init")(function* (
         yield* localIO("Activate the completed project", () => activateStarter(staging, dir)).pipe(
           Effect.uninterruptible
         );
-        yield* Output.report(
-          {
-            ok: true,
-            dir,
-            release: release.release,
-            tier,
-            generated: changed.generated,
-            skills: changed.skills,
-            installed: true
-          },
-          [
-            `Initialized ${dir} (tier ${tier}, release ${release.release}).`,
-            "Dependencies are installed. AGENTS.md and CLAUDE.md were written once.",
-            ...(tier === 2
-              ? ["The Preact page in src/ calls the hosted handlers in server/."]
-              : []),
-            ...changed.generated,
-            ...changed.skills,
-            tier === 2
-              ? "Typecheck, then publish to a development instance with invented data to exercise the handlers."
-              : "Test with: pnpm patchy dev"
-          ]
-        );
+        if (personalBrain === undefined)
+          yield* Output.report(
+            {
+              ok: true,
+              dir,
+              release: release.release,
+              tier,
+              generated: changed.generated,
+              skills: changed.skills,
+              installed: true
+            },
+            [
+              `Initialized ${dir} (tier ${tier}, release ${release.release}).`,
+              "Dependencies are installed. AGENTS.md and CLAUDE.md were written once.",
+              ...(tier === 2
+                ? ["The Preact page in src/ calls the hosted handlers in server/."]
+                : []),
+              ...changed.generated,
+              ...changed.skills,
+              tier === 2
+                ? "Typecheck, then publish to a development instance with invented data to exercise the handlers."
+                : "Test with: pnpm patchy dev"
+            ]
+          );
       }),
     (staging) => fs.remove(staging, { recursive: true, force: true }).pipe(Effect.orDie)
   );
