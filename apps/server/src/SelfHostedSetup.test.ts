@@ -32,6 +32,7 @@ import { sha256 } from "../../../test/crypto.js";
 import { migrations } from "./migrations.js";
 import * as SelfHosted from "./SelfHosted.js";
 import * as Server from "./Server.js";
+import * as ResetPage from "./ResetPage.js";
 import * as SetupPage from "./SetupPage.js";
 import { html, publishBody, raw } from "./test/server.js";
 
@@ -58,7 +59,7 @@ const instance = (settings: Record<string, string> = {}, database: Record<string
           ImapNetwork.layer,
           ModelsSource.refusing
         ]),
-        Layer.provideMerge(Layer.merge(SetupPage.layer, InviteMail.layerFailing)),
+        Layer.provideMerge(Layer.merge(ResetPage.layer, InviteMail.layerFailing)),
         Layer.provideMerge(MachineTokens.layer),
         Layer.provideMerge(Deployment.layerSelfHosted({ reachesPatchysTeam: false })),
         Layer.provideMerge(NodeHttpServer.layerTest),
@@ -306,10 +307,17 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
   it.effect("answers 503 to all but the health routes while it can't tell if it is set up", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const hidden = Effect.acquireRelease(
-        sql`ALTER TABLE companies RENAME TO companies_hidden`,
-        () => sql`ALTER TABLE companies_hidden RENAME TO companies`.pipe(Effect.orDie)
+      // The database gone from under the gate and from under each link's page.
+      const hidden = Effect.forEach(["companies", "invites", "reset_links"], (table) =>
+        Effect.acquireRelease(
+          sql`ALTER TABLE ${sql(table)} RENAME TO ${sql(`${table}_hidden`)}`,
+          () =>
+            sql`ALTER TABLE ${sql(`${table}_hidden`)} RENAME TO ${sql(table)}`.pipe(Effect.orDie)
+        )
       );
+      const token = "t".repeat(43);
+      // A browser that opened an earlier link still holds its ticket.
+      const holding = (cookie: string) => ({ headers: { cookie: `${cookie}=an-earlier-ticket` } });
       const answers = yield* Effect.scoped(
         Effect.andThen(
           hidden,
@@ -319,28 +327,37 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
             send("/install.mjs"),
             send("/api/release"),
             send("/mcp", { method: "POST", body: "{}" }),
-            // A link opened then leaves its secret's address before the 503 is drawn.
+            // A link opened then is its own page's to answer: off its secret's address, with any
+            // earlier ticket ended, before the 503 is drawn.
             send("/setup?code=a-code"),
-            send("/invite?token=a-token"),
-            send("/RESET/?token=a-token"),
+            send(`/invite?token=${token}`, holding("patchy_invite")),
+            send(`/RESET/?token=${token}`, holding("patchy_reset")),
             send("/setup?unavailable"),
-            send("/sign-in?token=a-token")
+            send("/invite?unavailable"),
+            send(`/sign-in?token=${token}`),
+            send(`/invite?token=${token}`, { method: "POST" })
           ])
         )
       );
       assert.deepStrictEqual(
-        answers.map((answer) => [answer.status, answer.location]),
+        answers.map((answer) => [
+          answer.status,
+          answer.location,
+          answer.setCookies.map((each) => each.split(";")[0])
+        ]),
         [
-          [200, null],
-          [503, null],
-          [503, null],
-          [503, null],
-          [503, null],
-          [303, "/setup?unavailable"],
-          [303, "/invite?unavailable"],
-          [303, "/reset?unavailable"],
-          [503, null],
-          [503, null]
+          [200, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [303, "/setup?unavailable", []],
+          [303, "/invite?unavailable", ["patchy_invite="]],
+          [303, "/reset?unavailable", ["patchy_reset="]],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []]
         ]
       );
       const [, setup, , release, door] = answers;
