@@ -2361,10 +2361,14 @@ yet." }` on `/api/*`, and `{ "error": "not_set_up", "error_description": … }` 
   `/mcp`, `/oauth/*` and `/.well-known/*`. A device login can't be started.
 - While the server can't tell whether the company exists, because the database
   doesn't answer, everything but the health routes answers 503, in the same shapes;
-  a page shows Patchy is unavailable. A setup, invite or reset link opened then is
-  still answered by its own page, which sends it to an address without its code or
-  token, `/reset?unavailable` for a reset link, ending any earlier ticket, so the
-  unavailable page is never drawn at an address that holds one.
+  a page shows Patchy is unavailable. One kind of request is still answered by its
+  own page then: a read of `/setup` with a `code` parameter, or of `/invite` or
+  `/reset` with a `token` parameter, whatever the parameter holds. That page answers
+  303 to itself without the parameter and ends that link's ticket: to
+  `?unavailable`, as `/reset?unavailable` for a reset link, or as it would with the
+  database up, to `?refused` for a token that could never be one and `?limited`
+  past the limit on wrong tokens. So the unavailable page is never drawn at an
+  address that holds a code or token.
 
 Patchy Cloud and development hold many companies and have no such gate.
 

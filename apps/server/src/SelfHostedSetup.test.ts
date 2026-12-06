@@ -338,6 +338,9 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
             send("/invite?unavailable"),
             send(`/sign-in?token=${token}`),
             send(`/invite?token=${token}`, { method: "POST" }),
+            // A code that is empty, or empty before another, is a code all the same.
+            send("/setup?code=", holding("patchy_setup")),
+            send("/setup?code=&code=a-code", holding("patchy_setup")),
             // Another link's secret opens nothing here, so the gate answers.
             send("/invite?code=a-code"),
             send("/reset?code=a-code"),
@@ -365,6 +368,8 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
           [503, null, []],
           [503, null, []],
           [503, null, []],
+          [303, "/setup?unavailable", ["patchy_setup="]],
+          [303, "/setup?unavailable", ["patchy_setup="]],
           [503, null, []],
           [503, null, []],
           [503, null, []]
