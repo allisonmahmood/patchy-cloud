@@ -31,19 +31,18 @@ export interface CaptureMessage {
 /** Unset means no PostHog delivery. Wide events still emit to stdout. */
 export const apiKey = Config.Redacted("PATCHY_POSTHOG_API_KEY");
 
-/**
- * Where capture goes: PostHog's US cloud unless pointed elsewhere. Must be an
- * http(s) URL, so a typo fails startup rather than discarding every event.
- */
-export const host = Config.schema(
-  Schema.String.check(
-    Schema.makeFilter(
-      (value: string) => /^https?:\/\/\S+$/.test(value) || "Must be an http or https URL.",
-      { title: "HttpUrl" }
-    )
-  ),
-  "PATCHY_POSTHOG_HOST"
-).pipe(Config.withDefault("https://us.i.posthog.com"));
+/** An http(s) URL, so a typo in an address fails startup rather than discarding every event. */
+export const HttpUrl = Schema.String.check(
+  Schema.makeFilter(
+    (value: string) => /^https?:\/\/\S+$/.test(value) || "Must be an http or https URL.",
+    { title: "HttpUrl" }
+  )
+);
+
+/** Where capture goes: PostHog's US cloud unless pointed elsewhere. */
+export const host = Config.schema(HttpUrl, "PATCHY_POSTHOG_HOST").pipe(
+  Config.withDefault("https://us.i.posthog.com")
+);
 
 /**
  * How long a capture request may take before it is abandoned. Short by design:
