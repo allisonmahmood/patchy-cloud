@@ -19,6 +19,8 @@ import * as OpenApi from "effect/http-api/OpenApi";
 import {
   BadRequest,
   AudienceRefused,
+  PersonalBrainLookup,
+  PersonalBrainExists,
   Conflict,
   DeviceLoginGone,
   DeviceLoginPoll,
@@ -284,6 +286,13 @@ export class ViewerGroup extends HttpApiGroup.make("viewer", { topLevel: true })
 
 export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true })
   .add(
+    HttpApiEndpoint.get("personalBrain", "/personal-brain", {
+      success: PersonalBrainLookup
+    }).annotateMerge(
+      describe(
+        "Find the authenticated person's Personal Brain in this company. Retained retired, deleted and unavailable Brains remain the same identity; never create a replacement for an off Brain."
+      )
+    ),
     HttpApiEndpoint.get("audienceOptions", "/patches/audiences", {
       success: AudienceOptions
     }).annotateMerge(
@@ -295,6 +304,7 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
       payload: PublishRequest,
       success: [PublishCreated, PublishUpdated],
       error: [
+        PersonalBrainExists,
         PatchQuotaExceeded,
         AudienceRefused,
         ...protectedErrors,

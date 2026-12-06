@@ -90,6 +90,7 @@ export const AudienceRefused = failure(400, {
   code: Schema.Literals([
     "invalid_audience_teams",
     "audience_excludes_owner",
+    "personal_brain_protected",
     "owner_access_lost",
     "connection_access_denied",
     "upgrade_required"
@@ -290,7 +291,7 @@ export const HtmlPage = (status: number) =>
  * members, or anyone with the link. A patch open to teams reports `company`; its `audience` says
  * which teams.
  */
-export const SharingScope = Schema.Literals(["company", "public"]);
+export const SharingScope = Schema.Literals(["company", "public", "personal"]);
 
 const NonEmptyText = Schema.String.check(Schema.isMinLength(1));
 
@@ -302,6 +303,7 @@ export const MAX_AUDIENCE_TEAMS = 100;
  * the named teams. Named guest grants are separate and add to it.
  */
 export const PatchAudience = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("personal") }),
   Schema.Struct({ kind: Schema.Literal("company") }),
   Schema.Struct({ kind: Schema.Literal("public") }),
   Schema.Struct({
@@ -319,6 +321,7 @@ export const AudienceTeam = Schema.Struct({ id: Schema.String, name: Schema.Stri
 
 /** A patch's audience as responses report it, with each team's name. */
 export const ReportedAudience = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("personal") }),
   Schema.Struct({ kind: Schema.Literal("company") }),
   Schema.Struct({ kind: Schema.Literal("public") }),
   Schema.Struct({ kind: Schema.Literal("teams"), teams: Schema.Array(AudienceTeam) })
@@ -1054,8 +1057,35 @@ export class PublishMetadata extends Schema.Class<PublishMetadata>("PublishMetad
   look: Schema.optionalKey(Schema.NullOr(LookStamp))
 }) {}
 
+/** The signed-in person's retained Brain identity, including off states. Never accepts an owner argument. */
+export class PersonalBrainLookup extends Schema.Class<PersonalBrainLookup>("PersonalBrainLookup")({
+  ok: Schema.Literal(true),
+  brain: Schema.NullOr(
+    Schema.Struct({
+      patchId: PatchId,
+      address: Schema.String,
+      state: Schema.Literals(["live", "retired", "deleted", "unavailable"]),
+      initialTemplateVersion: Schema.Int,
+      versionNumber: Schema.Int,
+      purgeAt: Schema.optionalKey(Schema.String)
+    })
+  )
+}) {}
+export class PersonalBrainExists extends Schema.Class<PersonalBrainExists>("PersonalBrainExists")(
+  {
+    ok: Schema.Literal(false),
+    code: Schema.Literal("personal_brain_exists"),
+    patchId: PatchId,
+    error: Schema.String
+  },
+  { httpApiStatus: 409 }
+) {}
+
 /** One durable attempt, resent unchanged after a lost acknowledgement. */
 export class PublishRequest extends Schema.Class<PublishRequest>("PublishRequest")({
+  personalBrain: Schema.optionalKey(
+    Schema.Struct({ initialTemplateVersion: Schema.Int.check(Schema.isGreaterThan(0)) })
+  ),
   manifest: Manifest,
   html: Schema.String,
   server: Schema.optionalKey(Schema.String),
