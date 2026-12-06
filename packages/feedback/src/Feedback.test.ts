@@ -5,10 +5,13 @@ import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
@@ -1048,6 +1051,30 @@ it.layer(served(recorded))("passed on to Patchy's team", (it) => {
       const theirs = yield* feedback.delivery({ person: c.ben, id: taken.id }).pipe(Effect.flip);
       assert.strictEqual(theirs._tag, "SubmissionNotFound");
     })
+  );
+
+  it.effect("ends a send still waiting on the receiver when the service closes, keeping none", () =>
+    Effect.gen(function* () {
+      const recorder = yield* Recorder;
+      const c = yield* company("closing");
+      const before = recorder.received.length;
+      const scope = yield* Scope.make();
+      // A service of its own, not the block's, so closing it closes nothing else.
+      const built = yield* Layer.buildWithScope(Layer.fresh(Feedback.layer), scope);
+      const own = Context.get(built, Feedback.Feedback);
+      yield* recorder.answer("hold");
+      const request = yield* Effect.forkChild(
+        own.sendFeedback({ sender: c.ada.cli, text: "Said too much" })
+      );
+      const [event] = yield* receivedFrom(recorder, before, 1);
+      yield* Scope.close(scope, Exit.void);
+      const ended = yield* Fiber.await(request).pipe(
+        Effect.timeoutOption("3 seconds"),
+        TestClock.withLive
+      );
+      assert.isTrue(Option.isSome(ended) && Exit.hasInterrupts(ended.value));
+      assert.isNull(yield* reachedOf(String(event?.properties.submissionId)));
+    }).pipe(Effect.ensuring(Effect.flatMap(Recorder, (recorder) => recorder.answer("accept"))))
   );
 
   it.effect(

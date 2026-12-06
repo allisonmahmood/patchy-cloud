@@ -391,6 +391,8 @@ export const make = Effect.gen(function* () {
   const limits = yield* Limits.Limits;
   const operating = yield* OperatingLimits.OperatingLimits;
   const relay = yield* Relay;
+  /** The layer's own scope, which closes before the database's. */
+  const scope = yield* Effect.scope;
   const dieOnSchemaError = { SchemaError: Effect.die } as const;
 
   /**
@@ -399,10 +401,11 @@ export const make = Effect.gen(function* () {
    * returns the effect that, after the commit, says whether Patchy's team has it; with no relay,
    * one that says nothing. `afterCommit` starts the send in the stretch after COMMIT that nothing
    * interrupts, so a request that goes away while it commits still sends, and a rollback, an
-   * enclosing transaction's included, sends nothing. The send runs to its end apart from the
-   * request, and `keep` stores its answer before the request hears it. Inside an enclosing
-   * transaction the send waits for that one's commit, after this answers, so the answer is
-   * `unconfirmed`.
+   * enclosing transaction's included, sends nothing. The send runs apart from the request, in the
+   * layer's scope, so shutting down interrupts it before the database closes and leaves its answer
+   * unkept, which reads as unconfirmed; otherwise `keep` stores its answer before the request
+   * hears it. Inside an enclosing transaction the send waits for that one's commit, after this
+   * answers, so the answer is `unconfirmed`.
    */
   const relayOnCommit = Effect.fnUntraced(function* (
     event: string,
@@ -420,7 +423,7 @@ export const make = Effect.gen(function* () {
     });
     const started = yield* Deferred.make<Fiber.Fiber<Delivery>>();
     yield* sql.afterCommit(
-      Effect.flatMap(Effect.forkDetach(send), (fiber) => Deferred.succeed(started, fiber)).pipe(
+      Effect.flatMap(Effect.forkIn(send, scope), (fiber) => Deferred.succeed(started, fiber)).pipe(
         Effect.asVoid
       )
     );
