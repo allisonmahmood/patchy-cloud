@@ -2464,15 +2464,18 @@ letters or more, so `sam@intranet` is refused. A password is 8 to 128 characters
 Before it opens its own pool, the server waits up to a minute for Postgres at
 `DATABASE_URL` to answer, logging once that it waits, as a new volume's Postgres
 starts listening on TCP only after its first-start setup. The minute covers every
-attempt, so one that never answers, under `connect_timeout=0` or against a server
-that accepts and stays silent, ends there too. The compose file's health check runs
-`pg_isready` over TCP, as `patchy_platform`, for the same reason; a socket check passes
-during that setup.
-What waiting can't fix fails at once and says which it was: a URL the client can't
-use, a refused login or grant, or a database that doesn't exist (3D000). None of
-these messages carries the URL, its password or an option's value. A server older
-than Postgres 17 is refused by name (`Patchy needs Postgres 17 or newer`): tier 2
-mutations set `transaction_timeout`, which 16 lacks.
+attempt, so one that never answers, under `connect_timeout=0` or against a server that
+accepts and stays silent, ends there too. The compose file's health check runs
+`pg_isready` over TCP, as `patchy_platform`, for the same reason; a socket check
+passes during that setup. What waiting can't fix fails at once and says which it was:
+a URL the client can't use; a refused login, told apart by its code, a wrong password
+or missing user (28P01), a `pg_hba.conf` that turns the user away or a user that may
+not log in (28000), or no `CONNECT` on the database (42501); start-up's first query
+refused after connecting (42501), which reads only what PUBLIC may read on a Postgres
+as installed; or a database that doesn't exist (3D000). None of these messages carries
+the URL, its password or an option's value. A server older than Postgres 17 is refused
+by name (`Patchy needs Postgres 17 or newer`): tier 2 mutations set
+`transaction_timeout`, which 16 lacks.
 
 ### Worker limits
 

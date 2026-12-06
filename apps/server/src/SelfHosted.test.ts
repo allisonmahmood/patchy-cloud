@@ -25,6 +25,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { TestConsole } from "effect/testing";
 import { inject } from "vitest";
 import * as Sql from "@patchy/sql";
+import * as Testing from "@patchy/sql/testing";
 import * as SelfHosted from "./SelfHosted.js";
 
 const MiB = 1024 ** 2;
@@ -602,4 +603,55 @@ it.effect("fails at once, naming why, on what waiting can't fix, and prints no s
       expect(printed).not.toContain(urls[index]);
     }
   })
+);
+
+it.effect(
+  "tells a refused password, a user turned away, a refused CONNECT and a refused query apart",
+  () =>
+    // Scoped inside the clone's client, so the role is dropped before the client closes.
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { logins } = inject("postgres");
+        const sql = yield* SqlClient.SqlClient;
+        const at = (user: string, database: string, password = logins.password) => {
+          const url = new URL(logins.platformUrl);
+          url.username = user;
+          url.password = password;
+          url.pathname = `/${database}`;
+          return url.toString();
+        };
+        const platform = new URL(logins.platformUrl).pathname.slice(1);
+        const [clone] = yield* sql<{ readonly name: string }>`SELECT current_database() AS name`;
+        // A user whose password is right and who may not log in.
+        const nologin = "patchy_test_nologin";
+        yield* Effect.acquireRelease(
+          sql.unsafe(`CREATE ROLE ${nologin} NOLOGIN PASSWORD '${logins.password}'`),
+          () => Effect.orDie(sql.unsafe(`DROP ROLE ${nologin}`))
+        );
+        // In this clone alone, PUBLIC may no longer read what start-up's query reads.
+        yield* sql`REVOKE SELECT ON pg_catalog.pg_roles FROM PUBLIC`;
+        const refusals = yield* Effect.forEach(
+          [
+            at("patchy_platform", platform, "wrong-password"),
+            at(nologin, platform),
+            at("patchy_data", platform),
+            at("patchy_platform", clone?.name ?? "")
+          ],
+          (url) => checkAt(url).pipe(Effect.flip)
+        );
+        expect(
+          refusals.map((refusal) => [refusal._tag, "code" in refusal ? refusal.code : undefined])
+        ).toEqual([
+          ["DatabaseLoginRefused", "28P01"],
+          ["DatabaseLoginRefused", "28000"],
+          ["DatabaseLoginRefused", "42501"],
+          ["DatabaseQueryRefused", undefined]
+        ]);
+        expect(refusals[0]?.message).toContain("put it back");
+        expect(refusals[1]?.message).toContain("pg_hba.conf");
+        expect(refusals[1]?.message).not.toContain("PATCHY_DB_PASSWORD");
+        expect(refusals[2]?.message).toContain("grant the user CONNECT");
+        expect(refusals[3]?.message).toContain("PUBLIC's access to them has been taken away");
+      })
+    ).pipe(Effect.provide(Testing.layer()))
 );
