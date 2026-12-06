@@ -411,7 +411,7 @@ const hold = <A, E, R>(during: Effect.Effect<A, E, R>) =>
     );
     const value = yield* Effect.raceFirst(
       Deferred.await(ran),
-      Effect.andThen(Fiber.join(holder), () => assert.fail("The held transaction ended"))
+      Effect.andThen(Fiber.join(holder), Effect.die(new Error("The held transaction ended")))
     );
     return {
       value,
