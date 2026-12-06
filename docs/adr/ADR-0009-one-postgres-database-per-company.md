@@ -162,31 +162,36 @@ the server's logins are what an escape from workerd reaches. The platform login
 `CREATEROLE`, replication or `BYPASSRLS`. Only the platform login connects to the
 platform database, as only the data login connects to a company's.
 
-The compose file's Postgres makes them. A one-shot `roles` service, the self-hosted
-image's `selfhost-roles.js`, runs before the server at every start, signed in as the
-container's superuser, whose password only it and Postgres hold. It makes a missing
-login, converges each login's attributes, membership and password, makes the platform
-login the platform database's owner with PUBLIC's access revoked, and makes the data
-login the owner of each placed company database. In those databases it hands every
-schema, table, sequence and function the superuser owns to the database's login, and
-refuses by name anything else the superuser owns there, rolling that step back; the
-server then doesn't start. That moves a volume made before the logins, on which the
-server signed in as the superuser, onto them at its first start with them; on any other
-volume it changes nothing. Setting up roles belongs to the database's start, not a
-platform migration, which runs as the platform login and could not make them.
+The compose file's Postgres makes them once, when its volume is new, by the Postgres
+image's own first start: on an empty data directory it runs the compose file's two
+inline configs as its superuser over its socket, before it listens on the network.
+The first is `self-hosted/roles.sql` as written, a test holding the two the same: the
+logins, and the empty platform database owned by the platform login with PUBLIC's
+access revoked. The second gives each login the generated `PATCHY_DB_PASSWORD` with
+psql's `\password`, so Postgres receives only a SCRAM verifier. Nothing holds the
+superuser after that start. Making roles belongs to the database's own start, not a
+platform migration, which runs as the platform login and could not make them, and not
+a service that signs in as the superuser at every start, which would put a superuser
+session beside data the platform login controls.
+
+Nothing carries over a volume made before the logins: no released image ever made one.
+On such a volume the server's login is refused, and start-up says to begin from a new
+volume.
 
 The bundled logins share one generated password, and the superuser has another. The
 server holds all three logins, so a password each keeps nothing from whoever has one;
-the superuser's is separate so the server never holds it.
+the superuser's is separate so the server never holds it. The login names are fixed,
+so a Postgres cluster holds one self-hosted Patchy.
 
 A person's own Postgres gets the same logins from `self-hosted/roles.sql`, run once by a
 superuser or by a login with `CREATEROLE` and `CREATEDB`, which sets
 `createrole_self_grant = 'set'` for its session so that it may make `patchy_platform`
-the platform database's owner. The test suites make their logins with that file, and the
-company database test layer and the server's test helper make and use company databases
-as its provisioning and data logins. An instance given only
-`DATABASE_URL` starts as before, that login doing all three jobs; when it is a
-superuser, start-up logs one line naming the docs section that sets up the logins.
+the platform database's owner; each login's password is then set with `\password`. The
+test suites make their logins with that file, and the company database test layer and
+the server's test helper make and use company databases as its provisioning and data
+logins. An instance given only `DATABASE_URL` starts as before, that login doing all
+three jobs; when the login it signs in as is a superuser, start-up logs one line naming
+the docs section that sets up the logins.
 
 Patchy Cloud and the dev runner are unchanged: Patchy Cloud keeps the operator-made Neon
 roles above, and the dev runner the embedded superuser for every login.
