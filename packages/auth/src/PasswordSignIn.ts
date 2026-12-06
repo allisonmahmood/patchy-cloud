@@ -15,6 +15,8 @@
  * - Wrong passwords are limited by Patchy, per email and per address, since calling better-auth's
  *   API goes around its own HTTP limiter. Each attempt is counted before it is checked and given
  *   back unless its email and password didn't match, so overlapping attempts can't pass a limit.
+ * - One email rule and one password length (`isEmail`, `passwordLength`) hold where accounts are
+ *   made and where people sign in, so every account made is one that can sign in.
  * - A new session is settled under the person's row lock, the one deactivation takes: a
  *   deactivated person keeps none, whichever commits first.
  * - The session secret signs the session cookie: `PATCHY_SESSION_SECRET`, which the self-hosted
@@ -97,19 +99,22 @@ export class AccountExists extends Schema.TaggedError<AccountExists>()("AccountE
   }
 }
 
-export class PasswordTooShort extends Schema.TaggedError<PasswordTooShort>()("PasswordTooShort", {
-  minimum: Schema.Int
+/** The email isn't one sign-in accepts (`isEmail`), so no account is made for it. */
+export class InvalidEmail extends Schema.TaggedError<InvalidEmail>()("InvalidEmail", {
+  email: Schema.String
 }) {
   override get message() {
-    return `Use a password of at least ${this.minimum} characters.`;
+    return "Enter a full email address, such as name@example.com.";
   }
 }
 
-export class PasswordTooLong extends Schema.TaggedError<PasswordTooLong>()("PasswordTooLong", {
-  maximum: Schema.Int
-}) {
+/** The password is shorter or longer than sign-in accepts (`passwordLength`). */
+export class InvalidPasswordLength extends Schema.TaggedError<InvalidPasswordLength>()(
+  "InvalidPasswordLength",
+  { minimum: Schema.Int, maximum: Schema.Int }
+) {
   override get message() {
-    return `Use a password of at most ${this.maximum} characters.`;
+    return `Use a password of ${this.minimum} to ${this.maximum} characters.`;
   }
 }
 
@@ -124,6 +129,26 @@ export const settings = Config.schema(SessionSecret, "PATCHY_SESSION_SECRET");
 
 /** How long wrong passwords count against an email or an address. */
 const failureWindow = Duration.minutes(15);
+
+/** A password's length in UTF-16 units, as better-auth counts it; better-auth is given the same. */
+const passwordLength = { minimum: 8, maximum: 128 } as const;
+const fitsLength = (password: string) =>
+  password.length >= passwordLength.minimum && password.length <= passwordLength.maximum;
+
+/**
+ * An email Patchy makes an account for and signs in, once trimmed and lower-cased: the pattern
+ * better-auth's sign-in checks (zod's `z.email()`), within 254 characters. Its domain needs a dot
+ * and a top-level name of two letters or more, so `sam@intranet` is not one.
+ */
+const isEmail = Schema.is(
+  Schema.String.check(
+    Schema.isMaxLength(254),
+    Schema.isPattern(
+      /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/
+    )
+  )
+);
+const normalized = (email: string) => email.trim().toLowerCase();
 
 /** better-auth's fields as `0052_password_sign_in` names their columns. */
 const columns = {
@@ -302,7 +327,8 @@ export class PasswordSignIn extends Context.Service<
      * setup and invite acceptance call it inside `sql.withTransaction` beside the company rows,
      * so a rollback leaves neither the account nor its password. The password is hashed with
      * better-auth's own hasher. `userId` is what the person's `users.clerk_user_id` holds. Signing
-     * in comes after the transaction commits, with `signIn`.
+     * in comes after the transaction commits, with `signIn`. The email and password must pass the
+     * rules sign-in holds them to.
      */
     readonly createAccount: (account: {
       readonly email: string;
@@ -310,7 +336,7 @@ export class PasswordSignIn extends Context.Service<
       readonly password: Redacted.Redacted<string>;
     }) => Effect.Effect<
       { readonly userId: string },
-      AccountExists | PasswordTooShort | PasswordTooLong | SqlError
+      AccountExists | InvalidEmail | InvalidPasswordLength | SqlError
     >;
     /**
      * Checks the email and password and answers with the session's cookies. `address` is where
@@ -345,7 +371,12 @@ export const make = Effect.gen(function* () {
     telemetry: { enabled: false },
     logger: { disabled: true },
     // Accounts come from `createAccount` alone: better-auth makes none of its own.
-    emailAndPassword: { enabled: true, disableSignUp: true },
+    emailAndPassword: {
+      enabled: true,
+      disableSignUp: true,
+      minPasswordLength: passwordLength.minimum,
+      maxPasswordLength: passwordLength.maximum
+    },
     ...columns,
     advanced: {
       cookiePrefix: "patchy",
@@ -359,19 +390,16 @@ export const make = Effect.gen(function* () {
     try: () => auth.$context,
     catch: (cause) => new PasswordSignInFailed({ operation: "start", cause })
   });
-  const { minPasswordLength, maxPasswordLength } = context.password.config;
 
   const createAccount = Effect.fn("PasswordSignIn.createAccount")(function* (account: {
     readonly email: string;
     readonly name: string;
     readonly password: Redacted.Redacted<string>;
   }) {
+    const email = normalized(account.email);
+    if (!isEmail(email)) return yield* new InvalidEmail({ email });
     const password = Redacted.value(account.password);
-    if (password.length < minPasswordLength)
-      return yield* new PasswordTooShort({ minimum: minPasswordLength });
-    if (password.length > maxPasswordLength)
-      return yield* new PasswordTooLong({ maximum: maxPasswordLength });
-    const email = account.email.trim().toLowerCase();
+    if (!fitsLength(password)) return yield* new InvalidPasswordLength(passwordLength);
     const hash = yield* Effect.promise(() => context.password.hash(password));
     const userId = yield* cryptography.internalId("auth_user");
     const made = yield* sql`INSERT INTO auth_users (id, name, email)
@@ -411,18 +439,17 @@ export const make = Effect.gen(function* () {
     email: string,
     password: Redacted.Redacted<string>
   ) {
+    const plain = Redacted.value(password);
+    // Neither could be an account's: answered as a wrong password, with nothing checked.
+    if (!isEmail(email) || !fitsLength(plain)) return yield* new SignInRefused();
     // A session better-auth makes is always settled, even if the request goes away meanwhile.
     const { signedIn, person } = yield* Effect.uninterruptible(
       Effect.gen(function* () {
         const signedIn = yield* Effect.tryPromise({
           try: () =>
-            auth.api.signInEmail({
-              body: { email, password: Redacted.value(password) },
-              returnHeaders: true
-            }),
-          // A malformed email and an overlong password are wrong passwords too, and answered alike.
+            auth.api.signInEmail({ body: { email, password: plain }, returnHeaders: true }),
           catch: (cause) =>
-            isAPIError(cause) && (cause.status === "UNAUTHORIZED" || cause.status === "BAD_REQUEST")
+            isAPIError(cause) && cause.status === "UNAUTHORIZED"
               ? new SignInRefused()
               : new PasswordSignInFailed({ operation: "sign-in", cause })
         });
@@ -440,7 +467,7 @@ export const make = Effect.gen(function* () {
     readonly password: Redacted.Redacted<string>;
     readonly address: string;
   }) {
-    const email = attempt.email.trim().toLowerCase();
+    const email = normalized(attempt.email);
     const counted = [
       {
         limitId: "auth.signIn.failures.perAccount",

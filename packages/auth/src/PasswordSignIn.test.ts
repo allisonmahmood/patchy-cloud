@@ -411,6 +411,33 @@ it.layer(layer)("password sign-in", (it) => {
     })
   );
 
+  it.effect("makes no account sign-in would refuse, and signs in an unusual one it makes", () =>
+    Effect.gen(function* () {
+      const passwords = yield* PasswordSignIn.PasswordSignIn;
+      const refusal = (email: string, chosen: string) =>
+        passwords
+          .createAccount({ email, name: "Sam", password: Redacted.make(chosen) })
+          .pipe(Effect.flip);
+      // A domain without a dot is no email better-auth signs in.
+      const email = yield* refusal("sam@intranet", password);
+      assert.strictEqual(email._tag, "InvalidEmail");
+      for (const chosen of ["seven77", "x".repeat(129)]) {
+        const length = yield* refusal("sam@example.com", chosen);
+        assert.strictEqual(length._tag, "InvalidPasswordLength");
+        if (length._tag === "InvalidPasswordLength")
+          assert.deepStrictEqual([length.minimum, length.maximum], [8, 128]);
+      }
+
+      yield* admin("O'Brien+patchy@Mail.Example.com", "acme-unusual");
+      const cookies = yield* passwords.signIn({
+        email: " o'brien+PATCHY@mail.example.COM ",
+        password: Redacted.make(password),
+        address: "192.0.2.50"
+      });
+      assert.isAbove(cookies.length, 0);
+    })
+  );
+
   it.effect("refuses an email past its wrong passwords, the right one too, until they lapse", () =>
     Effect.gen(function* () {
       const passwords = yield* PasswordSignIn.PasswordSignIn;
