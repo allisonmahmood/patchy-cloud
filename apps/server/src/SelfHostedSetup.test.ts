@@ -9,13 +9,16 @@ import { assert, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
-import { TestConsole } from "effect/testing";
+import { TestClock, TestConsole } from "effect/testing";
 import { inject } from "vitest";
 import { MachineTokens } from "@patchy/auth";
 import { clientDocumentFixtures, layerClientDocumentNetwork } from "@patchy/auth/testing";
@@ -39,9 +42,9 @@ const pageLoad = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
 /**
  * A new self-hosted instance: the whole server on a new database, its data directory, and the
  * start-up line built once the server is, writing to the test's console with the server's logs
- * and wide events. `settings` go over the instance's own.
+ * and wide events. `settings` go over the instance's own, and `database` are its database's.
  */
-const instance = (settings: Record<string, string> = {}) =>
+const instance = (settings: Record<string, string> = {}, database: Record<string, string> = {}) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -57,7 +60,7 @@ const instance = (settings: Record<string, string> = {}) =>
         Layer.provideMerge(MachineTokens.layer),
         Layer.provideMerge(Deployment.layerSelfHosted({ reachesPatchysTeam: false })),
         Layer.provideMerge(NodeHttpServer.layerTest),
-        Layer.provideMerge(Testing.emptyLayer(migrations))
+        Layer.provideMerge(Testing.emptyLayer(migrations, database))
       );
       return SetupPage.link.pipe(
         Layer.provideMerge(server),
@@ -397,25 +400,11 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const fs = yield* FileSystem.FileSystem;
-      const cookie = yield* ticket(yield* printedCode);
-      // Two at once: one makes the company, the other is told it is set up.
-      const answers = yield* Effect.all(
-        [
-          post("/setup", filled(), cookie),
-          post("/setup", filled({ company: "Other Co", email: "bo@example.com" }), cookie)
-        ],
-        { concurrency: "unbounded" }
-      );
-      const made = answers.find((answer) => answer.status === 303);
-      const other = answers.find((answer) => answer.status === 409);
-      assert.isDefined(made);
-      assert.isDefined(other);
-      assert.strictEqual(made.location, "/");
-      assert.match(other.body, /(Acme Tools|Other Co) is set up/);
+      const made = yield* post("/setup", filled(), yield* ticket(yield* printedCode));
+      assert.deepStrictEqual([made.status, made.location], [303, "/"]);
       const [company] = yield* sql<{ readonly name: string; readonly handle: string }>`
         SELECT name, handle FROM companies`;
-      assert.isDefined(company);
-      const name = company.name;
+      assert.deepStrictEqual(company, { name: "Acme Tools", handle: "acme-tools" });
       assert.deepStrictEqual(yield* counts, {
         accounts: 1,
         credentials: 1,
@@ -425,13 +414,12 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
       });
       const [admin] = yield* sql<{ readonly role: string }>`SELECT role FROM users`;
       assert.strictEqual(admin?.role, "admin");
-      assert.strictEqual(company.handle, name === "Acme Tools" ? "acme-tools" : "other-co");
       assert.isFalse(yield* fs.exists(yield* codeFile));
       // The ticket ends with setup, beside the admin's session.
       assert.isTrue(made.setCookies.some((each) => each.startsWith("patchy_setup=;")));
       const home = yield* load("/", made.cookie);
       assert.strictEqual(home.status, 200);
-      assert.include(home.body, name);
+      assert.include(home.body, "Acme Tools");
       assert.notInclude(home.body, "updated our terms");
     })
   );
@@ -584,3 +572,69 @@ it.layer(
     })
   );
 });
+
+it.layer(instance({}, { default_transaction_isolation: "repeatable read" }))(
+  "first-run setup on a Postgres whose transactions default to repeatable read",
+  (it) => {
+    it.effect("makes one company when two setups overlap, and tells the other it is set up", () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const cookie = yield* ticket(yield* printedCode);
+        // Until this lets go nobody inserts a person, the last thing a setup writes, so neither
+        // setup can commit before the other's transaction has started.
+        const held = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const holder = yield* Effect.forkChild(
+          sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`LOCK TABLE users IN SHARE MODE`;
+              yield* Deferred.succeed(held, undefined);
+              yield* Deferred.await(release);
+            })
+          )
+        );
+        yield* Deferred.await(held);
+        const setups = yield* Effect.forkChild(
+          Effect.all(
+            [
+              post("/setup", filled(), cookie),
+              post("/setup", filled({ company: "Other Co", email: "bo@example.com" }), cookie)
+            ],
+            { concurrency: "unbounded" }
+          )
+        );
+        // Both are inside their transactions, each waiting on a lock: the first to insert its
+        // person, the second for the companies table, or, without that lock, for the people too.
+        yield* sql<{ readonly waiting: number }>`
+          SELECT count(*)::int AS waiting FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+          WHERE NOT l.granted AND d.datname = current_database()`.pipe(
+          Effect.repeat({
+            until: ([row]) => row?.waiting === 2,
+            schedule: Schedule.spaced("20 millis")
+          }),
+          Effect.timeout("10 seconds"),
+          TestClock.withLive
+        );
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(holder);
+        const answers = yield* Fiber.join(setups);
+        assert.sameMembers(
+          answers.map((answer) => answer.status),
+          [303, 409]
+        );
+        const made = answers.find((answer) => answer.status === 303);
+        const other = answers.find((answer) => answer.status === 409);
+        const [company] = yield* sql<{ readonly name: string }>`SELECT name FROM companies`;
+        assert.include(other?.body, `${company?.name ?? ""} is set up`);
+        assert.strictEqual(made?.location, "/");
+        assert.deepStrictEqual(yield* counts, {
+          accounts: 1,
+          credentials: 1,
+          companies: 1,
+          users: 1,
+          terms: 0
+        });
+      })
+    );
+  }
+);
