@@ -109,7 +109,8 @@ const served = <A>(
     child.stdout.on("data", read);
     child.stderr.on("data", read);
     child.on("error", reject);
-    child.on("exit", () => {
+    // On close, not exit: its output has all been read by then.
+    child.on("close", () => {
       clearTimeout(timer);
       try {
         if (asked === undefined)
