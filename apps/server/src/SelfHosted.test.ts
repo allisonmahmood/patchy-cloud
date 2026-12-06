@@ -343,7 +343,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
             expect(yield* said(away)).toEqual({
               address: at(away),
               warned: [
-                "PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, browsers withhold what needs HTTPS so patches don't open and nothing copies to the clipboard, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address."
+                "PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, nothing copies to the clipboard, a patch that uses a browser feature reserved for HTTPS fails, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address."
               ]
             });
           // Left out, the server's own check refuses the start, naming it; nothing is said here.

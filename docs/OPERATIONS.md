@@ -2620,21 +2620,31 @@ Each device and client then trusts that authority, whose root Caddy keeps at
 takes it from `NODE_EXTRA_CA_CERTS`, as Node does.
 
 Plain HTTP is accepted. At this computer's own addresses (`localhost`, a `.localhost` name,
-`127.0.0.1` or `[::1]`) browsers treat it as they treat HTTPS. At any other, it costs this, and
+`127.0.0.1` or `[::1]`) browsers treat it as they treat HTTPS. At any other, such as a home
+server's name on a private network, everything works, patches included, but it costs this, and
 start-up warns once:
 
 ```text
-PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, browsers withhold what needs HTTPS so patches don't open and nothing copies to the clipboard, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address.
+PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, nothing copies to the clipboard, a patch that uses a browser feature reserved for HTTPS fails, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address.
 ```
 
 - Cookies aren't marked `Secure`, which would make a browser drop them, so sessions cross the
   network as readable as the passwords.
-- Browsers send such a page's requests no Fetch Metadata headers, which the runtime's stream and
-  reads require, so every patch shows that access changed instead of opening. Signing in, the
-  portal, `patchy login` and publishing work.
 - Browsers give such a page no clipboard, so Copy buttons can't copy; each line is also
   selectable text.
+- A patch's own code gets none of the browser features reserved for HTTPS, such as
+  `crypto.randomUUID` and `crypto.subtle`, so a patch that uses one fails there.
+  `crypto.getRandomValues` still works.
 - Some MCP clients refuse to connect over OAuth to a plain-HTTP address.
+
+Browsers send such a page's requests no Fetch Metadata headers (`Sec-Fetch-Site`), by which the
+runtime's stream and reads and the switcher's list tell a request from one of the instance's own
+pages. So at a plain-HTTP address away from loopback, and only there, a request without that header
+counts as the instance's own when it names its principal (`X-Patchy-Principal`), as Patchy's pages
+do. A page on another origin, another port of the same host included, can't send that header
+without a CORS preflight, which Patchy never grants, and a form or a link can't send it at all. A
+`Sec-Fetch-Site` that a browser does send must still say `same-origin`. Over HTTPS and on loopback
+nothing stands in for it.
 
 ### Worker limits
 
