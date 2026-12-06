@@ -2570,6 +2570,65 @@ these messages carries the URL, its password or an option's value. A server olde
 than Postgres 17 is refused by name (`Patchy needs Postgres 17 or newer`): tier 2
 mutations set `transaction_timeout`, which 16 lacks.
 
+### Its address
+
+`PATCHY_PUBLIC_BASE_URL` is the one address people, their CLIs and their agents use, port
+included: `https://patchy.home.arpa` and `https://patchy.home.arpa:8443` are two addresses. Every
+start names it (`SelfHosted.addressLines` in `apps/server/src/SelfHosted.ts`):
+
+```text
+This Patchy's address is https://patchy.home.arpa:8443, as PATCHY_PUBLIC_BASE_URL says. Patchy MCP answers only there, so a proxy in front must pass the Host header through.
+```
+
+Patchy MCP, at `/mcp`, answers a request addressed to any other host or port with 421 and
+`invalid_host`, naming the address it answers at. No other route checks the host, and
+`/healthz` and `/healthz/deep` answer at any, so a health check can ask the container's own
+address. People browse at that address too: a form sent from a page at any other is refused as
+one from another site. Connecting an agent needs the instance to reach the internet: it fetches
+the agent's client metadata document, from public addresses only.
+
+The image handles no certificates. For HTTPS, put a proxy of your own in front that ends TLS and:
+
+- passes the `Host` header through as the client sent it. nginx sends the upstream's own name
+  unless told `proxy_set_header Host $host`, and Patchy MCP then answers 421.
+- doesn't buffer responses. Live queries are a stream, `text/event-stream` from
+  `/api/runtime/stream`, and a proxy holding it back holds back every update. The server sends
+  `X-Accel-Buffering: no`, which nginx honours.
+- adds each caller's address to `X-Forwarded-For`, with `PATCHY_TRUST_PROXY` set to the proxy's
+  address ([its settings](#its-settings)).
+
+Caddy does all three as it is. This Caddyfile serves an instance at a private-network name with a
+certificate from Caddy's own local authority, Caddy running beside the server in its compose
+project, with `PATCHY_PUBLIC_BASE_URL=https://patchy.home.arpa:8443`:
+
+```caddyfile
+patchy.home.arpa:8443 {
+	tls internal
+	reverse_proxy patchy:3000
+}
+```
+
+Each device and client then trusts that authority, whose root Caddy keeps at
+`/data/caddy/pki/authorities/local/root.crt`. The `patchy` CLI, `patchy init`'s installs included,
+takes it from `NODE_EXTRA_CA_CERTS`, as Node does.
+
+Plain HTTP is accepted. At this computer's own addresses (`localhost`, a `.localhost` name,
+`127.0.0.1` or `[::1]`) browsers treat it as they treat HTTPS. At any other, it costs this, and
+start-up warns once:
+
+```text
+PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, browsers withhold what needs HTTPS so patches don't open and nothing copies to the clipboard, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address.
+```
+
+- Cookies aren't marked `Secure`, which would make a browser drop them, so sessions cross the
+  network as readable as the passwords.
+- Browsers send such a page's requests no Fetch Metadata headers, which the runtime's stream and
+  reads require, so every patch shows that access changed instead of opening. Signing in, the
+  portal, `patchy login` and publishing work.
+- Browsers give such a page no clipboard, so Copy buttons can't copy; each line is also
+  selectable text.
+- Some MCP clients refuse to connect over OAuth to a plain-HTTP address.
+
 ### Worker limits
 
 Tier 2 runs in workerd children of the server, in its container, as the dev runner
