@@ -328,9 +328,16 @@ export const dialog = (spec: {
    * `form` attribute, which keeps them out of its implicit submission.
    */
   readonly form?: { readonly action: string; readonly fields?: string; readonly outside?: string };
+  /**
+   * For a dialog a form's answer draws, where the page stands: the enhancer puts it in the
+   * address bar in place of the form's action, so a reload, Forward or a copied address loads it
+   * and never posts the form again or asks its action for a page. The address that draws the
+   * dialog, or, for one shown once such as a new invite link, the page under it.
+   */
+  readonly address?: string;
 }) => {
   const inner = `<div class="dialog-body">${spec.body}</div>${spec.foot === undefined ? "" : `<div class="dialog-foot">${spec.foot}</div>`}`;
-  return `<section class="dialog${spec.size === "lg" ? " dialog-md" : spec.size === "wide" ? " dialog-wide" : ""}" id="${escapeAttribute(spec.id)}" role="dialog" aria-modal="true" aria-labelledby="${escapeAttribute(`${spec.id}-title`)}" data-dialog${spec.closeHref === undefined ? "" : ` data-close="${escapeAttribute(spec.closeHref)}"`}><div class="dialog-head">${spec.mark ?? ""}<h2 id="${escapeAttribute(`${spec.id}-title`)}">${escapeHtml(spec.title)}</h2>${spec.closeHref === undefined ? "" : iconButton("Close", "close", { href: spec.closeHref })}</div>${spec.form === undefined ? inner : `<form method="post" action="${escapeAttribute(spec.form.action)}" novalidate>${spec.form.fields ?? ""}${inner}</form>${spec.form.outside ?? ""}`}</section>`;
+  return `<section class="dialog${spec.size === "lg" ? " dialog-md" : spec.size === "wide" ? " dialog-wide" : ""}" id="${escapeAttribute(spec.id)}" role="dialog" aria-modal="true" aria-labelledby="${escapeAttribute(`${spec.id}-title`)}" data-dialog${spec.closeHref === undefined ? "" : ` data-close="${escapeAttribute(spec.closeHref)}"`}${spec.address === undefined ? "" : ` data-address="${escapeAttribute(spec.address)}"`}><div class="dialog-head">${spec.mark ?? ""}<h2 id="${escapeAttribute(`${spec.id}-title`)}">${escapeHtml(spec.title)}</h2>${spec.closeHref === undefined ? "" : iconButton("Close", "close", { href: spec.closeHref })}</div>${spec.form === undefined ? inner : `<form method="post" action="${escapeAttribute(spec.form.action)}" novalidate>${spec.form.fields ?? ""}${inner}</form>${spec.form.outside ?? ""}`}</section>`;
 };
 
 /** A setup step: done, current or still to come. */

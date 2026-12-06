@@ -31,6 +31,7 @@ export {
 export type { Recovery } from "./patch-presentation.js";
 export type { ChoiceCard, TileOption } from "./components.js";
 export { copyLine, copyScript, copyScriptPath } from "./copy-line.js";
+export { InvalidEmail, isAccountEmail } from "./account-email.js";
 export { displayFont, fontFile, fontUrl, fonts, hasDisplayFont, servedFonts } from "./fonts.js";
 export type { Font } from "./fonts.js";
 export {

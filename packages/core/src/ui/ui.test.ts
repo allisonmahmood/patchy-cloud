@@ -414,8 +414,13 @@ describe("structure", () => {
       /role="dialog" aria-modal="true" aria-labelledby="invite-title" data-dialog data-close="\/people"/
     );
     expect(html).toContain('<a class="btn btn-icon" href="/people" aria-label="Close">');
+    expect(html).not.toContain("data-address");
     const final = dialog({ id: "final", title: "Final step", body: "" });
     expect(final).not.toMatch(/data-close|aria-label="Close"/);
+    // A form's answer names where it stands, for the enhancer to put in the address bar.
+    expect(
+      dialog({ id: "made", title: "Made", body: "", address: '/people?show=a&q="b"' })
+    ).toContain('data-dialog data-address="/people?show=a&amp;q=&quot;b&quot;"');
     // A longer form, and a table of several columns, each at its own width.
     expect(dialog({ id: "form", title: "Edit", body: "", size: "lg" })).toContain(
       'class="dialog dialog-md"'

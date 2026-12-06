@@ -725,14 +725,21 @@ then pending invites, then deactivated users. A segmented filter narrows it to
 All, Admins, Invited, Guests and, while anyone is deactivated, Deactivated,
 each counting what the filter field leaves in it; both are in the URL. On a
 self-hosted instance, which holds one company, the header names the company and
-there is no Guests filter. Invites
-that need an admin, because their email did not go out or they expired, lead
-the invites, marked so. Admins invite from **Invite people…** in the header, a
-dialog over the list at `?invite=1`, pasting up to `invites.batch` addresses at
-once with a role; a refusal draws it again with what was typed. Each row's menu
-holds Make admin or Make member (never for the last active admin), See their
-patches (All patches narrowed to theirs), and Deactivate… or Reactivate…; an invite's holds Resend and Revoke,
-and pressing one Resend twice emails once. Members read the same page without
+there is no Guests filter. Invites that need an admin, because they expired or,
+where invitations are emailed, their email did not go out, lead the invites,
+marked so. Each row's menu holds Make admin or Make member (never for the last
+active admin), See their patches (All patches narrowed to theirs), and Deactivate…
+or Reactivate…, whichever applies. On Patchy Cloud and in development, invitations are emailed
+(development only records them): admins invite from **Invite people…** in the
+header, a dialog over the list at `?invite=1`, pasting up to `invites.batch`
+addresses at once with a role, and a refusal draws it again with what was typed;
+an invite's menu holds Resend and Revoke, and pressing one Resend twice emails
+once. A self-hosted instance
+sends no email, so its invitations are links: admins invite from **Create invite
+link…** in the header, which takes one email and a role and shows the link once,
+to copy and hand over; an invite's menu holds New link… and Revoke, New link
+confirming first that the earlier link stops working; and nothing on the page says
+an email was or will be sent. Members read the same page without
 menus, with the admins named in its header. **Guests** lists everyone at
 another company holding a grant to one of its patches now, with their company
 and each of those patches, who shared it and when, marking one the operator has
@@ -879,6 +886,16 @@ one address, with at most one pending invite per company, including expired ones
 Expired invitations stay visible on `/settings/people` for admins to revoke or resend;
 resend replaces the emailed invitation and renews the 30-day expiry. Failed email
 delivery keeps the invitation and tells the admin to resend.
+
+A self-hosted instance sends no email: an admin makes an **invite link** and hands
+it over. Its token is stored only as a hash, so the link is shown once, when it is
+made; New link makes another, ends the earlier one and renews the 30-day expiry.
+The invited person opens it, sees the company, who invited them, their email, which
+they can't change, and their role, gives their name and a password, and lands on
+Home signed in, the account and the person made together; should signing them in
+fail once both are made, they land on Sign in with their account. A used, expired,
+revoked or replaced link shows one page saying it doesn't work and to ask an admin
+for a new one ([operations](./OPERATIONS.md#invite-links)).
 
 A user is in **exactly one company**, and the rule is hard. An invitation to an email already belonging to any user is refused, and a person who joins one company cannot then consume another company's invitation. Leaving or deleting a company is not offered today.
 

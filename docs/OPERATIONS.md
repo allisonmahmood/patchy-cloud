@@ -24,6 +24,7 @@ it needs, not which deployment it is:
 | Does Patchy run it on its own machines?                                                    | Yes                                                | No; What's new leaves out its news about what Patchy runs, and Patchy Cloud's terms don't apply: no terms prompt, and no acceptance recorded                                                                          | Yes, so every What's new entry can be read before release |
 | Does it hold many companies?                                                               | Yes                                                | No: one, made at [first-run setup](#first-run-setup); nothing makes another, People has no guests, and What's new leaves out its news about them                                                                      | Yes                                                       |
 | Who signs people in                                                                        | Clerk                                              | The instance: email and password                                                                                                                                                                                      | Dev personas when their secret is set, else Clerk         |
+| How invitations reach people                                                               | Clerk emails them                                  | Nothing is sent: an admin copies an [invite link](#invite-links) and hands it over                                                                                                                                    | Recorded with dev personas, else Clerk emails them        |
 
 Every Patchy Cloud host, production, staging and the tier 2 spike, runs `start.ts`;
 `PATCHY_ENVIRONMENT` tells them apart for Clerk's keys alone. Development is
@@ -2219,6 +2220,19 @@ minutes. The compose file passes it through only when `.env` sets it: left out, 
 server believes no `X-Forwarded-For`, as without a proxy; set but empty, it refuses
 to start, naming the setting.
 
+A proxy in front must not log the query of `/setup` and `/invite` requests: each
+opening of the [setup link](#first-run-setup) carries the first-run code there, and
+each opening of an [invite link](#invite-links) its token. With nginx, the access
+log can take `$uri`, which has no query, in place of `$request` or `$request_uri`.
+That covers the access log only: nginx's error log records the request line when an
+upstream fails or times out, so keep it where only the person who runs the instance
+reads it.
+
+```nginx
+log_format patchy '$remote_addr [$time_local] "$request_method $uri" $status';
+access_log /var/log/nginx/patchy.log patchy;
+```
+
 `selfhost.ts` fills in the rest beneath whatever the environment sets
 (`apps/server/src/SelfHosted.ts`):
 
@@ -2281,9 +2295,8 @@ sent together can't pass a limit. An email or password that couldn't be an
 account's counts as a wrong one, and so does an attempt whose request goes away
 before it is answered. The page's title names the instance's company, "Sign in to
 Acme Tools". Nothing on it makes an account: [first-run setup](#first-run-setup)
-makes the first, and invite links
-([#1741](https://github.com/allisonmahmood/patchy-cloud/issues/1741)) will make the
-rest, under the rules sign-in holds people to. An email, trimmed
+makes the first, and [invite links](#invite-links) make the rest, under the rules
+sign-in holds people to. An email, trimmed
 and lower-cased, is at most 254 characters and passes the pattern better-auth's
 sign-in checks: a local part of ASCII letters, digits and `_'+-` in dot-separated
 parts, and a domain of dot-separated labels ending in a top-level name of two
@@ -2313,8 +2326,8 @@ page, such as a web log viewer, still reaches the form, where a browser would
 withhold a `Strict` cookie on the redirect; the form's POST answers only from the
 instance's own origin. The page, what it loads and the form's POST never
 carry the code in a URL, and the setup pages send `Referrer-Policy: strict-origin`,
-which gives nothing a path or query. A proxy in front that logs request targets
-logs the link once, when it is opened; the code is useless once setup succeeds.
+which gives nothing a path or query. A proxy in front must not log the link's query
+([its settings](#its-settings)); the code is useless once setup succeeds.
 Inside the server the code is written in the start-up line and nowhere else:
 request events name a route, never its URL; Effect's own request log is off and its
 errors name only a path; and no entrypoint installs a tracer that exports spans,
@@ -2369,6 +2382,68 @@ tab, whose account the first made. Create-or-join refuses anyone
 signed in without a company, and tells them to ask an admin of the company, named,
 for an invite link. Nobody is asked to accept Patchy Cloud's terms, which are the
 terms of the service Patchy runs, and no acceptance is recorded, at setup or later.
+
+### Invite links
+
+A self-hosted instance sends no email, so people join it by invite link. An admin
+presses **Create invite link…** on People, gives one email and a role, and gets the
+link once, in a dialog over the list: selectable whole, with a Copy button. Over
+plain HTTP away from localhost the browser gives the page no clipboard, and Copy
+says to select the line instead. The admin hands the link over however they like.
+
+```text
+http://127.0.0.1:8470/invite?token=…
+```
+
+The token is 32 random bytes in base64url. The invite keeps only its SHA-256, in
+`invites.link_token_hash`, unique when present, and nothing reads the token back,
+so a lost link can't be shown again. A pending invite's menu offers **New link…**
+instead: after a confirmation that says the earlier link stops working, it makes
+another, ends the earlier one and moves the invite's expiry 30 days on, so an
+expired invite works again. A reload of the page showing the link loads People,
+with the invite listed and the link not shown again. A repeat of either form, such
+as a reload in a browser without script, makes nothing more and leaves that link
+working: Create invite link finds the address already invited, and New link finds
+the invite's expiry moved from the one its confirmation showed. Revoke ends the link with its invite.
+A link is made only for an address an account can be made for, under
+[sign-in's](#signing-in) email rule. People there never says an email was or will
+be sent.
+
+Opening the link exchanges its token at once, as setup's link does: `/invite` sets
+a ticket cookie and answers 303 to `/invite` with no query. The ticket is
+`HttpOnly`, `SameSite=Lax` and `Path=/invite`, `Secure` on an HTTPS origin, and lasts
+30 minutes. It is a MAC under `PATCHY_SESSION_SECRET` over the invite and its
+token's hash, so it ends with the link, and the hash in the database makes none
+without the secret. Once it ends, or the browser has dropped the cookie, the page
+asks for the link to be opened again. The browser holds one ticket, so opening a
+second invite replaces the first's: each form carries the invite it shows, and one
+whose invite isn't the ticket's is refused before anything is written, asking for
+the link to be opened again. The invite pages send `Referrer-Policy: strict-origin`. Every other answer to a token is a 303
+as well, to `/invite?refused`, to `/invite?limited`, or to `/invite?unavailable`
+when the database fails, each ending any ticket the browser held, so no page is
+shown at an address that holds a token and a refused link never lands on an earlier
+invite's form. A proxy in front must not log the link's query
+([its settings](#its-settings)). Inside the server the token is written nowhere:
+request events name a route, never its URL; Effect's own request log is off and its
+errors name only a path.
+
+With the ticket, the page names the company and who invited the person, shows the
+invite's email, which can't be changed, and its role, and takes their name and a
+password; showing it takes no lock. One transaction locks the invite, checks the
+ticket against its link and its own end, and that the invite hasn't expired, been
+revoked or been used, then makes the account and the person with the invited role
+(`apps/server/src/InvitePage.ts`). A failure midway keeps neither, and the link
+still works. Then they are signed in and land on Home. Should signing them in fail
+once the account and the person are made, the account still exists, the link is
+used, and they land on Sign in to sign in with the password they chose.
+
+A link that was used, revoked or replaced, or whose invite expired, shows one page,
+"This invite link doesn’t work", since from a hash the server can't tell which; so
+does a token that never was one. Such tokens count against their address for 15
+minutes, on a count of their own under `auth.signIn.failures.perAddress`
+([limits](limits.md)); past it they are sent to a page answering 429 with
+`Retry-After`, which says when to try again. A link that works always opens and
+spends nothing.
 
 ### Starting
 

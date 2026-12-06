@@ -5,8 +5,8 @@
  * id 9 adds each person's What's new marker, id 10 the company look, id 15
  * names the people stored without one, id 16 records the look's latest restore, id 20
  * adds the agent access switch, id 36 records who accepted which terms, id 38 stores each
- * person's single-key shortcut setting and id 39 adds teams, their members and the history
- * of membership changes.
+ * person's single-key shortcut setting, id 39 adds teams, their members and the history
+ * of membership changes, and id 54 keeps a self-hosted invite link's token hash.
  */
 import { ddl, type Migrations } from "@patchy/sql";
 
@@ -194,5 +194,20 @@ export const migrations: Migrations = {
       FOREIGN KEY (company_id, actor_id) REFERENCES users(company_id, id)
     )`,
     `CREATE INDEX company_team_changes_team ON company_team_changes(company_id, team_id, revision)`
+  ),
+  // A self-hosted instance's invite link (`InviteLinks.ts`): the SHA-256 of the token its link
+  // carries, never the token, unique when present. A new link replaces it. Null on every invite
+  // Clerk emails or development records, so Patchy Cloud's stay null.
+  //
+  // A nullable column with no default changes only the catalog, and the partial index starts
+  // empty, but both take `invites`' locks. Behind a long read their wait would queue every
+  // invitation, so, as `0053_submissions_reached_patchys_team` does, the step gives up after three
+  // seconds and the batch rolls back.
+  "0054_invite_link_tokens": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `ALTER TABLE invites ADD COLUMN link_token_hash TEXT`,
+    `CREATE UNIQUE INDEX invites_link_token_hash_idx ON invites(link_token_hash)
+    WHERE link_token_hash IS NOT NULL`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };

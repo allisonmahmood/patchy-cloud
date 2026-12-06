@@ -48,7 +48,11 @@ const lockPendingRow = SqlSchema.findOneOption({
   })
 });
 
-const lockPending = Effect.fn("Invitations.lockPending")(function* (input: InviteReference) {
+/**
+ * A pending invite, expired or not, locked until the caller's transaction ends, so a revoke,
+ * resend, New link and acceptance of one invite wait for each other.
+ */
+export const lockPending = Effect.fn("Invitations.lockPending")(function* (input: InviteReference) {
   const row = yield* lockPendingRow(input).pipe(Effect.catchTags({ SchemaError: Effect.die }));
   if (Option.isNone(row))
     return yield* new Companies.InviteUnavailable({ inviteId: input.inviteId });

@@ -84,6 +84,10 @@ _Avoid_: access log, patch history
 An invitation for one email address to join a company with a role: Clerk sends the email and Patchy owns the invitation, which expires after Clerk's default 30 days unless revoked or consumed sooner; resend replaces the emailed invitation and renews its expiry, while expired invitations remain visible for admins to resend or revoke. Several companies may invite the same address, each at most once while pending (including expired invitations), matched case-insensitively at sign-in; an email already belonging to a user is refused as already in a company.
 _Avoid_: add user, share the company
 
+**Invite link**:
+How an invite reaches its person on a self-hosted instance, which sends no email: a link the admin copies and hands over, carrying a random token the invite keeps only as a hash, so it is shown once, when it is made. **New link** makes another and ends the earlier one, renewing the expiry; revoking, using or expiring the invite ends it too. Opening it is where the invited person makes their account and joins with the invite's role. A link is made only for an address an account can be made for.
+_Avoid_: resend, invite code, magic link
+
 **Create-or-join**:
 The choice a signed-in person without a company makes: accept a live invitation for their email or, without an invitation, name a company and choose its handle as its first admin. The person becomes a user in the chosen company at that moment. A self-hosted instance offers neither: it holds one company, made at first-run setup.
 _Avoid_: onboarding wizard, organization picker
