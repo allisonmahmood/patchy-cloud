@@ -15,12 +15,11 @@ const withReceiver = <A, E>(
   work: (receiver: Receiver.Receiver["Service"]) => Effect.Effect<A, E>
 ) =>
   Effect.flatMap(Receiver.Receiver, work).pipe(
-    Effect.provide(Receiver.layer),
+    Effect.provide(Receiver.layer(installId)),
     Effect.provide(
       ConfigProvider.layer(
         ConfigProvider.fromUnknown({
           PATCHY_RECEIVER_HOST: url,
-          PATCHY_INSTALL_ID: installId,
           ...(key === undefined ? {} : { PATCHY_RECEIVER_KEY: key })
         })
       )

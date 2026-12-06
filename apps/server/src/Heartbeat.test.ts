@@ -25,12 +25,11 @@ const start = Date.UTC(2026, 11, 1, 9);
  */
 const check = (receiver: RecordingReceiver.RecordingReceiver, dataDir: string) =>
   Heartbeat.pass.pipe(
-    Effect.provide(Receiver.layer),
+    Effect.provide(Receiver.layer(installId)),
     Effect.provide(
       ConfigProvider.layer(
         ConfigProvider.fromUnknown({
           PATCHY_DATA_DIR: dataDir,
-          PATCHY_INSTALL_ID: installId,
           PATCHY_RECEIVER_KEY: "phc_test",
           PATCHY_RECEIVER_HOST: receiver.url
         })
@@ -207,12 +206,11 @@ it.layer(Layer.mergeAll(Testing.layer(), NodeServices.layer))("the daily heartbe
           Effect.gen(function* () {
             const receiver = yield* RecordingReceiver.make("accept");
             const data = yield* scratch;
-            yield* Layer.build(Heartbeat.layer.pipe(Layer.provide(Receiver.layer))).pipe(
+            yield* Layer.build(Heartbeat.layer.pipe(Layer.provide(Receiver.layer(installId)))).pipe(
               Effect.provide(
                 ConfigProvider.layer(
                   ConfigProvider.fromUnknown({
                     PATCHY_DATA_DIR: data,
-                    PATCHY_INSTALL_ID: installId,
                     PATCHY_RECEIVER_HOST: receiver.url,
                     ...environment
                   })

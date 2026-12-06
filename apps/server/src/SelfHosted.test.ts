@@ -1,7 +1,7 @@
 import { type AddressInfo, createServer, type Server, type Socket } from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { WideEvents, WideEventsPostHog } from "@patchy/analytics";
+import { Receiver, WideEvents, WideEventsPostHog } from "@patchy/analytics";
 import * as RecordingReceiver from "@patchy/analytics/testing";
 import { NodeCryptography } from "@patchy/core";
 import { CredentialKeys } from "@patchy/integrations";
@@ -199,16 +199,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
       })
     );
 
-    it.effect("makes the install id once and keeps it beside the secrets, as no secret", () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const data = yield* scratch;
-        const installId = Config.String("PATCHY_INSTALL_ID");
-        const first = yield* throughSettings({ PATCHY_DATA_DIR: data }, installId);
-        expect(first).toMatch(SelfHosted.kept.installId.shape);
-        expect((yield* fs.stat(`${data}/install-id`)).mode & 0o777).toBe(0o644);
-        expect(yield* throughSettings({ PATCHY_DATA_DIR: data }, installId)).toBe(first);
-      })
+    it.effect(
+      "sends under the install id it keeps beside the secrets, whatever the environment says",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const data = yield* scratch;
+          const receiver = yield* RecordingReceiver.make("accept");
+          // Two starts, each sending one event, with an install id in the environment that is ignored.
+          const start = throughSettings(
+            {
+              PATCHY_DATA_DIR: data,
+              PATCHY_INSTALL_ID: "admin@example.com",
+              PATCHY_RECEIVER_KEY: "phc_test",
+              PATCHY_RECEIVER_HOST: receiver.url
+            },
+            Effect.flatMap(Receiver.Receiver, (sender) =>
+              sender.send("instance.heartbeat", {})
+            ).pipe(Effect.provide(SelfHosted.receiver))
+          );
+          yield* start;
+          yield* start;
+          const installId = (yield* fs.readFileString(`${data}/install-id`)).trim();
+          expect(installId).toMatch(SelfHosted.kept.installId.shape);
+          expect(receiver.received.map(({ distinctId }) => distinctId)).toEqual([
+            installId,
+            installId
+          ]);
+          expect((yield* fs.stat(`${data}/install-id`)).mode & 0o777).toBe(0o644);
+        })
     );
 
     it.effect(

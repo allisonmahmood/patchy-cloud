@@ -10,7 +10,6 @@
  * (`Heartbeat.ts`).
  */
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { Receiver } from "@patchy/analytics";
 import * as PasswordSignIn from "@patchy/auth/password-sign-in";
 import { InviteMail } from "@patchy/companies";
 import { Deployment, NodeCryptography } from "@patchy/core";
@@ -31,5 +30,8 @@ launch({
   models: ModelsSource.layer,
   settings: SelfHosted.settings().pipe(Layer.provide([NodeServices.layer, NodeCryptography.layer])),
   checkDatabase: SelfHosted.checkDatabase,
-  heartbeat: Heartbeat.layer.pipe(Layer.provide([Receiver.layer, NodeServices.layer]))
+  heartbeat: Heartbeat.layer.pipe(
+    Layer.provide(SelfHosted.receiver),
+    Layer.provide([NodeServices.layer, NodeCryptography.layer])
+  )
 });

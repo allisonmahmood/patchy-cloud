@@ -213,9 +213,9 @@ const uuid = (bytes: Uint8Array) => {
 };
 
 /**
- * What the self-hosted settings make and keep: the two secrets, and the install id, which is no
- * secret. It is the sender of what the instance tells Patchy, so instances can be counted
- * (`Receiver.installId`); losing it only makes the instance count as a new one.
+ * What a self-hosted instance makes and keeps: the two secrets its settings fill in, and the
+ * install id, which is no secret. It is the sender of what the instance tells Patchy, so instances
+ * can be counted (`receiver`); losing it only makes the instance count as a new one.
  */
 export const kept = {
   credentialKeys: {
@@ -305,6 +305,18 @@ export const keep = Effect.fn("SelfHosted.keep")(function* (dataDir: string, val
 export const dataDir = Config.String("PATCHY_DATA_DIR").pipe(Config.withDefault("/data"));
 
 /**
+ * The receiver (`Receiver.layer`), sending under the install id kept in `install-id` in the data
+ * directory, made the first time it is needed. Nothing in the environment replaces it, so what
+ * Patchy is sent always comes from a UUID of the shape `kept.installId` has.
+ */
+export const receiver = Layer.unwrap(
+  Effect.map(
+    Effect.flatMap(dataDir, (directory) => keep(directory, kept.installId)),
+    Receiver.layer
+  )
+);
+
+/**
  * How much the instance tells Patchy about itself: `on`, the daily heartbeat (`Heartbeat.ts`);
  * `full`, for Patchy's own test instances, the heartbeat and everything Patchy Cloud's own
  * reporting sends, wide events and business events with their ids; or `off`, and what turned it
@@ -373,8 +385,6 @@ export const telemetryLine = (state: Telemetry) => {
  * - `PATCHY_DATA_DIR` (default `/data`) holds patch files (`PATCHY_STORAGE_DIR`, `patches/`) and
  *   the secrets: `PATCHY_CREDENTIAL_KEYS`, which seals saved integration credentials, and
  *   `PATCHY_SESSION_SECRET`, which signs session cookies, each made on first start and kept.
- * - `PATCHY_INSTALL_ID`, the sender of what the instance tells Patchy, is made on first start and
- *   kept beside the secrets.
  * - `PATCHY_COMPANY_DB_ADMIN_URL` and `PATCHY_COMPANY_DB_URL` default to `DATABASE_URL`, its own
  *   login, until the bundled Postgres makes ADR-0009's roles.
  * - Start-up logs whether telemetry is on (`telemetry`). `PATCHY_POSTHOG_API_KEY` and
@@ -395,7 +405,6 @@ export const settings = (cgroups: Cgroups = hostCgroups) =>
         databaseUrl: Config.option(Config.String("DATABASE_URL")),
         credentialKeys: Config.option(Config.String("PATCHY_CREDENTIAL_KEYS")),
         sessionSecret: Config.option(Config.String("PATCHY_SESSION_SECRET")),
-        installId: Config.option(Receiver.installId),
         limits: Config.option(Config.String("PATCHY_LIMITS_JSON"))
       });
       const defaults: Record<string, string> = {
@@ -409,8 +418,6 @@ export const settings = (cgroups: Cgroups = hostCgroups) =>
         defaults.PATCHY_COMPANY_DB_ADMIN_URL = set.databaseUrl.value;
         defaults.PATCHY_COMPANY_DB_URL = set.databaseUrl.value;
       }
-      if (Option.isNone(set.installId))
-        defaults.PATCHY_INSTALL_ID = yield* keep(set.dataDir, kept.installId);
       const told = yield* telemetry;
       yield* Console.log(telemetryLine(told));
       const reporting = ConfigProvider.fromUnknown(
