@@ -5,9 +5,10 @@ import * as Effect from "effect/Effect";
 
 /**
  * How the recording receiver answers: `accept` as PostHog does, `refuse` with a 503, `hold` never,
- * as a receiver behind a proxy that stopped answering.
+ * as a receiver behind a proxy that stopped answering, and `hangUp` by closing the connection once
+ * it has the event, as when the receiver took it and its answer was lost.
  */
-export type Answer = "accept" | "refuse" | "hold";
+export type Answer = "accept" | "refuse" | "hold" | "hangUp";
 
 /** One event as it reached the recording receiver. */
 export interface Received {
@@ -16,7 +17,10 @@ export interface Received {
   /** The project key it came with, from the body or the `Authorization` header. */
   readonly key: string | undefined;
   readonly event: string;
+  /** PostHog's event id, the same on every send of one event. */
+  readonly uuid: string | undefined;
   readonly distinctId: string;
+  readonly timestamp: string | undefined;
   readonly properties: Record<string, unknown>;
   /** Every top-level key of the event as sent, to show it carries nothing else. */
   readonly keys: ReadonlyArray<string>;
@@ -36,7 +40,9 @@ export interface RecordingReceiver {
 type Sent = {
   readonly api_key?: string;
   readonly event: string;
+  readonly uuid?: string;
   readonly distinct_id: string;
+  readonly timestamp?: string;
   readonly properties?: Record<string, unknown>;
 };
 
@@ -63,7 +69,9 @@ export const make = (initial: Answer = "accept") =>
               path: request.url ?? "",
               key: sent.api_key ?? bearer,
               event: event.event,
+              uuid: event.uuid,
               distinctId: event.distinct_id,
+              timestamp: event.timestamp,
               properties: event.properties ?? {},
               keys: Object.keys(event),
               answer
@@ -74,6 +82,7 @@ export const make = (initial: Answer = "accept") =>
               .writeHead(200, { "content-type": "application/json" })
               .end('{"status":"Ok","results":{}}');
           else if (answer === "refuse") response.writeHead(503).end();
+          else if (answer === "hangUp") request.socket.destroy();
         });
       });
       await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
