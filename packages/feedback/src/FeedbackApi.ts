@@ -133,7 +133,7 @@ const person = Effect.map(CurrentIdentity, (identity) => ({
 const notTaken = refuse(NotFound, {
   ok: false,
   error:
-    "This Patchy is self-hosted, so it doesn't take requests or feedback: nothing sent from it reaches Patchy's team."
+    "Requests and feedback are turned off on this Patchy, so nothing sent from it reaches Patchy's team."
 });
 
 export const layer = HttpApiBuilder.group(PatchyApi, "feedback", (handlers) =>
