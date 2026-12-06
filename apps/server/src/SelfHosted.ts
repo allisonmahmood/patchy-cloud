@@ -547,7 +547,8 @@ export const requirePostgres = Effect.fn("SelfHosted.requirePostgres")(function*
 
 const ServerVersion = Schema.Struct({
   versionNumber: Schema.NumberFromString,
-  version: Schema.String
+  version: Schema.String,
+  superuser: Schema.Boolean
 });
 const decodeServerVersion = Schema.decodeUnknownEffect(ServerVersion);
 
@@ -561,13 +562,21 @@ export const failureCode = (error: SqlError.SqlError) =>
 const waitedSeconds = 60;
 
 /**
+ * The line start-up logs when `DATABASE_URL` signs in as a superuser, as when a Postgres of a
+ * person's own is given only that: it still starts, and the line says where the logins Patchy needs
+ * instead are set up. The compose file never gives the server a superuser (`SelfHostedRoles.ts`).
+ */
+export const superuserLine =
+  "DATABASE_URL signs in as a Postgres superuser. Patchy needs none, and patch code runs in this container beside the server: docs/OPERATIONS.md › Self-hosted instances › Postgres roles sets up the logins it needs instead.";
+
+/**
  * Waits up to a minute for Postgres at `DATABASE_URL` to answer, as a new volume's Postgres takes a
- * while to start listening, then refuses one older than `minimumPostgres`. The minute bounds the
- * first attempt and every retry together, so an attempt that never answers (a connect under
- * `connect_timeout=0`, or a server that accepts and stays silent) ends there too. What waiting
- * can't fix fails at once: a URL the client can't use, a refused login or grant, a database that
- * doesn't exist. It asks on a pool of its own, closed on every path before the server opens its
- * own.
+ * while to start listening, then refuses one older than `minimumPostgres`, and logs `superuserLine`
+ * when its login is a superuser. The minute bounds the first attempt and every retry together, so
+ * an attempt that never answers (a connect under `connect_timeout=0`, or a server that accepts and
+ * stays silent) ends there too. What waiting can't fix fails at once: a URL the client can't use, a
+ * refused login or grant, a database that doesn't exist. It asks on a pool of its own, closed on
+ * every path before the server opens its own.
  */
 export const checkDatabase = Effect.gen(function* () {
   const url = yield* Config.Redacted("DATABASE_URL");
@@ -580,7 +589,8 @@ export const checkDatabase = Effect.gen(function* () {
       );
       const sql = Context.get(client, SqlClient.SqlClient);
       const [row] = yield* sql`SELECT current_setting('server_version_num') AS "versionNumber",
-        current_setting('server_version') AS version`.pipe(
+        current_setting('server_version') AS version,
+        (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser`.pipe(
         Effect.catchTags({
           SqlError: (error) => {
             const code = failureCode(error);
@@ -618,4 +628,5 @@ export const checkDatabase = Effect.gen(function* () {
     Effect.catchTags({ SqlError: unavailable })
   );
   yield* requirePostgres(server);
+  if (server.superuser) yield* Console.log(superuserLine);
 });
