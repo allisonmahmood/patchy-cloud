@@ -63,6 +63,11 @@ export interface Event {
 /** The project key the image was built with. Unset, nothing is ever sent. */
 export const key = Config.Redacted("PATCHY_RECEIVER_KEY");
 
+/** The key the instance has, if any: one set to nothing but spaces is no key. */
+export const configuredKey = Config.option(key).pipe(
+  Config.map(Option.filter((value) => Redacted.value(value).trim() !== ""))
+);
+
 /**
  * An address the receiver can be at: an http(s) URL, under a path if a proxy's has one, with no
  * credentials, query or fragment, which would be shown wherever the address is, or carry the
@@ -83,9 +88,17 @@ const Address = Schema.String.check(
   )
 );
 
-/** Where the receiver answers: PostHog's US cloud unless the image was built with another. */
+/**
+ * Where the receiver answers: PostHog's US cloud unless the image was built with another. It is the
+ * address as its parsed URL gives it, origin and path with no trailing slash, so `send` and Patchy
+ * Cloud's reporting client under `full` build their paths on the same base.
+ */
 export const host = Config.schema(Address, "PATCHY_RECEIVER_HOST").pipe(
-  Config.withDefault("https://us.i.posthog.com")
+  Config.withDefault("https://us.i.posthog.com"),
+  Config.map((value) => {
+    const url = new URL(value);
+    return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+  })
 );
 
 /** How long `send` waits for the receiver's answer before it counts the event as not accepted. */
@@ -150,7 +163,7 @@ const encodeJson = Schema.encodeUnknownEffect(
 export class Receiver extends Context.Service<
   Receiver,
   {
-    /** Whether the image was built with a key. Without one, `send` never leaves the instance. */
+    /** Whether the instance has a key. Without one, `send` never leaves the instance. */
     readonly configured: boolean;
     /**
      * Sends one event with exactly its fields, under the install id, and answers whether the
@@ -169,11 +182,11 @@ export class Receiver extends Context.Service<
  * (`SelfHosted.receiver`), a test its own.
  */
 export const make = Effect.fn("Receiver.make")(function* (installId: string) {
-  const configured = yield* Config.option(key);
+  const configured = yield* configuredKey;
   if (Option.isNone(configured))
     return Receiver.of({ configured: false, send: () => Effect.succeed(false) });
   const authorization = `Bearer ${Redacted.value(configured.value)}`;
-  const capture = `${(yield* host).replace(/\/+$/, "")}${CAPTURE_PATH}`;
+  const capture = `${yield* host}${CAPTURE_PATH}`;
   const http = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
   const random = yield* SecureRandom.SecureRandom;
