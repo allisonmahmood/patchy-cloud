@@ -26,7 +26,7 @@ import * as DeviceLogins from "./DeviceLogins.js";
 import * as MachineTokens from "./MachineTokens.js";
 import * as Session from "./Session.js";
 import { clerkEnv, signedInCookies, signSession } from "./testing.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const env = clerkEnv();
 const base = env.PATCHY_PUBLIC_BASE_URL!;
@@ -139,7 +139,7 @@ const services = Layer.mergeAll(
   AuthApi.layer,
   HttpServer.layerServices,
   Session.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   Teams.layer,
   InviteMail.layerRecording

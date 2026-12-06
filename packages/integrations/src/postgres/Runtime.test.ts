@@ -27,7 +27,7 @@ import * as Execution from "./Execution.js";
 import * as Operations from "./Operations.js";
 import { nativeExecution } from "../test/nativeExecution.js";
 import type { Snapshot } from "@patchy/api/postgres-snapshot";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const declaration = {
   kind: "postgres" as const,
@@ -119,7 +119,7 @@ const versions = Layer.succeed(LoadedVersions.LoadedVersions, {
 const services = Layer.mergeAll(
   Session.layer,
   WideEvents.layerNoop,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   Limits.layer,
   OperatingLimits.layer,

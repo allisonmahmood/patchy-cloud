@@ -1,4 +1,3 @@
-import * as Context from "effect/Context";
 import * as Schema from "effect/Schema";
 
 /**
@@ -25,12 +24,3 @@ export const current = { terms: "2026-11-10", privacy: "2026-11-10" } as const s
 /** The page holding a revision's exact words, which never change once published. */
 export const url = (document: keyof Revisions, revision: string) =>
   `https://patchyhq.com/cloud/${document}/${revision}`;
-
-/**
- * Whether people accept these terms, which hosting answers from the deployment (`runByPatchy`):
- * they are the terms of the service Patchy runs, so where someone else runs the instance no one is
- * asked to accept them and no acceptance is recorded, at sign-up or later. By default they apply.
- */
-export const Applies = Context.Reference<boolean>("@patchy/companies/Terms/Applies", {
-  defaultValue: () => true
-});

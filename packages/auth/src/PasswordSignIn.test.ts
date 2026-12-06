@@ -82,6 +82,12 @@ const layer = HttpRouter.serve(Layer.mergeAll(AuthPages.layer, probe, pages), {
   Layer.provideMerge(NodeCryptography.layer)
 );
 
+/**
+ * Companies as the seeded template made its own, many to an instance as on Patchy Cloud, for a
+ * test's people to have companies of their own; the instance under test still holds one.
+ */
+const seeding = Companies.make.pipe(Effect.provide(Deployment.layerDevelopment));
+
 /** An account that signs in with `password`, the admin of a company of its own named Acme. */
 const admin = Effect.fn(function* (email: string, handle: string) {
   const sql = yield* SqlClient.SqlClient;
@@ -89,7 +95,7 @@ const admin = Effect.fn(function* (email: string, handle: string) {
   const { userId } = yield* sql.withTransaction(
     passwords.createAccount({ email, name: "Ada", password: Redacted.make(password) })
   );
-  const { company, user } = yield* (yield* Companies.Companies).create({
+  const { company, user } = yield* (yield* seeding).create({
     clerkUserId: userId,
     email,
     userName: "Ada",

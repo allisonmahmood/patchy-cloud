@@ -24,7 +24,7 @@
  *   the link is. Once the company exists it says so and offers sign-in, and nothing makes
  *   another: `Companies.create` refuses under its lock, so two setups at once can't both make one.
  * - The email and password follow sign-in's rules (`PasswordSignIn.createAccount`), shown as the
- *   form's refusals. Nobody is recorded as accepting Patchy Cloud's terms (`Terms.Applies`).
+ *   form's refusals. Nobody is recorded as accepting Patchy Cloud's terms (`Companies.termsApply`).
  */
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";

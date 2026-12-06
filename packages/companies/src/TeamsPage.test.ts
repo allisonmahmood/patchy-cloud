@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as SqlClient from "effect/sql/SqlClient";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import * as Testing from "@patchy/sql/testing";
 import * as Companies from "./Companies.js";
 import type { Page } from "./CompanyPage.js";
@@ -57,10 +57,11 @@ const setup = Effect.fn(function* (handle: string) {
   };
 });
 
-const services = Layer.mergeAll(Companies.layer, Users.layer, Teams.layer).pipe(
-  Layer.provideMerge(Testing.layer()),
-  Layer.provideMerge(NodeCryptography.layer)
-);
+const services = Layer.mergeAll(
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
+  Users.layer,
+  Teams.layer
+).pipe(Layer.provideMerge(Testing.layer()), Layer.provideMerge(NodeCryptography.layer));
 it.layer(services)("Teams page", (it) => {
   it.effect("draws the admins' names a member is told to ask as text", () =>
     Effect.gen(function* () {

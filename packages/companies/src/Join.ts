@@ -254,7 +254,7 @@ const render = Effect.fn("Join.render")(function* (
  * Auth supplies verified claims and membership; Companies owns the page and its transactions.
  * `suggestedName` replaces the "<name>'s company" the create form otherwise starts with, such as
  * the name a beta link was made for; the person can still change it. Where the instance holds one
- * company (`Companies.ManyCompanies`), it starts and joins none: its people come with their user
+ * company (`Companies.holdsManyCompanies`), it starts and joins none: its people come with their user
  * from first-run setup and its invites, so someone signed in without one is refused.
  */
 export const handle = Effect.fn("Join.handle")(function* (
@@ -281,7 +281,7 @@ export const handle = Effect.fn("Join.handle")(function* (
       ...(request.method !== "POST" ? { redirect: door.returnTo ?? "/settings/people" } : {})
     } satisfies JoinPage;
   }
-  if (!(yield* Companies.ManyCompanies)) {
+  if (!(yield* Companies.Companies).holdsManyCompanies) {
     const title = "No company to join";
     return {
       title,

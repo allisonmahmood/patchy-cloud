@@ -46,7 +46,7 @@ import {
   PUBLIC_BASE_URL
 } from "@patchy/auth/testing";
 import { Companies, InviteMail, Users } from "@patchy/companies";
-import { withoutAppAssets } from "@patchy/core";
+import { Deployment, withoutAppAssets } from "@patchy/core";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { ContentStore } from "@patchy/content-store";
 import { contentHash } from "../../../test/crypto.js";
@@ -169,7 +169,7 @@ const services = Layer.mergeAll(Content.layer, DeviceLogins.layer).pipe(
       GuestGrants.layer.pipe(Layer.provideMerge(Layer.mergeAll(Patches.layer, Users.layer))),
       memoryStore,
       session,
-      Companies.layer,
+      Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
       MachineTokens.layer,
       AgentConnections.layer,
       Limits.layer,

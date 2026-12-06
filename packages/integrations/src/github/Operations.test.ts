@@ -2,7 +2,7 @@ import * as IntegrationTesting from "@patchy/integrations/testing";
 import { assert, it } from "@effect/vitest";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Companies, Teams, Users } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { registry } from "@patchy/limits/registry";
 import { Binding, Runtime, RuntimeLog } from "@patchy/runtime";
 import { CURRENT_RELEASE, WIRE_VERSION } from "@patchy/api";
@@ -36,7 +36,7 @@ const services = Layer.mergeAll(
   IntegrationTesting.defaultLayer,
   CredentialKeys.layerFromKeys(Redacted.make(`test:${Buffer.alloc(32, 6).toString("base64")}`)),
   RuntimeLog.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   // Never called: these connections reach no database, PostHog project, Pidgeon or Attio.
   Layer.succeed(

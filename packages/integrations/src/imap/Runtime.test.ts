@@ -8,7 +8,7 @@ import { Session } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { clerkEnv } from "@patchy/auth/testing";
 import { Companies, Users, Teams } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { Limits, OperatingLimits } from "@patchy/limits";
 import {
   Binding,
@@ -207,7 +207,7 @@ let declared: { readonly id: string; readonly handle: string } = {
 const tier1 = Layer.mergeAll(
   Session.layer,
   WideEvents.layerNoop,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   Limits.layer,
   OperatingLimits.layer,

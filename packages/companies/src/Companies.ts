@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
-import { Cryptography, WhatsNew } from "@patchy/core";
+import { Cryptography, Deployment, WhatsNew } from "@patchy/core";
 import * as Terms from "./Terms.js";
 import { AlreadyInCompany, displayName, Role, User, type Claims } from "./Users.js";
 
@@ -117,8 +117,8 @@ export class AlreadyInvited extends Schema.TaggedError<AlreadyInvited>()("Alread
   }
 }
 /**
- * The instance holds one company (`ManyCompanies` answers no) and already has it, so no other is
- * made: first-run setup made it, and nothing makes another.
+ * The instance holds one company (`holdsManyCompanies` answers no) and already has it, so no
+ * other is made: first-run setup made it, and nothing makes another.
  */
 export class OneCompanyOnly extends Schema.TaggedError<OneCompanyOnly>()("OneCompanyOnly", {
   companyId: Schema.String
@@ -137,17 +137,6 @@ export class InviteUnavailable extends Schema.TaggedError<InviteUnavailable>()(
     return "Invitation not found, expired, revoked or already consumed.";
   }
 }
-
-/**
- * Whether the instance holds many companies (`Deployment.holdsManyCompanies`), which hosting
- * answers from the deployment. When it doesn't, it holds one, made at first-run setup: `create`
- * refuses once a company exists, create-or-join offers nothing, and People names the company and
- * has no guests. By default it does, as Patchy Cloud.
- */
-export const ManyCompanies = Context.Reference<boolean>(
-  "@patchy/companies/Companies/ManyCompanies",
-  { defaultValue: () => true }
-);
 
 /** Set inside `withOneCompanyLock`, whose transaction already holds the lock `create` needs. */
 const LockHeld = Context.Reference<boolean>("@patchy/companies/Companies/LockHeld", {
@@ -174,13 +163,29 @@ export interface InviteInput {
   readonly invitedBy: string;
 }
 
-/** Admin actions are authorized by the caller; this service never sends mail. */
+/**
+ * Admin actions are authorized by the caller; this service never sends mail. It is built from the
+ * deployment, whose answers it binds once, so no caller, inside a request or outside one, can
+ * miss them.
+ */
 export class Companies extends Context.Service<
   Companies,
   {
     /**
+     * Whether the instance holds many companies (`Deployment.holdsManyCompanies`). When it
+     * doesn't, it holds one, made at first-run setup: `create` refuses once a company exists,
+     * create-or-join offers nothing, and People names the company and has no guests.
+     */
+    readonly holdsManyCompanies: boolean;
+    /**
+     * Whether people accept Patchy Cloud's terms (`Deployment.runByPatchy`): they are the terms of
+     * the service Patchy runs, so where someone else runs the instance no one is asked to accept
+     * them and no acceptance is recorded, at sign-up or later.
+     */
+    readonly termsApply: boolean;
+    /**
      * A company and its first admin, in one transaction, or in the caller's. Where the instance
-     * holds one company (`ManyCompanies`), it refuses once any company exists, deciding under
+     * holds one company (`holdsManyCompanies`), it refuses once any company exists, deciding under
      * `withOneCompanyLock`'s lock: in the caller's, or in a transaction of its own that takes it,
      * so two at once can't both make one. There, a caller's transaction that isn't
      * `withOneCompanyLock`'s is refused, as a `SqlError`.
@@ -249,6 +254,7 @@ export class Companies extends Context.Service<
 
 export const make = Effect.gen(function* () {
   const cryptography = yield* Cryptography.Cryptography;
+  const { holdsManyCompanies, runByPatchy: termsApply } = yield* Deployment.Deployment;
   const sql = yield* SqlClient.SqlClient;
   const dieOnSchemaError = { SchemaError: Effect.die } as const;
   const companyColumns = sql`id, handle, name, created_at AS "createdAt"`;
@@ -300,7 +306,7 @@ export const make = Effect.gen(function* () {
     Result: User,
     // Creation and invitation acceptance both land here, so the name rule applies once.
     // A new member starts caught up on What's new; the history is still one click away.
-    // Where the terms apply (`Terms.Applies`), their sign-up consent, the checkbox their account
+    // Where the terms apply (`termsApply`), their sign-up consent, the checkbox their account
     // was made with, accepted the terms in force now, so a new user is recorded as accepting them
     // and is never asked again. Where they don't, nothing is recorded.
     execute: ({ id, companyId, clerkUserId, email, name, role, now, termsApply }) => sql`
@@ -433,11 +439,9 @@ export const make = Effect.gen(function* () {
       })
     );
   const withOneCompanyLock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.flatMap(ManyCompanies, (many) =>
-      many ? sql.withTransaction(effect) : holdingTheCompany(effect)
-    );
+    holdsManyCompanies ? sql.withTransaction(effect) : holdingTheCompany(effect);
   const create = Effect.fn("Companies.create")(function* (input: CreateInput) {
-    const oneCompany = !(yield* ManyCompanies);
+    const oneCompany = !holdsManyCompanies;
     const made = Effect.gen(function* () {
       if (RESERVED_HANDLES.includes(input.handle))
         return yield* new ReservedHandle({ handle: input.handle });
@@ -463,7 +467,7 @@ export const make = Effect.gen(function* () {
         name: input.userName,
         role: "admin",
         now,
-        termsApply: yield* Terms.Applies
+        termsApply
       });
       if (Option.isNone(user))
         return yield* new AlreadyInCompany({ clerkUserId: input.clerkUserId });
@@ -535,7 +539,7 @@ export const make = Effect.gen(function* () {
             name: input.name,
             role: invite.value.role,
             now,
-            termsApply: yield* Terms.Applies
+            termsApply
           });
           // The unique Clerk id/email constraints arbitrate concurrent joins to
           // different companies. A losing transaction never consumes its invite.
@@ -585,6 +589,8 @@ export const make = Effect.gen(function* () {
   );
 
   return Companies.of({
+    holdsManyCompanies,
+    termsApply,
     create,
     withOneCompanyLock,
     findById,

@@ -31,7 +31,7 @@ import * as RuntimeLog from "./RuntimeLog.js";
 import * as CompanyAdmission from "./CompanyAdmission.js";
 import * as RuntimeProduction from "./RuntimeProduction.js";
 import * as StreamAdmission from "./StreamAdmission.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const NOW = 1_800_000_000_000;
 const liveSession = {
@@ -114,7 +114,7 @@ const version: LoadedVersions.LoadedVersion = {
 };
 const dependencies = Layer.mergeAll(
   Users.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Layer.succeed(GrantedGuests.GrantedGuests, {
     member: () => Effect.succeed(true),
     host: () => Effect.succeed(Option.none())

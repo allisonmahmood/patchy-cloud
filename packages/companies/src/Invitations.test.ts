@@ -6,7 +6,7 @@ import * as Testing from "@patchy/sql/testing";
 import * as Companies from "./Companies.js";
 import * as Invitations from "./Invitations.js";
 import * as InviteMail from "./InviteMail.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const companyInput = (handle: string): Companies.CreateInput => ({
   handle,
@@ -18,6 +18,7 @@ const companyInput = (handle: string): Companies.CreateInput => ({
 
 it.layer(
   Companies.layer.pipe(
+    Layer.provide(Deployment.layerDevelopment),
     Layer.provideMerge(Testing.layer()),
     Layer.provideMerge(NodeCryptography.layer)
   )

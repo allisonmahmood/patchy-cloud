@@ -22,7 +22,7 @@ import * as AuthPages from "./AuthPages.js";
 import { clerkEnv, signSession, signedInCookies } from "./testing.js";
 import * as RequireSession from "./RequireSession.js";
 import * as Session from "./Session.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const env = clerkEnv();
 const base = env.PATCHY_PUBLIC_BASE_URL!;
@@ -65,7 +65,7 @@ const recordedAnalytics = Layer.succeed(
 );
 const services = Layer.mergeAll(
   Session.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   Teams.layer,
   InviteMail.layerRecording
@@ -555,7 +555,7 @@ const localRevocation = Layer.effect(
 it.layer(
   Layer.mergeAll(
     localRevocation,
-    Companies.layer,
+    Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
     Users.layer,
     Teams.layer,
     InviteMail.layerRecording

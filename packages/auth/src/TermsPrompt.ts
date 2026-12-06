@@ -6,13 +6,14 @@
  * Only a top-level page load is prompted, by what the browser says it is loading: never a
  * fetch, a frame, a stream or a form post, and never a client without a browser's fetch
  * metadata, so agents, machine tokens and the CLI pass. A form post goes through, and the page
- * it redirects to asks. Where the terms don't apply (`Terms.Applies`), no one is ever asked.
+ * it redirects to asks. Where the terms don't apply (`Companies.termsApply`), no one is ever
+ * asked.
  */
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import type * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { Terms, Users } from "@patchy/companies";
+import { Companies, Terms, Users } from "@patchy/companies";
 import { button, escapeAttribute, notice, refusal } from "@patchy/core";
 import type * as Session from "./Session.js";
 import { accountFoot, doorResponse, returnPath } from "./page.js";
@@ -74,7 +75,7 @@ export const prompt = Effect.fn("TermsPrompt.prompt")(function* (
   user: Shown["user"]
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
-  if (!(yield* Terms.Applies) || !isPageLoad(request)) return null;
+  if (!(yield* Companies.Companies).termsApply || !isPageLoad(request)) return null;
   const users = yield* Users.Users;
   if (yield* users.hasAcceptedTerms({ userId: user.id, revisions: Terms.current })) return null;
   yield* WideEvents.enrich({ code: "terms_prompted" });

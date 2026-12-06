@@ -42,7 +42,7 @@ import { Tables } from "@patchy/primitives";
 import * as PinPages from "../PinPages.js";
 import * as PortalPages from "../PortalPages.js";
 import { InvocationLog, RuntimeLog, Wakes } from "@patchy/runtime";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 export const DAY = 24 * 60 * 60 * 1_000;
 export const events: Analytics.AnalyticsEvent[] = [];
@@ -101,7 +101,7 @@ export const session = Layer.unwrap(
 export const services = Layer.mergeAll(
   GuestGrants.layer.pipe(Layer.provideMerge(Layer.mergeAll(Patches.layer, Users.layer))),
   session,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   InvocationLog.layer,
   MachineTokens.layer,
   AgentConnections.layer,

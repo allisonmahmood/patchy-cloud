@@ -56,7 +56,6 @@ import {
   Looks,
   Teams,
   TeamsPage,
-  Terms,
   Users
 } from "@patchy/companies";
 import {
@@ -242,20 +241,6 @@ const whatsNewShown = Layer.effect(
   RequireSession.WhatsNewShown,
   Effect.map(Deployment.Deployment, (deployment) =>
     WhatsNew.shownBy(WhatsNew.releases, (need) => deployment[need])
-  )
-);
-
-/**
- * What Companies, its pages and the terms prompt follow from the deployment, on every request:
- * whether it holds many companies, and whether Patchy Cloud's terms apply, which they do where
- * Patchy runs it.
- */
-const companiesAndTerms = Layer.unwrap(
-  Effect.map(Deployment.Deployment, ({ holdsManyCompanies, runByPatchy }) =>
-    Layer.mergeAll(
-      Layer.succeed(Companies.ManyCompanies, holdsManyCompanies),
-      Layer.succeed(Terms.Applies, runByPatchy)
-    )
   )
 );
 
@@ -663,7 +648,6 @@ export const layer = Layer.mergeAll(
       teamReach,
       tellPatchy,
       whatsNewShown,
-      companiesAndTerms,
       PortalPages.navigation
     ])
   ),

@@ -51,7 +51,7 @@ const layer = Layer.unwrap(
       )
     );
   })
-).pipe(Layer.provide([NodeFileSystem.layer, NodeCryptography.layer]));
+).pipe(Layer.provideMerge(Layer.merge(NodeFileSystem.layer, NodeCryptography.layer)));
 
 const send = (path: string, init: RequestInit = {}) =>
   Effect.gen(function* () {
@@ -95,6 +95,12 @@ const requestEvent = (line: string): RequestEvent | undefined => {
     return undefined;
   }
 };
+
+/**
+ * Companies as the seeded template made its own, many to an instance as on Patchy Cloud, for a
+ * test's people to have companies of their own; the instance under test still holds one.
+ */
+const seeding = Companies.make.pipe(Effect.provide(Deployment.layerDevelopment));
 
 /**
  * Every line written while `work` runs: the server's wide events and logs, which go to its
@@ -161,7 +167,7 @@ it.layer(layer)("a self-hosted server's sign-in", (it) => {
           password: Redacted.make(password)
         })
       );
-      yield* (yield* Companies.Companies).create({
+      yield* (yield* seeding).create({
         clerkUserId: userId,
         email,
         userName: "Ada",
