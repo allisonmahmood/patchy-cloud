@@ -19,6 +19,7 @@ import {
   Users,
   Companies,
   InviteLinks,
+  ResetLinks,
   type InviteMail
 } from "@patchy/companies";
 import { linkButton } from "@patchy/core";
@@ -305,6 +306,25 @@ export const layer: Layer.Layer<
             )
           )
         );
+      // Where people get reset links (`ResetLinks`), an admin makes and revokes them on People.
+      if (Option.isSome(yield* Effect.serviceOption(ResetLinks.ResetLinks)))
+        for (const [path, kind] of [
+          ["/settings/people/users/:id/reset-links", "reset-link"],
+          ["/settings/people/users/:id/reset-links/revoke", "revoke-reset-link"]
+        ] as const)
+          yield* router.add(
+            "POST",
+            path,
+            errors(
+              RequireSession.sameOrigin(
+                RequireSession.withViewer(
+                  Effect.flatMap(HttpRouter.params, (params) =>
+                    company({ kind, id: params.id ?? "" })
+                  )
+                )
+              )
+            )
+          );
       for (const [path, kind] of [
         ["/settings/people/invites/:id/revoke", "revoke"],
         links

@@ -53,6 +53,7 @@ import { withReportedCommit } from "@patchy/sql";
 import * as Companies from "./Companies.js";
 import * as Invitations from "./Invitations.js";
 import * as InviteLinks from "./InviteLinks.js";
+import * as ResetLinks from "./ResetLinks.js";
 import * as Users from "./Users.js";
 
 interface Viewer {
@@ -62,8 +63,9 @@ interface Viewer {
 }
 /**
  * `view` reads People and `view-agent-access` reads Agent access; the rest are admins' own: their
- * forms, `view-guest-removal`, the confirmation before `remove-guest`, and, where invitations are
- * links (`InviteLinks`), `view-new-link`, the confirmation before `new-link`.
+ * forms, `view-guest-removal`, the confirmation before `remove-guest`, where invitations are links
+ * (`InviteLinks`), `view-new-link`, the confirmation before `new-link`, and where people get reset
+ * links (`ResetLinks`), `reset-link` and `revoke-reset-link`.
  */
 export type Action =
   | { readonly kind: "view" }
@@ -78,7 +80,9 @@ export type Action =
         | "view-guest-removal"
         | "remove-guest"
         | "view-new-link"
-        | "new-link";
+        | "new-link"
+        | "reset-link"
+        | "revoke-reset-link";
       readonly id: string;
     };
 
@@ -197,6 +201,8 @@ interface View {
   readonly renewing?: Companies.Invite;
   /** The link an invite form just made, shown this once in a dialog over the list. */
   readonly made?: InviteLinks.Made;
+  /** The reset link Make reset link just made, shown this once in a dialog over the list. */
+  readonly reset?: ResetLinks.Made;
 }
 
 const inviteBatch = registry["invites.batch"].default;
@@ -250,6 +256,11 @@ const roleLabel = (role: Users.Role) => (role === "admin" ? "Admin" : "Member");
 
 const time = (date: Date, label = dateLabel(date.toISOString())) =>
   `<time datetime="${date.toISOString()}">${escapeHtml(label)}</time>`;
+/** "7 Dec 2026, 14:02 UTC": a date with its time, for what ends within a day. */
+const moment = (date: Date) =>
+  time(date, `${dateLabel(date.toISOString())}, ${date.toISOString().slice(11, 16)} UTC`);
+/** How People names someone a reset link is for. */
+const personName = (person: ResetLinks.Person) => person.name.trim() || person.email;
 
 /** A refusal no field owns, where the page's focus starts, or inside a dialog, the dialog's. */
 const noticeHtml = (value: Notice | undefined) =>
@@ -481,6 +492,23 @@ const newLinkDialog = (invite: Companies.Invite, filter: Filter) => {
   });
 };
 
+/**
+ * The reset link Make reset link just made, shown this once: selectable whole, with a Copy button
+ * where the browser lets the page copy, and how long it works. It says when it ended an earlier one.
+ */
+const resetDialog = ({ person, expiresAt, link, replaced }: ResetLinks.Made, filter: Filter) => {
+  const close = peopleHref(filter.show, filter.query);
+  return dialog({
+    id: "reset-link",
+    title: `Reset link for ${personName(person)}`,
+    closeHref: close,
+    body: `${copyLine(Redacted.value(link), "Reset link", "the reset link")}${facts([
+      ["Works", `Once, until ${moment(expiresAt)}`]
+    ])}${replaced ? '<p class="prose">The earlier reset link no longer works.</p>' : ""}<script defer src="${copyScriptPath}"></script>`,
+    foot: linkButton("Done", close, { kind: "primary", autofocus: true })
+  });
+};
+
 /** Removing a guest from every patch here, confirmed over Guests, naming each patch they lose. */
 const guestRemoval = (viewer: Viewer, guest: Guest) => {
   const close = peopleHref("guests", "");
@@ -510,6 +538,8 @@ const guestRemoval = (viewer: Viewer, guest: Guest) => {
  * (`Companies.holdsManyCompanies`), the header names it and there are no guests, nor their filter.
  * Where invitations are links (`InviteLinks`), nothing says an email was or will be sent: the
  * header makes a link, a pending invite's menu makes a new one, and no invite is ever unsent.
+ * Where people get reset links (`ResetLinks`), an admin's menu for each active person but
+ * themselves makes one, and each person's row says while one is out, with a menu item revoking it.
  */
 const render = Effect.fn("CompanyPage.render")(function* (
   viewer: Viewer,
@@ -530,6 +560,12 @@ const render = Effect.fn("CompanyPage.render")(function* (
   const now = yield* Clock.currentTimeMillis;
   const links = Option.isSome(yield* Effect.serviceOption(InviteLinks.InviteLinks));
   const admin = viewer.role === "admin";
+  const resetLinks = yield* Effect.serviceOption(ResetLinks.ResetLinks);
+  // When each person's stored reset link stops working, read only for an admin's list.
+  const resets =
+    Option.isSome(resetLinks) && admin
+      ? yield* resetLinks.value.list(viewer.company.id)
+      : undefined;
   const filtered = view.filter ?? { show: "all", query: "" };
   const { query } = filtered;
   const show: Show = !many && filtered.show === "guests" ? "all" : filtered.show;
@@ -626,6 +662,37 @@ const render = Effect.fn("CompanyPage.render")(function* (
               fields: `<input type="hidden" name="role" value="${next}">`
             }
           ];
+    // Its form carries the stored link's expiry, ended or not, so a link made since is never
+    // replaced by it. An admin changes their own password instead, so their row only revokes.
+    const stored = resets?.get(user.id);
+    const resetOut = stored !== undefined && stored.getTime() > now && !off ? stored : undefined;
+    const reset: MenuItem[] =
+      resets === undefined
+        ? []
+        : [
+            ...(self
+              ? []
+              : ([
+                  {
+                    kind: "post",
+                    label: "Make reset link…",
+                    action: `${path}/reset-links`,
+                    pendingLabel: "Making…",
+                    fields: `${filterFields({ show, query })}<input type="hidden" name="shown" value="${stored?.getTime() ?? ""}">`
+                  }
+                ] satisfies MenuItem[])),
+            ...(resetOut === undefined
+              ? []
+              : ([
+                  {
+                    kind: "post",
+                    label: "Revoke reset link",
+                    action: `${path}/reset-links/revoke`,
+                    fields: filterFields({ show, query }),
+                    danger: true
+                  }
+                ] satisfies MenuItem[]))
+          ];
     const items: MenuItem[] = off
       ? [
           theirs,
@@ -635,6 +702,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
       : [
           ...role,
           theirs,
+          ...(reset.length === 0 ? [] : ([{ kind: "rule" }, ...reset] satisfies MenuItem[])),
           ...(self
             ? []
             : ([
@@ -648,6 +716,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
         name: label,
         line: [
           ...(user.name.trim() ? [escapeHtml(user.email)] : []),
+          ...(resetOut === undefined ? [] : [`Reset link out until ${moment(resetOut)}`]),
           ...(user.deactivatedAt === null ? [] : [`Deactivated ${time(user.deactivatedAt)}`])
         ].join(" · "),
         role: roleLabel(user.role),
@@ -812,11 +881,13 @@ const render = Effect.fn("CompanyPage.render")(function* (
       ? guestRemoval(viewer, view.removing)
       : view.made !== undefined
         ? madeDialog(view.made, { show, query })
-        : view.renewing !== undefined
-          ? newLinkDialog(view.renewing, { show, query })
-          : admin && (view.inviting === true || draft !== undefined)
-            ? (links ? linkDialog : inviteDialog)(draft, { show, query })
-            : undefined;
+        : view.reset !== undefined
+          ? resetDialog(view.reset, { show, query })
+          : view.renewing !== undefined
+            ? newLinkDialog(view.renewing, { show, query })
+            : admin && (view.inviting === true || draft !== undefined)
+              ? (links ? linkDialog : inviteDialog)(draft, { show, query })
+              : undefined;
   const status =
     view.notice?.status ?? draft?.outcome?.status ?? (draft?.problem ? 422 : undefined);
   return {
@@ -942,6 +1013,45 @@ const renewLink = Effect.fn("CompanyPage.renewLink")(function* (
       peopleHref(filter.show, filter.query)
     );
   return yield* render(viewer, { filter, made: renewed });
+});
+
+/**
+ * Make reset link's and Revoke reset link's answers. Make shows the new link once, in a dialog over
+ * the list its menu came from; a repeat of its form, such as a reload of the page showing the link,
+ * finds a link made since, makes nothing and says one was made, so that one keeps working. A form
+ * without the link its row showed makes nothing either: there is nothing to compare. Revoke goes
+ * back to the list with a receipt.
+ */
+const resetLink = Effect.fn("CompanyPage.resetLink")(function* (
+  viewer: Viewer,
+  resets: ResetLinks.ResetLinks["Service"],
+  action: { readonly kind: "reset-link" | "revoke-reset-link"; readonly id: string }
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const form = yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES));
+  const sent = (name: string) => Option.getOrUndefined(UrlParams.getFirst(form, name));
+  const filter = filterOf(sent("show"), sent("q"));
+  const back = peopleHref(filter.show, filter.query);
+  const person = { companyId: viewer.company.id, actorId: viewer.user.id, userId: action.id };
+  if (action.kind === "revoke-reset-link") {
+    const { person: revoked, revoked: ended } = yield* resets.revoke(person);
+    return done(
+      ended
+        ? `Revoked the reset link for ${personName(revoked)}`
+        : `${personName(revoked)} has no reset link out`,
+      back
+    );
+  }
+  const shown = sent("shown");
+  if (shown === undefined || !/^(\d{1,15})?$/.test(shown))
+    return yield* render(viewer, {
+      filter,
+      notice: { message: "Choose Make reset link from the list again.", status: 400 }
+    });
+  const created = yield* resets.create({ ...person, shown: shown === "" ? null : Number(shown) });
+  if (created.repeated)
+    return done(`A new reset link was already made for ${personName(created.person)}`, back);
+  return yield* render(viewer, { filter, reset: created });
 });
 
 /** Turns agent access on or off; a refusal re-renders Agent access, which the form sat on. */
@@ -1173,6 +1283,13 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
       if (invite === undefined) return yield* new Companies.InviteUnavailable({ inviteId: act.id });
       return yield* render(viewer, { filter, renewing: invite });
     }
+    if (act.kind === "reset-link" || act.kind === "revoke-reset-link") {
+      // Only where people get reset links, whose routes exist only there.
+      const resets = yield* Effect.serviceOption(ResetLinks.ResetLinks);
+      if (Option.isNone(resets))
+        return yield* new Users.UserNotFound({ companyId: viewer.company.id, userId: act.id });
+      return yield* resetLink(viewer, resets.value, { kind: act.kind, id: act.id });
+    }
     if (act.kind === "view-guest-removal" || act.kind === "remove-guest") {
       const guests = yield* Guests;
       const guest =
@@ -1216,7 +1333,9 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
       InviteUnavailable: (error) => refuse(viewer, error.message, 404),
       CompanyNotFound: (error) => refuse(viewer, error.message, 404),
       UserNotFound: (error) => refuse(viewer, error.message, 404),
-      LastAdmin: (error) => refuse(viewer, error.message, 409)
+      LastAdmin: (error) => refuse(viewer, error.message, 409),
+      OwnResetLink: (error) => refuse(viewer, error.message, 409),
+      ResetDeactivated: (error) => refuse(viewer, error.message, 409)
     })
   );
 });
