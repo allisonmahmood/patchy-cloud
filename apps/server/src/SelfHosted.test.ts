@@ -265,19 +265,23 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
     );
 
     it.effect(
-      "sends wide events to the receiver only under full, and to the log under every setting",
+      "reports wide events to the receiver only under full, never by the environment's PostHog settings, and to the log under every setting",
       () =>
         Effect.gen(function* () {
           const data = yield* scratch;
+          const key = { PATCHY_RECEIVER_KEY: "phc_test" };
           const settings: ReadonlyArray<Record<string, string>> = [
-            {},
-            { PATCHY_TELEMETRY: "off" },
+            key,
+            { ...key, PATCHY_TELEMETRY: "off" },
+            { ...key, PATCHY_TELEMETRY: "full", DO_NOT_TRACK: "1" },
             { PATCHY_TELEMETRY: "full" },
-            { PATCHY_TELEMETRY: "full", DO_NOT_TRACK: "1" }
+            { ...key, PATCHY_TELEMETRY: "full" }
           ];
           const seen = yield* Effect.forEach(settings, (setting) =>
             Effect.gen(function* () {
               const receiver = yield* RecordingReceiver.make("accept");
+              // Where Patchy Cloud's own reporting settings point, set in every environment here.
+              const elsewhere = yield* RecordingReceiver.make("accept");
               const lines: Array<string> = [];
               const stdout = yield* Console.Console;
               const logged = () => lines.filter((text) => text.includes('"type":"request"'));
@@ -286,8 +290,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
               yield* throughSettings(
                 {
                   PATCHY_DATA_DIR: data,
-                  PATCHY_RECEIVER_KEY: "phc_test",
                   PATCHY_RECEIVER_HOST: receiver.url,
+                  PATCHY_POSTHOG_API_KEY: "phc_elsewhere",
+                  PATCHY_POSTHOG_HOST: elsewhere.url,
                   ...setting
                 },
                 Effect.gen(function* () {
@@ -314,23 +319,32 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
               );
               return {
                 logged: logged().length,
-                received: receiver.received.map(({ event, distinctId, properties }) => ({
+                received: receiver.received.map(({ key, event, distinctId, properties }) => ({
+                  key,
                   event,
                   distinctId,
                   companyId: properties.companyId
-                }))
+                })),
+                elsewhere: elsewhere.received.length
               };
             })
           );
-          const full = [{ event: "wide.request", distinctId: "usr_1", companyId: "cmp_1" }];
+          const nothing = { logged: 1, received: [], elsewhere: 0 };
           expect(seen).toEqual([
-            { logged: 1, received: [] },
-            { logged: 1, received: [] },
-            { logged: 1, received: full },
-            { logged: 1, received: [] }
+            nothing,
+            nothing,
+            nothing,
+            nothing,
+            {
+              logged: 1,
+              received: [
+                { key: "phc_test", event: "wide.request", distinctId: "usr_1", companyId: "cmp_1" }
+              ],
+              elsewhere: 0
+            }
           ]);
         }),
-      20_000
+      30_000
     );
   }
 );
