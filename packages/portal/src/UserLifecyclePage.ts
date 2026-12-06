@@ -454,6 +454,7 @@ const handle = Effect.fn("UserLifecyclePage.handle")(function* (id: string, acti
       : run
   ).pipe(
     Effect.catchTags({
+      PersonalBrainProtected: (error) => Effect.succeed(refuse(error.message, 403)),
       UserNotFound: (error) => Effect.succeed(refuse(error.message, 404)),
       RoleForbidden: (error) => Effect.succeed(refuse(error.message, 403)),
       OwnerAccessLost: (error) => Effect.succeed(refuse(error.message, 403)),

@@ -56,7 +56,7 @@ it is created; exit 3 covers all three.
 - **Success:** exactly one stdout JSON document, with the command's shape below.
   Warnings are fields in that document, never JSON-mode stderr; install, build
   and generation progress do not leak into stdout. `status` always uses JSON.
-- **Failure:** one stderr document `{ ok: false, error, kind, code?, state?, owner?, dependants?, sources?, purgeAt?, versionNumber?, baseVersion?, latestVersion?, publishedBy?, publishedAt?, admins?, reason?, from?, details?, retryAfterSeconds?, feedbackHint?, warnings? }`, ordinarily
+- **Failure:** one stderr document `{ ok: false, error, kind, code?, patchId?, state?, owner?, dependants?, sources?, purgeAt?, versionNumber?, baseVersion?, latestVersion?, publishedBy?, publishedAt?, admins?, reason?, from?, details?, retryAfterSeconds?, feedbackHint?, warnings? }`, ordinarily
   empty stdout, and the exit code for `kind`. `code` preserves exposed wire
   refusals and identifies [local repo checks](#local-repo-refusal-codes), plus
   local dev codes such as `not_additive`, `not_running` and `no_agent_tools`; not every
@@ -82,6 +82,31 @@ it is created; exit 3 covers all three.
 `whoami`, `publish`, `share` (with `--add`, `--remove` and `--list` too), `retire`, `delete`, `restore`, `rollback`, `describe`, `logs`, `look publish`, `look restore` and [requests and feedback](#requests-and-feedback) other than `request` itself expose their API success shapes;
 [API reference](../API.md) owns those fields. `publicUrl` on publish/share is an
 address, not a promise of anonymous access: `scope` decides who can open it.
+
+### Personal Brain setup
+
+`brain setup [dir] --json` uses the normal instance and credential precedence and
+validates the authenticated person/company through `me`. Its own-Brain lookup
+short circuits local installation, init, pull, build and publish when a Brain
+already exists. The current app is never the default working copy: absent Brains
+use a directory under CLI state keyed by instance/company/person, or the explicit
+empty directory. An unrelated directory or pending attempt is refused and retained.
+
+Success is `{ ok: true, outcome: "created" | "existing", brain: { patchId,
+address, state: "live", initialTemplateVersion, versionNumber, purgeAt? },
+agentAccess: { verified: false, mcpUrl }, warnings: string[] }`. It confirms persistence and current
+lifecycle after create/replay. The setup skill separately verifies actual agent
+access through existing MCP discovery, open and read tools; publishing credentials
+are not MCP credentials. The initial version describes origin, not code integrity.
+No rerun upgrades or republishes an existing Brain.
+
+Creation reuses ordinary project generation, build and durable pending publishing,
+with the API's create-only `personalBrain` intent. Uncertain attempts retain the
+same key/payload. The definitive HTTP 409 `personal_brain_exists` refusal clears
+that losing attempt and resolves the own-Brain lookup; it never updates the winner.
+Its refusal retains `patchId` in CLI JSON. A retained off Brain is exit 2,
+`personal_brain_unavailable`, with the restore/access remedy; it is never absence.
+Personal publication prints personal scope and owner-only readership truthfully.
 
 ### Local repo refusal codes
 

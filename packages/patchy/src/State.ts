@@ -187,7 +187,9 @@ export class State extends Context.Service<
     ) => Effect.Effect<PendingPublish, LocalError>;
     readonly readPendingPublish: (
       apiUrl: string,
-      repo?: string
+      repo?: string,
+      /** Specialized callers must not discard an unrelated obsolete attempt. */
+      preserveObsolete?: boolean
     ) => Effect.Effect<Option.Option<PendingPublish>, LocalError>;
     /** Whether a publish is pending, looked at without the read that clears what can't be sent. */
     readonly hasPendingPublish: (
@@ -398,7 +400,8 @@ export const make = Effect.gen(function* () {
 
   const readPendingPublish = Effect.fn("State.readPendingPublish")(function* (
     apiUrl: string,
-    repo?: string
+    repo?: string,
+    preserveObsolete = false
   ) {
     const directory = yield* publishPath(apiUrl, repo);
     const invalid = `Pending publish is invalid: ${directory}. Keep the directory until the publish outcome is resolved.`;
@@ -413,6 +416,10 @@ export const make = Effect.gen(function* () {
     if (Option.isNone(document)) return Option.none<PendingPublish>();
     // It can't be sent again, so it would hold the slot for good: clear it, and say what to check.
     if (isTierZeroAttempt(document.value)) {
+      if (preserveObsolete)
+        return yield* new LocalError({
+          message: `${invalid} This obsolete attempt was kept; resolve it with patchy publish in its original repo before continuing Brain setup.`
+        });
       yield* fs
         .remove(file, { force: true })
         .pipe(
@@ -478,7 +485,11 @@ export const make = Effect.gen(function* () {
       )
     );
     if (created) return attempt;
-    const pending = yield* readPendingPublish(apiUrl, repo);
+    const pending = yield* readPendingPublish(
+      apiUrl,
+      repo,
+      attempt.request.personalBrain !== undefined
+    );
     if (Option.isSome(pending)) return pending.value;
     return yield* new LocalError({
       message:

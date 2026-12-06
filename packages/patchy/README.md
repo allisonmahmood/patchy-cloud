@@ -33,6 +33,41 @@ after the handoff; it never opens a browser. Publishing the same file again
 updates the same patch. Inside a `pnpm dev` worktree, the seeded key works
 without a login, and a saved login takes precedence over that seed.
 
+## Personal Brain setup
+
+`patchy brain setup [dir] --json` creates or resumes the signed-in person's private
+Personal Brain in their current company. It verifies the publishing identity and
+looks up that person's Brain on the instance. An existing Brain returns immediately
+without installation, init, pull, build or publish, even without the original
+working copy. Its served version and personal content stay unchanged.
+
+When absent, setup initializes the one bundled empty tier 2 template using ordinary
+project generation and publishing. The initial working copy goes under the CLI's
+state directory, keyed by instance/company/person, or into the optional empty
+`dir`. An unrelated directory is refused. Initial template provenance lives in
+`patchy.json`; it is local recovery context, not the platform's identity or a
+promise that the code is unchanged. The template has no tables, stores, source
+imports or learning tools. Its page and `agent.status`/`agent.brief` share the
+empty implementation.
+
+Interrupted or uncertain publishing reuses the existing saved publish key and
+payload. Rerun the same command with the same directory; never delete its pending
+attempt to retry. A concurrent creator resolves the winner without publishing an
+update onto it. Setup checks the current lifecycle after publication/replay.
+Retired/deleted Brains report the restore path, unavailable access reports repair,
+and neither creates a replacement or upgrades code.
+
+Success is `{ ok: true, outcome: "created" | "existing", brain: { patchId,
+address, state: "live", initialTemplateVersion, versionNumber, purgeAt? },
+agentAccess: { verified: false, mcpUrl }, warnings: string[] }`. The initial template version records
+creation provenance separately from the current served version. The command
+confirms persistence, while agent readiness requires the existing MCP connection
+to discover the same patch, open it and read `agent.status` and `agent.brief`.
+A CLI publishing key does not authenticate that connection. The global skill's
+`references/personal-brain.md` owns the copyable setup prompt and those steps;
+it reuses sign-in directly without welcome-page onboarding or global instruction
+changes. Empty means no retained knowledge, not completed history analysis.
+
 ## Config and browser client
 
 Public subpaths are explicit: `patchy/config` and `patchy/dev` for tooling,

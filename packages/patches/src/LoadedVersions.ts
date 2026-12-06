@@ -37,7 +37,11 @@ export const make = Effect.gen(function* () {
   const patches = yield* Patches.Patches;
   return LoadedVersions.LoadedVersions.of({
     findForViewer: Effect.fn("LoadedVersions.findForViewer")(function* (patchId, viewer) {
-      return Option.map(yield* patches.findForViewer(patchId, viewer), loaded);
+      const source = yield* patches.findForViewer(patchId, viewer);
+      // This lookup exports a source to another patch, even when both have the same owner.
+      return Option.isSome(source) && source.value.patch.audience.kind !== "personal"
+        ? Option.some(loaded(source.value))
+        : Option.none();
     }),
     find: Effect.fn("LoadedVersions.find")(function* (patchId, versionId) {
       return Option.map(yield* patches.find(patchId, undefined, versionId), loaded);
