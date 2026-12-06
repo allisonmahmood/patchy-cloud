@@ -2456,10 +2456,12 @@ spends nothing.
 page of its own: the current password, then the new one twice, so a typo can't lock
 anyone out. A new password that doesn't match its repeat, or that
 [sign-in's](#signing-in) rule refuses, is refused before the current one is
-checked. A wrong current password counts as a wrong password at sign-in does, on
-the same counts, `auth.signIn.failures.perAccount` and `perAddress`
-([limits](limits.md)); past either the page answers 429 with `Retry-After` and
-checks nothing, and a right one gives its count back. One transaction locks the
+checked. A wrong current password counts as a wrong password at sign-in does, under
+the same limits, `auth.signIn.failures.perAccount` and `perAddress`
+([limits](limits.md)), but per account and per address on counts of its own, so
+failed sign-ins for someone's email never stop them changing their password; past
+either the page answers 429 with `Retry-After` and checks nothing, and a right one
+gives its count back. One transaction locks the
 person, as deactivation and a reset do, and changes nothing if they were deactivated
 or the session they changed it from ended meanwhile; then it checks the current
 password under the account's row lock, sets the new one and deletes every other

@@ -17,7 +17,9 @@
  * - Wrong passwords are limited by Patchy, per email and per address, since calling better-auth's
  *   API goes around its own HTTP limiter. Each attempt is counted before it is checked and given
  *   back unless its email and password didn't match, so overlapping attempts can't pass a limit.
- *   A wrong current password on `/password` counts on the same counts as a wrong one at sign-in.
+ *   A wrong current password on `/password` counts the same way, under the same limits, on counts
+ *   of its own per account and per address, so failed sign-ins for someone's email never stop
+ *   them changing their password.
  * - Changing a password ends the person's other sessions and keeps the one they changed it from,
  *   under the person's row lock, and writes nothing once they are deactivated or that session has
  *   ended; setting one from a reset link (`setPassword`) ends every session, in the transaction
@@ -434,13 +436,12 @@ export class PasswordSignIn extends Context.Service<
      * every other session the account has and keeps `sessionId`, the one they changed it from.
      * It locks the person first, as deactivation, a reset and sign-in do, and writes nothing once
      * they are deactivated or that session has ended. Wrong current passwords count as wrong
-     * passwords at sign-in do, against `email` and `address` on the same counts, and past either
-     * limit nothing is checked.
+     * passwords at sign-in do, under the same limits, against the account and `address` on counts
+     * of their own, and past either limit nothing is checked.
      */
     readonly changePassword: (input: {
       readonly accountId: string;
       readonly sessionId: string;
-      readonly email: string;
       readonly current: Redacted.Redacted<string>;
       readonly password: Redacted.Redacted<string>;
       readonly address: string;
@@ -593,21 +594,25 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * One attempt spent from the email's and the address's counts of wrong passwords, before
-   * anything is checked, so overlapping attempts can't pass a limit together; past either limit it
-   * is refused, spending nothing. Answers with what gives the attempt back, for when it turns out
-   * not to have been a wrong password.
+   * One attempt spent from an account's and an address's counts of wrong passwords, keyed by
+   * `counts`, before anything is checked, so overlapping attempts can't pass a limit together;
+   * past either limit it is refused, spending nothing. Answers with what gives the attempt back,
+   * for when it turns out not to have been a wrong password. Sign-in counts per email, a change
+   * per account, each on keys of its own under sign-in's limits.
    */
-  const spend = Effect.fnUntraced(function* (email: string, address: string) {
+  const spend = Effect.fnUntraced(function* (counts: {
+    readonly account: string;
+    readonly address: string;
+  }) {
     const counted = [
       {
         limitId: "auth.signIn.failures.perAccount",
-        key: `sign-in-failures-account:${email}`,
+        key: counts.account,
         limit: deployment.get("auth.signIn.failures.perAccount")
       },
       {
         limitId: "auth.signIn.failures.perAddress",
-        key: `sign-in-failures-address:${address}`,
+        key: counts.address,
         limit: deployment.get("auth.signIn.failures.perAddress")
       }
     ] as const;
@@ -631,7 +636,10 @@ export const make = Effect.gen(function* () {
   }) {
     const email = normalized(attempt.email);
     // Given back unless the email and password didn't match.
-    const giveBack = yield* spend(email, attempt.address);
+    const giveBack = yield* spend({
+      account: `sign-in-failures-account:${email}`,
+      address: `sign-in-failures-address:${attempt.address}`
+    });
     return yield* check(email, attempt.password).pipe(
       Effect.tap(() => giveBack),
       Effect.tapError((error) => (error._tag === "SignInRefused" ? Effect.void : giveBack)),
@@ -670,15 +678,18 @@ export const make = Effect.gen(function* () {
   const changePassword = Effect.fn("PasswordSignIn.changePassword")(function* (input: {
     readonly accountId: string;
     readonly sessionId: string;
-    readonly email: string;
     readonly current: Redacted.Redacted<string>;
     readonly password: Redacted.Redacted<string>;
     readonly address: string;
   }) {
     const password = Redacted.value(input.password);
     if (!fitsLength(password)) return yield* new InvalidPasswordLength(passwordLength);
-    // Given back unless the current password was wrong.
-    const giveBack = yield* spend(normalized(input.email), input.address);
+    // Given back unless the current password was wrong; never sign-in's counts, which anyone can
+    // spend for someone's email.
+    const giveBack = yield* spend({
+      account: `password-change-failures-account:${input.accountId}`,
+      address: `password-change-failures-address:${input.address}`
+    });
     const hash = yield* Effect.promise(() => context.password.hash(password));
     const changed = Effect.gen(function* () {
       // The person first, as deactivation, a reset and sign-in's settling lock them, so the
@@ -1034,7 +1045,6 @@ const submitChange = Effect.fnUntraced(function* (
     .changePassword({
       accountId: claims.sub,
       sessionId: claims.sid,
-      email: claims.email,
       current: Redacted.make(sent("current")),
       password: Redacted.make(password),
       address: Option.getOrElse(request.remoteAddress, () => "")
