@@ -149,6 +149,56 @@ releases its lease and waits past the idle TTL before one retry; persistent
 exhaustion leaves that work for a later run. Large sweeps can therefore span
 several TTL pauses without changing the bounded foreground connection wait.
 
+## Self-hosted instances
+
+A self-hosted instance (`selfhost.ts`) keeps the same three logins, and its server is
+never given a superuser: patch code runs in the server's container
+([ADR-0012](./ADR-0012-credential-free-execution-service.md#self-hosted-boundary)), so
+the server's logins are what an escape from workerd reaches. The platform login
+(`DATABASE_URL`) owns the platform database and migrates it. The provisioning login
+(`PATCHY_COMPANY_DB_ADMIN_URL`) has `CREATEDB` and membership in the data role with
+`SET TRUE, INHERIT FALSE`, and connects to the maintenance database. The data login
+(`PATCHY_COMPANY_DB_URL`) owns each company database. None is a superuser or has
+`CREATEROLE`, replication or `BYPASSRLS`. Only the platform login connects to the
+platform database, as only the data login connects to a company's.
+
+The compose file's Postgres makes them once, when its volume is new, by the Postgres
+image's own first start: on an empty data directory it runs the compose file's two
+inline configs as its superuser over its socket, before it listens on the network.
+The first is `self-hosted/roles.sql` as written, a test holding the two the same: the
+logins, and the empty platform database owned by the platform login with PUBLIC's
+access revoked. The second gives each login the generated `PATCHY_DB_PASSWORD` with
+psql's `\password`, so Postgres receives only a SCRAM verifier, the platform login
+last: the image never reruns a first start, so one cut off part-way must leave the
+server's own login refused rather than an instance that starts and fails its first
+publish. Nothing holds the superuser after that start. Making roles belongs to the
+database's own start, not a platform migration, which runs as the platform login and
+could not make them, and not a service that signs in as the superuser at every start,
+which would put a superuser session beside data the platform login controls.
+
+Nothing carries over a volume made before the logins: no released image ever made one.
+On such a volume, or one whose first start was cut off, the server's login is refused,
+and start-up says to begin from a new volume.
+
+The bundled logins share one generated password, and the superuser has another. The
+server holds all three logins, so a password each keeps nothing from whoever has one;
+the superuser's is separate so the server never holds it, and the first start refuses
+the two alike. The login names are fixed, so a Postgres cluster holds one self-hosted
+Patchy.
+
+A person's own Postgres gets the same logins from `self-hosted/roles.sql`, run once by a
+superuser or by a login with `CREATEROLE` and `CREATEDB`, which sets
+`createrole_self_grant = 'set'` for its session so that it may make `patchy_platform`
+the platform database's owner; each login's password is then set with `\password`. The
+test suites make their logins with that file, and the company database test layer and
+the server's test helper make and use company databases as its provisioning and data
+logins. An instance given only `DATABASE_URL` starts as before, that login doing all
+three jobs; when the login it signs in as is a superuser, start-up logs one line naming
+the docs section that sets up the logins.
+
+Patchy Cloud and the dev runner are unchanged: Patchy Cloud keeps the operator-made Neon
+roles above, and the dev runner the embedded superuser for every login.
+
 ## Local execution and moving companies
 
 `pnpm dev` and concurrency tests use embedded Postgres with the same provisioning path. Test blocks create company databases lazily and drop them after their pools close. The patch-development adapter uses the same inventory SQL over `PgliteClient`, one directory and connection, fsync off, with `int8` and `DATE` codecs normalized. Each unsafe call contains one statement. PGlite directories are recreatable local state; this layer imports no production bootstrap and cannot prove multi-session locking behavior.

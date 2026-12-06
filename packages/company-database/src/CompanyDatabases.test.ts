@@ -429,9 +429,13 @@ it.layer(Testing.layer().pipe(Layer.provideMerge(Testing.resourceChangesLayer)))
       () =>
         Effect.gen(function* () {
           yield* createCompany("url-override");
-          const url = new URL(inject("postgres").adminUrl);
-          url.searchParams.set("dbname", "postgres");
-          url.searchParams.set("user", "");
+          const { logins } = inject("postgres");
+          const overridden = (login: string) => {
+            const url = new URL(login);
+            url.searchParams.set("dbname", "postgres");
+            url.searchParams.set("user", "");
+            return Redacted.make(url.toString());
+          };
           const context = yield* Layer.build(
             Layer.effect(CompanyDatabases.CompanyDatabases, PgCompanyDatabases.make).pipe(
               Layer.provide(PgCompanyDatabases.placementLayer),
@@ -439,8 +443,8 @@ it.layer(Testing.layer().pipe(Layer.provideMerge(Testing.resourceChangesLayer)))
               Layer.provide(Reactivity.layer),
               Layer.provide(
                 Layer.succeed(PgCompanyDatabases.CompanyDatabaseConfig, {
-                  adminUrl: Redacted.make(url.toString()),
-                  dataUrl: Redacted.make(url.toString()),
+                  adminUrl: overridden(logins.provisioningUrl),
+                  dataUrl: overridden(logins.dataUrl),
                   maxBackends: 200,
                   capacity: 100
                 })
@@ -460,7 +464,7 @@ it.layer(Testing.layer().pipe(Layer.provideMerge(Testing.resourceChangesLayer)))
       Effect.gen(function* () {
         yield* createCompany("claim-race");
         const first = yield* CompanyDatabases.CompanyDatabases;
-        const url = Redacted.make(inject("postgres").adminUrl);
+        const { logins } = inject("postgres");
         const secondContext = yield* Layer.build(
           Layer.effect(CompanyDatabases.CompanyDatabases, PgCompanyDatabases.make).pipe(
             Layer.provide(PgCompanyDatabases.placementLayer),
@@ -468,8 +472,8 @@ it.layer(Testing.layer().pipe(Layer.provideMerge(Testing.resourceChangesLayer)))
             Layer.provide(Reactivity.layer),
             Layer.provide(
               Layer.succeed(PgCompanyDatabases.CompanyDatabaseConfig, {
-                adminUrl: url,
-                dataUrl: url,
+                adminUrl: Redacted.make(logins.provisioningUrl),
+                dataUrl: Redacted.make(logins.dataUrl),
                 maxBackends: 200,
                 capacity: 100
               })
@@ -775,13 +779,13 @@ it.layer(Testing.layer().pipe(Layer.provideMerge(Testing.resourceChangesLayer)))
         const limits = yield* OperatingLimits.make;
         const ready = yield* Deferred.make<void>();
         let reads = 0;
-        const url = Redacted.make(inject("postgres").adminUrl);
+        const { logins } = inject("postgres");
         const service = yield* PgCompanyDatabases.make.pipe(
           Effect.provideService(PgCompanyDatabases.PlacementClient, platform),
           Effect.provideService(PgCompanyDatabases.AdminClient, platform),
           Effect.provideService(PgCompanyDatabases.CompanyDatabaseConfig, {
-            adminUrl: url,
-            dataUrl: url,
+            adminUrl: Redacted.make(logins.provisioningUrl),
+            dataUrl: Redacted.make(logins.dataUrl),
             maxBackends: 4,
             capacity: 1
           }),
@@ -1483,14 +1487,14 @@ it.layer(Testing.layer().pipe(Layer.provideMerge(Testing.resourceChangesLayer)))
         const databases = yield* CompanyDatabases.CompanyDatabases;
         const platform = yield* SqlClient.SqlClient;
         const limits = yield* OperatingLimits.make;
-        const url = Redacted.make(inject("postgres").adminUrl);
+        const { logins } = inject("postgres");
         const serviceScope = yield* Scope.make();
         const service = yield* PgCompanyDatabases.make.pipe(
           Effect.provideService(PgCompanyDatabases.PlacementClient, platform),
           Effect.provideService(PgCompanyDatabases.AdminClient, platform),
           Effect.provideService(PgCompanyDatabases.CompanyDatabaseConfig, {
-            adminUrl: url,
-            dataUrl: url,
+            adminUrl: Redacted.make(logins.provisioningUrl),
+            dataUrl: Redacted.make(logins.dataUrl),
             maxBackends: 1,
             capacity: 10
           }),

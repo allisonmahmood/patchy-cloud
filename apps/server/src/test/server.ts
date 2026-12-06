@@ -62,8 +62,9 @@ export const server = (
               ...clerkEnv(),
               PATCHY_STORAGE_DIR: storageDir,
               PATCHY_PUBLIC_BASE_URL: "https://patchy.example",
-              PATCHY_COMPANY_DB_ADMIN_URL: inject("postgres").adminUrl,
-              PATCHY_COMPANY_DB_URL: inject("postgres").adminUrl,
+              // The logins `self-hosted/roles.sql` makes, so company databases get no more.
+              PATCHY_COMPANY_DB_ADMIN_URL: inject("postgres").logins.provisioningUrl,
+              PATCHY_COMPANY_DB_URL: inject("postgres").logins.dataUrl,
               PATCHY_CREDENTIAL_KEYS: `test:${Buffer.alloc(32, 1).toString("base64")}`,
               // On in tests, as in the dev runner; production leaves it off.
               PATCHY_MODELS: "true",
