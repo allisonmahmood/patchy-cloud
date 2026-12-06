@@ -335,19 +335,35 @@ export const make = Effect.gen(function* () {
   /**
    * `GET /setup`: done once the company exists. Otherwise the link's code is exchanged for a
    * ticket at once, or refused; without one, a live ticket opens the form, and anything else gets
-   * the no-code page.
+   * the no-code page. With a code, a database that fails sends it to `/setup?unavailable`, which
+   * says Patchy is unavailable, so that page is never drawn at the address holding the code.
    */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const existing = yield* companies.first;
-    if (existing !== null) return done(existing.name, 200);
     const code = new URL(request.url, "http://setup.invalid").searchParams.get("code") ?? "";
-    if (code !== "")
-      return yield* check(code, addressOf(request)).pipe(
-        Effect.flatMap((right) => (right ? exchanged(code) : refusedCode())),
-        Effect.catchTags({ SignInLimited: refusedCode })
-      );
-    return (yield* ticketed(request)) ? form(blank) : noCode(200);
+    const answer = Effect.gen(function* () {
+      const existing = yield* companies.first;
+      if (existing !== null) return done(existing.name, 200);
+      if (code !== "")
+        return yield* check(code, addressOf(request)).pipe(
+          Effect.flatMap((right) => (right ? exchanged(code) : refusedCode())),
+          Effect.catchTags({ SignInLimited: refusedCode })
+        );
+      return (yield* ticketed(request)) ? form(blank) : noCode(200);
+    });
+    if (code === "") return yield* answer;
+    // The link opened while the database fails leaves its code's address before a page is drawn.
+    return yield* answer.pipe(
+      Effect.catchTags({
+        SqlError: () =>
+          Effect.succeed(
+            HttpServerResponse.redirect(`${FirstRun.path}?unavailable`, {
+              status: 303,
+              headers: { "cache-control": "no-store" }
+            })
+          )
+      })
+    );
   });
 
   /**
