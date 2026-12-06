@@ -11,7 +11,7 @@
  *   URLs, and nothing here logs it. It is compared in constant time and deleted once setup
  *   commits; a start that finds the company deletes one a crash left behind.
  * - A wrong code counts against its address as a wrong password does, on sign-in's per-address
- *   limit and window, spent before it is checked and given back when right.
+ *   limit and window. The code is compared first: a right one always passes and spends nothing.
  * - Without the code, or with a wrong one, the page makes nothing and says where the link is.
  *   Once the company exists it says so and offers sign-in, and nothing makes another:
  *   `Companies.create` refuses under its lock, so two setups at once can't both make one.
@@ -226,11 +226,23 @@ export const make = Effect.gen(function* () {
     Effect.catch(() => Effect.succeed(Option.none<string>()))
   );
 
-  /** Whether `given` is the kept code, spent from its address's count first, or refused unchecked. */
+  /** Whether `a` and `b` are the same text, in time that depends on neither. */
+  const same = Effect.fnUntraced(function* (a: string, b: string) {
+    const digest = (text: string) => cryptography.digest("SHA-256", encoder.encode(text));
+    return yield* cryptography.equal(yield* digest(a), yield* digest(b));
+  });
+
+  /**
+   * Whether `given` is the kept code, compared before anything is counted: a right code always
+   * passes and spends nothing, and only a wrong one counts against its address, past whose limit
+   * it is refused. So wrong guesses from an address that others share, behind a proxy, never
+   * stop the right link.
+   */
   const check = Effect.fnUntraced(function* (given: string, address: string) {
-    const key = `setup-failures-address:${address}`;
+    const code = yield* kept;
+    if (Option.isSome(code) && (yield* same(given, code.value))) return true;
     const taken = yield* limits.consume({
-      key,
+      key: `setup-failures-address:${address}`,
       limit: deployment.get("auth.signIn.failures.perAddress"),
       window: PasswordSignIn.failureWindow
     });
@@ -239,12 +251,7 @@ export const make = Effect.gen(function* () {
         limitId: "auth.signIn.failures.perAddress",
         retryAfterSeconds: taken.retryAfterSeconds
       });
-    const code = yield* kept;
-    const right =
-      Option.isSome(code) &&
-      (yield* cryptography.equal(encoder.encode(given), encoder.encode(code.value)));
-    if (right) yield* limits.refund({ key, resetAt: taken.resetAt });
-    return right;
+    return false;
   });
 
   /** The no-code page for a code `check` refused, or for one it found wrong. */
