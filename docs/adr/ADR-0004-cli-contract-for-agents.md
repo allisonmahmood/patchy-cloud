@@ -1034,6 +1034,25 @@ non-echoing password prompt restores terminal mode on interruption. Built-ins
 remain `--help`, `--version` (bare version string), `--completions`, `--wizard`
 and `--log-level`; they do not introduce another command failure ladder.
 
+### Bounded Personal Brain history import
+
+`brain import --source codex --repo <repo> --scan --json` reads metadata coverage
+only. `--allow-history` instead runs the separately authorized import;
+`--max-events` bounds 1–1000 new analyses, default 100, and `--codex` selects the installed
+executable. It reuses the same identity/Brain lookup and verifies canonical scope
+from the published repo. No installation, republish, upgrade or standing source
+connection occurs. Missing permission, scope or actual import controls is exit 1.
+
+Success follows the documented `packages/patchy/README.md` JSON contract: explicit
+coverage/outcome counts and `complete`, with opaque per-item outcomes and body-free
+receipts on import. Partial work is exit 0 with `complete: false`; it is not proof
+that all available history was learned. Existing instance/network refusals retain
+the exit-code ladder; interruption remains 130. `next`/`--after-event` provide
+stateless traversal continuation, not delivery acknowledgement; missing anchors
+refuse continuation. `identity_unresolved` refuses imports after an unbound
+manual forget while normal new captures remain usable. Original text, source locators,
+model responses and recognized credentials never enter diagnostic output.
+
 ## Consequences
 
 **Branch on kinds and codes, not prose.** Messages explain the repair; exit code

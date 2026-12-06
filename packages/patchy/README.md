@@ -84,6 +84,45 @@ A CLI publishing key does not authenticate that connection. The global skill's
 it reuses sign-in directly without welcome-page onboarding or global instruction
 changes. Empty means no retained knowledge, not completed history analysis.
 
+### Optional coding history
+
+`patchy brain import --source codex --repo <published-repo> --scan --json` reports
+local metadata coverage without reading messages or learning. After separate
+permission, replace `--scan` with `--allow-history`. `--codex <executable>` reuses
+an existing Codex installation/login and its `patchy` MCP connection to the same
+instance; the CLI publishing key is never agent authentication. `--max-events`
+bounds a run to 1–1000 new analysis attempts (default 100). Existing and suppressed
+events do not consume that budget. A non-null `next` is a stateless traversal
+anchor: pass it as `--after-event` to continue within the authorized scope. It is
+not a delivery acknowledgement; omitted/conflicting items can be retried by
+starting a fresh traversal. A missing anchor refuses continuation.
+
+The existing Brain must expose compatible import/forget controls (new maintained
+v4); incompatible Brains remain unchanged. Scope comes from the repo's canonical
+patch id, confirmed through metadata, not analysis of company content. Only this
+repo's local active/archived authored text is eligible. Legacy records without
+canonical turn/client-message identity, attachments, subagents, other repos and
+analysis sessions are excluded. Codex paginated history is preferred; structured
+full-history reading supports clients without that operation. Unsupported coverage
+is explicit; no direct database or transcript-file fallback.
+
+JSON is `{ ok, mode: "coverage" | "import", source, brainId, patchId, threads,
+eligibleThreads, excludedThreads, unavailable, reviewed, created, existing,
+suppressed, omitted, unsupported, oversized, conflicts, failed, deferred,
+complete, next, continued, exclusions }`; import adds body-free `receipts` (lesson id/revision) and
+`items` (opaque event fingerprint/outcome). Partial runs return usable results at
+exit 0 with `complete: false`; missing permission/scope or incompatible controls
+are exit 1, instance refusals retain the normal exit ladder. Stopping is 130.
+
+There is no durable importer queue or prose checkpoint. Retry rereads authorized
+sources and resolves Brain identities before analysis. An unbound manual forget leaves an opaque `manual_forgotten` marker and refuses
+history import until its native identity can be proven. Normal new corrections
+remain usable. Unknown original manual source revisions conflict instead of
+being silently adopted. Existing owner corrections
+are preserved; forgotten events remain suppressed; changed sources conflict.
+Analysis uses the configured Codex provider and ephemeral execution, which does
+not promise provider-side deletion. Original transcripts remain at source.
+
 ## Config and browser client
 
 Public subpaths are explicit: `patchy/config` and `patchy/dev` for tooling,

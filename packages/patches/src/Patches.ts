@@ -2481,7 +2481,8 @@ export const make = Effect.gen(function* () {
       (input.intent !== "create" ||
         (input.personalBrain.initialTemplateVersion !== 1 &&
           input.personalBrain.initialTemplateVersion !== 2 &&
-          input.personalBrain.initialTemplateVersion !== 3))
+          input.personalBrain.initialTemplateVersion !== 3 &&
+          input.personalBrain.initialTemplateVersion !== 4))
     )
       return yield* new PersonalBrainProtected();
     if (

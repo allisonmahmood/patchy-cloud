@@ -452,6 +452,19 @@ A patch may declare and read another patch's shared table or shared file store i
 
 Not a **connection** (a connected source belongs to the company, or in the future a user, and a patch uses it), not a **primitive** (a patch defines its own and declares those it uses), not a **company**, not a **version** (part of a patch), not an **agent** or a skill (builder agents make patches, worker agents use them). A patch can own tables and files; it is not itself a table, a connection, or the people using it.
 
+The optional initial coding-history import is a bounded local Codex run through
+the same setup journey. A metadata scan precedes separate permission to read
+messages; the existing compatible Brain is preserved. The published repo provides
+canonical patch scope. Other repositories, attachments, subagents and records
+without verified native identity are excluded. The configured coding agent extracts
+one minimized lesson/observation per source event; native/manual aliases share
+identity suppression, source edits conflict, and retries preserve owner corrections.
+There is no local prose queue or standing watcher. Stopping leaves committed
+lessons available. Analysis uses the existing provider; ephemeral execution is not
+a provider-deletion guarantee. Company-patch analysis, ongoing learning, the second
+client and existing-Brain upgrades remain separate slices. Honcho adoption is
+deferred for this first import, following the evidence/decision on #1727.
+
 ## Runtime tiers
 
 A tier determines where a patch's code runs. Tier 1 runs in the viewer's browser, as the viewer. Tier 2 adds server handlers that Patchy runs while someone has the patch open. Tier 3, execution with no viewer present, is the next line of work. Tier 4, an agent's own computer, remains beyond it.

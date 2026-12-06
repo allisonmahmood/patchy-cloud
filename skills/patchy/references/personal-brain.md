@@ -13,8 +13,9 @@ instance for evaluation:
 > Set up or resume my private Personal Brain on <instance-url> using the maintained
 > Patchy skill's Personal Brain reference. Reuse working installation and sign-in.
 > Verify which person and company you act as, preserve any existing Brain, and
-> verify that this agent can find it and read its brief. Start empty; do not analyze
-> coding history or company patches, ask an interview, or edit global instructions.
+> verify that this agent can find it and read its brief. Start empty, then offer an
+> optional bounded Codex history import and wait for my permission. Do not analyze
+> company patches, ask an interview, or edit global instructions.
 
 ## Install and validate identity
 
@@ -144,13 +145,69 @@ footprint before retrying. `already_absent` is safe. A retry receipt may describ
 an earlier commit and is not proof that a lesson still exists: inspect if needed.
 Confirm disappearance through the read tools, without printing memory into logs.
 
-Fresh maintained version 3 Brains support these controls. Version 2 supports
+Fresh maintained version 3 and later Brains support correction and forgetting;
+version 4 adds import identity coordination. Version 2 supports
 capture and recall; version 1 supplied only empty brief/status. Setup preserves
 existing Brains and never upgrades them. Do not republish a starter over an
 existing Brain to obtain controls: supported upgrades must preserve content and
 prevent older unguarded handlers from writing again. Report unavailable controls.
 
 Keep retained content in the Brain, out of public repositories and diagnostic
-output. History imports, automatic consolidation and background learning remain
-separate increments. Source disconnect will stop future source access/learning;
+output. Automatic consolidation and background learning remain separate increments. Source disconnect will stop future source access/learning;
 it does not itself forget previously retained lessons.
+
+## Optional bounded coding-history import
+
+After setup, offer this separately; skipping leaves the existing Brain usable.
+Use the intended published patch repo for lesson scope, never its name or a guessed
+id. Unpublished work waits until it has a canonical id. Do not fetch company-patch
+content under history permission.
+
+1. Explain that coverage discovery reads local Codex metadata for this repo. With
+   that scope agreed, run `patchy brain import --source codex --repo <repo> --scan
+--json` on the same instance. `--codex <executable>` selects the existing Codex
+   installation when it is not on PATH. It reuses its login and the `patchy` MCP
+   connection configured for this exact instance; it never extracts credentials.
+2. Explain the returned exclusions and eligible conversation count. Coverage is
+   local active/archived text history, not the entire hosted account. Other repos,
+   subagents, analysis sessions, attachments/images and supplied instructions are
+   excluded. Missing stable native identity, oversized records and unavailable
+   histories remain explicit. Account filtering is advisory, not proof of consent.
+3. Explain that bounded snippets go to the configured Codex model/provider under
+   its existing data handling. Ephemeral analysis avoids a saved analysis session;
+   it does not promise provider-side deletion. Import retains minimized evidence
+   and lessons in the private Brain, leaving original transcripts untouched.
+4. Only after the person authorizes that scope, run the same command with
+   `--allow-history` instead of `--scan`. `--max-events <n>` bounds this invocation
+   (default 100, maximum 1000 new analyses; existing/suppressed events do not consume
+   that budget). If `next` is non-null, `--after-event <next>` continues the
+   traversal without a durable checkpoint. Continue only within the person’s
+   authorized overall bound; otherwise report the remaining work. A missing
+   anchor needs a fresh traversal, never a guessed replacement. No hooks or watcher
+   are installed. Stopping ends
+   processing; lessons already committed remain. Reruns resolve identities before
+   analysis and have no local prose queue/checkpoint to resume.
+5. Report the result honestly: `complete: false` means some coverage or work remains.
+   Items use opaque fingerprints/reason codes; do not print source text, locators,
+   model responses or task output in diagnostics. Inspect retained receipts through
+   the private Brain tools, show sources intentionally to the owner, and use a
+   scoped imported lesson in a fresh task through the existing normal-work flow.
+
+Import requires actual compatible `status` (`historyImport: true`), `importSources`,
+`resolveEvent`, `remember`, inspection, edit and forget tools. New maintained v4
+Brains provide these; setup never upgrades existing Brains. On incompatibility,
+report the upgrade prerequisite and preserve code/content. Development trials use
+invented histories until the correction/forgetting stack's checks and acceptance
+are established; an open PR alone is insufficient.
+
+Known active manual locators and overlapping source copies are reconciled before
+capture. An opaque forgotten manual key cannot be reverse-mapped to a source. Such an
+unbound manual forget refuses history import, including after a concurrent
+forget, while normal new corrections remain usable. Do not clear suppression,
+replace the Brain or invent an alias. Active manual evidence without its original
+source hash also conflicts; a current hash cannot prove the source was unchanged. Verified aliases
+share one lesson/observation, and forgetting suppresses all of them. A changed
+source revision conflicts instead of revising or recapturing it. Stale preparations
+are discarded/reconsidered; unrelated items continue. Inferred guidance stays
+marked, and current instructions/company rules still govern. No company-patch
+analysis, second client, ongoing learning, consolidation or interview is added.
