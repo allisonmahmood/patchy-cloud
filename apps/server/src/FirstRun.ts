@@ -68,10 +68,9 @@ for (const route of ["/oauth/*", "/.well-known/*"] as const) surfaces.all(route,
  * The pages a link opens, whose address holds the link's secret until the page moves off it:
  * first-run setup's `code`, and an invite or reset link's `token`.
  */
-const links = FindMyWay.make<true>();
-for (const route of [path, InviteLinks.path, ResetLinks.path] as const)
-  links.on(reads, route, true);
-const linkSecrets = ["code", "token"];
+const links = FindMyWay.make<"code" | "token">();
+links.on(reads, path, "code");
+for (const route of [InviteLinks.path, ResetLinks.path] as const) links.on(reads, route, "token");
 
 const notSetUp = "This Patchy isn't set up yet.";
 
@@ -138,13 +137,16 @@ export const gate = Effect.gen(function* () {
       if (passing === "always") return yield* app;
       const state = yield* isSetUp;
       if (state === true || (state === false && passing === "before setup")) return yield* app;
-      // A link opened while the gate can't tell is its own page's to answer, which moves off the
-      // secret's address and ends any earlier ticket before it draws a page.
-      const query = new URLSearchParams(request.url.split("?", 2)[1] ?? "");
+      // A link opened with its secret while the gate can't tell is its own page's to answer, which
+      // moves off the secret's address and ends any earlier ticket before it draws a page. The
+      // query is read as that page reads it: everything after the first `?`.
+      const secret =
+        state === "unknown" ? links.find(request.method, request.url)?.handler : undefined;
+      const asked = request.url.indexOf("?");
       if (
-        state === "unknown" &&
-        links.find(request.method, request.url) !== undefined &&
-        linkSecrets.some((name) => query.has(name))
+        secret !== undefined &&
+        asked !== -1 &&
+        new URLSearchParams(request.url.slice(asked + 1)).has(secret)
       )
         return yield* app;
       return refusal(

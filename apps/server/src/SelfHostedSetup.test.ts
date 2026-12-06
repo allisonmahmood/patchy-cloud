@@ -329,13 +329,19 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
             send("/mcp", { method: "POST", body: "{}" }),
             // A link opened then is its own page's to answer: off its secret's address, with any
             // earlier ticket ended, before the 503 is drawn.
-            send("/setup?code=a-code"),
+            send("/setup?code=a-code", holding("patchy_setup")),
             send(`/invite?token=${token}`, holding("patchy_invite")),
             send(`/RESET/?token=${token}`, holding("patchy_reset")),
+            // The query is all that follows the first `?`, as the page reads it.
+            send(`/reset?from=a?b&token=${token}`, holding("patchy_reset")),
             send("/setup?unavailable"),
             send("/invite?unavailable"),
             send(`/sign-in?token=${token}`),
-            send(`/invite?token=${token}`, { method: "POST" })
+            send(`/invite?token=${token}`, { method: "POST" }),
+            // Another link's secret opens nothing here, so the gate answers.
+            send("/invite?code=a-code"),
+            send("/reset?code=a-code"),
+            send(`/setup?token=${token}`)
           ])
         )
       );
@@ -351,9 +357,13 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
           [503, null, []],
           [503, null, []],
           [503, null, []],
-          [303, "/setup?unavailable", []],
+          [303, "/setup?unavailable", ["patchy_setup="]],
           [303, "/invite?unavailable", ["patchy_invite="]],
           [303, "/reset?unavailable", ["patchy_reset="]],
+          [303, "/reset?unavailable", ["patchy_reset="]],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
           [503, null, []],
           [503, null, []],
           [503, null, []],
