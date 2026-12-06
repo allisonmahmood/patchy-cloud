@@ -301,13 +301,14 @@ export const guideScript = `(() => {
   const announcer = document.querySelector("[data-guide-announce]");
   const visible = (root) =>
     [...root.querySelectorAll("button, a[href], summary")].find((el) => !el.hidden && el.offsetParent !== null);
-  // Copy buttons that arrive after the copy script ran, such as the live notice's Copy link.
+  // Copy buttons that arrive after the copy script ran, such as the live notice's Copy link. A
+  // page on plain HTTP away from localhost has no clipboard; it asks for the line to be selected.
   const wireCopy = (root) => {
     for (const button of root.querySelectorAll("button[data-copy]")) {
       const label = button.textContent;
       button.hidden = false;
       button.addEventListener("click", () => {
-        navigator.clipboard.writeText(button.dataset.copy ?? "").then(
+        (navigator.clipboard?.writeText(button.dataset.copy ?? "") ?? Promise.reject()).then(
           () => { button.textContent = "Copied"; },
           () => { button.textContent = "Select the line to copy"; }
         ).finally(() => setTimeout(() => { button.textContent = label; }, 2000));
