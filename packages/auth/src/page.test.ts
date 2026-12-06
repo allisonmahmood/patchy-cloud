@@ -7,7 +7,8 @@ const app = {
     user: { id: "usr_sam", name: "Sam", email: "sam@northwind.example" },
     company: { id: "cmp_northwind", name: "Northwind" },
     whatsNewSeen: 0,
-    singleKeyShortcuts: true
+    singleKeyShortcuts: true,
+    tellPatchy: true
   },
   section: "people"
 } as const;
