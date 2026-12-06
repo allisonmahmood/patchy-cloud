@@ -81,7 +81,7 @@ const REFERRER_POLICY = "strict-origin";
 const MAX_FORM_BYTES = 8_192;
 const MAX_NAME_LENGTH = 200;
 
-/** A refused token's way off its address; the page it lands on says why. */
+/** How every answer to a token leaves its address: a 303 nothing caches, to a page without it. */
 const away = (to: string) =>
   HttpServerResponse.redirect(to, { status: 303, headers: { "cache-control": "no-store" } });
 
@@ -132,30 +132,29 @@ class InviteTicketEnded extends Schema.TaggedError<InviteTicketEnded>()("InviteT
  * The form, which the ticket lets post, carrying the invite it shows; after a refusal it keeps the
  * name.
  */
-const form = (opened: InviteLinks.Opened, name: string, refused?: Refused) =>
-  doorResponse({
+const form = (opened: InviteLinks.Opened, name: string, refused?: Refused) => {
+  const opening = `<form id="join" method="post" action="${InviteLinks.path}"><input type="hidden" name="invite" value="${escapeAttribute(opened.invite.id)}">`;
+  return doorResponse({
     ...(opened.inviter === null ? {} : { kicker: `${opened.inviter} invited you` }),
     title: `Join ${opened.company}`,
     status: refused?.status ?? 200,
     body: `${facts([
       ["Email", escapeHtml(opened.invite.email)],
       ["Role", opened.invite.role === "admin" ? "Admin" : "Member"]
-    ])}<form id="join" method="post" action="${InviteLinks.path}"><input type="hidden" name="invite" value="${escapeAttribute(opened.invite.id)}"><div class="fields">${field(
-      {
-        id: "name",
-        label: "Your name",
-        ...(refused?.field === "name" ? { error: refused.message } : {}),
-        control: (aria) =>
-          input(aria, {
-            name: "name",
-            value: name,
-            required: true,
-            maxlength: MAX_NAME_LENGTH,
-            autocomplete: "name",
-            autofocus: refused === undefined || refused.field === "name"
-          })
-      }
-    )}${field({
+    ])}${opening}<div class="fields">${field({
+      id: "name",
+      label: "Your name",
+      ...(refused?.field === "name" ? { error: refused.message } : {}),
+      control: (aria) =>
+        input(aria, {
+          name: "name",
+          value: name,
+          required: true,
+          maxlength: MAX_NAME_LENGTH,
+          autocomplete: "name",
+          autofocus: refused === undefined || refused.field === "name"
+        })
+    })}${field({
       id: "password",
       label: "Password",
       ...(refused?.field === "password" ? { error: refused.message } : {}),
@@ -174,6 +173,7 @@ const form = (opened: InviteLinks.Opened, name: string, refused?: Refused) =>
       pendingLabel: "Joining…"
     })
   });
+};
 
 export const make = Effect.gen(function* () {
   const session = yield* Session.Session;
