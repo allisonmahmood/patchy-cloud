@@ -17,7 +17,9 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Receiver } from "@patchy/analytics";
@@ -121,42 +123,54 @@ const gather = Effect.fn("Heartbeat.gather")(function* (now: number) {
   } satisfies typeof Heartbeat.Type;
 });
 
+/** A day's heartbeat as first gathered, held while its sends are refused. */
+type Gathered = Option.Option<{ readonly day: string; readonly heartbeat: typeof Heartbeat.Type }>;
+
 /**
  * One check: when no heartbeat has been accepted for today, the UTC day by the clock, gather one,
  * send it as today's, and keep the day. A kept day other than today, as after the clock was set
- * back, counts as none: today's heartbeat goes, and is the same event however often it does.
+ * back, counts as none: today's heartbeat goes, and is the same event however often it does. What
+ * was gathered is held in `gathered` for the day, so an instance that can't reach the receiver
+ * counts once a day, not at every hour's check.
  */
-export const pass = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const receiver = yield* Receiver.Receiver;
-  const sentFile = path.join(yield* SelfHosted.dataDir, SENT_FILE);
-  const now = yield* Clock.currentTimeMillis;
-  const today = DateTime.startOf(DateTime.makeUnsafe(now), "day");
-  const day = DateTime.formatIsoDateUtc(today);
-  const last = yield* fs.readFileString(sentFile).pipe(
-    Effect.map((text) => text.trim()),
-    Effect.catchIf(
-      (error) => error.reason._tag === "NotFound",
-      () => Effect.succeed("")
-    )
-  );
-  if (last === day) return;
-  const heartbeat = yield* gather(now);
-  if (!(yield* receiver.send({ event: EVENT, key: day, timestamp: today, fields: heartbeat })))
-    return;
-  yield* Console.log(`Patchy accepted the heartbeat for ${day}: ${encodeHeartbeat(heartbeat)}`);
-  // Whole or not at all: a torn file would read as no day and send the day's heartbeat again.
-  const temporary = `${sentFile}.${now}`;
-  yield* fs.writeFileString(temporary, `${day}\n`);
-  yield* fs.rename(temporary, sentFile);
-});
+const check = (gathered: Ref.Ref<Gathered>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const receiver = yield* Receiver.Receiver;
+    const sentFile = path.join(yield* SelfHosted.dataDir, SENT_FILE);
+    const now = yield* Clock.currentTimeMillis;
+    const today = DateTime.startOf(DateTime.makeUnsafe(now), "day");
+    const day = DateTime.formatIsoDateUtc(today);
+    const last = yield* fs.readFileString(sentFile).pipe(
+      Effect.map((text) => text.trim()),
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeed("")
+      )
+    );
+    if (last === day) return;
+    const held = yield* Ref.get(gathered);
+    const heartbeat =
+      Option.isSome(held) && held.value.day === day ? held.value.heartbeat : yield* gather(now);
+    yield* Ref.set(gathered, Option.some({ day, heartbeat }));
+    if (!(yield* receiver.send({ event: EVENT, key: day, timestamp: today, fields: heartbeat })))
+      return;
+    yield* Console.log(`Patchy accepted the heartbeat for ${day}: ${encodeHeartbeat(heartbeat)}`);
+    // Whole or not at all: a torn file would read as no day and send the day's heartbeat again.
+    const temporary = `${sentFile}.${now}`;
+    yield* fs.writeFileString(temporary, `${day}\n`);
+    yield* fs.rename(temporary, sentFile);
+  });
+
+/** One check that holds nothing from an earlier one. */
+export const pass = Effect.flatMap(Ref.make<Gathered>(Option.none()), check);
 
 /** Checks every hour, from start, unless telemetry is off. */
 export const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const telemetry = yield* SelfHosted.telemetry;
     if (telemetry.mode === "off") return;
-    yield* Server.sweep("heartbeat", pass, "1 hour");
+    yield* Server.sweep("heartbeat", check(yield* Ref.make<Gathered>(Option.none())), "1 hour");
   })
 );

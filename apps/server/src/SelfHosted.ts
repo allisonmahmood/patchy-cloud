@@ -344,7 +344,7 @@ export const telemetry = Effect.gen(function* () {
     "PATCHY_TELEMETRY"
   ).pipe(Config.withDefault("on" as const));
   if (setting === "off") return { mode: "off", by: "PATCHY_TELEMETRY" } satisfies Telemetry;
-  if (Option.isNone(yield* Config.option(Receiver.key)))
+  if (Option.isNone(yield* Receiver.configuredKey))
     return { mode: "off", by: "image" } satisfies Telemetry;
   return { mode: setting } satisfies Telemetry;
 });
@@ -371,7 +371,7 @@ export const telemetryLine = (state: Telemetry) => {
         case "PATCHY_TELEMETRY":
           return "Telemetry is off, as PATCHY_TELEMETRY=off: this instance sends Patchy no heartbeat.";
         case "image":
-          return "Telemetry is off, as this image was built without a receiver key: this instance sends Patchy nothing.";
+          return "Telemetry is off, as this instance has no receiver key: it sends Patchy nothing.";
       }
   }
 };

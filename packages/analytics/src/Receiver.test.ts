@@ -145,6 +145,17 @@ it.effect("refuses an address with credentials, a query or a fragment, and keeps
       Effect.succeed(sender.configured)
     );
     assert.isTrue(kept);
+
+    // Under a proxy's path, with the slash and the space a pasted address can end in.
+    const receiver = yield* RecordingReceiver.make("accept");
+    const accepted = yield* withReceiver(`${receiver.url}/ingest/ `, "phc_test", (sender) =>
+      sender.send(heartbeat({ release: "0.51.0" }))
+    );
+    assert.isTrue(accepted);
+    assert.deepStrictEqual(
+      receiver.received.map(({ path }) => path),
+      ["/ingest/i/v1/analytics/events"]
+    );
   })
 );
 
@@ -158,6 +169,11 @@ it.effect("never leaves the instance in an image built without a key", () =>
       }))
     );
     assert.deepStrictEqual({ configured, accepted }, { configured: false, accepted: false });
+    // A key set to nothing but spaces is no key either.
+    const blank = yield* withReceiver(receiver.url, "  ", (sender) =>
+      Effect.map(sender.send(heartbeat({ release: "0.51.0" })), (sent) => sender.configured || sent)
+    );
+    assert.isFalse(blank);
     assert.deepStrictEqual(receiver.received, []);
   })
 );
