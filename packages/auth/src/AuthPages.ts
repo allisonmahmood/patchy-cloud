@@ -18,6 +18,7 @@ import {
   Terms,
   Users,
   Companies,
+  InviteLinks,
   type InviteMail
 } from "@patchy/companies";
 import { linkButton } from "@patchy/core";
@@ -289,9 +290,26 @@ export const layer: Layer.Layer<
           errors(RequireSession.sameOrigin(RequireSession.withViewer(company({ kind }))))
         );
       }
+      // Where invitations are links (`InviteLinks`), a pending invite gets a new link, confirmed
+      // first; elsewhere it is resent.
+      const links = Option.isSome(yield* Effect.serviceOption(InviteLinks.InviteLinks));
+      if (links)
+        yield* router.add(
+          "GET",
+          "/settings/people/invites/:id/link",
+          errors(
+            RequireSession.withViewer(
+              Effect.flatMap(HttpRouter.params, (params) =>
+                company({ kind: "view-new-link", id: params.id ?? "" })
+              )
+            )
+          )
+        );
       for (const [path, kind] of [
         ["/settings/people/invites/:id/revoke", "revoke"],
-        ["/settings/people/invites/:id/resend", "resend"],
+        links
+          ? (["/settings/people/invites/:id/link", "new-link"] as const)
+          : (["/settings/people/invites/:id/resend", "resend"] as const),
         ["/settings/people/users/:id/role", "role"],
         ["/settings/people/guests/:id/remove", "remove-guest"]
       ] as const) {
