@@ -75,19 +75,24 @@ export const emptyLayer = (migrations: Migrations) =>
 /**
  * Runs `change` and interrupts it during its COMMIT, the moment a client
  * disconnect can land after a change committed. A deferred trigger makes
- * committing an insert into `table` take a second; the interrupt arrives once
- * a COMMIT is sleeping in that trigger, never during an earlier transaction of
- * `change`, and waits for `change` to settle. Checks that a change reports with
- * its commit (`withReportedCommit`) end to end.
+ * committing an insert into `table`, or a delete from it with `statement`,
+ * take a second; the interrupt arrives once a COMMIT is sleeping in that
+ * trigger, never during an earlier transaction of `change`, and waits for
+ * `change` to settle. Checks that a change reports with its commit
+ * (`withReportedCommit`, `afterCommit`) end to end.
  */
-export const interruptDuringCommit = <A, E, R>(table: string, change: Effect.Effect<A, E, R>) =>
+export const interruptDuringCommit = <A, E, R>(
+  table: string,
+  change: Effect.Effect<A, E, R>,
+  statement: "INSERT" | "DELETE" = "INSERT"
+) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const trigger = `slow_commit_${table}`;
+    const trigger = `slow_commit_${table.replace(".", "_")}`;
     yield* Effect.acquireRelease(
       ddl(
         `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$`,
-        `CREATE CONSTRAINT TRIGGER ${trigger} AFTER INSERT ON ${table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ${trigger}()`
+        `CREATE CONSTRAINT TRIGGER ${trigger} AFTER ${statement} ON ${table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ${trigger}()`
       ),
       () =>
         ddl(`DROP TRIGGER ${trigger} ON ${table}`, `DROP FUNCTION ${trigger}()`).pipe(Effect.orDie)

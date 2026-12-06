@@ -2464,9 +2464,10 @@ company, no patch, no host name, and nothing of what a request is linked to or w
 unlinking stay on the instance and send nothing.
 
 Its `uuid` is the UUID v5 of `instance.submission/<submission id>` in the install id's namespace,
-so any repeat of it is the same event, and its `timestamp` is when it was sent. The instance sends
-it once the submission has committed and waits up to five seconds for the answer, as the
-heartbeat's is judged. Confirmed, every surface says what it says on Patchy Cloud. Otherwise the
+so any repeat of it is the same event, and its `timestamp` is when it was sent. The instance starts
+sending it as the submission commits, in a step nothing interrupts, so a request that goes away
+while it commits still sends it and one that rolls back sends nothing, and waits up to five seconds
+for the answer, as the heartbeat's is judged. Confirmed, every surface says what it says on Patchy Cloud. Otherwise the
 submission stays on the instance, the answer says it is saved there and the instance couldn't
 confirm it reached Patchy's team, and nothing sends it again. The API's answer carries
 `reachedPatchysTeam`, `confirmed` or `unconfirmed`, which Patchy Cloud's leave out
@@ -2474,7 +2475,7 @@ confirm it reached Patchy's team, and nothing sends it again. The API's answer c
 well-formed key that matches no project is answered as stored, and a wait that runs out can
 follow an event PostHog did store.
 
-Withdrawing deletes the submission on the instance, as on Patchy Cloud, then sends one
+Withdrawing deletes the submission on the instance, as on Patchy Cloud, and as that commits sends one
 `instance.withdrawal` event whose only field is `submissionId`, keyed by that id as well, and says
 whether Patchy's team was told to drop it. It removes nothing from Patchy's analytics: the event
 the submission was sent as stays there. Patchy's team reads submissions with this query, which

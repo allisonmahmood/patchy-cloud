@@ -11,10 +11,12 @@
  *
  * Where the store isn't one Patchy's team reads, on a self-hosted instance, each committed
  * submission and withdrawal is also passed on to the team through the `Relay`, and its answer
- * says whether the team was confirmed to have it (`reachedPatchysTeam`).
+ * says whether the team was confirmed to have it (`reachedPatchysTeam`). The send starts with the
+ * commit, where nothing interrupts it, and a rollback sends nothing.
  */
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -316,10 +318,6 @@ const relayedAgent = (sender: Sender) => {
  */
 const wellFormed = (text: string) => text.replace(/\p{Cs}/gu, "\u{FFFD}");
 
-/** Runs `effect` to its end even when the request that started it is interrupted. */
-const detached = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.flatMap(Effect.forkDetach(effect), Fiber.join);
-
 const MatchRow = Schema.Struct({
   id: Schema.String,
   title: Schema.String,
@@ -383,20 +381,39 @@ export const make = Effect.gen(function* () {
   const dieOnSchemaError = { SchemaError: Effect.die } as const;
 
   /**
-   * Passes one event on through the relay, keyed by the submission's id so a repeat is the same
-   * event, and says whether Patchy's team has it; says nothing where there is no relay. The send
-   * runs to its end even when the request that made it goes away.
+   * Inside a send's or a withdrawal's transaction: has the relay pass one event on once the
+   * outermost transaction commits, keyed by the submission's id so a repeat is the same event, and
+   * returns the effect that, after the commit, says whether Patchy's team has it; with no relay,
+   * one that says nothing. `afterCommit` starts the send in the stretch after COMMIT that nothing
+   * interrupts, so a request that goes away while it commits still sends, and a rollback, an
+   * enclosing transaction's included, sends nothing. The send runs to its end apart from the
+   * request. Inside an enclosing transaction the send waits for that one's commit, after this
+   * answers, so the answer is `unconfirmed`.
    */
-  const relayed = (event: string, id: string, fields: Receiver.Fields) =>
-    Option.match(relay, {
-      onNone: () => Effect.succeed<Delivery>({}),
-      onSome: (receiver) =>
-        Effect.gen(function* () {
-          const timestamp = yield* DateTime.now;
-          const stored = yield* detached(receiver.send({ event, key: id, timestamp, fields }));
-          return { reachedPatchysTeam: stored ? "confirmed" : "unconfirmed" } satisfies Delivery;
-        })
+  const relayOnCommit = Effect.fnUntraced(function* (
+    event: string,
+    id: string,
+    fields: Receiver.Fields
+  ) {
+    if (Option.isNone(relay)) return Effect.succeed<Delivery>({});
+    const receiver = relay.value;
+    const send = Effect.gen(function* () {
+      const timestamp = yield* DateTime.now;
+      const stored = yield* receiver.send({ event, key: id, timestamp, fields });
+      return { reachedPatchysTeam: stored ? "confirmed" : "unconfirmed" } satisfies Delivery;
     });
+    const started = yield* Deferred.make<Fiber.Fiber<Delivery>>();
+    yield* sql.afterCommit(
+      Effect.flatMap(Effect.forkDetach(send), (fiber) => Deferred.succeed(started, fiber)).pipe(
+        Effect.asVoid
+      )
+    );
+    return Effect.flatMap(Deferred.isDone(started), (done) =>
+      done
+        ? Effect.flatMap(Deferred.await(started), Fiber.join)
+        : Effect.succeed<Delivery>({ reachedPatchysTeam: "unconfirmed" })
+    );
+  });
 
   /**
    * A committed submission as Patchy's team receives it, with exactly these fields: its kind, its
@@ -413,7 +430,7 @@ export const make = Effect.gen(function* () {
       readonly why: string | null;
     }
   ) =>
-    relayed("instance.submission", row.id, {
+    relayOnCommit("instance.submission", row.id, {
       kind: row.kind,
       text: wellFormed(row.text),
       why: row.why === null ? null : wellFormed(row.why),
@@ -596,10 +613,11 @@ export const make = Effect.gen(function* () {
     const filed = yield* committed(
       Effect.gen(function* () {
         yield* insert(sender, { id, kind: "request", text, why });
+        const delivered = yield* submitted(sender, { id, kind: "request", text, why });
         const matches = yield* similar({ companyId: sender.companyId, id, text }).pipe(
           Effect.catchTags(dieOnSchemaError)
         );
-        return { id, similar: matches.map(brief) };
+        return { similar: matches.map(brief), delivered };
       }),
       ({ similar: matches }) =>
         analytics.track({
@@ -609,9 +627,9 @@ export const make = Effect.gen(function* () {
           properties: { ...subject(sender, id), matches: matches.length }
         })
     );
-    const delivery = yield* submitted(sender, { id, kind: "request", text, why });
+    const delivery = yield* filed.delivered;
     yield* WideEvents.enrich({ submissionId: id });
-    return { ...filed, ...delivery };
+    return { id, similar: filed.similar, ...delivery };
   });
 
   const sendFeedback = Effect.fn("Feedback.sendFeedback")(function* (input: {
@@ -623,15 +641,18 @@ export const make = Effect.gen(function* () {
     yield* refuseSecrets({ text });
     yield* spend(sender);
     const id = yield* cryptography.internalId("fbk");
-    yield* committed(insert(sender, { id, kind: "feedback", text, why: null }), () =>
-      analytics.track({
-        name: "feedback.sent",
-        principalId: sender.userId,
-        companyId: sender.companyId,
-        properties: subject(sender, id)
-      })
+    const row = { id, kind: "feedback", text, why: null } as const;
+    const delivered = yield* committed(
+      Effect.andThen(insert(sender, row), submitted(sender, row)),
+      () =>
+        analytics.track({
+          name: "feedback.sent",
+          principalId: sender.userId,
+          companyId: sender.companyId,
+          properties: subject(sender, id)
+        })
     );
-    const delivery = yield* submitted(sender, { id, kind: "feedback", text, why: null });
+    const delivery = yield* delivered;
     yield* WideEvents.enrich({ submissionId: id });
     return { id, ...delivery };
   });
@@ -769,7 +790,7 @@ export const make = Effect.gen(function* () {
     readonly id: string;
   }) {
     if (unstorable(id)) return yield* new SubmissionNotFound({ id });
-    yield* sql.withTransaction(
+    const delivered = yield* sql.withTransaction(
       Effect.gen(function* () {
         const own = yield* sql`
           SELECT id FROM feedback.submissions
@@ -780,9 +801,10 @@ export const make = Effect.gen(function* () {
           UPDATE feedback.submissions SET link_request_id = NULL, link_why = NULL
           WHERE link_request_id = ${id}`;
         yield* sql`DELETE FROM feedback.submissions WHERE id = ${id}`;
+        return yield* relayOnCommit("instance.withdrawal", id, { submissionId: id });
       })
     );
-    const delivery = yield* relayed("instance.withdrawal", id, { submissionId: id });
+    const delivery = yield* delivered;
     yield* WideEvents.enrich({ submissionId: id });
     return { id, ...delivery };
   });
