@@ -5,11 +5,18 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Users } from "@patchy/companies";
-import { type PinnedPatch, copyLine, copyScriptPath, escapeHtml, linkButton } from "@patchy/core";
+import { type PinnedPatch, copyLine, copyScriptPath, linkButton } from "@patchy/core";
 import * as Receipt from "./Receipt.js";
 import * as Session from "./Session.js";
 import * as TermsPrompt from "./TermsPrompt.js";
-import { accountFoot, doorResponse, RECEIPT_SHOWN, returnPath, withCookies } from "./page.js";
+import {
+  accountFoot,
+  deactivatedDoor,
+  doorResponse,
+  RECEIPT_SHOWN,
+  returnPath,
+  withCookies
+} from "./page.js";
 
 export class Viewer extends Context.Service<
   Viewer,
@@ -196,17 +203,7 @@ export const resolveViewer = Effect.gen(function* () {
   if (!found) return null;
   const { user, company } = found;
   if (!company) return yield* Effect.die(new Error("User company is missing"));
-  if (user.deactivatedAt) {
-    return doorResponse(
-      {
-        title: "Your account is deactivated",
-        body: `<p>Your account at ${escapeHtml(company.name)} is deactivated. Ask an admin to reactivate it.</p>`,
-        foot: accountFoot(user.email),
-        status: 403
-      },
-      session
-    );
-  }
+  if (user.deactivatedAt) return deactivatedDoor(company.name, accountFoot(user.email), session);
   return Viewer.of({
     user: { id: user.id, email: user.email, name: user.name },
     company: { id: company.id, handle: company.handle, name: company.name },
