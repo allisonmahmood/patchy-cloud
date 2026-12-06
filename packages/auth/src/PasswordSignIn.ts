@@ -10,8 +10,9 @@
  * loads better-auth. A person's `users.clerk_user_id` is their `auth_users.id`.
  *
  * - `layer` is the `Session` the server reads people by, `PasswordSignIn`, which makes accounts
- *   and signs people in, and the `/sign-in` page as the session's pages. Accounts come only from
- *   setup and invite links; nothing here offers one.
+ *   and signs people in, and the `/sign-in` page as the session's pages, titled with the
+ *   instance's one company. Accounts come only from first-run setup and invite links; nothing
+ *   here offers one.
  * - Wrong passwords are limited by Patchy, per email and per address, since calling better-auth's
  *   API goes around its own HTTP limiter. Each attempt is counted before it is checked and given
  *   back unless its email and password didn't match, so overlapping attempts can't pass a limit.
@@ -130,8 +131,11 @@ const SessionSecret = Schema.Redacted(Schema.String.check(Schema.isMinLength(32)
  */
 export const settings = Config.schema(SessionSecret, "PATCHY_SESSION_SECRET");
 
-/** How long wrong passwords count against an email or an address. */
-const failureWindow = Duration.minutes(15);
+/**
+ * How long wrong passwords count against an email or an address; first-run setup counts wrong
+ * codes against an address for as long.
+ */
+export const failureWindow = Duration.minutes(15);
 
 /** A password's length in UTF-16 units, as better-auth counts it; better-auth is given the same. */
 const passwordLength = { minimum: 8, maximum: 128 } as const;
@@ -588,14 +592,29 @@ export const make = Effect.gen(function* () {
   );
 
   const passwords = PasswordSignIn.of({ createAccount, signIn });
+  /**
+   * The sign-in page's title, naming the instance's company once it has one, as a self-hosted
+   * instance holds one, made at first-run setup. A failed read leaves it unnamed.
+   */
+  const title = sql<{ readonly name: string }>`
+    SELECT name FROM companies ORDER BY created_at, id LIMIT 1`.pipe(
+    Effect.map(([company]) =>
+      company === undefined ? "Sign in to Patchy" : `Sign in to ${company.name}`
+    ),
+    Effect.catchTags({ SqlError: () => Effect.succeed("Sign in to Patchy") })
+  );
   /** `/sign-in`; its form answers only from this origin. */
   const pages = (router: HttpRouter.HttpRouter) =>
     Effect.gen(function* () {
-      yield* router.add("GET", "/sign-in", page(""));
+      yield* router.add(
+        "GET",
+        "/sign-in",
+        Effect.map(title, (named) => page(named, ""))
+      );
       yield* router.add(
         "POST",
         "/sign-in",
-        RequireSession.sameOrigin(submit).pipe(
+        RequireSession.sameOrigin(submit(title)).pipe(
           Effect.provideService(PasswordSignIn, passwords),
           Effect.catchTags({
             HttpServerError: () =>
@@ -636,12 +655,16 @@ export const layer = Layer.effectContext(make).pipe(Layer.provide(Limits.layer))
 const MAX_FORM_BYTES = 8_192;
 
 /**
- * The sign-in form. It posts to the page's own address, so where it returns to stays in the URL.
- * After a refusal it keeps the email, and focus starts on why.
+ * The sign-in form, under `title`. It posts to the page's own address, so where it returns to
+ * stays in the URL. After a refusal it keeps the email, and focus starts on why.
  */
-const page = (email: string, refused?: { readonly message: string; readonly status: number }) =>
+const page = (
+  title: string,
+  email: string,
+  refused?: { readonly message: string; readonly status: number }
+) =>
   doorResponse({
-    title: "Sign in to Patchy",
+    title,
     status: refused?.status ?? 200,
     body: `<form id="sign-in" method="post"><div class="fields">${field({
       id: "email",
@@ -670,8 +693,11 @@ const page = (email: string, refused?: { readonly message: string; readonly stat
     })
   });
 
-/** `POST /sign-in`: the session's cookies and back to where the person was going. */
-const submit = Effect.gen(function* () {
+/**
+ * `POST /sign-in`: the session's cookies and back to where the person was going, or the page again
+ * under `title` with why not.
+ */
+const submit = Effect.fnUntraced(function* (title: Effect.Effect<string>) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const session = yield* Session.Session;
   const passwords = yield* PasswordSignIn;
@@ -701,15 +727,19 @@ const submit = Effect.gen(function* () {
       ),
       Effect.catchTags({
         SignInRefused: (refused) =>
-          Effect.as(
+          Effect.andThen(
             WideEvents.enrich({ code: "sign_in_refused" }),
-            page(email, { message: refused.message, status: 401 })
+            Effect.map(title, (named) =>
+              page(named, email, { message: refused.message, status: 401 })
+            )
           ),
         SignInLimited: (limited) =>
-          Effect.as(
+          Effect.andThen(
             WideEvents.enrich({ code: "rate_limited", limitId: limited.limitId }),
-            page(email, { message: limited.message, status: 429 }).pipe(
-              HttpServerResponse.setHeader("retry-after", String(limited.retryAfterSeconds))
+            Effect.map(title, (named) =>
+              page(named, email, { message: limited.message, status: 429 }).pipe(
+                HttpServerResponse.setHeader("retry-after", String(limited.retryAfterSeconds))
+              )
             )
           ),
         SignInDeactivated: (deactivated) =>
