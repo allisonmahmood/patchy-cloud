@@ -15,7 +15,7 @@ interface Pattern {
  * A field reports each kind once. Stripe and Clerk secret keys share their `sk_live_` and
  * `sk_test_` form, so they are one kind; PostHog's `phc_` project key is public and passes.
  */
-const patterns: ReadonlyArray<Pattern> = [
+export const patterns: ReadonlyArray<Pattern> = [
   { kind: "patchy_token", label: "a Patchy machine token", pattern: /\bpp_[A-Za-z0-9_-]{32,}/ },
   {
     kind: "patchy_agent_token",

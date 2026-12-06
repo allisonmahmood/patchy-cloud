@@ -31,7 +31,7 @@ import {
 import { Cryptography } from "@patchy/core";
 import { Limits, OperatingLimits } from "@patchy/limits";
 import { withReportedCommit } from "@patchy/sql";
-import * as Secrets from "./Secrets.js";
+import { Secrets } from "@patchy/core";
 
 /** Submissions in one page of a person's list. */
 export const PAGE_SIZE = 50;

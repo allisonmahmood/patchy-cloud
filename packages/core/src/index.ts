@@ -52,3 +52,4 @@ export * as WhatsNew from "./whatsNew.js";
 export * as WhatsNewLinks from "./whatsNewLinks.js";
 export { DNS_NAME, isPublicAddress } from "./addresses.js";
 export * from "./ui/index.js";
+export * as Secrets from "./Secrets.js";

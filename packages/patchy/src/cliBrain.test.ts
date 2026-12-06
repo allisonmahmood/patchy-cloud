@@ -191,14 +191,22 @@ describe("Personal Brain setup", () => {
         instance.requests.find((request) => request.url === "/api/publish")?.body
       );
       expect(sent).toMatchObject({
-        personalBrain: { initialTemplateVersion: 1 },
-        manifest: { tier: 2, tables: {}, files: {} }
+        personalBrain: { initialTemplateVersion: 2 },
+        manifest: { tier: 2, files: {} }
       });
       expect(sent.patchId).toBeUndefined();
       expect(Object.keys(sent.manifest.handlers ?? {}).sort()).toEqual([
         "agent.brief",
+        "agent.inspect",
+        "agent.readSource",
+        "agent.remember",
+        "agent.search",
         "agent.status",
         "brain.brief",
+        "brain.inspect",
+        "brain.listLessons",
+        "brain.readSource",
+        "brain.search",
         "brain.status"
       ]);
       expect(instance.requests.at(-1)?.url).toBe("/api/personal-brain");
