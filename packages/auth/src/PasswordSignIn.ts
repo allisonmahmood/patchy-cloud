@@ -18,9 +18,10 @@
  *   API goes around its own HTTP limiter. Each attempt is counted before it is checked and given
  *   back unless its email and password didn't match, so overlapping attempts can't pass a limit.
  *   A wrong current password on `/password` counts on the same counts as a wrong one at sign-in.
- * - Changing a password ends the person's other sessions and keeps the one they changed it from;
- *   setting one from a reset link (`setPassword`) ends every session, in the transaction that uses
- *   the link.
+ * - Changing a password ends the person's other sessions and keeps the one they changed it from,
+ *   under the person's row lock, and writes nothing once they are deactivated or that session has
+ *   ended; setting one from a reset link (`setPassword`) ends every session, in the transaction
+ *   that uses the link.
  * - One email rule and one password length (core's `isAccountEmail`, `passwordLength`) hold where
  *   accounts are made and where people sign in, so every account made is one that can sign in.
  * - A new session is settled under the person's row lock, the one deactivation takes, and the
@@ -117,6 +118,26 @@ export class WrongCurrentPassword extends Schema.TaggedError<WrongCurrentPasswor
 ) {
   override get message() {
     return "That isn’t your current password.";
+  }
+}
+
+/** The person was deactivated after their change was let in, before it was written. */
+export class ChangeDeactivated extends Schema.TaggedError<ChangeDeactivated>()(
+  "ChangeDeactivated",
+  {}
+) {
+  override get message() {
+    return "The account was deactivated before its password changed.";
+  }
+}
+
+/** The session a change was made from ended after it was let in, before it was written. */
+export class ChangeSessionEnded extends Schema.TaggedError<ChangeSessionEnded>()(
+  "ChangeSessionEnded",
+  {}
+) {
+  override get message() {
+    return "The session ended before the password changed.";
   }
 }
 
@@ -411,8 +432,10 @@ export class PasswordSignIn extends Context.Service<
     /**
      * Changes a signed-in person's password from their current one, in one transaction that ends
      * every other session the account has and keeps `sessionId`, the one they changed it from.
-     * Wrong current passwords count as wrong passwords at sign-in do, against `email` and
-     * `address` on the same counts, and past either limit nothing is checked.
+     * It locks the person first, as deactivation, a reset and sign-in do, and writes nothing once
+     * they are deactivated or that session has ended. Wrong current passwords count as wrong
+     * passwords at sign-in do, against `email` and `address` on the same counts, and past either
+     * limit nothing is checked.
      */
     readonly changePassword: (input: {
       readonly accountId: string;
@@ -423,7 +446,12 @@ export class PasswordSignIn extends Context.Service<
       readonly address: string;
     }) => Effect.Effect<
       void,
-      WrongCurrentPassword | SignInLimited | InvalidPasswordLength | SqlError
+      | WrongCurrentPassword
+      | ChangeDeactivated
+      | ChangeSessionEnded
+      | SignInLimited
+      | InvalidPasswordLength
+      | SqlError
     >;
   }
 >()("@patchy/auth/PasswordSignIn") {}
@@ -652,9 +680,19 @@ export const make = Effect.gen(function* () {
     // Given back unless the current password was wrong.
     const giveBack = yield* spend(normalized(input.email), input.address);
     const hash = yield* Effect.promise(() => context.password.hash(password));
-    // Checked under the account's lock, so two changes, or a change and a reset, never both pass
-    // against the same current password.
     const changed = Effect.gen(function* () {
+      // The person first, as deactivation, a reset and sign-in's settling lock them, so the
+      // change waits for a deactivation or a reset under way and then sees what it did.
+      const [person] = yield* sql<{ readonly deactivated: boolean }>`
+        SELECT deactivated_at IS NOT NULL AS deactivated FROM users
+        WHERE clerk_user_id = ${input.accountId} FOR NO KEY UPDATE`;
+      if (person === undefined || person.deactivated) return yield* new ChangeDeactivated();
+      // The session it was made from, held so a sign-out waits for the change, unless it went first.
+      const session = yield* sql`SELECT 1 FROM auth_sessions
+        WHERE id = ${input.sessionId} AND user_id = ${input.accountId} FOR KEY SHARE`;
+      if (session.length === 0) return yield* new ChangeSessionEnded();
+      // Checked under the account's lock, so two changes, or a change and a reset, never both
+      // pass against the same current password.
       const [stored] = yield* sql<{ readonly password: string | null }>`
         SELECT password FROM auth_accounts
         WHERE user_id = ${input.accountId} AND provider_id = 'credential' FOR UPDATE`;
@@ -1024,6 +1062,17 @@ const submitChange = Effect.fnUntraced(function* (
           Effect.as(
             WideEvents.enrich({ code: "current_password_refused" }),
             changePage(email, { field: "current", message: refused.message, status: 422 })
+          ),
+        // What the request would have been answered had it come a moment later.
+        ChangeDeactivated: () =>
+          Effect.as(
+            WideEvents.enrich({ code: "deactivated" }),
+            deactivatedDoor(viewer.company.name, accountFoot(email), session)
+          ),
+        ChangeSessionEnded: () =>
+          Effect.as(
+            WideEvents.enrich({ code: "session_ended" }),
+            RequireSession.door(session, CHANGE_PATH)
           ),
         SignInLimited: (limited) =>
           Effect.as(

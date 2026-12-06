@@ -2459,10 +2459,11 @@ anyone out. A new password that doesn't match its repeat, or that
 checked. A wrong current password counts as a wrong password at sign-in does, on
 the same counts, `auth.signIn.failures.perAccount` and `perAddress`
 ([limits](limits.md)); past either the page answers 429 with `Retry-After` and
-checks nothing, and a right one gives its count back. One transaction checks the
-current password under the account's row lock, sets the new one and deletes every
-other session the person has, keeping the one they changed it from; Home then says
-so.
+checks nothing, and a right one gives its count back. One transaction locks the
+person, as deactivation and a reset do, and changes nothing if they were deactivated
+or the session they changed it from ended meanwhile; then it checks the current
+password under the account's row lock, sets the new one and deletes every other
+session the person has, keeping the one they changed it from; Home then says so.
 
 **Reset links.** An instance sends no email, so someone who lost their password
 asks an admin for a reset link, as sign-in's **Forgot password?** page says. On
