@@ -414,13 +414,15 @@ const inviteDialog = (draft: Draft | undefined, filter: Filter) =>
 /**
  * Create invite link, where invitations are links (`InviteLinks`): one email and the role, over
  * People narrowed by `filter`. A refusal draws it again with what was typed, its problem under the
- * field, which takes the focus, or its outcome above the buttons, which does.
+ * field, which takes the focus, or its outcome above the buttons, which does. A refusal stands at
+ * the dialog's own address, so a reload opens it afresh.
  */
 const linkDialog = (draft: Draft | undefined, filter: Filter) =>
   dialog({
     id: "invite",
     title: "Create invite link",
     closeHref: peopleHref(filter.show, filter.query),
+    address: peopleHref(filter.show, filter.query, true),
     form: { action: "/settings/people/invites", fields: filterFields(filter) },
     body: `${field({
       id: "invite-email",
@@ -442,7 +444,8 @@ const linkDialog = (draft: Draft | undefined, filter: Filter) =>
 
 /**
  * The link an invite form just made, shown this once: selectable whole, with a Copy button where
- * the browser lets the page copy, and who it lets in, for how long.
+ * the browser lets the page copy, and who it lets in, for how long. It stands at the list under
+ * it, so a reload shows People with the invite and never the link again.
  */
 const madeDialog = ({ invite, link }: InviteLinks.Made, filter: Filter) => {
   const close = peopleHref(filter.show, filter.query);
@@ -450,6 +453,7 @@ const madeDialog = ({ invite, link }: InviteLinks.Made, filter: Filter) => {
     id: "invite-link",
     title: `Invite link for ${invite.email}`,
     closeHref: close,
+    address: close,
     body: `${copyLine(Redacted.value(link), "Invite link", "the invite link")}${facts([
       ["Joins as", escapeHtml(roleLabel(invite.role))],
       ["Works", `Once, until ${time(invite.expiresAt)}`]
@@ -857,9 +861,9 @@ const done = (receipt: string, redirect = "/settings/people"): Page => ({
 
 /**
  * Create invite link's answer, where invitations are links: the link, shown once in a dialog over
- * the list the form came from, or the form again with why not under its field. A repeat of the
- * form, such as a reload of the page showing the link, finds the address invited and makes
- * nothing, so the link it showed keeps working.
+ * the list the form came from, or the form again with why not under its field. A reload of
+ * either loads its dialog's address; a repeat of the form, such as a reload without script,
+ * finds the address invited and makes nothing, so the link it showed keeps working.
  */
 const createLink = Effect.fn("CompanyPage.createLink")(function* (
   viewer: Viewer,
@@ -898,8 +902,9 @@ const createLink = Effect.fn("CompanyPage.createLink")(function* (
 
 /**
  * New link's answer: the new link, shown once in a dialog over the list the confirmation came
- * from. A repeat of the confirmation, such as a reload of the page showing the link, finds the
- * expiry it showed moved, makes nothing and says a new link was made, so that one keeps working.
+ * from, where a reload loads that list. A repeat of the confirmation, such as a reload without
+ * script, finds the expiry it showed moved, makes nothing and says a new link was made, so that
+ * one keeps working.
  * A form without the expiry it showed makes nothing either: there is nothing to compare.
  */
 const renewLink = Effect.fn("CompanyPage.renewLink")(function* (
