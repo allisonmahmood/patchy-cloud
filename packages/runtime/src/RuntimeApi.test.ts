@@ -10,12 +10,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { RuntimeGroup, runtimeOperations, WIRE_VERSION } from "@patchy/api";
-import {
-  PUBLIC_BASE_URL,
-  plainHttpPageRequests,
-  signedInCookies,
-  signSession
-} from "@patchy/auth/testing";
+import { PUBLIC_BASE_URL, signedInCookies, signSession } from "@patchy/auth/testing";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Limits } from "@patchy/limits";
 import { client, headers, patchId, versionId, publicVersionId } from "./test/fixtures.js";
@@ -823,7 +818,7 @@ it.effect("staging preserves browser admission, tier gates and private adoption"
   )
 );
 
-it.layer(Fixtures.layer().pipe(Layer.provide(plainHttpPageRequests)))(
+it.layer(Fixtures.layer().pipe(Layer.provide(Fixtures.plainHttpPageRequests)))(
   "runtime HTTP admission at a plain-HTTP address away from loopback",
   (it) => {
     it.effect("file reads take a principal without fetch metadata, never another site's", () =>
