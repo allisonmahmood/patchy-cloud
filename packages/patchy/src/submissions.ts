@@ -73,15 +73,15 @@ export const sentLine = (
     ? `Saved ${kind} ${id} here. This Patchy couldn't confirm it reached Patchy's team.`
     : `Sent ${kind} ${id} to Patchy's team.`;
 
-/** A withdrawal's line, with whether Patchy's team was told to drop it where an instance tells it. */
+/** A withdrawal's line, with whether Patchy's team was asked to drop it where an instance tells it. */
 export const withdrawnLine = (withdrawn: Withdrawn) => {
   switch (withdrawn.reachedPatchysTeam) {
     case undefined:
       return `Withdrew ${withdrawn.id}: it is deleted.`;
     case "confirmed":
-      return `Withdrew ${withdrawn.id}: it is deleted here, and Patchy's team has been told to drop it.`;
+      return `Withdrew ${withdrawn.id}: it is deleted here, and Patchy's team has been asked to drop it.`;
     case "unconfirmed":
-      return `Withdrew ${withdrawn.id}: it is deleted here. This Patchy couldn't confirm Patchy's team was told to drop it.`;
+      return `Withdrew ${withdrawn.id}: it is deleted here. This Patchy couldn't confirm Patchy's team was asked to drop it.`;
   }
 };
 

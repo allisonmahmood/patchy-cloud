@@ -919,8 +919,8 @@ const withdraw = Effect.fn("FeedbackPages.withdraw")(
         reachedPatchysTeam === undefined
           ? withdrew
           : reachedPatchysTeam === "confirmed"
-            ? `${withdrew}. Patchy’s team has been told to drop it.`
-            : `${withdrew}. This Patchy couldn’t confirm Patchy’s team was told to drop it.`
+            ? `${withdrew}. Patchy’s team has been asked to drop it.`
+            : `${withdrew}. This Patchy couldn’t confirm Patchy’s team was asked to drop it.`
       );
     }
     const now = yield* Clock.currentTimeMillis;

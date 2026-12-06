@@ -543,7 +543,7 @@ it.layer(instance({}))("requests and feedback on a self-hosted instance with not
         assert.strictEqual(viaPage.status, 303);
         assert.strictEqual(
           viaPage.receipt,
-          "Withdrew your request. Patchy’s team has been told to drop it."
+          "Withdrew your request. Patchy’s team has been asked to drop it."
         );
         assert.deepStrictEqual(
           since(recorder, from).map((event) => [event.event, fields(event)]),

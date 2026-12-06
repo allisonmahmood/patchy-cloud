@@ -687,7 +687,7 @@ describe("on a self-hosted instance", () => {
       `Sent feedback ${odd} to Patchy's team.`
     ]);
     expect(await lines(["feedback", "withdraw", odd])).toEqual([
-      `Withdrew ${odd}: it is deleted here, and Patchy's team has been told to drop it.`
+      `Withdrew ${odd}: it is deleted here, and Patchy's team has been asked to drop it.`
     ]);
     expect(JSON.parse((await run(["feedback", "withdraw", odd, "--json"])).stdout)).toEqual({
       ok: true,
@@ -718,7 +718,7 @@ describe("on a self-hosted instance", () => {
       reachedPatchysTeam: "unconfirmed"
     });
     expect(await lines(["feedback", "withdraw", odd])).toEqual([
-      `Withdrew ${odd}: it is deleted here. This Patchy couldn't confirm Patchy's team was told to drop it.`
+      `Withdrew ${odd}: it is deleted here. This Patchy couldn't confirm Patchy's team was asked to drop it.`
     ]);
     // Sent once each: the CLI never sends again on its own.
     expect(posts(instance.requests, "/api/feedback")).toHaveLength(3);

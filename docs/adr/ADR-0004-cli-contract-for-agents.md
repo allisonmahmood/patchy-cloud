@@ -905,7 +905,7 @@ and to check `list` before sending again.
 `reachedPatchysTeam` comes only from a self-hosted instance, which passes each
 send and withdrawal on to Patchy's team: `confirmed`, Patchy's analytics having
 answered that it stored the event, prints Patchy Cloud's line, a withdrawal
-adding that the team has been told to drop it. `unconfirmed` is still exit 0: a
+adding that the team has been asked to drop it. `unconfirmed` is still exit 0: a
 send is saved on the instance and its line says the instance couldn't confirm it
 reached Patchy's team, never that it was sent; a withdrawal is deleted there and
 its line says the instance couldn't confirm the team was told. An older CLI

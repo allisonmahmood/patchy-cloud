@@ -1696,7 +1696,7 @@ Cloud's answer prints, and a withdrawal adds that Patchy's team has been told to
 drop it. `unconfirmed` is still exit 0, and nothing sends it again: a send's
 line says it is saved there and the instance couldn't confirm it reached
 Patchy's team; a withdrawal's, that it is deleted there and the instance
-couldn't confirm Patchy's team was told to drop it.
+couldn't confirm Patchy's team was asked to drop it.
 
 Before sending, the CLI checks what the store would refuse anyway and exits 1,
 `local`, with nothing sent: a request outside 3–200 characters once whitespace
