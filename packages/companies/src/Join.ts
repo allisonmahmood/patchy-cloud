@@ -54,8 +54,12 @@ export interface JoinPage {
   readonly redirect?: string;
 }
 
-/** Server-side suggestion, for the first render and for a refused handle: plain forms run no client code. */
-const suggestedHandle = (name: string) =>
+/**
+ * A handle from a company's name, which may still break a rule: the create form's first render
+ * and a refused handle's fix suggest it, as plain forms run no client code, and first-run setup
+ * derives its company's handle from it.
+ */
+export const suggestedHandle = (name: string) =>
   name
     .toLowerCase()
     .normalize("NFKD")
@@ -249,7 +253,9 @@ const render = Effect.fn("Join.render")(function* (
 /**
  * Auth supplies verified claims and membership; Companies owns the page and its transactions.
  * `suggestedName` replaces the "<name>'s company" the create form otherwise starts with, such as
- * the name a beta link was made for; the person can still change it.
+ * the name a beta link was made for; the person can still change it. Where the instance holds one
+ * company (`Companies.ManyCompanies`), it starts and joins none: its people come with their user
+ * from first-run setup and its invites, so someone signed in without one is refused.
  */
 export const handle = Effect.fn("Join.handle")(function* (
   claims: Claims,
@@ -273,6 +279,14 @@ export const handle = Effect.fn("Join.handle")(function* (
       }),
       status: request.method === "POST" ? 409 : 200,
       ...(request.method !== "POST" ? { redirect: door.returnTo ?? "/settings/people" } : {})
+    } satisfies JoinPage;
+  }
+  if (!(yield* Companies.ManyCompanies)) {
+    const title = "No company to join";
+    return {
+      title,
+      ...doorPage({ title, body: "<p>This Patchy holds one company.</p>", foot: door.foot }),
+      status: 403
     } satisfies JoinPage;
   }
   if (request.method !== "POST")
@@ -366,6 +380,8 @@ export const handle = Effect.fn("Join.handle")(function* (
         }),
       AlreadyInCompany: () =>
         render(claims, door, entered, { message: "Already in a company.", status: 409 }),
+      // Only where the instance holds one company, which never gets this far.
+      OneCompanyOnly: Effect.die,
       InviteUnavailable: () =>
         render(claims, door, entered, {
           message: "This invitation is no longer available.",
