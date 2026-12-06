@@ -23,8 +23,10 @@
  *   the link.
  * - One email rule and one password length (core's `isAccountEmail`, `passwordLength`) hold where
  *   accounts are made and where people sign in, so every account made is one that can sign in.
- * - A new session is settled under the person's row lock, the one deactivation takes: a
- *   deactivated person keeps none, whichever commits first.
+ * - A new session is settled under the person's row lock, the one deactivation takes, and the
+ *   password's row lock, the one a change and a reset take to replace it: a deactivated person
+ *   keeps none, and neither does a sign-in with a password replaced since it was checked,
+ *   whichever commits first.
  * - better-auth's failures other than a wrong email or password are logged as Patchy's typed
  *   errors, without the row values Postgres quotes in them, such as a session's token.
  * - The session secret signs the session cookie: `PATCHY_SESSION_SECRET`, which the self-hosted
@@ -487,13 +489,29 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * Settles a session better-auth just made against deactivation, under the person's row lock,
-   * which `Users.deactivate` takes before it deletes their sessions and holds until it commits.
-   * Read before a deactivation takes it, the person is active, and the deactivation's delete then
-   * sees the session; read after, they are deactivated, and the session is deleted here. An
-   * account without a person can't outlive the transaction that makes both, so it is no account.
+   * The stored hash of the password of the account with `email`, read before better-auth reads
+   * the one it checks, so `settle` can tell whether that one is still the account's.
    */
-  const settle = (accountId: string, token: string) =>
+  const storedHash = (email: string) =>
+    sql<{ readonly password: string | null }>`
+      SELECT c.password FROM auth_accounts c JOIN auth_users a ON a.id = c.user_id
+      WHERE a.email = ${email} AND c.provider_id = 'credential'`.pipe(
+      Effect.map(([found]) => found?.password ?? null),
+      Effect.tapError(dropQuotedValues),
+      Effect.mapError((cause) => new PasswordSignInFailed({ operation: "sign-in", cause }))
+    );
+
+  /**
+   * Settles a session better-auth just made, under the person's row lock, which `Users.deactivate`
+   * takes before it deletes their sessions, and then the password's, which a change and a reset
+   * take before they replace it and delete sessions; each holds its lock until it commits. Read
+   * before either commits, the person is active and `checked`, the hash read before better-auth
+   * checked the password, is still the stored one, and their delete then sees the session; read
+   * after, the session is deleted here, and the sign-in refused. A hash is salted, so a password
+   * replaced since is never the hash it was. An account without a person can't outlive the
+   * transaction that makes both, so it is no account.
+   */
+  const settle = (accountId: string, token: string, checked: string | null) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
@@ -501,9 +519,13 @@ export const make = Effect.gen(function* () {
             SELECT u.deactivated_at IS NOT NULL AS deactivated, c.name AS company
             FROM users u JOIN companies c ON c.id = u.company_id
             WHERE u.clerk_user_id = ${accountId} FOR SHARE OF u`;
-          if (person === undefined || person.deactivated)
+          const [stored] = yield* sql<{ readonly password: string | null }>`
+            SELECT password FROM auth_accounts
+            WHERE user_id = ${accountId} AND provider_id = 'credential' FOR SHARE`;
+          const current = checked !== null && stored?.password === checked;
+          if (person === undefined || person.deactivated || !current)
             yield* sql`DELETE FROM auth_sessions WHERE token = ${token}`;
-          return person;
+          return { person, current };
         })
       )
       .pipe(
@@ -520,8 +542,9 @@ export const make = Effect.gen(function* () {
     // Neither could be an account's: answered as a wrong password, with nothing checked.
     if (!isAccountEmail(email) || !fitsLength(plain)) return yield* new SignInRefused();
     // A session better-auth makes is always settled, even if the request goes away meanwhile.
-    const { signedIn, person } = yield* Effect.uninterruptible(
+    const { signedIn, settled } = yield* Effect.uninterruptible(
       Effect.gen(function* () {
+        const checked = yield* storedHash(email);
         const signedIn = yield* Effect.tryPromise({
           try: () =>
             auth.api.signInEmail({ body: { email, password: plain }, returnHeaders: true }),
@@ -531,10 +554,12 @@ export const make = Effect.gen(function* () {
               : new PasswordSignInFailed({ operation: "sign-in", cause })
         });
         const { user, token } = signedIn.response;
-        return { signedIn, person: yield* settle(user.id, token) };
+        return { signedIn, settled: yield* settle(user.id, token, checked) };
       })
     );
-    if (person === undefined) return yield* new SignInRefused();
+    const { person, current } = settled;
+    // A password replaced since it was checked is no longer the account's.
+    if (person === undefined || !current) return yield* new SignInRefused();
     if (person.deactivated) return yield* new SignInDeactivated({ company: person.company });
     return signedIn.headers.getSetCookie();
   });
