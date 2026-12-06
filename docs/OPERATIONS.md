@@ -2589,6 +2589,10 @@ address. People browse at that address too: a form sent from a page at any other
 one from another site. Connecting an agent needs the instance to reach the internet: it fetches
 the agent's client metadata document, from public addresses only.
 
+Give Patchy a host name of its own. A browser sends a site's cookies to every port of its host,
+over HTTPS as over plain HTTP, so another service at the same name on another port is sent
+Patchy's session cookie with each request a signed-in person's browser makes to it.
+
 The image handles no certificates. For HTTPS, put a proxy of your own in front that ends TLS and:
 
 - passes the `Host` header through as the client sent it, port included. nginx sends the
