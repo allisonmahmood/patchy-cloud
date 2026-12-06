@@ -271,6 +271,8 @@ export class Feedback extends Context.Service<
       readonly person: Person;
       readonly id: string;
     }) => Effect.Effect<Delivery, SubmissionNotFound | SqlError>;
+    /** Whether there is a relay, so what is sent and withdrawn is passed on to Patchy's team. */
+    readonly passesOn: boolean;
   }
 >()("@patchy/feedback/Feedback") {}
 
@@ -864,7 +866,8 @@ export const make = Effect.gen(function* () {
     get,
     similarTo,
     withdraw,
-    delivery
+    delivery,
+    passesOn: Option.isSome(relay)
   });
 });
 

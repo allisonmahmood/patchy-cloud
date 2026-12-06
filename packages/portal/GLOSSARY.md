@@ -109,5 +109,5 @@ The sidebar foot's panel, between What's new and the account and in What's new's
 _Avoid_: feedback form, contact, support
 
 **What you sent**:
-The table at `/feedback` of everything the person and their agents sent Patchy, newest first and paged: when, what, from whom through which surface, and a request's status, with Unlink and Withdraw… in each row's menu. It is how a person sees and takes back what an agent sent, and where Patchy MCP's answers point. It lights no place: Tell Patchy opens its panel, not this page.
+The table at `/feedback` of everything the person and their agents sent Patchy, newest first and paged: when, what, from whom through which surface, and a request's status, with Unlink and Withdraw… in each row's menu. It is how a person sees and takes back what an agent sent, and where Patchy MCP's answers point. On a self-hosted instance, Withdraw's dialog says the instance deletes it and asks Patchy's team to drop it. It lights no place: Tell Patchy opens its panel, not this page.
 _Avoid_: inbox, history, my requests, submissions (the store's word)

@@ -502,6 +502,14 @@ it.layer(instance({}))("requests and feedback on a self-hosted instance with not
         const first = yield* cli(person, "/api/feedback", { text: "Said too much" });
         const second = yield* cli(person, "/api/requests", { text: "Gmail integration" });
         const from = recorder.received.length;
+        // Before the person confirms, the dialog says what this instance does and can't.
+        const asked = yield* send(`/feedback/${String(second.answer.id)}/withdraw`, {
+          headers: { cookie: person.cookie }
+        });
+        assert.include(
+          asked.body,
+          "This Patchy deletes it and asks Patchy’s team to drop it. You can’t undo this."
+        );
         const viaCli = yield* send(`/api/submissions/${String(first.answer.id)}`, {
           method: "DELETE",
           headers: { authorization: `Bearer ${person.token}` }

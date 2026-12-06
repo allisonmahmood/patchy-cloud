@@ -12,8 +12,9 @@
  *
  * A self-hosted instance passes what is sent and withdrawn on to Patchy's team. When it couldn't
  * confirm the team has a submission, the answer says it is saved here instead of sent, and so
- * does a sent request's own address, from what the instance kept of the answer; a withdrawal
- * says whether the team was told to drop it.
+ * does a sent request's own address, from what the instance kept of the answer; Withdraw's dialog
+ * says the instance deletes it and asks the team to drop it, and the withdrawal says whether the
+ * team was told.
  */
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -442,10 +443,11 @@ export const renderList = (input: {
 };
 
 /**
- * Withdraw's dialog over What you sent: what goes, with what its sender sent alongside it, Cancel
- * first, then the act.
+ * Withdraw's dialog over What you sent: what goes, with what its sender sent alongside it, or,
+ * where the instance passes what is sent on to Patchy's team (`passesOn`), that it deletes its own
+ * and asks the team to drop theirs; Cancel first, then the act.
  */
-export const renderWithdraw = (sent: Sent, now: number) => {
+export const renderWithdraw = (sent: Sent, now: number, passesOn: boolean) => {
   const what =
     sent.kind === "request"
       ? `“${sent.title}”`
@@ -456,7 +458,7 @@ export const renderWithdraw = (sent: Sent, now: number) => {
     title: `Withdraw ${what}?`,
     closeHref: "/feedback",
     form: { action: path(sent.id, "withdraw") },
-    body: `<p class="prose">Patchy deletes it and everything ${escapeHtml(by)} sent with it. You can’t undo this.</p>`,
+    body: `<p class="prose">${passesOn ? "This Patchy deletes it and asks Patchy’s team to drop it." : `Patchy deletes it and everything ${escapeHtml(by)} sent with it.`} You can’t undo this.</p>`,
     foot: `${linkButton("Cancel", "/feedback", { kind: "quiet", autofocus: true })}${button(`Withdraw ${sent.kind}`, { kind: "danger-solid" })}`
   });
 };
@@ -924,7 +926,7 @@ const withdraw = Effect.fn("FeedbackPages.withdraw")(
     const now = yield* Clock.currentTimeMillis;
     return yield* listPage({
       title: `Withdraw ${labelOf(sent, now)}`,
-      overlay: renderWithdraw(sent, now)
+      overlay: renderWithdraw(sent, now, feedback.passesOn)
     });
   },
   Effect.catchTags({ SubmissionNotFound: () => refuse(withdrawn) })

@@ -761,6 +761,7 @@ it.layer(layer)("answers where nothing is passed on", (it) => {
       assert.deepStrictEqual(Object.keys(filed), ["id", "similar"]);
       assert.deepStrictEqual(Object.keys(sent), ["id"]);
       assert.deepStrictEqual(Object.keys(withdrawn), ["id"]);
+      assert.isFalse(feedback.passesOn);
       assert.deepStrictEqual(yield* feedback.delivery({ person: c.ada, id: filed.id }), {});
       const [row] = yield* sql<{ reached: boolean | null }>`
         SELECT reached_patchys_team AS reached FROM feedback.submissions WHERE id = ${filed.id}`;
@@ -1030,6 +1031,7 @@ it.layer(served(recorded))("passed on to Patchy's team", (it) => {
       yield* sql`
         UPDATE feedback.submissions SET reached_patchys_team = NULL WHERE id = ${unanswered.id}`;
       const reached = (id: string) => feedback.delivery({ person: c.ada, id });
+      assert.isTrue(feedback.passesOn);
       assert.deepStrictEqual(yield* reached(taken.id), { reachedPatchysTeam: "confirmed" });
       assert.deepStrictEqual(yield* reached(refused.id), { reachedPatchysTeam: "unconfirmed" });
       assert.deepStrictEqual(yield* reached(unanswered.id), { reachedPatchysTeam: "unconfirmed" });
