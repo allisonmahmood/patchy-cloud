@@ -13,7 +13,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiMiddleware from "effect/http-api/HttpApiMiddleware";
 import * as HttpApiTest from "effect/http-api/HttpApiTest";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
-import { Authorization as AuthorizationTag, PatchyApi } from "@patchy/api";
+import { Authorization as AuthorizationTag, feedbackSwitchOn, PatchyApi } from "@patchy/api";
 import { Analytics } from "@patchy/analytics";
 import { Limits } from "@patchy/limits";
 import { Companies, CompanyPage, InviteMail, Teams, Users } from "@patchy/companies";
@@ -145,6 +145,7 @@ const services = Layer.mergeAll(
   InviteMail.layerRecording
 ).pipe(
   Layer.provideMerge(Authorization.layer),
+  Layer.provideMerge(feedbackSwitchOn),
   Layer.provideMerge(DeviceLogins.layer),
   Layer.provideMerge(MachineTokens.layer),
   Layer.provideMerge(AgentConnections.layer),

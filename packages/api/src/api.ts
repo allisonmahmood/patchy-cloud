@@ -7,6 +7,7 @@
  * `docs/API.md`.
  */
 import * as Context from "effect/Context";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -822,6 +823,24 @@ export class LookGroup extends HttpApiGroup.make("look", { topLevel: true })
   .middleware(Authorization)
   .prefix("/api") {}
 
+/**
+ * The feedback group's switch, inside `Authorization`: where requests and feedback are turned off,
+ * it answers every route of the group once the token is checked, before anything of the request is
+ * decoded. The feedback package provides it from the deployment.
+ */
+export class FeedbackSwitch extends HttpApiMiddleware.Service<FeedbackSwitch>()(
+  "@patchy/api/api/FeedbackSwitch"
+) {}
+
+/**
+ * The switch on, passing every route through: what a test of another group provides, since a test
+ * server stubs the feedback group's routes too.
+ */
+export const feedbackSwitchOn = Layer.succeed(
+  FeedbackSwitch,
+  FeedbackSwitch.of((httpEffect) => httpEffect)
+);
+
 /** How every requests-and-feedback route answers where they are turned off, said on each. */
 const notTakenSelfHosted =
   " An instance with requests and feedback turned off, as a self-hosted one may be, reaches " +
@@ -943,6 +962,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
       )
     )
   )
+  // The last middleware runs first, so the token is checked before the switch answers.
+  .middleware(FeedbackSwitch)
   .middleware(Authorization)
   .prefix("/api") {}
 
