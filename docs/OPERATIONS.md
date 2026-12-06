@@ -2408,10 +2408,13 @@ be sent.
 Opening the link exchanges its token at once, as setup's link does: `/invite` sets
 a ticket cookie and answers 303 to `/invite` with no query. The ticket is
 `HttpOnly`, `SameSite=Lax` and `Path=/invite`, `Secure` on an HTTPS origin, and lasts
-30 minutes, after which the page asks for the link to be opened again. It is a MAC
-under `PATCHY_SESSION_SECRET` over the invite and its token's hash, so it ends with
-the link, and the hash in the database makes none without the secret. The invite
-pages send `Referrer-Policy: strict-origin`. Every other answer to a token is a 303
+30 minutes. It is a MAC under `PATCHY_SESSION_SECRET` over the invite and its
+token's hash, so it ends with the link, and the hash in the database makes none
+without the secret. Once it ends, or the browser has dropped the cookie, the page
+asks for the link to be opened again. The browser holds one ticket, so opening a
+second invite replaces the first's: each form carries the invite it shows, and one
+whose invite isn't the ticket's is refused before anything is written, asking for
+the link to be opened again. The invite pages send `Referrer-Policy: strict-origin`. Every other answer to a token is a 303
 as well, to `/invite?refused`, to `/invite?limited=` the second a limit ends, or to
 `/invite` when the database fails, so no page is shown at an address that holds a
 token. A proxy in front must not log the link's query
@@ -2421,11 +2424,13 @@ errors name only a path.
 
 With the ticket, the page names the company and who invited the person, shows the
 invite's email, which can't be changed, and its role, and takes their name and a
-password. One transaction locks the invite, checks the ticket against its link and
-that the invite hasn't expired, been revoked or been used, then makes the account
-and the person with the invited role (`apps/server/src/InvitePage.ts`). A failure
-midway keeps neither, and the link still works. Then they are signed in and land on
-Home.
+password; showing it takes no lock. One transaction locks the invite, checks the
+ticket against its link and its own end, and that the invite hasn't expired, been
+revoked or been used, then makes the account and the person with the invited role
+(`apps/server/src/InvitePage.ts`). A failure midway keeps neither, and the link
+still works. Then they are signed in and land on Home. Should signing them in fail
+once the account and the person are made, the account still exists, the link is
+used, and they land on Sign in to sign in with the password they chose.
 
 A link that was used, revoked or replaced, or whose invite expired, shows one page,
 "This invite link doesn’t work", since from a hash the server can't tell which; so
