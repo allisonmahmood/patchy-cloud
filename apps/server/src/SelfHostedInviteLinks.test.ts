@@ -628,6 +628,26 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
     })
   );
 
+  it.effect("makes no new link from a form without the expiry it showed", () =>
+    Effect.gen(function* () {
+      const cookie = yield* admin;
+      const { path } = yield* makeLink(cookie, "nia@example.com");
+      const before = yield* inviteRow("nia@example.com");
+      for (const expires of [undefined, "", "soon", `${before.expires}0x`]) {
+        const refused = yield* post(
+          `/settings/people/invites/${before.id}/link`,
+          { ...(expires === undefined ? {} : { expires }), show: "invited", q: "" },
+          cookie
+        );
+        assert.strictEqual(refused.status, 400, expires);
+        assert.include(refused.body, "Choose New link from the list again.");
+        assert.notInclude(refused.body, "/invite?token=");
+      }
+      assert.deepStrictEqual(yield* inviteRow("nia@example.com"), before);
+      yield* ticket(path);
+    })
+  );
+
   it.effect("says nothing on People of an email sent, to admins or members", () =>
     Effect.gen(function* () {
       const cookie = yield* admin;

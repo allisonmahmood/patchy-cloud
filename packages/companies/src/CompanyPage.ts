@@ -900,6 +900,7 @@ const createLink = Effect.fn("CompanyPage.createLink")(function* (
  * New link's answer: the new link, shown once in a dialog over the list the confirmation came
  * from. A repeat of the confirmation, such as a reload of the page showing the link, finds the
  * expiry it showed moved, makes nothing and says a new link was made, so that one keeps working.
+ * A form without the expiry it showed makes nothing either: there is nothing to compare.
  */
 const renewLink = Effect.fn("CompanyPage.renewLink")(function* (
   viewer: Viewer,
@@ -910,26 +911,26 @@ const renewLink = Effect.fn("CompanyPage.renewLink")(function* (
   const form = yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES));
   const sent = (name: string) => Option.getOrUndefined(UrlParams.getFirst(form, name));
   const filter = filterOf(sent("show"), sent("q"));
-  const shown = Number.parseInt(sent("expires") ?? "", 10);
+  const expires = sent("expires") ?? "";
+  const shownExpiry = /^\d{1,15}$/.test(expires) ? Number(expires) : undefined;
+  if (shownExpiry === undefined)
+    return yield* render(viewer, {
+      filter,
+      notice: { message: "Choose New link from the list again.", status: 400 }
+    });
   const analytics = yield* Analytics.Analytics;
-  const renewed = yield* links
-    .renew({
-      companyId: viewer.company.id,
-      inviteId,
-      ...(Number.isSafeInteger(shown) ? { shownExpiry: shown } : {})
-    })
-    .pipe(
-      Effect.tap((renewed) =>
-        renewed.repeated
-          ? Effect.void
-          : analytics.track({
-              name: "invite.resent",
-              principalId: viewer.user.id,
-              companyId: viewer.company.id,
-              properties: { inviteId: renewed.invite.id, emailed: false }
-            })
-      )
-    );
+  const renewed = yield* links.renew({ companyId: viewer.company.id, inviteId, shownExpiry }).pipe(
+    Effect.tap((renewed) =>
+      renewed.repeated
+        ? Effect.void
+        : analytics.track({
+            name: "invite.resent",
+            principalId: viewer.user.id,
+            companyId: viewer.company.id,
+            properties: { inviteId: renewed.invite.id, emailed: false }
+          })
+    )
+  );
   if (renewed.repeated)
     return done(
       `A new link was already made for ${renewed.invite.email}`,
