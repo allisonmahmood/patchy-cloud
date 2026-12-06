@@ -579,8 +579,19 @@ const app = Layer.mergeAll(
     landing,
     Moved.routes,
     AuthPages.layer,
-    DemoLink.routes(Pages.notFound),
-    BetaLinkPages.routes(Pages.notFound),
+    Layer.unwrap(
+      // What only Clerk serves exists only where the deployment allows Clerk: its browser
+      // session script, beta links, whose invitations it sends, and the demo link.
+      Effect.map(Deployment.Deployment, ({ allowsClerk }) =>
+        allowsClerk
+          ? Layer.mergeAll(
+              AuthPages.sessionScript,
+              DemoLink.routes(Pages.notFound),
+              BetaLinkPages.routes(Pages.notFound)
+            )
+          : Layer.empty
+      )
+    ),
     OAuthMetadata.layer,
     OAuthEndpoints.layer,
     Door.layer,
