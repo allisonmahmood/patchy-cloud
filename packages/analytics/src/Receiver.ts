@@ -35,12 +35,6 @@ export const host = Config.schema(HttpUrl, "PATCHY_RECEIVER_HOST").pipe(
   Config.withDefault("https://us.i.posthog.com")
 );
 
-/**
- * The instance's install id, every event's sender, so Patchy can count instances and read one
- * instance's events together. Random, and kept on the data volume (`SelfHosted.ts`).
- */
-export const installId = Config.String("PATCHY_INSTALL_ID");
-
 /** How long `send` waits for the receiver's answer before it counts the event as not accepted. */
 export const SEND_TIMEOUT = "5 seconds";
 
@@ -65,9 +59,13 @@ export class Receiver extends Context.Service<
   }
 >()("@patchy/analytics/Receiver") {}
 
-export const make = Effect.gen(function* () {
+/**
+ * The receiver for the install `installId`, every event's sender, so Patchy can count instances
+ * and read one instance's events together. It is a value, never a setting: a self-hosted instance
+ * passes the random one it keeps on its data volume (`SelfHosted.receiver`), a test its own.
+ */
+export const make = Effect.fn("Receiver.make")(function* (installId: string) {
   const configured = yield* Config.option(key);
-  const sender = yield* installId;
   if (Option.isNone(configured))
     return Receiver.of({ configured: false, send: () => Effect.succeed(false) });
   const projectKey = configured.value;
@@ -82,7 +80,7 @@ export const make = Effect.gen(function* () {
           HttpClientRequest.bodyJsonUnsafe({
             api_key: Redacted.value(projectKey),
             event,
-            distinct_id: sender,
+            distinct_id: installId,
             properties: { ...fields, ...controls }
           })
         )
@@ -98,5 +96,6 @@ export const make = Effect.gen(function* () {
   return Receiver.of({ configured: true, send });
 });
 
-/** Sends with the platform's `fetch`. */
-export const layer = Layer.effect(Receiver, make).pipe(Layer.provide(FetchHttpClient.layer));
+/** The receiver for the install `installId` (`make`), sending with the platform's `fetch`. */
+export const layer = (installId: string) =>
+  Layer.effect(Receiver, make(installId)).pipe(Layer.provide(FetchHttpClient.layer));
