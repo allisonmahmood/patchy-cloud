@@ -2220,6 +2220,16 @@ minutes. The compose file passes it through only when `.env` sets it: left out, 
 server believes no `X-Forwarded-For`, as without a proxy; set but empty, it refuses
 to start, naming the setting.
 
+A proxy in front must not log the query of `/setup` and `/invite` requests: each
+opening of the [setup link](#first-run-setup) carries the first-run code there, and
+each opening of an [invite link](#invite-links) its token. With nginx, log `$uri`,
+which has no query, in place of `$request` or `$request_uri`:
+
+```nginx
+log_format patchy '$remote_addr [$time_local] "$request_method $uri" $status';
+access_log /var/log/nginx/patchy.log patchy;
+```
+
 `selfhost.ts` fills in the rest beneath whatever the environment sets
 (`apps/server/src/SelfHosted.ts`):
 
@@ -2313,8 +2323,8 @@ page, such as a web log viewer, still reaches the form, where a browser would
 withhold a `Strict` cookie on the redirect; the form's POST answers only from the
 instance's own origin. The page, what it loads and the form's POST never
 carry the code in a URL, and the setup pages send `Referrer-Policy: strict-origin`,
-which gives nothing a path or query. A proxy in front that logs request targets
-logs the link once, when it is opened; the code is useless once setup succeeds.
+which gives nothing a path or query. A proxy in front must not log the link's query
+([its settings](#its-settings)); the code is useless once setup succeeds.
 Inside the server the code is written in the start-up line and nowhere else:
 request events name a route, never its URL; Effect's own request log is off and its
 errors name only a path; and no entrypoint installs a tracer that exports spans,
@@ -2401,10 +2411,13 @@ a ticket cookie and answers 303 to `/invite` with no query. The ticket is
 30 minutes, after which the page asks for the link to be opened again. It is a MAC
 under `PATCHY_SESSION_SECRET` over the invite and its token's hash, so it ends with
 the link, and the hash in the database makes none without the secret. The invite
-pages send `Referrer-Policy: strict-origin`. A proxy in front that logs request
-targets logs the link once, when it is opened. Inside the server the token is
-written nowhere: request events name a route, never its URL; Effect's own request
-log is off and its errors name only a path.
+pages send `Referrer-Policy: strict-origin`. Every other answer to a token is a 303
+as well, to `/invite?refused`, to `/invite?limited=` the second a limit ends, or to
+`/invite` when the database fails, so no page is shown at an address that holds a
+token. A proxy in front must not log the link's query
+([its settings](#its-settings)). Inside the server the token is written nowhere:
+request events name a route, never its URL; Effect's own request log is off and its
+errors name only a path.
 
 With the ticket, the page names the company and who invited the person, shows the
 invite's email, which can't be changed, and its role, and takes their name and a
@@ -2418,8 +2431,9 @@ A link that was used, revoked or replaced, or whose invite expired, shows one pa
 "This invite link doesn’t work", since from a hash the server can't tell which; so
 does a token that never was one. Such tokens count against their address for 15
 minutes, on a count of their own under `auth.signIn.failures.perAddress`
-([limits](limits.md)); past it they answer 429 with `Retry-After`. A link that works
-always opens and spends nothing.
+([limits](limits.md)); past it they are sent to a page answering 429 with
+`Retry-After`, which says when to try again. A link that works always opens and
+spends nothing.
 
 ### Starting
 

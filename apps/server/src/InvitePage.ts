@@ -7,7 +7,9 @@
  * - The link carries its token in the query. Opening it exchanges the token at once for a ticket
  *   cookie, sent only to `/invite`, for half an hour, and answers 303 to `/invite` with no query:
  *   the page, its assets and the form's POST never carry the token in a URL, a `Referer` or the
- *   address bar. The ticket is the time it ends, the invite, and a MAC over both and the token's
+ *   address bar. Every other answer to a token is a 303 too, to `/invite?refused`, to
+ *   `/invite?limited=` the second its limit ends, or, when the database fails, to `/invite`, so no
+ *   page is shown at an address holding a token. The ticket is the time it ends, the invite, and a MAC over both and the token's
  *   hash under the session secret, so it dies with the link (used, revoked, replaced or expired),
  *   and the hash the database keeps makes no ticket without that secret. A ticket that ended, or
  *   whose cookie is gone, as a browser drops it when it ends, says to open the link again: only a
@@ -75,9 +77,16 @@ const TICKET_SHAPE = /^(\d{1,12})\.(inv_[a-z0-9]{24})\.([A-Za-z0-9_-]{43})$/;
  */
 const REFERRER_POLICY = "strict-origin";
 
-/** Two short fields. */
+/** Two short fields and the invite. */
 const MAX_FORM_BYTES = 8_192;
 const MAX_NAME_LENGTH = 200;
+
+/** A refused token's way off its address; the page it lands on says why. */
+const away = (to: string) =>
+  HttpServerResponse.redirect(to, { status: 303, headers: { "cache-control": "no-store" } });
+
+/** The longest wait a page at `/invite?limited=` names, whatever its address says. */
+const FAILURE_WINDOW_SECONDS = Duration.toSeconds(PasswordSignIn.failureWindow);
 
 /** A ticket as its cookie carries it. */
 interface Ticket {
@@ -244,17 +253,16 @@ export const make = Effect.gen(function* () {
 
   /**
    * The link opened: its token exchanged at once for a ticket on the way to `/invite` with no
-   * query, or the dead link's page. A token that opens nothing counts against the address, past
-   * whose limit it is refused as too many attempts; one that opens an invite spends nothing.
+   * query, or sent to the dead link's page. A token that opens nothing counts against the
+   * address, past whose limit it is sent to the page saying when to try again; one that opens an
+   * invite spends nothing.
    */
   const exchange = Effect.fnUntraced(function* (token: string, address: string) {
     const opened = yield* links.open(token);
+    const now = yield* Clock.currentTimeMillis;
     if (Option.isSome(opened)) {
-      const endsAt = Math.floor((yield* Clock.currentTimeMillis) / 1_000) + TICKET_SECONDS;
-      return HttpServerResponse.redirect(InviteLinks.path, {
-        status: 303,
-        headers: { "cache-control": "no-store" }
-      }).pipe(
+      const endsAt = Math.floor(now / 1_000) + TICKET_SECONDS;
+      return away(InviteLinks.path).pipe(
         HttpServerResponse.setCookieUnsafe(TICKET_COOKIE, yield* ticketFor(opened.value, endsAt), {
           ...cookieOptions,
           maxAge: Duration.seconds(TICKET_SECONDS)
@@ -269,27 +277,55 @@ export const make = Effect.gen(function* () {
     if (taken.allowed)
       return yield* Effect.as(
         WideEvents.enrich({ code: "invite_link_refused" }),
-        dead(yield* company, 404)
+        away(`${InviteLinks.path}?refused`)
       );
+    yield* WideEvents.enrich({ code: "rate_limited", limitId: "auth.signIn.failures.perAddress" });
+    const until = Math.ceil(now / 1_000) + taken.retryAfterSeconds;
+    return away(`${InviteLinks.path}?limited=${until}`);
+  });
+
+  /**
+   * The page a token past the limit is sent to while the limit lasts, or nothing once it ended.
+   * `until` is the second it ends, from the address, so the wait it names is never longer than
+   * the limit's window.
+   */
+  const limitedPage = Effect.fnUntraced(function* (until: string | null) {
+    if (until === null || !/^\d{1,12}$/.test(until)) return undefined;
+    const left = Number(until) - Math.floor((yield* Clock.currentTimeMillis) / 1_000);
+    if (left <= 0) return undefined;
     const limited = new PasswordSignIn.SignInLimited({
       limitId: "auth.signIn.failures.perAddress",
-      retryAfterSeconds: taken.retryAfterSeconds
+      retryAfterSeconds: Math.min(left, FAILURE_WINDOW_SECONDS)
     });
-    yield* WideEvents.enrich({ code: "rate_limited", limitId: limited.limitId });
     return dead(yield* company, 429, limited.message).pipe(
       HttpServerResponse.setHeader("retry-after", String(limited.retryAfterSeconds))
     );
   });
 
   /**
-   * `GET /invite`: with a token, the link opened. Without one, a live ticket opens the form; one
-   * that ran out, or none, says to open the link again; one whose link stopped working gets the
-   * dead link's page.
+   * `GET /invite`: with a token, the link opened, which always answers 303; when the database
+   * fails, to `/invite`, whose own answer then says so or asks for the link again. Without one,
+   * where a refused token was sent says why; otherwise a live ticket opens the form, one that ran
+   * out, or none, says to open the link again, and one whose link stopped working gets the dead
+   * link's page.
    */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const token = new URL(request.url, "http://invite.invalid").searchParams.get("token");
-    if (token !== null) return yield* exchange(token, addressOf(request));
+    const params = new URL(request.url, "http://invite.invalid").searchParams;
+    const token = params.get("token");
+    if (token !== null)
+      return yield* exchange(token, addressOf(request)).pipe(
+        Effect.catchTags({
+          SqlError: () =>
+            Effect.as(
+              WideEvents.enrich({ outcome: "failure", code: "database_unavailable" }),
+              away(InviteLinks.path)
+            )
+        })
+      );
+    if (params.has("refused")) return dead(yield* company, 404);
+    const limited = yield* limitedPage(params.get("limited"));
+    if (limited !== undefined) return limited;
     const ticket = ticketOf(request);
     if (ticket === undefined) return reopen();
     const opened = yield* opens(ticket);

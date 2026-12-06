@@ -183,6 +183,19 @@ const makeLink = (cookie: string, email: string, role: "member" | "admin" = "mem
     return { made, link, token, path: `${new URL(link).pathname}${new URL(link).search}` };
   });
 
+/**
+ * A link opened as a browser follows it: the token's own answer is never a page but a 303 to an
+ * address without it, and this is the page there.
+ */
+const follow = (path: string) =>
+  Effect.gen(function* () {
+    const opened = yield* send(path);
+    assert.strictEqual(opened.status, 303, path);
+    const location = opened.location ?? assert.fail("No address to follow");
+    assert.notInclude(location, "token");
+    return yield* send(location, { headers: { cookie: opened.cookie } });
+  });
+
 /** The ticket opening a link exchanges its token for, as a `Cookie` header. */
 const ticket = (path: string) =>
   Effect.gen(function* () {
@@ -431,7 +444,7 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       const used = yield* makeLink(yield* admin, "eve@example.com");
       const usedTicket = yield* ticket(used.path);
       assert.strictEqual((yield* join(usedTicket, { name: "Eve", password })).status, 303);
-      deadPage(yield* send(used.path));
+      deadPage(yield* follow(used.path));
       deadPage(yield* send("/invite", { headers: { cookie: usedTicket } }));
       deadPage(yield* join(usedTicket, { name: "Eve", password }));
     })
@@ -445,10 +458,10 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       const { id } = yield* inviteRow("fay@example.com");
       const revoke = yield* post(`/settings/people/invites/${id}/revoke`, {}, cookie);
       assert.strictEqual(revoke.status, 303);
-      deadPage(yield* send(revoked.path));
+      deadPage(yield* follow(revoked.path));
       deadPage(yield* join(revokedTicket, { name: "Fay", password }));
       // So does a token that never was one.
-      deadPage(yield* send(`/invite?token=${"A".repeat(43)}`));
+      deadPage(yield* follow(`/invite?token=${"A".repeat(43)}`));
     })
   );
 
@@ -496,6 +509,20 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
     })
   );
 
+  it.effect("sends a link off its token's address when the database fails", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { path } = yield* makeLink(yield* admin, "max@example.com");
+      const opened = yield* Effect.acquireUseRelease(
+        sql`ALTER TABLE invites RENAME TO invites_away`,
+        () => send(path),
+        () => sql`ALTER TABLE invites_away RENAME TO invites`.pipe(Effect.orDie)
+      );
+      assert.deepStrictEqual([opened.status, opened.location], [303, "/invite"]);
+      assert.deepStrictEqual(opened.setCookies, []);
+    })
+  );
+
   it.effect("refuses an expired invite's link, which People shows as expired", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -513,7 +540,7 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       const now = yield* Clock.currentTimeMillis;
       yield* sql`UPDATE invites SET expires_at = to_timestamp(${now / 1_000})
         WHERE email = 'gus@example.com'`;
-      deadPage(yield* send(expired.path));
+      deadPage(yield* follow(expired.path));
       deadPage(yield* join(live, { name: "Gus", password }));
       const people = yield* load("/settings/people?show=invited", cookie);
       assert.match(
@@ -557,7 +584,7 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       const newest = /data-copy="([^"]+)"/.exec(again.body)?.[1] ?? assert.fail("No new link");
       tokens.push(new URL(newest).searchParams.get("token") ?? "");
       for (const answer of [
-        yield* send(path),
+        yield* follow(path),
         yield* send("/invite", { headers: { cookie: replacedTicket } }),
         yield* join(replacedTicket, { name: "Gus", password })
       ])
@@ -669,12 +696,25 @@ it.layer(
         assert.strictEqual(answer.status, 303);
         assert.include((answer.setCookies[0] ?? "").split("; "), "Secure");
       }
-      for (const wrong of ["one", "two"])
-        assert.strictEqual((yield* send(`/invite?token=${wrong}`)).status, 404);
+      for (const wrong of ["one", "two"]) {
+        const refused = yield* send(`/invite?token=${wrong}`);
+        assert.deepStrictEqual([refused.status, refused.location], [303, "/invite?refused"]);
+        deadPage(yield* send("/invite?refused"));
+      }
+      // Past the limit, a wrong token goes to a page saying when to try again, until then.
       const limited = yield* send(`/invite?token=${"B".repeat(43)}`);
-      assert.strictEqual(limited.status, 429);
-      assert.include(limited.body, "Too many attempts. Try again in 15 minutes.");
-      assert.isNotNull(limited.retryAfter);
+      assert.strictEqual(limited.status, 303);
+      const location = limited.location ?? "";
+      assert.match(location, /^\/invite\?limited=\d+$/);
+      const page = yield* send(location);
+      assert.strictEqual(page.status, 429);
+      assert.include(page.body, "Too many attempts. Try again in 15 minutes.");
+      assert.strictEqual(page.retryAfter, "900");
+      // An address saying the limit lasts longer names no more than the limit's window.
+      const later = Number(location.split("=")[1]) + 3_600;
+      assert.strictEqual((yield* send(`/invite?limited=${later}`)).retryAfter, "900");
+      yield* TestClock.adjust("15 minutes");
+      reopenPage(yield* send(location));
       // Past the limit, the working link is still exchanged for a ticket.
       assert.strictEqual((yield* send(path)).status, 303);
     })
