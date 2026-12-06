@@ -717,7 +717,7 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
   );
 
   it.effect(
-    "acts on the link its row showed: Make waiting on reset-password's link, Revoke after it",
+    "acts on the link its row showed: Make and Revoke each waiting on reset-password's link",
     () =>
       Effect.gen(function* () {
         const cookie = yield* admin;
@@ -736,11 +736,13 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
           [303, "/settings/people"]
         );
         assert.strictEqual((yield* resetRow(sky.id))?.hash, sha256(tokenOf(printed.value)));
-        // Revoke from a row drawn before the command made another leaves the newer one working.
+        // Revoke from a row drawn before the command made another waits for the person while the
+        // command makes it, then leaves the newer one working.
         const shown = shownOn((yield* load("/settings/people", cookie)).body, sky.id, true);
         assert.strictEqual(shown, String((yield* resetRow(sky.id))?.expires));
-        const newer = tokenOf(yield* resets.createFor("sky@example.com"));
-        const stale = yield* revokeReset(cookie, sky.id, shown);
+        const replacing = yield* hold(resets.createFor("sky@example.com"));
+        const stale = yield* sentWhileHeld(revokeReset(cookie, sky.id, shown), replacing.release);
+        const newer = tokenOf(replacing.value);
         assert.deepStrictEqual([stale.status, stale.location], [303, "/settings/people"]);
         const receipt = yield* load("/settings/people", `${cookie}; ${stale.cookie}`);
         assert.include(receipt.body, "A new reset link was already made for Sky");
