@@ -61,7 +61,8 @@ export class DatabaseUnavailable extends Schema.TaggedError<DatabaseUnavailable>
  * Postgres refused the login DATABASE_URL gives, which waiting never changes: a password it
  * doesn't hold, a user that doesn't exist, which Postgres tells a client the same way (28P01), or
  * a user that may not connect to the database (42501). On the compose file's Postgres a user that
- * doesn't exist is a volume made before Patchy's logins, which nothing moves onto them.
+ * doesn't exist is a volume made before Patchy's logins, which nothing moves onto them, and one
+ * with no password a volume whose first start stopped before it gave the platform login its own.
  */
 export class DatabaseLoginRefused extends Schema.TaggedError<DatabaseLoginRefused>()(
   "DatabaseLoginRefused",
@@ -71,7 +72,7 @@ export class DatabaseLoginRefused extends Schema.TaggedError<DatabaseLoginRefuse
     if (this.code === "42501")
       return "Postgres at DATABASE_URL let its user sign in but not connect to its database (42501): grant the user CONNECT on it, or name a database it may use.";
     const code = this.code === undefined ? "" : ` (${this.code})`;
-    return `Postgres at DATABASE_URL refused its login${code}: the user doesn't exist there, or its password is wrong. The compose file's Postgres makes Patchy's logins once, on a new volume, with the PATCHY_DB_PASSWORD then in .env: if that has changed, put it back. A volume from before Patchy had logins holds none: start from a new volume; no released image ever made one, so there is nothing to carry over. On a Postgres of your own, docs/OPERATIONS.md › Postgres roles makes them.`;
+    return `Postgres at DATABASE_URL refused its login${code}: the user doesn't exist there, or its password is wrong. The compose file's Postgres makes Patchy's logins once, on a new volume, with the PATCHY_DB_PASSWORD then in .env: if that has changed, put it back. A volume whose first start stopped part-way leaves this login without a password, and one from before Patchy had logins holds none: start from a new volume; the server never signed in to the first, and no released image ever made the second, so there is nothing to carry over. docs/OPERATIONS.md › Postgres roles shows how to tell which, and makes the logins on a Postgres of your own.`;
   }
 }
 

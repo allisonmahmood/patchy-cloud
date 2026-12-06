@@ -168,15 +168,17 @@ inline configs as its superuser over its socket, before it listens on the networ
 The first is `self-hosted/roles.sql` as written, a test holding the two the same: the
 logins, and the empty platform database owned by the platform login with PUBLIC's
 access revoked. The second gives each login the generated `PATCHY_DB_PASSWORD` with
-psql's `\password`, so Postgres receives only a SCRAM verifier. Nothing holds the
-superuser after that start. Making roles belongs to the database's own start, not a
-platform migration, which runs as the platform login and could not make them, and not
-a service that signs in as the superuser at every start, which would put a superuser
-session beside data the platform login controls.
+psql's `\password`, so Postgres receives only a SCRAM verifier, the platform login
+last: the image never reruns a first start, so one cut off part-way must leave the
+server's own login refused rather than an instance that starts and fails its first
+publish. Nothing holds the superuser after that start. Making roles belongs to the
+database's own start, not a platform migration, which runs as the platform login and
+could not make them, and not a service that signs in as the superuser at every start,
+which would put a superuser session beside data the platform login controls.
 
 Nothing carries over a volume made before the logins: no released image ever made one.
-On such a volume the server's login is refused, and start-up says to begin from a new
-volume.
+On such a volume, or one whose first start was cut off, the server's login is refused,
+and start-up says to begin from a new volume.
 
 The bundled logins share one generated password, and the superuser has another. The
 server holds all three logins, so a password each keeps nothing from whoever has one;

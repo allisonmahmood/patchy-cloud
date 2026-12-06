@@ -2284,7 +2284,8 @@ for. The compose file puts two inline configs there. `patchy-roles` is
 `self-hosted/roles.sql` as written (`scripts/selfHostedCompose.test.ts` holds the two
 the same): the three logins and the empty platform database, owned by
 `patchy_platform`, with PUBLIC's access revoked. `patchy-passwords` then gives each
-login `PATCHY_DB_PASSWORD` with psql's `\password`. Later starts run neither, and
+login `PATCHY_DB_PASSWORD` with psql's `\password`, `patchy_platform` last. Later starts
+run neither, whatever the first did, and
 nothing in the compose file signs in as the superuser after the first: the server is
 given only the three logins, and the health check probes as `patchy_platform` on the
 platform database.
@@ -2319,6 +2320,23 @@ the same message. `docker compose down --volumes` removes both of the compose fi
 volumes, and the next `docker compose up -d` makes them anew. The same refusal follows a change to
 `PATCHY_DB_PASSWORD` in `.env` alone, as only Postgres's first start reads it: put it
 back, or change the password as below.
+
+**A first start cut off part-way**, by a stop, a crash or a refusal of its own,
+isn't run again: the image runs its first-start files only on an empty data directory,
+and the next start finds one there. `patchy_platform` gets its password last, so such a
+volume leaves the server's own login without one, and the server stops at start with
+`DatabaseLoginRefused` as above, rather than starting and failing its first tier 2
+publish. To tell which it is, list the logins that have a password:
+
+```sh
+docker compose exec postgres psql -U postgres -AtX -c "SELECT rolname FROM pg_authid WHERE rolname LIKE 'patchy%' AND rolpassword IS NOT NULL"
+```
+
+All three means the logins are whole and `.env` holds another password. Without
+`patchy_platform`, the first start never finished, or the volume is from before the
+logins, and no server has signed in to it: start from new volumes, as above. The
+Postgres container's log of that start, `docker compose logs postgres`, says what
+stopped it, unless the container has been recreated since.
 
 **Changing a password.** Set the logins' new password in Postgres first, the same value
 on each, as the superuser over the container's socket:
