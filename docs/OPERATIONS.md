@@ -2220,13 +2220,13 @@ minutes. The compose file passes it through only when `.env` sets it: left out, 
 server believes no `X-Forwarded-For`, as without a proxy; set but empty, it refuses
 to start, naming the setting.
 
-A proxy in front must not log the query of `/setup` and `/invite` requests: each
-opening of the [setup link](#first-run-setup) carries the first-run code there, and
-each opening of an [invite link](#invite-links) its token. With nginx, the access
-log can take `$uri`, which has no query, in place of `$request` or `$request_uri`.
-That covers the access log only: nginx's error log records the request line when an
-upstream fails or times out, so keep it where only the person who runs the instance
-reads it.
+A proxy in front must not log the query of `/setup`, `/invite` and `/reset`
+requests: each opening of the [setup link](#first-run-setup) carries the first-run
+code there, and each opening of an [invite link](#invite-links) or a
+[reset link](#passwords) its token. With nginx, the access log can take `$uri`,
+which has no query, in place of `$request` or `$request_uri`. That covers the access
+log only: nginx's error log records the request line when an upstream fails or times
+out, so keep it where only the person who runs the instance reads it.
 
 ```nginx
 log_format patchy '$remote_addr [$time_local] "$request_method $uri" $status';
@@ -2285,7 +2285,10 @@ deactivating a person deletes all of theirs. A deactivated person's right passwo
 makes no session and answers that their account is deactivated: the session
 better-auth makes is checked under the person's row lock, the one deactivation holds
 while it deletes their sessions, and deleted if they are deactivated, whichever
-commits first. A wrong email and a wrong password get the same answer; past
+commits first. It is checked under the password's row lock too, the one a
+[change or a reset](#passwords) holds while it replaces the password and deletes
+sessions, and deleted, the sign-in refused as a wrong password, if the password
+better-auth checked was replaced since. A wrong email and a wrong password get the same answer; past
 `auth.signIn.failures.perAccount` failures for an email or
 `auth.signIn.failures.perAddress` from an address in 15 minutes
 ([limits](limits.md)), sign-in is refused before the password is checked, answering
@@ -2294,9 +2297,11 @@ checked and is given back unless the email and password didn't match, so attempt
 sent together can't pass a limit. An email or password that couldn't be an
 account's counts as a wrong one, and so does an attempt whose request goes away
 before it is answered. The page's title names the instance's company, "Sign in to
-Acme Tools". Nothing on it makes an account: [first-run setup](#first-run-setup)
-makes the first, and [invite links](#invite-links) make the rest, under the rules
-sign-in holds people to. An email, trimmed
+Acme Tools", and its **Forgot password?** opens a page saying to ask an admin of
+the company for a [reset link](#passwords). Nothing on it makes an account:
+[first-run setup](#first-run-setup) makes the first, and
+[invite links](#invite-links) make the rest, under the rules sign-in holds people
+to. An email, trimmed
 and lower-cased, is at most 254 characters and passes the pattern better-auth's
 sign-in checks: a local part of ASCII letters, digits and `_'+-` in dot-separated
 parts, and a domain of dot-separated labels ending in a top-level name of two
@@ -2330,8 +2335,10 @@ which gives nothing a path or query. A proxy in front must not log the link's qu
 ([its settings](#its-settings)); the code is useless once setup succeeds.
 Inside the server the code is written in the start-up line and nowhere else:
 request events name a route, never its URL; Effect's own request log is off and its
-errors name only a path; and no entrypoint installs a tracer that exports spans,
-which would carry the query.
+errors name only a path; and no entrypoint installs a tracer that exports spans.
+Were one installed, a request span's URL would carry the query with `code`, and the
+`token` of an invite or reset link, redacted: the self-hosted sign-in adds both to
+the names Effect redacts.
 
 Before setup (`apps/server/src/FirstRun.ts`), only what setup needs and what is
 harmless and public answers, and nothing else writes anything. Each is an exact
@@ -2354,7 +2361,14 @@ yet." }` on `/api/*`, and `{ "error": "not_set_up", "error_description": … }` 
   `/mcp`, `/oauth/*` and `/.well-known/*`. A device login can't be started.
 - While the server can't tell whether the company exists, because the database
   doesn't answer, everything but the health routes answers 503, in the same shapes;
-  a page shows Patchy is unavailable.
+  a page shows Patchy is unavailable. One kind of request is still answered by its
+  own page then: a read of `/setup` with a `code` parameter, or of `/invite` or
+  `/reset` with a `token` parameter, whatever the parameter holds. That page answers
+  303 to itself without the parameter and ends that link's ticket: to
+  `?unavailable`, as `/reset?unavailable` for a reset link, or as it would with the
+  database up, to `?refused` for a token that could never be one and `?limited`
+  past the limit on wrong tokens. So the unavailable page is never drawn at an
+  address that holds a code or token.
 
 Patchy Cloud and development hold many companies and have no such gate.
 
@@ -2425,7 +2439,8 @@ shown at an address that holds a token and a refused link never lands on an earl
 invite's form. A proxy in front must not log the link's query
 ([its settings](#its-settings)). Inside the server the token is written nowhere:
 request events name a route, never its URL; Effect's own request log is off and its
-errors name only a path.
+errors name only a path; and a tracer, were one installed, would record `token`
+redacted, as [setup's](#first-run-setup) `code` is.
 
 With the ticket, the page names the company and who invited the person, shows the
 invite's email, which can't be changed, and its role, and takes their name and a
@@ -2444,6 +2459,102 @@ minutes, on a count of their own under `auth.signIn.failures.perAddress`
 ([limits](limits.md)); past it they are sent to a page answering 429 with
 `Retry-After`, which says when to try again. A link that works always opens and
 spends nothing.
+
+### Passwords
+
+**Changing your own.** The account menu's **Change password** opens `/password`, a
+page of its own: the current password, then the new one twice, so a typo can't lock
+anyone out. A new password that doesn't match its repeat, or that
+[sign-in's](#signing-in) rule refuses, is refused before the current one is
+checked. A wrong current password counts as a wrong password at sign-in does, under
+the same limits, `auth.signIn.failures.perAccount` and `perAddress`
+([limits](limits.md)), but per account and per address on counts of its own, so
+failed sign-ins for someone's email never stop them changing their password; past
+either the page answers 429 with `Retry-After` and checks nothing, and a right one
+gives its count back. One transaction locks the
+person, as deactivation and a reset do, and changes nothing if they were deactivated
+or the session they changed it from ended meanwhile; then it checks the current
+password under the account's row lock, sets the new one and deletes every other
+browser session the person has, keeping the one they changed it from; Home then says
+"Changed your password and signed you out of other browsers".
+
+**Reset links.** An instance sends no email, so someone who lost their password
+asks an admin for a reset link, as sign-in's **Forgot password?** page says. On
+People, a person's menu has **Make reset link…**, which shows the link once, in a
+dialog, selectable whole with a Copy button, as an invite link is. It works once,
+for 24 hours. While it works the person's row says "Reset link out until …", in
+UTC, and the menu's **Revoke reset link** ends it. Making another ends the earlier
+one, and the dialog says so. A reload of the page showing the link loads People,
+with the link not shown again. The form carries the expiry of the link its row was
+drawn with, or none, so a repeat of it, such as a reload in a browser without
+script, makes no other and leaves that one working, as does a form drawn before
+another admin or the [command](#a-locked-out-sole-admin) made one. **Revoke reset
+link** carries the expiry too, and ends only the link its row showed: one made since
+keeps working, and the receipt says a new one was made.
+
+```text
+http://127.0.0.1:8470/reset?token=…
+```
+
+The token is 32 random bytes in base64url. `reset_links` keeps only its SHA-256,
+one row per person, and nothing reads the token back. An admin makes one for any
+active person but themselves, other admins included: they change their own with
+**Change password**, which asks for the current one, so a session left open can't
+set a new password without it. Their own row still revokes a link the
+[command](#a-locked-out-sole-admin) made for them. A deactivated person gets none:
+deactivation deletes their link, as it deletes their sessions, and reactivation
+revives neither. Making and revoking are checked under the admin's company lock and
+the person's row lock, which deactivation and the command take too, and read the
+person's link once that lock is held (`packages/companies/src/ResetLinks.ts`).
+
+Opening the link exchanges its token as an invite link's is: `/reset` sets a ticket
+cookie and answers 303 to `/reset` with no query. The ticket is `HttpOnly`,
+`SameSite=Lax` and `Path=/reset`, `Secure` on an HTTPS origin, and lasts 15 minutes,
+a MAC under `PATCHY_SESSION_SECRET` over the person and the token's hash, so it ends
+with the link. The reset pages send `Referrer-Policy: strict-origin`, and every other
+answer to a token is a 303 too, to `/reset?refused`, to `/reset?limited` or to
+`/reset?unavailable` when the database fails, each ending any ticket the browser
+held, so a refused link never lands on an earlier link's form. Each form carries the
+SHA-256 of the ticket it was shown with, which resets nothing without the ticket, so
+after a second reset link opened in the same browser, even one for the same person,
+the first's form asks for its link to be opened again. The page shows the person's email and takes one new password,
+under sign-in's rule. One transaction locks the person and their link, checks the
+ticket against the link and its own end, sets the password, deletes every browser
+session the person has and deletes the link (`apps/server/src/ResetPage.ts`). A failure
+midway changes none of them, and the link still works. Then they land on Sign in:
+nothing signs them in. A link that was used, replaced or revoked, that expired, or
+whose person was deactivated shows one page, "This reset link doesn’t work"; wrong
+tokens count against their address for 15 minutes, on a count of their own under
+`auth.signIn.failures.perAddress`, and a link that works always opens.
+
+**What they end.** A change and a reset end the person's browser sessions only. Their
+CLI logins and agent connections keep working: the person ends those on
+**Your agents**, one at a time or with **Disconnect everything**, and an admin ends
+them all by deactivating the person. After a password someone else may have learned,
+do one of those as well.
+
+#### A locked-out sole admin
+
+An admin with no other admin to make them a link gets one from whoever runs the
+instance, in its container:
+
+```sh
+docker compose exec patchy bun dist/reset-password.js admin@example.com
+```
+
+It prints the link once, to that terminal and never to the server's log: the same
+kind of link People makes, for any active account with a password, ending any
+earlier one.
+
+```text
+Reset link for admin@example.com, working once until 7 Dec 2026, 10:42 UTC:
+http://127.0.0.1:8470/reset?token=…
+```
+
+An email no one has, a deactivated person's, or an account with no password here
+makes none, and the command says why and exits 1
+(`apps/server/src/ResetPassword.ts`). Patchy Cloud's image carries
+the same file and never runs it.
 
 ### Starting
 

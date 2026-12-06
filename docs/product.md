@@ -739,7 +739,10 @@ sends no email, so its invitations are links: admins invite from **Create invite
 link…** in the header, which takes one email and a role and shows the link once,
 to copy and hand over; an invite's menu holds New link… and Revoke, New link
 confirming first that the earlier link stops working; and nothing on the page says
-an email was or will be sent. Members read the same page without
+an email was or will be sent. There each active person's menu but the admin's own
+holds Make reset link…, which shows a [reset link](#signing-in) once; while one works
+the person's row says until when, in UTC, and the menu holds Revoke reset link.
+Members read the same page without
 menus, with the admins named in its header. **Guests** lists everyone at
 another company holding a grant to one of its patches now, with their company
 and each of those patches, who shared it and when, marking one the operator has
@@ -859,7 +862,7 @@ Log in once, and every patch you have access to opens when someone sends you its
 
 A person signs in with Google or a code sent to their email through Clerk's Account Portal. Either way opens the same account: Google signs in whoever has its verified email. There are no passwords. One Clerk session opens the company's patches and first-party pages, including the portal. A company link opened without a session shows the login door, whose Sign in link returns the person to that patch. Company patches use this door on tiers 1 and 2. A public patch needs no sign-in.
 
-A self-hosted instance has no Clerk. Its people sign in on its own page with an email and a password, and the instance holds their session itself ([ADR-0006](adr/ADR-0006-clerk-holds-the-browser-session.md)); their accounts come from the instance's first-run setup and its invite links, never from the sign-in page. It has none of what follows here, which is Clerk's: no waitlist, beta links or demo link, and its `/llms.txt` names no waitlist. Nor has it Patchy Cloud's terms, which are those of the service Patchy runs: no one there is asked to accept them, and no acceptance is recorded.
+A self-hosted instance has no Clerk. Its people sign in on its own page with an email and a password, and the instance holds their session itself ([ADR-0006](adr/ADR-0006-clerk-holds-the-browser-session.md)); their accounts come from the instance's first-run setup and its invite links, never from the sign-in page. A signed-in person changes their own password from the account menu's **Change password**, a page of its own taking the current password and the new one twice; it signs them out of their other browsers and keeps the session they changed it from. The instance sends no email, so someone who lost their password asks an admin, as the sign-in page's **Forgot password?** says: an admin makes them a **reset link** on People, shown once, which works once for 24 hours, until it is revoked, replaced by another, or its person is deactivated. Using it sets a new password, signs the person out of every browser in the same step and sends them to sign in. Neither a change nor a reset ends the person's CLI logins or agent connections: they end those on **Your agents**, and an admin ends them all by deactivating the person. An admin changes their own password instead of resetting it; when the only admin is locked out, whoever runs the instance prints them a reset link with a command in its container ([operations](./OPERATIONS.md#passwords)). It has none of what follows here, which is Clerk's: no waitlist, beta links or demo link, and its `/llms.txt` names no waitlist. Nor has it Patchy Cloud's terms, which are those of the service Patchy runs: no one there is asked to accept them, and no acceptance is recorded.
 
 During the private beta, Clerk creates a new account only from an invitation's link: a company's invitation, a beta link's, or an approval from the waitlist. The login door says so and offers **Join the waitlist** under Sign in.
 

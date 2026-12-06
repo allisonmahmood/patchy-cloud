@@ -15,7 +15,10 @@
  * methods, never a prefix.
  *
  * The health routes are decided first, without the database. When the gate can't tell whether
- * the company exists, everything else is answered 503, never let through.
+ * the company exists, everything else is answered 503, never let through, but for a link's own
+ * page opened with its secret (`links`). That page answers it as it always does: it moves off the
+ * secret's address and ends any earlier ticket before it draws anything, where the gate's 503
+ * would be drawn at the address that holds the secret.
  *
  * The page itself is the self-hosted entrypoint's (`SetupPage.ts`), which alone loads
  * better-auth; this gate is all Patchy Cloud and development build, and they pass straight
@@ -27,7 +30,7 @@ import * as FindMyWay from "effect/http/FindMyWay";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { unavailableDoor } from "@patchy/auth";
-import { Companies } from "@patchy/companies";
+import { Companies, InviteLinks, ResetLinks } from "@patchy/companies";
 import { copyScriptPath, Deployment, fontUrl, servedFonts, uiScriptPath } from "@patchy/core";
 import { SdkApi } from "@patchy/sdk";
 
@@ -60,6 +63,26 @@ const surfaces = FindMyWay.make<"api" | "mcp" | "oauth">();
 for (const route of ["/api", "/api/*"] as const) surfaces.all(route, "api");
 for (const route of ["/mcp", "/mcp/*"] as const) surfaces.all(route, "mcp");
 for (const route of ["/oauth/*", "/.well-known/*"] as const) surfaces.all(route, "oauth");
+
+/**
+ * The pages a link opens, whose address holds the link's secret until the page moves off it:
+ * first-run setup's `code`, and an invite or reset link's `token`.
+ */
+const links = FindMyWay.make<"code" | "token">();
+links.on(reads, path, "code");
+for (const route of [InviteLinks.path, ResetLinks.path] as const) links.on(reads, route, "token");
+
+/**
+ * A request's query. The gate and the link pages all read it here, so they can't differ over
+ * what a request asked with; a target no address can be read from asks with nothing.
+ */
+export const queryOf = (url: string) => {
+  try {
+    return new URL(url, "http://patchy.invalid").searchParams;
+  } catch {
+    return new URLSearchParams();
+  }
+};
 
 const notSetUp = "This Patchy isn't set up yet.";
 
@@ -126,6 +149,12 @@ export const gate = Effect.gen(function* () {
       if (passing === "always") return yield* app;
       const state = yield* isSetUp;
       if (state === true || (state === false && passing === "before setup")) return yield* app;
+      // A link opened with its secret while the gate can't tell is its own page's to answer, which
+      // moves off the secret's address and ends any earlier ticket before it draws a page. The
+      // query is read by the function that page reads it by.
+      const secret =
+        state === "unknown" ? links.find(request.method, request.url)?.handler : undefined;
+      if (secret !== undefined && queryOf(request.url).has(secret)) return yield* app;
       return refusal(
         surfaces.find(request.method, request.url)?.handler ?? "page",
         state === "unknown"

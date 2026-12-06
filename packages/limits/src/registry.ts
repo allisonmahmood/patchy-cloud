@@ -2110,7 +2110,7 @@ export const registry = {
     unit: "attempts/15 minutes",
     scope: "viewer",
     measure:
-      "Failed email and password sign-ins on a self-hosted instance per email address per host replica, whether or not it has an account. Each attempt is counted before its password is checked and given back unless the email and password didn't match, so overlapping attempts can't pass it together; past it every sign-in for that email is refused until its 15 minutes end, before the password is checked",
+      "Failed email and password sign-ins on a self-hosted instance per email address per host replica, whether or not it has an account. Each attempt is counted before its password is checked and given back unless the email and password didn't match, so overlapping attempts can't pass it together; past it every sign-in for that email is refused until its 15 minutes end, before the password is checked. Wrong current passwords given to change it at `/password` count per account, on a count of their own under this limit, and past it the change is refused the same way; failed sign-ins never refuse a change",
     refusal: "rate_limited",
     overridable: false
   },
@@ -2120,7 +2120,7 @@ export const registry = {
     unit: "attempts/15 minutes",
     scope: "host",
     measure:
-      "Failed email and password sign-ins on a self-hosted instance per source address per host replica, counted as for an email. Behind a proxy the address is the proxy's unless `PATCHY_TRUST_PROXY` names it; past it every sign-in from that address is refused until its 15 minutes end, before the password is checked. Wrong first-run codes at `/setup`, and invite link tokens at `/invite` that open no pending invite, count against the address the same way, each on a count of their own; the right code and a working link are checked first, never count and always pass",
+      "Failed email and password sign-ins on a self-hosted instance per source address per host replica, counted as for an email. Behind a proxy the address is the proxy's unless `PATCHY_TRUST_PROXY` names it; past it every sign-in from that address is refused until its 15 minutes end, before the password is checked. Wrong current passwords at `/password` count against the address on a count of their own. Wrong first-run codes at `/setup`, invite link tokens at `/invite` that open no pending invite, and reset link tokens at `/reset` that open no working reset link, count against the address the same way, each on a count of their own; the right code and a working link are checked first, never count and always pass",
     refusal: "rate_limited",
     overridable: false
   },

@@ -9,17 +9,28 @@
  * Only the self-hosted entrypoint imports this module, by its own subpath, so Patchy Cloud never
  * loads better-auth. A person's `users.clerk_user_id` is their `auth_users.id`.
  *
- * - `layer` is the `Session` the server reads people by, `PasswordSignIn`, which makes accounts
- *   and signs people in, and the `/sign-in` page as the session's pages, titled with the
- *   instance's one company. Accounts come only from first-run setup and invite links; nothing
- *   here offers one.
+ * - `layer` is the `Session` the server reads people by, `PasswordSignIn`, which makes accounts,
+ *   signs people in and sets their passwords, and the session's pages: `/sign-in`, titled with the
+ *   instance's one company, its Forgot password? page, which says to ask an admin for a reset link,
+ *   and `/password`, where a signed-in person changes their own. Accounts come only from first-run
+ *   setup and invite links; nothing here offers one.
  * - Wrong passwords are limited by Patchy, per email and per address, since calling better-auth's
  *   API goes around its own HTTP limiter. Each attempt is counted before it is checked and given
  *   back unless its email and password didn't match, so overlapping attempts can't pass a limit.
+ *   A wrong current password on `/password` counts the same way, under the same limits, on counts
+ *   of its own per account and per address, so failed sign-ins for someone's email never stop
+ *   them changing their password.
+ * - Changing a password ends the person's other browser sessions and keeps the one they changed
+ *   it from, under the person's row lock, and writes nothing once they are deactivated or that
+ *   session has ended; setting one from a reset link (`setPassword`) ends every browser session,
+ *   in the transaction that uses the link. Neither ends a CLI login or an agent connection: the
+ *   person ends those on Your agents, and deactivation ends them all.
  * - One email rule and one password length (core's `isAccountEmail`, `passwordLength`) hold where
  *   accounts are made and where people sign in, so every account made is one that can sign in.
- * - A new session is settled under the person's row lock, the one deactivation takes: a
- *   deactivated person keeps none, whichever commits first.
+ * - A new session is settled under the person's row lock, the one deactivation takes, and the
+ *   password's row lock, the one a change and a reset take to replace it: a deactivated person
+ *   keeps none, and neither does a sign-in with a password replaced since it was checked,
+ *   whichever commits first.
  * - better-auth's failures other than a wrong email or password are logged as Patchy's typed
  *   errors, without the row values Postgres quotes in them, such as a session's token.
  * - The session secret signs the session cookie: `PATCHY_SESSION_SECRET`, which the self-hosted
@@ -47,6 +58,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { capBody } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
+import { Users } from "@patchy/companies";
 import {
   button,
   Cryptography,
@@ -54,13 +66,22 @@ import {
   input,
   InvalidEmail,
   isAccountEmail,
+  linkButton,
   refusalNotice,
   secretInput
 } from "@patchy/core";
 import { DeploymentConfig, Limits } from "@patchy/limits";
+import * as Receipt from "./Receipt.js";
 import * as RequireSession from "./RequireSession.js";
 import * as Session from "./Session.js";
-import { deactivatedDoor, doorResponse, returnPath, unavailableDoor, withCookies } from "./page.js";
+import {
+  accountFoot,
+  deactivatedDoor,
+  doorResponse,
+  returnPath,
+  unavailableDoor,
+  withCookies
+} from "./page.js";
 
 /** The email and password don't match an account; a wrong email and a wrong password alike. */
 export class SignInRefused extends Schema.TaggedError<SignInRefused>()("SignInRefused", {}) {
@@ -90,6 +111,36 @@ export class SignInDeactivated extends Schema.TaggedError<SignInDeactivated>()(
 ) {
   override get message() {
     return `Your account at ${this.company} is deactivated. Ask an admin to reactivate it.`;
+  }
+}
+
+/** The current password given to change it isn't the account's. */
+export class WrongCurrentPassword extends Schema.TaggedError<WrongCurrentPassword>()(
+  "WrongCurrentPassword",
+  {}
+) {
+  override get message() {
+    return "That isn’t your current password.";
+  }
+}
+
+/** The person was deactivated after their change was let in, before it was written. */
+export class ChangeDeactivated extends Schema.TaggedError<ChangeDeactivated>()(
+  "ChangeDeactivated",
+  {}
+) {
+  override get message() {
+    return "The account was deactivated before its password changed.";
+  }
+}
+
+/** The session a change was made from ended after it was let in, before it was written. */
+export class ChangeSessionEnded extends Schema.TaggedError<ChangeSessionEnded>()(
+  "ChangeSessionEnded",
+  {}
+) {
+  override get message() {
+    return "The session ended before the password changed.";
   }
 }
 
@@ -136,6 +187,13 @@ export const settings = Config.schema(SessionSecret, "PATCHY_SESSION_SECRET");
  * codes against an address for as long.
  */
 export const failureWindow = Duration.minutes(15);
+
+/**
+ * Where a signed-in person changes their own password, and where sign-in's Forgot password? opens:
+ * one segment each, since two would be a company's patch address.
+ */
+const CHANGE_PATH = "/password";
+const FORGOT_PATH = "/forgot-password";
 
 /** A password's length in UTF-16 units, as better-auth counts it; better-auth is given the same. */
 const passwordLength = { minimum: 8, maximum: 128 } as const;
@@ -368,6 +426,38 @@ export class PasswordSignIn extends Context.Service<
       ReadonlyArray<string>,
       SignInRefused | SignInLimited | SignInDeactivated | PasswordSignInFailed
     >;
+    /**
+     * Sets the account's password and ends every session it has, on the caller's SQL client: the
+     * reset page calls it inside the transaction that uses the reset link, so the password, the
+     * sessions and the link change together or not at all. The password must pass sign-in's rule.
+     */
+    readonly setPassword: (input: {
+      readonly accountId: string;
+      readonly password: Redacted.Redacted<string>;
+    }) => Effect.Effect<void, InvalidPasswordLength | SqlError>;
+    /**
+     * Changes a signed-in person's password from their current one, in one transaction that ends
+     * every other session the account has and keeps `sessionId`, the one they changed it from.
+     * It locks the person first, as deactivation, a reset and sign-in do, and writes nothing once
+     * they are deactivated or that session has ended. Wrong current passwords count as wrong
+     * passwords at sign-in do, under the same limits, against the account and `address` on counts
+     * of their own, and past either limit nothing is checked.
+     */
+    readonly changePassword: (input: {
+      readonly accountId: string;
+      readonly sessionId: string;
+      readonly current: Redacted.Redacted<string>;
+      readonly password: Redacted.Redacted<string>;
+      readonly address: string;
+    }) => Effect.Effect<
+      void,
+      | WrongCurrentPassword
+      | ChangeDeactivated
+      | ChangeSessionEnded
+      | SignInLimited
+      | InvalidPasswordLength
+      | SqlError
+    >;
   }
 >()("@patchy/auth/PasswordSignIn") {}
 
@@ -378,6 +468,7 @@ export const make = Effect.gen(function* () {
   const cryptography = yield* Cryptography.Cryptography;
   const limits = yield* Limits.Limits;
   const deployment = yield* DeploymentConfig.load;
+  const users = yield* Users.make;
   const runPromise = yield* FiberSet.makeRuntimePromise<never, unknown, SqlError>();
   const run = <A>(effect: Effect.Effect<A, SqlError>) =>
     runPromise(Effect.tapError(effect, dropQuotedValues));
@@ -431,13 +522,29 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * Settles a session better-auth just made against deactivation, under the person's row lock,
-   * which `Users.deactivate` takes before it deletes their sessions and holds until it commits.
-   * Read before a deactivation takes it, the person is active, and the deactivation's delete then
-   * sees the session; read after, they are deactivated, and the session is deleted here. An
-   * account without a person can't outlive the transaction that makes both, so it is no account.
+   * The stored hash of the password of the account with `email`, read before better-auth reads
+   * the one it checks, so `settle` can tell whether that one is still the account's.
    */
-  const settle = (accountId: string, token: string) =>
+  const storedHash = (email: string) =>
+    sql<{ readonly password: string | null }>`
+      SELECT c.password FROM auth_accounts c JOIN auth_users a ON a.id = c.user_id
+      WHERE a.email = ${email} AND c.provider_id = 'credential'`.pipe(
+      Effect.map(([found]) => found?.password ?? null),
+      Effect.tapError(dropQuotedValues),
+      Effect.mapError((cause) => new PasswordSignInFailed({ operation: "sign-in", cause }))
+    );
+
+  /**
+   * Settles a session better-auth just made, under the person's row lock, which `Users.deactivate`
+   * takes before it deletes their sessions, and then the password's, which a change and a reset
+   * take before they replace it and delete sessions; each holds its lock until it commits. Read
+   * before either commits, the person is active and `checked`, the hash read before better-auth
+   * checked the password, is still the stored one, and their delete then sees the session; read
+   * after, the session is deleted here, and the sign-in refused. A hash is salted, so a password
+   * replaced since is never the hash it was. An account without a person can't outlive the
+   * transaction that makes both, so it is no account.
+   */
+  const settle = (accountId: string, token: string, checked: string | null) =>
     sql
       .withTransaction(
         Effect.gen(function* () {
@@ -445,9 +552,13 @@ export const make = Effect.gen(function* () {
             SELECT u.deactivated_at IS NOT NULL AS deactivated, c.name AS company
             FROM users u JOIN companies c ON c.id = u.company_id
             WHERE u.clerk_user_id = ${accountId} FOR SHARE OF u`;
-          if (person === undefined || person.deactivated)
+          const [stored] = yield* sql<{ readonly password: string | null }>`
+            SELECT password FROM auth_accounts
+            WHERE user_id = ${accountId} AND provider_id = 'credential' FOR SHARE`;
+          const current = checked !== null && stored?.password === checked;
+          if (person === undefined || person.deactivated || !current)
             yield* sql`DELETE FROM auth_sessions WHERE token = ${token}`;
-          return person;
+          return { person, current };
         })
       )
       .pipe(
@@ -464,8 +575,9 @@ export const make = Effect.gen(function* () {
     // Neither could be an account's: answered as a wrong password, with nothing checked.
     if (!isAccountEmail(email) || !fitsLength(plain)) return yield* new SignInRefused();
     // A session better-auth makes is always settled, even if the request goes away meanwhile.
-    const { signedIn, person } = yield* Effect.uninterruptible(
+    const { signedIn, settled } = yield* Effect.uninterruptible(
       Effect.gen(function* () {
+        const checked = yield* storedHash(email);
         const signedIn = yield* Effect.tryPromise({
           try: () =>
             auth.api.signInEmail({ body: { email, password: plain }, returnHeaders: true }),
@@ -475,34 +587,39 @@ export const make = Effect.gen(function* () {
               : new PasswordSignInFailed({ operation: "sign-in", cause })
         });
         const { user, token } = signedIn.response;
-        return { signedIn, person: yield* settle(user.id, token) };
+        return { signedIn, settled: yield* settle(user.id, token, checked) };
       })
     );
-    if (person === undefined) return yield* new SignInRefused();
+    const { person, current } = settled;
+    // A password replaced since it was checked is no longer the account's.
+    if (person === undefined || !current) return yield* new SignInRefused();
     if (person.deactivated) return yield* new SignInDeactivated({ company: person.company });
     return signedIn.headers.getSetCookie();
   });
 
-  const signIn = Effect.fn("PasswordSignIn.signIn")(function* (attempt: {
-    readonly email: string;
-    readonly password: Redacted.Redacted<string>;
+  /**
+   * One attempt spent from an account's and an address's counts of wrong passwords, keyed by
+   * `counts`, before anything is checked, so overlapping attempts can't pass a limit together;
+   * past either limit it is refused, spending nothing. Answers with what gives the attempt back,
+   * for when it turns out not to have been a wrong password. Sign-in counts per email, a change
+   * per account, each on keys of its own under sign-in's limits.
+   */
+  const spend = Effect.fnUntraced(function* (counts: {
+    readonly account: string;
     readonly address: string;
   }) {
-    const email = normalized(attempt.email);
     const counted = [
       {
         limitId: "auth.signIn.failures.perAccount",
-        key: `sign-in-failures-account:${email}`,
+        key: counts.account,
         limit: deployment.get("auth.signIn.failures.perAccount")
       },
       {
         limitId: "auth.signIn.failures.perAddress",
-        key: `sign-in-failures-address:${attempt.address}`,
+        key: counts.address,
         limit: deployment.get("auth.signIn.failures.perAddress")
       }
     ] as const;
-    // Spent from both counts before anything is checked, so overlapping attempts can't pass a
-    // limit together; given back unless the email and password didn't match.
     const spent: Array<{ readonly key: string; readonly resetAt: number }> = [];
     const giveBack = Effect.suspend(() => Effect.forEach(spent, limits.refund, { discard: true }));
     for (const { limitId, key, limit } of counted) {
@@ -513,6 +630,20 @@ export const make = Effect.gen(function* () {
       }
       spent.push({ key, resetAt: taken.resetAt });
     }
+    return giveBack;
+  });
+
+  const signIn = Effect.fn("PasswordSignIn.signIn")(function* (attempt: {
+    readonly email: string;
+    readonly password: Redacted.Redacted<string>;
+    readonly address: string;
+  }) {
+    const email = normalized(attempt.email);
+    // Given back unless the email and password didn't match.
+    const giveBack = yield* spend({
+      account: `sign-in-failures-account:${email}`,
+      address: `sign-in-failures-address:${attempt.address}`
+    });
     return yield* check(email, attempt.password).pipe(
       Effect.tap(() => giveBack),
       Effect.tapError((error) => (error._tag === "SignInRefused" ? Effect.void : giveBack)),
@@ -522,6 +653,82 @@ export const make = Effect.gen(function* () {
           ? Effect.logError("Password sign-in failed.", Cause.fail(error))
           : Effect.void
       )
+    );
+  });
+
+  /** The account's password replaced by `hash`, on the caller's SQL client. */
+  const storePassword = Effect.fnUntraced(function* (accountId: string, hash: string) {
+    const stored = yield* sql`UPDATE auth_accounts SET password = ${hash},
+      updated_at = clock_timestamp()
+      WHERE user_id = ${accountId} AND provider_id = 'credential' RETURNING 1`;
+    // `createAccount` makes every account with its password.
+    if (stored.length === 0)
+      return yield* Effect.die(new Error("The account has no password to replace."));
+  });
+
+  const setPassword = Effect.fn("PasswordSignIn.setPassword")(function* (input: {
+    readonly accountId: string;
+    readonly password: Redacted.Redacted<string>;
+  }) {
+    const password = Redacted.value(input.password);
+    if (!fitsLength(password)) return yield* new InvalidPasswordLength(passwordLength);
+    const hash = yield* Effect.promise(() => context.password.hash(password));
+    yield* Effect.gen(function* () {
+      yield* storePassword(input.accountId, hash);
+      yield* sql`DELETE FROM auth_sessions WHERE user_id = ${input.accountId}`;
+    }).pipe(Effect.tapError(dropQuotedValues));
+  });
+
+  const changePassword = Effect.fn("PasswordSignIn.changePassword")(function* (input: {
+    readonly accountId: string;
+    readonly sessionId: string;
+    readonly current: Redacted.Redacted<string>;
+    readonly password: Redacted.Redacted<string>;
+    readonly address: string;
+  }) {
+    const password = Redacted.value(input.password);
+    if (!fitsLength(password)) return yield* new InvalidPasswordLength(passwordLength);
+    // Given back unless the current password was wrong; never sign-in's counts, which anyone can
+    // spend for someone's email.
+    const giveBack = yield* spend({
+      account: `password-change-failures-account:${input.accountId}`,
+      address: `password-change-failures-address:${input.address}`
+    });
+    const hash = yield* Effect.promise(() => context.password.hash(password));
+    const changed = Effect.gen(function* () {
+      // The person first, as deactivation, a reset and sign-in's settling lock them, so the
+      // change waits for a deactivation or a reset under way and then sees what it did.
+      const [person] = yield* sql<{ readonly deactivated: boolean }>`
+        SELECT deactivated_at IS NOT NULL AS deactivated FROM users
+        WHERE clerk_user_id = ${input.accountId} FOR NO KEY UPDATE`;
+      if (person === undefined || person.deactivated) return yield* new ChangeDeactivated();
+      // The session it was made from, held so a sign-out waits for the change, unless it went first.
+      const session = yield* sql`SELECT 1 FROM auth_sessions
+        WHERE id = ${input.sessionId} AND user_id = ${input.accountId} FOR KEY SHARE`;
+      if (session.length === 0) return yield* new ChangeSessionEnded();
+      // Checked under the account's lock, so two changes, or a change and a reset, never both
+      // pass against the same current password.
+      const [stored] = yield* sql<{ readonly password: string | null }>`
+        SELECT password FROM auth_accounts
+        WHERE user_id = ${input.accountId} AND provider_id = 'credential' FOR UPDATE`;
+      const current = Redacted.value(input.current);
+      const hashed = stored?.password ?? null;
+      // A current password no account could have is answered as a wrong one, with nothing checked.
+      const right =
+        hashed !== null &&
+        fitsLength(current) &&
+        (yield* Effect.promise(() => context.password.verify({ hash: hashed, password: current })));
+      if (!right) return yield* new WrongCurrentPassword();
+      yield* storePassword(input.accountId, hash);
+      yield* sql`DELETE FROM auth_sessions
+        WHERE user_id = ${input.accountId} AND id <> ${input.sessionId}`;
+    });
+    return yield* sql.withTransaction(changed).pipe(
+      Effect.tapError((error) =>
+        error._tag === "SqlError" ? dropQuotedValues(error) : Effect.void
+      ),
+      Effect.tap(() => giveBack),
+      Effect.tapError((error) => (error._tag === "WrongCurrentPassword" ? Effect.void : giveBack))
     );
   });
 
@@ -578,25 +785,81 @@ export const make = Effect.gen(function* () {
       `${name}=; Path=${attributes.path ?? "/"}; HttpOnly; SameSite=Lax${attributes.secure === true ? "; Secure" : ""}; Max-Age=0`
   );
 
-  const passwords = PasswordSignIn.of({ createAccount, signIn });
+  const passwords = PasswordSignIn.of({ createAccount, signIn, setPassword, changePassword });
   /**
-   * The sign-in page's title, naming the instance's company once it has one, as a self-hosted
-   * instance holds one, made at first-run setup. A failed read leaves it unnamed.
+   * The instance's company, once it has one, as a self-hosted instance holds one, made at first-run
+   * setup. A failed read leaves it unnamed.
    */
-  const title = sql<{ readonly name: string }>`
+  const company = sql<{ readonly name: string }>`
     SELECT name FROM companies ORDER BY created_at, id LIMIT 1`.pipe(
-    Effect.map(([company]) =>
-      company === undefined ? "Sign in to Patchy" : `Sign in to ${company.name}`
-    ),
-    Effect.catchTags({ SqlError: () => Effect.succeed("Sign in to Patchy") })
+    Effect.map(([found]) => found?.name),
+    Effect.catchTags({ SqlError: () => Effect.succeed(undefined) })
   );
-  /** `/sign-in`; its form answers only from this origin. */
+  /** The sign-in page's title, naming the company. */
+  const title = Effect.map(company, (named) =>
+    named === undefined ? "Sign in to Patchy" : `Sign in to ${named}`
+  );
+  /**
+   * `app` for a signed-in person who is in the company, with who they are; a signed-out one gets
+   * the sign-in door and a deactivated one the deactivated page.
+   */
+  const asViewer = <E, R>(
+    app: (
+      viewer: RequireSession.Viewer["Service"],
+      claims: RequireSession.SignedIn["Service"]
+    ) => Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>
+  ) =>
+    RequireSession.withSession(
+      Effect.gen(function* () {
+        const claims = yield* RequireSession.SignedIn;
+        const viewer = yield* RequireSession.resolveViewer;
+        if (HttpServerResponse.isHttpServerResponse(viewer)) return viewer;
+        // An account is made in the transaction that makes its person, so it always has one.
+        if (viewer === null) return yield* Effect.die(new Error("An account has no person."));
+        return yield* app(viewer, claims);
+      }).pipe(Effect.provideService(Users.Users, users))
+    );
+  /**
+   * `/sign-in` and its Forgot password? page, and `/password`; their forms answer only from this
+   * origin.
+   */
   const pages = (router: HttpRouter.HttpRouter) =>
     Effect.gen(function* () {
       yield* router.add(
         "GET",
         "/sign-in",
         Effect.map(title, (named) => page(named, ""))
+      );
+      yield* router.add("GET", FORGOT_PATH, Effect.map(company, forgotPage));
+      // What a signed-in page answers when the session or the database fails.
+      const unavailable = {
+        SessionError: () => Effect.succeed(unavailableDoor("sign-in", { signOut: true })),
+        SqlError: () => Effect.succeed(unavailableDoor("patchy", { signOut: true }))
+      };
+      yield* router.add(
+        "GET",
+        CHANGE_PATH,
+        asViewer((viewer) => Effect.succeed(changePage(viewer.user.email))).pipe(
+          Effect.catchTags(unavailable)
+        )
+      );
+      yield* router.add(
+        "POST",
+        CHANGE_PATH,
+        RequireSession.sameOrigin(asViewer(submitChange)).pipe(
+          Effect.provideService(PasswordSignIn, passwords),
+          Effect.catchTags({
+            ...unavailable,
+            HttpServerError: () =>
+              Effect.succeed(
+                doorResponse({
+                  title: "Invalid form",
+                  body: "<p>Go back and submit the form again.</p>",
+                  status: 400
+                })
+              )
+          })
+        )
       );
       yield* router.add(
         "POST",
@@ -624,6 +887,7 @@ export const make = Effect.gen(function* () {
       clerk: undefined,
       signInUrl: (path) => new URL(`/sign-in?return=${encodeURIComponent(path)}`, publicUrl).href,
       waitlistUrl: undefined,
+      changePasswordPath: CHANGE_PATH,
       authenticate,
       isActive,
       revoke,
@@ -672,13 +936,171 @@ const page = (
       control: (aria) =>
         secretInput(aria, { name: "password", required: true, autocomplete: "current-password" })
     })}</div></form>${refused === undefined ? "" : refusalNotice(refused.message)}`,
-    actions: button("Sign in", {
+    actions: `${button("Sign in", {
       kind: "primary",
       block: true,
       form: "sign-in",
       pendingLabel: "Signing in…"
-    })
+    })}${linkButton("Forgot password?", FORGOT_PATH, { kind: "quiet", block: true })}`
   });
+
+/**
+ * Forgot password?: an instance sends no email, so an admin of `company` makes a reset link, as
+ * its title says.
+ */
+const forgotPage = (company: string | undefined) =>
+  doorResponse({
+    title:
+      company === undefined
+        ? "Ask an admin for a reset link"
+        : `Ask an admin of ${company} for a reset link`,
+    body: "",
+    actions: linkButton("Back to sign in", "/sign-in", { block: true })
+  });
+
+/** A refusal on the change page, under the field it names, or above the button when it names none. */
+interface ChangeRefused {
+  readonly field?: "current" | "password" | "confirm";
+  readonly message: string;
+  readonly status: number;
+}
+
+/**
+ * `/password`: the current password, then the new one twice, so a typo can't lock its owner out.
+ * After a refusal focus starts on why; no password is ever drawn back into the form.
+ */
+const changePage = (email: string, refused?: ChangeRefused) => {
+  const error = (name: NonNullable<ChangeRefused["field"]>) =>
+    refused?.field === name ? { error: refused.message } : {};
+  const focus = (name: NonNullable<ChangeRefused["field"]>) =>
+    refused === undefined ? name === "current" : refused.field === name;
+  return doorResponse({
+    title: "Change your password",
+    status: refused?.status ?? 200,
+    body: `<form id="password" method="post" action="${CHANGE_PATH}"><div class="fields">${field({
+      id: "current",
+      label: "Current password",
+      ...error("current"),
+      control: (aria) =>
+        secretInput(aria, {
+          name: "current",
+          required: true,
+          autocomplete: "current-password",
+          autofocus: focus("current")
+        })
+    })}${field({
+      id: "new-password",
+      label: "New password",
+      ...error("password"),
+      control: (aria) =>
+        secretInput(aria, {
+          name: "password",
+          required: true,
+          autocomplete: "new-password",
+          autofocus: focus("password")
+        })
+    })}${field({
+      id: "confirm-password",
+      label: "Confirm new password",
+      ...error("confirm"),
+      control: (aria) =>
+        secretInput(aria, {
+          name: "confirm",
+          required: true,
+          autocomplete: "new-password",
+          autofocus: focus("confirm")
+        })
+    })}</div></form>${refused !== undefined && refused.field === undefined ? refusalNotice(refused.message) : ""}`,
+    actions: `${button("Change password", {
+      kind: "primary",
+      block: true,
+      form: "password",
+      pendingLabel: "Changing…"
+    })}${linkButton("Cancel", "/", { kind: "quiet", block: true })}`,
+    foot: accountFoot(email)
+  });
+};
+
+/**
+ * `POST /password`: the new password, its repeat and the current one checked in that order, then
+ * Home with a receipt; or the page again with why not.
+ */
+const submitChange = Effect.fnUntraced(function* (
+  viewer: RequireSession.Viewer["Service"],
+  claims: RequireSession.SignedIn["Service"]
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const session = yield* Session.Session;
+  const passwords = yield* PasswordSignIn;
+  const form = yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES));
+  const sent = (name: string) => Option.getOrElse(UrlParams.getFirst(form, name), () => "");
+  const email = viewer.user.email;
+  const password = sent("password");
+  if (!fitsLength(password))
+    return changePage(email, {
+      field: "password",
+      message: new InvalidPasswordLength(passwordLength).message,
+      status: 422
+    });
+  if (sent("confirm") !== password)
+    return changePage(email, {
+      field: "confirm",
+      message: "The new passwords don’t match.",
+      status: 422
+    });
+  return yield* passwords
+    .changePassword({
+      accountId: claims.sub,
+      sessionId: claims.sid,
+      current: Redacted.make(sent("current")),
+      password: Redacted.make(password),
+      address: Option.getOrElse(request.remoteAddress, () => "")
+    })
+    .pipe(
+      Effect.map(() =>
+        Receipt.set(
+          HttpServerResponse.redirect("/", {
+            status: 303,
+            headers: { "cache-control": "private, no-store" }
+          }),
+          {
+            userId: viewer.user.id,
+            text: "Changed your password and signed you out of other browsers",
+            publicBaseUrl: session.publicBaseUrl
+          }
+        )
+      ),
+      Effect.catchTags({
+        InvalidPasswordLength: (refused) =>
+          Effect.succeed(
+            changePage(email, { field: "password", message: refused.message, status: 422 })
+          ),
+        WrongCurrentPassword: (refused) =>
+          Effect.as(
+            WideEvents.enrich({ code: "current_password_refused" }),
+            changePage(email, { field: "current", message: refused.message, status: 422 })
+          ),
+        // What the request would have been answered had it come a moment later.
+        ChangeDeactivated: () =>
+          Effect.as(
+            WideEvents.enrich({ code: "deactivated" }),
+            deactivatedDoor(viewer.company.name, accountFoot(email), session)
+          ),
+        ChangeSessionEnded: () =>
+          Effect.as(
+            WideEvents.enrich({ code: "session_ended" }),
+            RequireSession.door(session, CHANGE_PATH)
+          ),
+        SignInLimited: (limited) =>
+          Effect.as(
+            WideEvents.enrich({ code: "rate_limited", limitId: limited.limitId }),
+            changePage(email, { message: limited.message, status: 429 }).pipe(
+              HttpServerResponse.setHeader("retry-after", String(limited.retryAfterSeconds))
+            )
+          )
+      })
+    );
+});
 
 /**
  * `POST /sign-in`: the session's cookies and back to where the person was going, or the page again

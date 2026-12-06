@@ -93,11 +93,19 @@ the dashboard, a sign-out elsewhere — reaches verification within 65 seconds
 plus the next load or runtime call. On a self-hosted instance every session is
 Patchy's: signing out deletes that session's row, deactivation deletes all of the
 person's in the same transaction that revokes their machine tokens, and the next
-request or runtime call finds none, so reactivation revives none. A sign-in checks
+request or runtime call finds none, so reactivation revives none. Changing a
+password deletes the person's other sessions in the transaction that sets it,
+keeping the one it was changed from, under the person's row lock, and changes
+nothing once they are deactivated or that session has ended; setting one from a
+reset link deletes them
+all in the transaction that uses the link. A sign-in checks
 the session it makes under the person's row lock, which deactivation holds from
 before its delete until it commits, and deletes it if they are deactivated: a
 deactivated person keeps no session, whichever commits first, and their right
-password answers that their account is deactivated.
+password answers that their account is deactivated. It also checks, under the
+password's row lock, which a change and a reset hold from before they replace the
+password until they commit, that the password it was checked against is still the
+account's, and deletes the session and refuses the sign-in if not.
 
 **Reading a doored patch on Patchy Cloud needs Clerk once a minute, in the browser, not on the
 server.** The server verifies with a public key; the browser's refresh goes to
@@ -121,7 +129,9 @@ metadata, including sign-out and sign-in.
 its own HTTP limiter, so Patchy counts wrong passwords per email and per address and
 refuses either, before the password is checked, once it has seen too many. Each
 attempt is counted before it is checked and given back unless it was wrong, so
-attempts sent together can't pass a limit. Behind a proxy, the per-address count
+attempts sent together can't pass a limit. A wrong current password, given to change
+it, counts under the same limits on counts of its own, so wrong sign-ins for
+someone's email never stop them changing it. Behind a proxy, the per-address count
 needs the proxy named in `PATCHY_TRUST_PROXY`. A wrong email and a wrong password get
 the same answer. No log line or wide event carries a session token or a password;
 better-auth's own logger and telemetry are off, and what fails inside it is logged as

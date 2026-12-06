@@ -41,7 +41,7 @@ The browser's sign-in, held by Clerk on Patchy Cloud and by the instance itself 
 _Avoid_: token (a machine's credential, not a browser's), cookie (how, not what)
 
 **Password sign-in**:
-A self-hosted instance's sign-in: the email and password of a person's account, checked by the instance, which then holds their session. Accounts come only from [first-run setup](../companies/GLOSSARY.md#language) and invite links, each made in one transaction with the person's user and under the email and password rules sign-in holds. Its page names the instance's company. Wrong passwords are refused for a while once an email or an address has tried too many, and a deactivated person's right password makes no session.
+A self-hosted instance's sign-in: the email and password of a person's account, checked by the instance, which then holds their session. Accounts come only from [first-run setup](../companies/GLOSSARY.md#language) and invite links, each made in one transaction with the person's user and under the email and password rules sign-in holds. Its page names the instance's company. Wrong passwords are refused for a while once an email or an address has tried too many, and a deactivated person's right password makes no session. A signed-in person changes their own password with their current one, which when wrong counts under the same limits on counts of its own, and that ends their other browser sessions; a [reset link](../companies/GLOSSARY.md#language) sets one without it and ends them all. Neither ends a CLI login or an agent connection.
 _Avoid_: login (the CLI's), local auth, better-auth (the library, not what a person does)
 
 **Demo link**:

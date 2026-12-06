@@ -197,6 +197,11 @@ export class Session extends Context.Service<
     readonly signInUrl: (path: string) => string;
     /** Clerk's waitlist for a person without an invitation; absent with the dev runner's people. */
     readonly waitlistUrl: string | undefined;
+    /**
+     * Where a signed-in person changes their own password, where this sign-in holds passwords,
+     * and the account menu offers it; absent with Clerk's and the dev runner's people.
+     */
+    readonly changePasswordPath: string | undefined;
     readonly authenticate: (request: Request) => Effect.Effect<SessionResult, SessionError>;
     readonly isActive: (identity: {
       readonly sid: string;
@@ -491,6 +496,7 @@ export const make = Effect.gen(function* () {
     clerk: { publishableKey, frontendApiHost },
     signInUrl,
     waitlistUrl: `https://${portalHost}/waitlist`,
+    changePasswordPath: undefined,
     authenticate,
     isActive,
     revoke,

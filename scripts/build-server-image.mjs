@@ -48,6 +48,8 @@ Fleet operations, such as a deploy's promote: bun dist/fleet.js.
 --target self-hosted builds a self-hosted instance's image instead: the same runtime with
 bun dist/selfhost.js as its command and its build revision in PATCHY_DEPLOYMENT_REVISION,
 never with the display font, and with patch files under the data directory it picks.
+bun dist/reset-password.js <email> run in it prints a reset link for that account. Both images
+carry both entry files; a hosted image never runs either.
 PATCHY_RECEIVER_KEY, the project key of Patchy's analytics, and PATCHY_RECEIVER_HOST, its
 address (default https://us.i.posthog.com, with no credentials, query or fragment), go into a
 self-hosted image for its heartbeat and its requests and feedback; built without the key, it
@@ -215,7 +217,13 @@ async function stageRuntime(destination) {
   }
   await normalize(destination);
 
-  for (const file of ["dist/start.js", "dist/selfhost.js", "dist/exec.js", "dist/fleet.js"])
+  for (const file of [
+    "dist/start.js",
+    "dist/selfhost.js",
+    "dist/reset-password.js",
+    "dist/exec.js",
+    "dist/fleet.js"
+  ])
     await access(path.join(app, file));
   const executionRoot = path.join(app, "node_modules/@patchy/execution");
   const execution = createRequire(await realpath(path.join(executionRoot, "package.json")));

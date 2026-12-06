@@ -17,7 +17,8 @@
  * - The start-up line is the only place the code is written. Nothing records a request's URL:
  *   request events name routes; the server runs Effect's logger off (`disableLogger`), Effect's
  *   errors name only a request's path, and its tracer, which would put the query on a span, runs
- *   only under a tracer that exports one, which no entrypoint installs.
+ *   only under a tracer that exports one, which no entrypoint installs; were one installed, the
+ *   self-hosted sign-in (`ResetPage.layer`) has Effect redact `code` there.
  * - A wrong code counts against its address as a wrong password does, on sign-in's per-address
  *   limit and window. The code is compared first: a right one always passes and spends nothing.
  * - Without the code or a live ticket, or with a wrong code, the page makes nothing and says where
@@ -328,25 +329,45 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  /** A response that also ends the ticket, once setup is done. */
+  /** A response that also ends the ticket: once setup is done, or sending a link off its code. */
   const spent = HttpServerResponse.expireCookieUnsafe(TICKET_COOKIE, cookieOptions);
 
   /**
    * `GET /setup`: done once the company exists. Otherwise the link's code is exchanged for a
    * ticket at once, or refused; without one, a live ticket opens the form, and anything else gets
-   * the no-code page.
+   * the no-code page. Asked with a `code` parameter, even an empty one, a database that fails
+   * sends it to `/setup?unavailable`, which says Patchy is unavailable, with any ticket ended, so
+   * that page is never drawn at the address holding the code.
    */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const existing = yield* companies.first;
-    if (existing !== null) return done(existing.name, 200);
-    const code = new URL(request.url, "http://setup.invalid").searchParams.get("code") ?? "";
-    if (code !== "")
-      return yield* check(code, addressOf(request)).pipe(
-        Effect.flatMap((right) => (right ? exchanged(code) : refusedCode())),
-        Effect.catchTags({ SignInLimited: refusedCode })
-      );
-    return (yield* ticketed(request)) ? form(blank) : noCode(200);
+    const params = FirstRun.queryOf(request.url);
+    const code = params.get("code") ?? "";
+    const answer = Effect.gen(function* () {
+      const existing = yield* companies.first;
+      if (existing !== null) return done(existing.name, 200);
+      if (code !== "")
+        return yield* check(code, addressOf(request)).pipe(
+          Effect.flatMap((right) => (right ? exchanged(code) : refusedCode())),
+          Effect.catchTags({ SignInLimited: refusedCode })
+        );
+      return (yield* ticketed(request)) ? form(blank) : noCode(200);
+    });
+    if (!params.has("code")) return yield* answer;
+    // Asked with a code, whatever it holds, while the database fails: it leaves that address
+    // before a page is drawn, with any ticket the browser held ended, as an invite or reset
+    // link's is. The gate lets through exactly these when it can't tell.
+    return yield* answer.pipe(
+      Effect.catchTags({
+        SqlError: () =>
+          Effect.succeed(
+            HttpServerResponse.redirect(`${FirstRun.path}?unavailable`, {
+              status: 303,
+              headers: { "cache-control": "no-store" }
+            }).pipe(spent)
+          )
+      })
+    );
   });
 
   /**
