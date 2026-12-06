@@ -370,6 +370,9 @@ export const make = Effect.gen(function* () {
         // under this user's row lock, so one made after this delete is deleted there. Patchy
         // Cloud's table is empty; Clerk's sessions meet the deactivated page on their next request.
         yield* sql`DELETE FROM auth_sessions WHERE user_id = ${user.clerkUserId}`;
+        // So does a self-hosted reset link they have out (`ResetLinks`): no link may sign a
+        // deactivated person in, and reactivation revives none. Patchy Cloud's table is empty.
+        yield* sql`DELETE FROM reset_links WHERE user_id = ${input.userId}`;
         const updated = yield* lockedUser(input).pipe(Effect.catchTags(dieOnSchemaError));
         return Option.getOrThrow(updated);
       })
