@@ -1,9 +1,12 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import { TestClock } from "effect/testing";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -14,6 +17,7 @@ import { Analytics } from "@patchy/analytics";
 import { Companies, InviteMail, Teams, Users } from "@patchy/companies";
 import { Deployment, NodeCryptography } from "@patchy/core";
 import { Limits } from "@patchy/limits";
+import { ddl } from "@patchy/sql";
 import * as Testing from "@patchy/sql/testing";
 import * as AgentConnections from "./AgentConnections.js";
 import * as AuthPages from "./AuthPages.js";
@@ -76,7 +80,7 @@ const layer = HttpRouter.serve(Layer.mergeAll(AuthPages.layer, probe, pages), {
   Layer.provideMerge(NodeCryptography.layer)
 );
 
-/** An account that signs in with `password`, the admin of a company of its own. */
+/** An account that signs in with `password`, the admin of a company of its own named Acme. */
 const admin = Effect.fn(function* (email: string, handle: string) {
   const sql = yield* SqlClient.SqlClient;
   const passwords = yield* PasswordSignIn.PasswordSignIn;
@@ -92,6 +96,28 @@ const admin = Effect.fn(function* (email: string, handle: string) {
   });
   return { companyId: company.id, userId: user.id };
 });
+
+/** An account that signs in with `password`, a member of `companyId` as `userId`; its id. */
+const member = Effect.fn(function* (companyId: string, email: string, userId: string) {
+  const sql = yield* SqlClient.SqlClient;
+  const passwords = yield* PasswordSignIn.PasswordSignIn;
+  const { userId: accountId } = yield* sql.withTransaction(
+    passwords.createAccount({ email, name: "Mo", password: Redacted.make(password) })
+  );
+  yield* sql`INSERT INTO users (id, clerk_user_id, company_id, email, name, role)
+    VALUES (${userId}, ${accountId}, ${companyId}, ${email}, 'Mo', 'member')`;
+  return accountId;
+});
+
+/** How many sessions an account has. */
+const sessionsOf = (accountId: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    Effect.map(
+      sql<{ readonly count: number }>`SELECT count(*)::int AS count FROM auth_sessions
+        WHERE user_id = ${accountId}`,
+      ([row]) => row?.count
+    )
+  );
 
 const send = (path: string, init: RequestInit = {}) =>
   Effect.gen(function* () {
@@ -143,10 +169,9 @@ it.layer(layer)("password sign-in", (it) => {
           WHERE u.email = ${email}) AS accounts`;
       assert.deepStrictEqual(left, [{ users: 0, accounts: 0 }]);
 
-      // Committed, the same account signs in, and its email is taken whatever its case.
-      yield* sql.withTransaction(
-        passwords.createAccount({ email, name: "Rae", password: Redacted.make(password) })
-      );
+      // Committed beside its person, the same account signs in, and its email is taken whatever
+      // its case.
+      yield* admin(email, "acme-rolled-back");
       const cookies = yield* passwords.signIn({
         email,
         password: Redacted.make(password),
@@ -228,17 +253,12 @@ it.layer(layer)("password sign-in", (it) => {
 
   it.effect("deactivation ends a person's sessions at once, and reactivation revives none", () =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
       const users = yield* Users.Users;
       const passwords = yield* PasswordSignIn.PasswordSignIn;
       const session = yield* Session.Session;
       const { companyId } = yield* admin("admin@example.com", "acme-deactivation");
       const email = "member@example.com";
-      const { userId: accountId } = yield* sql.withTransaction(
-        passwords.createAccount({ email, name: "Mo", password: Redacted.make(password) })
-      );
-      yield* sql`INSERT INTO users (id, clerk_user_id, company_id, email, name, role)
-        VALUES ('usr_member', ${accountId}, ${companyId}, ${email}, 'Mo', 'member')`;
+      const accountId = yield* member(companyId, email, "usr_member");
       const sign = passwords.signIn({
         email,
         password: Redacted.make(password),
@@ -260,6 +280,99 @@ it.layer(layer)("password sign-in", (it) => {
       for (const cookie of [first, second])
         assert.strictEqual((yield* signedIn(cookie)).status, "signed-out");
       assert.isFalse(yield* session.isActive({ sid, sub: accountId }));
+    })
+  );
+
+  it.effect("a deactivated person's right password makes no session, nor does reactivation", () =>
+    Effect.gen(function* () {
+      const users = yield* Users.Users;
+      const { companyId } = yield* admin("deactivating@example.com", "acme-deactivated");
+      const email = "deactivated@example.com";
+      const accountId = yield* member(companyId, email, "usr_deactivated");
+      yield* users.deactivate({ companyId, userId: "usr_deactivated" });
+
+      const refused = yield* post("/sign-in", { email, password });
+      assert.strictEqual(refused.status, 403);
+      assert.include(
+        yield* Effect.promise(() => refused.text()),
+        "Your account at Acme is deactivated. Ask an admin to reactivate it."
+      );
+      assert.deepStrictEqual(refused.headers.getSetCookie(), []);
+      assert.strictEqual(yield* sessionsOf(accountId), 0);
+
+      yield* users.reactivate({ companyId, userId: "usr_deactivated" });
+      assert.strictEqual(yield* sessionsOf(accountId), 0);
+      assert.strictEqual((yield* post("/sign-in", { email, password })).status, 303);
+    })
+  );
+
+  it.effect("a sign-in racing a deactivation keeps no session, made after its sessions went", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const users = yield* Users.Users;
+      const passwords = yield* PasswordSignIn.PasswordSignIn;
+      const { companyId } = yield* admin("racing@example.com", "acme-race");
+      const email = "raced@example.com";
+      const accountId = yield* member(companyId, email, "usr_raced");
+      // A deactivation's commit waits on an advisory lock the test holds, after it has deleted
+      // the person's sessions and while it still holds their row.
+      yield* Effect.acquireRelease(
+        ddl(
+          `CREATE FUNCTION hold_deactivation() RETURNS trigger LANGUAGE plpgsql
+            AS $$ BEGIN PERFORM pg_advisory_xact_lock(1739); RETURN NULL; END $$`,
+          `CREATE CONSTRAINT TRIGGER hold_deactivation AFTER UPDATE ON users
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+            WHEN (OLD.deactivated_at IS NULL AND NEW.deactivated_at IS NOT NULL)
+            EXECUTE FUNCTION hold_deactivation()`
+        ),
+        () =>
+          Effect.orDie(
+            ddl("DROP TRIGGER hold_deactivation ON users", "DROP FUNCTION hold_deactivation()")
+          )
+      );
+      const held = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holder = yield* sql
+        .withTransaction(
+          sql`SELECT pg_advisory_xact_lock(1739)`.pipe(
+            Effect.andThen(Deferred.succeed(held, undefined)),
+            Effect.andThen(Deferred.await(release))
+          )
+        )
+        .pipe(Effect.forkChild);
+      yield* Deferred.await(held);
+      const until = <A, E, R>(found: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
+        found.pipe(
+          Effect.repeat({ until: done }),
+          Effect.timeout("10 seconds"),
+          TestClock.withLive
+        );
+
+      const deactivation = yield* users
+        .deactivate({ companyId, userId: "usr_raced" })
+        .pipe(Effect.forkChild);
+      yield* until(
+        sql`SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = 1739 AND NOT granted
+          AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+        (waiting) => waiting.length === 1
+      );
+      const signIn = yield* passwords
+        .signIn({ email, password: Redacted.make(password), address: "192.0.2.30" })
+        .pipe(Effect.exit, Effect.forkChild);
+      // The sign-in's session is in, after the deactivation deleted the person's sessions.
+      yield* until(sessionsOf(accountId), (count) => count === 1);
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(holder);
+      yield* Fiber.join(deactivation);
+
+      const signedIn = yield* Fiber.join(signIn);
+      assert.strictEqual(
+        Option.getOrUndefined(Exit.findErrorOption(signedIn))?._tag,
+        "SignInDeactivated"
+      );
+      assert.strictEqual(yield* sessionsOf(accountId), 0);
+      yield* users.reactivate({ companyId, userId: "usr_raced" });
+      assert.strictEqual(yield* sessionsOf(accountId), 0);
     })
   );
 
@@ -300,12 +413,9 @@ it.layer(layer)("password sign-in", (it) => {
 
   it.effect("refuses an email past its wrong passwords, the right one too, until they lapse", () =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
       const passwords = yield* PasswordSignIn.PasswordSignIn;
       const email = "guessed@example.com";
-      yield* sql.withTransaction(
-        passwords.createAccount({ email, name: "Gus", password: Redacted.make(password) })
-      );
+      yield* admin(email, "acme-guessed");
       // Each guess from an address of its own, so only the email's count can stop them.
       const attempt = (guess: string, address: number) =>
         passwords
@@ -343,12 +453,9 @@ it.layer(layer)("password sign-in", (it) => {
 
   it.effect("refuses an address past its wrong passwords, whichever emails it tries", () =>
     Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
       const passwords = yield* PasswordSignIn.PasswordSignIn;
       const email = "from-a-busy-address@example.com";
-      yield* sql.withTransaction(
-        passwords.createAccount({ email, name: "Bea", password: Redacted.make(password) })
-      );
+      yield* admin(email, "acme-busy");
       const address = "203.0.113.9";
       // Twenty emails, four guesses each: no email reaches its own limit.
       for (let guess = 0; guess < 20; guess += 1) {

@@ -15,6 +15,8 @@
  * - Wrong passwords are limited by Patchy, per email and per address, since calling better-auth's
  *   API goes around its own HTTP limiter. Each attempt is counted before it is checked and given
  *   back unless its email and password didn't match, so overlapping attempts can't pass a limit.
+ * - A new session is settled under the person's row lock, the one deactivation takes: a
+ *   deactivated person keeps none, whichever commits first.
  * - The session secret signs the session cookie: `PATCHY_SESSION_SECRET`, which the self-hosted
  *   settings make and keep. Cookies are `HttpOnly`, `SameSite=Lax` and `Secure` on HTTPS only.
  */
@@ -43,7 +45,7 @@ import { button, Cryptography, field, input, refusalNotice, secretInput } from "
 import { DeploymentConfig, Limits } from "@patchy/limits";
 import * as RequireSession from "./RequireSession.js";
 import * as Session from "./Session.js";
-import { doorResponse, returnPath, unavailableDoor, withCookies } from "./page.js";
+import { deactivatedDoor, doorResponse, returnPath, unavailableDoor, withCookies } from "./page.js";
 
 /** The email and password don't match an account; a wrong email and a wrong password alike. */
 export class SignInRefused extends Schema.TaggedError<SignInRefused>()("SignInRefused", {}) {
@@ -60,6 +62,19 @@ export class SignInLimited extends Schema.TaggedError<SignInLimited>()("SignInLi
   override get message() {
     const minutes = Math.ceil(this.retryAfterSeconds / 60);
     return `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
+  }
+}
+
+/**
+ * The email and password are right, but the person is deactivated: no session was kept, and they
+ * are told what a deactivated person is told anywhere else.
+ */
+export class SignInDeactivated extends Schema.TaggedError<SignInDeactivated>()(
+  "SignInDeactivated",
+  { company: Schema.String }
+) {
+  override get message() {
+    return `Your account at ${this.company} is deactivated. Ask an admin to reactivate it.`;
   }
 }
 
@@ -300,7 +315,8 @@ export class PasswordSignIn extends Context.Service<
     /**
      * Checks the email and password and answers with the session's cookies. `address` is where
      * the attempt came from; wrong passwords count against it and against the email, and past
-     * either limit an attempt is refused before anything is checked.
+     * either limit an attempt is refused before anything is checked. An account without a person
+     * is no account, and a deactivated person gets no session.
      */
     readonly signIn: (attempt: {
       readonly email: string;
@@ -308,7 +324,7 @@ export class PasswordSignIn extends Context.Service<
       readonly address: string;
     }) => Effect.Effect<
       ReadonlyArray<string>,
-      SignInRefused | SignInLimited | PasswordSignInFailed
+      SignInRefused | SignInLimited | SignInDeactivated | PasswordSignInFailed
     >;
   }
 >()("@patchy/auth/PasswordSignIn") {}
@@ -368,6 +384,57 @@ export const make = Effect.gen(function* () {
     return { userId };
   });
 
+  /**
+   * Settles a session better-auth just made against deactivation, under the person's row lock,
+   * which `Users.deactivate` takes before it deletes their sessions and holds until it commits.
+   * Read before a deactivation takes it, the person is active, and the deactivation's delete then
+   * sees the session; read after, they are deactivated, and the session is deleted here. An
+   * account without a person can't outlive the transaction that makes both, so it is no account.
+   */
+  const settle = (accountId: string, token: string) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const [person] = yield* sql<{ readonly deactivated: boolean; readonly company: string }>`
+            SELECT u.deactivated_at IS NOT NULL AS deactivated, c.name AS company
+            FROM users u JOIN companies c ON c.id = u.company_id
+            WHERE u.clerk_user_id = ${accountId} FOR SHARE OF u`;
+          if (person === undefined || person.deactivated)
+            yield* sql`DELETE FROM auth_sessions WHERE token = ${token}`;
+          return person;
+        })
+      )
+      .pipe(Effect.mapError((cause) => new PasswordSignInFailed({ operation: "sign-in", cause })));
+
+  /** The email and password checked, and the session better-auth makes for them settled. */
+  const check = Effect.fn("PasswordSignIn.check")(function* (
+    email: string,
+    password: Redacted.Redacted<string>
+  ) {
+    // A session better-auth makes is always settled, even if the request goes away meanwhile.
+    const { signedIn, person } = yield* Effect.uninterruptible(
+      Effect.gen(function* () {
+        const signedIn = yield* Effect.tryPromise({
+          try: () =>
+            auth.api.signInEmail({
+              body: { email, password: Redacted.value(password) },
+              returnHeaders: true
+            }),
+          // A malformed email and an overlong password are wrong passwords too, and answered alike.
+          catch: (cause) =>
+            isAPIError(cause) && (cause.status === "UNAUTHORIZED" || cause.status === "BAD_REQUEST")
+              ? new SignInRefused()
+              : new PasswordSignInFailed({ operation: "sign-in", cause })
+        });
+        const { user, token } = signedIn.response;
+        return { signedIn, person: yield* settle(user.id, token) };
+      })
+    );
+    if (person === undefined) return yield* new SignInRefused();
+    if (person.deactivated) return yield* new SignInDeactivated({ company: person.company });
+    return signedIn.headers.getSetCookie();
+  });
+
   const signIn = Effect.fn("PasswordSignIn.signIn")(function* (attempt: {
     readonly email: string;
     readonly password: Redacted.Redacted<string>;
@@ -400,22 +467,10 @@ export const make = Effect.gen(function* () {
       }
       spent.push(key);
     }
-    const signedIn = yield* Effect.tryPromise({
-      try: () =>
-        auth.api.signInEmail({
-          body: { email, password: Redacted.value(attempt.password) },
-          returnHeaders: true
-        }),
-      // A malformed email and an overlong password are wrong passwords too, and answered alike.
-      catch: (cause) =>
-        isAPIError(cause) && (cause.status === "UNAUTHORIZED" || cause.status === "BAD_REQUEST")
-          ? new SignInRefused()
-          : new PasswordSignInFailed({ operation: "sign-in", cause })
-    }).pipe(
+    return yield* check(email, attempt.password).pipe(
       Effect.tap(() => giveBack),
       Effect.tapError((error) => (error._tag === "SignInRefused" ? Effect.void : giveBack))
     );
-    return signedIn.headers.getSetCookie();
   });
 
   const signedOut = (reason: string, cookies: ReadonlyArray<string> = []) =>
@@ -584,6 +639,11 @@ const submit = Effect.gen(function* () {
             page(email, { message: limited.message, status: 429 }).pipe(
               HttpServerResponse.setHeader("retry-after", String(limited.retryAfterSeconds))
             )
+          ),
+        SignInDeactivated: (deactivated) =>
+          Effect.as(
+            WideEvents.enrich({ code: "deactivated" }),
+            deactivatedDoor(deactivated.company)
           ),
         PasswordSignInFailed: () => Effect.succeed(unavailableDoor("sign-in"))
       })
