@@ -57,16 +57,17 @@ without the cleanup hop. A person stopped on one always sees it, and it loads th
 pair and their switcher only when the session verifies as an active member's.
 
 **A self-hosted instance holds its own.** People sign in with email and password on
-Patchy's own `/sign-in` page. better-auth is the library behind it, used as one:
-its routes are never mounted, Patchy's pages call its API, and it reads and writes
-its tables (`auth_users`, `auth_sessions`, `auth_accounts`, `auth_verifications`)
+Patchy's own `/sign-in` page. better-auth is the library behind it, used as one: its
+routes are never mounted, Patchy's pages call its API, and it reads and writes its
+tables (`auth_users`, `auth_sessions`, `auth_accounts`, `auth_verifications`)
 through Patchy's own SQL client. A session is a row, and the browser holds an
 `HttpOnly`, `SameSite=Lax` cookie for it, signed with the instance's kept session
 secret and `Secure` when the public address is HTTPS. Accounts are made inside
-Patchy's own transaction, beside the company rows they belong to. A person's user
-row holds their account's id where Patchy Cloud's holds Clerk's, in the same
-column. Patchy Cloud's entrypoint never loads better-auth, and the self-hosted one
-never loads Clerk's SDK.
+Patchy's own transaction, beside the company rows they belong to, under the same
+email and password rules sign-in holds, so every account made can sign in. A
+person's user row holds their account's id where Patchy Cloud's holds Clerk's, in
+the same column. Patchy Cloud's entrypoint never loads better-auth, and the
+self-hosted one never loads Clerk's SDK.
 
 ## Consequences
 
@@ -90,7 +91,11 @@ the dashboard, a sign-out elsewhere — reaches verification within 65 seconds
 plus the next load or runtime call. On a self-hosted instance every session is
 Patchy's: signing out deletes that session's row, deactivation deletes all of the
 person's in the same transaction that revokes their machine tokens, and the next
-request or runtime call finds none, so reactivation revives none.
+request or runtime call finds none, so reactivation revives none. A sign-in checks
+the session it makes under the person's row lock, which deactivation holds from
+before its delete until it commits, and deletes it if they are deactivated: a
+deactivated person keeps no session, whichever commits first, and their right
+password answers that their account is deactivated.
 
 **Reading a doored patch on Patchy Cloud needs Clerk once a minute, in the browser, not on the
 server.** The server verifies with a public key; the browser's refresh goes to
@@ -112,9 +117,13 @@ metadata, including sign-out and sign-in.
 
 **Guessing passwords is Patchy's to stop.** Calling better-auth's API goes around
 its own HTTP limiter, so Patchy counts wrong passwords per email and per address and
-refuses either, before the password is checked, once it has seen too many. A wrong
-email and a wrong password get the same answer. No log line or wide event carries a
-session token or a password; better-auth's own logger and telemetry are off.
+refuses either, before the password is checked, once it has seen too many. Each
+attempt is counted before it is checked and given back unless it was wrong, so
+attempts sent together can't pass a limit. Behind a proxy, the per-address count
+needs the proxy named in `PATCHY_TRUST_PROXY`. A wrong email and a wrong password get
+the same answer. No log line or wide event carries a session token or a password;
+better-auth's own logger and telemetry are off, and what fails inside it is logged as
+Patchy's error, less the row values Postgres quotes in it.
 
 **Required configuration fails at startup.** On Patchy Cloud, Clerk's publishable
 and secret keys and `PATCHY_PUBLIC_BASE_URL` are required alongside the platform
