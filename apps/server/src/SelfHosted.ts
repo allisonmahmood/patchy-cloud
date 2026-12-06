@@ -15,10 +15,12 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
+import { Receiver } from "@patchy/analytics";
 import { processRssBytes } from "@patchy/limits/deployment-config";
 import { registry } from "@patchy/limits/registry";
 import * as Sql from "@patchy/sql";
@@ -164,13 +166,13 @@ export const memoryLimit = Effect.fn("SelfHosted.memoryLimit")(function* (cgroup
   return found.length === 0 ? Option.none<number>() : Option.some(Math.min(...found));
 });
 
-/** A kept secret's file holds no secret: it is empty, or not the shape that secret has. */
-export class KeptSecretMalformed extends Schema.TaggedError<KeptSecretMalformed>()(
-  "KeptSecretMalformed",
+/** A kept file holds no value: it is empty, or not the shape its value has. */
+export class KeptFileMalformed extends Schema.TaggedError<KeptFileMalformed>()(
+  "KeptFileMalformed",
   { file: Schema.String }
 ) {
   override get message() {
-    return `The kept secret ${this.file} is empty or malformed. Restore it from a backup of the data directory.`;
+    return `The kept file ${this.file} is empty or malformed. Restore it from a backup of the data directory.`;
   }
 }
 
@@ -186,26 +188,55 @@ export class DataDirectoryInaccessible extends Schema.TaggedError<DataDirectoryI
   }
 }
 
-/** A secret the instance makes from 32 random bytes, and the shape its encoding has. */
-export interface KeptSecret {
+/** A value the instance makes from 32 random bytes and keeps, and the shape its encoding has. */
+export interface Kept {
   readonly file: string;
+  /**
+   * A secret is kept in `secrets/`, mode 0600 in a 0700 directory. Anything else is kept in the
+   * data directory itself, beside `secrets/`, readable by anyone who can read the directory.
+   */
+  readonly secret: boolean;
   readonly encode: (bytes: Uint8Array) => string;
   readonly shape: RegExp;
 }
 
-/** The secrets the self-hosted settings make and keep. */
-export const keptSecrets = {
+/** A UUID v4 from the first 16 of `bytes`. */
+const uuid = (bytes: Uint8Array) => {
+  const hex = Buffer.from([
+    ...bytes.subarray(0, 6),
+    (bytes[6]! & 0x0f) | 0x40,
+    bytes[7]!,
+    (bytes[8]! & 0x3f) | 0x80,
+    ...bytes.subarray(9, 16)
+  ]).toString("hex");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
+
+/**
+ * What the self-hosted settings make and keep: the two secrets, and the install id, which is no
+ * secret. It is the sender of what the instance tells Patchy, so instances can be counted
+ * (`Receiver.installId`); losing it only makes the instance count as a new one.
+ */
+export const kept = {
   credentialKeys: {
     file: "credential-keys",
+    secret: true,
     encode: (bytes) => `k1:${Buffer.from(bytes).toString("base64")}`,
     shape: /^k1:[A-Za-z0-9+/]{43}=$/
   },
   sessionSecret: {
     file: "session-secret",
+    secret: true,
     encode: (bytes) => Buffer.from(bytes).toString("base64url"),
     shape: /^[A-Za-z0-9_-]{43}$/
+  },
+  installId: {
+    file: "install-id",
+    secret: false,
+    encode: uuid,
+    shape: /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   }
-} satisfies Record<string, KeptSecret>;
+} satisfies Record<string, Kept>;
 
 const systemError =
   (tag: PlatformError.SystemErrorTag) =>
@@ -213,44 +244,44 @@ const systemError =
     PlatformError.isPlatformError(error) && error.reason._tag === tag;
 
 /**
- * A secret made once and kept as `<data dir>/secrets/<file>`, mode 0600 in a 0700 directory. It is
- * written whole and synced under a temporary name of its own, then hard-linked to the kept name,
- * which a link never replaces: the kept name only ever holds a complete value, and when two starts
- * race the first to link wins and both read its value. A kept file that is empty or not the
- * secret's shape is refused by name, never used. Losing the file makes saved integration
- * credentials unreadable and ends every session.
+ * A value made once and kept as `<data dir>/secrets/<file>` when it is a secret, mode 0600 in a
+ * 0700 directory, and as `<data dir>/<file>` when it isn't. It is written whole and synced under a
+ * temporary name of its own, then hard-linked to the kept name, which a link never replaces: the
+ * kept name only ever holds a complete value, and when two starts race the first to link wins and
+ * both read its value. A kept file that is empty or not the value's shape is refused by name, never
+ * used. Losing a secret makes saved integration credentials unreadable and ends every session.
  */
-export const keptSecret = Effect.fn("SelfHosted.keptSecret")(function* (
-  dataDir: string,
-  secret: KeptSecret
-) {
+export const keep = Effect.fn("SelfHosted.keep")(function* (dataDir: string, value: Kept) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
-  const directory = path.join(dataDir, "secrets");
-  const kept = path.join(directory, secret.file);
-  const read = Effect.flatMap(fs.readFileString(kept), (text) =>
-    secret.shape.test(text.trim())
+  const directory = value.secret ? path.join(dataDir, "secrets") : dataDir;
+  const keptAt = path.join(directory, value.file);
+  const read = Effect.flatMap(fs.readFileString(keptAt), (text) =>
+    value.shape.test(text.trim())
       ? Effect.succeed(text.trim())
-      : Effect.fail(new KeptSecretMalformed({ file: kept }))
+      : Effect.fail(new KeptFileMalformed({ file: keptAt }))
   );
   const synced = (folder: string) =>
     Effect.scoped(Effect.flatMap(fs.open(folder), (opened) => opened.sync));
   const make = Effect.gen(function* () {
-    yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+    yield* fs.makeDirectory(
+      directory,
+      value.secret ? { recursive: true, mode: 0o700 } : { recursive: true }
+    );
     yield* synced(dataDir);
     const suffix = Buffer.from(yield* random.randomBytes(8)).toString("hex");
-    const temporary = path.join(directory, `.${secret.file}.${suffix}`);
+    const temporary = path.join(directory, `.${value.file}.${suffix}`);
     yield* Effect.scoped(
       Effect.gen(function* () {
-        const file = yield* fs.open(temporary, { flag: "wx", mode: 0o600 });
-        const value = secret.encode(yield* random.randomBytes(32));
-        yield* file.writeAll(new TextEncoder().encode(`${value}\n`));
+        const file = yield* fs.open(temporary, { flag: "wx", mode: value.secret ? 0o600 : 0o644 });
+        const made = value.encode(yield* random.randomBytes(32));
+        yield* file.writeAll(new TextEncoder().encode(`${made}\n`));
         yield* file.sync;
       })
     ).pipe(
       Effect.andThen(
-        fs.link(temporary, kept).pipe(
+        fs.link(temporary, keptAt).pipe(
           // Another start linked first: its value is the one kept.
           Effect.catchIf(systemError("AlreadyExists"), () => Effect.void)
         )
@@ -270,6 +301,62 @@ export const keptSecret = Effect.fn("SelfHosted.keptSecret")(function* (
   );
 });
 
+/** Where the instance keeps patch files, its secrets and the rest of what it keeps. */
+export const dataDir = Config.String("PATCHY_DATA_DIR").pipe(Config.withDefault("/data"));
+
+/**
+ * How much the instance tells Patchy about itself: `on`, the daily heartbeat (`Heartbeat.ts`);
+ * `full`, for Patchy's own test instances, the heartbeat and everything Patchy Cloud reports to
+ * PostHog, wide events with their ids among it; or `off`, and what turned it off. It switches the
+ * heartbeat, never `Receiver.send` itself, whose other callers have switches of their own.
+ */
+export type Telemetry =
+  | { readonly mode: "on" | "full" }
+  | { readonly mode: "off"; readonly by: "DO_NOT_TRACK" | "PATCHY_TELEMETRY" | "image" };
+
+/**
+ * The switches, in the order they win: `DO_NOT_TRACK` set to anything but empty, `0` or `false`
+ * turns telemetry off whatever else is set; then `PATCHY_TELEMETRY`, `on` unless it says `off` or
+ * `full`; and an image built without a receiver key (`Receiver.key`) has no way to send any.
+ */
+export const telemetry = Effect.gen(function* () {
+  const doNotTrack = yield* Config.option(Config.String("DO_NOT_TRACK"));
+  if (
+    Option.isSome(doNotTrack) &&
+    !["", "0", "false"].includes(doNotTrack.value.trim().toLowerCase())
+  )
+    return { mode: "off", by: "DO_NOT_TRACK" } satisfies Telemetry;
+  const setting = yield* Config.schema(
+    Schema.Literals(["on", "off", "full"]),
+    "PATCHY_TELEMETRY"
+  ).pipe(Config.withDefault("on" as const));
+  if (setting === "off") return { mode: "off", by: "PATCHY_TELEMETRY" } satisfies Telemetry;
+  if (Option.isNone(yield* Config.option(Receiver.key)))
+    return { mode: "off", by: "image" } satisfies Telemetry;
+  return { mode: setting } satisfies Telemetry;
+});
+
+const turnOff = "Set PATCHY_TELEMETRY=off or DO_NOT_TRACK=1 to turn it off.";
+
+/** The one line start-up logs about telemetry: whether the heartbeat is on, and how to turn it off. */
+export const telemetryLine = (state: Telemetry) => {
+  switch (state.mode) {
+    case "on":
+      return `Telemetry is on: once a day this instance tells Patchy its release and how much it is used, never who uses it. ${turnOff}`;
+    case "full":
+      return `Telemetry is full: besides the daily heartbeat, this instance sends Patchy every event Patchy Cloud reports, wide events with their ids among them. ${turnOff}`;
+    case "off":
+      switch (state.by) {
+        case "DO_NOT_TRACK":
+          return "Telemetry is off, as DO_NOT_TRACK is set: this instance sends Patchy no heartbeat.";
+        case "PATCHY_TELEMETRY":
+          return "Telemetry is off, as PATCHY_TELEMETRY=off: this instance sends Patchy no heartbeat.";
+        case "image":
+          return "Telemetry is off, as this image was built without a receiver key: this instance sends Patchy nothing.";
+      }
+  }
+};
+
 /**
  * The instance's own settings, as a config provider over the environment's. Whatever the
  * environment sets wins, except that `PATCHY_LIMITS_JSON`'s entries go over the worker limits the
@@ -278,8 +365,12 @@ export const keptSecret = Effect.fn("SelfHosted.keptSecret")(function* (
  * - `PATCHY_DATA_DIR` (default `/data`) holds patch files (`PATCHY_STORAGE_DIR`, `patches/`) and
  *   the secrets: `PATCHY_CREDENTIAL_KEYS`, which seals saved integration credentials, and
  *   `PATCHY_SESSION_SECRET`, which signs session cookies, each made on first start and kept.
+ * - `PATCHY_INSTALL_ID`, the sender of what the instance tells Patchy, is made on first start and
+ *   kept beside the secrets.
  * - `PATCHY_COMPANY_DB_ADMIN_URL` and `PATCHY_COMPANY_DB_URL` default to `DATABASE_URL`, its own
  *   login, until the bundled Postgres makes ADR-0009's roles.
+ * - Start-up logs whether telemetry is on (`telemetry`). Under `full`, `PATCHY_POSTHOG_API_KEY` and
+ *   `PATCHY_POSTHOG_HOST` default to the receiver's, so Patchy Cloud's reporting goes there too.
  * - The worker limits follow the process's cgroup v2 memory limit (`memoryLimit`, `workerLimits`);
  *   with none, the registry's defaults apply. Below `minimumMemoryBytes` start-up says so.
  *   `cgroups` is where the limit is read, for tests.
@@ -290,25 +381,31 @@ export const settings = (cgroups: Cgroups = hostCgroups) =>
       const path = yield* Path.Path;
       const environment = yield* ConfigProvider.ConfigProvider;
       const set = yield* Config.all({
-        dataDir: Config.String("PATCHY_DATA_DIR").pipe(Config.withDefault("/data")),
+        dataDir,
         databaseUrl: Config.option(Config.String("DATABASE_URL")),
         credentialKeys: Config.option(Config.String("PATCHY_CREDENTIAL_KEYS")),
         sessionSecret: Config.option(Config.String("PATCHY_SESSION_SECRET")),
+        installId: Config.option(Receiver.installId),
         limits: Config.option(Config.String("PATCHY_LIMITS_JSON"))
       });
       const defaults: Record<string, string> = {
         PATCHY_STORAGE_DIR: path.join(set.dataDir, "patches")
       };
       if (Option.isNone(set.credentialKeys))
-        defaults.PATCHY_CREDENTIAL_KEYS = yield* keptSecret(
-          set.dataDir,
-          keptSecrets.credentialKeys
-        );
+        defaults.PATCHY_CREDENTIAL_KEYS = yield* keep(set.dataDir, kept.credentialKeys);
       if (Option.isNone(set.sessionSecret))
-        defaults.PATCHY_SESSION_SECRET = yield* keptSecret(set.dataDir, keptSecrets.sessionSecret);
+        defaults.PATCHY_SESSION_SECRET = yield* keep(set.dataDir, kept.sessionSecret);
       if (Option.isSome(set.databaseUrl)) {
         defaults.PATCHY_COMPANY_DB_ADMIN_URL = set.databaseUrl.value;
         defaults.PATCHY_COMPANY_DB_URL = set.databaseUrl.value;
+      }
+      if (Option.isNone(set.installId))
+        defaults.PATCHY_INSTALL_ID = yield* keep(set.dataDir, kept.installId);
+      const told = yield* telemetry;
+      yield* Console.log(telemetryLine(told));
+      if (told.mode === "full") {
+        defaults.PATCHY_POSTHOG_API_KEY = Redacted.value(yield* Receiver.key);
+        defaults.PATCHY_POSTHOG_HOST = yield* Receiver.host;
       }
 
       const limited = yield* memoryLimit(cgroups);

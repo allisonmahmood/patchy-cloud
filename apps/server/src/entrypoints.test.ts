@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { expect } from "vitest";
+import * as RecordingReceiver from "@patchy/analytics/testing";
 import { clerkEnv } from "@patchy/auth/testing";
 import * as Testing from "@patchy/sql/testing";
 
@@ -43,57 +44,59 @@ const loaded = (entrypoint: string, env: NodeJS.ProcessEnv) => {
 };
 
 /**
- * Starts the real entrypoint in a process of its own until it serves, its routes all built, asks
- * its `/healthz` once over loopback, then stops it with SIGTERM. Answers with that status and every
- * module it loaded on the way.
+ * Starts the real entrypoint in a process of its own until it serves, its routes all built, and
+ * its output matches `ready` when given, asks its `/healthz` once over loopback, then stops it with
+ * SIGTERM. Answers with that status, its output and every module it loaded on the way.
  */
-const served = (entrypoint: string, env: NodeJS.ProcessEnv) =>
-  new Promise<{ readonly health: number; readonly modules: ReadonlyArray<string> }>(
-    (resolve, reject) => {
-      const directory = mkdtempSync(join(tmpdir(), "patchy-entrypoint-"));
-      const file = join(directory, "loaded-modules");
-      const child = spawn(process.execPath, command(entrypoint), {
-        env: { ...env, PATCHY_LOADED_MODULES: file, PATCHY_DATA_DIR: directory }
-      });
-      let output = "";
-      let asked = false;
-      let health: number | undefined;
-      const timer = setTimeout(() => child.kill("SIGKILL"), subprocessTimeout);
-      const read = (chunk: Buffer) => {
-        output += chunk.toString("utf8");
-        const address = /server listening on (\S+)/.exec(output)?.[1];
-        if (asked || address === undefined) return;
-        asked = true;
-        request(new URL("/healthz", address.replace("0.0.0.0", "127.0.0.1")), (response) => {
-          health = response.statusCode;
-          response.resume().on("end", () => child.kill("SIGTERM"));
+const served = (entrypoint: string, env: NodeJS.ProcessEnv, ready?: RegExp) =>
+  new Promise<{
+    readonly health: number;
+    readonly output: string;
+    readonly modules: ReadonlyArray<string>;
+  }>((resolve, reject) => {
+    const directory = mkdtempSync(join(tmpdir(), "patchy-entrypoint-"));
+    const file = join(directory, "loaded-modules");
+    const child = spawn(process.execPath, command(entrypoint), {
+      env: { ...env, PATCHY_LOADED_MODULES: file, PATCHY_DATA_DIR: directory }
+    });
+    let output = "";
+    let asked = false;
+    let health: number | undefined;
+    const timer = setTimeout(() => child.kill("SIGKILL"), subprocessTimeout);
+    const read = (chunk: Buffer) => {
+      output += chunk.toString("utf8");
+      const address = /server listening on (\S+)/.exec(output)?.[1];
+      if (asked || address === undefined || (ready !== undefined && !ready.test(output))) return;
+      asked = true;
+      request(new URL("/healthz", address.replace("0.0.0.0", "127.0.0.1")), (response) => {
+        health = response.statusCode;
+        response.resume().on("end", () => child.kill("SIGTERM"));
+      })
+        .on("error", (error) => {
+          output += `\n/healthz: ${error.message}`;
+          child.kill("SIGTERM");
         })
-          .on("error", (error) => {
-            output += `\n/healthz: ${error.message}`;
-            child.kill("SIGTERM");
-          })
-          .end();
-      };
-      child.stdout.on("data", read);
-      child.stderr.on("data", read);
-      child.on("error", reject);
-      child.on("exit", () => {
-        clearTimeout(timer);
-        try {
-          if (health === undefined)
-            reject(new Error(`The entrypoint stopped before /healthz answered:\n${output}`));
-          else resolve({ health, modules: readFileSync(file, "utf8").split("\n") });
-        } finally {
-          rmSync(directory, { recursive: true, force: true });
-        }
-      });
-    }
-  );
+        .end();
+    };
+    child.stdout.on("data", read);
+    child.stderr.on("data", read);
+    child.on("error", reject);
+    child.on("exit", () => {
+      clearTimeout(timer);
+      try {
+        if (health === undefined)
+          reject(new Error(`The entrypoint stopped before /healthz answered:\n${output}`));
+        else resolve({ health, output, modules: readFileSync(file, "utf8").split("\n") });
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    });
+  });
 
 const reaches = (modules: ReadonlyArray<string>, name: string) =>
   modules.some((url) => url.includes(`/node_modules/${name}/`));
 
-it("Patchy Cloud's entrypoint never loads better-auth, even once Clerk signs people in", () => {
+it("Patchy Cloud's entrypoint never loads better-auth or the heartbeat, even once Clerk signs people in", () => {
   // Every setting it checks, so it builds Clerk before the unreachable Postgres stops it.
   const modules = loaded("./start.ts", {
     ...clerkEnv(),
@@ -110,6 +113,7 @@ it("Patchy Cloud's entrypoint never loads better-auth, even once Clerk signs peo
   });
   expect(reaches(modules, "@clerk/backend")).toBe(true);
   expect(reaches(modules, "better-auth")).toBe(false);
+  expect(modules.some((url) => url.endsWith("/apps/server/src/Heartbeat.ts"))).toBe(false);
 }, 75_000);
 
 it.effect(
@@ -147,6 +151,39 @@ it.effect(
         })
       );
       expect(health).toBe(200);
+    }).pipe(Effect.scoped),
+  75_000
+);
+
+it.effect(
+  "a self-hosted instance tells Patchy it exists as it starts, and says how to turn that off",
+  () =>
+    Effect.gen(function* () {
+      const databaseUrl = yield* Testing.templateUrl;
+      const receiver = yield* RecordingReceiver.make("accept");
+      const { output } = yield* Effect.promise(() =>
+        served(
+          "./selfhost.ts",
+          {
+            DATABASE_URL: databaseUrl,
+            PATCHY_PUBLIC_BASE_URL: "http://localhost:8470",
+            PORT: "0",
+            PATCHY_RECEIVER_KEY: "phc_test",
+            PATCHY_RECEIVER_HOST: receiver.url
+          },
+          /Patchy accepted the daily heartbeat/
+        )
+      );
+      expect(output).toContain(
+        "Telemetry is on: once a day this instance tells Patchy its release and how much it is used, never who uses it. Set PATCHY_TELEMETRY=off or DO_NOT_TRACK=1 to turn it off."
+      );
+      expect(receiver.received).toHaveLength(1);
+      expect(receiver.received[0]).toMatchObject({
+        path: "/i/v0/e/",
+        key: "phc_test",
+        event: "instance.heartbeat",
+        distinctId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4/)
+      });
     }).pipe(Effect.scoped),
   75_000
 );
