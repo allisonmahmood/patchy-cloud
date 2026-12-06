@@ -38,20 +38,33 @@ export class UpgradeRequired extends Schema.TaggedError<UpgradeRequired>()("Upgr
     return "This patch is open to selected teams, which this client can't describe. Nothing was changed.";
   }
 }
-export type InvalidAudience = InvalidAudienceTeams | AudienceExcludesOwner;
+export class PersonalBrainProtected extends Schema.TaggedError<PersonalBrainProtected>()(
+  "PersonalBrainProtected",
+  {}
+) {
+  override get message() {
+    return "A Personal Brain stays private to its owner. Create it through Personal Brain setup; its audience and owner cannot be changed and its resources cannot be shared.";
+  }
+}
+export type InvalidAudience = InvalidAudienceTeams | AudienceExcludesOwner | PersonalBrainProtected;
 
 /** A person as admission reads them: whether they are active, and their recorded teams. */
 export interface Person {
+  readonly id: string;
   readonly active: boolean;
   readonly teamIds: readonly string[];
 }
 
 /**
- * Whether a person may open a patch with this audience: they are active, and `Teams.admits` lets
- * them in by their teams. Company, lifecycle and credential checks surround it.
+ * Personal readership requires the active owner. Ordinary audiences use the company team rule.
+ * Company, lifecycle and credential checks surround it.
  */
-export const admits = (audience: PatchAudience, person: Person | undefined) =>
-  person !== undefined && person.active && Teams.admits(audience, person.teamIds);
+export const admits = (audience: PatchAudience, person: Person | undefined, ownerUserId: string) =>
+  person !== undefined &&
+  person.active &&
+  (audience.kind === "personal"
+    ? person.id === ownerUserId
+    : Teams.admits(audience, person.teamIds));
 
 /** Each team once, in id order, as a stored audience reads back. */
 export const normal = (audience: PatchAudience): PatchAudience =>
@@ -59,12 +72,15 @@ export const normal = (audience: PatchAudience): PatchAudience =>
     ? { kind: "teams", teamIds: [...new Set(audience.teamIds)].sort() }
     : audience;
 
-/** The audience as a client released before team audiences reads it. */
+/** Team audiences retain the legacy company scope; personal readership is always explicit. */
 export const scopeOf = (audience: PatchAudience): typeof SharingScope.Type =>
-  audience.kind === "public" ? "public" : "company";
+  audience.kind === "personal" ? "personal" : audience.kind === "public" ? "public" : "company";
 
 /** The audience a `patches` row stores: its scope column, and its team rows for `teams`. */
-export const stored = (scope: "company" | "public" | "teams", teamIds: readonly string[]) =>
+export const stored = (
+  scope: "company" | "public" | "teams" | "personal",
+  teamIds: readonly string[]
+) =>
   scope === "teams"
     ? ({ kind: "teams", teamIds } satisfies PatchAudience)
     : ({ kind: scope } satisfies PatchAudience);
@@ -107,7 +123,7 @@ export const check = (
     )
       return Effect.fail(new InvalidAudienceTeams());
   }
-  if (owner === undefined || !admits(audience, { ...owner, active: true }))
+  if (owner === undefined || !admits(audience, { ...owner, active: true }, owner.id))
     return Effect.fail(new AudienceExcludesOwner());
   return Effect.void;
 };

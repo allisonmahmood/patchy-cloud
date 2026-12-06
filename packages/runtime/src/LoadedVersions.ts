@@ -2,7 +2,7 @@ import * as Context from "effect/Context";
 import type * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 import type { SqlError } from "effect/sql/SqlError";
-import type { Manifest, SharingScope } from "@patchy/api";
+import type { Manifest } from "@patchy/api";
 
 export interface LoadedVersion {
   readonly patchId: string;
@@ -11,8 +11,8 @@ export interface LoadedVersion {
   readonly executionVersionId?: string;
   readonly companyId: string;
   readonly manifest: typeof Manifest.Type;
-  /** Effective audience: historical versions of public patches remain company-only. */
-  readonly scope: typeof SharingScope.Type;
+  /** Transport admission: authenticated or public. Personal audience policy stays in Patches. */
+  readonly scope: "company" | "public";
   /** Set when it was the patch's current version in the read that loaded it. */
   readonly current?: true;
   readonly wireVersion: number;
@@ -23,7 +23,7 @@ export class LoadedVersions extends Context.Service<
   LoadedVersions,
   {
     /**
-     * Protected current-source reads require the initiating viewer.
+     * Cross-patch current-source reads require the initiating viewer. Personal sources never export, even to another patch owned by that viewer.
      */
     readonly findForViewer: (
       patchId: string,

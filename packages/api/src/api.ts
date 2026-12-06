@@ -297,7 +297,7 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
       success: AudienceOptions
     }).annotateMerge(
       describe(
-        "Every team in the company, by id and name, for choosing an audience. The audience must still include the owner."
+        "Every team in the company, by id and name, for choosing an ordinary patch audience. The audience must still include the owner; Personal Brain audiences cannot be changed."
       )
     ),
     HttpApiEndpoint.post("publish", "/publish", {
@@ -395,6 +395,7 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
           "Warnings name who the audience reaches that the patch's shared sources or team-only connections don't. `manifest.name` is an exact company-scoped name " +
           "(3–32 lowercase letters, digits or hyphens, starting and ending with a letter or digit); " +
           "another patch's current name, or any name of a retired or deleted patch, answers 409 `name_taken` on create or rename. " +
+          "`personalBrain: {initialTemplateVersion: 1}` creates the authenticated person’s singleton Personal Brain, at tier 2 with immutable personal readership and explicitly unshared owned resources. It is create-only; ordinary updates retain its initial version and protection. An existing retained Brain answers 409 `personal_brain_exists`, never a publish onto that Brain. " +
           "`patches` and `connections` are reserved names and answer 422 `reserved_name` on create. " +
           "Without a name, creates derive one from `metadata.filename` without its extension (title when absent), " +
           "normalize it, fall back to `patch` and add `-2`, `-3`, etc. on collision. Updates with " +

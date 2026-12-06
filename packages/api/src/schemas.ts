@@ -289,7 +289,7 @@ export const HtmlPage = (status: number) =>
 /**
  * Who may open a patch, as clients released before team audiences read it: signed-in company
  * members, or anyone with the link. A patch open to teams reports `company`; its `audience` says
- * which teams.
+ * which teams. Personal Brain responses report `personal`, which older clients refuse to decode.
  */
 export const SharingScope = Schema.Literals(["company", "public", "personal"]);
 
@@ -300,7 +300,8 @@ export const MAX_AUDIENCE_TEAMS = 100;
 
 /**
  * Who may open a patch: everyone at the company, anyone with the link, or the people on any of
- * the named teams. Named guest grants are separate and add to it.
+ * the named teams, or only its active owner for a Personal Brain. Named guest grants are separate
+ * and add only to ordinary audiences.
  */
 export const PatchAudience = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("personal") }),
@@ -1083,6 +1084,7 @@ export class PersonalBrainExists extends Schema.Class<PersonalBrainExists>("Pers
 
 /** One durable attempt, resent unchanged after a lost acknowledgement. */
 export class PublishRequest extends Schema.Class<PublishRequest>("PublishRequest")({
+  /** Create only: establishes immutable personal readership and records initial starter provenance. */
   personalBrain: Schema.optionalKey(
     Schema.Struct({ initialTemplateVersion: Schema.Int.check(Schema.isGreaterThan(0)) })
   ),

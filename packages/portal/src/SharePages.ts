@@ -215,6 +215,7 @@ export const layer = (pages: PagesBehind): Routes => {
       pages.card(name, { status: 409, notice: nothing(error.message) });
     return yield* run.pipe(
       Effect.catchTags({
+        PersonalBrainProtected: (error) => again({ status: 422, notice: error.message }),
         PatchRetired: onCard,
         PatchDeleted: onCard,
         HasDependants: (error) =>

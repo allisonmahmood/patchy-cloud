@@ -17,15 +17,19 @@ Where a patch's code runs, counted from 1. Tier 1 runs in the reader's browser a
 _Avoid_: runtime (the thing a tier names), level, plan (tiers are capability, not pricing)
 
 **Owner**:
-The one user in a company a patch belongs to, and the only one who publishes to it. Any machine token acting as that user can manage the patch; an admin may manage any company patch in the portal or reassign it to an active company member, but cannot publish without becoming its owner.
+The one user in a company a patch belongs to, and the only one who publishes to it. Any machine token acting as that user can manage the patch; an admin may manage an ordinary company patch in the portal or reassign it to an active company member, but cannot publish without becoming its owner.
 _Avoid_: creator (a version has a creating machine; ownership belongs to the user), editor, author
 
 **Reassignment**:
 An admin changing a patch's owner to an active member of the same company, including themselves. The patch keeps its identity and every version's publisher attribution.
 _Avoid_: transfer (a patch never moves companies), republish, claim
 
+**Personal Brain**:
+One protected tier 2 patch per person within their company, designated at its first publish with an initial template version. Its immutable personal audience admits only its active owner; administrators and guests gain no access. Owned resources never export cross-patch. Retirement, deletion and account deactivation preserve its identity through the existing recovery/reclamation lifecycle.
+_Avoid_: one-person team, title-based identity, memory registry
+
 **Sharing scope**:
-The patch audience as clients released before team audiences read it: `company` for a Company or team audience, `public` for Public. Only the wire carries it; code reads the patch audience.
+The patch audience as clients released before team audiences read it: `company` for a Company or team audience, `public` for Public, and `personal` for a Personal Brain. Only the wire carries it; code reads the patch audience.
 _Avoid_: visibility, token scope (a publishing key does not grant reading access)
 
 **Guest grant**:
@@ -33,7 +37,7 @@ One person's access to one patch of another company, written by Share, the owner
 _Avoid_: invitation (no acceptance step), membership, permission (a grant has none)
 
 **Openable patch**:
-A patch in the credential's company, within its sharing reach and neither disabled nor gone, eligible for discovery and inventory reads in any lifecycle state. The persisted audience and current membership determine that reach; roles and ownership do not grant content access. Openability grants neither ownership nor permission to serve an off patch.
+A patch in the credential's company, within its sharing reach and neither disabled nor gone, eligible for discovery and inventory reads in any lifecycle state. The persisted audience and current membership determine that reach; roles do not grant content access; personal audience explicitly requires the active owner. Openability grants neither ownership nor permission to serve an off patch.
 _Avoid_: serving (requires live), publishable (requires the live patch's owner), manageable (owner or admin)
 
 **Patch repo**:
@@ -137,7 +141,7 @@ A committed publish, update or owner deletion, attributed to the user who acted;
 _Avoid_: audit log, activity feed
 
 **Patch audience**:
-Who may open a patch: everyone at its company, anyone with the link to its current version (Public, for a page), or the people on any of one to 100 [teams](../companies/GLOSSARY.md). It must include the owner. A first publish commits it with the version and defaults to Company; later publishes keep it. The owner, or an admin, changes it without publishing, on a live, retired or recently deleted patch. Guest grants add to it. Roles and ownership never let anyone past it to content.
+Who may open a patch: everyone at its company, anyone with the link to its current version (Public, for a page), or the people on any of one to 100 [teams](../companies/GLOSSARY.md). It must include the owner. A first publish commits it with the version and defaults to Company; later publishes keep it. The owner, or an admin, changes it without publishing, on a live, retired or recently deleted patch. A Personal Brain instead has an immutable personal audience that admits only its active owner; only create-only Brain setup can establish it. Guest grants add to ordinary audiences and never to personal. Roles do not bypass admission.
 _Avoid_: scope (the wire's two-valued reading of it), visibility, permissions
 
 **Content access**:
@@ -145,7 +149,7 @@ Opening a patch: its page, description, versions, log, `pull` and agent tools. O
 _Avoid_: management (what admins have without it)
 
 **Management access**:
-What an admin has to every patch of their company, and an owner to theirs while they can open it: its title, owner, audience, state, guests and dependants, and changing its owner, audience, sharing and lifecycle. Its flows show the act's impact on the sources and connections the patch uses, by their identities, states and reach counts, never their content. Serving another version needs content access. An admin gets content access as anyone does, by joining one of its teams.
+What an admin has to ordinary patches of their company, and an owner to theirs while they can open it (Personal Brains remain owner-only): its title, owner, audience, state, guests and dependants, and changing its owner, audience, sharing and lifecycle. Its flows show the act's impact on the sources and connections the patch uses, by their identities, states and reach counts, never their content. Serving another version needs content access. An admin gets content access as anyone does, by joining one of its teams.
 _Avoid_: oversight view, recovery view (one card serves both)
 
 **Stuck owner**:

@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { CompanyDatabases } from "@patchy/company-database";
+import { CompanyDatabases, Inventory } from "@patchy/company-database";
 import * as LoadedVersions from "./LoadedVersions.js";
 import { MAX_AUDIENCE_TEAMS, sharedTableId } from "@patchy/api";
 import * as Deferred from "effect/Deferred";
@@ -770,5 +770,126 @@ it.layer(services)("Patch audiences", (it) => {
           }
         }
       }).pipe(Effect.scoped)
+  );
+});
+
+it.layer(Layer.fresh(services))("Personal Brain resource protection", (it) => {
+  it.effect(
+    "Personal Brain sources never export even to an owner patch with stale shared inventory",
+    () =>
+      Effect.gen(function* () {
+        const patches = yield* Patches.Patches;
+        const databases = yield* CompanyDatabases.CompanyDatabases;
+        const inventory = yield* Inventory.Inventory;
+        const manifest = {
+          ...Fixtures.manifest,
+          tier: 2 as const,
+          tables: {
+            notes: {
+              description: "Invented private fixture",
+              columns: { body: { kind: "text" as const } },
+              indexes: {},
+              shared: false
+            }
+          },
+          files: { assets: { description: "Invented private file", shared: false } }
+        };
+        const request = Fixtures.recordInput(uploader, {
+          manifest,
+          personalBrain: { initialTemplateVersion: 1 }
+        });
+        yield* patches.preflight(request);
+        yield* Fixtures.record(request);
+        // Simulate legacy/corrupt inventory. The immutable audience remains authoritative.
+        yield* databases.withCompany(uploader.company.id)(
+          databases.withPatchLock(request.patchId)(
+            Effect.gen(function* () {
+              const stored = (yield* inventory.read(request.patchId))!;
+              for (const table of stored.tables)
+                yield* inventory.putTable({ ...table, shared: true });
+              for (const store of stored.stores)
+                yield* inventory.putStore({ ...store, shared: true });
+            })
+          )
+        );
+        const owner = { companyId: uploader.company.id, userId: uploader.user.id };
+        assert.isTrue(Option.isSome(yield* patches.findForViewer(request.patchId, owner)));
+        const versions = yield* LoadedVersions.make;
+        assert.isTrue(Option.isNone(yield* versions.findForViewer(request.patchId, owner)));
+        assert.equal(
+          (yield* patches
+            .sharedTable(request.patchId, "notes", owner.companyId, owner.userId)
+            .pipe(Effect.flip))._tag,
+          "PatchNotOpenable"
+        );
+        assert.equal(
+          (yield* patches
+            .sharedStore(request.patchId, "assets", owner.companyId, owner.userId)
+            .pipe(Effect.flip))._tag,
+          "PatchNotOpenable"
+        );
+        const consumer = Fixtures.recordInput(uploader, {
+          manifest: {
+            ...Fixtures.manifest,
+            tier: 2,
+            uses: {
+              notes: {
+                kind: "sharedTable",
+                patchId: request.patchId,
+                table: "notes",
+                id: sharedTableId(request.patchId, "notes"),
+                revision: 1
+              }
+            }
+          }
+        });
+        assert.equal(
+          (yield* patches.preflight(consumer).pipe(Effect.flip))._tag,
+          "PatchNotOpenable"
+        );
+        const invalid = Fixtures.recordInput(reader, {
+          manifest: { ...manifest, tables: { notes: { ...manifest.tables.notes, shared: true } } },
+          personalBrain: { initialTemplateVersion: 1 }
+        });
+        assert.equal(
+          (yield* patches.preflight(invalid).pipe(Effect.flip))._tag,
+          "PersonalBrainProtected"
+        );
+        assert.equal(
+          (yield* patches.personalBrain(
+            reader.company.id,
+            reader.user.id,
+            "https://patchy.example"
+          )).brain,
+          null
+        );
+        const users = yield* Users.Users;
+        yield* users.deactivate({ companyId: owner.companyId, userId: owner.userId });
+        assert.isTrue(Option.isNone(yield* patches.findForViewer(request.patchId, owner)));
+        assert.equal(
+          (yield* patches
+            .manage(request.patchId, { userId: admin.user.id, admin: true })
+            .pipe(Effect.flip))._tag,
+          "PatchUnavailable"
+        );
+        yield* users.reactivate({ companyId: owner.companyId, userId: owner.userId });
+        assert.isTrue(Option.isSome(yield* patches.findForViewer(request.patchId, owner)));
+        assert.equal(
+          (yield* patches.personalBrain(owner.companyId, owner.userId, "https://patchy.example"))
+            .brain!.patchId,
+          request.patchId
+        );
+        const grants = yield* GuestGrants.GuestGrants;
+        assert.equal(
+          (yield* grants
+            .share({
+              patchId: request.patchId,
+              actor: { userId: uploader.user.id, admin: false },
+              email: "invented@example.test"
+            })
+            .pipe(Effect.flip))._tag,
+          "PersonalBrainProtected"
+        );
+      })
   );
 });
