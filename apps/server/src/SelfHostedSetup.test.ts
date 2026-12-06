@@ -15,12 +15,14 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock, TestConsole } from "effect/testing";
 import { inject } from "vitest";
 import { MachineTokens } from "@patchy/auth";
+import * as PasswordSignIn from "@patchy/auth/password-sign-in";
 import { clientDocumentFixtures, layerClientDocumentNetwork } from "@patchy/auth/testing";
 import { InviteMail } from "@patchy/companies";
 import { Deployment, NodeCryptography } from "@patchy/core";
@@ -446,16 +448,31 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
       const signedIn = yield* post("/sign-in?return=%2F", { email, password });
       assert.strictEqual(signedIn.status, 303);
       const cookie = signedIn.cookie;
-      // Create-or-join offers nothing and makes nothing.
-      const join = yield* load("/join", cookie);
-      assert.strictEqual(join.status, 303);
-      const create = yield* post(
-        "/join",
-        { action: "create", name: "Third Co", handle: "third" },
-        cookie
+      // Someone signed in without a company: an account that signed in as a person, whose person
+      // is then gone. Create-or-join offers them nothing, makes nothing and says who to ask.
+      const { userId } = yield* sql.withTransaction(
+        (yield* PasswordSignIn.PasswordSignIn).createAccount({
+          email: "dee@example.com",
+          name: "Dee",
+          password: Redacted.make(password)
+        })
       );
-      assert.strictEqual(create.status, 409);
-      assert.notInclude(create.body, "Create company");
+      yield* sql`INSERT INTO users (id, company_id, clerk_user_id, email, name, role)
+        SELECT 'usr_dee', id, ${userId}, 'dee@example.com', 'Dee', 'member' FROM companies`;
+      const companyless = (yield* post("/sign-in?return=%2F", {
+        email: "dee@example.com",
+        password
+      })).cookie;
+      yield* sql`DELETE FROM users WHERE id = 'usr_dee'`;
+      for (const answer of [
+        yield* load("/join", companyless),
+        yield* post("/join", { action: "create", name: "Third Co", handle: "third" }, companyless)
+      ]) {
+        assert.strictEqual(answer.status, 403);
+        assert.include(answer.body, "You need an invite link");
+        assert.include(answer.body, `<p>Ask an admin of ${name} for one.</p>`);
+        assert.notInclude(answer.body, "Create company");
+      }
       // People names the company, and has no guests.
       const people = yield* load("/settings/people", cookie);
       assert.strictEqual(people.status, 200);
