@@ -128,6 +128,26 @@ it.effect("refuses fields JSON can't hold, and sends nothing", () =>
   })
 );
 
+it.effect("refuses an address with credentials, a query or a fragment, and keeps a path", () =>
+  Effect.gen(function* () {
+    const refused = [
+      "https://user:secret@relay.example",
+      "https://relay.example/?x=1",
+      "https://relay.example/#x"
+    ];
+    for (const url of refused) {
+      const failure = yield* Effect.flip(withReceiver(url, "phc_test", () => Effect.void));
+      // Named, never shown: the start's log would print it.
+      assert.include(String(failure), "PATCHY_RECEIVER_HOST");
+      assert.notInclude(String(failure), "secret");
+    }
+    const kept = yield* withReceiver("https://relay.example/ingest/", "phc_test", (sender) =>
+      Effect.succeed(sender.configured)
+    );
+    assert.isTrue(kept);
+  })
+);
+
 it.effect("never leaves the instance in an image built without a key", () =>
   Effect.gen(function* () {
     const receiver = yield* RecordingReceiver.make("accept");
