@@ -39,12 +39,18 @@ export class Deployment extends Context.Service<
      * feedback`, whose routes refuse and whose release says so.
      */
     readonly reachesPatchysTeam: boolean;
+    /**
+     * Whether Patchy runs this instance on its own machines: the execution fleet, its capacity and
+     * upkeep, and the site that reads its What's new. What's new asks, to leave out its news about
+     * what Patchy operates where someone else runs the instance.
+     */
+    readonly runByPatchy: boolean;
   }
 >()("@patchy/core/Deployment") {}
 
 /**
- * Patchy Cloud: HTTPS, Neon Object Storage, patch code only on the ECS fleet, Clerk, and Patchy's
- * team on the other end of Tell Patchy.
+ * Patchy Cloud: HTTPS, Neon Object Storage, patch code only on the ECS fleet, Clerk, Patchy's team
+ * on the other end of Tell Patchy, and Patchy running all of it.
  */
 export const layerPatchyCloud = Layer.succeed(
   Deployment,
@@ -54,14 +60,16 @@ export const layerPatchyCloud = Layer.succeed(
     allowsLocalExecution: false,
     allowsDevPersonas: false,
     allowsClerk: true,
-    reachesPatchysTeam: true
+    reachesPatchysTeam: true,
+    runByPatchy: true
   })
 );
 
 /**
- * Self-hosted: one company's own instance, from the image. Any origin, since HTTPS is the person's
- * own proxy; files on the data volume; patch code in workerd children in the server's own
- * container; no dev personas and no Clerk; and nobody from Patchy reading what is sent to it.
+ * Self-hosted: one company's own instance, from the image, on a machine the company runs. Any
+ * origin, since HTTPS is the person's own proxy; files on the data volume; patch code in workerd
+ * children in the server's own container; no dev personas and no Clerk; and, for now, nobody from
+ * Patchy reading what is sent to it (#1762).
  */
 export const layerSelfHosted = Layer.succeed(
   Deployment,
@@ -71,13 +79,15 @@ export const layerSelfHosted = Layer.succeed(
     allowsLocalExecution: true,
     allowsDevPersonas: false,
     allowsClerk: false,
-    reachesPatchysTeam: false
+    reachesPatchysTeam: false,
+    runByPatchy: false
   })
 );
 
 /**
  * Development: any origin, files on disk, patch code on this machine, dev personas or Clerk, and
- * Patchy Cloud's own features, Tell Patchy among them, to build them against.
+ * Patchy Cloud's own features, Tell Patchy among them, to build them against. It answers yes to
+ * `runByPatchy` so every What's new entry can be read before release.
  */
 export const layerDevelopment = Layer.succeed(
   Deployment,
@@ -87,6 +97,7 @@ export const layerDevelopment = Layer.succeed(
     allowsLocalExecution: true,
     allowsDevPersonas: true,
     allowsClerk: true,
-    reachesPatchysTeam: true
+    reachesPatchysTeam: true,
+    runByPatchy: true
   })
 );
