@@ -2315,10 +2315,12 @@ Before setup (`apps/server/src/FirstRun.ts`):
 - A request that isn't a GET or HEAD goes on, and finds no one signed in.
 
 `/setup` without the code, or with a wrong one, makes nothing and shows the command
-that prints the link; a wrong code answers 403. Wrong codes count against their
-address for 15 minutes, as wrong passwords do, on a count of their own under
-`auth.signIn.failures.perAddress` ([limits](limits.md)); past it even the right
-code is refused before it is checked, answering 429 with `Retry-After`. With the
+that prints the link; a wrong code answers 403. The code is compared, in constant
+time, before anything is counted: the right code always opens the form and spends
+nothing, so other people's wrong guesses from a shared address, behind a proxy,
+never stop it. Wrong codes count against their address for 15 minutes, as wrong
+passwords do, on a count of their own under `auth.signIn.failures.perAddress`
+([limits](limits.md)); past it a wrong code answers 429 with `Retry-After`. With the
 code, one form takes the company's name, the person's name, their email and a
 password, under the rules sign-in holds people to. One transaction makes their
 account, the company, whose handle in patch addresses comes from its name as
