@@ -11,8 +11,9 @@
  *   rule sign-in holds accounts to), so every link made is one that can be accepted.
  * - A pending invite's New link (`renew`) replaces the hash, so the earlier link stops working,
  *   and moves the expiry on, so an expired invite works again. It is checked under the invite's
- *   row lock against the expiry its form showed, so a repeat of the same form, such as a reload of
- *   the page showing the new link, makes no other and leaves that link working.
+ *   row lock against the expiry its form showed, which it always needs, so a repeat of the same
+ *   form, such as a reload of the page showing the new link, makes no other and leaves that link
+ *   working.
  * - Accepting is the invite page's, in the server (`InvitePage.ts`), which opens a link by its
  *   token (`open`), shows its form from a read that takes no lock (`pending`), and accepts it
  *   under the invite's row lock (`lockPending`), inside the transaction that makes the account
@@ -106,7 +107,7 @@ export class InviteLinks extends Context.Service<
      * nothing is made.
      */
     readonly renew: (
-      input: Invitations.InviteReference & { readonly shownExpiry?: number }
+      input: Invitations.InviteReference & { readonly shownExpiry: number }
     ) => Effect.Effect<Renewed, Companies.InviteUnavailable | SqlError>;
     /** The pending, unexpired invite whose link carries `token`, if there is one. */
     readonly open: (token: string) => Effect.Effect<Option.Option<Opened>, SqlError>;
@@ -193,13 +194,13 @@ export const make = Effect.gen(function* () {
   });
 
   const renew = Effect.fn("InviteLinks.renew")(
-    (input: Invitations.InviteReference & { readonly shownExpiry?: number }) =>
+    (input: Invitations.InviteReference & { readonly shownExpiry: number }) =>
       sql.withTransaction(
         Effect.gen(function* () {
           const invite = yield* Invitations.lockPending(input).pipe(
             Effect.provideService(SqlClient.SqlClient, sql)
           );
-          if (input.shownExpiry !== undefined && invite.expiresAt.getTime() !== input.shownExpiry)
+          if (invite.expiresAt.getTime() !== input.shownExpiry)
             return { repeated: true, invite } satisfies Renewed;
           const now = yield* Clock.currentTimeMillis;
           // Always later than the expiry it replaces, so a repeat finds it moved even when it
