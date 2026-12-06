@@ -76,7 +76,7 @@ conversations stay untouched. Resolve ambiguous targets, then apply the owner's
 authorized forget with that inspect's revision/fence. On stale/revision conflict,
 inspect and reconsider again, explaining any changed effect before retrying.
 `already_absent` is safe. Verify through the read tools and keep bodies out of logs.
-These controls ship in new maintained version 3 Brains; existing Brains are not
+These controls ship in new maintained version 3 and later Brains; existing Brains are not
 upgraded by setup or this normal-work loop. Report missing controls instead of
 republishing a starter over personal content. A historical retry receipt does
 not prove a lesson remains present. A genuinely new correction can teach similar
@@ -116,6 +116,11 @@ patches unless its patch opted it out with `shared: false`.
 
 Refresh never migrates application source or rewrites `AGENTS.md`. Both moves
 keep the same patch id and its data. The typecheck must pass before publishing.
+
+For a separately requested coding-history import, read the global Patchy skill's
+`references/personal-brain.md`. Normal patch work grants no history permission.
+New maintained v4 Brains coordinate native/manual aliases; adding an alias changes
+the inspected revision/fence, and forget suppresses every known identity.
 
 ## Source and import boundaries
 

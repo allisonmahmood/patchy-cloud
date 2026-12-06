@@ -191,7 +191,7 @@ describe("Personal Brain setup", () => {
         instance.requests.find((request) => request.url === "/api/publish")?.body
       );
       expect(sent).toMatchObject({
-        personalBrain: { initialTemplateVersion: 3 },
+        personalBrain: { initialTemplateVersion: 4 },
         manifest: { tier: 2, files: {} }
       });
       expect(sent.patchId).toBeUndefined();
@@ -199,9 +199,11 @@ describe("Personal Brain setup", () => {
         "agent.brief",
         "agent.edit",
         "agent.forget",
+        "agent.importSources",
         "agent.inspect",
         "agent.readSource",
         "agent.remember",
+        "agent.resolveEvent",
         "agent.search",
         "agent.status",
         "brain.brief",
@@ -218,4 +220,12 @@ describe("Personal Brain setup", () => {
     },
     120_000
   );
+});
+
+it("requires separate history permission before contacting Codex or reading source content", async () => {
+  const result = await runCli(["brain", "import", "--source", "codex", "--json"], {
+    env: { PATCHY_API_URL: "http://127.0.0.1:1", PATCHY_API_TOKEN: "pp_owner" }
+  });
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stderr)).toMatchObject({ code: "history_permission_required" });
 });

@@ -76,6 +76,13 @@ it.layer(memoryLayer)("Personal Brain stopped recovery", (it) => {
                 [`event${n}`, hashes[n - 1]!, "a".repeat(64), `lesson${n}`, `observation${n}`]
               );
             }
+            for (const n of [1, 2]) {
+              const aliasHash = yield* crypto.sha256(Recovery.eventIdentity(`codex:alias${n}`));
+              yield* sql.unsafe(
+                `INSERT INTO p_recoverybrain.events (id, "keyHash", state, "captureHash", "lessonId", "observationId") VALUES ($1, $2, 'active', $3, $4, $5)`,
+                [`event${n}-alias`, aliasHash, "a".repeat(64), `lesson${n}`, `observation${n}`]
+              );
+            }
             yield* sql.unsafe(
               `INSERT INTO p_recoverybrain.controls (id, name, "writeFence") VALUES ('control', 'memory', 'before')`
             );
@@ -86,7 +93,7 @@ it.layer(memoryLayer)("Personal Brain stopped recovery", (it) => {
               `UPDATE p_recoverybrain.lessons SET guidance = 'Invented latest corrected guidance', revision = 2 WHERE id = 'lesson2'`
             );
             yield* sql.unsafe(
-              `UPDATE p_recoverybrain.events SET state = 'forgotten', "captureHash" = NULL, "lessonId" = NULL, "observationId" = NULL WHERE id = 'event1'`
+              `UPDATE p_recoverybrain.events SET state = 'forgotten', "captureHash" = NULL, "lessonId" = NULL, "observationId" = NULL WHERE "lessonId" = 'lesson1'`
             );
             yield* sql.unsafe(`DELETE FROM p_recoverybrain.observations WHERE id = 'observation1'`);
             yield* sql.unsafe(`DELETE FROM p_recoverybrain.lessons WHERE id = 'lesson1'`);
@@ -134,6 +141,14 @@ it.layer(memoryLayer)("Personal Brain stopped recovery", (it) => {
               assert.strictEqual(recovered.observations.length, 1);
               assert.strictEqual(recovered.events[0]!.state, "forgotten");
               assert.strictEqual(recovered.events[0]!.captureHash, null);
+              assert.strictEqual(
+                recovered.events.filter((event) => event.state === "forgotten").length,
+                2
+              );
+              assert.strictEqual(
+                recovered.events.filter((event) => event.state === "active").length,
+                2
+              );
               assert.notStrictEqual(recovered.controls[0]!.writeFence, "before");
               assert.notStrictEqual(recovered.controls[0]!.writeFence, "after");
             }
@@ -184,7 +199,7 @@ it.layer(memoryLayer)("Personal Brain stopped recovery", (it) => {
               brains: 1,
               lessons: 1,
               observations: 1,
-              suppressedEvents: 1
+              suppressedEvents: 2
             });
             yield* databases.withCompany(targetCompanyId)(
               Effect.gen(function* () {

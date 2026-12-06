@@ -70,6 +70,10 @@ const brain = Effect.gen(function* () {
   }
   yield* fs.makeDirectory(`${root}/node_modules`, { recursive: true });
   yield* fs.symlink(new URL("..", import.meta.url).pathname, `${root}/node_modules/patchy`);
+  yield* fs.symlink(
+    new URL("../../execution/node_modules/workerd", import.meta.url).pathname,
+    `${root}/node_modules/workerd`
+  );
   yield* fs.makeDirectory(`${root}/patchy/_generated`, { recursive: true });
   yield* fs.writeFileString(
     `${root}/patchy/_generated/server.ts`,
@@ -561,6 +565,73 @@ it.live(
         "error.code",
         "private_memory"
       );
+    }).pipe(
+      Effect.provide([
+        NodeServices.layer,
+        NodeCryptography.layer,
+        FetchHttpClient.layer,
+        WideEvents.layerNoop
+      ])
+    ),
+  { timeout: 60_000 }
+);
+
+it.live(
+  "binds a native identity to manual memory and suppresses every alias after forgetting",
+  () =>
+    Effect.gen(function* () {
+      const { call, capture } = yield* brain;
+      const first = decodeReceipt((yield* capture(correction)).result);
+      const before = decodeFence((yield* call("inspect", { lessonId: first.lessonId })).result);
+      const native = {
+        eventKey: "codex:invented-native",
+        aliases: [correction.eventKey],
+        sourceHash: "a".repeat(64)
+      };
+      const resolved = yield* call("resolveEvent", { ...native, expectedFence: before.writeFence });
+      assert.nestedPropertyVal(resolved, "result.outcome", "active");
+      assert.nestedPropertyVal(resolved, "result.lessonId", first.lessonId);
+      const inspected = yield* call("inspect", { lessonId: first.lessonId });
+      const guard = decodeFence(inspected.result);
+      assert.notEqual(guard.writeFence, before.writeFence);
+      assert.nestedPropertyVal(
+        yield* call("forget", {
+          lessonId: first.lessonId,
+          expectedRevision: 1,
+          expectedFence: before.writeFence
+        }),
+        "error.code",
+        "stale_write"
+      );
+      const revision = Schema.decodeUnknownSync(
+        Schema.Struct({ lesson: Schema.Struct({ revision: Schema.Int }) })
+      )(inspected.result).lesson.revision;
+      yield* call("forget", {
+        lessonId: first.lessonId,
+        expectedRevision: revision,
+        expectedFence: guard.writeFence
+      });
+      const fence = decodeFence((yield* call("status")).result);
+      assert.nestedPropertyVal(
+        yield* call("resolveEvent", { ...native, aliases: [], expectedFence: fence.writeFence }),
+        "result.outcome",
+        "forgotten"
+      );
+      assert.nestedPropertyVal(
+        yield* call("resolveEvent", {
+          ...native,
+          eventKey: "codex:overlapping-export",
+          expectedFence: fence.writeFence
+        }),
+        "result.outcome",
+        "forgotten"
+      );
+      assert.nestedPropertyVal(
+        yield* capture({ ...correction, eventKey: "codex:overlapping-export" }),
+        "error.code",
+        "source_forgotten"
+      );
+      assert.nestedPropertyVal(yield* call("status"), "result.empty", true);
     }).pipe(
       Effect.provide([
         NodeServices.layer,

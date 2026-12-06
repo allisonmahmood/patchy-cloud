@@ -1,6 +1,6 @@
 ---
 name: patchy
-description: Publish an HTML page on Patchy Cloud, start a patch repo for a tool (frontend only, or with server code and tools for agents), set up a private Personal Brain, find company tools or data sources, manage a patch's lifecycle or description, read a Patchy link, change the company look, run onboarding, or tell Patchy's team what it lacks or got wrong.
+description: Publish an HTML page on Patchy Cloud, start a patch repo for a tool (frontend only, or with server code and tools for agents), set up a private Personal Brain or import authorized coding history, find company tools or data sources, manage a patch's lifecycle or description, read a Patchy link, change the company look, run onboarding, or tell Patchy's team what it lacks or got wrong.
 ---
 
 # Patchy
@@ -12,9 +12,10 @@ Inside a patch repo, its project skills govern building.
 
 ## Personal Brain
 
-For a request to set up or resume a private Personal Brain, read
+For a request to set up or resume a private Personal Brain or import coding history, read
 `references/personal-brain.md`. It owns installation reuse, identity validation,
-create/resume and agent-access verification, plus a copyable setup prompt.
+create/resume, agent-access verification and separately authorized bounded history import,
+plus a copyable setup prompt.
 This request does not trigger the welcome-page onboarding below.
 While building or revising a patch, read **During patch work** in that reference
 to consult an existing Brain and retain useful corrections under the person's

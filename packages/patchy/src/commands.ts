@@ -96,6 +96,7 @@ import * as Instance from "./Instance.js";
 import * as Login from "./Login.js";
 import * as Output from "./Output.js";
 import * as State from "./State.js";
+import * as PersonalBrainImport from "./personalBrainImport.js";
 import { PERSONAL_BRAIN_PURPOSE } from "./personalBrainTemplate.js";
 import { RELEASE, MANIFEST_VERSION } from "./release.js";
 import { requireCurrentCli } from "./ReleaseCheck.js";
@@ -2309,9 +2310,126 @@ const brainSetup = Command.make(
   )
 );
 
+const isCanonicalPatchId = Schema.is(PatchId);
+const brainImport = Command.make(
+  "import",
+  {
+    source: Flag.Literals("source", ["codex"]).pipe(Flag.withDefault("codex")),
+    allowHistory: Flag.Boolean("allow-history").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription(
+        "Run the separately authorized bounded import; setup alone grants no history permission"
+      )
+    ),
+    scan: Flag.Boolean("scan").pipe(
+      Flag.withDefault(false),
+      Flag.withDescription("Report metadata coverage only; do not read messages or learn")
+    ),
+    repo: Flag.String("repo").pipe(
+      Flag.optional,
+      Flag.withDescription(
+        "Published patch repo whose local coding history is authorized; defaults to this directory"
+      )
+    ),
+    codex: Flag.String("codex").pipe(
+      Flag.withDefault("codex"),
+      Flag.withDescription(
+        "Installed Codex executable, reusing its existing login and Patchy MCP connection"
+      )
+    ),
+    maxEvents: Flag.Int("max-events").pipe(
+      Flag.withDefault(100),
+      Flag.withDescription("Bound this import to 1–1000 eligible source events")
+    )
+  },
+  (options) =>
+    run(
+      Effect.scoped(
+        Effect.gen(function* () {
+          if (!options.scan && !options.allowHistory)
+            return yield* new LocalError({
+              code: "history_permission_required",
+              message:
+                "Setup does not authorize history access. Explain --scan coverage and exclusions, then obtain permission before --allow-history."
+            });
+          if (options.maxEvents < 1 || options.maxEvents > 1000)
+            return yield* new LocalError({
+              code: "invalid_history_limit",
+              message: "--max-events must be between 1 and 1000."
+            });
+          const token = yield* requiredToken();
+          const client = yield* Api.client(token);
+          yield* client
+            .me()
+            .pipe(
+              Effect.catch((error) =>
+                refused(error, "Could not verify the intended person and company.")
+              )
+            );
+          const lookup = yield* lookupBrain(client);
+          if (lookup.brain === null || lookup.brain.state !== "live")
+            return yield* new LocalError({
+              code: "brain_import_unavailable",
+              message:
+                "Create or resume the existing private Brain with patchy brain setup before importing history."
+            });
+          const cwd = yield* Cwd;
+          const path = yield* Path.Path;
+          const repo = path.resolve(
+            cwd,
+            Option.getOrElse(options.repo, () => cwd)
+          );
+          const project = yield* Project.readRepo(repo);
+          const instance = yield* Instance.Instance;
+          if (
+            project.instance.replace(/\/+$/, "") !== instance.apiUrl.replace(/\/+$/, "") ||
+            project.patch === undefined ||
+            !isCanonicalPatchId(project.patch)
+          )
+            return yield* new LocalError({
+              code: "history_scope_required",
+              message:
+                "History import needs a published repo with a canonical patch id on this same instance. Preserve unpublished work and retry after publishing."
+            });
+          const scope = yield* client
+            .detail({ params: { patchRef: project.patch }, query: { state: "live" } })
+            .pipe(
+              Effect.catch((error) => refused(error, "Could not verify the canonical patch scope."))
+            );
+          if (scope.id !== project.patch)
+            return yield* new LocalError({
+              code: "history_scope_required",
+              message: "The instance did not confirm the canonical patch scope."
+            });
+          const result = yield* PersonalBrainImport.run({
+            binary: options.codex,
+            repo,
+            patchId: scope.id,
+            brainId: lookup.brain.patchId,
+            apiUrl: instance.apiUrl,
+            scan: options.scan,
+            maxEvents: options.maxEvents
+          });
+          yield* Output.report(result, [
+            options.scan
+              ? "Codex history coverage; no messages read or lessons imported."
+              : "Bounded Codex history import finished.",
+            `Eligible conversations: ${result.eligibleThreads}; created: ${result.created}; existing: ${result.existing}; suppressed: ${result.suppressed}.`,
+            `Skipped unsupported: ${result.unsupported}; oversized: ${result.oversized}; conflicts: ${result.conflicts}; failed: ${result.failed}; unavailable: ${result.unavailable}; deferred: ${result.deferred}.`,
+            ...result.exclusions
+          ]);
+        })
+      )
+    )
+).pipe(
+  Command.withDescription(
+    "Inspect coverage or import separately authorized local coding history into the existing safeguarded Brain."
+  )
+);
+
 const brain = Command.make("brain").pipe(
   Command.withDescription("Create or resume your private Personal Brain."),
-  Command.withSubcommands([brainSetup])
+  Command.withSubcommands([brainSetup, brainImport])
 );
 
 const init = Command.make(

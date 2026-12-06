@@ -53,7 +53,8 @@ const Observation = Schema.Struct({
   eventKey: Schema.String,
   correction: Schema.String,
   context: Schema.String,
-  sourceReference: Schema.NullOr(Schema.String)
+  sourceReference: Schema.NullOr(Schema.String),
+  sourceHash: Schema.optionalKey(Schema.NullOr(Schema.String))
 });
 const Fingerprint = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const Event = Schema.Struct({
@@ -123,12 +124,18 @@ const validate = Effect.fn("BrainRecovery.validate")(function* (snapshot: Snapsh
       lesson === undefined ||
       observation === undefined ||
       event.captureHash === null ||
-      observation.lessonId !== lesson.id ||
-      seenLessons.has(lesson.id) ||
-      seenObservations.has(observation.id)
+      observation.lessonId !== lesson.id
     )
       return yield* new RecoveryRejected({ reason: "invalid_state" });
-    if ((yield* crypto.sha256(eventIdentity(observation.eventKey))) !== event.keyHash)
+    const canonicalHash = yield* crypto.sha256(eventIdentity(observation.eventKey));
+    const canonical = snapshot.events.find((row) => row.keyHash === canonicalHash);
+    if (
+      canonical === undefined ||
+      canonical.state !== "active" ||
+      canonical.lessonId !== lesson.id ||
+      canonical.observationId !== observation.id ||
+      canonical.captureHash !== event.captureHash
+    )
       return yield* new RecoveryRejected({ reason: "invalid_state" });
     seenLessons.add(lesson.id);
     seenObservations.add(observation.id);
@@ -169,7 +176,7 @@ export const restoreSnapshot = Effect.fn("BrainRecovery.restoreSnapshot")(
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* sql.unsafe("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
-        // Validate the destination before deleting anything. Both sides must already be v3.
+        // Validate the destination before deleting anything. Both sides must already have compatible maintained memory tables.
         yield* readTables(snapshot.patchId);
         for (const table of ["events", "observations", "lessons", "controls"])
           yield* sql.unsafe(`DELETE FROM ${qualified(snapshot.patchId, table)}`);
@@ -271,10 +278,14 @@ export const recover = Effect.fn("BrainRecovery.recover")(
       if (
         source === undefined ||
         source.companyId !== target.companyId ||
-        source.ownerId !== target.ownerId
+        source.ownerId !== target.ownerId ||
+        source.initialTemplateVersion !== target.initialTemplateVersion
       )
         return yield* new RecoveryRejected({ reason: "identity_mismatch" });
-      if (source.initialTemplateVersion !== 3 || target.initialTemplateVersion !== 3)
+      if (
+        ![3, 4].includes(source.initialTemplateVersion) ||
+        ![3, 4].includes(target.initialTemplateVersion)
+      )
         return yield* new RecoveryRejected({ reason: "unsupported_template" });
       const snapshot = yield* readSnapshot(source.patchId).pipe(
         Effect.provide(Sql.layerFromUrl(companyUrl(input.sourceUrl, source.databaseName)))

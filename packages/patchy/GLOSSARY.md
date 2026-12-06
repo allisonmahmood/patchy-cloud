@@ -11,7 +11,7 @@ Retained personal guidance about preferences or taste, supported by an explicit 
 The short correction and minimal context supporting one personal lesson, with stable source-event identity and an original source locator where available. It is retained evidence, not a transcript archive or a claim of independently verified source access.
 
 **Memory event record**:
-The private identity authority for one captured correction. While active it links the current lesson and observation to fingerprints of the event and original capture. After forgetting it keeps only an opaque event fingerprint and forgotten state, so deleting evidence does not permit replay. It is not prose history.
+The private identity authority for a captured correction and its verified aliases. While active it links the current lesson and observation to fingerprints of the event and original capture. After forgetting it keeps only an opaque event fingerprint and forgotten state, so deleting evidence does not permit replay. Multiple active fingerprints may link the same single lesson/observation; all are suppressed together on forgetting. A source revision hash detects edits and is removed with its observation. It is not prose history.
 
 **Memory write fence**:
 The current opaque value an agent reads before preparing a memory change. Correction, forgetting and supported database recovery replace it; a stale preparation cannot silently adopt the new value and write. A lesson revision separately identifies the exact inspected wording and removal footprint.
