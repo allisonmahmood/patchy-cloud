@@ -93,7 +93,10 @@ the dashboard, a sign-out elsewhere — reaches verification within 65 seconds
 plus the next load or runtime call. On a self-hosted instance every session is
 Patchy's: signing out deletes that session's row, deactivation deletes all of the
 person's in the same transaction that revokes their machine tokens, and the next
-request or runtime call finds none, so reactivation revives none. A sign-in checks
+request or runtime call finds none, so reactivation revives none. Changing a
+password deletes the person's other sessions in the transaction that sets it,
+keeping the one it was changed from, and setting one from a reset link deletes them
+all in the transaction that uses the link. A sign-in checks
 the session it makes under the person's row lock, which deactivation holds from
 before its delete until it commits, and deletes it if they are deactivated: a
 deactivated person keeps no session, whichever commits first, and their right
@@ -121,7 +124,8 @@ metadata, including sign-out and sign-in.
 its own HTTP limiter, so Patchy counts wrong passwords per email and per address and
 refuses either, before the password is checked, once it has seen too many. Each
 attempt is counted before it is checked and given back unless it was wrong, so
-attempts sent together can't pass a limit. Behind a proxy, the per-address count
+attempts sent together can't pass a limit. A wrong current password, given to change
+it, counts on the same counts. Behind a proxy, the per-address count
 needs the proxy named in `PATCHY_TRUST_PROXY`. A wrong email and a wrong password get
 the same answer. No log line or wide event carries a session token or a password;
 better-auth's own logger and telemetry are off, and what fails inside it is logged as

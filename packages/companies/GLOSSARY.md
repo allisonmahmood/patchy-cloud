@@ -88,6 +88,10 @@ _Avoid_: add user, share the company
 How an invite reaches its person on a self-hosted instance, which sends no email: a link the admin copies and hands over, carrying a random token the invite keeps only as a hash, so it is shown once, when it is made. **New link** makes another and ends the earlier one, renewing the expiry; revoking, using or expiring the invite ends it too. Opening it is where the invited person makes their account and joins with the invite's role. A link is made only for an address an account can be made for.
 _Avoid_: resend, invite code, magic link
 
+**Reset link**:
+How someone on a self-hosted instance, which sends no email, gets back into an account whose password they lost: a link an admin makes for them from their menu on People and hands over, carrying a random token kept only as a hash, so it is shown once, when it is made. It works once, for 24 hours; making another ends the earlier one, and revoking it, using it or deactivating its person ends it too. Using it sets a new password and ends every session the person has, in one step, then sends them to sign in. An admin changes their own password instead; for an admin with no other admin, whoever runs the instance makes one with `reset-password` in its container.
+_Avoid_: password reset email, magic link, recovery code, forgot-password link
+
 **Create-or-join**:
 The choice a signed-in person without a company makes: accept a live invitation for their email or, without an invitation, name a company and choose its handle as its first admin. The person becomes a user in the chosen company at that moment. A self-hosted instance offers neither: it holds one company, made at first-run setup.
 _Avoid_: onboarding wizard, organization picker
