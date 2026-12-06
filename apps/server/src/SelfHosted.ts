@@ -57,14 +57,21 @@ export class DatabaseUnavailable extends Schema.TaggedError<DatabaseUnavailable>
   }
 }
 
-/** Postgres refused the login DATABASE_URL gives, which waiting never changes. */
+/**
+ * Postgres refused the login DATABASE_URL gives, which waiting never changes: a password it
+ * doesn't hold, a user that doesn't exist, which Postgres tells a client the same way (28P01), or
+ * a user that may not connect to the database (42501). On the compose file's Postgres a user that
+ * doesn't exist is a volume made before Patchy's logins, which nothing moves onto them.
+ */
 export class DatabaseLoginRefused extends Schema.TaggedError<DatabaseLoginRefused>()(
   "DatabaseLoginRefused",
   { code: Schema.optional(Schema.String) }
 ) {
   override get message() {
+    if (this.code === "42501")
+      return "Postgres at DATABASE_URL let its user sign in but not connect to its database (42501): grant the user CONNECT on it, or name a database it may use.";
     const code = this.code === undefined ? "" : ` (${this.code})`;
-    return `Postgres at DATABASE_URL refused its login${code}: check the user and password it gives, and that the user may connect to its database.`;
+    return `Postgres at DATABASE_URL refused its login${code}: the user doesn't exist there, or its password is wrong. The compose file's Postgres makes Patchy's logins once, on a new volume, with the PATCHY_DB_PASSWORD then in .env: if that has changed, put it back. A volume from before Patchy had logins holds none: start from a new volume; no released image ever made one, so there is nothing to carry over. On a Postgres of your own, docs/OPERATIONS.md › Postgres roles makes them.`;
   }
 }
 
@@ -452,7 +459,8 @@ export const relay = Layer.unwrap(
  *   `PATCHY_SESSION_SECRET`, which signs session cookies, each made on first start and kept.
  * - `PATCHY_COMPANY_DB_ADMIN_URL` and `PATCHY_COMPANY_DB_URL` default to `DATABASE_URL`, its own
  *   login, for a Postgres given only that. The compose file sets both, to the logins its Postgres
- *   makes (`SelfHostedRoles.ts`); `self-hosted/roles.sql` makes them on a Postgres of one's own.
+ *   makes on its first start with `self-hosted/roles.sql`, which makes them on a Postgres of one's
+ *   own too.
  * - Start-up logs whether telemetry is on (`telemetry`). `PATCHY_POSTHOG_API_KEY` and
  *   `PATCHY_POSTHOG_HOST`, which Patchy Cloud's reporting client reads, are never the environment's:
  *   under `full` they are the receiver's key and address, so that reporting goes there; otherwise
@@ -564,7 +572,7 @@ const waitedSeconds = 60;
 /**
  * The line start-up logs when `DATABASE_URL` signs in as a superuser, as when a Postgres of a
  * person's own is given only that: it still starts, and the line says where the logins Patchy needs
- * instead are set up. The compose file never gives the server a superuser (`SelfHostedRoles.ts`).
+ * instead are set up. The compose file never gives the server a superuser.
  */
 export const superuserLine =
   "DATABASE_URL signs in as a Postgres superuser. Patchy needs none, and patch code runs in this container beside the server: docs/OPERATIONS.md › Self-hosted instances › Postgres roles sets up the logins it needs instead.";
@@ -572,11 +580,12 @@ export const superuserLine =
 /**
  * Waits up to a minute for Postgres at `DATABASE_URL` to answer, as a new volume's Postgres takes a
  * while to start listening, then refuses one older than `minimumPostgres`, and logs `superuserLine`
- * when its login is a superuser. The minute bounds the first attempt and every retry together, so
- * an attempt that never answers (a connect under `connect_timeout=0`, or a server that accepts and
- * stays silent) ends there too. What waiting can't fix fails at once: a URL the client can't use, a
- * refused login or grant, a database that doesn't exist. It asks on a pool of its own, closed on
- * every path before the server opens its own.
+ * when the login it signed in as is a superuser, whatever role it may then act as. The minute
+ * bounds the first attempt and every retry together, so an attempt that never answers (a connect
+ * under `connect_timeout=0`, or a server that accepts and stays silent) ends there too. What
+ * waiting can't fix fails at once: a URL the client can't use, a refused login or grant, a
+ * database that doesn't exist. It asks on a pool of its own, closed on every path before the
+ * server opens its own.
  */
 export const checkDatabase = Effect.gen(function* () {
   const url = yield* Config.Redacted("DATABASE_URL");
@@ -590,7 +599,7 @@ export const checkDatabase = Effect.gen(function* () {
       const sql = Context.get(client, SqlClient.SqlClient);
       const [row] = yield* sql`SELECT current_setting('server_version_num') AS "versionNumber",
         current_setting('server_version') AS version,
-        (SELECT rolsuper FROM pg_roles WHERE rolname = current_user) AS superuser`.pipe(
+        (SELECT rolsuper FROM pg_roles WHERE rolname = session_user) AS superuser`.pipe(
         Effect.catchTags({
           SqlError: (error) => {
             const code = failureCode(error);
