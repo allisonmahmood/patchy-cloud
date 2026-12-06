@@ -13,12 +13,14 @@ it.layer(Limits.layer)("Limits", (it) => {
       assert.deepStrictEqual(yield* consume("client"), {
         allowed: true,
         remaining: 1,
-        retryAfterSeconds: 0
+        retryAfterSeconds: 0,
+        resetAt: 2_000
       });
       assert.deepStrictEqual(yield* consume("client"), {
         allowed: true,
         remaining: 0,
-        retryAfterSeconds: 0
+        retryAfterSeconds: 0,
+        resetAt: 2_000
       });
       assert.deepStrictEqual(yield* consume("client"), {
         allowed: false,
@@ -34,7 +36,8 @@ it.layer(Limits.layer)("Limits", (it) => {
       assert.deepStrictEqual(yield* consume("client"), {
         allowed: true,
         remaining: 1,
-        retryAfterSeconds: 0
+        retryAfterSeconds: 0,
+        resetAt: 3_000
       });
     })
   );
@@ -47,7 +50,8 @@ it.layer(Limits.layer)("Limits", (it) => {
       assert.deepStrictEqual(yield* consume("two", 1), {
         allowed: true,
         remaining: 0,
-        retryAfterSeconds: 0
+        retryAfterSeconds: 0,
+        resetAt: 11_100
       });
       assert.strictEqual((yield* consume("one", 1)).retryAfterSeconds, 1);
       // A minute-long window reports the full minute on its first refusal.
@@ -59,28 +63,39 @@ it.layer(Limits.layer)("Limits", (it) => {
     })
   );
 
-  it.effect("gives a refunded attempt back to its window, never more than were spent", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(50_000);
-      const refund = (key: string) => Effect.flatMap(Limits.Limits, (limits) => limits.refund(key));
-      yield* consume("given-back");
-      yield* consume("given-back");
-      assert.isFalse((yield* consume("given-back")).allowed);
-      yield* refund("given-back");
-      assert.deepStrictEqual(yield* consume("given-back"), {
-        allowed: true,
-        remaining: 0,
-        retryAfterSeconds: 0
-      });
+  it.effect(
+    "gives an attempt back only to the window it was spent from, and forgets an emptied one",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(50_000);
+        const spend = (key: string, limit = 2) =>
+          Effect.map(consume(key, limit), (taken) => {
+            assert(taken.allowed);
+            return { key, resetAt: taken.resetAt };
+          });
+        const refund = (spent: { readonly key: string; readonly resetAt: number }) =>
+          Effect.flatMap(Limits.Limits, (limits) => limits.refund(spent));
 
-      // Refunds past what was spent, or for a key never seen, free nothing more.
-      yield* refund("once");
-      yield* consume("once", 1);
-      yield* refund("once");
-      yield* refund("once");
-      yield* consume("once", 1);
-      assert.isFalse((yield* consume("once", 1)).allowed);
-    })
+        const first = yield* spend("given-back");
+        yield* spend("given-back");
+        assert.isFalse((yield* consume("given-back")).allowed);
+        yield* refund(first);
+        assert.isTrue((yield* consume("given-back")).allowed);
+
+        // Given back after its window ended, an attempt frees nothing in the key's next window.
+        const early = yield* spend("late");
+        yield* TestClock.setTime(51_000);
+        yield* spend("late");
+        yield* spend("late");
+        yield* refund(early);
+        assert.isFalse((yield* consume("late")).allowed);
+
+        // A window given everything back is dropped: the key's next attempt opens a new one.
+        const only = yield* spend("emptied", 1);
+        yield* TestClock.setTime(51_500);
+        yield* refund(only);
+        assert.strictEqual((yield* spend("emptied", 1)).resetAt, 52_500);
+      })
   );
 
   it.effect("fails closed at the tracked-key cap until an expired window frees a slot", () =>

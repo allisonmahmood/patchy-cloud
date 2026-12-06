@@ -459,7 +459,10 @@ export const make = Effect.gen(function* () {
           return person;
         })
       )
-      .pipe(Effect.mapError((cause) => new PasswordSignInFailed({ operation: "sign-in", cause })));
+      .pipe(
+        Effect.tapError(dropQuotedValues),
+        Effect.mapError((cause) => new PasswordSignInFailed({ operation: "sign-in", cause }))
+      );
 
   /** The email and password checked, and the session better-auth makes for them settled. */
   const check = Effect.fn("PasswordSignIn.check")(function* (
@@ -509,17 +512,15 @@ export const make = Effect.gen(function* () {
     ] as const;
     // Spent from both counts before anything is checked, so overlapping attempts can't pass a
     // limit together; given back unless the email and password didn't match.
-    const spent: Array<string> = [];
-    const giveBack = Effect.suspend(() =>
-      Effect.forEach(spent, (key) => limits.refund(key), { discard: true })
-    );
+    const spent: Array<{ readonly key: string; readonly resetAt: number }> = [];
+    const giveBack = Effect.suspend(() => Effect.forEach(spent, limits.refund, { discard: true }));
     for (const { limitId, key, limit } of counted) {
       const taken = yield* limits.consume({ key, limit, window: failureWindow });
       if (!taken.allowed) {
         yield* giveBack;
         return yield* new SignInLimited({ limitId, retryAfterSeconds: taken.retryAfterSeconds });
       }
-      spent.push(key);
+      spent.push({ key, resetAt: taken.resetAt });
     }
     return yield* check(email, attempt.password).pipe(
       Effect.tap(() => giveBack),
@@ -569,12 +570,14 @@ export const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const live = yield* sql`SELECT 1 FROM auth_sessions WHERE id = ${identity.sid}
       AND user_id = ${identity.sub} AND expires_at > to_timestamp(${now / 1_000})`.pipe(
+      Effect.tapError(dropQuotedValues),
       Effect.mapError((cause) => new Session.SessionError({ operation: "recheck", cause }))
     );
     return live.length === 1;
   });
   const revoke = Effect.fn("PasswordSignIn.revoke")(function* (sid: string) {
     yield* sql`DELETE FROM auth_sessions WHERE id = ${sid}`.pipe(
+      Effect.tapError(dropQuotedValues),
       Effect.mapError((cause) => new Session.SessionError({ operation: "revoke", cause }))
     );
   });

@@ -394,14 +394,17 @@ it.layer(layer)("password sign-in", (it) => {
         });
       for (let guess = 1; guess <= 4; guess += 1)
         assert.strictEqual(
-          (yield* Effect.flip(attempt("wrong", 20 + guess)))._tag,
+          (yield* Effect.flip(attempt("not the password", 20 + guess)))._tag,
           "SignInRefused"
         );
       // Right passwords give their attempts back: one wrong one is still left.
       yield* attempt(password, 25);
       yield* attempt(password, 26);
       const overlapping = yield* Effect.all(
-        Array.from({ length: 5 }, (_, index) => Effect.flip(attempt("wrong", 30 + index))),
+        // Long enough to be a password, so each is checked against the hash, not refused at once.
+        Array.from({ length: 5 }, (_, index) =>
+          Effect.flip(attempt("not the password", 30 + index))
+        ),
         { concurrency: "unbounded" }
       );
       assert.deepStrictEqual(overlapping.map((refused) => refused._tag).sort(), [

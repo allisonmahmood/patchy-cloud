@@ -2203,7 +2203,11 @@ Behind an HTTPS proxy of your own, set `PATCHY_TRUST_PROXY` in `.env` to the pro
 address as the server sees it, comma-separated addresses or CIDR blocks: for a proxy
 on the same host, the gateway of the `patchy_default` network
 (`docker network inspect patchy_default`). The server then takes each request's
-address from the proxy's `X-Forwarded-For`. Without it every request seems to come
+address from the proxy's `X-Forwarded-For`, so the proxy must add the address it
+received the request from to that header, as nginx's
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for` does. A proxy that
+passes a caller's own header through unchanged lets the caller choose the address
+it is counted under. Without the setting every request seems to come
 from the proxy, so `auth.signIn.failures.perAddress` counts the whole company as one
 address, and twenty wrong passwords from anyone stop everyone signing in for 15
 minutes. The compose file passes it through only when `.env` sets it: left out, the
@@ -2261,8 +2265,13 @@ commits first. A wrong email and a wrong password get the same answer; past
 ([limits](limits.md)), sign-in is refused before the password is checked, answering
 429 with `Retry-After`. Each attempt counts against both before its password is
 checked and is given back unless the email and password didn't match, so attempts
-sent together can't pass a limit. Nothing on the page makes an account: setup and
-invite links make them, under the rules sign-in holds people to. An email, trimmed
+sent together can't pass a limit. An email or password that couldn't be an
+account's counts as a wrong one, and so does an attempt whose request goes away
+before it is answered. Nothing on the page makes an account, and nothing else does
+yet: first-run setup
+([#1740](https://github.com/allisonmahmood/patchy-cloud/issues/1740)) and invite
+links ([#1741](https://github.com/allisonmahmood/patchy-cloud/issues/1741)) will,
+under the rules sign-in holds people to. An email, trimmed
 and lower-cased, is at most 254 characters and passes the pattern better-auth's
 sign-in checks: a local part of ASCII letters, digits and `_'+-` in dot-separated
 parts, and a domain of dot-separated labels ending in a top-level name of two
