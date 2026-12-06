@@ -318,13 +318,30 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
             send("/setup"),
             send("/install.mjs"),
             send("/api/release"),
-            send("/mcp", { method: "POST", body: "{}" })
+            send("/mcp", { method: "POST", body: "{}" }),
+            // A link opened then leaves its secret's address before the 503 is drawn.
+            send("/setup?code=a-code"),
+            send("/invite?token=a-token"),
+            send("/RESET/?token=a-token"),
+            send("/setup?unavailable"),
+            send("/sign-in?token=a-token")
           ])
         )
       );
       assert.deepStrictEqual(
-        answers.map((answer) => answer.status),
-        [200, 503, 503, 503, 503]
+        answers.map((answer) => [answer.status, answer.location]),
+        [
+          [200, null],
+          [503, null],
+          [503, null],
+          [503, null],
+          [503, null],
+          [303, "/setup?unavailable"],
+          [303, "/invite?unavailable"],
+          [303, "/reset?unavailable"],
+          [503, null],
+          [503, null]
+        ]
       );
       const [, setup, , release, door] = answers;
       assert.include(setup?.body, "Patchy is unavailable");
