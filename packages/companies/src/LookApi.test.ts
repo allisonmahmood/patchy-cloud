@@ -15,6 +15,7 @@ import {
   Authorization,
   authorizationClient,
   CurrentIdentity,
+  feedbackSwitchOn,
   Identity,
   LookPublishRequest,
   LookRestoreRequest,
@@ -69,6 +70,7 @@ const bearer = Layer.effect(
 
 const layer = Layer.mergeAll(LookApi.layer, HttpServer.layerServices).pipe(
   Layer.provideMerge(bearer),
+  Layer.provideMerge(feedbackSwitchOn),
   Layer.provideMerge(Layer.mergeAll(Looks.layer, Users.layer, Companies.layer, recording)),
   Layer.provideMerge(Layer.mergeAll(Testing.layer(), NodeFileSystem.layer, NodePath.layer)),
   Layer.provideMerge(NodeCryptography.layer)

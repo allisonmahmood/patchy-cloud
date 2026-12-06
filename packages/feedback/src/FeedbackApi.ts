@@ -3,9 +3,11 @@
  * the person and company; the `Patchy-Cli` header names the coding agent (`unknown` without one)
  * and the CLI release; the body names only what was sent and the patch whose repo the CLI ran
  * in. Bodies are bounded before they are parsed, and refusals keep the wire's stable codes. Where
- * the deployment doesn't reach Patchy's team, every route refuses before reading anything.
+ * the deployment doesn't reach Patchy's team, the group's switch refuses every route before
+ * anything of the request is read.
  */
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -16,6 +18,7 @@ import {
   CurrentIdentity,
   decodeBody,
   FeedbackSent,
+  FeedbackSwitch,
   FileRequest,
   InvalidLink,
   InvalidText,
@@ -126,29 +129,32 @@ const person = Effect.map(CurrentIdentity, (identity) => ({
 }));
 
 /**
- * Every route's answer on a self-hosted instance, where nobody at Patchy reads what is sent. It is
- * the bare 404 the API gives a route an instance doesn't have, so every CLI shows its sentence as
- * a refusal, never as a send that may have been stored.
+ * Every route's answer where requests and feedback are turned off, because nothing sent reaches
+ * Patchy's team. It is the bare 404 the API gives a route an instance doesn't have, so every CLI
+ * shows its sentence as a refusal, never as a send that may have been stored.
  */
-const notTaken = refuse(NotFound, {
+const turnedOff = refuse(NotFound, {
   ok: false,
   error:
     "Requests and feedback are turned off on this Patchy, so nothing sent from it reaches Patchy's team."
 });
 
+/**
+ * The group's switch, as the deployment sets it: every route runs where Patchy's team is reached,
+ * and elsewhere each answers `turnedOff` before its query, path or body is decoded. The group's
+ * layer provides it alongside, so a test server of this group finds it.
+ */
+const feedbackSwitch = Layer.effect(
+  FeedbackSwitch,
+  Effect.map(Deployment.Deployment, ({ reachesPatchysTeam }) =>
+    FeedbackSwitch.of(
+      reachesPatchysTeam ? (httpEffect) => httpEffect : () => Effect.succeed(turnedOff)
+    )
+  )
+);
+
 export const layer = HttpApiBuilder.group(PatchyApi, "feedback", (handlers) =>
   Effect.gen(function* () {
-    if (!(yield* Deployment.Deployment).reachesPatchysTeam) {
-      // Raw, so a send's body is never read: the refusal comes first, whatever it holds.
-      const refused = () => Effect.succeed(notTaken);
-      return handlers
-        .handleRaw("fileRequest", refused)
-        .handleRaw("linkRequest", refused)
-        .handleRaw("unlinkRequest", refused)
-        .handleRaw("sendFeedback", refused)
-        .handleRaw("listSubmissions", refused)
-        .handleRaw("withdraw", refused);
-    }
     const feedback = yield* Feedback.Feedback;
     /** The request's body through `decode`, or the refusal it gets instead. */
     const body = <A>(decode: (body: unknown) => Effect.Effect<A, MalformedBody>) =>
@@ -246,4 +252,4 @@ export const layer = HttpApiBuilder.group(PatchyApi, "feedback", (handlers) =>
         }).pipe(Effect.orDie)
       );
   })
-);
+).pipe(Layer.provideMerge(feedbackSwitch));

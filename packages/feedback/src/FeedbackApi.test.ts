@@ -293,6 +293,19 @@ it.layer(served(Deployment.layerSelfHosted))(
           }
         };
         const responseMode = "response-only" as const;
+        // A query the route would refuse as malformed is refused as off, never decoded.
+        const malformed = yield* HttpApiTest.groups(PatchyApi, ["feedback"]).pipe(
+          Effect.provide(
+            HttpApiMiddleware.layerClient(Authorization, ({ next, request }) =>
+              next(
+                request.pipe(
+                  HttpClientRequest.bearerToken(ada.userId),
+                  HttpClientRequest.setUrlParam("kind", "bogus")
+                )
+              )
+            )
+          )
+        );
         for (const response of [
           ada.api.fileRequest({ payload: new FileRequest({ text: "Webhooks" }), responseMode }),
           ada.api.sendFeedback({ payload: new SendFeedback({ text: "Odd" }), responseMode }),
@@ -303,6 +316,7 @@ it.layer(served(Deployment.layerSelfHosted))(
           }),
           ada.api.unlinkRequest({ params: { id }, responseMode }),
           ada.api.listSubmissions({ query: {}, responseMode }),
+          malformed.listSubmissions({ query: {}, responseMode }),
           ada.api.withdraw({ params: { id }, responseMode })
         ])
           assert.deepStrictEqual(yield* answer(response), refusal);
@@ -310,6 +324,26 @@ it.layer(served(Deployment.layerSelfHosted))(
         assert.deepStrictEqual(
           yield* sql<{ count: number }>`SELECT count(*)::int AS count FROM feedback.submissions`,
           [{ count: 0 }]
+        );
+      })
+    );
+
+    it.effect("checks the token before it refuses", () =>
+      Effect.gen(function* () {
+        const stranger = yield* HttpApiTest.groups(PatchyApi, ["feedback"]).pipe(
+          Effect.provide(
+            HttpApiMiddleware.layerClient(Authorization, ({ next, request }) =>
+              next(HttpClientRequest.bearerToken(request, "usr_nobody"))
+            )
+          )
+        );
+        assert.deepStrictEqual(
+          yield* answer(stranger.listSubmissions({ query: {}, responseMode: "response-only" })),
+          {
+            status: 401,
+            retryAfter: undefined,
+            body: { ok: false, error: "Missing or invalid API token." }
+          }
         );
       })
     );

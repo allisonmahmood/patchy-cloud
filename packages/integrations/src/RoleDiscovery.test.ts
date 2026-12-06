@@ -1,7 +1,7 @@
 // Model roles where a builder finds connections: discovery's listing and detail, and the
 // Integrations pages, by audience, with providers never shown.
 import { assert, it } from "@effect/vitest";
-import { PatchyApi, authorizationClient, integrations } from "@patchy/api";
+import { PatchyApi, authorizationClient, feedbackSwitchOn, integrations } from "@patchy/api";
 import { Authorization as BearerAuthorization, MachineTokens } from "@patchy/auth";
 import { Teams, type Users } from "@patchy/companies";
 import { idFor } from "@patchy/core";
@@ -23,6 +23,7 @@ import * as SqlConnectionStore from "./SqlConnectionStore.js";
 // The page harness's store, with Models on as in every test, under the connections API.
 const layer = ConnectionsApi.layer.pipe(
   Layer.provideMerge(BearerAuthorization.layer),
+  Layer.provideMerge(feedbackSwitchOn),
   Layer.provideMerge(MachineTokens.layer),
   Layer.provideMerge(Pages.services(PidgeonSource.layer))
 );
