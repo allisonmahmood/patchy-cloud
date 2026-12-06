@@ -166,9 +166,10 @@ export const launch = <E, F, G, H, I>(entry: Entry<E, F, G, H, I>) =>
         Config.Redacted("DATABASE_URL"),
         PgCompanyDatabases.config,
         CredentialKeys.config,
-        DemoLink.config,
         Models.enabled
       ]);
+      // The demo link is Clerk's, so a deployment without Clerk ignores its setting.
+      if ((yield* Deployment.Deployment).allowsClerk) yield* DemoLink.config;
       // A stray personas secret refuses here, whoever the entrypoint has signing people in,
       // before a missing Clerk key or an unreachable database can be named in its place.
       if ((yield* DevPersonas.enabled) && !(yield* Deployment.Deployment).allowsDevPersonas)

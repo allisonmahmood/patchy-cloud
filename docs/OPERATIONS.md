@@ -13,13 +13,14 @@ The server learns what it is from the entrypoint that starts it, never from
 and chooses who signs people in; each place that differs asks the deployment what
 it needs, not which deployment it is:
 
-| Question                                                                               | Patchy Cloud (`start.ts`)                          | Self-hosted (`selfhost.ts`)            | Development                                       |
-| -------------------------------------------------------------------------------------- | -------------------------------------------------- | -------------------------------------- | ------------------------------------------------- |
-| May the public origin be plain HTTP?                                                   | No, refused before Postgres                        | Yes                                    | Yes                                               |
-| Must patch bytes go to [Neon Object Storage](#neon-object-storage)?                    | Yes, refused before Postgres without it            | No; they stay under the data directory | No; without it they stay in `PATCHY_STORAGE_DIR`  |
-| May patch code run on the server's own machine (the in-process executor, local tasks)? | No; tier 2 runs only with `EXECUTION_PROVIDER=ecs` | Yes, in the server's own container     | Yes                                               |
-| May dev personas sign people in?                                                       | No                                                 | No                                     | Yes, on a loopback origin                         |
-| Who signs people in                                                                    | Clerk                                              | The instance: email and password       | Dev personas when their secret is set, else Clerk |
+| Question                                                                                   | Patchy Cloud (`start.ts`)                          | Self-hosted (`selfhost.ts`)              | Development                                       |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------- | ---------------------------------------- | ------------------------------------------------- |
+| May the public origin be plain HTTP?                                                       | No, refused before Postgres                        | Yes                                      | Yes                                               |
+| Must patch bytes go to [Neon Object Storage](#neon-object-storage)?                        | Yes, refused before Postgres without it            | No; they stay under the data directory   | No; without it they stay in `PATCHY_STORAGE_DIR`  |
+| May patch code run on the server's own machine (the in-process executor, local tasks)?     | No; tier 2 runs only with `EXECUTION_PROVIDER=ecs` | Yes, in the server's own container       | Yes                                               |
+| May dev personas sign people in?                                                           | No                                                 | No                                       | Yes, on a loopback origin                         |
+| May Clerk sign people in, with its waitlist, beta links, demo link and `/auth/session.js`? | Yes                                                | No; none of them exists, whatever is set | Yes                                               |
+| Who signs people in                                                                        | Clerk                                              | The instance: email and password         | Dev personas when their secret is set, else Clerk |
 
 Every Patchy Cloud host, production, staging and the tier 2 spike, runs `start.ts`;
 `PATCHY_ENVIRONMENT` tells them apart for Clerk's keys alone. Development is

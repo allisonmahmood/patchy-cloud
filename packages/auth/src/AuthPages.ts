@@ -244,41 +244,6 @@ export const layer: Layer.Layer<
           return RequireSession.door(session, path, false, 200);
         })
       );
-      yield* router.add(
-        "GET",
-        "/auth/session.js",
-        HttpServerResponse.text(
-          `(() => {
-  let loading;
-  const load = () => {
-    if (!window.Clerk) return Promise.reject(new Error("Clerk is unavailable."));
-    if (!loading) loading = window.Clerk.load({
-      standardBrowser: true,
-      telemetry: { disabled: true }
-    }).catch((error) => { loading = undefined; throw error; });
-    return loading;
-  };
-  window.patchySession = {
-    async refresh() {
-      try {
-        await load();
-        const session = window.Clerk.session;
-        if (!session) return "signed-out";
-        const token = await session.getToken({ skipCache: true });
-        return token === null ? "signed-out" : "refreshed";
-      } catch {
-        return "unavailable";
-      }
-    }
-  };
-  void load().catch(() => {});
-})();\n`,
-          {
-            contentType: "text/javascript",
-            headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" }
-          }
-        )
-      );
       yield* router.add("GET", "/join", errors(RequireSession.forEnrollment(join)));
       yield* router.add(
         "POST",
@@ -387,5 +352,48 @@ export const layer: Layer.Layer<
         errors(RequireSession.sameOrigin(RequireSession.withSession(logout)))
       );
     })
+  )
+);
+
+/**
+ * `/auth/session.js`, Patchy's initializer for Clerk's browser client, which a page that Clerk's
+ * session holds loads beside it (`sessionScripts`) to renew that session. The server serves it only
+ * where the deployment allows Clerk.
+ */
+export const sessionScript = HttpRouter.use((router) =>
+  router.add(
+    "GET",
+    "/auth/session.js",
+    HttpServerResponse.text(
+      `(() => {
+  let loading;
+  const load = () => {
+    if (!window.Clerk) return Promise.reject(new Error("Clerk is unavailable."));
+    if (!loading) loading = window.Clerk.load({
+      standardBrowser: true,
+      telemetry: { disabled: true }
+    }).catch((error) => { loading = undefined; throw error; });
+    return loading;
+  };
+  window.patchySession = {
+    async refresh() {
+      try {
+        await load();
+        const session = window.Clerk.session;
+        if (!session) return "signed-out";
+        const token = await session.getToken({ skipCache: true });
+        return token === null ? "signed-out" : "refreshed";
+      } catch {
+        return "unavailable";
+      }
+    }
+  };
+  void load().catch(() => {});
+})();\n`,
+      {
+        contentType: "text/javascript",
+        headers: { "cache-control": "no-store", "x-content-type-options": "nosniff" }
+      }
+    )
   )
 );

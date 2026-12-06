@@ -7,22 +7,26 @@ import * as Layer from "effect/Layer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpRouter from "effect/http/HttpRouter";
 import { installCommand } from "@patchy/api";
+import { Deployment } from "@patchy/core";
 import * as FrontDoor from "./FrontDoor.js";
 
-const layer = HttpRouter.serve(FrontDoor.layer, {
-  disableLogger: true,
-  disableListenLog: true
-}).pipe(
-  Layer.provideMerge(NodeHttpServer.layerTest),
-  Layer.provide(NodeServices.layer),
-  Layer.provide(
-    ConfigProvider.layer(
-      ConfigProvider.fromUnknown({ PATCHY_PUBLIC_BASE_URL: "https://patchy.example/" })
+const frontDoor = (deployment: Layer.Layer<Deployment.Deployment>) =>
+  HttpRouter.serve(FrontDoor.layer, {
+    disableLogger: true,
+    disableListenLog: true
+  }).pipe(
+    Layer.provideMerge(NodeHttpServer.layerTest),
+    Layer.provide([NodeServices.layer, deployment]),
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({ PATCHY_PUBLIC_BASE_URL: "https://patchy.example/" })
+      )
     )
-  )
-);
+  );
 
-it.layer(layer)("the front door", (it) => {
+const waitlist = "an approved spot on the waitlist";
+
+it.layer(frontDoor(Deployment.layerPatchyCloud))("the front door", (it) => {
   it.effect("introduces Patchy to an agent without a session, with this instance's commands", () =>
     Effect.gen(function* () {
       const response = yield* (yield* HttpClient.HttpClient).get("/llms.txt");
@@ -37,6 +41,7 @@ it.layer(layer)("the front door", (it) => {
       assert.include(text, "patchy.cmd login --api-url 'https://patchy.example' --json");
       assert.include(text, "Node.js 22.22.0");
       assert.include(text, "~/.agents/skills/patchy/SKILL.md");
+      assert.include(text, waitlist);
     })
   );
 
@@ -49,6 +54,24 @@ it.layer(layer)("the front door", (it) => {
       const script = yield* response.text;
       assert.include(script, 'const base = "https://patchy.example";');
       assert.notInclude(script, "__PATCHY_PUBLIC_BASE_URL__");
+    })
+  );
+});
+
+it.layer(frontDoor(Deployment.layerSelfHosted))("a self-hosted instance's front door", (it) => {
+  it.effect("names no waitlist, only the instance's own address", () =>
+    Effect.gen(function* () {
+      const text = yield* (yield* HttpClient.HttpClient)
+        .get("/llms.txt")
+        .pipe(Effect.flatMap((response) => response.text));
+      assert.include(
+        text,
+        `${installCommand("https://patchy.example", "posix")} && patchy login --api-url 'https://patchy.example' --json`
+      );
+      assert.notInclude(text, "waitlist");
+      // Each address, without the full stop of a sentence it ends.
+      const named = (text.match(/https?:\/\/[^\s'/]+/g) ?? []).map((url) => url.replace(/\.$/, ""));
+      assert.deepStrictEqual([...new Set(named)], ["https://patchy.example"]);
     })
   );
 });
@@ -74,7 +97,7 @@ const withPickup = HttpRouter.serve(
   { disableLogger: true, disableListenLog: true }
 ).pipe(
   Layer.provideMerge(NodeHttpServer.layerTest),
-  Layer.provide(NodeServices.layer),
+  Layer.provide([NodeServices.layer, Deployment.layerPatchyCloud]),
   Layer.provide(
     ConfigProvider.layer(
       ConfigProvider.fromUnknown({ PATCHY_PUBLIC_BASE_URL: "https://patchy.example/" })
