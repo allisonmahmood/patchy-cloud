@@ -191,6 +191,13 @@ const ticket = (path: string) =>
     return opened.cookie;
   });
 
+/** The invite a ticket is for, which the join form it opens carries. */
+const inviteOf = (cookie: string) => /\.(inv_[a-z0-9]{24})\./.exec(cookie)?.[1] ?? "";
+
+/** The join form posted with `fields`, from the page the ticket in `cookie` opened. */
+const join = (cookie: string, fields: Record<string, string>) =>
+  post("/invite", { ...fields, invite: inviteOf(cookie) }, cookie);
+
 /** The invite to `email`, as its row holds it. */
 const inviteRow = (email: string) =>
   Effect.gen(function* () {
@@ -273,11 +280,12 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       assert.include(form.body, '<p class="kicker">Ada Lovelace invited you</p>');
       assert.include(form.body, '<h1 class="page-heading">Join Acme Tools</h1>');
       assert.include(form.body, "<dt>Email</dt><dd>bo@example.com</dd><dt>Role</dt><dd>Admin</dd>");
+      assert.include(form.body, `<input type="hidden" name="invite" value="${row.id}">`);
       assert.notInclude(form.body, 'name="email"');
       assert.notInclude(form.body, token);
       assert.strictEqual(form.referrerPolicy, "strict-origin");
       // Joining makes the account and the admin, signs them in and lands on Home.
-      const joined = yield* post("/invite", { name: "Bo Diddley", password }, opened.cookie);
+      const joined = yield* join(opened.cookie, { name: "Bo Diddley", password });
       assert.deepStrictEqual([joined.status, joined.location], [303, "/"]);
       assert.isTrue(joined.setCookies.some((each) => each.startsWith("patchy_invite=;")));
       const [user] = yield* sql<{ readonly name: string; readonly role: string }>`
@@ -315,6 +323,36 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
     })
   );
 
+  it.effect("accepts only the invite a form showed, after another opened in the same browser", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const cookie = yield* admin;
+      const first = yield* makeLink(cookie, "mo@example.com");
+      const second = yield* makeLink(cookie, "ned@example.com", "admin");
+      // The first tab shows its form; the second tab's link then replaces the browser's ticket.
+      const firstTab = yield* send("/invite", { headers: { cookie: yield* ticket(first.path) } });
+      const shown = /name="invite" value="([^"]+)"/.exec(firstTab.body)?.[1] ?? "";
+      assert.strictEqual(shown, (yield* inviteRow("mo@example.com")).id);
+      const secondTicket = yield* ticket(second.path);
+      const form = { invite: shown, name: "Mo Farah", password };
+      reopenPage(
+        yield* post("/invite", form, secondTicket),
+        "Another invite link was opened in this browser."
+      );
+      const [{ accounts = -1 } = {}] = yield* sql<{ readonly accounts: number }>`
+        SELECT count(*)::int AS accounts FROM auth_users
+        WHERE email IN ('mo@example.com', 'ned@example.com')`;
+      assert.strictEqual(accounts, 0);
+      assert.isFalse((yield* inviteRow("ned@example.com")).consumed);
+      // Opened again, the first link lets its form through, as the member it invited.
+      const joined = yield* post("/invite", form, yield* ticket(first.path));
+      assert.deepStrictEqual([joined.status, joined.location], [303, "/"]);
+      const [user] = yield* sql<{ readonly role: string }>`
+        SELECT role FROM users WHERE email = 'mo@example.com'`;
+      assert.strictEqual(user?.role, "member");
+    })
+  );
+
   it.effect("refuses what account rules refuse on the invite page, keeping the name", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
@@ -326,14 +364,14 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
         [{ name: " ", password }, "Enter your name."],
         [{ name: "x".repeat(201), password }, "Use at most 200 characters."]
       ] as const) {
-        const refused = yield* post("/invite", form, invited);
+        const refused = yield* join(invited, form);
         assert.strictEqual(refused.status, 422, message);
         assert.include(refused.body, message);
         assert.include(refused.body, 'aria-invalid="true"');
         assert.notInclude(refused.body, password);
       }
       assert.include(
-        (yield* post("/invite", { name: "Cy Twombly", password: "short" }, invited)).body,
+        (yield* join(invited, { name: "Cy Twombly", password: "short" })).body,
         'value="Cy Twombly"'
       );
       const [{ accounts = -1 } = {}] = yield* sql<{ readonly accounts: number }>`
@@ -373,7 +411,7 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
         AS $$ BEGIN RAISE EXCEPTION 'the server stopped'; END $$`;
       yield* sql`CREATE TRIGGER refuse_user BEFORE INSERT ON users
         FOR EACH ROW EXECUTE FUNCTION refuse_user()`;
-      const failed = yield* post("/invite", { name: "Dee Dee", password }, invited);
+      const failed = yield* join(invited, { name: "Dee Dee", password });
       yield* sql`DROP TRIGGER refuse_user ON users`;
       yield* sql`DROP FUNCTION refuse_user()`;
       assert.strictEqual(failed.status, 503);
@@ -392,13 +430,10 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
     Effect.gen(function* () {
       const used = yield* makeLink(yield* admin, "eve@example.com");
       const usedTicket = yield* ticket(used.path);
-      assert.strictEqual(
-        (yield* post("/invite", { name: "Eve", password }, usedTicket)).status,
-        303
-      );
+      assert.strictEqual((yield* join(usedTicket, { name: "Eve", password })).status, 303);
       deadPage(yield* send(used.path));
       deadPage(yield* send("/invite", { headers: { cookie: usedTicket } }));
-      deadPage(yield* post("/invite", { name: "Eve", password }, usedTicket));
+      deadPage(yield* join(usedTicket, { name: "Eve", password }));
     })
   );
 
@@ -411,7 +446,7 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       const revoke = yield* post(`/settings/people/invites/${id}/revoke`, {}, cookie);
       assert.strictEqual(revoke.status, 303);
       deadPage(yield* send(revoked.path));
-      deadPage(yield* post("/invite", { name: "Fay", password }, revokedTicket));
+      deadPage(yield* join(revokedTicket, { name: "Fay", password }));
       // So does a token that never was one.
       deadPage(yield* send(`/invite?token=${"A".repeat(43)}`));
     })
@@ -439,7 +474,7 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
         )
       );
       yield* Deferred.await(held);
-      const joining = yield* Effect.forkChild(post("/invite", { name: "Lee", password }, invited));
+      const joining = yield* Effect.forkChild(join(invited, { name: "Lee", password }));
       yield* sql<{ readonly waiting: number }>`
         SELECT count(*)::int AS waiting FROM pg_stat_activity
         WHERE datname = current_database() AND wait_event_type = 'Lock'`.pipe(
@@ -479,7 +514,7 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       yield* sql`UPDATE invites SET expires_at = to_timestamp(${now / 1_000})
         WHERE email = 'gus@example.com'`;
       deadPage(yield* send(expired.path));
-      deadPage(yield* post("/invite", { name: "Gus", password }, live));
+      deadPage(yield* join(live, { name: "Gus", password }));
       const people = yield* load("/settings/people?show=invited", cookie);
       assert.match(
         people.body,
@@ -524,7 +559,7 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       for (const answer of [
         yield* send(path),
         yield* send("/invite", { headers: { cookie: replacedTicket } }),
-        yield* post("/invite", { name: "Gus", password }, replacedTicket)
+        yield* join(replacedTicket, { name: "Gus", password })
       ])
         assert.strictEqual(answer.status, 404);
       // The newest one works.

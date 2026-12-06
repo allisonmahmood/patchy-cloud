@@ -12,6 +12,9 @@
  *   and the hash the database keeps makes no ticket without that secret. A ticket that ended, or
  *   whose cookie is gone, as a browser drops it when it ends, says to open the link again: only a
  *   ticket for a link that stopped working gets the dead link's page.
+ * - The ticket is one cookie for the browser, so opening a second invite replaces the first's.
+ *   Each form carries the invite it shows, which accepts nothing alone, and a form whose invite
+ *   isn't the ticket's is refused before anything is written, saying to open the link again.
  * - Nothing writes the token: the invite keeps only its hash, request events name routes, the
  *   server runs Effect's logger off (`disableLogger`), and Effect's errors name only a request's
  *   path, never its query.
@@ -48,6 +51,7 @@ import { Companies, InviteLinks } from "@patchy/companies";
 import {
   button,
   Cryptography,
+  escapeAttribute,
   escapeHtml,
   facts,
   field,
@@ -106,6 +110,7 @@ const reopen = (why?: string) =>
     status: 403
   });
 const OPEN_TOO_LONG = "This page was open too long.";
+const OTHER_INVITE = "Another invite link was opened in this browser.";
 
 /** The ticket ended while its form waited for the invite's lock. */
 class InviteTicketEnded extends Schema.TaggedError<InviteTicketEnded>()("InviteTicketEnded", {}) {
@@ -114,7 +119,10 @@ class InviteTicketEnded extends Schema.TaggedError<InviteTicketEnded>()("InviteT
   }
 }
 
-/** The form, which the ticket lets post; after a refusal it keeps the name. */
+/**
+ * The form, which the ticket lets post, carrying the invite it shows; after a refusal it keeps the
+ * name.
+ */
 const form = (opened: InviteLinks.Opened, name: string, refused?: Refused) =>
   doorResponse({
     ...(opened.inviter === null ? {} : { kicker: `${opened.inviter} invited you` }),
@@ -123,20 +131,22 @@ const form = (opened: InviteLinks.Opened, name: string, refused?: Refused) =>
     body: `${facts([
       ["Email", escapeHtml(opened.invite.email)],
       ["Role", opened.invite.role === "admin" ? "Admin" : "Member"]
-    ])}<form id="join" method="post" action="${InviteLinks.path}"><div class="fields">${field({
-      id: "name",
-      label: "Your name",
-      ...(refused?.field === "name" ? { error: refused.message } : {}),
-      control: (aria) =>
-        input(aria, {
-          name: "name",
-          value: name,
-          required: true,
-          maxlength: MAX_NAME_LENGTH,
-          autocomplete: "name",
-          autofocus: refused === undefined || refused.field === "name"
-        })
-    })}${field({
+    ])}<form id="join" method="post" action="${InviteLinks.path}"><input type="hidden" name="invite" value="${escapeAttribute(opened.invite.id)}"><div class="fields">${field(
+      {
+        id: "name",
+        label: "Your name",
+        ...(refused?.field === "name" ? { error: refused.message } : {}),
+        control: (aria) =>
+          input(aria, {
+            name: "name",
+            value: name,
+            required: true,
+            maxlength: MAX_NAME_LENGTH,
+            autocomplete: "name",
+            autofocus: refused === undefined || refused.field === "name"
+          })
+      }
+    )}${field({
       id: "password",
       label: "Password",
       ...(refused?.field === "password" ? { error: refused.message } : {}),
@@ -288,8 +298,9 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * `POST /invite`, with a live ticket: the account and the person in one transaction, the ticket
-   * checked again under the invite's lock, then the person signed in on their way to Home.
+   * `POST /invite`, with a live ticket for the invite the form showed: the account and the person
+   * in one transaction, the ticket checked again under the invite's lock, then the person signed
+   * in on their way to Home.
    */
   const submit = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -297,6 +308,8 @@ export const make = Effect.gen(function* () {
     const value = (name: string) => Option.getOrElse(UrlParams.getFirst(sent, name), () => "");
     const ticket = ticketOf(request);
     if (ticket === undefined) return reopen();
+    // Another invite opened in this browser since this form was shown replaced its ticket.
+    if (value("invite") !== ticket.inviteId) return reopen(OTHER_INVITE);
     const opened = yield* opens(ticket);
     if (opened === "ended") return reopen(OPEN_TOO_LONG);
     if (opened === "dead") return dead(yield* company, 404);
