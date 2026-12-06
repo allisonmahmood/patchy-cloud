@@ -1,4 +1,5 @@
 import { Secrets } from "@patchy/core";
+import { EVENT_IDENTITY_DOMAIN } from "./personalBrainIdentity.js";
 
 /** Maintained company code emitted into the Brain, using Patchy's existing credential shapes. */
 export const brainHelpers = (owner: {
@@ -7,7 +8,7 @@ export const brainHelpers = (owner: {
 }) => String.raw`import type { Id } from "patchy/config";
 import { HandlerError, t, type QueryContext, type MutationContext } from "../patchy/_generated/server.js";
 
-export const errors = ["invalid_input", "not_found", "contains_secret", "source_conflict", "private_memory"] as const;
+export const errors = ["invalid_input", "not_found", "contains_secret", "source_conflict", "private_memory", "stale_write", "revision_changed", "source_forgotten", "recovery_required"] as const;
 export const lessonResult = t.row("lessons");
 export const observationResult = t.row("observations");
 export const briefResult = t.object({
@@ -33,9 +34,27 @@ export function noSecrets(fields: Record<string, string | null>) {
       if (new RegExp(source, flags).test(decoded)) throw new HandlerError("contains_secret", { field, kind });
   }
 }
+export async function control(ctx: ReadContext) {
+  const row = (await ctx.tables.controls.list({ index: "byName", eq: { name: "memory" }, limit: 1 })).rows[0];
+  return { row, writeFence: row?.writeFence ?? "initial" };
+}
 export async function status(ctx: ReadContext) {
   authorize(ctx);
-  return { empty: (await ctx.tables.lessons.list({ limit: 1 })).rows.length === 0 };
+  return { empty: (await ctx.tables.lessons.list({ limit: 1 })).rows.length === 0, writeFence: (await control(ctx)).writeFence };
+}
+export async function digest(value: string) {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+export const eventHash = (eventKey: string) => digest(JSON.stringify([${JSON.stringify(EVENT_IDENTITY_DOMAIN)}, eventKey]));
+export async function checkFence(ctx: MutationContext, expectedFence: string) {
+  text(expectedFence, "expectedFence", 100);
+  const current = await control(ctx);
+  if (current.writeFence !== expectedFence) throw new HandlerError("stale_write");
+  return current.row ?? await ctx.tables.controls.insert({ name: "memory", writeFence: "initial" });
+}
+export async function advanceFence(ctx: MutationContext, row: Awaited<ReturnType<typeof checkFence>>) {
+  await ctx.tables.controls.update(row.id, { writeFence: crypto.randomUUID() });
 }
 export async function select(ctx: QueryContext, args: { patchId?: string; cursor?: string; words?: string }) {
   authorize(ctx);
@@ -58,7 +77,7 @@ export async function inspect(ctx: QueryContext, lessonId: string) {
   const lesson = await ctx.tables.lessons.get(lessonId as Id<"lessons">);
   if (lesson === null) throw new HandlerError("not_found");
   const observations = await ctx.tables.observations.list({ index: "lessonId", eq: { lessonId: lesson.id }, limit: 1 });
-  return { lesson, observationIds: observations.rows.map(row => row.id) };
+  return { lesson, observationIds: observations.rows.map(row => row.id), writeFence: (await control(ctx)).writeFence };
 }
 export async function readSource(ctx: QueryContext, observationId: string) {
   authorize(ctx);
@@ -68,6 +87,81 @@ export async function readSource(ctx: QueryContext, observationId: string) {
     throw new HandlerError("not_found");
   return observation;
 }
+type Capture = {
+  eventKey: string; patchId: string; correction: string; context: string; sourceReference?: string;
+  guidance: string; appliesWhen: string; basis: "stated" | "inferred"; expectedFence: string;
+};
+type Edit = {
+  lessonId: string; expectedRevision: number; expectedFence: string;
+  guidance: string; appliesWhen: string; basis: "stated" | "inferred";
+};
+type Forget = { lessonId: string; expectedRevision: number; expectedFence: string };
+export async function remember(ctx: MutationContext, args: Capture) {
+  authorize(ctx);
+  text(args.eventKey, "eventKey", 200); text(args.patchId, "patchId", 100);
+  text(args.correction, "correction", 2000); text(args.context, "context", 1000);
+  text(args.guidance, "guidance", 2000); text(args.appliesWhen, "appliesWhen", 500);
+  if (args.sourceReference !== undefined) text(args.sourceReference, "sourceReference", 500);
+  noSecrets({ ...args, sourceReference: args.sourceReference ?? null });
+  await checkFence(ctx, args.expectedFence);
+  const keyHash = await eventHash(args.eventKey);
+  const captureHash = await digest(JSON.stringify(["personal-brain:capture:1", args.patchId, args.correction, args.context, args.sourceReference ?? null, args.guidance, args.appliesWhen, args.basis]));
+  const prior = (await ctx.tables.events.list({ index: "byEvent", eq: { keyHash }, limit: 1 })).rows[0];
+  if (prior !== undefined) {
+    if (prior.state === "forgotten") throw new HandlerError("source_forgotten");
+    if (prior.state !== "active" || prior.lessonId === null || prior.observationId === null)
+      throw new HandlerError("recovery_required");
+    if (prior.captureHash !== captureHash) throw new HandlerError("source_conflict");
+    const lesson = await ctx.tables.lessons.get(prior.lessonId);
+    if (lesson === null) throw new HandlerError("recovery_required");
+    return { lessonId: lesson.id, observationId: prior.observationId, revision: lesson.revision, outcome: "already_recorded" as const };
+  }
+  const recordedBy = ctx.viewer.user.id;
+  const recordedVia = ctx.agent?.name ?? null;
+  const lesson = await ctx.tables.lessons.insert({ patchId: args.patchId, guidance: args.guidance, appliesWhen: args.appliesWhen, basis: args.basis, revision: 1, recordedBy, recordedVia });
+  const observation = await ctx.tables.observations.insert({ lessonId: lesson.id, eventKey: args.eventKey, correction: args.correction, context: args.context, sourceReference: args.sourceReference ?? null, recordedBy, recordedVia });
+  await ctx.tables.events.insert({ keyHash, state: "active", captureHash, lessonId: lesson.id, observationId: observation.id });
+  return { lessonId: lesson.id, observationId: observation.id, revision: lesson.revision, outcome: "created" as const };
+}
+export async function edit(ctx: MutationContext, args: Edit) {
+  authorize(ctx);
+  text(args.lessonId, "lessonId", 100);
+  text(args.guidance, "guidance", 2000); text(args.appliesWhen, "appliesWhen", 500);
+  noSecrets({ lessonId: args.lessonId, guidance: args.guidance, appliesWhen: args.appliesWhen, expectedFence: args.expectedFence });
+  const fence = await checkFence(ctx, args.expectedFence);
+  const lesson = await ctx.tables.lessons.get(args.lessonId as Id<"lessons">);
+  if (lesson === null) throw new HandlerError("not_found");
+  if (lesson.revision !== args.expectedRevision) throw new HandlerError("revision_changed");
+  if (lesson.revision >= 2147483647) throw new HandlerError("invalid_input", { field: "revision" });
+  const revision = lesson.revision + 1;
+  await ctx.tables.lessons.update(lesson.id, {
+    guidance: args.guidance, appliesWhen: args.appliesWhen, basis: args.basis, revision,
+    recordedBy: ctx.viewer.user.id, recordedVia: ctx.agent?.name ?? null
+  });
+  await advanceFence(ctx, fence);
+  return { lessonId: lesson.id, revision, outcome: "edited" as const };
+}
+export async function forget(ctx: MutationContext, args: Forget) {
+  authorize(ctx);
+  text(args.lessonId, "lessonId", 100);
+  noSecrets({ lessonId: args.lessonId, expectedFence: args.expectedFence });
+  const lesson = await ctx.tables.lessons.get(args.lessonId as Id<"lessons">);
+  if (lesson === null) return { lessonId: args.lessonId, outcome: "already_absent" as const };
+  const fence = await checkFence(ctx, args.expectedFence);
+  if (lesson.revision !== args.expectedRevision) throw new HandlerError("revision_changed");
+  const observations = (await ctx.tables.observations.list({ index: "lessonId", eq: { lessonId: lesson.id }, limit: 2 })).rows;
+  if (observations.length !== 1) throw new HandlerError("recovery_required");
+  const observation = observations[0]!;
+  const keyHash = await eventHash(observation.eventKey);
+  const event = (await ctx.tables.events.list({ index: "byEvent", eq: { keyHash }, limit: 1 })).rows[0];
+  if (event === undefined || event.state !== "active" || event.lessonId !== lesson.id || event.observationId !== observation.id)
+    throw new HandlerError("recovery_required");
+  await ctx.tables.events.update(event.id, { state: "forgotten", captureHash: null, lessonId: null, observationId: null });
+  await ctx.tables.observations.delete(observation.id);
+  await ctx.tables.lessons.delete(lesson.id);
+  await advanceFence(ctx, fence);
+  return { lessonId: lesson.id, outcome: "forgotten" as const };
+}
 `;
 
 export const brainReads = `import { query, t } from "../patchy/_generated/server.js";
@@ -75,7 +169,7 @@ import * as brain from "../helpers/brain.js";
 
 export const status = query({
   description: "Check whether your private Personal Brain has retained lessons. Does not return memory bodies.",
-  args: {}, result: t.object({ empty: t.boolean() }), errors: brain.errors, handler: brain.status
+  args: {}, result: t.object({ empty: t.boolean(), writeFence: t.text() }), errors: brain.errors, handler: brain.status
 });
 export const brief = query({
   description: "At the start of patch work, read scoped personal lesson candidates. Give the canonical patchId from the working patch. Assess appliesWhen against the task; inference is tentative. Current instructions and applicable company rules govern. Without patchId returns readiness only. Continue with cursor until null. Consult Company Brain separately under existing access; never copy it into this Brain.",
@@ -90,7 +184,7 @@ export const search = query({
 export const inspect = query({
   description: "Explain a personal lesson: its guidance, stated or inferred basis, applicability, revision and recorder. Read its observationIds with readSource for the person's correction and context. Cite the lesson id and revision when it materially influences a decision; retrieval alone is not evidence of improvement.",
   args: { lessonId: t.text().describe("Lesson id returned by a brief, search or learning receipt.") },
-  result: t.object({ lesson: brain.lessonResult, observationIds: t.array(t.text()) }),
+  result: t.object({ lesson: brain.lessonResult, observationIds: t.array(t.text()), writeFence: t.text() }),
   errors: brain.errors, handler: (ctx, args) => brain.inspect(ctx, args.lessonId)
 });
 export const readSource = query({
@@ -109,44 +203,47 @@ export const listLessons = query({
 });
 `;
 
-export const brainAgent = `import { mutation, t, HandlerError } from "../patchy/_generated/server.js";
-import { authorize, errors, text, noSecrets } from "../helpers/brain.js";
+export const brainAgent = `import { mutation, t } from "../patchy/_generated/server.js";
+import * as brain from "../helpers/brain.js";
 export { brief, status, search, inspect, readSource } from "../server/brain.js";
 
+const guard = {
+  lessonId: t.text().describe("Lesson id from inspect."),
+  expectedRevision: t.integer().describe("The lesson revision you inspected and explained."),
+  expectedFence: t.text().describe("Write fence returned by that inspect. Reread and reconsider after stale_write; do not merely substitute a new fence.")
+};
 export const remember = mutation({
-  description: "After an explicit correction during authorized patch work, record one scoped lesson about the person's preferences or taste with the correction that supports it. You interpret the lesson; this tool validates and stores it. Search first. Mark inferred interpretations as inferred, never turn one correction into a universal rule, and never learn from your own suggestions or the person's silence. One correction per call; stable eventKey across retries. A repeated identical capture returns its receipt; conflicting content is refused. No edits, forgetting, history import or consolidation here. Receipt contains no memory bodies.",
+  description: "After an explicit correction during authorized patch work, record one scoped lesson about the person's preferences or taste with its supporting correction. Read status before preparing it and search first. Mark inferred interpretations as inferred. Never learn from your own suggestions or silence. One correction per call; reuse its stable eventKey across retries. Forgotten source events remain refused; a genuinely new correction may teach similar guidance. Identical capture returns the current receipt without overwriting owner edits. A refusal leaves the event unrecorded and must not stop unrelated work. No history import or consolidation. Receipt contains no memory bodies.",
   args: {
-    eventKey: t.text().describe("Stable source event key, at most 200 characters. Use native conversation/event identity when available; otherwise mint one manual: key for this capture and reuse it. Never use changing prose as identity."),
-    patchId: t.text().describe("Canonical id of the patch this lesson applies to, from its persisted working copy. No names, paths or guessed ids."),
-    correction: t.text().describe("The person's explicit corrective feedback, at most 2000 characters. No secrets."),
+    expectedFence: t.text().describe("Write fence from status, read before preparing this capture."),
+    eventKey: t.text().describe("Stable source event key, at most 200 characters. Use verified native event identity when available; otherwise mint one manual: key for this capture and reuse it. Never derive identity from changing prose or mint another key to bypass suppression."),
+    patchId: t.text().describe("Canonical id of the patch this lesson applies to. No names, paths or guessed ids."),
+    correction: t.text().describe("The person's explicit correction, at most 2000 characters. No secrets."),
     context: t.text().describe("Brief situation needed to interpret the correction, at most 1000 characters. No transcript archive."),
-    sourceReference: t.text().optional().describe("Original source locator, at most 500 characters, if actually available. Omit rather than invent one."),
-    guidance: t.text().describe("Useful taste or preference learned from this correction, at most 2000 characters."),
-    appliesWhen: t.text().describe("Which decisions this helps and its limits, at most 500 characters. Remains within patchId."),
-    basis: t.enum(["stated", "inferred"]).describe("stated only for a preference the person directly expressed; inferred for your interpretation of their feedback.")
+    sourceReference: t.text().optional().describe("Original source locator, at most 500 characters, if actually available. Omit rather than invent."),
+    guidance: t.text().describe("Taste or preference learned from the correction, at most 2000 characters."),
+    appliesWhen: t.text().describe("Helpful decisions and limits, at most 500 characters. Remains within patchId."),
+    basis: t.enum(["stated", "inferred"]).describe("stated only for a preference directly expressed; inferred for your interpretation.")
   },
   result: t.object({ lessonId: t.text(), observationId: t.text(), revision: t.integer(), outcome: t.enum(["created", "already_recorded"]) }),
-  errors,
-  handler: async (ctx, args) => {
-    authorize(ctx);
-    text(args.eventKey, "eventKey", 200); text(args.patchId, "patchId", 100);
-    text(args.correction, "correction", 2000); text(args.context, "context", 1000);
-    text(args.guidance, "guidance", 2000); text(args.appliesWhen, "appliesWhen", 500);
-    if (args.sourceReference !== undefined) text(args.sourceReference, "sourceReference", 500);
-    noSecrets({ ...args, sourceReference: args.sourceReference ?? null });
-    const prior = (await ctx.tables.observations.list({ index: "byEvent", eq: { eventKey: args.eventKey }, limit: 1 })).rows[0];
-    if (prior !== undefined) {
-      const lesson = await ctx.tables.lessons.get(prior.lessonId);
-      if (lesson === null || prior.correction !== args.correction || prior.context !== args.context || prior.sourceReference !== (args.sourceReference ?? null) || lesson.patchId !== args.patchId || lesson.guidance !== args.guidance || lesson.appliesWhen !== args.appliesWhen || lesson.basis !== args.basis)
-        throw new HandlerError("source_conflict");
-      return { lessonId: lesson.id, observationId: prior.id, revision: lesson.revision, outcome: "already_recorded" as const };
-    }
-    const recordedBy = ctx.viewer.user.id;
-    const recordedVia = ctx.agent?.name ?? null;
-    const lesson = await ctx.tables.lessons.insert({ patchId: args.patchId, guidance: args.guidance, appliesWhen: args.appliesWhen, basis: args.basis, revision: 1, recordedBy, recordedVia });
-    const observation = await ctx.tables.observations.insert({ lessonId: lesson.id, eventKey: args.eventKey, correction: args.correction, context: args.context, sourceReference: args.sourceReference ?? null, recordedBy, recordedVia });
-    return { lessonId: lesson.id, observationId: observation.id, revision: lesson.revision, outcome: "created" as const };
-  }
+  errors: brain.errors, handler: brain.remember
+});
+export const edit = mutation({
+  description: "Under the owner's instruction, replace current lesson guidance or narrow applicability within its existing patch. Inspect first. No old lesson prose is archived; the original supporting correction remains inspectable. Forget instead to remove that evidence. Set stated/inferred basis truthfully. On stale_write or revision_changed, reread and reconsider the intended correction. Body-free receipt.",
+  args: {
+    ...guard,
+    guidance: t.text().describe("Replacement current guidance, at most 2000 characters."),
+    appliesWhen: t.text().describe("Replacement applicability, at most 500 characters, within the same patch scope."),
+    basis: t.enum(["stated", "inferred"])
+  },
+  result: t.object({ lessonId: t.text(), revision: t.integer(), outcome: t.enum(["edited"]) }),
+  errors: brain.errors, handler: brain.edit
+});
+export const forget = mutation({
+  description: "Under the owner's instruction, remove one retained lesson and its supporting correction, context and source reference. Inspect first and explain that footprint before applying the authorized forget. This template has no prose history, embeddings or derived lessons. The original conversation stays untouched. The same identified event remains suppressed; a genuinely new correction can teach similar guidance. On stale_write or revision_changed, reread and explain the changed effect before retrying. Already absent is safe. Body-free receipt.",
+  args: guard,
+  result: t.object({ lessonId: t.text(), outcome: t.enum(["forgotten", "already_absent"]) }),
+  errors: brain.errors, handler: brain.forget
 });
 `;
 
@@ -186,7 +283,8 @@ export function App() {
         {lessons.data.cursor && <button type="button" onClick={() => setCursor(lessons.data!.cursor!)}>More lessons</button>}
         {cursor !== undefined && <button type="button" onClick={() => setCursor(undefined)}>First page</button>}</>}
     {selected && <><button type="button" onClick={() => setSelected(null)}>Close lesson</button><Detail key={selected} id={selected} /></>}
-    <p>History import, automatic background learning, and editing or forgetting lessons are not available in this version.</p>
+    <p>Ask your agent to correct a lesson, narrow where it applies, or forget it. Correction keeps the supporting observation; forgetting removes it. Original conversations remain at source.</p>
+    <p>History import and automatic background learning are not available in this version.</p>
   </main>;
 }
 `;

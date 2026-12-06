@@ -1771,6 +1771,36 @@ Never repair rows by hand.
 2. Restore the production branch to the chosen time. Neon keeps the state it
    replaces as a branch named `<branch>_old_<timestamp>`. To look first, create a
    branch at that time instead and point a disposable server at it.
+   **Keep every host and executor stopped.** Before restarting, preserve current
+   Personal Brain corrections and forgetting from the stopped pre-restore state
+   or that displaced branch. An ordinary restored SQL fence is older too.
+
+   In this release's checkout, set `PATCHY_BRAIN_RECOVERY_SOURCE_URL` to the latest
+   authoritative branch's **platform** database URL and `DATABASE_URL` to the
+   restored branch's platform URL, using operator credentials. Do not place URLs
+   in command arguments, transcripts or logs. Then run:
+
+   ```sh
+   pnpm brain-recovery
+   ```
+
+   This uses the current topology: all company databases share their platform's
+   Neon branch/credentials, with their names resolved from platform placement.
+   It verifies that both sides name the same supported version 3 Brain identities,
+   copies current lessons, observations and event suppression directly in memory,
+   verifies each company's transaction and rotates write fences. It writes no
+   recovery file or prose archive and prints only aggregate counts. It changes
+   no platform ownership, patch code, lifecycle or source conversations.
+
+   A missing authoritative branch, identity mismatch, unsupported/custom schema
+   or failed transaction refuses recovery. **Do not restart** after a refusal;
+   do not point the source at an older backup to make it pass. Retain the latest
+   branch and rerun after repair; completed Brain transactions are safe to repeat.
+   No reconciliation can reconstruct forgotten/corrected state when every latest
+   copy has been lost. Older v1/v2 Brains remain outside these controls; their
+   upgrade is a separate operation. Never serve a restored copy temporarily to
+   inspect it before this step completes.
+
 3. Set the desired count back to 2 within the hour, and wait for `/healthz/deep`.
    The hosts reconcile the restored fleet rows against ECS, which reports a
    stopped task for about an hour. A row naming a task ECS has forgotten keeps

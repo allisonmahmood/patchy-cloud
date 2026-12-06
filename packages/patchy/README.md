@@ -35,7 +35,7 @@ without a login, and a saved login takes precedence over that seed.
 
 ## Personal Brain setup
 
-The current starter (initial template version 2) starts empty and includes
+The current starter (initial template version 3) starts empty and includes
 patch-scoped brief/search, lesson inspection, retained-source reading and an
 attributed learning mutation. The person's working agent interprets taste from
 explicit corrections. Its private page shows the lessons and their support.
@@ -43,7 +43,13 @@ The generated `patchy-loop` skill describes consulting an existing Brain during
 normal patch work; `list --mine --json` identifies it by personal scope without
 creating one. The original version 1 starter supplied only empty brief/status.
 Existing Brains keep their original code and provenance until an explicit owner
-edit/publish. Lesson editing/forgetting and history imports are later increments.
+edit/publish. Version 3 adds `edit` and `forget`, using the write fence from status
+and the inspected lesson revision. Correction replaces current wording without
+archiving it; forgetting also removes its supporting observation and permanently
+suppresses the identified event. A genuinely new correction can teach similar
+guidance. Existing version 1/2 Brains are not upgraded by setup; safe upgrade must
+prevent older unguarded handlers from writing again. History import remains future
+work. See the global Personal Brain reference for authorization and conflict handling.
 
 `patchy brain setup [dir] --json` creates or resumes the signed-in person's private
 Personal Brain in their current company. It verifies the publishing identity and
@@ -56,9 +62,9 @@ project generation and publishing. The initial working copy goes under the CLI's
 state directory, keyed by instance/company/person, or into the optional empty
 `dir`. An unrelated directory is refused. Initial template provenance lives in
 `patchy.json`; it is local recovery context, not the platform's identity or a
-promise that the code is unchanged. The template has no tables, stores, source
-imports or learning tools. Its page and `agent.status`/`agent.brief` share the
-empty implementation.
+promise that the code is unchanged. The current template has unshared lesson,
+observation, event and control tables, with no stores or source imports. Its page
+and agent tools share the maintained memory implementation.
 
 Interrupted or uncertain publishing reuses the existing saved publish key and
 payload. Rerun the same command with the same directory; never delete its pending

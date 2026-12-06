@@ -47,8 +47,8 @@ that interpretation inferred unless the preference was directly stated. Keep its
 scope on this patch and explain which decisions it helps. Search before writing;
 an existing matching lesson needs no duplicate. Silence and your own suggestions
 are not evidence of the person's taste. Contradictory new feedback governs the
-task; report the need to correct retained memory instead of writing a competing
-lesson. Editing and forgetting belong to the Brain's later correction tools.
+task; correct retained memory under the owner's instruction when the Brain has
+the correction tools below, instead of writing a competing lesson.
 
 Use a stable source-event key for each correction. When no native event identity
 is available, create one `manual:` key and reuse it for that capture; omit an
@@ -61,6 +61,26 @@ instruction files. A failed write stays visibly unrecorded while unrelated patch
 work proceeds; retain its event key for retry. The original conversation remains
 at source. This flow installs no hooks and performs no history import or
 background learning.
+
+When status exposes `writeFence`, read it before preparing a capture and pass it
+as `expectedFence`. A `stale_write` requires rereading and reconsidering the
+capture, not merely substituting a current fence. `source_forgotten` forbids
+recapturing that identified event; never bypass it with a new manual key.
+
+For correction, inspect first; pass its lesson revision and fence to `edit` as
+`expectedRevision` and `expectedFence`. Replace guidance or narrow applicability
+within the same patch. No old lesson prose is archived; its original supporting
+observation remains. For forget, explain that the inspected lesson and its
+supporting correction, context and source reference disappear; original
+conversations stay untouched. Resolve ambiguous targets, then apply the owner's
+authorized forget with that inspect's revision/fence. On stale/revision conflict,
+inspect and reconsider again, explaining any changed effect before retrying.
+`already_absent` is safe. Verify through the read tools and keep bodies out of logs.
+These controls ship in new maintained version 3 Brains; existing Brains are not
+upgraded by setup or this normal-work loop. Report missing controls instead of
+republishing a starter over personal content. A historical retry receipt does
+not prove a lesson remains present. A genuinely new correction can teach similar
+guidance; it must not relabel old evidence as new.
 
 <!-- sdk-capabilities -->
 
