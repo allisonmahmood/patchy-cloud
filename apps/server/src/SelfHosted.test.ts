@@ -29,9 +29,9 @@ const isLimitSetting = Schema.is(DeploymentConfig.LimitSetting);
 const databaseUrl = "postgres://patchy:secret@postgres:5432/patchy";
 
 /** Runs `read` through the self-hosted settings over `environment`, with a scratch data dir. */
-const throughSettings = <A, E>(
+const throughSettings = <A, E, R>(
   environment: Record<string, string>,
-  read: Effect.Effect<A, E>,
+  read: Effect.Effect<A, E, R>,
   cgroups: SelfHosted.Cgroups = { root: "/nonexistent", self: "/nonexistent" }
 ) =>
   read.pipe(
