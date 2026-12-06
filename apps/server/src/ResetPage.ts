@@ -15,10 +15,11 @@
  *   revoked, replaced or expired), and the hash the database keeps makes no ticket without that
  *   secret. A ticket that ended, or whose cookie is gone, says to open the link again: only a ticket
  *   for a link that stopped working gets the dead link's page.
- * - The ticket is one cookie for the browser, so opening a second reset link replaces the first's.
- *   Each form carries the person it shows, which sets nothing alone, and a form whose person isn't
- *   the ticket's is refused before anything is written, saying another link was opened; one that
- *   names nobody just says to open the link again.
+ * - The ticket is one cookie for the browser, so opening a second reset link replaces the first's,
+ *   even one for the same person. Each form carries the SHA-256 of the ticket it was shown with,
+ *   which resets nothing without the ticket itself, and a form that doesn't name the browser's
+ *   ticket is refused before anything is written, saying another link was opened; one that names
+ *   no ticket just says to open the link again.
  * - Nothing writes the token or the password: the link keeps only the token's hash, request events
  *   name routes, the server runs Effect's logger off (`disableLogger`), and Effect's errors name
  *   only a request's path, never its query.
@@ -120,14 +121,14 @@ class ResetTicketEnded extends Schema.TaggedError<ResetTicketEnded>()("ResetTick
 }
 
 /**
- * The form, which the ticket lets post, carrying the person it shows: their email and one new
- * password. A refusal is the password field's.
+ * The form, which the ticket lets post: the person's email and one new password, carrying `shown`,
+ * the digest of the ticket it was shown with. A refusal is the password field's.
  */
-const form = (opened: ResetLinks.Opened, refused?: { readonly message: string }) =>
+const form = (opened: ResetLinks.Opened, shown: string, refused?: { readonly message: string }) =>
   doorResponse({
     title: "Set a new password",
     status: refused === undefined ? 200 : 422,
-    body: `${facts([["Email", escapeHtml(opened.email)]])}<form id="reset" method="post" action="${ResetLinks.path}"><input type="hidden" name="person" value="${escapeAttribute(opened.userId)}"><div class="fields">${field(
+    body: `${facts([["Email", escapeHtml(opened.email)]])}<form id="reset" method="post" action="${ResetLinks.path}"><input type="hidden" name="ticket" value="${escapeAttribute(shown)}"><div class="fields">${field(
       {
         id: "password",
         label: "New password",
@@ -180,6 +181,9 @@ export const make = Effect.gen(function* () {
     );
     return `${endsAt}.${opened.userId}.${Buffer.from(mac).toString("base64url")}`;
   });
+
+  /** What a form shown with `ticket` carries to name it: its SHA-256, which resets nothing alone. */
+  const digestOf = (ticket: Ticket) => cryptography.sha256(ticket.value);
 
   /** The request's ticket, when its cookie has a ticket's shape, whether or not it holds. */
   const ticketOf = (request: HttpServerRequest.HttpServerRequest): Ticket | undefined => {
@@ -301,12 +305,12 @@ export const make = Effect.gen(function* () {
     if (ticket === undefined) return reopen();
     const opened = yield* opens(ticket);
     if (opened === "ended") return reopen(OPEN_TOO_LONG);
-    return opened === "dead" ? dead(yield* company, 404) : form(opened);
+    return opened === "dead" ? dead(yield* company, 404) : form(opened, yield* digestOf(ticket));
   });
 
   /**
-   * `POST /reset`, with a live ticket for the person the form showed: the password set, every
-   * session they have ended and the link deleted, in one transaction with the ticket checked again
+   * `POST /reset`, with the live ticket the form was shown with: the password set, every session
+   * the person has ended and the link deleted, in one transaction with the ticket checked again
    * under the person's lock, then sign-in.
    */
   const submit = Effect.gen(function* () {
@@ -315,11 +319,12 @@ export const make = Effect.gen(function* () {
     const value = (name: string) => Option.getOrElse(UrlParams.getFirst(sent, name), () => "");
     const ticket = ticketOf(request);
     if (ticket === undefined) return reopen();
-    // A form that names nobody can't be matched to the ticket; one that names someone else was
-    // shown before another reset link opened in this browser replaced its ticket.
-    const shown = value("person");
+    // A form that names no ticket can't be matched to this one; one that names another was shown
+    // before another reset link opened in this browser replaced its ticket, for the same person
+    // or someone else.
+    const shown = value("ticket");
     if (shown === "") return reopen();
-    if (shown !== ticket.userId) return reopen(OTHER_LINK);
+    if (!(yield* same(shown, yield* digestOf(ticket)))) return reopen(OTHER_LINK);
     const opened = yield* opens(ticket);
     if (opened === "ended") return reopen(OPEN_TOO_LONG);
     if (opened === "dead") return dead(yield* company, 404);
@@ -345,7 +350,7 @@ export const make = Effect.gen(function* () {
       ),
       Effect.catchTags({
         InvalidPasswordLength: (refused) =>
-          Effect.succeed(form(opened, { message: refused.message })),
+          Effect.succeed(form(opened, shown, { message: refused.message })),
         // The link stopped working since the ticket was read: used, revoked, replaced or expired.
         ResetLinkUnavailable: () => Effect.map(company, (named) => dead(named, 404)),
         ResetTicketEnded: () => Effect.succeed(reopen(OPEN_TOO_LONG))

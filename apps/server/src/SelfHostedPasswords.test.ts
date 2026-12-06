@@ -320,13 +320,12 @@ const ticket = (path: string) =>
     return opened.cookie;
   });
 
+/** What a reset form shown with the ticket in `cookie` carries to name it. */
+const formOf = (cookie: string) => sha256(/patchy_reset=([^;]+)/.exec(cookie)?.[1] ?? "");
+
 /** The reset form posted with `secret`, from the page the ticket in `cookie` opened. */
 const setPassword = (cookie: string, secret: string) =>
-  post(
-    "/reset",
-    { person: /\.(usr_[a-z0-9]{24})\./.exec(cookie)?.[1] ?? "", password: secret },
-    cookie
-  );
+  post("/reset", { ticket: formOf(cookie), password: secret }, cookie);
 
 /** A link opened as a browser follows it: the page at the address its token's 303 leads to. */
 const follow = (path: string) =>
@@ -749,12 +748,15 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         assert.match(value, /^patchy_reset=\d+\.usr_[a-z0-9]{24}\.[A-Za-z0-9_-]{43}$/);
         assert.notInclude(value, token);
         assert.sameMembers(attributes, ["Max-Age=900", "Path=/reset", "HttpOnly", "SameSite=Lax"]);
-        // The form holds no token: the email, one new password and the person it is for.
+        // The form holds no token: the email, one new password and the ticket's digest.
         const form = yield* send("/reset", { headers: { cookie: opened.cookie } });
         assert.strictEqual(form.status, 200);
         assert.include(form.body, '<h1 class="page-heading">Set a new password</h1>');
         assert.include(form.body, "<dt>Email</dt><dd>dee@example.com</dd>");
-        assert.include(form.body, `<input type="hidden" name="person" value="${dee.id}">`);
+        assert.include(
+          form.body,
+          `<input type="hidden" name="ticket" value="${formOf(opened.cookie)}">`
+        );
         assert.strictEqual(form.body.match(/type="password"/g)?.length, 1);
         assert.notInclude(form.body, token);
         assert.strictEqual(form.referrerPolicy, "strict-origin");
@@ -886,9 +888,13 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         const ivy = yield* person("ivy@example.com", "Ivy");
         const first = yield* madeReset(cookie, hal.id);
         const second = yield* madeReset(cookie, ivy.id);
-        yield* ticket(first.path);
+        const firstTicket = yield* ticket(first.path);
         const secondTicket = yield* ticket(second.path);
-        const refused = yield* post("/reset", { person: hal.id, password: reset }, secondTicket);
+        const refused = yield* post(
+          "/reset",
+          { ticket: formOf(firstTicket), password: reset },
+          secondTicket
+        );
         reopenPage(refused, "Another reset link was opened in this browser.");
         // A form that names nobody just says to open the link again.
         const unnamed = yield* post("/reset", { password: reset }, secondTicket);
@@ -897,6 +903,31 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         assert.isDefined(yield* signIn("hal@example.com"));
         assert.isDefined(yield* signIn("ivy@example.com"));
         assert.isDefined(yield* resetRow(hal.id));
+      }),
+    timeout
+  );
+
+  it.effect(
+    "refuses a form shown for a link the same person's next link replaced in this browser",
+    () =>
+      Effect.gen(function* () {
+        const cookie = yield* admin;
+        const max = yield* person("max@example.com", "Max");
+        const first = yield* madeReset(cookie, max.id);
+        const firstTicket = yield* ticket(first.path);
+        const shown = shownOn((yield* load("/settings/people", cookie)).body, max.id) ?? "";
+        const second = yield* madeReset(cookie, max.id, shown);
+        const secondTicket = yield* ticket(second.path);
+        // The first link's form, sent with the ticket the second link put in its place.
+        const refused = yield* post(
+          "/reset",
+          { ticket: formOf(firstTicket), password: reset },
+          secondTicket
+        );
+        reopenPage(refused, "Another reset link was opened in this browser.");
+        assert.isDefined(yield* signIn("max@example.com"));
+        assert.strictEqual((yield* resetRow(max.id))?.hash, sha256(second.token));
+        assert.strictEqual((yield* setPassword(secondTicket, reset)).location, "/sign-in");
       }),
     timeout
   );
