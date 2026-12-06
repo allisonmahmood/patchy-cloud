@@ -21,11 +21,11 @@ and offers start, stop, environment and **Check** actions; import them once from
 
 ## Checks
 
-| Command                 | Runs                                                                                                        | When                                  |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------- |
-| `pnpm check`            | format, lint, typecheck (tests included), the infrastructure synth and the offline tests                    | while working; a few minutes          |
-| `pnpm verify`           | `check`, then every acceptance suite CI requires except live Clerk, `server-image` and `rollback-rehearsal` | before calling a change ready to ship |
-| `pnpm verify --changed` | the same, skipping the acceptance suites when only docs, agent files or the runner changed                  | docs and runner changes               |
+| Command                 | Runs                                                                                                                       | When                                  |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------- |
+| `pnpm check`            | format, lint, typecheck (tests included), the infrastructure synth and the offline tests                                   | while working; a few minutes          |
+| `pnpm verify`           | `check`, then every acceptance suite CI requires except live Clerk, `server-image`, `self-hosted` and `rollback-rehearsal` | before calling a change ready to ship |
+| `pnpm verify --changed` | the same, skipping the acceptance suites when only docs, agent files or the runner changed                                 | docs and runner changes               |
 
 `pnpm verify` mirrors CI's jobs: `test (bun)` (`pnpm test:bun`, the offline
 tests on Bun, the runtime production runs the server on, leaving out the files
@@ -45,7 +45,9 @@ going after a failure and prints a summary. CI also runs `pnpm test` on Node
 on pushes to `main` and same-repository PRs. The server those suites start runs on
 Bun, as production runs it; the CLI runs on Node, as people run it. CI's `server-image`
 job, in `server-image.yml`, builds the production image and runs it with
-`scripts/server-image-smoke.mjs`, which needs Docker, so `pnpm verify` leaves it out.
+`scripts/server-image-smoke.mjs`, and its `self-hosted` job builds the self-hosted
+image and starts `self-hosted/compose.yaml` with `scripts/self-hosted-smoke.mjs`.
+Both need Docker, so `pnpm verify` leaves them out.
 It leaves out `browser-webkit` too, which isn't a required check.
 
 On pull requests CI also runs `rollback-rehearsal`. When the PR changes a

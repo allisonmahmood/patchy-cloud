@@ -5,6 +5,9 @@ inside the credentialed host. We use workerd's Worker Loader in a separate
 execution service, with callbacks to host-owned capabilities rather than ambient
 network or database access. The company task is the security boundary; separate
 workerd processes provide availability isolation, not a second security claim.
+A self-hosted instance is the one deliberate exception: its handler code runs in
+the server's own container, and **Self-hosted boundary** below says what holds
+there instead.
 
 This records [the execution decision](https://github.com/allisonmahmood/patchy-cloud/issues/298#issuecomment-5837397686),
 its prototype and settlement addenda, and [spec #384 §§3–6](https://github.com/allisonmahmood/patchy-cloud/issues/384).
@@ -239,13 +242,34 @@ process was reaped or replaced after bind). It binds again once and sends a fres
 attempt for the current generation; the refused one ran nothing and does not count
 toward `tier2.mutation.attempts`. A nested call keeps its parent's generation and
 never rebinds. Construction refuses a
-production environment. The local supervisor runs in the host process, but its
+deployment that allows no local execution, as Patchy Cloud's doesn't. The local supervisor runs in the host process, but its
 aggregate residency ceiling counts only sampled supervised workerd RSS. PGlite,
 fixtures, Vite and other host allocations do not consume the executor's budget.
 Dedicated fleet tasks still count the supervisor, retained bundles and reports.
 Both modes enforce the same workerd process count, RSS ceilings and watchdog.
 Local execution proves engine compatibility and recovery, not Fargate containment
 or per-invocation CPU and memory guarantees.
+
+## Self-hosted boundary
+
+A self-hosted instance (`selfhost.ts`) runs handler code with the local executor:
+workerd children of the server, in the server's own container, under the server's
+own unprivileged user. There is no fleet, no separate task and no second uid, as
+decided on [#1736](https://github.com/allisonmahmood/patchy-cloud/issues/1736). Its
+boundary is workerd's sandbox alone. Patch code runs in workerd's isolates and
+reaches the host only through the callback gateway, with invocation capabilities,
+exactly as on Patchy Cloud. Each child starts with an empty environment, so the
+server's `DATABASE_URL`, credential keys and session secret are not in it; workerd
+re-executes itself with one glibc tunable of its own, and nothing else is there.
+The supervisor enforces the same process count, RSS ceilings and watchdog, with
+worker limits sized from the container's memory limit.
+
+What it lacks is the task boundary: an escape from workerd lands as the server's
+user in the server's container, where it can read the data volume, its secrets
+included, and reach Postgres with the server's login. That is a company's own
+members' code on the company's own machine, a trust the instance accepts; the tier 2
+promise's "on Patchy's machines" is Patchy Cloud's. Children under users of their own
+are [#1755](https://github.com/allisonmahmood/patchy-cloud/issues/1755).
 
 ## Fleet controller
 
