@@ -2461,7 +2461,9 @@ PostHog's capture refuses, becomes U+FFFD, as the instance's database keeps it. 
 sender's own and can say anything; the secret check refuses a credential shape before anything is
 stored or sent. Nothing else goes: no name, email or id of the person, no name or id of the
 company, no patch, no host name, and nothing of what a request is linked to or why. Linking and
-unlinking stay on the instance and send nothing.
+unlinking stay on the instance and send nothing. Under `PATCHY_TELEMETRY=full`, which is for Patchy's
+own test instances and sends everything Patchy Cloud's own reporting sends with ids, a submission's
+event can be matched to the person who sent it through those events.
 
 Its `uuid` is the UUID v5 of `instance.submission/<submission id>` in the install id's namespace,
 so any repeat of it is the same event, and its `timestamp` is when it was sent. The instance starts
