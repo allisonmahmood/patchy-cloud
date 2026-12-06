@@ -37,7 +37,6 @@ import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
-import { HttpUrl } from "./PostHogClient.js";
 
 /** What a field may hold: JSON, whose numbers are finite. */
 export type Field =
@@ -64,8 +63,28 @@ export interface Event {
 /** The project key the image was built with. Unset, nothing is ever sent. */
 export const key = Config.Redacted("PATCHY_RECEIVER_KEY");
 
+/**
+ * An address the receiver can be at: an http(s) URL, under a path if a proxy's has one, with no
+ * credentials, query or fragment, which would be shown wherever the address is, or carry the
+ * capture path inside them. `scripts/build-server-image.mjs` refuses the same.
+ */
+const Address = Schema.String.check(
+  Schema.makeFilter(
+    (value: string) => {
+      if (!URL.canParse(value)) return "Must be an http or https URL.";
+      const url = new URL(value);
+      if (url.protocol !== "http:" && url.protocol !== "https:")
+        return "Must be an http or https URL.";
+      if (url.username !== "" || url.password !== "") return "Must carry no credentials.";
+      if (/[?#]/.test(value)) return "Must carry no query or fragment.";
+      return true;
+    },
+    { title: "ReceiverAddress" }
+  )
+);
+
 /** Where the receiver answers: PostHog's US cloud unless the image was built with another. */
-export const host = Config.schema(HttpUrl, "PATCHY_RECEIVER_HOST").pipe(
+export const host = Config.schema(Address, "PATCHY_RECEIVER_HOST").pipe(
   Config.withDefault("https://us.i.posthog.com")
 );
 
