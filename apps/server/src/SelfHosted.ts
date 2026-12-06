@@ -234,8 +234,11 @@ export const keptSecret = Effect.fn("SelfHosted.keptSecret")(function* (
       ? Effect.succeed(text.trim())
       : Effect.fail(new KeptSecretMalformed({ file: kept }))
   );
+  const synced = (folder: string) =>
+    Effect.scoped(Effect.flatMap(fs.open(folder), (opened) => opened.sync));
   const make = Effect.gen(function* () {
     yield* fs.makeDirectory(directory, { recursive: true, mode: 0o700 });
+    yield* synced(dataDir);
     const suffix = Buffer.from(yield* random.randomBytes(8)).toString("hex");
     const temporary = path.join(directory, `.${secret.file}.${suffix}`);
     yield* Effect.scoped(
@@ -254,12 +257,13 @@ export const keptSecret = Effect.fn("SelfHosted.keptSecret")(function* (
       ),
       Effect.ensuring(fs.remove(temporary, { force: true }).pipe(Effect.ignore))
     );
-    // So the kept name, not only its bytes, survives a crash.
-    yield* Effect.scoped(Effect.flatMap(fs.open(directory), (opened) => opened.sync));
     return yield* read;
   });
   return yield* read.pipe(
     Effect.catchIf(systemError("NotFound"), () => make),
+    // So the kept name, not only its bytes, survives a crash. Every start syncs it before using
+    // the value, since the start that linked the name may have stopped before syncing it.
+    Effect.tap(() => synced(directory)),
     Effect.catchIf(systemError("PermissionDenied"), (cause) =>
       Effect.fail(new DataDirectoryInaccessible({ dataDir, uid: process.getuid?.(), cause }))
     )
