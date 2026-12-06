@@ -15,9 +15,10 @@
  * methods, never a prefix.
  *
  * The health routes are decided first, without the database. When the gate can't tell whether
- * the company exists, everything else is answered 503, never let through. A link's own page
- * opened with its secret (`links`) is the exception to the 503 alone: it is sent to that page
- * without the secret first, so the 503 is never drawn at an address that holds one.
+ * the company exists, everything else is answered 503, never let through, but for a link's own
+ * page opened with its secret (`links`). That page answers it as it always does: it moves off the
+ * secret's address and ends any earlier ticket before it draws anything, where the gate's 503
+ * would be drawn at the address that holds the secret.
  *
  * The page itself is the self-hosted entrypoint's (`SetupPage.ts`), which alone loads
  * better-auth; this gate is all Patchy Cloud and development build, and they pass straight
@@ -67,8 +68,9 @@ for (const route of ["/oauth/*", "/.well-known/*"] as const) surfaces.all(route,
  * The pages a link opens, whose address holds the link's secret until the page moves off it:
  * first-run setup's `code`, and an invite or reset link's `token`.
  */
-const links = FindMyWay.make<string>();
-for (const route of [path, InviteLinks.path, ResetLinks.path] as const) links.all(route, route);
+const links = FindMyWay.make<true>();
+for (const route of [path, InviteLinks.path, ResetLinks.path] as const)
+  links.on(reads, route, true);
 const linkSecrets = ["code", "token"];
 
 const notSetUp = "This Patchy isn't set up yet.";
@@ -136,16 +138,15 @@ export const gate = Effect.gen(function* () {
       if (passing === "always") return yield* app;
       const state = yield* isSetUp;
       if (state === true || (state === false && passing === "before setup")) return yield* app;
-      // A link opened while the gate can't tell leaves its secret's address before any page is
-      // drawn, as its own page would have moved it, for the answer the gate gives there.
-      const link =
-        state === "unknown" ? links.find(request.method, request.url)?.handler : undefined;
+      // A link opened while the gate can't tell is its own page's to answer, which moves off the
+      // secret's address and ends any earlier ticket before it draws a page.
       const query = new URLSearchParams(request.url.split("?", 2)[1] ?? "");
-      if (link !== undefined && linkSecrets.some((name) => query.has(name)))
-        return HttpServerResponse.redirect(`${link}?unavailable`, {
-          status: 303,
-          headers: { "cache-control": "no-store" }
-        });
+      if (
+        state === "unknown" &&
+        links.find(request.method, request.url) !== undefined &&
+        linkSecrets.some((name) => query.has(name))
+      )
+        return yield* app;
       return refusal(
         surfaces.find(request.method, request.url)?.handler ?? "page",
         state === "unknown"
