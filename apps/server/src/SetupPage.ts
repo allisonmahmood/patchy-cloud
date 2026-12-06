@@ -17,7 +17,8 @@
  * - The start-up line is the only place the code is written. Nothing records a request's URL:
  *   request events name routes; the server runs Effect's logger off (`disableLogger`), Effect's
  *   errors name only a request's path, and its tracer, which would put the query on a span, runs
- *   only under a tracer that exports one, which no entrypoint installs.
+ *   only under a tracer that exports one, which no entrypoint installs; were one installed, the
+ *   self-hosted sign-in (`ResetPage.layer`) has Effect redact `code` there.
  * - A wrong code counts against its address as a wrong password does, on sign-in's per-address
  *   limit and window. The code is compared first: a right one always passes and spends nothing.
  * - Without the code or a live ticket, or with a wrong code, the page makes nothing and says where

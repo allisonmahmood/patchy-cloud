@@ -2335,8 +2335,10 @@ which gives nothing a path or query. A proxy in front must not log the link's qu
 ([its settings](#its-settings)); the code is useless once setup succeeds.
 Inside the server the code is written in the start-up line and nowhere else:
 request events name a route, never its URL; Effect's own request log is off and its
-errors name only a path; and no entrypoint installs a tracer that exports spans,
-which would carry the query.
+errors name only a path; and no entrypoint installs a tracer that exports spans.
+Were one installed, a request span's URL would carry the query with `code`, and the
+`token` of an invite or reset link, redacted: the self-hosted sign-in adds both to
+the names Effect redacts.
 
 Before setup (`apps/server/src/FirstRun.ts`), only what setup needs and what is
 harmless and public answers, and nothing else writes anything. Each is an exact
@@ -2430,7 +2432,8 @@ shown at an address that holds a token and a refused link never lands on an earl
 invite's form. A proxy in front must not log the link's query
 ([its settings](#its-settings)). Inside the server the token is written nowhere:
 request events name a route, never its URL; Effect's own request log is off and its
-errors name only a path.
+errors name only a path; and a tracer, were one installed, would record `token`
+redacted, as [setup's](#first-run-setup) `code` is.
 
 With the ticket, the page names the company and who invited the person, shows the
 invite's email, which can't be changed, and its role, and takes their name and a

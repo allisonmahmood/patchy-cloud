@@ -18,6 +18,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
+import * as Tracer from "effect/Tracer";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock, TestConsole } from "effect/testing";
@@ -43,11 +44,23 @@ const reset = "a reset password nobody logs";
 /** Every password a form in this file carried, to look for wherever it must not be. */
 const passwords = [password, changed, reset];
 
+/** Every span the tracer of an instance that has one recorded. */
+const spans: Array<Tracer.NativeSpan> = [];
+/** A tracer that keeps every span, as one exporting them would see them. */
+const recording = Tracer.make({
+  span: (options) => {
+    const span = new Tracer.NativeSpan(options);
+    spans.push(span);
+    return span;
+  }
+});
+
 /**
  * A new self-hosted instance: the whole server on a new database, its data directory, and setup's
- * start-up line, writing to the test's console with the server's logs and wide events.
+ * start-up line, writing to the test's console with the server's logs and wide events; with
+ * `traced`, under the tracer that records `spans`.
  */
-const instance = (settings: Record<string, string> = {}) =>
+const instance = (settings: Record<string, string> = {}, traced = false) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -84,7 +97,10 @@ const instance = (settings: Record<string, string> = {}) =>
         )
       );
     })
-  ).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCryptography.layer)));
+  ).pipe(
+    Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCryptography.layer)),
+    Layer.provide(traced ? Layer.succeed(Tracer.Tracer, recording) : Layer.empty)
+  );
 
 /** The routes whose requests carry a token or a password, or answer with a token. */
 const secretRoutes = new Set([
@@ -1116,13 +1132,16 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
 });
 
 it.layer(
-  instance({
-    PATCHY_PUBLIC_BASE_URL: "https://patchy.example",
-    PATCHY_LIMITS_JSON: JSON.stringify({
-      "auth.signIn.failures.perAccount": 2,
-      "auth.signIn.failures.perAddress": 2
-    })
-  })
+  instance(
+    {
+      PATCHY_PUBLIC_BASE_URL: "https://patchy.example",
+      PATCHY_LIMITS_JSON: JSON.stringify({
+        "auth.signIn.failures.perAccount": 2,
+        "auth.signIn.failures.perAddress": 2
+      })
+    },
+    true
+  )
 )("passwords on an HTTPS origin, with limits of two wrong passwords and tokens", (it) => {
   it.effect(
     "counts wrong current passwords apart from sign-in's, and a right one gives its count back",
@@ -1202,6 +1221,46 @@ it.layer(
         const worked = yield* send(path);
         assert.deepStrictEqual([worked.status, worked.location], [303, "/reset"]);
         assert.match(worked.cookie, /^patchy_reset=\d+\./);
+      }),
+    timeout
+  );
+  it.effect(
+    "records a link's token and setup's code redacted in the URL of a request's span",
+    () =>
+      Effect.gen(function* () {
+        const cookie = yield* admin;
+        const { path, token } = yield* madeReset(
+          cookie,
+          (yield* person("lin@example.com", "Lin")).id
+        );
+        const code = "a setup code nobody logs";
+        yield* send(path);
+        yield* send(`/setup?code=${encodeURIComponent(code)}`);
+        const urls = spans.flatMap((span) =>
+          span.kind === "server" ? [String(span.attributes.get("url.full"))] : []
+        );
+        assert.isTrue(
+          urls.some((url) => url.endsWith("/reset?token=REDACTED")),
+          urls.join()
+        );
+        assert.isTrue(
+          urls.some((url) => url.endsWith("/setup?code=REDACTED")),
+          urls.join()
+        );
+        // No span holds either, in its name, its attributes or its events.
+        const spanned = spans.map((span) =>
+          JSON.stringify({
+            name: span.name,
+            attributes: [...span.attributes].map(([key, value]) => [key, String(value)]),
+            events: span.events.map(([name, , attributes]) => [name, attributes])
+          })
+        );
+        for (const secret of [token, code, encodeURIComponent(code)])
+          assert.deepStrictEqual(
+            spanned.filter((each) => each.includes(secret)),
+            [],
+            secret
+          );
       }),
     timeout
   );
