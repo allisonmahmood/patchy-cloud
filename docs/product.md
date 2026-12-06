@@ -725,7 +725,10 @@ then pending invites, then deactivated users. A segmented filter narrows it to
 All, Admins, Invited, Guests and, while anyone is deactivated, Deactivated,
 each counting what the filter field leaves in it; both are in the URL. On a
 self-hosted instance, which holds one company, the header names the company and
-there is no Guests filter. Invites
+there is no Guests filter, and invitations are links: **Create invite link…**
+takes one email and a role and shows the link once, to copy and hand over, and an
+invite's menu holds New link… and Revoke, New link confirming first that the
+earlier link stops working. Nothing there says an email was or will be sent. Invites
 that need an admin, because their email did not go out or they expired, lead
 the invites, marked so. Admins invite from **Invite people…** in the header, a
 dialog over the list at `?invite=1`, pasting up to `invites.batch` addresses at
@@ -879,6 +882,15 @@ one address, with at most one pending invite per company, including expired ones
 Expired invitations stay visible on `/settings/people` for admins to revoke or resend;
 resend replaces the emailed invitation and renews the 30-day expiry. Failed email
 delivery keeps the invitation and tells the admin to resend.
+
+A self-hosted instance sends no email: an admin makes an **invite link** and hands
+it over. Its token is stored only as a hash, so the link is shown once, when it is
+made; New link makes another, ends the earlier one and renews the 30-day expiry.
+The invited person opens it, sees the company, who invited them, their email, which
+they can't change, and their role, gives their name and a password, and lands on
+Home signed in, the account and the person made together. A used, expired, revoked
+or replaced link shows one page saying it doesn't work and to ask an admin for a
+new one ([operations](./OPERATIONS.md#invite-links)).
 
 A user is in **exactly one company**, and the rule is hard. An invitation to an email already belonging to any user is refused, and a person who joins one company cannot then consume another company's invitation. Leaving or deleting a company is not offered today.
 
