@@ -1,8 +1,9 @@
 /**
  * First-run setup on a server built as the self-hosted entrypoint builds it, over a new database
  * the server migrates itself, with the start-up line built after it as `launch.ts` builds it: the
- * link and its kept code, what answers before setup, the code's refusals and limit, the one
- * transaction, setup itself, and afterwards one company and no terms prompt or acceptance anywhere.
+ * link and its kept code, the code's exchange for a ticket, what answers before setup, the code's
+ * refusals and limit, the one transaction, setup itself, and afterwards one company and no terms
+ * prompt or acceptance anywhere.
  */
 import { assert, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
@@ -86,11 +87,16 @@ const send = (path: string, init: RequestInit = {}) =>
     const response = yield* Effect.promise(() =>
       fetch(`http://127.0.0.1:${address.port}${path}`, { redirect: "manual", ...init })
     );
+    const setCookies = response.headers.getSetCookie();
+    const setCookie = setCookies[0] ?? "";
     return {
       status: response.status,
       location: response.headers.get("location"),
       retryAfter: response.headers.get("retry-after"),
-      cookie: (response.headers.getSetCookie()[0] ?? "").split(";")[0] ?? "",
+      referrerPolicy: response.headers.get("referrer-policy"),
+      setCookies,
+      setCookie,
+      cookie: setCookie.split(";")[0] ?? "",
       body: yield* Effect.promise(() => response.text())
     };
   });
@@ -124,6 +130,20 @@ const printedLinks = Effect.map(lines, (written) =>
   written.flatMap((line) => /^Set up Patchy at (\S+)$/.exec(line)?.[1] ?? [])
 );
 
+/** The code the first start-up line's link carries. */
+const printedCode = Effect.map(
+  printedLinks,
+  ([printed = ""]) => new URL(printed).searchParams.get("code") ?? ""
+);
+
+/** The ticket cookie opening the link with `code` exchanges it for, as a `Cookie` header. */
+const ticket = (code: string) =>
+  Effect.gen(function* () {
+    const opened = yield* send(`/setup?code=${code}`);
+    assert.deepStrictEqual([opened.status, opened.location], [303, "/setup"]);
+    return opened.cookie;
+  });
+
 /**
  * The start-up line again, as the server starting over the same database and data directory
  * builds it, not the instance's memoized one: what it wrote, to a console of its own.
@@ -155,9 +175,8 @@ const counts = Effect.gen(function* () {
 });
 const nothing = { accounts: 0, credentials: 0, companies: 0, users: 0, terms: 0 };
 
-/** The form for `code`, filled in, with `changes` over it. */
-const filled = (code: string, changes: Record<string, string> = {}) => ({
-  code,
+/** The form filled in, with `changes` over it. */
+const filled = (changes: Record<string, string> = {}) => ({
   company: "Acme Tools",
   name: "Ada Lovelace",
   email: "ada@example.com",
@@ -208,31 +227,56 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
 
   it.effect("makes nothing without the code or with a wrong one, and says to read the logs", () =>
     Effect.gen(function* () {
-      const [printed = ""] = yield* printedLinks;
-      const code = new URL(printed).searchParams.get("code") ?? "";
+      const code = yield* printedCode;
       const wrong = `${code.slice(0, -1)}${code.endsWith("A") ? "B" : "A"}`;
+      // A ticket made for another code, or one past its end, is no ticket.
+      const forged = `patchy_setup=4102444800.${"A".repeat(43)}`;
+      const ended = `patchy_setup=1.${"A".repeat(43)}`;
       for (const answer of [
         yield* send(`/setup?code=${wrong}`),
-        yield* post("/setup", filled(wrong)),
-        yield* post("/setup", filled(""))
+        yield* post("/setup", filled()),
+        yield* post("/setup", filled(), forged),
+        yield* post("/setup", filled(), ended)
       ]) {
         assert.strictEqual(answer.status, 403);
         assert.include(answer.body, "Setup needs its link");
         assert.notInclude(answer.body, 'name="password"');
       }
+      assert.include((yield* send("/setup", { headers: { cookie: forged } })).body, "Setup needs");
       assert.deepStrictEqual(yield* counts, nothing);
-      // The right code opens the form, which carries it.
-      const form = yield* send(`/setup?code=${code}`);
+    })
+  );
+
+  it.effect("exchanges the link's code for a ticket at once, so no page carries it", () =>
+    Effect.gen(function* () {
+      const code = yield* printedCode;
+      const opened = yield* send(`/setup?code=${code}`);
+      assert.deepStrictEqual([opened.status, opened.location], [303, "/setup"]);
+      assert.strictEqual(opened.body, "");
+      assert.strictEqual(opened.referrerPolicy, "strict-origin");
+      // HttpOnly, sent only to /setup and only from this site, for half an hour; Secure on HTTPS.
+      const [cookie = "", ...attributes] = opened.setCookie.split("; ");
+      assert.match(cookie, /^patchy_setup=\d+\.[A-Za-z0-9_-]{43}$/);
+      assert.notInclude(cookie, code);
+      assert.sameMembers(attributes, [
+        "Max-Age=1800",
+        "Path=/setup",
+        "HttpOnly",
+        "SameSite=Strict"
+      ]);
+      // The ticket opens the form, which holds no code, under a referrer policy with no path.
+      const form = yield* send("/setup", { headers: { cookie: opened.cookie } });
       assert.strictEqual(form.status, 200);
       assert.include(form.body, "Set up Patchy");
-      assert.include(form.body, `name="code" value="${code}"`);
+      assert.notInclude(form.body, code);
+      assert.notInclude(form.body, 'name="code"');
+      assert.strictEqual(form.referrerPolicy, "strict-origin");
     })
   );
 
   it.effect("refuses what account rules refuse, keeping what was typed, and makes nothing", () =>
     Effect.gen(function* () {
-      const [printed = ""] = yield* printedLinks;
-      const code = new URL(printed).searchParams.get("code") ?? "";
+      const cookie = yield* ticket(yield* printedCode);
       const refusals = [
         [{ email: "ada@intranet" }, 422, "Enter a full email address, such as name@example.com."],
         [{ password: "short" }, 422, "Use a password of 8 to 128 characters."],
@@ -241,15 +285,14 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
         [{ company: "x".repeat(201) }, 422, "Use at most 200 characters."]
       ] as const;
       for (const [change, status, message] of refusals) {
-        const refused = yield* post("/setup", filled(code, change));
+        const refused = yield* post("/setup", filled(change), cookie);
         assert.strictEqual(refused.status, status, message);
         assert.include(refused.body, message);
         assert.include(refused.body, 'aria-invalid="true"');
-        assert.include(refused.body, `name="code" value="${code}"`);
         assert.notInclude(refused.body, password);
       }
       assert.include(
-        (yield* post("/setup", filled(code, { password: "short" }))).body,
+        (yield* post("/setup", filled({ password: "short" }), cookie)).body,
         "ada@example.com"
       );
       assert.deepStrictEqual(yield* counts, nothing);
@@ -260,21 +303,21 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const fs = yield* FileSystem.FileSystem;
-      const [printed = ""] = yield* printedLinks;
-      const code = new URL(printed).searchParams.get("code") ?? "";
+      const code = yield* printedCode;
+      const cookie = yield* ticket(code);
       // The admin's row is the transaction's last write, after the account and the company.
       yield* sql`CREATE FUNCTION refuse_user() RETURNS trigger LANGUAGE plpgsql
         AS $$ BEGIN RAISE EXCEPTION 'the server stopped'; END $$`;
       yield* sql`CREATE TRIGGER refuse_user BEFORE INSERT ON users
         FOR EACH ROW EXECUTE FUNCTION refuse_user()`;
-      const failed = yield* post("/setup", filled(code));
+      const failed = yield* post("/setup", filled(), cookie);
       yield* sql`DROP TRIGGER refuse_user ON users`;
       yield* sql`DROP FUNCTION refuse_user()`;
       assert.strictEqual(failed.status, 503);
       assert.deepStrictEqual(yield* counts, nothing);
       // Nothing was made, so the link still works.
       assert.isTrue(yield* fs.exists(yield* codeFile));
-      assert.strictEqual((yield* send(`/setup?code=${code}`)).status, 200);
+      yield* ticket(code);
     })
   );
 
@@ -282,13 +325,12 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const fs = yield* FileSystem.FileSystem;
-      const [printed = ""] = yield* printedLinks;
-      const code = new URL(printed).searchParams.get("code") ?? "";
+      const cookie = yield* ticket(yield* printedCode);
       // Two at once: one makes the company, the other is told it is set up.
       const answers = yield* Effect.all(
         [
-          post("/setup", filled(code)),
-          post("/setup", filled(code, { company: "Other Co", email: "bo@example.com" }))
+          post("/setup", filled(), cookie),
+          post("/setup", filled({ company: "Other Co", email: "bo@example.com" }), cookie)
         ],
         { concurrency: "unbounded" }
       );
@@ -313,6 +355,8 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
       assert.strictEqual(admin?.role, "admin");
       assert.strictEqual(company.handle, name === "Acme Tools" ? "acme-tools" : "other-co");
       assert.isFalse(yield* fs.exists(yield* codeFile));
+      // The ticket ends with setup, beside the admin's session.
+      assert.isTrue(made.setCookies.some((each) => each.startsWith("patchy_setup=;")));
       const home = yield* load("/", made.cookie);
       assert.strictEqual(home.status, 200);
       assert.include(home.body, name);
@@ -323,8 +367,7 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
   it.effect("afterwards refuses setup, names the company and makes no other", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const [printed = ""] = yield* printedLinks;
-      const code = new URL(printed).searchParams.get("code") ?? "";
+      const code = yield* printedCode;
       const [{ name = "", email = "" } = {}] = yield* sql<{
         readonly name: string;
         readonly email: string;
@@ -332,7 +375,7 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
       for (const answer of [
         yield* send("/setup"),
         yield* send(`/setup?code=${code}`),
-        yield* post("/setup", filled(code, { company: "Second Co", email: "cy@example.com" }))
+        yield* post("/setup", filled({ company: "Second Co", email: "cy@example.com" }))
       ]) {
         assert.include(answer.body, `${name} is set up`);
         assert.include(answer.body, 'href="/sign-in"');
@@ -439,23 +482,32 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
 });
 
 it.layer(
-  instance({ PATCHY_LIMITS_JSON: JSON.stringify({ "auth.signIn.failures.perAddress": 2 }) })
-)("first-run setup's limit", (it) => {
+  instance({
+    PATCHY_PUBLIC_BASE_URL: "https://patchy.example",
+    PATCHY_LIMITS_JSON: JSON.stringify({ "auth.signIn.failures.perAddress": 2 })
+  })
+)("first-run setup on an HTTPS origin, with a limit of two wrong codes", (it) => {
+  it.effect("makes the ticket a Secure cookie", () =>
+    Effect.gen(function* () {
+      const opened = yield* send(`/setup?code=${yield* printedCode}`);
+      assert.strictEqual(opened.status, 303);
+      assert.include(opened.setCookie.split("; "), "Secure");
+    })
+  );
+
   it.effect("counts only wrong codes against the address; the right one always passes", () =>
     Effect.gen(function* () {
-      const [printed = ""] = yield* printedLinks;
-      const code = new URL(printed).searchParams.get("code") ?? "";
+      const code = yield* printedCode;
       // The right code spends nothing: the address still has both its wrong guesses after it.
-      for (let opened = 0; opened < 3; opened++)
-        assert.strictEqual((yield* send(`/setup?code=${code}`)).status, 200);
+      for (let opened = 0; opened < 3; opened++) yield* ticket(code);
       for (const wrong of ["one", "two"])
         assert.strictEqual((yield* send(`/setup?code=${wrong}`)).status, 403);
       const limited = yield* send("/setup?code=three");
       assert.strictEqual(limited.status, 429);
       assert.include(limited.body, "Too many attempts. Try again in 15 minutes.");
       assert.isNotNull(limited.retryAfter);
-      // Past the limit, the right code still opens the form.
-      assert.strictEqual((yield* send(`/setup?code=${code}`)).status, 200);
+      // Past the limit, the right code is still exchanged for a ticket.
+      yield* ticket(code);
       assert.deepStrictEqual(yield* counts, nothing);
     })
   );
