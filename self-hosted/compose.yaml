@@ -121,10 +121,14 @@ configs:
       RESET ROLE;
   # Gives each login PATCHY_DB_PASSWORD with psql's \password, which sends Postgres only a SCRAM
   # verifier. The password goes from this container's environment through a pipe into psql, so
-  # it reaches no statement, log, process's arguments or shell history. Compose reads `$$` as `$`.
+  # it reaches no statement, log, process's arguments or shell history. The image's entrypoint
+  # sources it in bash. A failure ends that first start, and later starts skip it whatever it did.
+  # scripts/selfHostedCompose.test.ts runs it. Compose reads `$$` as `$`.
   patchy-passwords:
     content: |
-      for login in patchy_platform patchy_provisioning patchy_data; do
+      # The platform login's password comes last: a first start cut off before it leaves the
+      # server's own login refused, never an instance that starts and fails its first publish.
+      for login in patchy_provisioning patchy_data patchy_platform; do
         printf '%s\n' "$$PATCHY_DB_PASSWORD" "$$PATCHY_DB_PASSWORD" |
           psql -v ON_ERROR_STOP=1 --no-psqlrc --username postgres --dbname postgres --command "\password $$login"
       done
