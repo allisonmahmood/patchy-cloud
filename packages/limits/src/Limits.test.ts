@@ -59,6 +59,32 @@ it.layer(Limits.layer)("Limits", (it) => {
     })
   );
 
+  it.effect("answers whether the next attempt would be admitted without spending it", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(50_000);
+      const admits = Effect.flatMap(Limits.Limits, (limits) =>
+        limits.admits({ key: "checked", limit: 2, window: "1 second" })
+      );
+      // Asking leaves no window behind: the first spend still has the whole limit.
+      assert.deepStrictEqual(yield* admits, { allowed: true, remaining: 1, retryAfterSeconds: 0 });
+      assert.deepStrictEqual(yield* consume("checked"), {
+        allowed: true,
+        remaining: 1,
+        retryAfterSeconds: 0
+      });
+      assert.isTrue((yield* admits).allowed);
+      yield* consume("checked");
+      assert.deepStrictEqual(yield* admits, {
+        allowed: false,
+        reason: "rate",
+        remaining: 0,
+        retryAfterSeconds: 1
+      });
+      yield* TestClock.setTime(51_000);
+      assert.isTrue((yield* admits).allowed);
+    })
+  );
+
   it.effect("fails closed at the tracked-key cap until an expired window frees a slot", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(100_000);
