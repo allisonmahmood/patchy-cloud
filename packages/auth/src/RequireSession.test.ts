@@ -20,7 +20,7 @@ import {
   signHandshake,
   signSession
 } from "./testing.js";
-import { NodeCryptography } from "@patchy/core";
+import { NodeCryptography, WhatsNew } from "@patchy/core";
 
 // Resolves `claims` as their viewer, and answers the statements the resolve sent.
 const resolve = Effect.fn("RequireSessionTest.resolve")(function* (claims: {
@@ -74,7 +74,8 @@ it.layer(layer)("resolveViewer", (it) => {
           role: "admin",
           whatsNewSeen: created.user.whatsNewSeen,
           singleKeyShortcuts: true,
-          tellPatchy: true
+          tellPatchy: true,
+          whatsNew: WhatsNew.everything
         });
       const sub = created.user.clerkUserId;
       const unchanged = yield* resolve({ sub, email: "Resolve-One@Example.com", name: "Ada" });

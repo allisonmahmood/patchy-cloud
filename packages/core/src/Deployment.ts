@@ -3,7 +3,7 @@
  * (`start.ts`), a self-hosted instance's (`selfhost.ts`), or development's (the dev runner, the
  * development entrypoint and the test layers). A site asks the question it needs answered, never
  * which deployment it is in, so another deployment is one more layer here and no change at the
- * sites.
+ * sites. What's new's entries name the questions they need answered yes (`WhatsNew.Need`).
  */
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
