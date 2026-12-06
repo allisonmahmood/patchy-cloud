@@ -12,6 +12,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
+import type * as HttpRouter from "effect/http/HttpRouter";
 import { Cryptography, Deployment } from "@patchy/core";
 
 export class SessionError extends Schema.TaggedError<SessionError>()("SessionError", {
@@ -208,6 +209,17 @@ export class Session extends Context.Service<
     readonly signOutCookies: () => ReadonlyArray<string>;
   }
 >()("@patchy/auth/Session") {}
+
+/**
+ * The routes who signs people in serves itself, which the server adds beside its own: a
+ * self-hosted instance's `/sign-in`. Clerk's are on its own site and the personas' come with the
+ * app, so by default there are none. Their requests have the `Session`.
+ */
+export const Pages = Context.Reference<
+  (
+    router: HttpRouter.HttpRouter
+  ) => Effect.Effect<void, never, HttpRouter.Request.From<"Requires", Session>>
+>("@patchy/auth/Session/Pages", { defaultValue: () => () => Effect.void });
 
 export const make = Effect.gen(function* () {
   const settings = yield* config;

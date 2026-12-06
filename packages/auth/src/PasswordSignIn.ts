@@ -1,0 +1,591 @@
+/**
+ * A self-hosted instance's sign-in: email and password, checked by better-auth, with the browser
+ * session held in the instance's own database rather than by Clerk (ADR-0006). better-auth is a
+ * library here: its routes are never mounted, so it answers nothing on its own, and Patchy's
+ * `/sign-in` page calls its API. It reads and writes `auth_users`, `auth_sessions`,
+ * `auth_accounts` and `auth_verifications` through Patchy's own SQL client (`adapter`), and
+ * neither its telemetry nor its logger is on.
+ *
+ * Only the self-hosted entrypoint imports this module, by its own subpath, so Patchy Cloud never
+ * loads better-auth. A person's `users.clerk_user_id` is their `auth_users.id`.
+ *
+ * - `layer` is the `Session` the server reads people by, `PasswordSignIn`, which makes accounts
+ *   and signs people in, and the `/sign-in` page as the session's pages. Accounts come only from
+ *   setup and invite links; nothing here offers one.
+ * - Wrong passwords are limited by Patchy, per email and per address, since calling better-auth's
+ *   API goes around its own HTTP limiter.
+ * - The session secret signs the session cookie: `PATCHY_SESSION_SECRET`, which the self-hosted
+ *   settings make and keep. Cookies are `HttpOnly`, `SameSite=Lax` and `Secure` on HTTPS only.
+ */
+import { createAdapterFactory, type CleanedWhere } from "better-auth/adapters";
+import { isAPIError } from "better-auth/api";
+import { betterAuth } from "better-auth/minimal";
+import * as Clock from "effect/Clock";
+import * as Config from "effect/Config";
+import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as UrlParams from "effect/http/UrlParams";
+import * as SqlClient from "effect/sql/SqlClient";
+import type { SqlError } from "effect/sql/SqlError";
+import { capBody } from "@patchy/api";
+import * as WideEvents from "@patchy/analytics/wide-events";
+import { button, Cryptography, field, input, refusalNotice, secretInput } from "@patchy/core";
+import { DeploymentConfig, Limits } from "@patchy/limits";
+import * as RequireSession from "./RequireSession.js";
+import * as Session from "./Session.js";
+import { doorResponse, returnPath, unavailableDoor, withCookies } from "./page.js";
+
+/** The email and password don't match an account; a wrong email and a wrong password alike. */
+export class SignInRefused extends Schema.TaggedError<SignInRefused>()("SignInRefused", {}) {
+  override get message() {
+    return "That email and password don’t match.";
+  }
+}
+
+/** Too many wrong passwords for this email or from this address; nothing was checked. */
+export class SignInLimited extends Schema.TaggedError<SignInLimited>()("SignInLimited", {
+  limitId: Schema.Literals(["auth.signIn.failures.perAccount", "auth.signIn.failures.perAddress"]),
+  retryAfterSeconds: Schema.Int
+}) {
+  override get message() {
+    const minutes = Math.ceil(this.retryAfterSeconds / 60);
+    return `Too many attempts. Try again in ${minutes} minute${minutes === 1 ? "" : "s"}.`;
+  }
+}
+
+/** better-auth didn't start, or failed while signing someone in for a reason of its own. */
+export class PasswordSignInFailed extends Schema.TaggedError<PasswordSignInFailed>()(
+  "PasswordSignInFailed",
+  { operation: Schema.Literals(["start", "sign-in"]), cause: Schema.Defect() }
+) {
+  override get message() {
+    return `Password sign-in ${this.operation} failed.`;
+  }
+}
+
+/** An account already signs in with this email. */
+export class AccountExists extends Schema.TaggedError<AccountExists>()("AccountExists", {
+  email: Schema.String
+}) {
+  override get message() {
+    return `${this.email} already has an account.`;
+  }
+}
+
+export class PasswordTooShort extends Schema.TaggedError<PasswordTooShort>()("PasswordTooShort", {
+  minimum: Schema.Int
+}) {
+  override get message() {
+    return `Use a password of at least ${this.minimum} characters.`;
+  }
+}
+
+export class PasswordTooLong extends Schema.TaggedError<PasswordTooLong>()("PasswordTooLong", {
+  maximum: Schema.Int
+}) {
+  override get message() {
+    return `Use a password of at most ${this.maximum} characters.`;
+  }
+}
+
+/** At least 32 characters: the kept secret is 32 random bytes, and a setting must be as long. */
+const SessionSecret = Schema.Redacted(Schema.String.check(Schema.isMinLength(32)));
+
+/**
+ * What this sign-in needs beyond the public address, which the launcher checks before Postgres:
+ * a missing or short `PATCHY_SESSION_SECRET` is named before a database could hide it.
+ */
+export const settings = Config.schema(SessionSecret, "PATCHY_SESSION_SECRET");
+
+/** How long wrong passwords count against an email or an address. */
+const failureWindow = Duration.minutes(15);
+
+/** better-auth's fields as `0052_password_sign_in` names their columns. */
+const columns = {
+  user: {
+    modelName: "auth_users",
+    fields: { emailVerified: "email_verified", createdAt: "created_at", updatedAt: "updated_at" }
+  },
+  session: {
+    modelName: "auth_sessions",
+    fields: {
+      expiresAt: "expires_at",
+      ipAddress: "ip_address",
+      userAgent: "user_agent",
+      userId: "user_id",
+      createdAt: "created_at",
+      updatedAt: "updated_at"
+    }
+  },
+  account: {
+    modelName: "auth_accounts",
+    fields: {
+      accountId: "account_id",
+      providerId: "provider_id",
+      userId: "user_id",
+      accessToken: "access_token",
+      refreshToken: "refresh_token",
+      idToken: "id_token",
+      accessTokenExpiresAt: "access_token_expires_at",
+      refreshTokenExpiresAt: "refresh_token_expires_at",
+      createdAt: "created_at",
+      updatedAt: "updated_at"
+    }
+  },
+  verification: {
+    modelName: "auth_verifications",
+    fields: { expiresAt: "expires_at", createdAt: "created_at", updatedAt: "updated_at" }
+  }
+} as const;
+
+type Row = Record<string, unknown>;
+
+/** `%`, `_` and `\` matched as themselves inside a LIKE pattern. */
+const likeEscaped = (value: string) => value.replace(/[\\%_]/g, (character) => `\\${character}`);
+
+/**
+ * better-auth's database: its calls as statements on Patchy's SQL client, run by `run` on fibers of
+ * the layer's scope. The factory has already mapped models and fields to tables and columns, and
+ * dates and booleans pass as they are. They run outside any caller's transaction, as better-auth
+ * awaits each call itself; `createAccount` is the one write that joins one.
+ */
+const adapter = (
+  sql: SqlClient.SqlClient,
+  run: <A>(effect: Effect.Effect<A, SqlError>) => Promise<A>
+) => {
+  const condition = (where: CleanedWhere) => {
+    const insensitive =
+      where.mode === "insensitive" &&
+      (typeof where.value === "string" ||
+        (Array.isArray(where.value) && where.value.every((value) => typeof value === "string")));
+    const column = insensitive ? sql`lower(${sql(where.field)})` : sql(where.field);
+    const value = !insensitive
+      ? where.value
+      : Array.isArray(where.value)
+        ? where.value.map((each) => String(each).toLowerCase())
+        : String(where.value).toLowerCase();
+    if (where.operator === "in" || where.operator === "not_in") {
+      const list = Array.isArray(value) ? value : [value];
+      if (list.length === 0) return where.operator === "in" ? sql`FALSE` : sql`TRUE`;
+      return where.operator === "in"
+        ? sql`${column} IN ${sql.in(list)}`
+        : sql`${column} NOT IN ${sql.in(list)}`;
+    }
+    if (Array.isArray(value))
+      throw new TypeError(`A list compares only with in and not_in, not ${where.operator}.`);
+    const pattern = (before: string, after: string) =>
+      sql`${column} LIKE ${`${before}${likeEscaped(String(value))}${after}`}`;
+    switch (where.operator) {
+      case "eq":
+        return value === null ? sql`${column} IS NULL` : sql`${column} = ${value}`;
+      case "ne":
+        return value === null ? sql`${column} IS NOT NULL` : sql`${column} <> ${value}`;
+      case "lt":
+        return sql`${column} < ${value}`;
+      case "lte":
+        return sql`${column} <= ${value}`;
+      case "gt":
+        return sql`${column} > ${value}`;
+      case "gte":
+        return sql`${column} >= ${value}`;
+      case "contains":
+        return pattern("%", "%");
+      case "starts_with":
+        return pattern("", "%");
+      case "ends_with":
+        return pattern("%", "");
+    }
+  };
+  /** better-auth's list: every AND condition, and at least one OR condition when there are any. */
+  const whereClause = (where: ReadonlyArray<CleanedWhere> | undefined) => {
+    const all = where ?? [];
+    const and = all.filter((each) => each.connector !== "OR").map(condition);
+    const or = all.filter((each) => each.connector === "OR").map(condition);
+    const clauses = [...and, ...(or.length === 0 ? [] : [sql.or(or)])];
+    return clauses.length === 0 ? sql`` : sql`WHERE ${sql.and(clauses)}`;
+  };
+  const columnsOf = (select: ReadonlyArray<string> | undefined) =>
+    select === undefined || select.length === 0
+      ? sql`*`
+      : sql.csv(select.map((name) => sql`${sql(name)}`));
+  const rows = (statement: Effect.Effect<ReadonlyArray<Row>, SqlError>) => run(statement);
+  const first = (statement: Effect.Effect<ReadonlyArray<Row>, SqlError>) =>
+    run(Effect.map(statement, (found) => found[0] ?? null));
+  return createAdapterFactory({
+    config: {
+      adapterId: "patchy-sql",
+      adapterName: "Patchy SQL",
+      supportsDates: true,
+      supportsBooleans: true,
+      supportsJSON: true,
+      supportsArrays: true,
+      transaction: false
+    },
+    adapter: () => ({
+      create: ({ model, data }) =>
+        first(sql`INSERT INTO ${sql(model)} ${sql.insert(data)} RETURNING *`) as Promise<never>,
+      findOne: ({ model, where, select }) =>
+        first(
+          sql`SELECT ${columnsOf(select)} FROM ${sql(model)} ${whereClause(where)} LIMIT 1`
+        ) as Promise<never>,
+      findMany: ({ model, where, select, limit, offset, sortBy }) =>
+        rows(
+          sql`SELECT ${columnsOf(select)} FROM ${sql(model)} ${whereClause(where)} ${
+            sortBy === undefined
+              ? sql``
+              : sql`ORDER BY ${sql(sortBy.field)} ${sortBy.direction === "desc" ? sql`DESC` : sql`ASC`}`
+          } LIMIT ${limit} OFFSET ${offset ?? 0}`
+        ) as Promise<never>,
+      update: ({ model, where, update }) =>
+        first(
+          sql`UPDATE ${sql(model)} SET ${sql.update(update as Row)} ${whereClause(where)} RETURNING *`
+        ) as Promise<never>,
+      updateMany: ({ model, where, update }) =>
+        run(
+          Effect.map(
+            sql`UPDATE ${sql(model)} SET ${sql.update(update)} ${whereClause(where)} RETURNING 1`,
+            (updated) => updated.length
+          )
+        ),
+      delete: ({ model, where }) =>
+        run(Effect.asVoid(sql`DELETE FROM ${sql(model)} ${whereClause(where)}`)),
+      deleteMany: ({ model, where }) =>
+        run(
+          Effect.map(
+            sql`DELETE FROM ${sql(model)} ${whereClause(where)} RETURNING 1`,
+            (deleted) => deleted.length
+          )
+        ),
+      count: ({ model, where }) =>
+        run(
+          Effect.map(
+            sql<{
+              readonly count: number;
+            }>`SELECT count(*)::int AS count FROM ${sql(model)} ${whereClause(where)}`,
+            ([counted]) => counted?.count ?? 0
+          )
+        )
+    })
+  });
+};
+
+export class PasswordSignIn extends Context.Service<
+  PasswordSignIn,
+  {
+    /**
+     * Makes an account that signs in with this email and password, on the caller's SQL client:
+     * setup and invite acceptance call it inside `sql.withTransaction` beside the company rows,
+     * so a rollback leaves neither the account nor its password. The password is hashed with
+     * better-auth's own hasher. `userId` is what the person's `users.clerk_user_id` holds. Signing
+     * in comes after the transaction commits, with `signIn`.
+     */
+    readonly createAccount: (account: {
+      readonly email: string;
+      readonly name: string;
+      readonly password: Redacted.Redacted<string>;
+    }) => Effect.Effect<
+      { readonly userId: string },
+      AccountExists | PasswordTooShort | PasswordTooLong | SqlError
+    >;
+    /**
+     * Checks the email and password and answers with the session's cookies. `address` is where
+     * the attempt came from; wrong passwords count against it and against the email, and past
+     * either limit an attempt is refused before anything is checked.
+     */
+    readonly signIn: (attempt: {
+      readonly email: string;
+      readonly password: Redacted.Redacted<string>;
+      readonly address: string;
+    }) => Effect.Effect<
+      ReadonlyArray<string>,
+      SignInRefused | SignInLimited | PasswordSignInFailed
+    >;
+  }
+>()("@patchy/auth/PasswordSignIn") {}
+
+export const make = Effect.gen(function* () {
+  const publicUrl = yield* Session.servedUrl;
+  const secret = yield* settings;
+  const sql = yield* SqlClient.SqlClient;
+  const cryptography = yield* Cryptography.Cryptography;
+  const limits = yield* Limits.Limits;
+  const deployment = yield* DeploymentConfig.load;
+  const run = yield* FiberSet.makeRuntimePromise<never, unknown, SqlError>();
+  const auth = betterAuth({
+    baseURL: publicUrl.origin,
+    secret: Redacted.value(secret),
+    database: adapter(sql, run),
+    // Nothing leaves the instance, and its lines would print beside Patchy's wide events.
+    telemetry: { enabled: false },
+    logger: { disabled: true },
+    // Accounts come from `createAccount` alone: better-auth makes none of its own.
+    emailAndPassword: { enabled: true, disableSignUp: true },
+    ...columns,
+    advanced: {
+      cookiePrefix: "patchy",
+      useSecureCookies: publicUrl.protocol === "https:",
+      // Patchy knows the client's address past its trusted proxies; better-auth would not.
+      ipAddress: { disableIpTracking: true },
+      database: { validateSchema: false }
+    }
+  });
+  const context = yield* Effect.tryPromise({
+    try: () => auth.$context,
+    catch: (cause) => new PasswordSignInFailed({ operation: "start", cause })
+  });
+  const { minPasswordLength, maxPasswordLength } = context.password.config;
+
+  const createAccount = Effect.fn("PasswordSignIn.createAccount")(function* (account: {
+    readonly email: string;
+    readonly name: string;
+    readonly password: Redacted.Redacted<string>;
+  }) {
+    const password = Redacted.value(account.password);
+    if (password.length < minPasswordLength)
+      return yield* new PasswordTooShort({ minimum: minPasswordLength });
+    if (password.length > maxPasswordLength)
+      return yield* new PasswordTooLong({ maximum: maxPasswordLength });
+    const email = account.email.trim().toLowerCase();
+    const hash = yield* Effect.promise(() => context.password.hash(password));
+    const userId = yield* cryptography.internalId("auth_user");
+    const made = yield* sql`INSERT INTO auth_users (id, name, email)
+      VALUES (${userId}, ${account.name}, ${email})
+      ON CONFLICT (email) DO NOTHING RETURNING id`;
+    if (made.length === 0) return yield* new AccountExists({ email });
+    yield* sql`INSERT INTO auth_accounts (id, account_id, provider_id, user_id, password)
+      VALUES (${yield* cryptography.internalId("auth_account")}, ${userId}, 'credential',
+        ${userId}, ${hash})`;
+    return { userId };
+  });
+
+  const signIn = Effect.fn("PasswordSignIn.signIn")(function* (attempt: {
+    readonly email: string;
+    readonly password: Redacted.Redacted<string>;
+    readonly address: string;
+  }) {
+    const email = attempt.email.trim().toLowerCase();
+    const counted = [
+      {
+        limitId: "auth.signIn.failures.perAccount",
+        key: `sign-in-failures-account:${email}`,
+        limit: deployment.get("auth.signIn.failures.perAccount")
+      },
+      {
+        limitId: "auth.signIn.failures.perAddress",
+        key: `sign-in-failures-address:${attempt.address}`,
+        limit: deployment.get("auth.signIn.failures.perAddress")
+      }
+    ] as const;
+    for (const { limitId, key, limit } of counted) {
+      const admitted = yield* limits.admits({ key, limit, window: failureWindow });
+      if (!admitted.allowed)
+        return yield* new SignInLimited({
+          limitId,
+          retryAfterSeconds: admitted.retryAfterSeconds
+        });
+    }
+    const signedIn = yield* Effect.tryPromise({
+      try: () =>
+        auth.api.signInEmail({
+          body: { email, password: Redacted.value(attempt.password) },
+          returnHeaders: true
+        }),
+      // A malformed email and an overlong password are wrong passwords too, and answered alike.
+      catch: (cause) =>
+        isAPIError(cause) && (cause.status === "UNAUTHORIZED" || cause.status === "BAD_REQUEST")
+          ? new SignInRefused()
+          : new PasswordSignInFailed({ operation: "sign-in", cause })
+    }).pipe(
+      Effect.tapError((error) =>
+        error._tag === "SignInRefused"
+          ? Effect.forEach(
+              counted,
+              ({ key, limit }) => limits.consume({ key, limit, window: failureWindow }),
+              { discard: true }
+            )
+          : Effect.void
+      )
+    );
+    return signedIn.headers.getSetCookie();
+  });
+
+  const signedOut = (reason: string, cookies: ReadonlyArray<string> = []) =>
+    ({ status: "signed-out", reason, handshakeFailed: false, cookies }) as const;
+  // Only the cookie reaches better-auth: the session is a browser-cookie boundary.
+  const authenticate = Effect.fn("PasswordSignIn.authenticate")(function* (request: Request) {
+    const cookie = request.headers.get("cookie");
+    if (cookie === null) return signedOut("password-session-missing");
+    const found = yield* Effect.tryPromise({
+      try: () => auth.api.getSession({ headers: new Headers({ cookie }), returnHeaders: true }),
+      catch: (cause) => new Session.SessionError({ operation: "authenticate", cause })
+    });
+    const cookies = found.headers.getSetCookie();
+    if (found.response === null) return signedOut("password-session-missing", cookies);
+    const { session, user } = found.response;
+    return {
+      status: "signed-in",
+      claims: {
+        sub: user.id,
+        email: user.email,
+        name: user.name,
+        sid: session.id,
+        exp: Math.floor(session.expiresAt.getTime() / 1_000)
+      },
+      cookies
+    } as const;
+  });
+  const isActive = Effect.fn("PasswordSignIn.isActive")(function* (identity: {
+    readonly sid: string;
+    readonly sub: string;
+  }) {
+    const now = yield* Clock.currentTimeMillis;
+    const live = yield* sql`SELECT 1 FROM auth_sessions WHERE id = ${identity.sid}
+      AND user_id = ${identity.sub} AND expires_at > to_timestamp(${now / 1_000})`.pipe(
+      Effect.mapError((cause) => new Session.SessionError({ operation: "recheck", cause }))
+    );
+    return live.length === 1;
+  });
+  const revoke = Effect.fn("PasswordSignIn.revoke")(function* (sid: string) {
+    yield* sql`DELETE FROM auth_sessions WHERE id = ${sid}`.pipe(
+      Effect.mapError((cause) => new Session.SessionError({ operation: "revoke", cause }))
+    );
+  });
+  // better-auth's own cookies, under the names and attributes it sets them with.
+  const cleared = Object.values(context.authCookies).map(
+    ({ name, attributes }) =>
+      `${name}=; Path=${attributes.path ?? "/"}; HttpOnly; SameSite=Lax${attributes.secure === true ? "; Secure" : ""}; Max-Age=0`
+  );
+
+  const passwords = PasswordSignIn.of({ createAccount, signIn });
+  /** `/sign-in`; its form answers only from this origin. */
+  const pages = (router: HttpRouter.HttpRouter) =>
+    Effect.gen(function* () {
+      yield* router.add("GET", "/sign-in", page(""));
+      yield* router.add(
+        "POST",
+        "/sign-in",
+        RequireSession.sameOrigin(submit).pipe(
+          Effect.provideService(PasswordSignIn, passwords),
+          Effect.catchTags({
+            HttpServerError: () =>
+              Effect.succeed(
+                doorResponse({
+                  title: "Invalid form",
+                  body: "<p>Go back and submit the form again.</p>",
+                  status: 400
+                })
+              )
+          })
+        )
+      );
+    });
+
+  return Context.make(
+    Session.Session,
+    Session.Session.of({
+      publicBaseUrl: publicUrl.origin,
+      clerk: undefined,
+      signInUrl: (path) => new URL(`/sign-in?return=${encodeURIComponent(path)}`, publicUrl).href,
+      waitlistUrl: undefined,
+      authenticate,
+      isActive,
+      revoke,
+      signOutCookies: () => cleared
+    })
+  ).pipe(Context.add(PasswordSignIn, passwords), Context.add(Session.Pages, pages));
+});
+
+/**
+ * The `Session`, its `/sign-in` page and `PasswordSignIn`, on a limiter of their own for wrong
+ * passwords.
+ */
+export const layer = Layer.effectContext(make).pipe(Layer.provide(Limits.layer));
+
+/** An email and a password with room to spare; anything bigger is no form of this page's. */
+const MAX_FORM_BYTES = 8_192;
+
+/**
+ * The sign-in form. It posts to the page's own address, so where it returns to stays in the URL.
+ * After a refusal it keeps the email, and focus starts on why.
+ */
+const page = (email: string, refused?: { readonly message: string; readonly status: number }) =>
+  doorResponse({
+    title: "Sign in to Patchy",
+    status: refused?.status ?? 200,
+    body: `<form id="sign-in" method="post"><div class="fields">${field({
+      id: "email",
+      label: "Email",
+      control: (aria) =>
+        input(aria, {
+          name: "email",
+          type: "email",
+          value: email,
+          required: true,
+          autocomplete: "username",
+          exact: true,
+          autofocus: refused === undefined
+        })
+    })}${field({
+      id: "password",
+      label: "Password",
+      control: (aria) =>
+        secretInput(aria, { name: "password", required: true, autocomplete: "current-password" })
+    })}</div></form>${refused === undefined ? "" : refusalNotice(refused.message)}`,
+    actions: button("Sign in", { kind: "primary", block: true, form: "sign-in" })
+  });
+
+/** `POST /sign-in`: the session's cookies and back to where the person was going. */
+const submit = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const session = yield* Session.Session;
+  const passwords = yield* PasswordSignIn;
+  const target =
+    returnPath(
+      new URL(request.url, session.publicBaseUrl).searchParams.get("return"),
+      session.publicBaseUrl
+    ) ?? "/";
+  const form = yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES));
+  const sent = (name: string) => Option.getOrElse(UrlParams.getFirst(form, name), () => "");
+  const email = sent("email").trim();
+  return yield* passwords
+    .signIn({
+      email,
+      password: Redacted.make(sent("password")),
+      address: Option.getOrElse(request.remoteAddress, () => "")
+    })
+    .pipe(
+      Effect.map((cookies) =>
+        withCookies(
+          HttpServerResponse.redirect(target, {
+            status: 303,
+            headers: { "cache-control": "private, no-store" }
+          }),
+          cookies
+        )
+      ),
+      Effect.catchTags({
+        SignInRefused: (refused) =>
+          Effect.as(
+            WideEvents.enrich({ code: "sign_in_refused" }),
+            page(email, { message: refused.message, status: 401 })
+          ),
+        SignInLimited: (limited) =>
+          Effect.as(
+            WideEvents.enrich({ code: "rate_limited", limitId: limited.limitId }),
+            page(email, { message: limited.message, status: 429 }).pipe(
+              HttpServerResponse.setHeader("retry-after", String(limited.retryAfterSeconds))
+            )
+          ),
+        PasswordSignInFailed: () => Effect.succeed(unavailableDoor("sign-in"))
+      })
+    );
+});
