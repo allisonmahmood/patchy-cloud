@@ -130,6 +130,7 @@ const layer = HttpRouter.serve(routes, { disableLogger: true, disableListenLog: 
     )
   ),
   Layer.provideMerge(NodeHttpServer.layerTest),
+  Layer.provideMerge(Deployment.layerDevelopment),
   Layer.provide(
     ConfigProvider.layer(
       ConfigProvider.fromUnknown({
@@ -426,12 +427,15 @@ const generateRequest = (
   serverModules: [],
   skills
 });
-const sdkOver = <A, E, R>(dependencies: Layer.Layer<A, E, R>) =>
+const sdkOver = <A, E, R>(
+  dependencies: Layer.Layer<A, E, R>,
+  deployment: Layer.Layer<Deployment.Deployment> = Deployment.layerDevelopment
+) =>
   HttpApiTest.groups(HttpApi.make("patchy").add(SdkGroup), ["sdk"]).pipe(
     Effect.provide(Fixtures.as(identity)),
     Effect.provide(
       SdkApi.layer.pipe(
-        Layer.provide([dependencies, Deployment.layerDevelopment]),
+        Layer.provide([dependencies, deployment]),
         Layer.provideMerge(Fixtures.authorization)
       )
     ),
@@ -623,6 +627,27 @@ it.layer(layer)("SDK company generation", (it) => {
         const placements =
           yield* sql`SELECT company_id FROM company_databases WHERE company_id = ${identity.company.id}`;
         assert.deepStrictEqual(placements, []);
+      })
+  );
+
+  it.effect(
+    "points the loop skill at requests and feedback only where Patchy's team is reached",
+    () =>
+      Effect.gen(function* () {
+        const loop = Effect.fn(function* (deployment: Layer.Layer<Deployment.Deployment>) {
+          const { files } = yield* (yield* sdkOver(Layer.empty, deployment)).generate({
+            payload: generateRequest()
+          });
+          return files.find(({ path }) => path === ".agents/skills/patchy-loop/SKILL.md")!;
+        });
+        const logs = "Continue with `--before <next>`.\n";
+        assert.include(
+          (yield* loop(Deployment.layerPatchyCloud)).contents,
+          `${logs}- When Patchy itself can't do what the person needs`
+        );
+        const selfHosted = (yield* loop(Deployment.layerSelfHosted)).contents;
+        assert.include(selfHosted, `${logs}- \`pnpm patchy dev status\``);
+        assert.notInclude(selfHosted, "Requests and feedback");
       })
   );
 

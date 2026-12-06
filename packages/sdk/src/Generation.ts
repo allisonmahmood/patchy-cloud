@@ -20,6 +20,7 @@ import {
   usesRefusal
 } from "@patchy/api";
 import { Looks } from "@patchy/companies";
+import { Deployment } from "@patchy/core";
 import { ConnectionStore, IntegrationCatalog, ModelsGenerate } from "@patchy/integrations";
 import type { CompanyDatabases } from "@patchy/company-database";
 import { Audiences, Patches } from "@patchy/patches";
@@ -193,6 +194,13 @@ const lookState = (look: Looks.Current | null, restored: Looks.Restore | null) =
   look === null
     ? `${restored === null ? "" : `${restoreState(restored, "the company to no look")} `}The company has no look yet, so pages start in the Patchy look, Patchy's default, whose brief is below. It isn't the company's: it comes without a logo, so leave out the logo wherever the brief shows one, its recipes included, because Patchy's mark is not the company's. \`patchy refresh\` or a new \`patchy dev\` start brings in the company's own look once an admin publishes one.`
     : `This is the company's look, revision ${look.revision}, published by ${look.author.name}: ${look.note}.${restored === null ? "" : ` ${restoreState(restored, "it")}`} Pages start in it, and its brief is below. ${look.files["logo.svg"] === undefined ? "It has no logo." : "Its logo is `patchy/_generated/logo.svg`."}`;
+/**
+ * Where to send what Patchy itself lacks or gets wrong: `patchy-loop`'s marker ends the line before
+ * it, so this line follows that one where the deployment reaches Patchy's team, and elsewhere the
+ * list goes on without it.
+ */
+const requestsAndFeedback =
+  "\n- When Patchy itself can't do what the person needs, or gets something wrong, follow Requests and feedback in the global `patchy` skill, or in `node_modules/patchy/global-skill/SKILL.md` where that skill isn't installed.";
 const json = (value: unknown) => `${JSON.stringify(value, null, 2)}\n`;
 const quote = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const columnType = (
@@ -245,7 +253,11 @@ export const generate = Effect.fn("Generation.generate")(function* (
 ): Effect.fn.Return<
   typeof Generated.Type,
   GenerationRefused | CompanyDatabases.Busy | GenerationUnavailable,
-  ConnectionStore.ConnectionStore | Patches.Patches | Looks.Looks | FileSystem.FileSystem
+  | ConnectionStore.ConnectionStore
+  | Patches.Patches
+  | Looks.Looks
+  | FileSystem.FileSystem
+  | Deployment.Deployment
 > {
   const connections = yield* ConnectionStore.ConnectionStore;
   const patches = yield* Patches.Patches;
@@ -520,9 +532,16 @@ export const generate = Effect.fn("Generation.generate")(function* (
   const lookFiles: typeof LookFiles.Type = look?.files ?? looks.patchyLook;
   files.set(`${root}/look.css`, lookFiles["look.css"]);
   if (lookFiles["logo.svg"] !== undefined) files.set(`${root}/logo.svg`, lookFiles["logo.svg"]);
+  const { reachesPatchysTeam } = yield* Deployment.Deployment;
   // Each template's marked sections and what fills them; a missing marker is a broken release.
   const templates = new Map<string, ReadonlyMap<string, () => string>>([
-    ["patchy-loop", new Map([["<!-- sdk-capabilities -->", () => sdkCapabilitiesMarkdown]])],
+    [
+      "patchy-loop",
+      new Map([
+        ["<!-- sdk-capabilities -->", () => sdkCapabilitiesMarkdown],
+        ["<!-- requests-and-feedback -->", () => (reachesPatchysTeam ? requestsAndFeedback : "")]
+      ])
+    ],
     [
       "patchy-look",
       new Map([
