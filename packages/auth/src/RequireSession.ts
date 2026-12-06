@@ -235,7 +235,10 @@ export const resolveViewer = Effect.gen(function* () {
     singleKeyShortcuts: user.singleKeyShortcuts,
     tellPatchy: yield* TellPatchy,
     whatsNew: yield* WhatsNewShown,
-    changePasswordPath: session.changePasswordPath
+    // Only where the session holds passwords, so everywhere else the viewer is as it was.
+    ...(session.changePasswordPath === undefined
+      ? {}
+      : { changePasswordPath: session.changePasswordPath })
   });
 });
 
