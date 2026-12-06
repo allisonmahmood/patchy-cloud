@@ -2465,7 +2465,8 @@ gives its count back. One transaction locks the
 person, as deactivation and a reset do, and changes nothing if they were deactivated
 or the session they changed it from ended meanwhile; then it checks the current
 password under the account's row lock, sets the new one and deletes every other
-session the person has, keeping the one they changed it from; Home then says so.
+browser session the person has, keeping the one they changed it from; Home then says
+"Changed your password and signed you out of other browsers".
 
 **Reset links.** An instance sends no email, so someone who lost their password
 asks an admin for a reset link, as sign-in's **Forgot password?** page says. On
@@ -2507,13 +2508,19 @@ SHA-256 of the ticket it was shown with, which resets nothing without the ticket
 after a second reset link opened in the same browser, even one for the same person,
 the first's form asks for its link to be opened again. The page shows the person's email and takes one new password,
 under sign-in's rule. One transaction locks the person and their link, checks the
-ticket against the link and its own end, sets the password, deletes every session
-the person has and deletes the link (`apps/server/src/ResetPage.ts`). A failure
+ticket against the link and its own end, sets the password, deletes every browser
+session the person has and deletes the link (`apps/server/src/ResetPage.ts`). A failure
 midway changes none of them, and the link still works. Then they land on Sign in:
 nothing signs them in. A link that was used, replaced or revoked, that expired, or
 whose person was deactivated shows one page, "This reset link doesn’t work"; wrong
 tokens count against their address for 15 minutes, on a count of their own under
 `auth.signIn.failures.perAddress`, and a link that works always opens.
+
+**What they end.** A change and a reset end the person's browser sessions only. Their
+CLI logins and agent connections keep working: the person ends those on
+**Your agents**, one at a time or with **Disconnect everything**, and an admin ends
+them all by deactivating the person. After a password someone else may have learned,
+do one of those as well.
 
 #### A locked-out sole admin
 

@@ -89,7 +89,7 @@ How an invite reaches its person on a self-hosted instance, which sends no email
 _Avoid_: resend, invite code, magic link
 
 **Reset link**:
-How someone on a self-hosted instance, which sends no email, gets back into an account whose password they lost: a link an admin makes for them from their menu on People and hands over, carrying a random token kept only as a hash, so it is shown once, when it is made. It works once, for 24 hours; making another ends the earlier one, and revoking it, using it or deactivating its person ends it too. Using it sets a new password and ends every session the person has, in one step, then sends them to sign in. An admin changes their own password instead; for an admin with no other admin, whoever runs the instance makes one with `reset-password` in its container.
+How someone on a self-hosted instance, which sends no email, gets back into an account whose password they lost: a link an admin makes for them from their menu on People and hands over, carrying a random token kept only as a hash, so it is shown once, when it is made. It works once, for 24 hours; making another ends the earlier one, and revoking it, using it or deactivating its person ends it too. Using it sets a new password and ends every browser session the person has, in one step, then sends them to sign in; their CLI logins and agent connections keep working. An admin changes their own password instead; for an admin with no other admin, whoever runs the instance makes one with `reset-password` in its container.
 _Avoid_: password reset email, magic link, recovery code, forgot-password link
 
 **Create-or-join**:
