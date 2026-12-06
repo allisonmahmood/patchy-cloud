@@ -482,12 +482,27 @@ const services = Layer.mergeAll(
 );
 
 /**
- * Each sweep runs once on the way up and then on its own interval in its own
- * scoped fiber: deletion, orphans and change keys past their 24 hours hourly,
- * agent connections' retry copies every 15 seconds, so none outlives its minute
- * by more, and GitHub sign-ins past their ten minutes every minute. A slow or defective
- * pass must not stop another. Contain pass failures inside each repeat so the
- * next tick retries, but never swallow shutdown.
+ * Runs `pass` once now and then every `every`, in a fiber of its own scoped to the caller's
+ * scope. A slow or defective pass must not stop another, so a failure is logged by `name` and
+ * the next tick retries; interruption ends it, so shutdown is never swallowed.
+ */
+export const sweep = <E, R>(name: string, pass: Effect.Effect<void, E, R>, every: Duration.Input) =>
+  pass.pipe(
+    Effect.catchCause((cause) =>
+      Cause.hasInterrupts(cause)
+        ? Effect.failCause(cause)
+        : Effect.logError("Background sweep pass failed.").pipe(
+            Effect.annotateLogs({ sweep: name })
+          )
+    ),
+    Effect.repeat(Schedule.spaced(every)),
+    Effect.forkScoped
+  );
+
+/**
+ * Each sweep runs once on the way up and then on its own interval: deletion, orphans and change
+ * keys past their 24 hours hourly, agent connections' retry copies every 15 seconds, so none
+ * outlives its minute by more, and GitHub sign-ins past their ten minutes every minute.
  */
 export const sweeper = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -497,7 +512,7 @@ export const sweeper = Layer.effectDiscard(
     const changeKeys = yield* ChangeKeys.ChangeKeys;
     const githubFlows = yield* GithubFlows.Flows;
     const sweeps: ReadonlyArray<
-      readonly [name: string, sweep: Effect.Effect<void, SqlError>, every: Duration.Input]
+      readonly [name: string, pass: Effect.Effect<void, SqlError>, every: Duration.Input]
     > = [
       ["deletion", Effect.asVoid(deletion.sweep), "1 hour"],
       ["orphan", Effect.asVoid(orphan.sweep), "1 hour"],
@@ -506,19 +521,7 @@ export const sweeper = Layer.effectDiscard(
       // A GitHub sign-in lasts ten minutes; once it ends, its token is revoked at GitHub.
       ["github sign-ins", githubFlows.sweep, "1 minute"]
     ];
-    for (const [name, sweep, every] of sweeps) {
-      yield* sweep.pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterrupts(cause)
-            ? Effect.failCause(cause)
-            : Effect.logError("Background sweep pass failed.").pipe(
-                Effect.annotateLogs({ sweep: name })
-              )
-        ),
-        Effect.repeat(Schedule.spaced(every)),
-        Effect.forkScoped
-      );
-    }
+    for (const [name, pass, every] of sweeps) yield* sweep(name, pass, every);
   })
 );
 

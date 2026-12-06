@@ -45,6 +45,10 @@ services:
       PATCHY_PUBLIC_BASE_URL: ${PATCHY_PUBLIC_BASE_URL:-http://127.0.0.1:${PATCHY_PORT:-8470}}
       # Passed only when set: unset, Patchy believes no X-Forwarded-For; empty, it won't start.
       PATCHY_TRUST_PROXY:
+      # Once a day this instance tells Patchy its release and how much it is used, never who uses
+      # it. PATCHY_TELEMETRY=off or DO_NOT_TRACK=1, in .env or the shell, turns that off.
+      PATCHY_TELEMETRY:
+      DO_NOT_TRACK:
     ports:
       - "${PATCHY_BIND_ADDRESS:-127.0.0.1}:${PATCHY_PORT:-8470}:3000"
     volumes:
