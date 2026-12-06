@@ -149,6 +149,48 @@ releases its lease and waits past the idle TTL before one retry; persistent
 exhaustion leaves that work for a later run. Large sweeps can therefore span
 several TTL pauses without changing the bounded foreground connection wait.
 
+## Self-hosted instances
+
+A self-hosted instance (`selfhost.ts`) keeps the same three logins, and its server is
+never given a superuser: patch code runs in the server's container
+([ADR-0012](./ADR-0012-credential-free-execution-service.md#self-hosted-boundary)), so
+the server's logins are what an escape from workerd reaches. The platform login
+(`DATABASE_URL`) owns the platform database and migrates it. The provisioning login
+(`PATCHY_COMPANY_DB_ADMIN_URL`) has `CREATEDB` and membership in the data role with
+`SET TRUE, INHERIT FALSE`, and connects to the maintenance database. The data login
+(`PATCHY_COMPANY_DB_URL`) owns each company database. None is a superuser or has
+`CREATEROLE`, replication or `BYPASSRLS`. Only the platform login connects to the
+platform database, as only the data login connects to a company's.
+
+The compose file's Postgres makes them. A one-shot `roles` service, the self-hosted
+image's `selfhost-roles.js`, runs before the server at every start, signed in as the
+container's superuser, whose password only it and Postgres hold. It makes a missing
+login, converges each login's attributes, membership and password, makes the platform
+login the platform database's owner with PUBLIC's access revoked, and makes the data
+login the owner of each placed company database. In those databases it hands every
+schema, table, sequence and function the superuser owns to the database's login, and
+refuses by name anything else the superuser owns there, rolling that step back; the
+server then doesn't start. That moves a volume made before the logins, on which the
+server signed in as the superuser, onto them at its first start with them; on any other
+volume it changes nothing. Setting up roles belongs to the database's start, not a
+platform migration, which runs as the platform login and could not make them.
+
+The bundled logins share one generated password, and the superuser has another. The
+server holds all three logins, so a password each keeps nothing from whoever has one;
+the superuser's is separate so the server never holds it.
+
+A person's own Postgres gets the same logins from `self-hosted/roles.sql`, run once by a
+superuser or by a login with `CREATEROLE` and `CREATEDB`, which sets
+`createrole_self_grant = 'set'` for its session so that it may make `patchy_platform`
+the platform database's owner. The test suites make their logins with that file, and the
+company database test layer and the server's test helper make and use company databases
+as its provisioning and data logins. An instance given only
+`DATABASE_URL` starts as before, that login doing all three jobs; when it is a
+superuser, start-up logs one line naming the docs section that sets up the logins.
+
+Patchy Cloud and the dev runner are unchanged: Patchy Cloud keeps the operator-made Neon
+roles above, and the dev runner the embedded superuser for every login.
+
 ## Local execution and moving companies
 
 `pnpm dev` and concurrency tests use embedded Postgres with the same provisioning path. Test blocks create company databases lazily and drop them after their pools close. The patch-development adapter uses the same inventory SQL over `PgliteClient`, one directory and connection, fsync off, with `int8` and `DATE` codecs normalized. Each unsafe call contains one statement. PGlite directories are recreatable local state; this layer imports no production bootstrap and cannot prove multi-session locking behavior.
