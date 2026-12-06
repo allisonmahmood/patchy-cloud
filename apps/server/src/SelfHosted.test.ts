@@ -13,23 +13,26 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { inject } from "vitest";
 import * as SelfHosted from "./SelfHosted.js";
 
 const MiB = 1024 ** 2;
+const isLimitSetting = Schema.is(DeploymentConfig.LimitSetting);
 const databaseUrl = "postgres://patchy:secret@postgres:5432/patchy";
 
 /** Runs `read` through the self-hosted settings over `environment`, with a scratch data dir. */
 const throughSettings = <A, E>(
   environment: Record<string, string>,
   read: Effect.Effect<A, E>,
-  memoryMax = "/nonexistent/memory.max"
+  cgroups: SelfHosted.Cgroups = { root: "/nonexistent", self: "/nonexistent" }
 ) =>
   read.pipe(
     Effect.provide(
-      SelfHosted.settings(memoryMax).pipe(
+      SelfHosted.settings(cgroups).pipe(
         Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment)))
       )
     )
@@ -145,6 +148,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
           const fs = yield* FileSystem.FileSystem;
           const data = yield* scratch;
           const memoryMax = `${data}/memory.max`;
+          const cgroups = { root: data, self: `${data}/no-cgroup` };
           const limits = Effect.map(DeploymentConfig.load, (loaded) => ({
             processes: loaded.get("execution.residency.processes"),
             bytes: loaded.get("execution.residency.bytes"),
@@ -153,7 +157,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
           const environment = { PATCHY_DATA_DIR: data };
 
           yield* fs.writeFileString(memoryMax, `${1024 * MiB}\n`);
-          expect(yield* throughSettings(environment, limits, memoryMax)).toEqual({
+          expect(yield* throughSettings(environment, limits, cgroups)).toEqual({
             processes: 4,
             bytes: 512 * MiB,
             rss: 512 * MiB
@@ -164,17 +168,36 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
               PATCHY_LIMITS_JSON: JSON.stringify({ "execution.process.rss": 256 * MiB })
             },
             limits,
-            memoryMax
+            cgroups
           );
           expect(overridden).toEqual({ processes: 4, bytes: 512 * MiB, rss: 256 * MiB });
 
           yield* fs.writeFileString(memoryMax, "max\n");
-          expect(yield* throughSettings(environment, limits, memoryMax)).toEqual({
+          expect(yield* throughSettings(environment, limits, cgroups)).toEqual({
             processes: registry["execution.residency.processes"].default,
             bytes: registry["execution.residency.bytes"].default,
             rss: registry["execution.process.rss"].default
           });
         })
+    );
+
+    it.effect("takes the smallest memory limit among the process's cgroup and its ancestors", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* scratch;
+        // Nested below a 1 GiB limit, under a 4 GiB one, with none of its own.
+        yield* fs.makeDirectory(`${root}/limited/nested`, { recursive: true });
+        yield* fs.writeFileString(`${root}/memory.max`, `${4096 * MiB}\n`);
+        yield* fs.writeFileString(`${root}/limited/memory.max`, `${1024 * MiB}\n`);
+        yield* fs.writeFileString(`${root}/limited/nested/memory.max`, "max\n");
+        yield* fs.writeFileString(
+          `${root}/self`,
+          "1:name=systemd:/elsewhere\n0::/limited/nested\n"
+        );
+        expect(yield* SelfHosted.memoryLimit({ root, self: `${root}/self` })).toEqual(
+          Option.some(1024 * MiB)
+        );
+      })
     );
   }
 );
@@ -190,12 +213,31 @@ it("gives a 2 GiB container the registry's defaults and scales others by their m
     "execution.residency.bytes": 3584 * MiB,
     "execution.process.rss": 512 * MiB
   });
-  // Below 1 GiB the server keeps half, and a process may use what the workers have.
-  expect(SelfHosted.workerLimits(768 * MiB)).toEqual({
-    "execution.residency.processes": 3,
-    "execution.residency.bytes": 384 * MiB,
-    "execution.process.rss": 384 * MiB
+});
+
+it("keeps the worker limits consistent with each other and the registry at every size", () => {
+  const minimum = SelfHosted.workerLimits(SelfHosted.minimumMemoryBytes);
+  expect(minimum).toEqual({
+    "execution.residency.processes": 2,
+    "execution.residency.bytes": 256 * MiB,
+    "execution.process.rss": 256 * MiB
   });
+  for (let memory = 1; memory <= 8192 * MiB; memory += 7 * MiB + 4321) {
+    const limits = SelfHosted.workerLimits(memory);
+    // One process at its RSS limit fits in the aggregate, as many typical ones as the count says.
+    expect(limits["execution.process.rss"]).toBeLessThanOrEqual(
+      limits["execution.residency.bytes"]
+    );
+    expect(limits["execution.residency.processes"] * 128 * MiB).toBeLessThanOrEqual(
+      limits["execution.residency.bytes"]
+    );
+    for (const [limitId, value] of Object.entries(limits))
+      expect(isLimitSetting({ limitId, value })).toBe(true);
+    if (memory >= SelfHosted.minimumMemoryBytes)
+      // The server keeps its 512 MiB.
+      expect(memory - limits["execution.residency.bytes"]).toBeGreaterThanOrEqual(512 * MiB);
+    else expect(limits).toEqual(minimum);
+  }
 });
 
 it.effect("refuses Postgres 16 by naming the minimum, and accepts 17", () =>
