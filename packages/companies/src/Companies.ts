@@ -116,6 +116,17 @@ export class AlreadyInvited extends Schema.TaggedError<AlreadyInvited>()("Alread
     return "This email already has a pending invitation to this company.";
   }
 }
+/**
+ * The instance holds one company (`ManyCompanies` answers no) and already has it, so no other is
+ * made: first-run setup made it, and nothing makes another.
+ */
+export class OneCompanyOnly extends Schema.TaggedError<OneCompanyOnly>()("OneCompanyOnly", {
+  companyId: Schema.String
+}) {
+  override get message() {
+    return "This Patchy already has its company.";
+  }
+}
 export class InviteUnavailable extends Schema.TaggedError<InviteUnavailable>()(
   "InviteUnavailable",
   {
@@ -126,6 +137,17 @@ export class InviteUnavailable extends Schema.TaggedError<InviteUnavailable>()(
     return "Invitation not found, expired, revoked or already consumed.";
   }
 }
+
+/**
+ * Whether the instance holds many companies (`Deployment.holdsManyCompanies`), which hosting
+ * answers from the deployment. When it doesn't, it holds one, made at first-run setup: `create`
+ * refuses once a company exists, create-or-join offers nothing, and People names the company and
+ * has no guests. By default it does, as Patchy Cloud.
+ */
+export const ManyCompanies = Context.Reference<boolean>(
+  "@patchy/companies/Companies/ManyCompanies",
+  { defaultValue: () => true }
+);
 
 export interface CreateInput {
   readonly handle: string;
@@ -151,13 +173,23 @@ export interface InviteInput {
 export class Companies extends Context.Service<
   Companies,
   {
+    /**
+     * A company and its first admin, in one transaction, or in the caller's. Where the instance
+     * holds one company (`ManyCompanies`), it refuses once any company exists, deciding under a
+     * table lock held until the transaction ends, so two at once can't both make one.
+     */
     readonly create: (
       input: CreateInput
     ) => Effect.Effect<
       { readonly company: Company; readonly user: User },
-      InvalidHandle | ReservedHandle | HandleTaken | AlreadyInCompany | SqlError
+      InvalidHandle | ReservedHandle | HandleTaken | AlreadyInCompany | OneCompanyOnly | SqlError
     >;
     readonly findById: (companyId: string) => Effect.Effect<Company | null, SqlError>;
+    /**
+     * The first company ever made, or null before there is any: on an instance that holds one
+     * company, that company, or null until first-run setup has made it.
+     */
+    readonly first: Effect.Effect<Company | null, SqlError>;
     /** Whether a company already holds this handle; create still settles a race by its unique insert. */
     readonly isHandleTaken: (handle: string) => Effect.Effect<boolean, SqlError>;
     readonly createInvite: (
@@ -211,6 +243,11 @@ export const make = Effect.gen(function* () {
     Request: Schema.String,
     Result: Company,
     execute: (id) => sql`SELECT ${companyColumns} FROM companies WHERE id = ${id}`
+  });
+  const firstCompany = SqlSchema.findOneOption({
+    Request: Schema.Void,
+    Result: Company,
+    execute: () => sql`SELECT ${companyColumns} FROM companies ORDER BY created_at, id LIMIT 1`
   });
   const companyByHandle = SqlSchema.findOneOption({
     Request: Schema.String,
@@ -358,6 +395,11 @@ export const make = Effect.gen(function* () {
   const findById = Effect.fn("Companies.findById")((companyId: string) =>
     companyById(companyId).pipe(Effect.catchTags(dieOnSchemaError), Effect.map(Option.getOrNull))
   );
+  const first = firstCompany(undefined).pipe(
+    Effect.catchTags(dieOnSchemaError),
+    Effect.map(Option.getOrNull),
+    Effect.withSpan("Companies.first")
+  );
   const isHandleTaken = Effect.fn("Companies.isHandleTaken")((handle: string) =>
     companyByHandle(handle).pipe(Effect.catchTags(dieOnSchemaError), Effect.map(Option.isSome))
   );
@@ -368,6 +410,12 @@ export const make = Effect.gen(function* () {
           return yield* new ReservedHandle({ handle: input.handle });
         const handleLength = input.handle.length;
         if (!isHandle(input.handle)) return yield* new InvalidHandle({ length: handleLength });
+        if (!(yield* ManyCompanies)) {
+          // Held until the outermost transaction ends: a second creator waits, then sees the first.
+          yield* sql`LOCK TABLE companies IN SHARE ROW EXCLUSIVE MODE`;
+          const existing = yield* first;
+          if (existing !== null) return yield* new OneCompanyOnly({ companyId: existing.id });
+        }
         const now = yield* Clock.currentTimeMillis;
         const company = yield* insertCompany({
           id: yield* cryptography.internalId("cmp"),
@@ -505,6 +553,7 @@ export const make = Effect.gen(function* () {
   return Companies.of({
     create,
     findById,
+    first,
     isHandleTaken,
     createInvite,
     listInvites,
