@@ -2282,14 +2282,13 @@ on its socket only, runs what `/docker-entrypoint-initdb.d` holds as its superus
 `postgres`, then restarts it listening on the network, which the health check waits
 for. The compose file puts two inline configs there. `patchy-roles` is
 `self-hosted/roles.sql` as written (`scripts/selfHostedCompose.test.ts` holds the two
-the same): the three logins and the empty platform database, made from `template0`,
-so nothing a cluster's `template1` holds is copied into it, owned by `patchy_platform`,
-with PUBLIC's access revoked. `patchy-passwords` then gives each
-login `PATCHY_DB_PASSWORD` with psql's `\password`, `patchy_platform` last. Later starts
-run neither, whatever the first did, and
-nothing in the compose file signs in as the superuser after the first: the server is
-given only the three logins, and the health check probes as `patchy_platform` on the
-platform database.
+the same): the three logins and the empty platform database, made from `template0`, so
+nothing a cluster's `template1` holds is copied into it, owned by `patchy_platform`,
+with PUBLIC's access revoked. `patchy-passwords` then gives each login
+`PATCHY_DB_PASSWORD` with psql's `\password`, `patchy_platform` last. Later starts run
+neither, whatever the first did, and nothing in the compose file signs in as the
+superuser after the first: the server is given only the three logins, and the health
+check probes as `patchy_platform` on the platform database.
 
 The compose file also has `initdb` require SCRAM on every TCP connection
 (`POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256`), the container's own loopback
@@ -2310,9 +2309,9 @@ log; that ends the first start part-way, as below.
 
 `PATCHY_DB_PASSWORD` travels from `.env` into the environments of the `postgres` and
 `patchy` containers, where anyone who can run `docker inspect` sees it, as they see
-every container setting. In the `postgres` container, the image's entrypoint runs
-`patchy-passwords` in its own bash, whose built-in `printf` writes the password into a
-pipe that psql reads at its prompt: no process carries it in its arguments, and no
+every container setting. In the `postgres` container, the image's entrypoint sources
+`patchy-passwords` into its own bash, whose built-in `printf` writes the password into
+a pipe that psql reads at its prompt: no process carries it in its arguments, and no
 interactive shell keeps a history. psql's `\password` turns it into a SCRAM-SHA-256
 verifier and sends Postgres only that, so the password itself reaches no statement and
 no log. The server receives it in its three URLs.
@@ -2322,13 +2321,13 @@ holds none of them, and nothing moves it onto them: no released image ever made 
 The server's first connection is refused, and it stops at start with one message,
 `DatabaseLoginRefused`, saying to start from a new volume; compose starts it again, to
 the same message. `docker compose down --volumes` removes both of the compose file's
-volumes, and the next `docker compose up -d` makes them anew. The same refusal follows a change to
-`PATCHY_DB_PASSWORD` in `.env` alone, as only Postgres's first start reads it: put it
-back, or change the password as below.
+volumes, and the next `docker compose up -d` makes them anew. The same refusal follows
+a change to `PATCHY_DB_PASSWORD` in `.env` alone, as only Postgres's first start reads
+it: put it back, or change the password as below.
 
-**A first start cut off part-way**, by a stop, a crash or a refusal of its own,
-isn't run again: the image runs its first-start files only on an empty data directory,
-and the next start finds one there. `patchy_platform` gets its password last, so such a
+**A first start cut off part-way**, by a stop, a crash or a refusal of its own, isn't
+run again: the image runs its first-start files only on an empty data directory, and
+the next start finds one there. `patchy_platform` gets its password last, so such a
 volume leaves the server's own login without one, and the server stops at start with
 `DatabaseLoginRefused` as above, rather than starting and failing its first tier 2
 publish. To tell which it is, list the logins that have a password:
@@ -2338,8 +2337,9 @@ docker compose exec postgres psql -U postgres -AtX -c "SELECT rolname FROM pg_au
 ```
 
 All three means the logins are whole and `.env` holds another password. Without
-`patchy_platform`, the first start never finished, or the volume is from before the
-logins, and no server has signed in to it: start from new volumes, as above. The
+`patchy_platform`, the first start never finished, so no server has signed in to the
+volume, or the volume is from before the logins: either way, start from new volumes,
+as above. The
 Postgres container's log of that start, `docker compose logs postgres`, says what
 stopped it, unless the container has been recreated since.
 
