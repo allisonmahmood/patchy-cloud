@@ -1,6 +1,6 @@
 // `patchy request` and `patchy feedback` through the bundled CLI: what they send, their two
-// outputs, what they check before sending, and how each refusal, an instance without them and a
-// lost answer exit.
+// outputs, what they check before sending, and how each refusal, an instance without them, a
+// self-hosted instance and a lost answer exit.
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
@@ -636,5 +636,26 @@ describe("refusals", () => {
     // Away from a send the same answer is still the instance's: listing changes nothing.
     const listed = await runCli(["request", "list", "--json"], { env: env(instance.url) });
     expect(listed.status).toBe(2);
+  });
+});
+
+describe("on a self-hosted instance", () => {
+  const notTaken =
+    "This Patchy is self-hosted, so it doesn't take requests or feedback: nothing sent from it reaches Patchy's team.";
+
+  it("request and feedback are exit 2 in the instance's words, and never say they sent", async () => {
+    const instance = await stubInstance((_request, respond) =>
+      respond(404, { ok: false, error: notTaken })
+    );
+    for (const args of [
+      ["request", "Gmail integration"],
+      ["feedback", "Something odd"]
+    ]) {
+      const json = await runCli([...args, "--json"], { env: env(instance.url) });
+      expect(json, args[0]).toMatchObject({ status: 2, stdout: "" });
+      expect(JSON.parse(json.stderr)).toEqual({ ok: false, error: notTaken, kind: "rejected" });
+      const text = await runCli(args, { env: env(instance.url) });
+      expect(text, args[0]).toMatchObject({ status: 2, stdout: "", stderr: `${notTaken}\n` });
+    }
   });
 });
