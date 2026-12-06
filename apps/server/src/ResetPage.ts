@@ -22,7 +22,9 @@
  *   no ticket just says to open the link again.
  * - Nothing writes the token or the password: the link keeps only the token's hash, request events
  *   name routes, the server runs Effect's logger off (`disableLogger`), and Effect's errors name
- *   only a request's path, never its query.
+ *   only a request's path, never its query. A tracer, should an entrypoint ever install one that
+ *   exports, would record a request's URL with `token` and `code` redacted: `layer` adds them to
+ *   the names Effect redacts (`UrlParams.CurrentRedactedNames`).
  * - A token that opens no reset link counts against its address as a wrong invite token does, on
  *   sign-in's per-address limit and window. One that opens one always passes and spends nothing. A
  *   used, expired, revoked or replaced link and a token that never was one get one page: from a
@@ -401,9 +403,22 @@ export const make = Effect.gen(function* () {
 });
 
 /**
+ * The query names that carry a self-hosted instance's secrets, an invite or reset link's `token`
+ * and first-run setup's `code`, beside the names Effect redacts by default from the URLs it
+ * records, such as a request span's `url.full`.
+ */
+const redactedUrlNames = Layer.succeed(UrlParams.CurrentRedactedNames, [
+  ...UrlParams.CurrentRedactedNames.defaultValue(),
+  "token",
+  "code"
+]);
+
+/**
  * The self-hosted sign-in, first-run setup and invite links (`InvitePage.layer`), with reset links,
- * which People makes, and the page that uses them, on a limiter of its own for wrong tokens.
+ * which People makes, and the page that uses them, on a limiter of its own for wrong tokens; and
+ * the names of those links' secrets redacted from the URLs Effect records.
  */
 export const layer = Layer.effectContext(make).pipe(
-  Layer.provide([InvitePage.layer, ResetLinks.layer, Limits.layer])
+  Layer.provide([InvitePage.layer, ResetLinks.layer, Limits.layer]),
+  Layer.merge(redactedUrlNames)
 );
