@@ -77,7 +77,10 @@ type Role = "admin" | "member";
 /** An invitation's email delivery. */
 type Delivery = {
   readonly inviteId: string;
-  /** False when the email did not go out; the invitation stays pending either way. */
+  /**
+   * False when the email did not go out, and always for a self-hosted instance's invite links,
+   * which send none; the invitation stays pending either way.
+   */
   readonly emailed: boolean;
 };
 
@@ -200,7 +203,9 @@ export type AnalyticsCatalogue = Catalogue<{
   /** An admin invited an email address. Principal: that admin. */
   readonly "invite.sent": Delivery & { readonly role: Role };
 
-  /** An admin resent a pending invitation. Principal: that admin. */
+  /**
+   * An admin resent a pending invitation, or made a new invite link for it. Principal: that admin.
+   */
   readonly "invite.resent": Delivery;
 
   /** An admin revoked a pending invitation. Principal: that admin. */
