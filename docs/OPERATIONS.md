@@ -1787,7 +1787,9 @@ Never repair rows by hand.
    This uses the current topology: all company databases share their platform's
    Neon branch/credentials, with their names resolved from platform placement.
    Version 4 includes every native/manual alias fingerprint and the current source
-   revision digest; no local importer prose queue needs recovery.
+   revision digest, including opaque unresolved-manual suppression. Preserve those
+   markers: restoring without them could reopen unsafe import. No local importer
+   prose queue needs recovery.
    It verifies that both sides name the same supported version 3 or 4 Brain identities,
    copies current lessons, observations and event suppression directly in memory,
    verifies each company's transaction and rotates write fences. It writes no

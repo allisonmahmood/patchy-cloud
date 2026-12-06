@@ -15,6 +15,7 @@ if (process.argv[2] === "exec") {
   let text = "";
   for await (const line of lines) text += line;
   trace("analysis");
+  if (!process.argv.includes("mcp_servers.patchy.enabled=false")) process.exit(2);
   if (!process.argv.includes("--ephemeral") || !process.argv.includes("read-only")) process.exit(2);
   const lesson = {
     correction: "An invented authored preference.",
@@ -93,7 +94,8 @@ for await (const line of lines) {
         value = {
           result: {
             writeFence: "invented-fence",
-            historyImport: process.env.PATCHY_TEST_UNSUPPORTED !== "true"
+            historyImport: process.env.PATCHY_TEST_UNSUPPORTED !== "true",
+            unresolvedHistorySuppression: process.env.PATCHY_TEST_UNRESOLVED === "true"
           }
         };
       if (a.tool === "agent.importSources")

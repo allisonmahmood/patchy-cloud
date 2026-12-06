@@ -179,7 +179,12 @@ content under history permission.
    and lessons in the private Brain, leaving original transcripts untouched.
 4. Only after the person authorizes that scope, run the same command with
    `--allow-history` instead of `--scan`. `--max-events <n>` bounds this invocation
-   (default 100, maximum 1000). No hooks or watcher are installed. Stopping ends
+   (default 100, maximum 1000 new analyses; existing/suppressed events do not consume
+   that budget). If `next` is non-null, `--after-event <next>` continues the
+   traversal without a durable checkpoint. Continue only within the person’s
+   authorized overall bound; otherwise report the remaining work. A missing
+   anchor needs a fresh traversal, never a guessed replacement. No hooks or watcher
+   are installed. Stopping ends
    processing; lessons already committed remain. Reruns resolve identities before
    analysis and have no local prose queue/checkpoint to resume.
 5. Report the result honestly: `complete: false` means some coverage or work remains.
@@ -196,8 +201,11 @@ invented histories until the correction/forgetting stack's checks and acceptance
 are established; an open PR alone is insufficient.
 
 Known active manual locators and overlapping source copies are reconciled before
-capture. An opaque forgotten manual key cannot be reverse-mapped to a source; do
-not invent an alias or bypass a known unresolved identity conflict. Verified aliases
+capture. An opaque forgotten manual key cannot be reverse-mapped to a source. Such an
+unbound manual forget refuses history import, including after a concurrent
+forget, while normal new corrections remain usable. Do not clear suppression,
+replace the Brain or invent an alias. Active manual evidence without its original
+source hash also conflicts; a current hash cannot prove the source was unchanged. Verified aliases
 share one lesson/observation, and forgetting suppresses all of them. A changed
 source revision conflicts instead of revising or recapturing it. Stale preparations
 are discarded/reconsidered; unrelated items continue. Inferred guidance stays

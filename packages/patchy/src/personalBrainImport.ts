@@ -6,6 +6,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import { LocalError } from "./CliError.js";
 import * as Codex from "./personalBrainCodex.js";
+import { CANONICAL_UUID_PATTERN } from "./personalBrainIdentity.js";
 
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeThread = Schema.decodeUnknownOption(
@@ -35,7 +36,11 @@ const decodeAssistant = Schema.decodeUnknownOption(
   Schema.Struct({ type: Schema.Literal("agentMessage"), text: Schema.String })
 );
 const decodeStatus = Schema.decodeUnknownOption(
-  Schema.Struct({ writeFence: Schema.String, historyImport: Schema.Literal(true) })
+  Schema.Struct({
+    writeFence: Schema.String,
+    historyImport: Schema.Literal(true),
+    unresolvedHistorySuppression: Schema.Boolean
+  })
 );
 const decodeResolution = Schema.decodeUnknownOption(
   Schema.Struct({ outcome: Schema.Literals(["new", "active", "forgotten"]) })
@@ -58,7 +63,7 @@ const decodeObservationPage = Schema.decodeUnknownOption(
 );
 const supplied =
   /^\s*(# AGENTS\.md instructions|<environment_context>|<INSTRUCTIONS>|<turn_aborted>|<permissions instructions>|<user_instructions>|You are (?:Codex|an AI))/i;
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
+const uuid = new RegExp(`^${CANONICAL_UUID_PATTERN}$`, "i");
 const hasSecret = (text: string) =>
   Secrets.patterns.some(({ pattern }) => new RegExp(pattern.source, pattern.flags).test(text));
 const safeSource = (text: string) =>
@@ -73,12 +78,6 @@ const safeSource = (text: string) =>
       ),
     text
   );
-const unsupported = () =>
-  new LocalError({
-    code: "brain_import_unsupported",
-    message:
-      "This Brain does not expose compatible history identity and forgetting controls. Preserve it; supported activation belongs to Brain upgrades."
-  });
 
 export const coverageExclusions = [
   "Only active and archived local Codex text history for this published repo; no hosted-account archive or other devices.",
@@ -98,6 +97,7 @@ export const run = Effect.fn("PersonalBrainImport.run")(
     apiUrl: string;
     scan: boolean;
     maxEvents: number;
+    afterEvent?: string;
   }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -114,7 +114,18 @@ export const run = Effect.fn("PersonalBrainImport.run")(
     const memory = yield* Codex.memory(session, options.brainId, options.apiUrl, temporary);
     const status = Effect.fn("PersonalBrainImport.status")(function* () {
       const current = decodeStatus(yield* memory.read("status"));
-      if (Option.isNone(current)) return yield* unsupported();
+      if (Option.isNone(current))
+        return yield* new LocalError({
+          code: "brain_import_unsupported",
+          message:
+            "This Brain lacks compatible import and forgetting controls. Preserve it and use the supported upgrade path."
+        });
+      if (current.value.unresolvedHistorySuppression)
+        return yield* new LocalError({
+          code: "identity_unresolved",
+          message:
+            "Forgotten manual evidence has no verified native identity. History import is refused; normal new corrections remain usable. Do not replace the Brain or clear suppression."
+        });
       return current.value;
     });
     yield* status();
@@ -169,6 +180,8 @@ export const run = Effect.fn("PersonalBrainImport.run")(
         totals.eligibleThreads++;
       }
     }
+    threads.sort((left, right) => left.id.localeCompare(right.id));
+    let next: string | null = null;
     const result = () => ({
       ok: true as const,
       mode: options.scan ? ("coverage" as const) : ("import" as const),
@@ -184,6 +197,8 @@ export const run = Effect.fn("PersonalBrainImport.run")(
         totals.deferred === 0 &&
         totals.unsupported === 0 &&
         totals.oversized === 0,
+      next,
+      continued: options.afterEvent !== undefined,
       exclusions: coverageExclusions
     });
     if (options.scan) return result();
@@ -196,7 +211,12 @@ export const run = Effect.fn("PersonalBrainImport.run")(
           ...(observationCursor === null ? {} : { cursor: observationCursor })
         })
       );
-      if (Option.isNone(page)) return yield* unsupported();
+      if (Option.isNone(page))
+        return yield* new LocalError({
+          code: "brain_import_unsupported",
+          message:
+            "This Brain lacks compatible import and forgetting controls. Preserve it and use the supported upgrade path."
+        });
       for (const observation of page.value.observations)
         if (observation.sourceReference !== null) {
           const keys = aliases.get(observation.sourceReference) ?? [];
@@ -207,15 +227,17 @@ export const run = Effect.fn("PersonalBrainImport.run")(
     } while (observationCursor !== null);
     const seenEvents = new Set<string>();
     // Collect identities before any capture: a fork may be listed before its manual source.
-    // Only maxEvents bounded text bodies survive discovery; no processing state is persisted.
+    // Discovery retains identity metadata, never a corpus of message bodies. Selected sources
+    // are reread and checked against their discovery hash before bounded analysis.
     const candidates = new Map<
       string,
       {
         eventKey: string;
         sourceHash: string;
         sourceReference: string;
-        authoredText: string;
-        context: string;
+        threadId: string;
+        turnId: string;
+        clientId: string;
         aliases: Set<string>;
         conflicting: boolean;
       }
@@ -228,16 +250,10 @@ export const run = Effect.fn("PersonalBrainImport.run")(
         totals.unavailable++;
         continue;
       }
-      let context = "";
       for (const row of fetched.success) {
         const entry = decodeEntry(row);
         if (Option.isNone(entry)) {
           totals.unsupported++;
-          continue;
-        }
-        const assistant = decodeAssistant(entry.value.item);
-        if (Option.isSome(assistant)) {
-          context = safeSource(assistant.value.text).slice(-1500);
           continue;
         }
         const user = decodeUser(entry.value.item);
@@ -285,26 +301,38 @@ export const run = Effect.fn("PersonalBrainImport.run")(
           items.push({ event: fingerprint, outcome: "oversized" });
           continue;
         }
-        if (candidates.size >= options.maxEvents) {
-          totals.deferred++;
-          continue;
-        }
         candidates.set(eventKey, {
           eventKey,
           sourceHash: yield* crypto.sha256(text),
           sourceReference,
-          authoredText: safeSource(text),
-          context,
+          threadId: thread.id,
+          turnId: entry.value.turnId,
+          clientId: user.value.clientId,
           aliases: new Set(knownAliases),
           conflicting: ambiguousLegacy
         });
       }
     }
+    let cursorFound = options.afterEvent === undefined;
+    let attempts = 0;
+    let position = 0;
+    let lastVisited: string | null = null;
+    let cachedThread = "";
+    let cachedHistory: unknown[] = [];
     for (const event of candidates.values()) {
       const fingerprint = yield* crypto.sha256(event.eventKey);
+      position++;
+      if (!cursorFound) {
+        if (fingerprint === options.afterEvent) {
+          cursorFound = true;
+          lastVisited = fingerprint;
+        }
+        continue;
+      }
       if (event.conflicting) {
         totals.conflicts++;
         items.push({ event: fingerprint, outcome: "source_conflict" });
+        lastVisited = fingerprint;
         continue;
       }
       const identity = {
@@ -317,7 +345,12 @@ export const run = Effect.fn("PersonalBrainImport.run")(
         const resolution = decodeResolution(
           yield* memory.change("resolveEvent", { ...identity, expectedFence: before.writeFence })
         );
-        if (Option.isNone(resolution)) return yield* unsupported();
+        if (Option.isNone(resolution))
+          return yield* new LocalError({
+            code: "brain_import_unsupported",
+            message:
+              "This Brain lacks compatible import and forgetting controls. Preserve it and use the supported upgrade path."
+          });
         if (resolution.value.outcome === "active") {
           totals.existing++;
           return "existing";
@@ -326,11 +359,43 @@ export const run = Effect.fn("PersonalBrainImport.run")(
           totals.suppressed++;
           return "suppressed";
         }
+        if (attempts >= options.maxEvents) return "deferred";
+        attempts++;
+        if (cachedThread !== event.threadId) {
+          cachedHistory = yield* session.history(event.threadId);
+          cachedThread = event.threadId;
+        }
+        let sourceText: string | undefined;
+        let nearbyContext = "";
+        for (const row of cachedHistory) {
+          const entry = decodeEntry(row);
+          if (Option.isNone(entry)) continue;
+          const assistant = decodeAssistant(entry.value.item);
+          if (Option.isSome(assistant))
+            nearbyContext = safeSource(assistant.value.text).slice(-1500);
+          const user = decodeUser(entry.value.item);
+          if (
+            entry.value.turnId === event.turnId &&
+            Option.isSome(user) &&
+            user.value.clientId === event.clientId
+          ) {
+            sourceText = user.value.content
+              .filter((part) => part.type === "text")
+              .map((part) => part.text ?? "")
+              .join("\n");
+            break;
+          }
+        }
+        if (sourceText === undefined || (yield* crypto.sha256(sourceText)) !== event.sourceHash)
+          return yield* new LocalError({
+            code: "source_conflict",
+            message: "Source changed during bounded import."
+          });
         const prepared = yield* status();
         const draft = yield* Codex.analyze(options.binary, memory.servers, {
           patchId: options.patchId,
-          authoredText: event.authoredText,
-          nearbyAssistantContext_not_user_evidence: event.context
+          authoredText: safeSource(sourceText),
+          nearbyAssistantContext_not_user_evidence: nearbyContext
         });
         totals.reviewed++;
         if (draft === null) {
@@ -345,17 +410,29 @@ export const run = Effect.fn("PersonalBrainImport.run")(
           yield* memory.change("remember", {
             ...identity,
             ...draft,
+            historyImport: true,
             sourceReference: event.sourceReference,
             patchId: options.patchId,
             expectedFence: prepared.writeFence
           })
         );
-        if (Option.isNone(receipt)) return yield* unsupported();
+        if (Option.isNone(receipt))
+          return yield* new LocalError({
+            code: "brain_import_unsupported",
+            message:
+              "This Brain lacks compatible import and forgetting controls. Preserve it and use the supported upgrade path."
+          });
         if (receipt.value.outcome === "created") totals.created++;
         else totals.existing++;
         receipts.push({ lessonId: receipt.value.lessonId, revision: receipt.value.revision });
         return receipt.value.outcome;
       }).pipe(Effect.result);
+      if (attempted._tag === "Success" && attempted.success === "deferred") {
+        next = lastVisited;
+        totals.deferred = candidates.size - position + 1;
+        break;
+      }
+      lastVisited = fingerprint;
       if (attempted._tag === "Failure") {
         if (attempted.failure.code === "source_forgotten") totals.suppressed++;
         else if (attempted.failure.code === "source_conflict") totals.conflicts++;
@@ -363,14 +440,23 @@ export const run = Effect.fn("PersonalBrainImport.run")(
         items.push({ event: fingerprint, outcome: attempted.failure.code ?? "failed" });
       } else items.push({ event: fingerprint, outcome: attempted.success });
     }
+    if (!cursorFound)
+      return yield* new LocalError({
+        code: "history_cursor_missing",
+        message:
+          "The continuation event is unavailable. Start a new authorized traversal; no capture was made past a missing anchor."
+      });
     return { ...result(), receipts, items };
   },
   Effect.mapError((cause) =>
     cause._tag === "LocalError"
       ? cause
       : new LocalError({
-          code: "history_import_unavailable",
-          message: "Could not prepare bounded history import.",
+          code: cause._tag === "CodexImportError" ? cause.code : "history_import_unavailable",
+          message:
+            cause._tag === "CodexImportError"
+              ? cause.message
+              : "Could not prepare bounded history import.",
           cause
         })
   )

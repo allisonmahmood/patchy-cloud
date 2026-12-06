@@ -134,3 +134,27 @@ it("refuses an ambiguous legacy item locator while continuing unrelated events",
     complete: false
   });
 });
+
+it("refuses unresolved manual suppression before reading history messages", async () => {
+  const f = await fixture();
+  const result = await runCli([...f.args, "--allow-history"], {
+    env: { ...f.env, PATCHY_TEST_UNRESOLVED: "true" }
+  });
+  expect(result.status).toBe(1);
+  expect(JSON.parse(result.stderr)).toMatchObject({ code: "identity_unresolved" });
+  expect(JSON.parse(readFileSync(f.trace, "utf8"))).not.toContain("thread/items/list");
+});
+
+it("continues past a bounded window without reanalyzing existing or suppressed events", async () => {
+  const f = await fixture();
+  const first = await runCli([...f.args, "--allow-history", "--max-events", "1"], { env: f.env });
+  const page = JSON.parse(first.stdout);
+  expect(page).toMatchObject({ created: 1, deferred: 1 });
+  expect(page.next).toMatch(/^[a-f0-9]{64}$/);
+  const second = await runCli(
+    [...f.args, "--allow-history", "--max-events", "1", "--after-event", page.next],
+    { env: f.env }
+  );
+  expect(second, second.stderr).toMatchObject({ status: 0, stderr: "" });
+  expect(JSON.parse(second.stdout)).toMatchObject({ created: 1, deferred: 0, next: null });
+});

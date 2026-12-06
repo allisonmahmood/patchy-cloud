@@ -38,7 +38,7 @@ export default defineConfig({
     events: table("Capture identity survives forgetting. Active records hold only fingerprints and references; forgotten records retain only an opaque identity fingerprint and state. Never expire suppression.", {
       keyHash: t.text(), state: t.text(), captureHash: t.text().optional(),
       lessonId: t.ref("lessons").optional(), observationId: t.ref("observations").optional()
-    }, { shared: false, indexes: { byEvent: { columns: ["keyHash"], unique: true } } }),
+    }, { shared: false, indexes: { byEvent: { columns: ["keyHash"], unique: true }, byState: ["state"] } }),
     controls: table("One memory write fence. Read it before preparing a change; correction and forgetting replace it to invalidate stale preparations.", {
       name: t.text(), writeFence: t.text()
     }, { shared: false, indexes: { byName: { columns: ["name"], unique: true } } })

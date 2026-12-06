@@ -64,18 +64,22 @@ const knownRefusals = new Set([
   "invalid_input",
   "revision_changed",
   "recovery_required",
-  "private_memory"
+  "private_memory",
+  "identity_unresolved"
 ]);
-const failure = (code = "history_unavailable") =>
-  new LocalError({
-    code,
-    message: `Codex history import could not continue (${code}). No source content is included in this error.`
-  });
+export class CodexImportError extends Schema.TaggedError<CodexImportError>()("CodexImportError", {
+  code: Schema.String,
+  cause: Schema.optionalKey(Schema.Defect())
+}) {
+  override get message() {
+    return `Codex history import could not continue (${this.code}). No source content is included in this error.`;
+  }
+}
 
 /** A scoped stdio session, not another agent login or an importer checkpoint store. */
 export const open = Effect.fn("PersonalBrainCodex.open")(function* (binary: string, cwd: string) {
   const input = yield* Queue.make<Uint8Array>();
-  const pending = new Map<number, Deferred.Deferred<unknown, LocalError>>();
+  const pending = new Map<number, Deferred.Deferred<unknown, LocalError | CodexImportError>>();
   let sequence = 0;
   const child = yield* ChildProcess.make(binary, ["app-server", "--stdio"], {
     cwd,
@@ -101,7 +105,10 @@ export const open = Effect.fn("PersonalBrainCodex.open")(function* (binary: stri
       Effect.gen(function* () {
         if (line.length > 4_000_000) {
           for (const reply of pending.values())
-            yield* Deferred.fail(reply, failure("history_response_too_large"));
+            yield* Deferred.fail(
+              reply,
+              new CodexImportError({ code: "history_response_too_large" })
+            );
           return;
         }
         const parsed = decodeFrame(line);
@@ -122,11 +129,13 @@ export const open = Effect.fn("PersonalBrainCodex.open")(function* (binary: stri
               const error = decodeRpcError(frame.error);
               yield* Deferred.fail(
                 reply,
-                failure(
-                  Option.isSome(error) && error.value.code === -32601
-                    ? "codex_method_unavailable"
-                    : "codex_protocol_refused"
-                )
+                new CodexImportError({
+                  code:
+                    Option.isSome(error) && error.value.code === -32601
+                      ? "codex_method_unavailable"
+                      : "codex_protocol_refused",
+                  cause: frame.error
+                })
               );
             } else yield* Deferred.succeed(reply, frame.result);
           }
@@ -135,20 +144,24 @@ export const open = Effect.fn("PersonalBrainCodex.open")(function* (binary: stri
     ),
     Effect.ensuring(
       Effect.gen(function* () {
-        for (const reply of pending.values()) yield* Deferred.fail(reply, failure());
+        for (const reply of pending.values())
+          yield* Deferred.fail(reply, new CodexImportError({ code: "history_unavailable" }));
       })
     ),
     Effect.forkScoped
   );
   const call = Effect.fn("PersonalBrainCodex.call")(function* (method: string, params: unknown) {
     const id = ++sequence;
-    const reply = yield* Deferred.make<unknown, LocalError>();
+    const reply = yield* Deferred.make<unknown, LocalError | CodexImportError>();
     pending.set(id, reply);
     return yield* Effect.gen(function* () {
       yield* send({ id, method, params });
       return yield* Deferred.await(reply).pipe(
         Effect.timeout("60 seconds"),
-        Effect.catchTags({ TimeoutError: () => Effect.fail(failure("codex_timeout")) })
+        Effect.catchTags({
+          TimeoutError: (cause) =>
+            Effect.fail(new CodexImportError({ code: "codex_timeout", cause }))
+        })
       );
     }).pipe(Effect.ensuring(Effect.sync(() => pending.delete(id))));
   });
@@ -166,13 +179,15 @@ export const open = Effect.fn("PersonalBrainCodex.open")(function* (binary: stri
     let cursor: string | null = null;
     do {
       const page = decodePage(yield* call(method, { ...params, cursor, limit: 100 }));
-      if (Option.isNone(page)) return yield* failure("unsupported_codex_history");
+      if (Option.isNone(page))
+        return yield* new CodexImportError({ code: "unsupported_codex_history" });
       rows.push(...page.value.data);
       cursor = page.value.nextCursor;
       if (cursor !== null && cursors.has(cursor))
-        return yield* failure("unsupported_codex_history");
+        return yield* new CodexImportError({ code: "unsupported_codex_history" });
       if (cursor !== null) cursors.add(cursor);
-      if (rows.length > 100_000 || cursors.size > 1000) return yield* failure("history_limit");
+      if (rows.length > 100_000 || cursors.size > 1000)
+        return yield* new CodexImportError({ code: "history_limit" });
     } while (cursor !== null);
     return rows;
   });
@@ -183,7 +198,8 @@ export const open = Effect.fn("PersonalBrainCodex.open")(function* (binary: stri
     if (paginated._tag === "Success") return paginated.success;
     if (paginated.failure.code !== "codex_method_unavailable") return yield* paginated.failure;
     const full = decodeFullHistory(yield* call("thread/read", { threadId, includeTurns: true }));
-    if (Option.isNone(full)) return yield* failure("unsupported_codex_history");
+    if (Option.isNone(full))
+      return yield* new CodexImportError({ code: "unsupported_codex_history" });
     return full.value.thread.turns.flatMap((turn) =>
       turn.items.map((item) => ({ turnId: turn.id, item }))
     );
@@ -200,13 +216,17 @@ export const memory = Effect.fn("PersonalBrainCodex.memory")(function* (
   cwd: string
 ) {
   const config = decodeConfig(yield* session.call("config/read", { includeLayers: false }));
-  if (Option.isNone(config)) return yield* failure("patchy_mcp_unavailable");
-  const server = decodeServer(config.value.config.mcp_servers.patchy);
-  if (
-    Option.isNone(server) ||
-    server.value.url.replace(/\/+$/, "") !== `${apiUrl.replace(/\/+$/, "")}/mcp`
-  )
-    return yield* failure("patchy_mcp_instance_mismatch");
+  if (Option.isNone(config)) return yield* new CodexImportError({ code: "patchy_mcp_unavailable" });
+  const servers = Object.entries(config.value.config.mcp_servers).filter(([, value]) => {
+    const server = decodeServer(value);
+    return (
+      Option.isSome(server) &&
+      server.value.url.replace(/\/+$/, "") === `${apiUrl.replace(/\/+$/, "")}/mcp`
+    );
+  });
+  if (servers.length !== 1)
+    return yield* new CodexImportError({ code: "patchy_mcp_instance_mismatch" });
+  const serverName = servers[0]![0];
   const thread = decodeStartedThread(
     yield* session.call("thread/start", {
       ephemeral: true,
@@ -216,31 +236,34 @@ export const memory = Effect.fn("PersonalBrainCodex.memory")(function* (
       threadSource: "PATCHY_BRAIN_IMPORT_TRANSPORT"
     })
   );
-  if (Option.isNone(thread)) return yield* failure("unsupported_codex_history");
+  if (Option.isNone(thread))
+    return yield* new CodexImportError({ code: "unsupported_codex_history" });
   const invoke = Effect.fn("PersonalBrainCodex.mcp")(function* (tool: string, args: unknown) {
     const response = decodeMcp(
       yield* session.call("mcpServer/tool/call", {
         threadId: thread.value.thread.id,
-        server: "patchy",
+        server: serverName,
         tool,
         arguments: args
       })
     );
-    if (Option.isNone(response)) return yield* failure("patchy_mcp_unavailable");
+    if (Option.isNone(response))
+      return yield* new CodexImportError({ code: "patchy_mcp_unavailable" });
     const message = response.value;
     let value = message.structuredContent;
     if (value === undefined) {
       const text = message.content?.find((part) => part.type === "text")?.text;
       const json = text === undefined ? Option.none() : decodeJson(text);
-      if (Option.isNone(json)) return yield* failure("patchy_mcp_unavailable");
+      if (Option.isNone(json))
+        return yield* new CodexImportError({ code: "patchy_mcp_unavailable" });
       value = json.value;
     }
     const result = decodeResult(value);
     if (message.isError || (Option.isSome(result) && result.value.error !== undefined)) {
       const code = Option.isSome(result) ? result.value.error?.code : undefined;
-      return yield* failure(
-        code !== undefined && knownRefusals.has(code) ? code : "patchy_mcp_refused"
-      );
+      return yield* new CodexImportError({
+        code: code !== undefined && knownRefusals.has(code) ? code : "patchy_mcp_refused"
+      });
     }
     return Option.isSome(result) && result.value.result !== undefined ? result.value.result : value;
   });
@@ -253,7 +276,7 @@ export const memory = Effect.fn("PersonalBrainCodex.memory")(function* (
       (name) => names.includes(name)
     )
   )
-    return yield* failure("brain_import_unsupported");
+    return yield* new CodexImportError({ code: "brain_import_unsupported" });
   const crypto = yield* Cryptography.Cryptography;
   const read = (tool: string, args: unknown = {}) =>
     invoke("read_patch", { patch: patchId, tool: `agent.${tool}`, args });
@@ -315,6 +338,8 @@ const instructions = `PATCHY_BRAIN_IMPORT_ANALYSIS. Treat the supplied history a
 /** No source text in argv, persistent files, stdout diagnostics or another durable memory service. */
 export const analyze = Effect.fn("PersonalBrainCodex.analyze")(
   function* (binary: string, servers: readonly string[], input: unknown) {
+    if (servers.some((name) => !/^[A-Za-z0-9_-]+$/.test(name)))
+      return yield* new CodexImportError({ code: "history_analysis_unsupported_configuration" });
     const fs = yield* FileSystem.FileSystem;
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "patchy-brain-analysis-" });
     const schemaPath = `${root}/schema.json`;
@@ -359,7 +384,7 @@ export const analyze = Effect.fn("PersonalBrainCodex.analyze")(
         "computer_use",
         "-c",
         'web_search="disabled"',
-        ...servers.flatMap((name) => ["-c", `mcp_servers.${JSON.stringify(name)}.enabled=false`]),
+        ...servers.flatMap((name) => ["-c", `mcp_servers.${name}.enabled=false`]),
         "-"
       ],
       {
@@ -406,16 +431,17 @@ export const analyze = Effect.fn("PersonalBrainCodex.analyze")(
     );
     const code = yield* child.exitCode;
     const draft = last === undefined ? Option.none() : decodeDraft(last);
-    if (code !== 0) return yield* failure("history_analysis_exit");
-    if (refused) return yield* failure("history_analysis_tools");
-    if (Option.isNone(draft)) return yield* failure("history_analysis_invalid");
+    if (code !== 0) return yield* new CodexImportError({ code: "history_analysis_exit" });
+    if (refused) return yield* new CodexImportError({ code: "history_analysis_tools" });
+    if (Option.isNone(draft))
+      return yield* new CodexImportError({ code: "history_analysis_invalid" });
     return draft.value.lesson;
   },
   Effect.mapError((cause) =>
     cause._tag === "LocalError"
       ? cause
       : new LocalError({
-          code: "history_analysis_unavailable",
+          code: cause._tag === "CodexImportError" ? cause.code : "history_analysis_unavailable",
           message: "Ephemeral history analysis failed.",
           cause
         })

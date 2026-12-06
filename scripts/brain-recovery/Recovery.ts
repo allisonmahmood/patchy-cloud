@@ -60,7 +60,7 @@ const Fingerprint = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 const Event = Schema.Struct({
   ...system,
   keyHash: Fingerprint,
-  state: Schema.Literals(["active", "forgotten"]),
+  state: Schema.Literals(["active", "forgotten", "manual_forgotten"]),
   captureHash: Schema.NullOr(Fingerprint),
   lessonId: Schema.NullOr(Schema.String),
   observationId: Schema.NullOr(Schema.String)
@@ -112,7 +112,7 @@ const validate = Effect.fn("BrainRecovery.validate")(function* (snapshot: Snapsh
     if (seenEvents.has(event.keyHash))
       return yield* new RecoveryRejected({ reason: "invalid_state" });
     seenEvents.add(event.keyHash);
-    if (event.state === "forgotten") {
+    if (event.state === "forgotten" || event.state === "manual_forgotten") {
       if (event.lessonId !== null || event.observationId !== null || event.captureHash !== null)
         return yield* new RecoveryRejected({ reason: "invalid_state" });
       continue;
@@ -199,7 +199,7 @@ export const restoreSnapshot = Effect.fn("BrainRecovery.restoreSnapshot")(
         return {
           lessons: snapshot.lessons.length,
           observations: snapshot.observations.length,
-          suppressedEvents: snapshot.events.filter((event) => event.state === "forgotten").length
+          suppressedEvents: snapshot.events.filter((event) => event.state !== "active").length
         };
       })
     );

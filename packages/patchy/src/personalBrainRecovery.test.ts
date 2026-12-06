@@ -93,7 +93,7 @@ it.layer(memoryLayer)("Personal Brain stopped recovery", (it) => {
               `UPDATE p_recoverybrain.lessons SET guidance = 'Invented latest corrected guidance', revision = 2 WHERE id = 'lesson2'`
             );
             yield* sql.unsafe(
-              `UPDATE p_recoverybrain.events SET state = 'forgotten', "captureHash" = NULL, "lessonId" = NULL, "observationId" = NULL WHERE "lessonId" = 'lesson1'`
+              `UPDATE p_recoverybrain.events SET state = 'manual_forgotten', "captureHash" = NULL, "lessonId" = NULL, "observationId" = NULL WHERE "lessonId" = 'lesson1'`
             );
             yield* sql.unsafe(`DELETE FROM p_recoverybrain.observations WHERE id = 'observation1'`);
             yield* sql.unsafe(`DELETE FROM p_recoverybrain.lessons WHERE id = 'lesson1'`);
@@ -139,10 +139,10 @@ it.layer(memoryLayer)("Personal Brain stopped recovery", (it) => {
               );
               assert.strictEqual(recovered.lessons[0]!.revision, 2);
               assert.strictEqual(recovered.observations.length, 1);
-              assert.strictEqual(recovered.events[0]!.state, "forgotten");
+              assert.strictEqual(recovered.events[0]!.state, "manual_forgotten");
               assert.strictEqual(recovered.events[0]!.captureHash, null);
               assert.strictEqual(
-                recovered.events.filter((event) => event.state === "forgotten").length,
+                recovered.events.filter((event) => event.state === "manual_forgotten").length,
                 2
               );
               assert.strictEqual(
@@ -211,7 +211,7 @@ it.layer(memoryLayer)("Personal Brain stopped recovery", (it) => {
                   recovered.lessons[0]!.guidance,
                   "Invented latest corrected guidance"
                 );
-                assert.strictEqual(recovered.events[0]!.state, "forgotten");
+                assert.strictEqual(recovered.events[0]!.state, "manual_forgotten");
               })
             );
             yield* targetPlatform`UPDATE patches SET personal_brain_template_version = 4 WHERE id = ${patchId}`;

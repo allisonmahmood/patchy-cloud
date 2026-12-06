@@ -1,5 +1,5 @@
 import { Secrets } from "@patchy/core";
-import { EVENT_IDENTITY_DOMAIN } from "./personalBrainIdentity.js";
+import { CODEX_EVENT_KEY_PATTERN, EVENT_IDENTITY_DOMAIN } from "./personalBrainIdentity.js";
 
 /** Maintained company code emitted into the Brain, using Patchy's existing credential shapes. */
 export const brainHelpers = (owner: {
@@ -8,7 +8,7 @@ export const brainHelpers = (owner: {
 }) => String.raw`import type { Id } from "patchy/config";
 import { HandlerError, t, type QueryContext, type MutationContext } from "../patchy/_generated/server.js";
 
-export const errors = ["invalid_input", "not_found", "contains_secret", "source_conflict", "private_memory", "stale_write", "revision_changed", "source_forgotten", "recovery_required"] as const;
+export const errors = ["invalid_input", "not_found", "contains_secret", "source_conflict", "private_memory", "stale_write", "revision_changed", "source_forgotten", "recovery_required", "identity_unresolved"] as const;
 export const lessonResult = t.row("lessons");
 export const observationResult = t.row("observations");
 export const briefResult = t.object({
@@ -38,9 +38,14 @@ export async function control(ctx: ReadContext) {
   const row = (await ctx.tables.controls.list({ index: "byName", eq: { name: "memory" }, limit: 1 })).rows[0];
   return { row, writeFence: row?.writeFence ?? "initial" };
 }
+export async function unresolvedSuppression(ctx: ReadContext) {
+  return (await ctx.tables.events.list({ index: "byState", eq: { state: "manual_forgotten" }, limit: 1 })).rows.length > 0;
+}
+const nativeEventPattern = new RegExp(${JSON.stringify(CODEX_EVENT_KEY_PATTERN)}, "i");
+const nativeEvent = (key: string) => nativeEventPattern.test(key);
 export async function status(ctx: ReadContext) {
   authorize(ctx);
-  return { empty: (await ctx.tables.lessons.list({ limit: 1 })).rows.length === 0, writeFence: (await control(ctx)).writeFence, historyImport: true };
+  return { empty: (await ctx.tables.lessons.list({ limit: 1 })).rows.length === 0, writeFence: (await control(ctx)).writeFence, historyImport: true, unresolvedHistorySuppression: await unresolvedSuppression(ctx) };
 }
 export async function digest(value: string) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
@@ -88,7 +93,7 @@ export async function readSource(ctx: QueryContext, observationId: string) {
   return observation;
 }
 type Capture = {
-  eventKey: string; aliases?: readonly string[]; sourceHash?: string; patchId: string; correction: string; context: string; sourceReference?: string;
+  eventKey: string; aliases?: readonly string[]; sourceHash?: string; historyImport?: boolean; patchId: string; correction: string; context: string; sourceReference?: string;
   guidance: string; appliesWhen: string; basis: "stated" | "inferred"; expectedFence: string;
 };
 type Edit = {
@@ -118,13 +123,15 @@ export async function resolveEvent(ctx: MutationContext, args: EventIdentity & {
   const fence = await checkFence(ctx, args.expectedFence);
   const events = await matchingEvents(ctx, hashes);
   const active = events.filter(row => row.state === "active");
-  const forgotten = events.filter(row => row.state === "forgotten");
+  const forgotten = events.filter(row => row.state === "forgotten" || row.state === "manual_forgotten");
   if (events.length !== active.length + forgotten.length || (active.length && forgotten.length) || new Set(active.map(row => row.lessonId)).size > 1)
     throw new HandlerError("source_conflict");
   if (forgotten.length) {
     let changed = false;
+    const state = [args.eventKey, ...(args.aliases ?? [])].some(nativeEvent) || forgotten.some(row => row.state === "forgotten") ? "forgotten" : "manual_forgotten";
+    for (const row of forgotten) if (row.state !== state) { await ctx.tables.events.update(row.id, { state }); changed = true; }
     for (const keyHash of hashes) if (!events.some(row => row.keyHash === keyHash)) {
-      await ctx.tables.events.insert({ keyHash, state: "forgotten" }); changed = true;
+      await ctx.tables.events.insert({ keyHash, state }); changed = true;
     }
     if (changed) await advanceFence(ctx, fence);
     return { outcome: "forgotten" as const, lessonId: null, revision: null };
@@ -135,10 +142,11 @@ export async function resolveEvent(ctx: MutationContext, args: EventIdentity & {
   const lesson = await ctx.tables.lessons.get(prior.lessonId);
   const observation = await ctx.tables.observations.get(prior.observationId);
   if (lesson === null || observation === null || active.some(row => row.observationId !== prior.observationId || row.captureHash !== prior.captureHash)) throw new HandlerError("recovery_required");
-  if (args.sourceHash !== undefined && observation.sourceHash !== null && observation.sourceHash !== args.sourceHash) throw new HandlerError("source_conflict");
+  if (args.sourceHash !== undefined && observation.sourceHash !== args.sourceHash) throw new HandlerError("source_conflict");
   let changed = false;
-  if (args.sourceHash !== undefined && observation.sourceHash === null) {
-    await ctx.tables.observations.update(observation.id, { sourceHash: args.sourceHash }); changed = true;
+  const canonical = [args.eventKey, ...(args.aliases ?? [])].find(nativeEvent);
+  if (canonical !== undefined && !nativeEvent(observation.eventKey)) {
+    await ctx.tables.observations.update(observation.id, { eventKey: canonical }); changed = true;
   }
   for (const keyHash of hashes) if (!events.some(row => row.keyHash === keyHash)) {
     await ctx.tables.events.insert({ keyHash, state: "active", captureHash: prior.captureHash, lessonId: lesson.id, observationId: observation.id }); changed = true;
@@ -156,14 +164,15 @@ export async function remember(ctx: MutationContext, args: Capture) {
   text(args.correction, "correction", 2000); text(args.context, "context", 1000);
   text(args.guidance, "guidance", 2000); text(args.appliesWhen, "appliesWhen", 500);
   if (args.sourceReference !== undefined) text(args.sourceReference, "sourceReference", 500);
-  const { aliases: _aliases, ...fields } = args;
+  const { aliases: _aliases, historyImport: _historyImport, ...fields } = args;
   noSecrets({ ...fields, sourceHash: args.sourceHash ?? null, sourceReference: args.sourceReference ?? null });
   await checkFence(ctx, args.expectedFence);
+  if (args.historyImport && await unresolvedSuppression(ctx)) throw new HandlerError("identity_unresolved");
   const hashes = await identityHashes(args);
   const captureHash = await digest(JSON.stringify(["personal-brain:capture:1", args.patchId, args.correction, args.context, args.sourceReference ?? null, args.guidance, args.appliesWhen, args.basis, ...(args.sourceHash === undefined ? [] : [args.sourceHash])]));
   const matches = await matchingEvents(ctx, hashes);
   const prior = matches[0];
-  if (matches.some(row => row.state === "forgotten")) throw new HandlerError("source_forgotten");
+  if (matches.some(row => (row.state === "forgotten" || row.state === "manual_forgotten"))) throw new HandlerError("source_forgotten");
   if (matches.some(row => row.lessonId !== prior?.lessonId)) throw new HandlerError("source_conflict");
   if (prior !== undefined) {
     if (prior.state === "forgotten") throw new HandlerError("source_forgotten");
@@ -177,7 +186,7 @@ export async function remember(ctx: MutationContext, args: Capture) {
   const recordedBy = ctx.viewer.user.id;
   const recordedVia = ctx.agent?.name ?? null;
   const lesson = await ctx.tables.lessons.insert({ patchId: args.patchId, guidance: args.guidance, appliesWhen: args.appliesWhen, basis: args.basis, revision: 1, recordedBy, recordedVia });
-  const observation = await ctx.tables.observations.insert({ lessonId: lesson.id, eventKey: args.eventKey, correction: args.correction, context: args.context, sourceReference: args.sourceReference ?? null, sourceHash: args.sourceHash ?? null, recordedBy, recordedVia });
+  const observation = await ctx.tables.observations.insert({ lessonId: lesson.id, eventKey: [args.eventKey, ...(args.aliases ?? [])].find(nativeEvent) ?? args.eventKey, correction: args.correction, context: args.context, sourceReference: args.sourceReference ?? null, sourceHash: args.sourceHash ?? null, recordedBy, recordedVia });
   for (const keyHash of hashes) await ctx.tables.events.insert({ keyHash, state: "active", captureHash, lessonId: lesson.id, observationId: observation.id });
   return { lessonId: lesson.id, observationId: observation.id, revision: lesson.revision, outcome: "created" as const };
 }
@@ -219,7 +228,7 @@ export async function forget(ctx: MutationContext, args: Forget) {
     const page = await ctx.tables.events.list({ index: "lessonId", eq: { lessonId: lesson.id }, limit: 100, ...(cursor === undefined ? {} : { cursor }) });
     for (const alias of page.rows) {
       if (alias.state !== "active" || alias.observationId !== observation.id || alias.captureHash !== event.captureHash) throw new HandlerError("recovery_required");
-      await ctx.tables.events.update(alias.id, { state: "forgotten", captureHash: null, lessonId: null, observationId: null });
+      await ctx.tables.events.update(alias.id, { state: nativeEvent(observation.eventKey) ? "forgotten" : "manual_forgotten", captureHash: null, lessonId: null, observationId: null });
     }
     cursor = page.cursor ?? undefined;
   } while (cursor !== undefined);
@@ -235,7 +244,7 @@ import * as brain from "../helpers/brain.js";
 
 export const status = query({
   description: "Check whether your private Personal Brain has retained lessons. Does not return memory bodies.",
-  args: {}, result: t.object({ empty: t.boolean(), writeFence: t.text(), historyImport: t.boolean() }), errors: brain.errors, handler: brain.status
+  args: {}, result: t.object({ empty: t.boolean(), writeFence: t.text(), historyImport: t.boolean(), unresolvedHistorySuppression: t.boolean() }), errors: brain.errors, handler: brain.status
 });
 export const brief = query({
   description: "At the start of patch work, read scoped personal lesson candidates. Give the canonical patchId from the working patch. Assess appliesWhen against the task; inference is tentative. Current instructions and applicable company rules govern. Without patchId returns readiness only. Continue with cursor until null. Consult Company Brain separately under existing access; never copy it into this Brain.",
@@ -302,6 +311,7 @@ export const remember = mutation({
   args: {
     expectedFence: t.text().describe("Write fence from status, read before preparing this capture."),
     eventKey: t.text().describe("Stable source event key, at most 200 characters. Use verified native event identity when available; otherwise mint one manual: key for this capture and reuse it. Never derive identity from changing prose or mint another key to bypass suppression."),
+    historyImport: t.boolean().optional().describe("Required true for history imports; unresolved manual suppression refuses history writes while normal new corrections remain usable."),
     aliases: t.array(t.text()).optional().describe("Verified identities of this same event, at most 31. Resolve known aliases before preparing history capture."),
     sourceHash: t.text().optional().describe("SHA-256 of the original authored source content for detecting edited history. Never an event identity."),
     patchId: t.text().describe("Canonical id of the patch this lesson applies to. No names, paths or guessed ids."),

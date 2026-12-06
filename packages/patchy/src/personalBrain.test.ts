@@ -581,10 +581,13 @@ it.live(
   () =>
     Effect.gen(function* () {
       const { call, capture } = yield* brain;
-      const first = decodeReceipt((yield* capture(correction)).result);
+      const first = decodeReceipt(
+        (yield* capture({ ...correction, sourceHash: "a".repeat(64) })).result
+      );
       const before = decodeFence((yield* call("inspect", { lessonId: first.lessonId })).result);
       const native = {
-        eventKey: "codex:invented-native",
+        eventKey:
+          "codex:user:1:018f0300-0000-7000-8000-000000000001:018f0300-0000-7000-8000-000000000002",
         aliases: [correction.eventKey],
         sourceHash: "a".repeat(64)
       };
@@ -632,6 +635,91 @@ it.live(
         "source_forgotten"
       );
       assert.nestedPropertyVal(yield* call("status"), "result.empty", true);
+    }).pipe(
+      Effect.provide([
+        NodeServices.layer,
+        NodeCryptography.layer,
+        FetchHttpClient.layer,
+        WideEvents.layerNoop
+      ])
+    ),
+  { timeout: 60_000 }
+);
+
+it.live(
+  "refuses history after an unbound manual forget while allowing fresh normal work",
+  () =>
+    Effect.gen(function* () {
+      const { call, capture } = yield* brain;
+      const saved = decodeReceipt((yield* capture(correction)).result);
+      const inspected = decodeFence((yield* call("inspect", { lessonId: saved.lessonId })).result);
+      yield* call("forget", {
+        lessonId: saved.lessonId,
+        expectedRevision: saved.revision,
+        expectedFence: inspected.writeFence
+      });
+      const status = yield* call("status");
+      assert.nestedPropertyVal(status, "result.unresolvedHistorySuppression", true);
+      const fence = decodeFence(status.result);
+      assert.nestedPropertyVal(
+        yield* call("remember", {
+          ...correction,
+          eventKey:
+            "codex:user:1:018f0300-0000-7000-8000-000000000001:018f0300-0000-7000-8000-000000000002",
+          sourceHash: "a".repeat(64),
+          historyImport: true,
+          expectedFence: fence.writeFence
+        }),
+        "error.code",
+        "identity_unresolved"
+      );
+      assert.nestedPropertyVal(
+        yield* capture({ ...correction, eventKey: "manual:fresh" }),
+        "result.outcome",
+        "created"
+      );
+      const current = decodeFence((yield* call("status")).result);
+      yield* call("resolveEvent", {
+        eventKey:
+          "codex:user:1:018f0300-0000-7000-8000-000000000001:018f0300-0000-7000-8000-000000000002",
+        aliases: [correction.eventKey],
+        sourceHash: "a".repeat(64),
+        expectedFence: current.writeFence
+      });
+      assert.nestedPropertyVal(yield* call("status"), "result.unresolvedHistorySuppression", false);
+    }).pipe(
+      Effect.provide([
+        NodeServices.layer,
+        NodeCryptography.layer,
+        FetchHttpClient.layer,
+        WideEvents.layerNoop
+      ])
+    ),
+  { timeout: 60_000 }
+);
+
+it.live(
+  "refuses native reconciliation when the original manual source revision is unknown",
+  () =>
+    Effect.gen(function* () {
+      const { call, capture } = yield* brain;
+      const saved = decodeReceipt((yield* capture(correction)).result);
+      const fence = decodeFence((yield* call("status")).result);
+      assert.nestedPropertyVal(
+        yield* call("resolveEvent", {
+          eventKey: "codex:unverified-revision",
+          aliases: [correction.eventKey],
+          sourceHash: "b".repeat(64),
+          expectedFence: fence.writeFence
+        }),
+        "error.code",
+        "source_conflict"
+      );
+      assert.nestedPropertyVal(
+        yield* call("inspect", { lessonId: saved.lessonId }),
+        "result.lesson.revision",
+        1
+      );
     }).pipe(
       Effect.provide([
         NodeServices.layer,

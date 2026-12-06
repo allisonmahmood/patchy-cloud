@@ -2337,6 +2337,12 @@ const brainImport = Command.make(
         "Installed Codex executable, reusing its existing login and Patchy MCP connection"
       )
     ),
+    afterEvent: Flag.String("after-event").pipe(
+      Flag.optional,
+      Flag.withDescription(
+        "Opaque continuation anchor returned as next; traversal hint, not a delivery checkpoint"
+      )
+    ),
     maxEvents: Flag.Int("max-events").pipe(
       Flag.withDefault(100),
       Flag.withDescription("Bound this import to 1–1000 eligible source events")
@@ -2356,6 +2362,11 @@ const brainImport = Command.make(
             return yield* new LocalError({
               code: "invalid_history_limit",
               message: "--max-events must be between 1 and 1000."
+            });
+          if (Option.isSome(options.afterEvent) && !/^[a-f0-9]{64}$/.test(options.afterEvent.value))
+            return yield* new LocalError({
+              code: "invalid_history_cursor",
+              message: "--after-event must be the opaque next fingerprint returned by this import."
             });
           const token = yield* requiredToken();
           const client = yield* Api.client(token);
@@ -2408,7 +2419,8 @@ const brainImport = Command.make(
             brainId: lookup.brain.patchId,
             apiUrl: instance.apiUrl,
             scan: options.scan,
-            maxEvents: options.maxEvents
+            maxEvents: options.maxEvents,
+            afterEvent: Option.getOrUndefined(options.afterEvent)
           });
           yield* Output.report(result, [
             options.scan
@@ -2416,6 +2428,9 @@ const brainImport = Command.make(
               : "Bounded Codex history import finished.",
             `Eligible conversations: ${result.eligibleThreads}; created: ${result.created}; existing: ${result.existing}; suppressed: ${result.suppressed}.`,
             `Skipped unsupported: ${result.unsupported}; oversized: ${result.oversized}; conflicts: ${result.conflicts}; failed: ${result.failed}; unavailable: ${result.unavailable}; deferred: ${result.deferred}.`,
+            ...(result.next === null
+              ? []
+              : [`Continue the authorized traversal with --after-event ${result.next}.`]),
             ...result.exclusions
           ]);
         })
