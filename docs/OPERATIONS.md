@@ -2190,11 +2190,11 @@ during teardown. Keep the private state until teardown succeeds.
 ## Self-hosted instances
 
 A self-hosted instance is one company's own Patchy, run from the self-hosted image
-with `self-hosted/compose.yaml`: Postgres 18 and the server, a named volume each,
-the server bound to loopback and run under an init process, and before it a one-shot
-service that makes the server's Postgres logins ([Postgres roles](#postgres-roles)). Nothing documents it
-for use yet: people sign in with email and password, but nothing makes the first
-account until setup lands ([#1740](https://github.com/allisonmahmood/patchy-cloud/issues/1740)).
+with `self-hosted/compose.yaml`, which is the whole install: Postgres 18 and the
+server, a named volume each, the server bound to loopback and run under an init
+process. Nothing documents it for use yet: people sign in with email and password,
+but nothing makes the first account until setup lands
+([#1740](https://github.com/allisonmahmood/patchy-cloud/issues/1740)).
 
 ### Its settings
 
@@ -2262,80 +2262,131 @@ server's logins can do is what anything that got out of workerd there could do.
 
 None is a superuser or may create roles, replicate or bypass row security. Only
 `patchy_platform` connects to the platform database, and only `patchy_data` to a
-company's. Advisory locks, `LISTEN` and `NOTIFY` need nothing granted, and no
-extension is used.
+company's. Advisory locks, `LISTEN` and `NOTIFY` need nothing granted. Patchy uses no
+extension, but a database's owner may install a trusted one, such as `pgcrypto`, in
+its own database, as Postgres lets any owner: `patchy_platform` in the platform
+database, `patchy_data` in each company's. Untrusted ones need a superuser.
 
-**The compose file's Postgres makes them.** Its `roles` service runs
-`bun dist/selfhost-roles.js` from the image before the server at every start, signed
-in as the container's superuser, `patchy` (`apps/server/src/SelfHostedRoles.ts`). It
-makes whichever login is missing, gives each the privileges above and
-`PATCHY_DB_PASSWORD`, makes `patchy_platform` the platform database's owner and
-revokes PUBLIC's access to it, and makes `patchy_data` the owner of each company
-database the platform database places. In each of those databases, every schema,
-table, sequence and function the superuser owns goes to the database's login. The
-logins and the platform database change in one transaction, each company database in
-one of its own, and a rerun changes nothing. The server starts only once it has
-finished.
+PUBLIC keeps what Postgres gives it on the two databases every cluster has: all three
+logins may connect to `postgres` and make temporary tables there, and may connect to
+`template1`. Neither lets them create anything in its `public` schema.
+`patchy_provisioning` needs `postgres`, the maintenance database it makes company
+databases from.
 
-`.env` holds two generated values. `POSTGRES_PASSWORD` is the superuser's, given to
-Postgres and `roles` only, so the server never holds it. `PATCHY_DB_PASSWORD` is the
-three logins', given to the server in its URLs: one between them, because the server
-holds all three anyway, and a password each would keep nothing from anyone who had
-one. Changing `PATCHY_DB_PASSWORD` and starting again changes the logins' password.
-Postgres reads `POSTGRES_PASSWORD` only on a new volume; to change the superuser's,
-`ALTER ROLE patchy PASSWORD` in `docker compose exec postgres psql -U patchy` first.
+The names are fixed, so a Postgres cluster holds one Patchy; a second instance needs a
+cluster of its own.
 
-**A volume made before the logins**, by the compose file before them, has the server's
-tables, company databases and everything in them owned by the superuser, which the
-server signed in as. Compose refuses to start until `.env` also holds
-`PATCHY_DB_PASSWORD`:
+**The compose file's Postgres makes them** once, when its volume is new, by the
+Postgres image's own first start. On an empty data directory the image starts Postgres
+on its socket only, runs what `/docker-entrypoint-initdb.d` holds as its superuser,
+`postgres`, then restarts it listening on the network, which the health check waits
+for. The compose file puts two inline configs there. `patchy-roles` is
+`self-hosted/roles.sql` as written (`scripts/selfHostedCompose.test.ts` holds the two
+the same): the three logins and the empty platform database, owned by
+`patchy_platform`, with PUBLIC's access revoked. `patchy-passwords` then gives each
+login `PATCHY_DB_PASSWORD` with psql's `\password`. Later starts run neither, and
+nothing in the compose file signs in as the superuser after the first: the server is
+given only the three logins.
 
-```sh
-echo "PATCHY_DB_PASSWORD=$(openssl rand -hex 24)" >> .env
-docker compose up -d
-```
+`.env` holds two generated values. `POSTGRES_PASSWORD` is the superuser's, and only the
+`postgres` service holds it. `PATCHY_DB_PASSWORD` is the one password the three logins
+share. The server holds all three, so a password each would keep nothing from whoever
+reads its environment; one leaked is all three leaked, and changing it changes all
+three.
 
-That start's `roles` makes the logins and hands each database over, and the server
-starts on them with its people, patches and rows as they were. If the superuser owns
-anything else there, which Patchy never makes, `roles` names it, keeps nothing of that
-step and exits nonzero, and the server doesn't start: hand it to the database's login
-or drop it, then start again.
+`PATCHY_DB_PASSWORD` travels from `.env` into the environments of the `postgres` and
+`patchy` containers, where anyone who can run `docker inspect` sees it, as they see
+every container setting. In the `postgres` container, the image's entrypoint runs
+`patchy-passwords` in its own bash, whose built-in `printf` writes the password into a
+pipe that psql reads at its prompt: no process carries it in its arguments, and no
+interactive shell keeps a history. psql's `\password` turns it into a SCRAM-SHA-256
+verifier and sends Postgres only that, so the password itself reaches no statement and
+no log. The server receives it in its three URLs.
 
-**A Postgres of your own** gets the logins from `self-hosted/roles.sql`, run once as a
-superuser, or as a login with `CREATEROLE` and `CREATEDB` as on a managed Postgres. It
-makes the three logins above and the empty platform database `patchy`, owned by
-`patchy_platform`, with PUBLIC's access revoked. The test suites make their logins with
-this file, signed in with only `CREATEROLE` and `CREATEDB`, and the company database
-test layer and the server's test helper make and use company databases as them.
+**A volume from before the logins**, made by the compose file before Patchy had them,
+holds none of them, and nothing moves it onto them: no released image ever made one.
+The server's first connection is refused, and it stops at start with one message,
+`DatabaseLoginRefused`, saying to start from a new volume; compose starts it again, to
+the same message. `docker compose down --volumes` removes both of the compose file's
+volumes, and the next `docker compose up -d` makes them anew. The same refusal follows a change to
+`PATCHY_DB_PASSWORD` in `.env` alone, as only Postgres's first start reads it: put it
+back, or change the password as below.
 
-```sh
-psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -v platform_password="$PLATFORM_PASSWORD" \
-  -v provisioning_password="$PROVISIONING_PASSWORD" -v data_password="$DATA_PASSWORD" \
-  -f self-hosted/roles.sql
-```
-
-Then give the server the three logins. The data login's URL names no database, as each
-company's own is used:
+**Changing a password.** Set the logins' new password in Postgres first, the same value
+on each, as the superuser over the container's socket:
 
 ```sh
-DATABASE_URL=postgres://patchy_platform:<platform password>@<host>:5432/patchy
-PATCHY_COMPANY_DB_ADMIN_URL=postgres://patchy_provisioning:<provisioning password>@<host>:5432/postgres
-PATCHY_COMPANY_DB_URL=postgres://patchy_data:<data password>@<host>:5432
+docker compose exec postgres psql -U postgres
+postgres=# \password patchy_platform
+postgres=# \password patchy_provisioning
+postgres=# \password patchy_data
 ```
+
+Then write it into `.env` as `PATCHY_DB_PASSWORD` and run `docker compose up -d`,
+which starts both services again with it. In between, the running server keeps the
+connections it has and is refused new ones. The superuser's changes the same way, with
+`\password postgres`, then `POSTGRES_PASSWORD` in `.env`.
+
+**A Postgres of your own** gets the logins from `self-hosted/roles.sql`. None of the
+steps below puts a password in a command's arguments, a shell history, or a statement
+Postgres could log.
+
+1. Run the file once, signed in as a superuser, or as a login with `CREATEROLE` and
+   `CREATEDB`, as on a managed Postgres. psql asks for that login's password, or reads
+   it from `~/.pgpass`:
+
+   ```sh
+   psql "host=<host> user=<admin> dbname=postgres" -v ON_ERROR_STOP=1 -f self-hosted/roles.sql
+   ```
+
+2. Give each login its password with psql's `\password`, which asks for it twice
+   without echoing it and sends Postgres only a SCRAM verifier. Make one with
+   `openssl rand -hex 24` and paste it at each prompt:
+
+   ```sh
+   psql "host=<host> user=<admin> dbname=postgres"
+   postgres=> \password patchy_platform
+   postgres=> \password patchy_provisioning
+   postgres=> \password patchy_data
+   ```
+
+   A password each is allowed, and buys nothing: the server holds all three.
+
+3. Give the server the three logins in the environment file it starts with, never on a
+   command line. The password goes into URLs, so it must need no escaping, as hex
+   doesn't. The data login's URL names no database, as each company's own is used:
+
+   ```sh
+   DATABASE_URL=postgres://patchy_platform:<password>@<host>:5432/patchy
+   PATCHY_COMPANY_DB_ADMIN_URL=postgres://patchy_provisioning:<password>@<host>:5432/postgres
+   PATCHY_COMPANY_DB_URL=postgres://patchy_data:<password>@<host>:5432
+   ```
+
+A password changes later the same way, with `\password`, then the environment file. The
+test suites make their logins with this file, signed in with only `CREATEROLE` and
+`CREATEDB`, and the company database test layer and the server's test helper make and
+use company databases as them.
+
+**If `roles.sql` stops half-way**, it has made some of the logins and perhaps the
+platform database; it isn't one transaction, as `CREATE DATABASE` can't run in one, and
+running it again stops at the first login that exists. If it stopped at its first
+`CREATE ROLE` because `patchy_platform` already exists, it made nothing, and this
+cluster already holds a Patchy's logins: leave them. Otherwise, before any server has
+started on them, undo it in psql as the same login, then run it again:
+
+```sql
+SET ROLE patchy_platform;
+DROP DATABASE IF EXISTS patchy;
+RESET ROLE;
+DROP ROLE IF EXISTS patchy_provisioning, patchy_data, patchy_platform;
+```
+
+`SET ROLE` is how a login with `CREATEROLE` drops the database the file made; a
+superuser runs it too.
 
 Given only `DATABASE_URL`, the server still starts, as before, with that login doing all
-three jobs: it owns the platform database and needs `CREATEDB`. When it is a superuser,
-start-up logs one line pointing here. To move an instance that ran that way onto the
-three logins, run the `roles` service's command against its Postgres once, signed in
-as that superuser, with a generated password the three logins will share and their URLs
-then carry:
-
-```sh
-export PATCHY_DB_PASSWORD="$(openssl rand -hex 24)"
-docker run --rm -e PATCHY_DB_PASSWORD \
-  -e PATCHY_SUPERUSER_URL='postgres://<superuser>:<password>@<host>:5432/patchy' \
-  <self-hosted image> bun dist/selfhost-roles.js
-```
+three jobs: it owns the platform database and needs `CREATEDB`. When the login it signs
+in as is a superuser, start-up logs one line pointing here.
 
 ### Signing in
 
@@ -2618,14 +2669,13 @@ whose file this repository doesn't carry: its titles are Geist. It sets no
 `server-image.yml`, builds the self-hosted image and runs
 `scripts/self-hosted-smoke.mjs`: the compose file on new volumes with only its two
 generated passwords, `/healthz/deep` answering `ok` with the revision, the server
-signing in as the three logins with no superuser's password in its environment and the
-logins holding what [Postgres roles](#postgres-roles) lists and no more, a stop and
-start keeping both secrets, the start-up line under a 1 GiB memory limit reporting
-worker limits that follow it with a `PATCHY_LIMITS_JSON` entry over them, a volume
-started as before the logins (the server signed in as the superuser, which start-up
-says) moving onto them at its next start, and the server exiting against Postgres 16
-with the message naming the minimum. Each run
-uses compose projects of its own and removes only those. `PATCHY_IMAGE` names the
+signing in as the three logins with no superuser's password in its environment, the
+logins holding what [Postgres roles](#postgres-roles) lists and no more, neither
+password in either container's log, a stop and start keeping both secrets, the
+start-up line under a 1 GiB memory limit reporting worker limits that follow it with a
+`PATCHY_LIMITS_JSON` entry over them, and the server exiting against Postgres 16 with
+the message naming the minimum. Each run uses compose projects of its own and removes
+only those. `PATCHY_IMAGE` names the
 image the compose file runs.
 
 Two build inputs give the image its receiver, for [the heartbeat](#the-heartbeat) and
