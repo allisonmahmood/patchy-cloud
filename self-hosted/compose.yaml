@@ -1,8 +1,13 @@
 # One company's Patchy and its Postgres, from the self-hosted image. Before the first start, write
-# a generated Postgres password into .env beside this file; compose refuses to start without one:
+# two generated passwords into .env beside this file, Postgres's own and the one Patchy's logins
+# share; compose refuses to start without them:
 #
 #   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
+#   echo "PATCHY_DB_PASSWORD=$(openssl rand -hex 24)" >> .env
 #   docker compose up -d
+#
+# An instance started before Patchy had logins of its own needs only the second line: its next
+# start makes the logins and hands them its databases.
 #
 # Patchy answers on http://127.0.0.1:8470 (PATCHY_PORT, PATCHY_BIND_ADDRESS). Put HTTPS in front
 # with a proxy of your own, set PATCHY_PUBLIC_BASE_URL to the address people use, and set
@@ -18,6 +23,7 @@ services:
     # Postgres 17 or newer: tier 2 mutations set `transaction_timeout`, which 16 lacks.
     image: postgres:18
     environment:
+      # Postgres's own superuser, `patchy`. Only this service and `roles` hold its password.
       POSTGRES_USER: patchy
       POSTGRES_DB: patchy
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Write a generated POSTGRES_PASSWORD into .env first}
@@ -32,6 +38,20 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # At every start, before the server, signs in as the superuser to make Patchy's three logins and
+  # give them PATCHY_DB_PASSWORD, hands them Patchy's databases and whatever the superuser made in
+  # them, then exits. It changes nothing once that is done.
+  roles:
+    image: ${PATCHY_IMAGE:-patchy-self-hosted:local}
+    command: ["bun", "dist/selfhost-roles.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PATCHY_SUPERUSER_URL: postgres://patchy:${POSTGRES_PASSWORD:?Write a generated POSTGRES_PASSWORD into .env first}@postgres:5432/patchy
+      PATCHY_DB_PASSWORD: ${PATCHY_DB_PASSWORD:?Write a generated PATCHY_DB_PASSWORD into .env first, as the first lines of compose.yaml show}
+    restart: "no"
+
   patchy:
     image: ${PATCHY_IMAGE:-patchy-self-hosted:local}
     # An init process as PID 1 reaps the server's workerd children and forwards signals.
@@ -39,9 +59,17 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      roles:
+        condition: service_completed_successfully
     environment:
-      # The password goes into a URL, so it must need no escaping, as hex doesn't.
-      DATABASE_URL: postgres://patchy:${POSTGRES_PASSWORD:?Write a generated POSTGRES_PASSWORD into .env first}@postgres:5432/patchy
+      # Patchy's logins, never the superuser (ADR-0009). The platform login owns and migrates the
+      # platform database. The provisioning login makes each company database, from the maintenance
+      # database, owned by the data login, which does everything in it; the data login's URL names
+      # no database, as each company's is used. The password goes into URLs, so it must need no
+      # escaping, as hex doesn't.
+      DATABASE_URL: postgres://patchy_platform:${PATCHY_DB_PASSWORD:?Write a generated PATCHY_DB_PASSWORD into .env first, as the first lines of compose.yaml show}@postgres:5432/patchy
+      PATCHY_COMPANY_DB_ADMIN_URL: postgres://patchy_provisioning:${PATCHY_DB_PASSWORD:?Write a generated PATCHY_DB_PASSWORD into .env first, as the first lines of compose.yaml show}@postgres:5432/postgres
+      PATCHY_COMPANY_DB_URL: postgres://patchy_data:${PATCHY_DB_PASSWORD:?Write a generated PATCHY_DB_PASSWORD into .env first, as the first lines of compose.yaml show}@postgres:5432
       PATCHY_PUBLIC_BASE_URL: ${PATCHY_PUBLIC_BASE_URL:-http://127.0.0.1:${PATCHY_PORT:-8470}}
       # Passed only when set: unset, Patchy believes no X-Forwarded-For; empty, it won't start.
       PATCHY_TRUST_PROXY:

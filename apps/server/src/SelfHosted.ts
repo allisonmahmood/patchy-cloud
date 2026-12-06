@@ -451,7 +451,8 @@ export const relay = Layer.unwrap(
  *   the secrets: `PATCHY_CREDENTIAL_KEYS`, which seals saved integration credentials, and
  *   `PATCHY_SESSION_SECRET`, which signs session cookies, each made on first start and kept.
  * - `PATCHY_COMPANY_DB_ADMIN_URL` and `PATCHY_COMPANY_DB_URL` default to `DATABASE_URL`, its own
- *   login, until the bundled Postgres makes ADR-0009's roles.
+ *   login, for a Postgres given only that. The compose file sets both, to the logins its Postgres
+ *   makes (`SelfHostedRoles.ts`); `self-hosted/roles.sql` makes them on a Postgres of one's own.
  * - Start-up logs whether telemetry is on (`telemetry`). `PATCHY_POSTHOG_API_KEY` and
  *   `PATCHY_POSTHOG_HOST`, which Patchy Cloud's reporting client reads, are never the environment's:
  *   under `full` they are the receiver's key and address, so that reporting goes there; otherwise
@@ -555,7 +556,7 @@ const FailureCode = Schema.Struct({
 });
 const decodeFailureCode = Schema.decodeUnknownOption(FailureCode);
 /** A client failure's SQLSTATE (`3D000`) or system error code (`ECONNREFUSED`), if it has one. */
-const failureCode = (error: SqlError.SqlError) =>
+export const failureCode = (error: SqlError.SqlError) =>
   Option.getOrUndefined(Option.map(decodeFailureCode(error.reason.cause), ({ code }) => code));
 const waitedSeconds = 60;
 
