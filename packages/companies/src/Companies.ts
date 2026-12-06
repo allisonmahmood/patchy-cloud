@@ -238,14 +238,16 @@ export const make = Effect.gen(function* () {
       email: Schema.String,
       name: Schema.String,
       role: Role,
-      now: Schema.Number
+      now: Schema.Number,
+      termsApply: Schema.Boolean
     }),
     Result: User,
     // Creation and invitation acceptance both land here, so the name rule applies once.
     // A new member starts caught up on What's new; the history is still one click away.
-    // Their sign-up consent, the checkbox their account was made with, accepted the terms in
-    // force now, so a new user is recorded as accepting them and is never asked again.
-    execute: ({ id, companyId, clerkUserId, email, name, role, now }) => sql`
+    // Where the terms apply (`Terms.Applies`), their sign-up consent, the checkbox their account
+    // was made with, accepted the terms in force now, so a new user is recorded as accepting them
+    // and is never asked again. Where they don't, nothing is recorded.
+    execute: ({ id, companyId, clerkUserId, email, name, role, now, termsApply }) => sql`
       WITH created AS (
         INSERT INTO users (id, company_id, clerk_user_id, email, name, role, created_at, whats_new_seen)
         VALUES (${id}, ${companyId}, ${clerkUserId}, ${email}, ${displayName({ name, email })}, ${role},
@@ -254,6 +256,7 @@ export const make = Effect.gen(function* () {
       ), accepted AS (
         INSERT INTO terms_acceptances (user_id, terms_revision, privacy_revision, via, accepted_at)
         SELECT id, ${Terms.current.terms}, ${Terms.current.privacy}, 'sign-up', "createdAt" FROM created
+        WHERE ${termsApply}
       )
       SELECT * FROM created`
   });
@@ -380,7 +383,8 @@ export const make = Effect.gen(function* () {
           email: input.email.toLowerCase(),
           name: input.userName,
           role: "admin",
-          now
+          now,
+          termsApply: yield* Terms.Applies
         });
         if (Option.isNone(user))
           return yield* new AlreadyInCompany({ clerkUserId: input.clerkUserId });
@@ -448,7 +452,8 @@ export const make = Effect.gen(function* () {
             email,
             name: input.name,
             role: invite.value.role,
-            now
+            now,
+            termsApply: yield* Terms.Applies
           });
           // The unique Clerk id/email constraints arbitrate concurrent joins to
           // different companies. A losing transaction never consumes its invite.
