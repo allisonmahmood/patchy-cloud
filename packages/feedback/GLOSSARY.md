@@ -41,7 +41,7 @@ The refusal of any submission whose free text holds a credential shape, naming t
 _Avoid_: redaction (nothing is rewritten), scrubbing
 
 **Relay**:
-How a self-hosted instance's submissions reach Patchy's team, which never reads its database: as one commits, the instance passes it on through the [receiver](../analytics/GLOSSARY.md) as an `instance.submission` event with a fixed list of fields, and a withdrawal as an `instance.withdrawal` naming its id, and waits for the answer. The send starts with the commit, where nothing interrupts it, and a rollback sends nothing. Its answer says whether the team was confirmed to have it (`reachedPatchysTeam`), and nothing sends either again. Patchy Cloud and development have none, since their store is the one Patchy's team reads.
+How a self-hosted instance's submissions reach Patchy's team, which never reads its database: as one commits, the instance passes it on through the [receiver](../analytics/GLOSSARY.md) as an `instance.submission` event with a fixed list of fields, and a withdrawal as an `instance.withdrawal` naming its id, and waits for the answer. The send starts with the commit, where nothing interrupts it, and a rollback sends nothing. Its answer says whether the team was confirmed to have it (`reachedPatchysTeam`), a submission keeps it for its receipt, and nothing sends either again. Patchy Cloud and development have none, since their store is the one Patchy's team reads.
 _Avoid_: forward, sync, export
 
 **Read role**:

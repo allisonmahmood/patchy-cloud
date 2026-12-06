@@ -309,6 +309,14 @@ it.layer(layer)("Feedback pages", (it) => {
         );
         assert.include(page, '<a class="btn btn-primary" href="/feedback">Done</a>');
         assert.include(page, '<table class="table" aria-label="What you sent">');
+        // What it says is the server's own, whatever its address carries.
+        const queried = yield* (yield* request(ada, HttpClientRequest.get(`${at}?unconfirmed`)))
+          .text;
+        assert.include(
+          queried,
+          "<span>Request sent: Postgres connection encrypted with RSA</span>"
+        );
+        assert.notInclude(queried, "saved here");
 
         // Same need posts and comes back to it, linked; Unlink from it comes back unlinked.
         const linked = yield* request(

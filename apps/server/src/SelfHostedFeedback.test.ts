@@ -454,15 +454,21 @@ it.layer(instance({}))("requests and feedback on a self-hosted instance with not
           },
           body: new URLSearchParams({ kind: "request", text: "Notion integration" }).toString()
         });
-        // Accepted this time, its own address says it was sent; the refused one's says saved here.
-        assert.match(accepted.location ?? "", /^\/feedback\/req_[a-z0-9]{24}\/sent$/);
+        // Each lands on its own address, which says what the instance kept of the answer: the
+        // refused one saved here, the accepted one sent, whatever the address carries.
         const location = plainRequest.location ?? "";
-        assert.match(location, /^\/feedback\/req_[a-z0-9]{24}\/sent\?unconfirmed$/);
-        const sentPage = yield* send(location, { headers: { cookie: person.cookie } });
-        assert.include(sentPage.body, "Request saved here: Notion integration");
-        assert.include(sentPage.body, "This Patchy couldn’t confirm it reached Patchy’s team.");
-        // Its Same need keeps saying so on the address it returns to.
-        const sameNeed = yield* send(`${location.replace(/\/sent\?unconfirmed$/, "")}/link`, {
+        assert.match(location, /^\/feedback\/req_[a-z0-9]{24}\/sent$/);
+        assert.match(accepted.location ?? "", /^\/feedback\/req_[a-z0-9]{24}\/sent$/);
+        const page = (path: string) => send(path, { headers: { cookie: person.cookie } });
+        const savedPage = yield* page(location);
+        assert.include(savedPage.body, "Request saved here: Notion integration");
+        assert.include(savedPage.body, "This Patchy couldn’t confirm it reached Patchy’s team.");
+        const sentPage = yield* page(`${accepted.location ?? ""}?unconfirmed`);
+        assert.include(sentPage.body, "Request sent: Notion integration");
+        assert.notInclude(sentPage.body, "saved here");
+        assert.notInclude(savedPage.body, 'name="unconfirmed"');
+        // Its Same need returns to its address, which still says it is saved here.
+        const sameNeed = yield* send(`${location.replace(/\/sent$/, "")}/link`, {
           method: "POST",
           headers: {
             cookie: person.cookie,
@@ -470,11 +476,11 @@ it.layer(instance({}))("requests and feedback on a self-hosted instance with not
             "content-type": "application/x-www-form-urlencoded"
           },
           body: new URLSearchParams({
-            to: /\/feedback\/(req_[a-z0-9]{24})\/sent$/.exec(accepted.location ?? "")?.[1] ?? "",
-            unconfirmed: "1"
+            to: /\/feedback\/(req_[a-z0-9]{24})\/sent$/.exec(accepted.location ?? "")?.[1] ?? ""
           }).toString()
         });
         assert.strictEqual(sameNeed.location, location);
+        assert.include((yield* page(location)).body, "Request saved here: Notion integration");
         // Each was sent once, and each is still on the instance.
         assert.deepStrictEqual(
           since(recorder, from).map(({ answer }) => answer),

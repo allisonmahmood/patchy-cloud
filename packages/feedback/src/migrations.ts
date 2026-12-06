@@ -2,7 +2,8 @@
  * The feedback capability's schema, id 37 in the global migration sequence: the `feedback`
  * schema, where requests and feedback land whichever surface sent them, and the general requests
  * Patchy's team writes. Its own schema, so one read role can see these rows and nothing else
- * (`packages/feedback/read-role.sql`).
+ * (`packages/feedback/read-role.sql`). Id 53 records whether Patchy's team was confirmed to have
+ * each submission a self-hosted instance passed on.
  */
 import { ddl, type Migrations } from "@patchy/sql";
 
@@ -55,5 +56,12 @@ export const migrations: Migrations = {
     `CREATE INDEX submissions_link_general_idx ON feedback.submissions (link_general_id)
     WHERE link_general_id IS NOT NULL`,
     `CREATE INDEX submissions_patch_idx ON feedback.submissions (patch_id) WHERE patch_id IS NOT NULL`
+  ),
+  // Whether Patchy's team was confirmed to have a submission a self-hosted instance passed on
+  // through its relay: true when Patchy's analytics answered that it stored the event, false
+  // when it didn't, written when the relay answers. Null until then, and always on Patchy Cloud
+  // and in development, which pass nothing on.
+  "0053_submissions_reached_patchys_team": ddl(
+    `ALTER TABLE feedback.submissions ADD COLUMN reached_patchys_team BOOLEAN`
   )
 };

@@ -11,8 +11,9 @@
  * field, or is gone with the page.
  *
  * A self-hosted instance passes what is sent and withdrawn on to Patchy's team. When it couldn't
- * confirm the team has a submission, the answer says it is saved here instead of sent; a
- * withdrawal says whether the team was told to drop it.
+ * confirm the team has a submission, the answer says it is saved here instead of sent, and so
+ * does a sent request's own address, from what the instance kept of the answer; a withdrawal
+ * says whether the team was told to drop it.
  */
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -77,17 +78,10 @@ const decodeSend = Schema.decodeUnknownEffect(
     from: Schema.optionalKey(Schema.String)
   })
 );
-/**
- * A sent request's Same need and Unlink carry `unconfirmed` when its own address said it is saved
- * here only, so the address they return to without script says so still.
- */
-const unconfirmedField = { unconfirmed: Schema.optionalKey(Schema.String) };
-const decodeLink = Schema.decodeUnknownEffect(
-  Schema.Struct({ to: Schema.String, ...unconfirmedField })
-);
+const decodeLink = Schema.decodeUnknownEffect(Schema.Struct({ to: Schema.String }));
 /** Where an Unlink came from: the sent request's own address returns there; the list's menu, to the list. */
 const decodeUnlink = Schema.decodeUnknownEffect(
-  Schema.Struct({ from: Schema.optionalKey(Schema.String), ...unconfirmedField })
+  Schema.Struct({ from: Schema.optionalKey(Schema.String) })
 );
 
 /** The CLI's agents by the names people know them by. */
@@ -253,10 +247,6 @@ interface SentRequestView {
 
 const sentPath = (id: string) => `/feedback/${encodeURIComponent(id)}/sent`;
 
-/** Where a sent request lands without the panel's script, saying when it is saved here only. */
-const sentAt = (id: string, reached: ReachedPatchysTeam | undefined) =>
-  reached === "unconfirmed" ? `${sentPath(id)}?unconfirmed` : sentPath(id);
-
 /**
  * A sent request's receipt naming its title, then its similar requests, each with its status, its
  * note, Same need and, once linked, Unlink, and a Linked receipt per match that shows for the one
@@ -273,15 +263,11 @@ const sentRequest = (sent: SentRequestView) => {
       ? sent.similar
       : [link, ...sent.similar];
   const ours = (match: RequestBrief) => link !== null && match.id === link.id;
-  const unconfirmed =
-    sent.reachedPatchysTeam === "unconfirmed"
-      ? '<input type="hidden" name="unconfirmed" value="1">'
-      : "";
   const matches = shown.map((match, index) =>
     row({
       name: match.title,
       ...(match.note === undefined ? {} : { description: match.note }),
-      end: `${status[match.status]}<form method="post" action="${escapeAttribute(path(sent.id, "link"))}" data-tell="link" data-match="${index}"${link === null ? "" : " hidden"}><input type="hidden" name="to" value="${escapeAttribute(match.id)}">${unconfirmed}${button("Same need", { size: "sm", ariaLabel: `Same need as ${match.title}` })}</form><form method="post" action="${escapeAttribute(path(sent.id, "unlink"))}" data-tell="unlink" data-match="${index}"${ours(match) ? "" : " hidden"}><input type="hidden" name="from" value="sent">${unconfirmed}${button("Unlink", { kind: "quiet", size: "sm", ariaLabel: `Unlink from ${match.title}` })}</form>`
+      end: `${status[match.status]}<form method="post" action="${escapeAttribute(path(sent.id, "link"))}" data-tell="link" data-match="${index}"${link === null ? "" : " hidden"}><input type="hidden" name="to" value="${escapeAttribute(match.id)}">${button("Same need", { size: "sm", ariaLabel: `Same need as ${match.title}` })}</form><form method="post" action="${escapeAttribute(path(sent.id, "unlink"))}" data-tell="unlink" data-match="${index}"${ours(match) ? "" : " hidden"}><input type="hidden" name="from" value="sent">${button("Unlink", { kind: "quiet", size: "sm", ariaLabel: `Unlink from ${match.title}` })}</form>`
     })
   );
   const linked = shown
@@ -823,7 +809,7 @@ const send = Effect.gen(function* () {
                     })
                   )
                 )
-              : Effect.succeed(backTo(sentAt(filed.id, filed.reachedPatchysTeam)))
+              : Effect.succeed(backTo(sentPath(filed.id)))
         )
       : Effect.flatMap(feedback.sendFeedback({ sender, text }), ({ reachedPatchysTeam }) =>
           done(
@@ -850,12 +836,10 @@ const send = Effect.gen(function* () {
 const link = Effect.fn("FeedbackPages.link")(
   function* (id: string) {
     const { person, panel } = yield* context;
-    const { to, unconfirmed } = yield* decodeLink(yield* form);
+    const { to } = yield* decodeLink(yield* form);
     yield* (yield* Feedback.Feedback).link({ sender: { ...person, surface: "dashboard" }, id, to });
     // Same need is pressed only beside a sent request's matches, whose address shows it linked.
-    return panel
-      ? panelAnswer("")
-      : backTo(sentAt(id, unconfirmed === undefined ? undefined : "unconfirmed"));
+    return panel ? panelAnswer("") : backTo(sentPath(id));
   },
   Effect.catchTags({
     SubmissionNotFound: () => refuse(withdrawn),
@@ -870,12 +854,11 @@ const link = Effect.fn("FeedbackPages.link")(
 const unlink = Effect.fn("FeedbackPages.unlink")(
   function* (id: string) {
     const { person, panel } = yield* context;
-    const { from, unconfirmed } = yield* decodeUnlink(yield* form);
+    const { from } = yield* decodeUnlink(yield* form);
     const feedback = yield* Feedback.Feedback;
     const sent = yield* feedback.get({ person, id });
     yield* feedback.unlink({ person, id });
-    if (!panel && from === "sent")
-      return backTo(sentAt(id, unconfirmed === undefined ? undefined : "unconfirmed"));
+    if (!panel && from === "sent") return backTo(sentPath(id));
     return yield* done(
       sent.kind === "request" && sent.link !== null
         ? `Unlinked from ${sent.link.title}`
@@ -902,25 +885,20 @@ const newPage = Effect.gen(function* () {
 /**
  * A sent request at its own address, the dialog over What you sent that a send without the
  * panel's script lands on, with its similar requests, matched again, and its link. Only its
- * sender sees it; feedback has none.
+ * sender sees it; feedback has none. Where the instance passes what is sent on to Patchy's team,
+ * it says what the instance kept of the team's answer, whatever the address says.
  */
 const sentPage = Effect.fn("FeedbackPages.sentPage")(
   function* (id: string) {
-    const { person, request, session } = yield* context;
+    const { person } = yield* context;
     const feedback = yield* Feedback.Feedback;
     const sent = yield* feedback.get({ person, id });
     if (sent.kind !== "request") return yield* refuse(notYours);
     const similar = yield* feedback.similarTo({ person, id });
-    const unconfirmed = new URL(request.url, session.publicBaseUrl).searchParams.has("unconfirmed");
+    const delivery = yield* feedback.delivery({ person, id });
     return yield* listPage({
       title: `Sent ${sent.title}`,
-      overlay: renderSentDialog({
-        id,
-        title: sent.title,
-        similar,
-        link: sent.link,
-        ...(unconfirmed ? { reachedPatchysTeam: "unconfirmed" } : {})
-      })
+      overlay: renderSentDialog({ id, title: sent.title, similar, link: sent.link, ...delivery })
     });
   },
   Effect.catchTags({ SubmissionNotFound: () => refuse(notYours) })

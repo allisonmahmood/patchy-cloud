@@ -752,6 +752,7 @@ it.layer(layer)("requests and feedback", (it) => {
 it.layer(layer)("answers where nothing is passed on", (it) => {
   it.effect("say nothing of Patchy's team, as Patchy Cloud's do", () =>
     Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
       const c = yield* company("cloud");
       const feedback = yield* Feedback.Feedback;
       const filed = yield* send(c.ada.cli, "Gmail integration");
@@ -760,6 +761,10 @@ it.layer(layer)("answers where nothing is passed on", (it) => {
       assert.deepStrictEqual(Object.keys(filed), ["id", "similar"]);
       assert.deepStrictEqual(Object.keys(sent), ["id"]);
       assert.deepStrictEqual(Object.keys(withdrawn), ["id"]);
+      assert.deepStrictEqual(yield* feedback.delivery({ person: c.ada, id: filed.id }), {});
+      const [row] = yield* sql<{ reached: boolean | null }>`
+        SELECT reached_patchys_team AS reached FROM feedback.submissions WHERE id = ${filed.id}`;
+      assert.isNull(row?.reached);
     })
   );
 });
@@ -1008,6 +1013,28 @@ it.layer(served(recorded))("passed on to Patchy's team", (it) => {
         rows.map(({ id }) => id),
         [kept.id, after.id]
       );
+    })
+  );
+
+  it.effect("keeps the receiver's answer on each submission, which only its sender reads", () =>
+    Effect.gen(function* () {
+      const recorder = yield* Recorder;
+      const sql = yield* SqlClient.SqlClient;
+      const c = yield* company("kept");
+      const feedback = yield* Feedback.Feedback;
+      const taken = yield* send(c.ada.cli, "Gmail integration");
+      yield* recorder.answer("refuse");
+      const refused = yield* send(c.ada.cli, "Slack integration");
+      yield* recorder.answer("accept");
+      const unanswered = yield* send(c.ada.cli, "Notion integration");
+      yield* sql`
+        UPDATE feedback.submissions SET reached_patchys_team = NULL WHERE id = ${unanswered.id}`;
+      const reached = (id: string) => feedback.delivery({ person: c.ada, id });
+      assert.deepStrictEqual(yield* reached(taken.id), { reachedPatchysTeam: "confirmed" });
+      assert.deepStrictEqual(yield* reached(refused.id), { reachedPatchysTeam: "unconfirmed" });
+      assert.deepStrictEqual(yield* reached(unanswered.id), { reachedPatchysTeam: "unconfirmed" });
+      const theirs = yield* feedback.delivery({ person: c.ben, id: taken.id }).pipe(Effect.flip);
+      assert.strictEqual(theirs._tag, "SubmissionNotFound");
     })
   );
 

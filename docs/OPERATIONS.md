@@ -2467,9 +2467,11 @@ Its `uuid` is the UUID v5 of `instance.submission/<submission id>` in the instal
 so any repeat of it is the same event, and its `timestamp` is when it was sent. The instance starts
 sending it as the submission commits, in a step nothing interrupts, so a request that goes away
 while it commits still sends it and one that rolls back sends nothing, and waits up to five seconds
-for the answer, as the heartbeat's is judged. Confirmed, every surface says what it says on Patchy Cloud. Otherwise the
-submission stays on the instance, the answer says it is saved there and the instance couldn't
-confirm it reached Patchy's team, and nothing sends it again. The API's answer carries
+for the answer, as the heartbeat's is judged. Confirmed, every surface says what it says on Patchy
+Cloud. Otherwise the submission stays on the instance, the answer says it is saved there and the
+instance couldn't confirm it reached Patchy's team, and nothing sends it again. The instance keeps
+the answer on the submission, in `reached_patchys_team`, for a request's receipt page to read;
+Patchy Cloud's is always empty. The API's answer carries
 `reachedPatchysTeam`, `confirmed` or `unconfirmed`, which Patchy Cloud's leave out
 ([API](API.md#feedback)); `tell_patchy` carries it too. Two cases no answer tells apart: a
 well-formed key that matches no project is answered as stored, and a wait that runs out can
