@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import { Receiver } from "@patchy/analytics";
+import { Session } from "@patchy/auth";
 import { Deployment } from "@patchy/core";
 import { Feedback } from "@patchy/feedback";
 import { processRssBytes } from "@patchy/limits/deployment-config";
@@ -386,6 +387,24 @@ export const telemetryLine = (state: Telemetry) => {
 };
 
 /**
+ * What start-up says about `PATCHY_PUBLIC_BASE_URL`, the one address people and agents use: the
+ * address, where Patchy MCP alone holds requests to (anywhere else it answers 421, so a proxy must
+ * pass `Host` through), and, when it is plain HTTP on an address other than this computer's, the
+ * warning about what that costs. Browsers count only HTTPS and this computer's own addresses as
+ * secure, and withhold from any other page what Patchy's pages need: the Fetch Metadata headers
+ * the runtime's stream and reads require, so no patch opens, and the clipboard.
+ */
+export const addressLines = (publicUrl: URL) => ({
+  address: `This Patchy's address is ${publicUrl.origin}, as PATCHY_PUBLIC_BASE_URL says. Patchy MCP answers only there, so a proxy in front must pass the Host header through.`,
+  warning:
+    publicUrl.protocol === "http:" && !Session.isLoopback(publicUrl)
+      ? Option.some(
+          `PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, browsers withhold what needs HTTPS so patches don't open and nothing copies to the clipboard, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address.`
+        )
+      : Option.none()
+});
+
+/**
  * Whether what people and their agents send with Tell Patchy, `patchy request`, `patchy feedback`
  * and `tell_patchy` reaches Patchy's team, or what turned that off. Nothing else connects an
  * instance to Patchy, so it is on by default. Telemetry's switches leave it alone: a person
@@ -454,6 +473,8 @@ export const relay = Layer.unwrap(
  * container's memory limit gives rather than replacing them, and telemetry decides Patchy Cloud's
  * reporting settings:
  *
+ * - Start-up first names the address in `PATCHY_PUBLIC_BASE_URL`, and warns when it is plain HTTP
+ *   away from this computer (`addressLines`).
  * - `PATCHY_DATA_DIR` (default `/data`) holds patch files (`PATCHY_STORAGE_DIR`, `patches/`) and
  *   the secrets: `PATCHY_CREDENTIAL_KEYS`, which seals saved integration credentials, and
  *   `PATCHY_SESSION_SECRET`, which signs session cookies, each made on first start and kept.
@@ -474,11 +495,18 @@ export const settings = (cgroups: Cgroups = hostCgroups) =>
       const environment = yield* ConfigProvider.ConfigProvider;
       const set = yield* Config.all({
         dataDir,
+        publicUrl: Config.option(Session.publicUrlConfig),
         databaseUrl: Config.option(Config.String("DATABASE_URL")),
         credentialKeys: Config.option(Config.String("PATCHY_CREDENTIAL_KEYS")),
         sessionSecret: Config.option(Config.String("PATCHY_SESSION_SECRET")),
         limits: Config.option(Config.String("PATCHY_LIMITS_JSON"))
       });
+      // Without the setting the server refuses to start, naming it, once these settings are built.
+      if (Option.isSome(set.publicUrl)) {
+        const said = addressLines(set.publicUrl.value);
+        yield* Console.log(said.address);
+        if (Option.isSome(said.warning)) yield* Console.warn(said.warning.value);
+      }
       const defaults: Record<string, string> = {
         PATCHY_STORAGE_DIR: path.join(set.dataDir, "patches")
       };

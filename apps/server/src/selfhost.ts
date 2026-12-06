@@ -12,7 +12,9 @@
  * container, under worker limits that follow its memory limit (`SelfHosted.ts`). Postgres is waited
  * for and must be 17 or newer. Once a day it sends Patchy its heartbeat, unless telemetry is off
  * (`Heartbeat.ts`). What people and their agents send to Patchy's team is passed on to it unless
- * requests and feedback are off (`SelfHosted.requestsAndFeedback`).
+ * requests and feedback are off (`SelfHosted.requestsAndFeedback`). Every start names the address
+ * people and agents use, and warns when it is plain HTTP away from this computer
+ * (`SelfHosted.addressLines`).
  */
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as PasswordSignIn from "@patchy/auth/password-sign-in";

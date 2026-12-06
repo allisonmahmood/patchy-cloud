@@ -46,14 +46,37 @@ const loaded = (entrypoint: string, env: NodeJS.ProcessEnv) => {
   }
 };
 
+/** One request to a served entrypoint over loopback, with `Host` set as a client or proxy sets it. */
+const sent = (origin: string, method: string, path: string, host?: string) =>
+  new Promise<{ readonly status: number; readonly body: string }>((resolve, reject) => {
+    request(
+      new URL(path, origin),
+      { method, headers: host === undefined ? {} : { host } },
+      (response) => {
+        let body = "";
+        response.setEncoding("utf8").on("data", (chunk: string) => (body += chunk));
+        response.on("end", () => resolve({ status: response.statusCode ?? 0, body }));
+      }
+    )
+      .on("error", reject)
+      .end();
+  });
+
+/** What most tests ask a served entrypoint: its `/healthz` status. */
+const healthz = (origin: string) => sent(origin, "GET", "/healthz").then(({ status }) => status);
+
 /**
  * Starts the real entrypoint in a process of its own until it serves, its routes all built, and
- * its output matches `ready` when given, asks its `/healthz` once over loopback, then stops it with
- * SIGTERM. Answers with that status, its output and every module it loaded on the way.
+ * its output matches `ready` when given, runs `ask` once against it over loopback, then stops it
+ * with SIGTERM. Answers with what `ask` answered, its output and every module it loaded on the way.
  */
-const served = (entrypoint: string, env: NodeJS.ProcessEnv, ready?: RegExp) =>
+const served = <A>(
+  entrypoint: string,
+  env: NodeJS.ProcessEnv,
+  options: { readonly ready?: RegExp; readonly ask: (origin: string) => Promise<A> }
+) =>
   new Promise<{
-    readonly health: number;
+    readonly asked: A;
     readonly output: string;
     readonly modules: ReadonlyArray<string>;
   }>((resolve, reject) => {
@@ -63,23 +86,25 @@ const served = (entrypoint: string, env: NodeJS.ProcessEnv, ready?: RegExp) =>
       env: { ...env, PATCHY_LOADED_MODULES: file, PATCHY_DATA_DIR: directory }
     });
     let output = "";
-    let asked = false;
-    let health: number | undefined;
+    let started = false;
+    let asked: { readonly value: A } | undefined;
     const timer = setTimeout(() => child.kill("SIGKILL"), subprocessTimeout);
     const read = (chunk: Buffer) => {
       output += chunk.toString("utf8");
       const address = /server listening on (\S+)/.exec(output)?.[1];
-      if (asked || address === undefined || (ready !== undefined && !ready.test(output))) return;
-      asked = true;
-      request(new URL("/healthz", address.replace("0.0.0.0", "127.0.0.1")), (response) => {
-        health = response.statusCode;
-        response.resume().on("end", () => child.kill("SIGTERM"));
-      })
-        .on("error", (error) => {
-          output += `\n/healthz: ${error.message}`;
+      if (started || address === undefined || (options.ready?.test(output) ?? true) === false)
+        return;
+      started = true;
+      options.ask(address.replace("0.0.0.0", "127.0.0.1")).then(
+        (value) => {
+          asked = { value };
           child.kill("SIGTERM");
-        })
-        .end();
+        },
+        (error: unknown) => {
+          output += `\nasking: ${String(error)}`;
+          child.kill("SIGTERM");
+        }
+      );
     };
     child.stdout.on("data", read);
     child.stderr.on("data", read);
@@ -87,9 +112,10 @@ const served = (entrypoint: string, env: NodeJS.ProcessEnv, ready?: RegExp) =>
     child.on("exit", () => {
       clearTimeout(timer);
       try {
-        if (health === undefined)
-          reject(new Error(`The entrypoint stopped before /healthz answered:\n${output}`));
-        else resolve({ health, output, modules: readFileSync(file, "utf8").split("\n") });
+        if (asked === undefined)
+          reject(new Error(`The entrypoint stopped before it was answered:\n${output}`));
+        else
+          resolve({ asked: asked.value, output, modules: readFileSync(file, "utf8").split("\n") });
       } finally {
         rmSync(directory, { recursive: true, force: true });
       }
@@ -126,13 +152,17 @@ it.effect(
       const databaseUrl = yield* Testing.templateUrl;
       // A demo link and Clerk's keys, which Patchy Cloud's routes would build Clerk's client from.
       const { modules } = yield* Effect.promise(() =>
-        served("./selfhost.ts", {
-          ...clerkEnv(),
-          DATABASE_URL: databaseUrl,
-          PATCHY_PUBLIC_BASE_URL: "http://localhost:8470",
-          PORT: "0",
-          PATCHY_DEMO_LINK: `${"0".repeat(64)}:user_demo:2999-01-01`
-        })
+        served(
+          "./selfhost.ts",
+          {
+            ...clerkEnv(),
+            DATABASE_URL: databaseUrl,
+            PATCHY_PUBLIC_BASE_URL: "http://localhost:8470",
+            PORT: "0",
+            PATCHY_DEMO_LINK: `${"0".repeat(64)}:user_demo:2999-01-01`
+          },
+          { ask: healthz }
+        )
       );
       expect(reaches(modules, "better-auth")).toBe(true);
       expect(reaches(modules, "@clerk/backend")).toBe(false);
@@ -145,15 +175,19 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const databaseUrl = yield* Testing.templateUrl;
-      const { health } = yield* Effect.promise(() =>
-        served("./selfhost.ts", {
-          DATABASE_URL: databaseUrl,
-          PATCHY_PUBLIC_BASE_URL: "http://localhost:8470",
-          PORT: "0",
-          PATCHY_DEMO_LINK: "not a demo link"
-        })
+      const { asked } = yield* Effect.promise(() =>
+        served(
+          "./selfhost.ts",
+          {
+            DATABASE_URL: databaseUrl,
+            PATCHY_PUBLIC_BASE_URL: "http://localhost:8470",
+            PORT: "0",
+            PATCHY_DEMO_LINK: "not a demo link"
+          },
+          { ask: healthz }
+        )
       );
-      expect(health).toBe(200);
+      expect(asked).toBe(200);
     }).pipe(Effect.scoped),
   75_000
 );
@@ -174,7 +208,7 @@ it.effect(
             PATCHY_RECEIVER_KEY: "phc_test",
             PATCHY_RECEIVER_HOST: receiver.url
           },
-          /Patchy accepted the heartbeat for /
+          { ready: /Patchy accepted the heartbeat for /, ask: healthz }
         )
       );
       expect(output).toContain(
@@ -234,6 +268,51 @@ it.effect(
       expect(made.stdout).toMatch(
         /^Reset link for dev@patchy\.local, working once until \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC:\nhttp:\/\/patchy\.example:8470\/reset\?token=[A-Za-z0-9_-]{43}\n$/
       );
+    }).pipe(Effect.scoped),
+  75_000
+);
+
+it.effect(
+  "a self-hosted instance names its address, warns once when it is plain HTTP away from this computer, and holds only Patchy MCP to it",
+  () =>
+    Effect.gen(function* () {
+      const databaseUrl = yield* Testing.templateUrl;
+      const { asked, output } = yield* Effect.promise(() =>
+        served(
+          "./selfhost.ts",
+          {
+            DATABASE_URL: databaseUrl,
+            PATCHY_PUBLIC_BASE_URL: "http://patchy.home.arpa:8470",
+            PORT: "0"
+          },
+          {
+            // A container's health check asks the listener's own address; a proxy that rewrote
+            // Host sends the address it reached the server at.
+            ask: async (origin) => ({
+              health: await sent(origin, "GET", "/healthz", "127.0.0.1:3000"),
+              deep: await sent(origin, "GET", "/healthz/deep", "10.0.0.5"),
+              elsewhere: await sent(origin, "POST", "/mcp", "patchy:3000"),
+              own: await sent(origin, "POST", "/mcp", "patchy.home.arpa:8470")
+            })
+          }
+        )
+      );
+      const lines = output.split("\n");
+      expect(lines.filter((line) => line.startsWith("This Patchy's address is"))).toEqual([
+        "This Patchy's address is http://patchy.home.arpa:8470, as PATCHY_PUBLIC_BASE_URL says. Patchy MCP answers only there, so a proxy in front must pass the Host header through."
+      ]);
+      expect(lines.filter((line) => line.includes("is plain HTTP"))).toEqual([
+        "PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, browsers withhold what needs HTTPS so patches don't open and nothing copies to the clipboard, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address."
+      ]);
+      expect(asked.health.status).toBe(200);
+      expect(asked.deep.status).toBe(200);
+      expect(asked.elsewhere.status).toBe(421);
+      expect(JSON.parse(asked.elsewhere.body)).toMatchObject({
+        error: "invalid_host",
+        error_description: "Patchy's MCP answers only at http://patchy.home.arpa:8470/mcp."
+      });
+      // At its own address the door reads on, and asks for a token.
+      expect(asked.own.status).toBe(401);
     }).pipe(Effect.scoped),
   75_000
 );
