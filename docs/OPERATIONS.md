@@ -2616,11 +2616,15 @@ whose file this repository doesn't carry: its titles are Geist. It sets no
 `PATCHY_STORAGE_DIR`, so patch files follow the data directory. The default target,
 `hosted`, builds Patchy Cloud's image exactly as before. CI's `self-hosted` job, in
 `server-image.yml`, builds the self-hosted image and runs
-`scripts/self-hosted-smoke.mjs`: the compose file on new volumes with only a
-generated password, `/healthz/deep` answering `ok` with the revision, a stop and
+`scripts/self-hosted-smoke.mjs`: the compose file on new volumes with only its two
+generated passwords, `/healthz/deep` answering `ok` with the revision, the server
+signing in as the three logins with no superuser's password in its environment and the
+logins holding what [Postgres roles](#postgres-roles) lists and no more, a stop and
 start keeping both secrets, the start-up line under a 1 GiB memory limit reporting
-worker limits that follow it with a `PATCHY_LIMITS_JSON` entry over them, and the
-server exiting against Postgres 16 with the message naming the minimum. Each run
+worker limits that follow it with a `PATCHY_LIMITS_JSON` entry over them, a volume
+started as before the logins (the server signed in as the superuser, which start-up
+says) moving onto them at its next start, and the server exiting against Postgres 16
+with the message naming the minimum. Each run
 uses compose projects of its own and removes only those. `PATCHY_IMAGE` names the
 image the compose file runs.
 
