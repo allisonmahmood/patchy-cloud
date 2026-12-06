@@ -76,12 +76,36 @@ const methods = ["log", "info", "warn", "error", "debug"] as const;
 const text = (parts: ReadonlyArray<unknown>) =>
   parts.map((part) => (typeof part === "string" ? part : JSON.stringify(part))).join(" ");
 
+/** A request's wide event, as much of it as says which request it was. */
+interface RequestEvent {
+  readonly type: "request";
+  readonly route: string;
+  readonly method: string;
+  readonly status: number;
+}
+const requestEvent = (line: string): RequestEvent | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(line);
+    return typeof parsed === "object" &&
+      parsed !== null &&
+      Reflect.get(parsed, "type") === "request"
+      ? (parsed as RequestEvent)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
  * Every line written while `work` runs: the server's wide events and logs, which go to its
  * `Console`, and anything written to the process's console besides, such as a library's own.
- * Wide events are delivered after their response, so it waits until `requests` have been written.
+ * Wide events are delivered after their response, so it waits up to five seconds for `expected`,
+ * each a request whose event must be among them, and fails naming any that never came.
  */
-const written = <A, E, R>(work: Effect.Effect<A, E, R>, requests: number) =>
+const written = <A, E, R>(
+  work: Effect.Effect<A, E, R>,
+  expected: ReadonlyArray<Omit<RequestEvent, "type">>
+) =>
   Effect.acquireUseRelease(
     Effect.sync(() => {
       const lines: Array<string> = [];
@@ -103,13 +127,24 @@ const written = <A, E, R>(work: Effect.Effect<A, E, R>, requests: number) =>
           ]),
           (all) => all.flat().map((line) => text([line]))
         );
+        const missing = (seen: ReadonlyArray<string>) => {
+          const events = seen.flatMap((line) => requestEvent(line) ?? []);
+          return expected.filter(
+            (request) =>
+              !events.some(
+                (event) =>
+                  event.route === request.route &&
+                  event.method === request.method &&
+                  event.status === request.status
+              )
+          );
+        };
         let seen = yield* server;
-        const events = (lines: ReadonlyArray<string>) =>
-          lines.filter((line) => line.includes('"type":"request"')).length;
-        for (let tries = 0; tries < 50 && events(seen) < requests; tries += 1) {
+        for (let tries = 0; tries < 250 && missing(seen).length > 0; tries += 1) {
           yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
           seen = yield* server;
         }
+        assert.deepStrictEqual(missing(seen), [], "every expected request's wide event arrived");
         return { value, lines: [...lines, ...seen] };
       }),
     ({ spies }) => Effect.sync(() => spies.forEach((spy) => spy.mockRestore()))
@@ -157,14 +192,17 @@ it.layer(layer)("a self-hosted server's sign-in", (it) => {
           assert.strictEqual((yield* send("/", { headers: { cookie } })).status, 401);
           return decodeURIComponent(cookie.slice(cookie.indexOf("=") + 1));
         }),
-        7
+        // The requests that carried the password, the one that set the cookie, and the sign-out.
+        [
+          { route: "/sign-in", method: "POST", status: 401 },
+          { route: "/sign-in", method: "POST", status: 303 },
+          { route: "/logout", method: "POST", status: 303 }
+        ]
       );
       // The token, its signed cookie value, and the password, in any of their encodings.
       const [token = ""] = value.split(".");
       assert.isAbove(token.length, 16);
       const secrets = [token, value, encodeURIComponent(value), password];
-      // The capture saw the requests' wide events, so the absence below means something.
-      assert.isTrue(lines.some((line) => line.includes('"route":"/sign-in"')));
       for (const line of lines) for (const secret of secrets) assert.notInclude(line, secret);
     })
   );
