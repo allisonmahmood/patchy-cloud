@@ -27,6 +27,7 @@ export class RecoveryRejected extends Schema.TaggedError<RecoveryRejected>()(
 
 export class RecoveryFailed extends Schema.TaggedError<RecoveryFailed>()("BrainRecoveryFailed", {
   stage: Schema.Literals(["read", "restore", "verify"]),
+  patchId: Schema.optional(Schema.String),
   cause: Schema.Defect()
 }) {
   override get message() {
@@ -148,10 +149,13 @@ export const readSnapshot = Effect.fn("BrainRecovery.readSnapshot")(
       })
     );
   },
-  Effect.catchTags({
-    SqlError: (cause) => Effect.fail(new RecoveryFailed({ stage: "read", cause })),
-    SchemaError: (cause) => Effect.fail(new RecoveryFailed({ stage: "read", cause }))
-  })
+  (effect, patchId) =>
+    effect.pipe(
+      Effect.catchTags({
+        SqlError: (cause) => Effect.fail(new RecoveryFailed({ stage: "read", patchId, cause })),
+        SchemaError: (cause) => Effect.fail(new RecoveryFailed({ stage: "read", patchId, cause }))
+      })
+    )
 );
 
 /** Replaces the restored copy with the authoritative current state; reruns are safe. */
@@ -193,10 +197,15 @@ export const restoreSnapshot = Effect.fn("BrainRecovery.restoreSnapshot")(
       })
     );
   },
-  Effect.catchTags({
-    SqlError: (cause) => Effect.fail(new RecoveryFailed({ stage: "restore", cause })),
-    SchemaError: (cause) => Effect.fail(new RecoveryFailed({ stage: "restore", cause }))
-  })
+  (effect, snapshot) =>
+    effect.pipe(
+      Effect.catchTags({
+        SqlError: (cause) =>
+          Effect.fail(new RecoveryFailed({ stage: "restore", patchId: snapshot.patchId, cause })),
+        SchemaError: (cause) =>
+          Effect.fail(new RecoveryFailed({ stage: "restore", patchId: snapshot.patchId, cause }))
+      })
+    )
 );
 
 const BrainIdentity = Schema.Struct({
