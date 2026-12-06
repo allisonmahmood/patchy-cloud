@@ -20,7 +20,9 @@ CREATE ROLE patchy_data LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION 
 -- one takes, and inherits none of patchy_data's access.
 CREATE ROLE patchy_provisioning LOGIN CREATEDB NOSUPERUSER NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT;
 GRANT patchy_data TO patchy_provisioning WITH SET TRUE, INHERIT FALSE;
-CREATE DATABASE patchy OWNER patchy_platform;
+-- From template0, so nothing a cluster's template1 holds, such as a table named like one of
+-- Patchy's, is copied into it.
+CREATE DATABASE patchy OWNER patchy_platform TEMPLATE template0;
 -- Only its owner connects to the platform database, as only patchy_data connects to a company's.
 SET ROLE patchy_platform;
 REVOKE ALL ON DATABASE patchy FROM PUBLIC;

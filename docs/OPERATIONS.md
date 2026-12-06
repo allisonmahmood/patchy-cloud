@@ -2282,8 +2282,9 @@ on its socket only, runs what `/docker-entrypoint-initdb.d` holds as its superus
 `postgres`, then restarts it listening on the network, which the health check waits
 for. The compose file puts two inline configs there. `patchy-roles` is
 `self-hosted/roles.sql` as written (`scripts/selfHostedCompose.test.ts` holds the two
-the same): the three logins and the empty platform database, owned by
-`patchy_platform`, with PUBLIC's access revoked. `patchy-passwords` then gives each
+the same): the three logins and the empty platform database, made from `template0`,
+so nothing a cluster's `template1` holds is copied into it, owned by `patchy_platform`,
+with PUBLIC's access revoked. `patchy-passwords` then gives each
 login `PATCHY_DB_PASSWORD` with psql's `\password`, `patchy_platform` last. Later starts
 run neither, whatever the first did, and
 nothing in the compose file signs in as the superuser after the first: the server is
