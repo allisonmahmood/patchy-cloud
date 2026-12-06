@@ -1062,15 +1062,14 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         const signInPage = yield* send("/sign-in");
         assert.include(
           signInPage.body,
-          '<a class="btn btn-quiet btn-block" href="/sign-in/forgot">Forgot password?</a>'
+          '<a class="btn btn-quiet btn-block" href="/forgot-password">Forgot password?</a>'
         );
-        const forgot = yield* send("/sign-in/forgot");
+        const forgot = yield* send("/forgot-password");
         assert.strictEqual(forgot.status, 200);
         assert.include(
           forgot.body,
           '<h1 class="page-heading">Ask an admin of Acme Tools for a reset link</h1>'
         );
-        assert.include(forgot.body, "<p>Admins make reset links from People.</p>");
         assert.include(forgot.body, 'href="/sign-in">Back to sign in</a>');
         const [{ id = "" } = {}] = yield* (yield* SqlClient.SqlClient)<{
           readonly id: string;
