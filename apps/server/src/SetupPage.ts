@@ -335,13 +335,14 @@ export const make = Effect.gen(function* () {
   /**
    * `GET /setup`: done once the company exists. Otherwise the link's code is exchanged for a
    * ticket at once, or refused; without one, a live ticket opens the form, and anything else gets
-   * the no-code page. With a code, a database that fails sends it to `/setup?unavailable`, which
-   * says Patchy is unavailable, with any ticket ended, so that page is never drawn at the address
-   * holding the code.
+   * the no-code page. Asked with a `code` parameter, even an empty one, a database that fails
+   * sends it to `/setup?unavailable`, which says Patchy is unavailable, with any ticket ended, so
+   * that page is never drawn at the address holding the code.
    */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const code = new URL(request.url, "http://setup.invalid").searchParams.get("code") ?? "";
+    const params = new URL(request.url, "http://setup.invalid").searchParams;
+    const code = params.get("code") ?? "";
     const answer = Effect.gen(function* () {
       const existing = yield* companies.first;
       if (existing !== null) return done(existing.name, 200);
@@ -352,9 +353,10 @@ export const make = Effect.gen(function* () {
         );
       return (yield* ticketed(request)) ? form(blank) : noCode(200);
     });
-    if (code === "") return yield* answer;
-    // The link opened while the database fails leaves its code's address before a page is drawn,
-    // with any ticket the browser held ended, as an invite or reset link's is.
+    if (!params.has("code")) return yield* answer;
+    // Asked with a code, whatever it holds, while the database fails: it leaves that address
+    // before a page is drawn, with any ticket the browser held ended, as an invite or reset
+    // link's is. The gate lets through exactly these when it can't tell.
     return yield* answer.pipe(
       Effect.catchTags({
         SqlError: () =>
