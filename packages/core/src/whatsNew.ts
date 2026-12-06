@@ -29,8 +29,10 @@
  *   emailed invitations, the waitlist or the demo account; `reachesPatchysTeam` for Tell Patchy
  *   and anything else that reaches Patchy's team, such as Ask; `runByPatchy` for what Patchy
  *   operates, such as its servers, the machines that run tools and their capacity, size and
- *   upkeep, or its own site. An entry that mixes what every instance has with what only some do
- *   is marked whole.
+ *   upkeep, or its own site, and for Patchy Cloud's terms; `holdsManyCompanies` for anything
+ *   about another company, such as guests, sharing with someone at another company, or starting
+ *   or joining a company. An entry that mixes what every instance has with what only some do is
+ *   marked whole.
  *
  * `patchChanges` is read by the agent whose refresh moves a patch repo across this release: each
  * way the release can make a patch built before it build or behave differently, such as a
@@ -442,7 +444,8 @@ export const releases: ReadonlyArray<Release> = [
         title: "Accept updated terms once",
         detail:
           "When Patchy's terms or privacy notice change, you're asked once, on your next page in a browser, to accept them or sign out. Agents, the CLI and connected apps are never interrupted.",
-        prs: [1204]
+        prs: [1204],
+        needs: ["runByPatchy"]
       },
       {
         kind: "Improved",
