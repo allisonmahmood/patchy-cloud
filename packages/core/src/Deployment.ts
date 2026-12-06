@@ -26,6 +26,12 @@ export class Deployment extends Context.Service<
     readonly allowsLocalExecution: boolean;
     /** Whether dev personas may sign people in. */
     readonly allowsDevPersonas: boolean;
+    /**
+     * Whether Clerk may sign people in, and so whether what only Clerk serves exists: its
+     * waitlist, beta links, whose invitations it sends, the demo link, which mints its sign-in
+     * tokens, and its browser script, `/auth/session.js`.
+     */
+    readonly allowsClerk: boolean;
   }
 >()("@patchy/core/Deployment") {}
 
@@ -36,14 +42,15 @@ export const layerPatchyCloud = Layer.succeed(
     allowsPlainHttp: false,
     requiresObjectStorage: true,
     allowsLocalExecution: false,
-    allowsDevPersonas: false
+    allowsDevPersonas: false,
+    allowsClerk: true
   })
 );
 
 /**
  * Self-hosted: one company's own instance, from the image. Any origin, since HTTPS is the person's
  * own proxy; files on the data volume; patch code in workerd children in the server's own
- * container; and no dev personas.
+ * container; and neither dev personas nor Clerk.
  */
 export const layerSelfHosted = Layer.succeed(
   Deployment,
@@ -51,17 +58,19 @@ export const layerSelfHosted = Layer.succeed(
     allowsPlainHttp: true,
     requiresObjectStorage: false,
     allowsLocalExecution: true,
-    allowsDevPersonas: false
+    allowsDevPersonas: false,
+    allowsClerk: false
   })
 );
 
-/** Development: any origin, files on disk, patch code on this machine, and dev personas. */
+/** Development: any origin, files on disk, patch code on this machine, dev personas or Clerk. */
 export const layerDevelopment = Layer.succeed(
   Deployment,
   Deployment.of({
     allowsPlainHttp: true,
     requiresObjectStorage: false,
     allowsLocalExecution: true,
-    allowsDevPersonas: true
+    allowsDevPersonas: true,
+    allowsClerk: true
   })
 );
