@@ -1,3 +1,4 @@
+import { type AddressInfo, createServer, type Server, type Socket } from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { NodeCryptography } from "@patchy/core";
@@ -6,10 +7,14 @@ import * as DeploymentConfig from "@patchy/limits/deployment-config";
 import { registry } from "@patchy/limits/registry";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
 import { inject } from "vitest";
 import * as SelfHosted from "./SelfHosted.js";
 
@@ -206,14 +211,78 @@ it.effect("refuses Postgres 16 by naming the minimum, and accepts 17", () =>
   })
 );
 
-it.effect("finds the test database's Postgres new enough", () =>
+const checkAt = (url: string) =>
   SelfHosted.checkDatabase.pipe(
-    Effect.provide(
-      ConfigProvider.layer(
-        ConfigProvider.fromUnknown({
-          DATABASE_URL: inject("postgres").adminUrl
+    Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: url })))
+  );
+
+it.effect("finds the test database's Postgres new enough", () =>
+  checkAt(inject("postgres").adminUrl)
+);
+
+it.effect("ends a first attempt that never answers at the deadline, its pool closed", () =>
+  Effect.gen(function* () {
+    // A server that accepts a connection and never says a word. It reads what it's sent, so it
+    // sees the client hang up.
+    const accepted = yield* Deferred.make<void>();
+    const hungUp = yield* Deferred.make<void>();
+    const sockets = new Set<Socket>();
+    const silent = yield* Effect.acquireRelease(
+      Effect.callback<Server>((resume) => {
+        const server = createServer((socket) => {
+          sockets.add(socket);
+          socket.on("close", () => Deferred.doneUnsafe(hungUp, Effect.void)).resume();
+          Deferred.doneUnsafe(accepted, Effect.void);
+        });
+        server.listen(0, "127.0.0.1", () => resume(Effect.succeed(server)));
+      }),
+      (server) =>
+        Effect.callback<void>((resume) => {
+          for (const socket of sockets) socket.destroy();
+          server.close(() => resume(Effect.void));
         })
-      )
-    )
-  )
+    );
+    const { port } = silent.address() as AddressInfo;
+    const checking = yield* checkAt(
+      `postgres://patchy:secret@127.0.0.1:${port}/patchy?connect_timeout=0`
+    ).pipe(Effect.flip, Effect.forkChild);
+    yield* Deferred.await(accepted);
+    yield* TestClock.adjust("60 seconds");
+    const failed = yield* Fiber.join(checking);
+    expect(failed).toBeInstanceOf(SelfHosted.DatabaseUnavailable);
+    expect(failed.message).toBe("Postgres at DATABASE_URL did not answer within 60 seconds.");
+    yield* Deferred.await(hungUp);
+  })
+);
+
+it.effect("fails at once, naming why, on what waiting can't fix, and prints no secret", () =>
+  Effect.gen(function* () {
+    const at = (change: (url: URL) => void) => {
+      const url = new URL(inject("postgres").adminUrl);
+      url.searchParams.set("application_name", "option-sentinel");
+      change(url);
+      return url.toString();
+    };
+    const urls = [
+      at((url) => (url.pathname = "/missing_database")),
+      at((url) => {
+        url.username = "missing_role";
+        url.password = "password-sentinel";
+      }),
+      at((url) => url.searchParams.set("sslmode", "sslmode-sentinel"))
+    ];
+    // Under the TestClock a retry would wait forever: each case answers without one.
+    const refusals = yield* Effect.forEach(urls, (url) => checkAt(url).pipe(Effect.flip));
+    expect(refusals.map((refusal) => refusal._tag)).toEqual([
+      "DatabaseMissing",
+      "DatabaseLoginRefused",
+      "DatabaseUrlUnusable"
+    ]);
+    expect(refusals[0]?.message).toContain("does not exist");
+    for (const [index, refusal] of refusals.entries()) {
+      const printed = Cause.pretty(Cause.fail(refusal));
+      expect(printed).not.toMatch(/sentinel/);
+      expect(printed).not.toContain(urls[index]);
+    }
+  })
 );
