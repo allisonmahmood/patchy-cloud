@@ -2197,8 +2197,21 @@ account until setup lands ([#1740](https://github.com/allisonmahmood/patchy-clou
 `DATABASE_URL` and `PATCHY_PUBLIC_BASE_URL` are the only required settings. The
 compose file sets both, from the Postgres password it refuses to start without and
 from `PATCHY_PORT` (default 8470); `PATCHY_BIND_ADDRESS` (default `127.0.0.1`) is the
-address the port is published on. `selfhost.ts` fills in the rest beneath whatever
-the environment sets (`apps/server/src/SelfHosted.ts`):
+address the port is published on.
+
+Behind an HTTPS proxy of your own, set `PATCHY_TRUST_PROXY` in `.env` to the proxy's
+address as the server sees it, comma-separated addresses or CIDR blocks: for a proxy
+on the same host, the gateway of the `patchy_default` network
+(`docker network inspect patchy_default`). The server then takes each request's
+address from the proxy's `X-Forwarded-For`. Without it every request seems to come
+from the proxy, so `auth.signIn.failures.perAddress` counts the whole company as one
+address, and twenty wrong passwords from anyone stop everyone signing in for 15
+minutes. The compose file passes it through only when `.env` sets it: left out, the
+server believes no `X-Forwarded-For`, as without a proxy; set but empty, it refuses
+to start, naming the setting.
+
+`selfhost.ts` fills in the rest beneath whatever the environment sets
+(`apps/server/src/SelfHosted.ts`):
 
 | Setting                                                | Self-hosted default                                                                                                       |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
