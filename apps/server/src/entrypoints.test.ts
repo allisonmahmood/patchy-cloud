@@ -118,3 +118,20 @@ it.effect(
     }).pipe(Effect.scoped),
   75_000
 );
+
+it.effect(
+  "a self-hosted instance starts and serves with a malformed demo link, which it ignores",
+  () =>
+    Effect.gen(function* () {
+      const databaseUrl = yield* Testing.templateUrl;
+      yield* Effect.promise(() =>
+        served("./selfhost.ts", {
+          DATABASE_URL: databaseUrl,
+          PATCHY_PUBLIC_BASE_URL: "http://localhost:8470",
+          PORT: "0",
+          PATCHY_DEMO_LINK: "not a demo link"
+        })
+      );
+    }).pipe(Effect.scoped),
+  75_000
+);
