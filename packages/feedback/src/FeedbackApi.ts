@@ -2,7 +2,8 @@
  * The `feedback` group of the Patchy API: the CLI's door to `Feedback`. The machine token names
  * the person and company; the `Patchy-Cli` header names the coding agent (`unknown` without one)
  * and the CLI release; the body names only what was sent and the patch whose repo the CLI ran
- * in. Bodies are bounded before they are parsed, and refusals keep the wire's stable codes.
+ * in. Bodies are bounded before they are parsed, and refusals keep the wire's stable codes. Where
+ * the deployment doesn't reach Patchy's team, every route refuses before reading anything.
  */
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -20,6 +21,7 @@ import {
   InvalidText,
   LinkRequest,
   type MalformedBody,
+  NotFound,
   PATCHY_CLI_HEADER,
   parsePatchyCli,
   PatchyApi,
@@ -35,6 +37,7 @@ import {
   Submissions,
   Withdrawn
 } from "@patchy/api";
+import { Deployment } from "@patchy/core";
 import * as Feedback from "./Feedback.js";
 
 /** Three times the largest field's worst-case JSON escaping, with room for the rest. */
@@ -122,8 +125,30 @@ const person = Effect.map(CurrentIdentity, (identity) => ({
   companyId: identity.company.id
 }));
 
+/**
+ * Every route's answer on a self-hosted instance, where nobody at Patchy reads what is sent. It is
+ * the bare 404 the API gives a route an instance doesn't have, so every CLI shows its sentence as
+ * a refusal, never as a send that may have been stored.
+ */
+const notTaken = refuse(NotFound, {
+  ok: false,
+  error:
+    "This Patchy is self-hosted, so it doesn't take requests or feedback: nothing sent from it reaches Patchy's team."
+});
+
 export const layer = HttpApiBuilder.group(PatchyApi, "feedback", (handlers) =>
   Effect.gen(function* () {
+    if (!(yield* Deployment.Deployment).reachesPatchysTeam) {
+      // Raw, so a send's body is never read: the refusal comes first, whatever it holds.
+      const refused = () => Effect.succeed(notTaken);
+      return handlers
+        .handleRaw("fileRequest", refused)
+        .handleRaw("linkRequest", refused)
+        .handleRaw("unlinkRequest", refused)
+        .handleRaw("sendFeedback", refused)
+        .handleRaw("listSubmissions", refused)
+        .handleRaw("withdraw", refused);
+    }
     const feedback = yield* Feedback.Feedback;
     /** The request's body through `decode`, or the refusal it gets instead. */
     const body = <A>(decode: (body: unknown) => Effect.Effect<A, MalformedBody>) =>
