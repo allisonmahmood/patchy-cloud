@@ -2314,13 +2314,18 @@ errors name only a path; and no entrypoint installs a tracer that exports spans,
 which would carry the query.
 
 Before setup (`apps/server/src/FirstRun.ts`), only what setup needs and what is
-harmless and public answers, and nothing else writes anything:
+harmless and public answers, and nothing else writes anything. Each is an exact
+route and its methods, never a prefix, and a request is matched as Effect's router
+will route it: whatever its letter case, trailing slash, repeated slashes or
+escapes, up to its first `;`, with dot segments left as they are. So
+`POST /api/login/device;/../../../healthz`, which reads as `/healthz` once its dot
+segments are resolved, is the device login it routes to, and is refused.
 
-- `/healthz` and `/healthz/deep` answer, decided before anything reads the
-  database.
-- `/setup`, and the `/assets/*` its page loads, answer.
-- The installer, `/install.mjs`, release discovery, `GET /api/release`, and the
-  SDK tarball the installer fetches answer.
+- `GET` and `HEAD` of `/healthz` and `/healthz/deep` answer, decided before
+  anything reads the database.
+- `GET` and `POST` of `/setup` answer, with the scripts and fonts its pages load.
+- The installer, `GET /install.mjs`, release discovery, `GET /api/release`, and
+  the SDK tarball the installer fetches answer.
 - Every other page, `/llms.txt` and a form's POST included, answers 303 to
   `/setup`, whose page tells a person or their agent where the link is.
 - Every other API, Patchy MCP or OAuth request, whatever its method, answers 503

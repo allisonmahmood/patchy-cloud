@@ -7,6 +7,13 @@
  * OAuth request gets one refusal saying the instance isn't set up yet, in that surface's own
  * shape, whatever its method.
  *
+ * The gate runs ahead of the router, so it reads a request as the router will: what passes, and
+ * each surface, is routes on Effect's own matcher, under its default rules, which the server
+ * keeps. A path is the route it reaches whatever its letter case, trailing slash, repeated
+ * slashes or escapes, up to its first `;`, with dot segments left as they are, so no spelling of
+ * a path passes as one route and reaches another. What passes is exact routes with their
+ * methods, never a prefix.
+ *
  * The health routes are decided first, without the database. When the gate can't tell whether
  * the company exists, everything else is answered 503, never let through.
  *
@@ -16,35 +23,43 @@
  */
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
+import * as FindMyWay from "effect/http/FindMyWay";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { unavailableDoor } from "@patchy/auth";
 import { Companies } from "@patchy/companies";
-import { Deployment } from "@patchy/core";
+import { copyScriptPath, Deployment, fontUrl, servedFonts, uiScriptPath } from "@patchy/core";
+import { SdkApi } from "@patchy/sdk";
 
 /** Where first-run setup's page answers. */
 export const path = "/setup";
 
-const isHealth = (pathname: string) => pathname === "/healthz" || pathname === "/healthz/deep";
+/**
+ * The routes that go on: the health routes always, and before setup only setup's own and what is
+ * harmless and public. A request no route here covers, or one the router couldn't read, goes on
+ * only once the company exists.
+ */
+const passes = FindMyWay.make<"always" | "before setup">();
+const reads = ["GET", "HEAD"];
+for (const route of ["/healthz", "/healthz/deep"] as const) passes.on(reads, route, "always");
+passes.on([...reads, "POST"], path, "before setup");
+// The installer, release discovery and the SDK tarball the installer fetches, and the scripts
+// and fonts setup's pages load.
+for (const route of [
+  "/install.mjs",
+  "/api/release",
+  SdkApi.tarballRoute,
+  copyScriptPath,
+  uiScriptPath,
+  ...servedFonts.map(fontUrl)
+] as const)
+  passes.on(reads, route, "before setup");
 
-/** Whether a request goes on before setup: setup's own, or harmless and public. */
-const passesBeforeSetup = (method: string, pathname: string) =>
-  pathname === path ||
-  ((method === "GET" || method === "HEAD") &&
-    (pathname.startsWith("/assets/") ||
-      pathname === "/install.mjs" ||
-      pathname === "/api/release" ||
-      /^\/sdk\/patchy-[^/]+\.tgz$/.test(pathname)));
-
-/** Which surface a request is to, which decides the shape of the gate's refusal. */
-const surfaceOf = (pathname: string) =>
-  pathname === "/api" || pathname.startsWith("/api/")
-    ? "api"
-    : pathname === "/mcp" || pathname.startsWith("/mcp/")
-      ? "mcp"
-      : pathname.startsWith("/oauth/") || pathname.startsWith("/.well-known/")
-        ? "oauth"
-        : "page";
+/** The surfaces whose refusals have a shape of their own, whatever the method; the rest are pages. */
+const surfaces = FindMyWay.make<"api" | "mcp" | "oauth">();
+for (const route of ["/api", "/api/*"] as const) surfaces.all(route, "api");
+for (const route of ["/mcp", "/mcp/*"] as const) surfaces.all(route, "mcp");
+for (const route of ["/oauth/*", "/.well-known/*"] as const) surfaces.all(route, "oauth");
 
 const notSetUp = "This Patchy isn't set up yet.";
 
@@ -53,7 +68,7 @@ const notSetUp = "This Patchy isn't set up yet.";
  * API refuses as `{ ok: false, error }`; Patchy MCP's door refuses before a message in an OAuth
  * resource server's words, `{ error, error_description }`, as the OAuth endpoints do.
  */
-const refusal = (surface: ReturnType<typeof surfaceOf>, unknown: boolean) => {
+const refusal = (surface: "api" | "mcp" | "oauth" | "page", unknown: boolean) => {
   const json = (body: object) =>
     HttpServerResponse.jsonUnsafe(body, { status: 503, headers: { "cache-control": "no-store" } });
   switch (surface) {
@@ -107,12 +122,14 @@ export const gate = Effect.gen(function* () {
   const gated: Step = (app) =>
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const { pathname } = new URL(request.url, "http://first-run.invalid");
-      if (isHealth(pathname)) return yield* app;
+      const passing = passes.find(request.method, request.url)?.handler;
+      if (passing === "always") return yield* app;
       const state = yield* isSetUp;
-      if (state === true || (state === false && passesBeforeSetup(request.method, pathname)))
-        return yield* app;
-      return refusal(surfaceOf(pathname), state === "unknown");
+      if (state === true || (state === false && passing === "before setup")) return yield* app;
+      return refusal(
+        surfaces.find(request.method, request.url)?.handler ?? "page",
+        state === "unknown"
+      );
     });
   return gated;
 });

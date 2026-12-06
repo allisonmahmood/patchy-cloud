@@ -144,13 +144,16 @@ export const layer: Layer.Layer<
   )
 );
 
+/** Where the SDK tarball answers, the route first-run setup's gate lets through before setup. */
+export const tarballRoute = "/sdk/patchy-:archive.tgz";
+
 /** Tarball-shaped paths cannot be patch names; `sdk` remains a valid company handle. */
 export const tarballLayer = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const artifact = yield* Artifact.Artifact;
     yield* router.add(
       "GET",
-      "/sdk/patchy-:archive.tgz",
+      tarballRoute,
       Effect.gen(function* () {
         const { params } = yield* HttpRouter.RouteContext;
         const filename = `patchy-${params.archive}.tgz`;
