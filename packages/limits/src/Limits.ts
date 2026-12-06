@@ -53,10 +53,12 @@ export class Limits extends Context.Service<
     /** Spends one attempt from the key's current window, or reports why not. */
     readonly consume: (options: ConsumeOptions) => Effect.Effect<ConsumeResult>;
     /**
-     * Whether `consume` would admit the key's next attempt, spending nothing: for a limit counted
-     * after the fact, such as wrong passwords, which must refuse before the attempt is checked.
+     * Gives one spent attempt back to the key's current window: for a limit that counts only
+     * failures, such as wrong passwords, whose attempt is spent before it is checked, so
+     * overlapping attempts can't all pass, and given back when it succeeds. A window that has
+     * ended, or has nothing spent, takes nothing back.
      */
-    readonly admits: (options: ConsumeOptions) => Effect.Effect<ConsumeResult>;
+    readonly refund: (key: string) => Effect.Effect<void>;
   }
 >()("@patchy/limits/Limits") {}
 
@@ -93,46 +95,50 @@ export const make = Effect.sync(() => {
     return earliestReset;
   };
 
-  /** The answer for the key's next attempt, which `spend` records when it is admitted. */
-  const attempt = (options: ConsumeOptions, spend: boolean) =>
-    Effect.map(now, (at): ConsumeResult => {
-      const window = windows.get(options.key);
+  const consume = Effect.fn("Limits.consume")(function* (
+    options: ConsumeOptions
+  ): Effect.fn.Return<ConsumeResult> {
+    const at = yield* now;
+    const window = windows.get(options.key);
 
-      if (window !== undefined && at < window.resetAt) {
-        if (window.count >= options.limit) {
-          return {
-            allowed: false,
-            reason: "rate",
-            remaining: 0,
-            retryAfterSeconds: retryAfterSeconds(at, window.resetAt)
-          };
-        }
-        const count = window.count + 1;
-        if (spend) window.count = count;
-        return { allowed: true, remaining: options.limit - count, retryAfterSeconds: 0 };
+    if (window !== undefined && at < window.resetAt) {
+      if (window.count >= options.limit) {
+        return {
+          allowed: false,
+          reason: "rate",
+          remaining: 0,
+          retryAfterSeconds: retryAfterSeconds(at, window.resetAt)
+        };
       }
+      window.count += 1;
+      return { allowed: true, remaining: options.limit - window.count, retryAfterSeconds: 0 };
+    }
 
-      if (window === undefined && windows.size >= MAX_TRACKED_KEYS) {
-        const earliestReset = pruneExpired(at);
-        if (windows.size >= MAX_TRACKED_KEYS) {
-          return {
-            allowed: false,
-            reason: "capacity",
-            remaining: 0,
-            retryAfterSeconds: retryAfterSeconds(at, earliestReset)
-          };
-        }
+    if (window === undefined && windows.size >= MAX_TRACKED_KEYS) {
+      const earliestReset = pruneExpired(at);
+      if (windows.size >= MAX_TRACKED_KEYS) {
+        return {
+          allowed: false,
+          reason: "capacity",
+          remaining: 0,
+          retryAfterSeconds: retryAfterSeconds(at, earliestReset)
+        };
       }
+    }
 
-      if (spend)
-        windows.set(options.key, { count: 1, resetAt: at + Duration.toMillis(options.window) });
-      return { allowed: true, remaining: options.limit - 1, retryAfterSeconds: 0 };
-    });
+    windows.set(options.key, { count: 1, resetAt: at + Duration.toMillis(options.window) });
+    return { allowed: true, remaining: options.limit - 1, retryAfterSeconds: 0 };
+  });
 
-  const consume = Effect.fn("Limits.consume")((options: ConsumeOptions) => attempt(options, true));
-  const admits = Effect.fn("Limits.admits")((options: ConsumeOptions) => attempt(options, false));
+  // An attempt spent in one window and given back in the next frees a slot in the next, so one
+  // window can count more failures than its limit; any two in a row still count at most twice it.
+  const refund = Effect.fn("Limits.refund")(function* (key: string) {
+    const at = yield* now;
+    const window = windows.get(key);
+    if (window !== undefined && at < window.resetAt && window.count > 0) window.count -= 1;
+  });
 
-  return Limits.of({ consume, admits });
+  return Limits.of({ consume, refund });
 });
 
 export const layer = Layer.effect(Limits, make);
