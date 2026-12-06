@@ -201,6 +201,8 @@ it.layer(layer)("password sign-in", (it) => {
       const html = yield* Effect.promise(() => form.text());
       assert.include(html, 'name="email"');
       assert.include(html, 'type="password"');
+      // Pressed, the button waits for the slow check without sending the form twice.
+      assert.include(html, 'data-pending="Signing in…"');
 
       // A wrong password and an unknown email get the same answer, and no cookie.
       const wrongPassword = yield* post("/sign-in", { email, password: "not the password" });

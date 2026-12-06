@@ -659,7 +659,12 @@ const page = (email: string, refused?: { readonly message: string; readonly stat
       control: (aria) =>
         secretInput(aria, { name: "password", required: true, autocomplete: "current-password" })
     })}</div></form>${refused === undefined ? "" : refusalNotice(refused.message)}`,
-    actions: button("Sign in", { kind: "primary", block: true, form: "sign-in" })
+    actions: button("Sign in", {
+      kind: "primary",
+      block: true,
+      form: "sign-in",
+      pendingLabel: "Signing in…"
+    })
   });
 
 /** `POST /sign-in`: the session's cookies and back to where the person was going. */
