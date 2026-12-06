@@ -4,12 +4,17 @@
   "private": true,
   "license": "UNLICENSED",
   "type": "module",
-  "description": "Clerk browser sessions, user-owned machine tokens and agent connections, client metadata documents, consent and Patchy's authorization server, bearer authentication, beta links, auth pages, migrations, and the development seed.",
+  "description": "Browser sessions (Clerk's on Patchy Cloud, a self-hosted instance's own email and password sign-in on better-auth), user-owned machine tokens and agent connections, client metadata documents, consent and Patchy's authorization server, bearer authentication, beta links, auth pages, migrations, and the development seed.",
   "exports": {
     ".": {
       "development": "./src/index.ts",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./password-sign-in": {
+      "development": "./src/PasswordSignIn.ts",
+      "types": "./dist/PasswordSignIn.d.ts",
+      "import": "./dist/PasswordSignIn.js"
     },
     "./seed": {
       "development": "./src/seed.ts",
@@ -37,6 +42,7 @@
     "@patchy/core": "workspace:*",
     "@patchy/limits": "workspace:*",
     "@patchy/sql": "workspace:*",
+    "better-auth": "1.7.29",
     "effect": "catalog:"
   },
   "devDependencies": {
