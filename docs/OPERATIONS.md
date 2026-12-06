@@ -2348,9 +2348,11 @@ have), and the person as its first admin. A failure midway keeps none of them, a
 the link still works. Then they are signed in and land on Home.
 
 Afterwards `/setup` says the company is set up and offers sign-in. Nothing makes
-another company: `Companies.create` refuses once one exists, deciding under a table
-lock, so two setups at once make one, and create-or-join refuses anyone signed in
-without a company. Nobody is asked to accept Patchy Cloud's terms, which are the
+another company: `Companies.create` refuses once one exists, deciding in a
+`READ COMMITTED` transaction that locks the companies table before it reads or
+writes anything, so two setups at once make one, whatever isolation Postgres
+defaults to; Patchy Cloud never takes that lock. Create-or-join refuses anyone
+signed in without a company. Nobody is asked to accept Patchy Cloud's terms, which are the
 terms of the service Patchy runs, and no acceptance is recorded, at setup or later.
 
 ### Starting

@@ -41,7 +41,6 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as UrlParams from "effect/http/UrlParams";
-import * as SqlClient from "effect/sql/SqlClient";
 import { capBody } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { doorResponse, RequireSession, Session, unavailableDoor, withCookies } from "@patchy/auth";
@@ -227,7 +226,6 @@ export const make = Effect.gen(function* () {
   const session = yield* Session.Session;
   const passwords = yield* PasswordSignIn.PasswordSignIn;
   const signInPages = yield* Session.Pages;
-  const sql = yield* SqlClient.SqlClient;
   const cryptography = yield* Cryptography.Cryptography;
   const limits = yield* Limits.Limits;
   const deployment = yield* DeploymentConfig.load;
@@ -368,7 +366,8 @@ export const make = Effect.gen(function* () {
     if (nameRefused !== undefined)
       return form(entered, { field: "name", message: nameRefused, status: 422 });
     const password = Redacted.make(value("password"));
-    const made = sql.withTransaction(
+    // The account joins the transaction that may make the company, under its lock from the start.
+    const made = companies.withOneCompanyLock(
       Effect.gen(function* () {
         const { userId } = yield* passwords.createAccount({
           email: entered.email,
