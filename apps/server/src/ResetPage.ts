@@ -184,7 +184,7 @@ export const make = Effect.gen(function* () {
     return `${endsAt}.${opened.userId}.${Buffer.from(mac).toString("base64url")}`;
   });
 
-  /** What a form shown with `ticket` carries to name it: its SHA-256, which resets nothing alone. */
+  /** What a form shown with `ticket` carries to name it: its SHA-256, resetting nothing alone. */
   const digestOf = (ticket: Ticket) => cryptography.sha256(ticket.value);
 
   /** The request's ticket, when its cookie has a ticket's shape, whether or not it holds. */
@@ -229,7 +229,7 @@ export const make = Effect.gen(function* () {
     secure: new URL(session.publicBaseUrl).protocol === "https:"
   } as const;
 
-  /** A response that also ends the ticket, once the link is used. */
+  /** A response that also ends the ticket: once the link is used, and when a token is refused. */
   const spent = HttpServerResponse.expireCookieUnsafe(TICKET_COOKIE, cookieOptions);
 
   /**
