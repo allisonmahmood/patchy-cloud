@@ -125,8 +125,8 @@ function connectionString(
 /**
  * Makes the logins with `self-hosted/roles.sql`, as docs/OPERATIONS.md has a person run it, signed
  * in as an operator with CREATEROLE and CREATEDB, the least the file asks: its statements, each
- * ending with a semicolon at the end of a line, on one session, with `:'name'` filled in as psql
- * would.
+ * ending with a semicolon at the end of a line, on one session. Then that operator gives each
+ * login the test password, where a person uses psql's `\password`.
  */
 async function makeLogins(port: number, adminUrl: string): Promise<void> {
   const operator = "patchy_test_operator";
@@ -135,8 +135,11 @@ async function makeLogins(port: number, adminUrl: string): Promise<void> {
     .filter((line) => !line.startsWith("--"))
     .join("\n")
     .split(/;[ \t]*(?:\n|$)/)
-    .map((statement) => statement.trim().replace(/:'(\w+)_password'/g, () => `'${LOGIN_PASSWORD}'`))
+    .map((statement) => statement.trim())
     .filter((statement) => statement !== "");
+  const passwords = ["patchy_platform", "patchy_provisioning", "patchy_data"].map(
+    (login) => `ALTER ROLE ${login} PASSWORD '${LOGIN_PASSWORD}'`
+  );
   const run = (url: string, all: ReadonlyArray<string>) =>
     Effect.runPromise(
       Effect.scoped(
@@ -149,7 +152,10 @@ async function makeLogins(port: number, adminUrl: string): Promise<void> {
   await run(adminUrl, [
     `CREATE ROLE ${operator} LOGIN CREATEROLE CREATEDB PASSWORD '${LOGIN_PASSWORD}'`
   ]);
-  await run(connectionString(port, "postgres", operator, LOGIN_PASSWORD), statements);
+  await run(connectionString(port, "postgres", operator, LOGIN_PASSWORD), [
+    ...statements,
+    ...passwords
+  ]);
 }
 
 async function availablePort(): Promise<number> {
