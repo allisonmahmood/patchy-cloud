@@ -46,8 +46,8 @@ The server runs on the Bun the root package.json pins ("bun": "runtime:<version>
 Host: bun dist/start.js (default, user bun, uid 1000). Exec: bun dist/exec.js.
 Fleet operations, such as a deploy's promote: bun dist/fleet.js.
 --target self-hosted builds a self-hosted instance's image instead: the same runtime with
-bun dist/selfhost.js as its command and its build revision in PATCHY_DEPLOYMENT_REVISION,
-never with the display font, and with patch files under the data directory it picks.
+bun dist/selfhost.js as its command (bun dist/selfhost-roles.js is the compose file's roles
+service) and its build revision in PATCHY_DEPLOYMENT_REVISION, never with the display font, and with patch files under the data directory it picks.
 PATCHY_RECEIVER_KEY, the project key of Patchy's analytics, and PATCHY_RECEIVER_HOST, its
 address (default https://us.i.posthog.com, with no credentials, query or fragment), go into a
 self-hosted image for its heartbeat and its requests and feedback; built without the key, it
@@ -215,7 +215,13 @@ async function stageRuntime(destination) {
   }
   await normalize(destination);
 
-  for (const file of ["dist/start.js", "dist/selfhost.js", "dist/exec.js", "dist/fleet.js"])
+  for (const file of [
+    "dist/start.js",
+    "dist/selfhost.js",
+    "dist/selfhost-roles.js",
+    "dist/exec.js",
+    "dist/fleet.js"
+  ])
     await access(path.join(app, file));
   const executionRoot = path.join(app, "node_modules/@patchy/execution");
   const execution = createRequire(await realpath(path.join(executionRoot, "package.json")));
