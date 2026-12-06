@@ -16,6 +16,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -23,7 +24,7 @@ import { TestClock, TestConsole } from "effect/testing";
 import { inject } from "vitest";
 import { MachineTokens, Session } from "@patchy/auth";
 import { clientDocumentFixtures, layerClientDocumentNetwork } from "@patchy/auth/testing";
-import { InviteMail, Users } from "@patchy/companies";
+import { InviteMail, ResetLinks, Users } from "@patchy/companies";
 import { Deployment, NodeCryptography } from "@patchy/core";
 import { ImapNetwork, ModelsSource } from "@patchy/integrations";
 import * as Testing from "@patchy/sql/testing";
@@ -292,13 +293,24 @@ const resetRow = (userId: string) =>
     return row;
   });
 
-/** What `userId`'s Make reset link form carries on People: the link its row was drawn with. */
-const shownOn = (people: string, userId: string) => {
+/**
+ * What `userId`'s Make reset link form, or with `revoke` their Revoke reset link form, carries on
+ * People: the link its row was drawn with.
+ */
+const shownOn = (people: string, userId: string, revoke = false) => {
   const form = new RegExp(
-    `action="/settings/people/users/${userId}/reset-links">([\\s\\S]*?)</form>`
+    `action="/settings/people/users/${userId}/reset-links${revoke ? "/revoke" : ""}">([\\s\\S]*?)</form>`
   ).exec(people)?.[1];
   return /name="shown" value="([^"]*)"/.exec(form ?? "")?.[1];
 };
+
+/** Revoke reset link pressed on `userId`'s menu, with the link its row showed. */
+const revokeReset = (cookie: string, userId: string, shown?: string) =>
+  post(
+    `/settings/people/users/${userId}/reset-links/revoke`,
+    { ...(shown === undefined ? {} : { shown }), show: "all", q: "" },
+    cookie
+  );
 
 /** The ticket opening a reset link exchanges its token for, as a `Cookie` header. */
 const ticket = (path: string) =>
@@ -622,11 +634,9 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         assert.include(listed.body, `action="/settings/people/users/${bo.id}/reset-links/revoke"`);
         assert.include(listed.body, ">Revoke reset link</button>");
         assert.strictEqual(shownOn(listed.body, bo.id), String(row?.expires));
-        const revoked = yield* post(
-          `/settings/people/users/${bo.id}/reset-links/revoke`,
-          { show: "all", q: "" },
-          cookie
-        );
+        const shown = shownOn(listed.body, bo.id, true);
+        assert.strictEqual(shown, String(row?.expires));
+        const revoked = yield* revokeReset(cookie, bo.id, shown);
         assert.deepStrictEqual([revoked.status, revoked.location], [303, "/settings/people"]);
         const receipt = yield* load("/settings/people", `${cookie}; ${revoked.cookie}`);
         assert.include(receipt.body, "Revoked the reset link for Bo Diddley");
@@ -634,11 +644,7 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         assert.isUndefined(yield* resetRow(bo.id));
         deadPage(yield* follow(path));
         // Revoked again, there's nothing out.
-        const again = yield* post(
-          `/settings/people/users/${bo.id}/reset-links/revoke`,
-          { show: "all", q: "" },
-          cookie
-        );
+        const again = yield* revokeReset(cookie, bo.id, shown);
         const none = yield* load("/settings/people", `${cookie}; ${again.cookie}`);
         assert.include(none.body, "Bo Diddley has no reset link out");
       }),
@@ -682,6 +688,46 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         }
         assert.strictEqual((yield* resetRow(id))?.hash, sha256(second.token));
         yield* ticket(second.path);
+      }),
+    timeout
+  );
+
+  it.effect(
+    "acts on the link its row showed: Make waiting on reset-password's link, Revoke after it",
+    () =>
+      Effect.gen(function* () {
+        const cookie = yield* admin;
+        const resets = yield* ResetLinks.ResetLinks;
+        const sky = yield* person("sky@example.com", "Sky");
+        const tokenOf = (made: ResetLinks.Made) => {
+          const token = new URL(Redacted.value(made.link)).searchParams.get("token") ?? "";
+          tokens.push(token);
+          return token;
+        };
+        // The command makes a link while Make, from a row that showed none, waits for the person.
+        const printed = yield* hold(resets.createFor("sky@example.com"));
+        const made = yield* sentWhileHeld(makeReset(cookie, sky.id), printed.release);
+        assert.deepStrictEqual(
+          [made.answer.status, made.answer.location],
+          [303, "/settings/people"]
+        );
+        assert.strictEqual((yield* resetRow(sky.id))?.hash, sha256(tokenOf(printed.value)));
+        // Revoke from a row drawn before the command made another leaves the newer one working.
+        const shown = shownOn((yield* load("/settings/people", cookie)).body, sky.id, true);
+        assert.strictEqual(shown, String((yield* resetRow(sky.id))?.expires));
+        const newer = tokenOf(yield* resets.createFor("sky@example.com"));
+        const stale = yield* revokeReset(cookie, sky.id, shown);
+        assert.deepStrictEqual([stale.status, stale.location], [303, "/settings/people"]);
+        const receipt = yield* load("/settings/people", `${cookie}; ${stale.cookie}`);
+        assert.include(receipt.body, "A new reset link was already made for Sky");
+        assert.strictEqual((yield* resetRow(sky.id))?.hash, sha256(newer));
+        // A form without the link its row showed revokes nothing.
+        for (const form of [undefined, "soon"]) {
+          const refused = yield* revokeReset(cookie, sky.id, form);
+          assert.strictEqual(refused.status, 400);
+          assert.include(refused.body, "Choose Revoke reset link from the list again.");
+        }
+        assert.strictEqual((yield* resetRow(sky.id))?.hash, sha256(newer));
       }),
     timeout
   );
