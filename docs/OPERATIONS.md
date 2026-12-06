@@ -2285,7 +2285,10 @@ deactivating a person deletes all of theirs. A deactivated person's right passwo
 makes no session and answers that their account is deactivated: the session
 better-auth makes is checked under the person's row lock, the one deactivation holds
 while it deletes their sessions, and deleted if they are deactivated, whichever
-commits first. A wrong email and a wrong password get the same answer; past
+commits first. It is checked under the password's row lock too, the one a
+[change or a reset](#passwords) holds while it replaces the password and deletes
+sessions, and deleted, the sign-in refused as a wrong password, if the password
+better-auth checked was replaced since. A wrong email and a wrong password get the same answer; past
 `auth.signIn.failures.perAccount` failures for an email or
 `auth.signIn.failures.perAddress` from an address in 15 minutes
 ([limits](limits.md)), sign-in is refused before the password is checked, answering
