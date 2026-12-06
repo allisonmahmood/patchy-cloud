@@ -564,9 +564,9 @@ const api = Layer.mergeAll(HttpApiBuilder.layer(PatchyApi), ApiGuard.notFound).p
  * edge, so an event names the method the client sent; the trusted-proxy walk,
  * so everything after it keys on the client's address rather than the proxy's;
  * the serving headers, so a refusal is covered as well as a page; first-run
- * setup's gate, which before an instance's one company exists sends its pages
- * to `/setup` and is nothing elsewhere; the API guard; then the moved pages'
- * rewrite, which hands an old POST to the router under its new URL. One
+ * setup's gate, which before an instance's one company exists lets through only
+ * setup and what is public, and is nothing elsewhere; the API guard; then the
+ * moved pages' rewrite, which hands an old POST to the router under its new URL. One
  * global middleware rather than six, so the order is written down instead of
  * left to how layers build.
  */
