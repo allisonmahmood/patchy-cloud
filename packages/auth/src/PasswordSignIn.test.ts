@@ -263,6 +263,41 @@ it.layer(layer)("password sign-in", (it) => {
     })
   );
 
+  it.effect("holds the limit when attempts overlap, and right passwords spend nothing", () =>
+    Effect.gen(function* () {
+      const passwords = yield* PasswordSignIn.PasswordSignIn;
+      const email = "overlapped@example.com";
+      yield* admin(email, "acme-overlap");
+      // Each from an address of its own, so only the email's count can stop them.
+      const attempt = (guess: string, address: number) =>
+        passwords.signIn({
+          email,
+          password: Redacted.make(guess),
+          address: `198.51.100.${address}`
+        });
+      for (let guess = 1; guess <= 4; guess += 1)
+        assert.strictEqual(
+          (yield* Effect.flip(attempt("wrong", 20 + guess)))._tag,
+          "SignInRefused"
+        );
+      // Right passwords give their attempts back: one wrong one is still left.
+      yield* attempt(password, 25);
+      yield* attempt(password, 26);
+      const overlapping = yield* Effect.all(
+        Array.from({ length: 5 }, (_, index) => Effect.flip(attempt("wrong", 30 + index))),
+        { concurrency: "unbounded" }
+      );
+      assert.deepStrictEqual(overlapping.map((refused) => refused._tag).sort(), [
+        "SignInLimited",
+        "SignInLimited",
+        "SignInLimited",
+        "SignInLimited",
+        "SignInRefused"
+      ]);
+      assert.strictEqual((yield* Effect.flip(attempt(password, 40)))._tag, "SignInLimited");
+    })
+  );
+
   it.effect("refuses an email past its wrong passwords, the right one too, until they lapse", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

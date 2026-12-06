@@ -13,7 +13,8 @@
  *   and signs people in, and the `/sign-in` page as the session's pages. Accounts come only from
  *   setup and invite links; nothing here offers one.
  * - Wrong passwords are limited by Patchy, per email and per address, since calling better-auth's
- *   API goes around its own HTTP limiter.
+ *   API goes around its own HTTP limiter. Each attempt is counted before it is checked and given
+ *   back unless its email and password didn't match, so overlapping attempts can't pass a limit.
  * - The session secret signs the session cookie: `PATCHY_SESSION_SECRET`, which the self-hosted
  *   settings make and keep. Cookies are `HttpOnly`, `SameSite=Lax` and `Secure` on HTTPS only.
  */
@@ -385,13 +386,19 @@ export const make = Effect.gen(function* () {
         limit: deployment.get("auth.signIn.failures.perAddress")
       }
     ] as const;
+    // Spent from both counts before anything is checked, so overlapping attempts can't pass a
+    // limit together; given back unless the email and password didn't match.
+    const spent: Array<string> = [];
+    const giveBack = Effect.suspend(() =>
+      Effect.forEach(spent, (key) => limits.refund(key), { discard: true })
+    );
     for (const { limitId, key, limit } of counted) {
-      const admitted = yield* limits.admits({ key, limit, window: failureWindow });
-      if (!admitted.allowed)
-        return yield* new SignInLimited({
-          limitId,
-          retryAfterSeconds: admitted.retryAfterSeconds
-        });
+      const taken = yield* limits.consume({ key, limit, window: failureWindow });
+      if (!taken.allowed) {
+        yield* giveBack;
+        return yield* new SignInLimited({ limitId, retryAfterSeconds: taken.retryAfterSeconds });
+      }
+      spent.push(key);
     }
     const signedIn = yield* Effect.tryPromise({
       try: () =>
@@ -405,15 +412,8 @@ export const make = Effect.gen(function* () {
           ? new SignInRefused()
           : new PasswordSignInFailed({ operation: "sign-in", cause })
     }).pipe(
-      Effect.tapError((error) =>
-        error._tag === "SignInRefused"
-          ? Effect.forEach(
-              counted,
-              ({ key, limit }) => limits.consume({ key, limit, window: failureWindow }),
-              { discard: true }
-            )
-          : Effect.void
-      )
+      Effect.tap(() => giveBack),
+      Effect.tapError((error) => (error._tag === "SignInRefused" ? Effect.void : giveBack))
     );
     return signedIn.headers.getSetCookie();
   });

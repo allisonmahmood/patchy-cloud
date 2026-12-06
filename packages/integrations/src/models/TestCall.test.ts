@@ -637,7 +637,7 @@ it.layer(
                       retryAfterSeconds: 3
                     })
                   : limits.consume(options),
-              admits: limits.admits
+              refund: limits.refund
             })
           )
         );
