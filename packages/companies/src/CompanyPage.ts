@@ -405,7 +405,8 @@ const guestRemoval = (viewer: Viewer, guest: Guest) => {
 /**
  * `/settings/people`, People: everyone in the company, its open invitations and its guests,
  * narrowed by a segmented filter and a search. Admins invite from the header and manage each row
- * from its menu; members read the same list.
+ * from its menu; members read the same list. Where the instance holds one company
+ * (`Companies.ManyCompanies`), the header names it and there are no guests, nor their filter.
  */
 const render = Effect.fn("CompanyPage.render")(function* (
   viewer: Viewer,
@@ -414,7 +415,8 @@ const render = Effect.fn("CompanyPage.render")(function* (
   const companies = yield* Companies.Companies;
   const users = yield* (yield* Users.Users).list(viewer.company.id);
   const invites = yield* companies.listInvites(viewer.company.id);
-  const companyGuests = yield* Guests;
+  const many = yield* Companies.ManyCompanies;
+  const companyGuests = many ? yield* Guests : undefined;
   const guests =
     companyGuests === undefined ? [] : yield* companyGuests.list(viewer.company.id, viewer.user.id);
   const ownedPatches = yield* OwnedPatches;
@@ -424,7 +426,9 @@ const render = Effect.fn("CompanyPage.render")(function* (
       : yield* ownedPatches({ companyId: viewer.company.id, userId: viewer.user.id });
   const now = yield* Clock.currentTimeMillis;
   const admin = viewer.role === "admin";
-  const { show, query } = view.filter ?? { show: "all", query: "" };
+  const filtered = view.filter ?? { show: "all", query: "" };
+  const { query } = filtered;
+  const show: Show = !many && filtered.show === "guests" ? "all" : filtered.show;
 
   const byName = (a: Users.User, b: Users.User) =>
     a.name.localeCompare(b.name) || a.email.localeCompare(b.email);
@@ -670,11 +674,12 @@ const render = Effect.fn("CompanyPage.render")(function* (
           : { title: "No one is deactivated" }
   );
 
-  // Deactivated appears once someone is.
+  // Deactivated appears once someone is; Guests only where there are other companies.
   const filter = segmented({
     label: "Show",
     current: showLabels[show],
     items: shows
+      .filter((tab) => tab !== "guests" || many)
       .filter((tab) => tab !== "deactivated" || deactivated.length > 0 || tab === show)
       .map((tab) => ({
         label: showLabels[tab],
@@ -706,6 +711,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
     ...indexPage({
       title: "People",
       meta: [
+        ...(many ? [] : [escapeHtml(viewer.company.name)]),
         plural(active.length, "person", "people"),
         plural(admins.length, "admin", "admins"),
         ...(admin
