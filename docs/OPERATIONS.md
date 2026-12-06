@@ -2229,6 +2229,8 @@ to start, naming the setting.
 | `PATCHY_COMPANY_DB_ADMIN_URL`, `PATCHY_COMPANY_DB_URL` | `DATABASE_URL`, its own login, until [#1746](https://github.com/allisonmahmood/patchy-cloud/issues/1746) makes the roles  |
 | `PATCHY_LIMITS_JSON`                                   | the worker limits the container's memory limit gives, with the setting's own entries over them                            |
 | `PATCHY_DEPLOYMENT_REVISION`                           | the build revision, which the image carries and `/healthz/deep` reports                                                   |
+| `PATCHY_INSTALL_ID`                                    | a random UUID made on first start and kept in `install-id`, beside `secrets/`: [the heartbeat](#the-heartbeat)'s sender   |
+| `PATCHY_POSTHOG_API_KEY`, `PATCHY_POSTHOG_HOST`        | under `PATCHY_TELEMETRY=full` only, the receiver's key and address the image carries ([the heartbeat](#the-heartbeat))    |
 
 The secrets directory is mode 0700 and each file 0600. A secret is written once:
 whole and synced under a temporary name, then linked to its own name, which never
@@ -2314,6 +2316,65 @@ at the registry's smallest per-process RSS limit, 256 MiB. Below that no worker
 limits fit, so the workers get the 768 MiB ones (two processes in 256 MiB) and
 start-up logs one line saying the limit is below what Patchy supports.
 
+### The heartbeat
+
+Nothing connects a self-hosted instance to Patchy, so once a day at most it tells Patchy that it
+exists and roughly how much it is used, and nothing about who uses it
+(`apps/server/src/Heartbeat.ts`). It is one PostHog event, `instance.heartbeat`, posted to PostHog's
+single-event capture, `<host>/i/v0/e/`, at the receiver the image was built with
+([the image](#the-image)). Its sender, the event's `distinct_id`, is the instance's install id: a
+random UUID made on first start and kept in `install-id` in the data directory, beside `secrets/`.
+It is no secret, and losing it only counts the instance as a new one. Its fields are these, and no
+others:
+
+| Field              | What it holds                                                                                                                                                                                                                                 |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `release`          | the release the instance runs, as `/api/release` reports it, such as `0.51.0`                                                                                                                                                                 |
+| `people`           | the people who can sign in: every user not deactivated                                                                                                                                                                                        |
+| `patches`          | live patches, neither retired nor deleted, by the tier of the version each serves: `{"tier1": 3, "tier2": 1}`, with `tier1` and `tier2` always there                                                                                          |
+| `agentConnections` | agent connections not revoked, of people not deactivated                                                                                                                                                                                      |
+| `integrations`     | connected integrations by kind, such as `{"postgres": 1, "attio": 1}`; a kind with none is left out                                                                                                                                           |
+| `invocations`      | the handler calls pages and agents started in the 24 hours before, by kind, `query`, `mutation` and `action`, each as its order of magnitude: `0`, `1-9`, `10-99` and so on up to `1000000+`. A handler's own calls of another aren't counted |
+
+Beside them go PostHog's own properties: `$process_person_profile: false`, so the install gets no
+person profile; `$geoip_disable: true`, so no location is looked up; and `$ip: "0.0.0.0"` in place
+of the address the request came from, which PostHog would otherwise keep. It carries no name, email,
+address, host name or company name, no id of a person, a patch or the company, and nothing from a
+patch's content. Set the project that receives it to discard client IP data as well (PostHog's
+Settings › Project › IP data capture), since a request's address reaches PostHog whatever the event
+says.
+
+The server checks every hour from when it starts, as its sweeps do. A heartbeat is due when none was
+accepted in the 24 hours before. The receiver accepts it by answering 2xx within five seconds; the
+time is then kept in `heartbeat-sent` in the data directory, so a restart sends nothing new, and the
+container's log gets `Patchy accepted the daily heartbeat:` and the fields it sent. Not accepted,
+because there is no way out, the receiver is down or the five seconds ran out, it goes again at the
+next hour's check. An answer lost after the receiver took the event means it is sent once more. The
+counts are one statement over the platform database: the runtime log's top-level rows of the day
+before, through its index on company and start, and the query rollups' runs, which that index
+doesn't cover, so that one table is read whole, once a day.
+
+| Setting            | What it does                                                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `PATCHY_TELEMETRY` | `on` by default; `off` sends no heartbeat; `full` is for Patchy's own test instances, below. Any other value stops the start, naming the setting |
+| `DO_NOT_TRACK`     | set to anything but empty, `0` or `false`, sends no heartbeat, whatever `PATCHY_TELEMETRY` says                                                  |
+
+The compose file passes both through when `.env` or the shell sets them. Start-up logs one line
+saying which state the instance is in: on, full, or off and what turned it off, `DO_NOT_TRACK`,
+`PATCHY_TELEMETRY=off` or an image built without a receiver key, which sends nothing at all; on and
+full say how to turn it off. Under `full`, `PATCHY_POSTHOG_API_KEY` and `PATCHY_POSTHOG_HOST` default
+to the receiver's, so the instance reports to it as Patchy Cloud reports to its PostHog: every
+[wide event](#wide-events) and [business event](#business-events), with the ids of the person and
+the company. Settings of its own for those two win. Under every setting, wide events go to the
+container's log as before.
+
+The switches stop the heartbeat, not the way it is sent: `Receiver.send`
+(`packages/analytics/src/Receiver.ts`) sends one event with exactly the fields it is given, under
+the install id, and answers whether the receiver accepted it within five seconds. It never goes
+through the analytics client Patchy Cloud's events use, which names the person and the company.
+Tests point it at the recording receiver in `@patchy/analytics/testing`, a loopback PostHog that
+keeps every event it is sent; nothing ever sends to a real project from a test.
+
 ### The image
 
 `node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:local`
@@ -2331,3 +2392,11 @@ worker limits that follow it with a `PATCHY_LIMITS_JSON` entry over them, and th
 server exiting against Postgres 16 with the message naming the minimum. Each run
 uses compose projects of its own and removes only those. `PATCHY_IMAGE` names the
 image the compose file runs.
+
+Two build inputs give the image [the heartbeat](#the-heartbeat)'s receiver, read from the build's
+environment: `PATCHY_RECEIVER_KEY`, the project key of Patchy's PostHog, and `PATCHY_RECEIVER_HOST`,
+its address, `https://us.i.posthog.com` unless set. The image carries them in its environment under
+the same names, so `docker inspect` shows them: a PostHog project key is the public kind, which
+sends events and reads none. Its value is never committed to this repository. Built without the key, the image sends Patchy nothing,
+and both the build and every start say so; an address without a key stops the build. A hosted build
+never reads either: they change nothing in Patchy Cloud's image.
