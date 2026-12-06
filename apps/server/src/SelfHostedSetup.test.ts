@@ -341,6 +341,10 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
             // A code that is empty, or empty before another, is a code all the same.
             send("/setup?code=", holding("patchy_setup")),
             send("/setup?code=&code=a-code", holding("patchy_setup")),
+            // After a second `?` the name is `?token`, to the gate as to the page.
+            send(`/invite??token=${token}`, holding("patchy_invite")),
+            send(`/reset??token=${token}`, holding("patchy_reset")),
+            send("/setup??code=a-code", holding("patchy_setup")),
             // Another link's secret opens nothing here, so the gate answers.
             send("/invite?code=a-code"),
             send("/reset?code=a-code"),
@@ -372,11 +376,21 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
           [303, "/setup?unavailable", ["patchy_setup="]],
           [503, null, []],
           [503, null, []],
+          [503, null, []],
+          [503, null, []],
+          [503, null, []],
           [503, null, []]
         ]
       );
       const [, setup, , release, door] = answers;
       assert.include(setup?.body, "Patchy is unavailable");
+      // Each page's 503 is the gate's own, under its referrer policy, not a link page's.
+      const gates = answers.filter(
+        ({ status }, index) => status === 503 && ![2, 3, 4].includes(index)
+      );
+      assert.lengthOf(gates, 11);
+      for (const answer of gates) assert.strictEqual(answer.referrerPolicy, setup?.referrerPolicy);
+      assert.notStrictEqual(setup?.referrerPolicy, answers[5]?.referrerPolicy);
       assert.deepStrictEqual(JSON.parse(release?.body ?? ""), {
         ok: false,
         error: "Patchy is unavailable. Try again shortly."
