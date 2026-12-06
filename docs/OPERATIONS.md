@@ -2301,7 +2301,11 @@ container reaches it.
 `postgres` service holds it. `PATCHY_DB_PASSWORD` is the one password the three logins
 share. The server holds all three, so a password each would keep nothing from whoever
 reads its environment; one leaked is all three leaked, and changing it changes all
-three.
+three. The two must differ, or the server holds the superuser's password, and must
+still differ after either is changed. `patchy-passwords` refuses, before it gives any
+login a password, a `PATCHY_DB_PASSWORD` equal to `POSTGRES_PASSWORD` or holding a
+line break, which would split psql's prompts, saying why in the Postgres container's
+log; that ends the first start part-way, as below.
 
 `PATCHY_DB_PASSWORD` travels from `.env` into the environments of the `postgres` and
 `patchy` containers, where anyone who can run `docker inspect` sees it, as they see
@@ -2351,7 +2355,8 @@ postgres=# \password patchy_data
 Then write it into `.env` as `PATCHY_DB_PASSWORD` and run `docker compose up -d`,
 which starts both services again with it. In between, the running server keeps the
 connections it has and is refused new ones. The superuser's changes the same way, with
-`\password postgres`, then `POSTGRES_PASSWORD` in `.env`.
+`\password postgres`, then `POSTGRES_PASSWORD` in `.env`. Only the first start checks
+that the two differ: a new value for either must differ from the other.
 
 **A Postgres of your own** gets the logins from `self-hosted/roles.sql`. None of the
 steps below puts a password in a command's arguments, a shell history, or a statement

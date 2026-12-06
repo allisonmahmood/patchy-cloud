@@ -182,8 +182,9 @@ and start-up says to begin from a new volume.
 
 The bundled logins share one generated password, and the superuser has another. The
 server holds all three logins, so a password each keeps nothing from whoever has one;
-the superuser's is separate so the server never holds it. The login names are fixed,
-so a Postgres cluster holds one self-hosted Patchy.
+the superuser's is separate so the server never holds it, and the first start refuses
+the two alike. The login names are fixed, so a Postgres cluster holds one self-hosted
+Patchy.
 
 A person's own Postgres gets the same logins from `self-hosted/roles.sql`, run once by a
 superuser or by a login with `CREATEROLE` and `CREATEDB`, which sets

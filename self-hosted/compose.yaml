@@ -126,6 +126,16 @@ configs:
   # scripts/selfHostedCompose.test.ts runs it. Compose reads `$$` as `$`.
   patchy-passwords:
     content: |
+      # Refused before any login has a password: the server would hold the superuser's password,
+      # or psql would read a line break as the end of one.
+      if [ "$$PATCHY_DB_PASSWORD" = "$$POSTGRES_PASSWORD" ]; then
+        echo "patchy-passwords: PATCHY_DB_PASSWORD is the same as POSTGRES_PASSWORD, which would give Patchy's server the superuser's password. Write a different generated value for each into .env, then start again from new volumes: docker compose down --volumes removes this install's, which nothing has used yet." >&2
+        exit 1
+      fi
+      if [[ $$PATCHY_DB_PASSWORD == *$$'\n'* ]]; then
+        echo "patchy-passwords: PATCHY_DB_PASSWORD holds a line break, which psql would read as the end of the password. Write a generated value without one into .env, then start again from new volumes: docker compose down --volumes removes this install's, which nothing has used yet." >&2
+        exit 1
+      fi
       # The platform login's password comes last: a first start cut off before it leaves the
       # server's own login refused, never an instance that starts and fails its first publish.
       for login in patchy_provisioning patchy_data patchy_platform; do
