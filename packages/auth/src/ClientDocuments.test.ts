@@ -110,7 +110,10 @@ describe("accepting a document", () => {
         new URL("../../../scripts/self-hosted-journey-client.json", import.meta.url),
         "utf8"
       );
-      const url: string = JSON.parse(body).client_id;
+      // The address the journey names, written here on its own: the document must sit at it.
+      const url =
+        "https://raw.githubusercontent.com/allisonmahmood/patchy-cloud/main/scripts/self-hosted-journey-client.json";
+      assert.strictEqual(JSON.parse(body).client_id, url);
       const host = yield* clientDocumentHost(
         serveDocuments([
           {
