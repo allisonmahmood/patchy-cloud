@@ -750,6 +750,24 @@ it.layer(services)("company page and actions", (it) => {
     })
   );
 
+  it.effect("offers no reset links or password change where Clerk signs people in", () =>
+    Effect.gen(function* () {
+      const owner = yield* createCompany("company-clerk-passwords");
+      const member = yield* addUser(owner, "kept");
+      const people = yield* send("/settings/people", { headers: { cookie: cookie(owner.user) } });
+      const html = yield* Effect.promise(() => people.text());
+      assert.notMatch(html, /reset link/i);
+      assert.notInclude(html, "Change password");
+      // Their routes don't exist: the server's catch-all answers them as any unknown address.
+      for (const path of ["reset-links", "reset-links/revoke"]) {
+        const refused = yield* Effect.flip(
+          send(`/settings/people/users/${member.id}/${path}`, post(owner.user, { shown: "" }))
+        );
+        assert.include(String(refused), "RouteNotFound", path);
+      }
+    })
+  );
+
   it.effect("adds a Patches column when the server supplies owned patch counts", () =>
     Effect.gen(function* () {
       const owner = yield* createCompany("company-owned");
