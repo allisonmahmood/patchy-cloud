@@ -842,9 +842,10 @@ export const feedbackSwitchOn = Layer.succeed(
 );
 
 /** How every requests-and-feedback route answers where they are turned off, said on each. */
-const notTakenSelfHosted =
-  " An instance with requests and feedback turned off, as a self-hosted one may be, reaches " +
-  "nobody on Patchy's team: this route answers 404 with a sentence saying so and stores nothing.";
+const turnedOff =
+  " An instance with requests and feedback turned off reaches nobody on Patchy's team: once the " +
+  "token is checked, this route answers 404 with a sentence saying so, before reading anything " +
+  "of the request, and stores nothing.";
 
 export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: true })
   .add(
@@ -874,7 +875,7 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "over every surface, per host replica; past it, 429 `rate_limited` with " +
           "`retryAfterSeconds`. After a lost reply, read the list before sending again. The " +
           "JSON body is limited to 64 KiB." +
-          notTakenSelfHosted
+          turnedOff
       )
     ),
     HttpApiEndpoint.put("linkRequest", "/requests/:id/link", {
@@ -900,7 +901,7 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "itself, another company's, feedback or none answers 422 `invalid_link`. Links don't " +
           "chain: linking to a company request passes on no status. Spends no sends. The JSON " +
           "body is limited to 64 KiB." +
-          notTakenSelfHosted
+          turnedOff
       )
     ),
     HttpApiEndpoint.delete("unlinkRequest", "/requests/:id/link", {
@@ -912,7 +913,7 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
         "Clear the link of one of the token's person's own requests, and its reason. A request " +
           "with no link answers the same. Not the person's own request answers 404 `not_found`. " +
           "Spends no sends." +
-          notTakenSelfHosted
+          turnedOff
       )
     ),
     HttpApiEndpoint.post("sendFeedback", "/feedback", {
@@ -926,7 +927,7 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "header are recorded as filing a request records them. Answers 201 with its `id`. " +
           "The credential check, bounds, `feedback.sends.perMinute` and the 64 KiB body limit " +
           "are filing's." +
-          notTakenSelfHosted
+          turnedOff
       )
     ),
     HttpApiEndpoint.get("listSubmissions", "/submissions", {
@@ -945,7 +946,7 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "dashboard; a request adds its `title`, `status` and `link`, the target as a match " +
           "shows it or null. Never a feedback note or any `why`. Responses are private, " +
           "no-store." +
-          notTakenSelfHosted
+          turnedOff
       )
     ),
     HttpApiEndpoint.delete("withdraw", "/submissions/:id", {
@@ -958,7 +959,7 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "other requests had to it are cleared with their reasons. Nothing else is deleted. " +
           "The way out when something sensitive slipped through. Not the person's own answers " +
           "404 `not_found`. Spends no sends." +
-          notTakenSelfHosted
+          turnedOff
       )
     )
   )
@@ -973,7 +974,7 @@ export class SdkGroup extends HttpApiGroup.make("sdk", { topLevel: true })
       describe(
         "The current tooling release, manifest and wire versions, and the builder toolchain's tested " +
           "versions and accepted ranges. `feedback` says whether the instance takes requests and " +
-          "feedback: false where they are turned off, as on a self-hosted one they may be, and a CLI command that read it offers no " +
+          "feedback: false where they are turned off, and a CLI command that read it offers no " +
           "`patchy feedback` when it fails. " +
           "Unauthenticated. GET /sdk/patchy-<release>-<digest>.tgz " +
           "serves the exact tarball without authentication with Cache-Control: public, " +

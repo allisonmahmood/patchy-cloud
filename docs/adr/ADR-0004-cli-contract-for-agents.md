@@ -47,8 +47,8 @@ after the error; `--json` carries it as `feedbackHint`. It offers the command an
 doesn't order a call. A transport failure, including a body cut off mid-stream,
 a refusal, a local mistake or a sign-in state carries none, nor does any failure
 of `patchy feedback` itself, nor any failure after the command read the
-instance's release and it said `feedback: false`, as a self-hosted instance's
-does; a release without the field keeps the offer. A command relaying the installed CLI's failure keeps
+instance's release and it said `feedback: false`, as one with requests and
+feedback turned off does; a release without the field keeps the offer. A command relaying the installed CLI's failure keeps
 its hint.
 `UnreachableError` records which it was, transport, response or decode, where
 it is created; exit 3 covers all three.
@@ -904,14 +904,13 @@ and to check `list` before sending again.
 
 These commands are never gated on an exact release. An older CLI has none of
 them. A newer CLI against an instance without them gets the API's catch-all 404,
-`{ ok: false, error: "Not found." }` with no code. The routes' own 404 always
-carries `not_found`, and ids are checked first, so that is reported as
+`{ ok: false, error: "Not found." }` with no code, which it reports as
 `rejected`, exit 2: "<instance> doesn't take requests yet." (or feedback).
-An instance with requests and feedback turned off, as a self-hosted one may be,
-answers every one of these routes with the same bare 404 and its own sentence
-saying so, which is
+An instance with requests and feedback turned off answers every one of these
+routes with a bare 404 too, its own sentence in place of "Not found.", which is
 `rejected`, exit 2, in its words: a refusal, never a send that may have been
-stored.
+stored. Any other 404 from these routes carries `not_found`, and ids are checked
+first, so a bare 404 is never a missing submission.
 
 ### Publish recovery
 
