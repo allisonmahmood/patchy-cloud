@@ -85,6 +85,10 @@ it("refuses a plain-HTTP public origin before trying to connect to Postgres", ()
   expect(output).toContain("PATCHY_PUBLIC_BASE_URL");
 }, 75_000);
 
+it("names a malformed Models switch before trying to connect to Postgres", () => {
+  expect(refusedStart({ ...validEnv(), PATCHY_MODELS: "maybe" })).toContain("PATCHY_MODELS");
+}, 75_000);
+
 it("names a malformed demo link before a malformed Models switch", () => {
   const output = refusedStart({
     ...validEnv(),
