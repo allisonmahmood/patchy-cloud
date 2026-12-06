@@ -301,12 +301,12 @@ export const guideScript = `(() => {
   const announcer = document.querySelector("[data-guide-announce]");
   const visible = (root) =>
     [...root.querySelectorAll("button, a[href], summary")].find((el) => !el.hidden && el.offsetParent !== null);
-  // Copy buttons that arrive after the copy script ran, such as the live notice's Copy link. A
-  // page on plain HTTP away from localhost has no clipboard: a button beside a line asks for the
-  // line to be selected, and one with no line to select, as a notice's has none, stays hidden.
-  const wireCopy = (root, lines = true) => {
+  // Copy buttons that arrive after the copy script ran, such as the live notice's Copy link, as
+  // the copy script wires its own: without a clipboard, as on plain HTTP away from localhost, a
+  // button beside a line asks for the line to be selected, and one with no line stays hidden.
+  const wireCopy = (root) => {
     for (const button of root.querySelectorAll("button[data-copy]")) {
-      if (!lines && !navigator.clipboard) continue;
+      if (!navigator.clipboard && button.closest(".copy-line") === null) continue;
       const label = button.textContent;
       button.hidden = false;
       button.addEventListener("click", () => {
@@ -379,7 +379,7 @@ export const guideScript = `(() => {
           if (next.dataset.state === "live") {
             const notes = [...next.children];
             (document.querySelector("[data-home-notes]") ?? document.querySelector("main"))?.prepend(...notes);
-            for (const note of notes) wireCopy(note, false);
+            for (const note of notes) wireCopy(note);
           }
           region.dataset.state = next.dataset.state;
         }
