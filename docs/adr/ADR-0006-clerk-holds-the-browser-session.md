@@ -95,7 +95,9 @@ Patchy's: signing out deletes that session's row, deactivation deletes all of th
 person's in the same transaction that revokes their machine tokens, and the next
 request or runtime call finds none, so reactivation revives none. Changing a
 password deletes the person's other sessions in the transaction that sets it,
-keeping the one it was changed from, and setting one from a reset link deletes them
+keeping the one it was changed from, under the person's row lock, and changes
+nothing once they are deactivated or that session has ended; setting one from a
+reset link deletes them
 all in the transaction that uses the link. A sign-in checks
 the session it makes under the person's row lock, which deactivation holds from
 before its delete until it commits, and deletes it if they are deactivated: a

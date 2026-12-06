@@ -21,7 +21,7 @@ import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock, TestConsole } from "effect/testing";
 import { inject } from "vitest";
-import { MachineTokens } from "@patchy/auth";
+import { MachineTokens, Session } from "@patchy/auth";
 import { clientDocumentFixtures, layerClientDocumentNetwork } from "@patchy/auth/testing";
 import { InviteMail, Users } from "@patchy/companies";
 import { Deployment, NodeCryptography } from "@patchy/core";
@@ -355,6 +355,16 @@ const sessionsOf = (email: string) =>
     return sessions;
   });
 
+/** The stored hash of the password of the person with `email`. */
+const passwordHashOf = (email: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const [{ hash = "" } = {}] = yield* sql<{ readonly hash: string }>`
+      SELECT c.password AS hash FROM auth_accounts c JOIN auth_users a ON a.id = c.user_id
+      WHERE a.email = ${email} AND c.provider_id = 'credential'`;
+    return hash;
+  });
+
 /**
  * `during` run inside a transaction this holds open, once it has run: its value, and what commits
  * the transaction. A form sent meanwhile that needs a lock it took waits for it.
@@ -399,6 +409,18 @@ const waitsOrEnds = (fiber: Fiber.Fiber<unknown, unknown>) =>
       TestClock.withLive
     )
   );
+
+/** `answer` sent beside a held transaction, answered once `release` commits it. */
+const sentWhileHeld = <A, E, R, E2, R2>(
+  answer: Effect.Effect<A, E, R>,
+  release: Effect.Effect<unknown, E2, R2>
+) =>
+  Effect.gen(function* () {
+    const sending = yield* Effect.forkChild(answer);
+    yield* waitsOrEnds(sending);
+    yield* release;
+    return yield* Fiber.join(sending);
+  });
 
 /** Words that say an email was or will be sent. */
 const mailWords = /\b(send|sent|resend|emailed|email didn|by email|check your (email|inbox))\b/i;
@@ -526,6 +548,39 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         assert.isUndefined(used.signedIn);
         assert.strictEqual(yield* sessionsOf("pat@example.com"), 0);
         assert.isDefined(yield* signIn("pat@example.com", reset));
+      }),
+    timeout
+  );
+
+  it.effect(
+    "changes no password once its session was signed out or its person deactivated",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const session = yield* Session.Session;
+        const change = (cookie: string) =>
+          post("/password", { current: password, password: changed, confirm: changed }, cookie);
+        // Signed out, as the session's own Sign out does, while the change waited.
+        const quinn = yield* person("quinn@example.com", "Quinn");
+        const [{ sid = "" } = {}] = yield* sql<{ readonly sid: string }>`
+          SELECT s.id AS sid FROM auth_sessions s JOIN auth_users a ON a.id = s.user_id
+          WHERE a.email = 'quinn@example.com'`;
+        const signedOut = yield* hold(session.revoke(sid));
+        const refused = yield* sentWhileHeld(change(quinn.cookie), signedOut.release);
+        assert.strictEqual(refused.status, 401);
+        assert.include(refused.body, "Sign in to Patchy");
+        assert.isDefined(yield* signIn("quinn@example.com"));
+        // Deactivated while the change waited.
+        const rae = yield* person("rae@example.com", "Rae");
+        const before = yield* passwordHashOf("rae@example.com");
+        const [{ companyId = "" } = {}] = yield* sql<{ readonly companyId: string }>`
+          SELECT company_id AS "companyId" FROM users WHERE id = ${rae.id}`;
+        const users = yield* Users.make;
+        const deactivated = yield* hold(users.deactivate({ companyId, userId: rae.id }));
+        const door = yield* sentWhileHeld(change(rae.cookie), deactivated.release);
+        assert.strictEqual(door.status, 403);
+        assert.include(door.body, "Your account at Acme Tools is deactivated.");
+        assert.strictEqual(yield* passwordHashOf("rae@example.com"), before);
       }),
     timeout
   );
