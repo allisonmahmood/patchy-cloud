@@ -306,9 +306,10 @@ export const dataDir = Config.String("PATCHY_DATA_DIR").pipe(Config.withDefault(
 
 /**
  * How much the instance tells Patchy about itself: `on`, the daily heartbeat (`Heartbeat.ts`);
- * `full`, for Patchy's own test instances, the heartbeat and everything Patchy Cloud reports to
- * PostHog, wide events with their ids among it; or `off`, and what turned it off. It switches the
- * heartbeat, never `Receiver.send` itself, whose other callers have switches of their own.
+ * `full`, for Patchy's own test instances, the heartbeat and everything Patchy Cloud's own
+ * reporting sends, wide events and business events with their ids; or `off`, and what turned it
+ * off. It switches the heartbeat and Patchy Cloud's reporting client (`settings`), never
+ * `Receiver.send` itself, whose other callers have switches of their own.
  */
 export type Telemetry =
   | { readonly mode: "on" | "full" }
@@ -338,6 +339,12 @@ export const telemetry = Effect.gen(function* () {
 
 const turnOff = "Set PATCHY_TELEMETRY=off or DO_NOT_TRACK=1 to turn it off.";
 
+/**
+ * The settings Patchy Cloud's own reporting client reads (`PostHogClient.apiKey` and `host`). On a
+ * self-hosted instance telemetry alone decides them; the environment's are never read.
+ */
+const reportingSettings: ReadonlyArray<string> = ["PATCHY_POSTHOG_API_KEY", "PATCHY_POSTHOG_HOST"];
+
 /** The one line start-up logs about telemetry: whether the heartbeat is on, and how to turn it off. */
 export const telemetryLine = (state: Telemetry) => {
   switch (state.mode) {
@@ -360,7 +367,8 @@ export const telemetryLine = (state: Telemetry) => {
 /**
  * The instance's own settings, as a config provider over the environment's. Whatever the
  * environment sets wins, except that `PATCHY_LIMITS_JSON`'s entries go over the worker limits the
- * container's memory limit gives rather than replacing them:
+ * container's memory limit gives rather than replacing them, and telemetry decides Patchy Cloud's
+ * reporting settings:
  *
  * - `PATCHY_DATA_DIR` (default `/data`) holds patch files (`PATCHY_STORAGE_DIR`, `patches/`) and
  *   the secrets: `PATCHY_CREDENTIAL_KEYS`, which seals saved integration credentials, and
@@ -369,8 +377,10 @@ export const telemetryLine = (state: Telemetry) => {
  *   kept beside the secrets.
  * - `PATCHY_COMPANY_DB_ADMIN_URL` and `PATCHY_COMPANY_DB_URL` default to `DATABASE_URL`, its own
  *   login, until the bundled Postgres makes ADR-0009's roles.
- * - Start-up logs whether telemetry is on (`telemetry`). Under `full`, `PATCHY_POSTHOG_API_KEY` and
- *   `PATCHY_POSTHOG_HOST` default to the receiver's, so Patchy Cloud's reporting goes there too.
+ * - Start-up logs whether telemetry is on (`telemetry`). `PATCHY_POSTHOG_API_KEY` and
+ *   `PATCHY_POSTHOG_HOST`, which Patchy Cloud's reporting client reads, are never the environment's:
+ *   under `full` they are the receiver's key and address, so that reporting goes there; otherwise
+ *   they are unset, so it sends nothing.
  * - The worker limits follow the process's cgroup v2 memory limit (`memoryLimit`, `workerLimits`);
  *   with none, the registry's defaults apply. Below `minimumMemoryBytes` start-up says so.
  *   `cgroups` is where the limit is read, for tests.
@@ -403,10 +413,14 @@ export const settings = (cgroups: Cgroups = hostCgroups) =>
         defaults.PATCHY_INSTALL_ID = yield* keep(set.dataDir, kept.installId);
       const told = yield* telemetry;
       yield* Console.log(telemetryLine(told));
-      if (told.mode === "full") {
-        defaults.PATCHY_POSTHOG_API_KEY = Redacted.value(yield* Receiver.key);
-        defaults.PATCHY_POSTHOG_HOST = yield* Receiver.host;
-      }
+      const reporting = ConfigProvider.fromUnknown(
+        told.mode === "full"
+          ? {
+              PATCHY_POSTHOG_API_KEY: Redacted.value(yield* Receiver.key),
+              PATCHY_POSTHOG_HOST: yield* Receiver.host
+            }
+          : {}
+      );
 
       const limited = yield* memoryLimit(cgroups);
       if (Option.isSome(limited) && limited.value < minimumMemoryBytes)
@@ -433,12 +447,17 @@ export const settings = (cgroups: Cgroups = hostCgroups) =>
           )}`
         );
 
+      const instance = ConfigProvider.orElse(
+        ConfigProvider.fromUnknown(
+          limits === undefined ? {} : { PATCHY_LIMITS_JSON: encodeLimitsJson(limits) }
+        ),
+        ConfigProvider.orElse(environment, ConfigProvider.fromUnknown(defaults))
+      );
       return ConfigProvider.layer(
-        ConfigProvider.orElse(
-          ConfigProvider.fromUnknown(
-            limits === undefined ? {} : { PATCHY_LIMITS_JSON: encodeLimitsJson(limits) }
-          ),
-          ConfigProvider.orElse(environment, ConfigProvider.fromUnknown(defaults))
+        ConfigProvider.make((path) =>
+          path.length === 1 && typeof path[0] === "string" && reportingSettings.includes(path[0])
+            ? reporting.load(path)
+            : instance.load(path)
         )
       );
     })
