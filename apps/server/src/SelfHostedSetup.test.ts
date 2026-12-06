@@ -623,8 +623,8 @@ it.layer(instance({}, { default_transaction_isolation: "repeatable read" }))(
         // Both are inside their transactions, each waiting on a lock: the first to insert its
         // person, the second for the companies table, or, without that lock, for the people too.
         yield* sql<{ readonly waiting: number }>`
-          SELECT count(*)::int AS waiting FROM pg_locks l JOIN pg_database d ON d.oid = l.database
-          WHERE NOT l.granted AND d.datname = current_database()`.pipe(
+          SELECT count(*)::int AS waiting FROM pg_locks
+          WHERE NOT granted AND relation IN ('users'::regclass, 'companies'::regclass)`.pipe(
           Effect.repeat({
             until: ([row]) => row?.waiting === 2,
             schedule: Schedule.spaced("20 millis")
