@@ -2498,10 +2498,11 @@ cookie and answers 303 to `/reset` with no query. The ticket is `HttpOnly`,
 `SameSite=Lax` and `Path=/reset`, `Secure` on an HTTPS origin, and lasts 15 minutes,
 a MAC under `PATCHY_SESSION_SECRET` over the person and the token's hash, so it ends
 with the link. The reset pages send `Referrer-Policy: strict-origin`, and every other
-answer to a token is a 303 too, to `/reset?refused`, to `/reset?limited=` or to
-`/reset` when the database fails. Each form carries the person it shows, so after a
-second reset link opened in the same browser the first's form asks for its link to
-be opened again. The page shows the person's email and takes one new password,
+answer to a token is a 303 too, to `/reset?refused`, to `/reset?limited` or to
+`/reset?unavailable` when the database fails, each ending any ticket the browser
+held, so a refused link never lands on an earlier link's form. Each form carries the
+person it shows, so after a second reset link opened in the same browser the first's
+form asks for its link to be opened again. The page shows the person's email and takes one new password,
 under sign-in's rule. One transaction locks the person and their link, checks the
 ticket against the link and its own end, sets the password, deletes every session
 the person has and deletes the link (`apps/server/src/ResetPage.ts`). A failure
