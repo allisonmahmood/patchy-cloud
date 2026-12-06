@@ -907,8 +907,9 @@ them. A newer CLI against an instance without them gets the API's catch-all 404,
 `{ ok: false, error: "Not found." }` with no code. The routes' own 404 always
 carries `not_found`, and ids are checked first, so that is reported as
 `rejected`, exit 2: "<instance> doesn't take requests yet." (or feedback).
-A self-hosted instance answers every one of these routes with the same bare 404
-and its own sentence saying it takes no requests or feedback, which is
+An instance with requests and feedback turned off, as a self-hosted one may be,
+answers every one of these routes with the same bare 404 and its own sentence
+saying so, which is
 `rejected`, exit 2, in its words: a refusal, never a send that may have been
 stored.
 

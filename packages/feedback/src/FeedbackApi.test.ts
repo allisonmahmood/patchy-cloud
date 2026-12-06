@@ -289,7 +289,7 @@ it.layer(served(Deployment.layerSelfHosted))(
           body: {
             ok: false,
             error:
-              "This Patchy is self-hosted, so it doesn't take requests or feedback: nothing sent from it reaches Patchy's team."
+              "Requests and feedback are turned off on this Patchy, so nothing sent from it reaches Patchy's team."
           }
         };
         const responseMode = "response-only" as const;
