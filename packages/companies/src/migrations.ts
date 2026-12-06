@@ -6,7 +6,8 @@
  * names the people stored without one, id 16 records the look's latest restore, id 20
  * adds the agent access switch, id 36 records who accepted which terms, id 38 stores each
  * person's single-key shortcut setting, id 39 adds teams, their members and the history
- * of membership changes, and id 55 keeps a self-hosted invite link's token hash.
+ * of membership changes, id 54 keeps a self-hosted invite link's token hash, and id 55 keeps a
+ * self-hosted reset link's.
  */
 import { ddl, type Migrations } from "@patchy/sql";
 
@@ -201,13 +202,32 @@ export const migrations: Migrations = {
   //
   // A nullable column with no default changes only the catalog, and the partial index starts
   // empty, but both take `invites`' locks. Behind a long read their wait would queue every
-  // invitation, so, as `0054_submissions_reached_patchys_team` does, the step gives up after three
+  // invitation, so, as `0053_submissions_reached_patchys_team` does, the step gives up after three
   // seconds and the batch rolls back.
-  "0055_invite_link_tokens": ddl(
+  "0054_invite_link_tokens": ddl(
     `SET LOCAL lock_timeout = '3s'`,
     `ALTER TABLE invites ADD COLUMN link_token_hash TEXT`,
     `CREATE UNIQUE INDEX invites_link_token_hash_idx ON invites(link_token_hash)
     WHERE link_token_hash IS NOT NULL`,
+    `SET LOCAL lock_timeout TO DEFAULT`
+  ),
+  // A self-hosted instance's reset links (`ResetLinks.ts`): one row per person while they have
+  // one, keeping the SHA-256 of the token its link carries, never the token, and when it stops
+  // working. A new link replaces the row; using or revoking it, or deactivating the person,
+  // deletes it. Patchy Cloud's table stays empty.
+  //
+  // The new table takes no lock anyone waits on, but its foreign key takes one on `users` that
+  // holds back writes to it until the batch commits. Behind a long transaction on `users` that
+  // wait would queue every sign-in's write, so, as `0054_invite_link_tokens` does, the step gives
+  // up after three seconds and the batch rolls back.
+  "0055_reset_links": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `CREATE TABLE reset_links (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    )`,
     `SET LOCAL lock_timeout TO DEFAULT`
   )
 };
