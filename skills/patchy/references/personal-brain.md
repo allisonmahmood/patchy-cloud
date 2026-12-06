@@ -93,3 +93,39 @@ template say "Your private Personal Brain is ready. It has no retained knowledge
 yet." If access is blocked, report persistence and the specific remaining
 connection/access step separately. Keep any retained knowledge out of setup
 receipts, diagnostic logs and broadly visible descriptions.
+
+## During patch work
+
+For repo work, follow the release-bound project `patchy-loop` skill's
+**Personal lessons during patch work**. For single-file work, use the same
+instance and authenticated person as publishing. `patchy list --mine --json`
+identifies the existing Brain by `scope: "personal"`; continue without one
+when absent. This reads the platform's persisted identity and creates nothing.
+
+Open that id through the person's existing Patchy MCP connection and inspect its
+tools. Brief with the target patch's canonical id from its publish receipt; new
+unpublished work waits until an id exists. Read candidate applicability and
+evidence against the task. A later design decision can benefit from the same
+taste without matching the original correction's words. Consult Company Brain
+separately where available; keep company guidance distinct and honor its rules
+and the current task. Access to company content does not authorize importing it.
+
+When authorized to learn during this work, record useful preferences from clear
+corrections, scoped to the target patch. Keep the person's short correction
+separate from the agent's interpretation, mark inferred taste as inferred, and
+retain only enough context to explain applicability. Search first to avoid
+duplicates. Use a stable native source-event key where available, otherwise one
+reusable `manual:` capture key. Supply only source locators actually available.
+Silence and the agent's own proposals do not establish preferences. Conflicting
+feedback governs the current task; report that retained memory needs correction
+instead of creating competing lessons. A rejected write is unrecorded, not a
+reason to stop unrelated work. Explain material applications with the lesson id
+and revision; its inspect/source tools and private page show the support.
+
+The maintained version 2 starter is empty but supports this loop. Version 1
+provided only empty brief/status. Discover an existing Brain's actual tools;
+setup never upgrades it. Updating one requires an explicit owner edit/publish,
+preserving its initial provenance and privacy. Editing/forgetting lessons,
+history imports, automatic consolidation and background learning are separate
+increments. Keep retained content in the Brain, out of public repositories and
+diagnostic output; original conversations remain at source.

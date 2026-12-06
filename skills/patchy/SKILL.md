@@ -16,6 +16,9 @@ For a request to set up or resume a private Personal Brain, read
 `references/personal-brain.md`. It owns installation reuse, identity validation,
 create/resume and agent-access verification, plus a copyable setup prompt.
 This request does not trigger the welcome-page onboarding below.
+While building or revising a patch, read **During patch work** in that reference
+to consult an existing Brain and retain useful corrections under the person's
+learning authorization. Ordinary patch work does not create a Brain.
 
 ## Onboarding
 

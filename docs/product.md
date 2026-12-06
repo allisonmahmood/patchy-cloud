@@ -101,6 +101,39 @@ A **Personal Brain** is one tier 2 patch per person in their current company, cr
 
 The stored `personal` scope is deliberately distinct from company scope. Old server binaries reject it and can fail whole patch-list reads after a rollback. Once personal rows exist, rolling back to a release without personal readers requires a reviewed compatibility path; otherwise fix forward. Runtime's `company` transport mode means authenticated access and is separate from this owner-only audience.
 
+The maintained version 2 starter begins empty and adds personal lessons from
+explicit corrections during authorized patch work. The working agent interprets
+the person's preferences or taste; the Brain validates and stores them rather
+than calling a second model. A lesson records its guidance, applicability,
+stated/inferred basis, patch scope, revision and recorder. A separate observation
+retains the short correction, minimal context, a stable event key and an original
+source reference where available. Runtime stamps the recorder and agent label;
+it does not independently verify the source quotation. Both tables are unshared.
+
+Before choosing an approach, the normal patch workflow consults an existing
+Brain, found by its platform-reported personal scope. Absence does not trigger
+setup. Brief and search enforce the canonical patch id before returning
+candidates, then the agent judges their applicability to its task. Briefing is
+paged, search matches words, and a no-argument brief returns readiness without
+personal guidance. Original source reading is not integrated: the source tool
+reads retained evidence and labels the original reference. Personal guidance
+informs choices without overriding current instructions or applicable company
+rules. Company Brain is consulted separately under existing access, with its
+origin clear and no implicit permission to import its contents.
+
+One mutation atomically records one correction and lesson. Identical event-key
+retries return the existing receipt; different content under that key is refused.
+Recognized secrets are refused at this durable write, with body-free errors and
+receipts. There is no cached brief, immutable memory history or separate search
+store. The private page and inspect/source tools explain retained lessons; the
+agent cites an id and revision when a lesson materially affects a decision.
+The loop can repeat during normal work; editing, narrowing, forgetting, broader
+pattern consolidation, history integrations and background learning remain
+future increments. Contradictory feedback governs the task and is surfaced for
+memory correction rather than silently overwriting or duplicating a lesson.
+Existing Brains preserve their code and initial template provenance until an
+explicit owner edit/publish; setup performs no template upgrade.
+
 ### Versions and publishing
 
 **Publish** creates an immutable **version** and moves the patch's served-version pointer. The working copy stays local; the cloud has no unpublished patch. File publishing sends a tier 1 manifest with no `sdkImports` and one self-contained HTML bundle of at most 10 MiB, checked by the CLI as a repo's built page is. Each version records its tier, release, manifest version, server-stamped wire version and schema revision. The API accepts tier 1 with its own tables and stores, and tier 2, which may also declare shared tables, shared stores, the member directory and resolved Postgres, PostHog, Pidgeon, Attio and Notion connections, on dev/test instances or production hosts configured with the ECS fleet. A tier 1 manifest that declares `uses` is `tier_mismatch`, and so is a tier 0 manifest from an older CLI. Pages run in the sandbox. Tier 2 also stores an inspected server module. A version may also keep a **repo snapshot**, the files of the patch repo it was published from, up to 2,000 files and 10 MiB. Any member who can open the patch reads the current version's snapshot, or a numbered version's, through `GET /api/patches/:patchRef/repo`; a page published from one HTML file reads back as that file. Publishing stays the owner's, and public sharing never exposes a snapshot. A snapshot goes with its version, so the deletion sweep reclaims it with the patch. Higher tiers are refused. File-mode updates to a patch with cumulative inventory are `has_primitives` and must use its repo. Rollback changes the served pointer without creating a version or changing data, as described under [Updating, retiring, deleting](#updating-retiring-deleting).

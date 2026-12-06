@@ -4,6 +4,12 @@ The path agents use to build, publish and manage patches for a user through the 
 
 ## Language
 
+**Personal lesson**:
+Retained personal guidance about preferences or taste, supported by an explicit correction and scoped to a patch. Its basis distinguishes a directly stated preference from the working agent's interpretation. A later agent assesses its applicability to a new decision; current instructions and applicable company rules govern.
+
+**Observation**:
+The short correction and minimal context supporting one personal lesson, with stable source-event identity and an original source locator where available. It is retained evidence, not a transcript archive or a claim of independently verified source access.
+
 **Publishing**:
 The flow from a single HTML file or patch repo to a live patch and a link announced with its [sharing scope](../patches/GLOSSARY.md). It includes choosing the instance and establishing which user's publishing key the machine holds.
 _Avoid_: deployment, posting

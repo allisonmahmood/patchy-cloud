@@ -8,6 +8,8 @@ description: Build in a Patchy repo, discover company tools and data sources, re
 ## Start with the repo
 
 Talk through edge cases and product behaviour with the person before building.
+Before choosing an approach, consult the person's existing Personal Brain as
+described under **Personal lessons during patch work** below.
 
 1. Read `AGENTS.md` for the purpose and layout, then `patchy/_generated/README.md` and `patchy/_generated/index.json` for available skills, declarations, context paths and revision stamps. Initialization already installed dependencies: use the pinned `pnpm patchy` command, not a global copy, and do not reinstall as a setup ritual. `pnpm patchy --help` lists commands in this release.
 2. Read `patchy.config.ts` for the tier, owned tables and file stores, and, on tier 2, the declarations in `uses`. Choose the page workflow from the tier and existing source:
@@ -19,6 +21,46 @@ Talk through edge cases and product behaviour with the person before building.
 4. Run `pnpm patchy dev --json` and open `url`. Tiers 1 and 2 also return `colleagueUrl`, a separate origin for a fixed non-admin viewer on none of your teams, and `guestUrl`, another for the patch's guest from another company, all sharing the same local data. Exercise the viewers the change touches through the real shell, using invented fixtures. The command is healthy on return and idempotent: a second run joins the running session with `joined: true` and pulls nothing from Patchy. That is routine, not staleness; run `pnpm patchy refresh` when the person wants cloud changes such as a new look or description in the session, not on every join. `src/` rebuilds reload the shell; tier 2 `server/` and `agent/` saves atomically rebind without reload and discover new files; new server modules log a reminder to refresh types, and agent files need none. Existing calls and nested calls finish on their old binding. Subscriptions rerun on the new one, discard crossing results and end permanently for removed handlers or incompatible arguments. Failed builds retain the last good binding. Config and fixture edits need stop/start. A standalone Vite preview cannot exercise capabilities. With tools in `agent/`, `pnpm patchy dev agent` lists them as an agent sees them and `pnpm patchy dev agent <tool> '<json>'` calls one, as `../patchy-server/SKILL.md` says.
    Patchy ships no browser: drive the page in desktop Chromium with your own browser tools or Playwright from npm. Each URL opens as its viewer with no sign-in, so a fresh browser without cookies works; keep each URL's `127.0.0.1` host. The patch is the shell page's one frame, `iframe#patch`, on an origin of its own: its elements are inside that frame, out of reach of the shell page's script. The frame takes focus as the patch loads, so keys reach it without a click; on tier 2, a "Starting your tools" cover holds focus until it closes, and keys pressed while it's up don't reach the patch. Patchy's own cards, such as a download's, sit in the shell page outside the frame: clicking a card's text takes focus out of the patch, and its buttons hand it back. The patch gets the tool's keyboard and mouse as a person's input; script differs. The shell's Download button ignores a script's click, an event dispatched in the shell page never reaches the frame, and a key dispatched inside the frame can run a matching hotkey but types nothing. QA output such as screenshots stays out of the repo, as [Commands and ownership](#commands-and-ownership) says.
 5. When asked to publish, run `pnpm patchy publish` from the repo root. It recovers any saved attempt first; otherwise checks the release, executes config, verifies declarations and server module names, typechecks and builds the HTML bundle. Tier 2 also builds a closed server module; the instance re-derives its handlers before serving it. Fix `stale_generated` with `pnpm patchy refresh`, build errors in source, and `not_additive` using the reported object/change/fix. Publish also keeps this repo with the version, as `artifacts.repo` reports (see [Commands and ownership](#commands-and-ownership)). Tier 2 is company-only: publish to a public patch with `--share company`. Report the address, scope, tier, version, artifacts, handlers, provisioned and unused resources.
+
+## Personal lessons during patch work
+
+Use `pnpm patchy list --mine --json` against this repo's instance. The patch
+whose `scope` is `personal` is the person's persisted Brain; names are not
+identity. If absent, continue the task without starting setup. Use the person's
+existing Patchy MCP connection to find that id, open its tools and call its
+brief with this repo's persisted `patchy.json.patch` as `patchId`. For a new
+unpublished patch, defer scoped learning until it has a canonical id. An older
+Brain may have only an empty brief: report that limit and preserve it.
+
+Read the returned lesson candidates and their `appliesWhen` against this task;
+continue paging when needed. Search is word matching, so use the brief when a
+different decision could benefit from the same taste. Inspect uncertain lessons
+and read their supporting correction. Personal guidance informs discretionary
+choices; current instructions and applicable company rules govern. Consult an
+available Company Brain separately through its tools and label that guidance as
+company knowledge. Reading it grants no permission to copy it into personal memory.
+
+During work authorized to learn from corrections, capture clear corrective
+feedback and the useful preference or taste behind it with the Brain's learning
+tool. Keep the exact short correction separate from your interpretation and mark
+that interpretation inferred unless the preference was directly stated. Keep its
+scope on this patch and explain which decisions it helps. Search before writing;
+an existing matching lesson needs no duplicate. Silence and your own suggestions
+are not evidence of the person's taste. Contradictory new feedback governs the
+task; report the need to correct retained memory instead of writing a competing
+lesson. Editing and forgetting belong to the Brain's later correction tools.
+
+Use a stable source-event key for each correction. When no native event identity
+is available, create one `manual:` key and reuse it for that capture; omit an
+unavailable source locator rather than inventing one. Retain only brief supporting
+context, with recognized secrets refused by the write. Acknowledge what was
+learned privately. When a lesson materially changes your approach, briefly say
+what changed and cite its id and revision; inspection explains why. Keep lesson
+bodies and source locators out of build logs, public artifacts and repository
+instruction files. A failed write stays visibly unrecorded while unrelated patch
+work proceeds; retain its event key for retry. The original conversation remains
+at source. This flow installs no hooks and performs no history import or
+background learning.
 
 <!-- sdk-capabilities -->
 

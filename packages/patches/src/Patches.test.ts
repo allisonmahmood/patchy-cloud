@@ -1872,6 +1872,28 @@ it.layer(
     )
   )
 )("Personal Brain protection", (it) => {
+  it.effect("accepts the learning template provenance without widening personal access", () =>
+    Effect.gen(function* () {
+      const service = yield* Patches.Patches;
+      const request = Fixtures.recordInput(reader, {
+        personalBrain: { initialTemplateVersion: 2 },
+        manifest: { ...Fixtures.manifest, tier: 2 }
+      });
+      const created = yield* create(request);
+      assert.deepEqual(created.audience, { kind: "personal" });
+      assert.equal(
+        (yield* service.personalBrain(
+          request.companyId,
+          request.ownerUserId,
+          "https://patchy.example"
+        )).brain!.initialTemplateVersion,
+        2
+      );
+      assert.isFalse(
+        yield* service.admitsMember(request.patchId, uploader.company.id, uploader.user.id)
+      );
+    })
+  );
   it.effect("keeps a Personal Brain private from members and admin management", () =>
     Effect.gen(function* () {
       const service = yield* Patches.Patches;

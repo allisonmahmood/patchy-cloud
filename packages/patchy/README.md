@@ -35,6 +35,16 @@ without a login, and a saved login takes precedence over that seed.
 
 ## Personal Brain setup
 
+The current starter (initial template version 2) starts empty and includes
+patch-scoped brief/search, lesson inspection, retained-source reading and an
+attributed learning mutation. The person's working agent interprets taste from
+explicit corrections. Its private page shows the lessons and their support.
+The generated `patchy-loop` skill describes consulting an existing Brain during
+normal patch work; `list --mine --json` identifies it by personal scope without
+creating one. The original version 1 starter supplied only empty brief/status.
+Existing Brains keep their original code and provenance until an explicit owner
+edit/publish. Lesson editing/forgetting and history imports are later increments.
+
 `patchy brain setup [dir] --json` creates or resumes the signed-in person's private
 Personal Brain in their current company. It verifies the publishing identity and
 looks up that person's Brain on the instance. An existing Brain returns immediately
