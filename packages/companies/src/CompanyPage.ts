@@ -495,6 +495,7 @@ const newLinkDialog = (invite: Companies.Invite, filter: Filter) => {
 /**
  * The reset link Make reset link just made, shown this once: selectable whole, with a Copy button
  * where the browser lets the page copy, and how long it works. It says when it ended an earlier one.
+ * It stands at the list under it, so a reload shows People and never the link again.
  */
 const resetDialog = ({ person, expiresAt, link, replaced }: ResetLinks.Made, filter: Filter) => {
   const close = peopleHref(filter.show, filter.query);
@@ -502,6 +503,7 @@ const resetDialog = ({ person, expiresAt, link, replaced }: ResetLinks.Made, fil
     id: "reset-link",
     title: `Reset link for ${personName(person)}`,
     closeHref: close,
+    address: close,
     body: `${copyLine(Redacted.value(link), "Reset link", "the reset link")}${facts([
       ["Works", `Once, until ${moment(expiresAt)}`]
     ])}${replaced ? '<p class="prose">The earlier reset link no longer works.</p>' : ""}<script defer src="${copyScriptPath}"></script>`,
@@ -1018,8 +1020,9 @@ const renewLink = Effect.fn("CompanyPage.renewLink")(function* (
 
 /**
  * Make reset link's and Revoke reset link's answers. Make shows the new link once, in a dialog over
- * the list its menu came from; a repeat of its form, such as a reload of the page showing the link,
- * finds a link made since, makes nothing and says one was made, so that one keeps working. Revoke
+ * the list its menu came from, where a reload loads that list; a repeat of its form, such as a
+ * reload without script, finds a link made since, makes nothing and says one was made, so that
+ * one keeps working. Revoke
  * goes back to the list with a receipt, and a link made since its row was drawn keeps working
  * too. A form without the link its row showed changes nothing: there is nothing to compare.
  */
