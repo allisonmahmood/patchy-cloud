@@ -219,20 +219,38 @@ const admin = Effect.gen(function* () {
   return signedIn.cookie;
 });
 
-/** A link made from Create invite link, by whoever holds `cookie`. */
-const makeLink = (cookie: string, email: string, role: "member" | "admin" = "member") =>
+/** A link made from Create invite link over People narrowed by `filter`, by whoever holds `cookie`. */
+const makeLink = (
+  cookie: string,
+  email: string,
+  role: "member" | "admin" = "member",
+  filter = { show: "all", q: "" }
+) =>
   Effect.gen(function* () {
-    const made = yield* post(
-      "/settings/people/invites",
-      { email, role, show: "all", q: "" },
-      cookie
-    );
+    const made = yield* post("/settings/people/invites", { email, role, ...filter }, cookie);
     assert.strictEqual(made.status, 200, made.body);
     const link = /data-copy="([^"]+)"/.exec(made.body)?.[1] ?? assert.fail("No link was shown");
     const token = new URL(link).searchParams.get("token") ?? "";
     tokens.push(token);
     return { made, link, token, path: `${new URL(link).pathname}${new URL(link).search}` };
   });
+
+/**
+ * The address a reload asks for after a form's answer, in a browser running the page's script:
+ * a redirect's, or the one the answer's dialog stands at, which a dialog answering a form must
+ * name. Undefined for a page without a dialog, whose history entry keeps the form, so a reload
+ * posts it again.
+ */
+const reloadAddress = (answer: {
+  readonly status: number;
+  readonly location: string | null;
+  readonly body: string;
+}) => {
+  if (answer.status === 303) return answer.location ?? assert.fail("A redirect to nowhere");
+  if (!answer.body.includes(" data-dialog")) return undefined;
+  const address = /<section [^>]*data-dialog[^>]* data-address="([^"]+)"/.exec(answer.body)?.[1];
+  return address?.replaceAll("&amp;", "&") ?? assert.fail("The answer's dialog names no address");
+};
 
 /**
  * A link opened as a browser follows it: the token's own answer is never a page but a 303 to an
@@ -650,7 +668,7 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
   it.effect("a repeated form leaves the link it showed working", () =>
     Effect.gen(function* () {
       const cookie = yield* admin;
-      // Create invite link sent twice, as a reload of the page showing the link sends it.
+      // Create invite link sent twice, as a reload without script sends it.
       const first = yield* makeLink(cookie, "hal@example.com");
       const repeated = yield* post(
         "/settings/people/invites",
@@ -698,6 +716,86 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       }
       assert.deepStrictEqual(yield* inviteRow("nia@example.com"), before);
       yield* ticket(path);
+    })
+  );
+
+  it.effect("a reload after each People form loads a page, and never shows a link again", () =>
+    Effect.gen(function* () {
+      const cookie = yield* admin;
+      /** The page a reload after `answer` loads, which shows no link. */
+      const reload = (answer: Parameters<typeof reloadAddress>[0]) =>
+        Effect.gen(function* () {
+          const address = reloadAddress(answer) ?? assert.fail("A reload posts the form again");
+          const page = yield* load(address, cookie);
+          assert.strictEqual(page.status, 200, address);
+          assert.notInclude(page.body, "/invite?token=");
+          return { address, body: page.body };
+        });
+      // A made link: People with its invite, the link still working.
+      const { made, path } = yield* makeLink(cookie, "ray@example.com");
+      const listed = yield* reload(made);
+      assert.strictEqual(listed.address, "/settings/people");
+      assert.include(pageText(listed.body), "ray@example.com Invited");
+      assert.notInclude(listed.body, " data-dialog");
+      yield* ticket(path);
+      // Over a narrowed list, that list.
+      const narrowed = yield* makeLink(cookie, "rex@example.com", "member", {
+        show: "invited",
+        q: "rex"
+      });
+      assert.strictEqual(
+        (yield* reload(narrowed.made)).address,
+        "/settings/people?show=invited&q=rex"
+      );
+      // Each refusal: the form afresh, at its own address.
+      for (const [email, role] of [
+        ["ray@example.com", "member"],
+        ["not-an-address", "member"],
+        ["ada@example.com", "member"],
+        ["sue@example.com", "x"]
+      ] as const) {
+        const refused = yield* post(
+          "/settings/people/invites",
+          { email, role, show: "all", q: "" },
+          cookie
+        );
+        assert.strictEqual(refused.status, 422, email);
+        const form = yield* reload(refused);
+        assert.strictEqual(form.address, "/settings/people?invite=1", email);
+        assert.include(form.body, '<h2 id="invite-title">Create invite link</h2>');
+        // Nothing typed or refused comes back.
+        assert.notMatch(form.body, /<[a-z]+ [^>]*aria-invalid="true"/);
+        assert.notMatch(form.body, /name="email"[^>]* value=/);
+      }
+      // New link: its confirmation is a page of its own; the new link stands at People.
+      const row = yield* inviteRow("ray@example.com");
+      const confirm = yield* load(`/settings/people/invites/${row.id}/link`, cookie);
+      assert.include(confirm.body, "New link for ray@example.com?");
+      const form = { expires: String(row.expires), show: "all", q: "" };
+      const renewed = yield* post(`/settings/people/invites/${row.id}/link`, form, cookie);
+      assert.strictEqual(renewed.status, 200);
+      const link = /data-copy="([^"]+)"/.exec(renewed.body)?.[1] ?? assert.fail("No new link");
+      const token = new URL(link).searchParams.get("token") ?? "";
+      tokens.push(token);
+      const afterNew = yield* reload(renewed);
+      assert.strictEqual(afterNew.address, "/settings/people");
+      assert.notInclude(afterNew.body, " data-dialog");
+      assert.strictEqual((yield* inviteRow("ray@example.com")).hash, sha256(token));
+      // Its repeat goes to People; a form without its expiry keeps the form.
+      const repeated = yield* post(`/settings/people/invites/${row.id}/link`, form, cookie);
+      assert.strictEqual((yield* reload(repeated)).address, "/settings/people");
+      const stale = yield* post(
+        `/settings/people/invites/${row.id}/link`,
+        { show: "all", q: "" },
+        cookie
+      );
+      assert.strictEqual(stale.status, 400);
+      assert.isUndefined(reloadAddress(stale));
+      // Revoke goes to People, the invite gone from it.
+      const revoked = yield* post(`/settings/people/invites/${row.id}/revoke`, {}, cookie);
+      const afterRevoke = yield* reload(revoked);
+      assert.strictEqual(afterRevoke.address, "/settings/people");
+      assert.notInclude(afterRevoke.body, "ray@example.com");
     })
   );
 

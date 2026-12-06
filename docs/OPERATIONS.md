@@ -2400,10 +2400,11 @@ The token is 32 random bytes in base64url. The invite keeps only its SHA-256, in
 so a lost link can't be shown again. A pending invite's menu offers **New link…**
 instead: after a confirmation that says the earlier link stops working, it makes
 another, ends the earlier one and moves the invite's expiry 30 days on, so an
-expired invite works again. A repeat of either form, such as a reload of the page
-showing the link, makes nothing more and leaves that link working: Create invite
-link finds the address already invited, and New link finds the invite's expiry
-moved from the one its confirmation showed. Revoke ends the link with its invite.
+expired invite works again. A reload of the page showing the link loads People,
+with the invite listed and the link not shown again. A repeat of either form, such
+as a reload in a browser without script, makes nothing more and leaves that link
+working: Create invite link finds the address already invited, and New link finds
+the invite's expiry moved from the one its confirmation showed. Revoke ends the link with its invite.
 A link is made only for an address an account can be made for, under
 [sign-in's](#signing-in) email rule. People there never says an email was or will
 be sent.
