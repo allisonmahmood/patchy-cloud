@@ -6,7 +6,8 @@
 // 2. The server's logins are the three Postgres's first start makes, none a superuser, and the
 //    server's environment holds no superuser's password; the logins hold what docs/OPERATIONS.md
 //    › Postgres roles lists and no more, the superuser owns nothing in the platform database, and
-//    neither password is in either container's log.
+//    neither password is in either container's log. The superuser can't sign in over TCP without
+//    its password, even on the Postgres container's own loopback.
 // 3. The credential key and session secret are made private on the data volume, and a stop and
 //    start keeps both.
 // 4. Under a container memory limit, the start-up line reports worker limits that follow it, and
@@ -248,6 +249,23 @@ const logins = (project, files = []) => {
     if (logged.includes(env[name])) throw new Error(`A container's log holds ${name}.`);
 };
 
+/** The superuser over TCP on the Postgres container's own loopback, which initdb would trust. */
+const loopbackNeedsPassword = (project) => {
+  try {
+    compose(
+      project,
+      [],
+      ["exec", "-T", "postgres", "psql", "-h", "127.0.0.1", "-U", "postgres", "-w", "-c", "SELECT"]
+    );
+  } catch (error) {
+    if (String(error.stderr).includes("no password supplied")) return;
+    throw error;
+  }
+  throw new Error(
+    "The superuser signs in over the Postgres container's loopback without a password."
+  );
+};
+
 /** The compose file on new volumes: health, the revision, and secrets that last a restart. */
 const fresh = async () => {
   compose(projects.current, [], ["up", "--detach", "--quiet-pull"], 300_000);
@@ -261,6 +279,8 @@ const fresh = async () => {
   say(
     "the server signs in as patchy_platform, patchy_provisioning and patchy_data, none a superuser, holding what the docs list and no more, and no log holds a password"
   );
+  loopbackNeedsPassword(projects.current);
+  say("the superuser needs its password over TCP on the Postgres container's own loopback");
 
   const kept = secrets();
   if (!/^600 credential-keys\n600 session-secret\n/.test(kept))
