@@ -82,9 +82,19 @@ export class DatabaseUrlUnusable extends Schema.TaggedError<DatabaseUrlUnusable>
 }
 
 const MiB = 1024 ** 2;
-/** What the server keeps for itself on a container with a memory limit; see `workerLimits`. */
+/**
+ * What the server keeps for itself beside its workers, whose aggregate counts only workerd. At
+ * 2 GiB it leaves them the registry's 1.5 GiB, as an execution task of that size has.
+ */
 const serverHeadroomBytes = 512 * MiB;
-const cgroupMemoryMax = "/sys/fs/cgroup/memory.max";
+/** The registry's typical worker process: its aggregate RSS over its process count, 128 MiB. */
+const typicalProcessBytes =
+  registry["execution.residency.bytes"].default / registry["execution.residency.processes"].default;
+/**
+ * The smallest memory limit a self-hosted server supports, 768 MiB: its headroom, and room for one
+ * worker at the smallest per-process RSS limit the registry allows. Below it no worker limits fit.
+ */
+export const minimumMemoryBytes = serverHeadroomBytes + processRssBytes.minimum;
 const LimitsJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown));
 const decodeLimitsJson = Schema.decodeUnknownOption(LimitsJson);
 const encodeLimitsJson = Schema.encodeSync(LimitsJson);
@@ -97,30 +107,62 @@ const workerLimitIds = [
 ] as const;
 
 /**
- * The worker limits a container's memory limit gives the in-process supervisor. The server keeps
- * 512 MiB, or half the limit below 1 GiB; workers get the rest as their aggregate RSS, one process
- * per 128 MiB of it (the registry's 12 in 1.5 GiB), and each process the registry's RSS limit, or
- * the whole budget when that is smaller. A 2 GiB container gets exactly the registry's defaults, as
- * an execution task of that size does.
+ * The worker limits a memory limit gives the in-process supervisor. The server keeps 512 MiB and
+ * the workers get the rest, in whole MiB, as their aggregate RSS: one process per 128 MiB of it
+ * (the registry's 12 in 1.5 GiB), and each process the registry's 512 MiB RSS limit, or the whole
+ * aggregate when that is smaller, so one process at its limit always fits in it. Below
+ * `minimumMemoryBytes` they are the minimum's, which then overrun the limit. A 2 GiB container
+ * gets exactly the registry's defaults, as an execution task of that size does.
  */
 export const workerLimits = (memoryLimitBytes: number) => {
   const budget =
-    Math.floor(Math.max(memoryLimitBytes - serverHeadroomBytes, memoryLimitBytes / 2) / MiB) * MiB;
-  const perProcess =
-    registry["execution.residency.bytes"].default /
-    registry["execution.residency.processes"].default;
+    Math.floor((Math.max(memoryLimitBytes, minimumMemoryBytes) - serverHeadroomBytes) / MiB) * MiB;
   return {
     "execution.residency.bytes": budget,
-    "execution.residency.processes": Math.max(1, Math.floor(budget / perProcess)),
-    "execution.process.rss": Math.min(
-      Math.max(
-        Math.min(registry["execution.process.rss"].default, budget),
-        processRssBytes.minimum
-      ),
-      processRssBytes.maximum
-    )
+    "execution.residency.processes": Math.floor(budget / typicalProcessBytes),
+    "execution.process.rss": Math.min(registry["execution.process.rss"].default, budget)
   };
 };
+
+/** Where the memory limit is read: the cgroup v2 mount, and the file naming the process's cgroup. */
+export interface Cgroups {
+  readonly root: string;
+  readonly self: string;
+}
+const hostCgroups: Cgroups = { root: "/sys/fs/cgroup", self: "/proc/self/cgroup" };
+
+/**
+ * The memory limit the process runs under: the smallest cgroup v2 `memory.max` among its own
+ * cgroup and the ancestors it can see, as a nested cgroup may say `max` under a parent with a
+ * limit. None when each says `max` or there is no cgroup v2.
+ */
+export const memoryLimit = Effect.fn("SelfHosted.memoryLimit")(function* (cgroups: Cgroups) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // cgroup v2's line is `0::<path>`, relative to the mount; v1's lines name their controllers.
+  const own = Option.flatMap(yield* Effect.option(fs.readFileString(cgroups.self)), (text) =>
+    Option.fromNullishOr(text.split("\n").find((line) => line.startsWith("0::")))
+  );
+  const segments = Option.match(own, {
+    onNone: () => [],
+    onSome: (line) =>
+      line
+        .slice(3)
+        .split("/")
+        .filter((segment) => segment !== "" && segment !== "." && segment !== "..")
+  });
+  const levels = [
+    cgroups.root,
+    ...segments.map((_, depth) => path.join(cgroups.root, ...segments.slice(0, depth + 1)))
+  ];
+  const limits = yield* Effect.forEach(levels, (level) =>
+    Effect.map(Effect.option(fs.readFileString(path.join(level, "memory.max"))), (text) =>
+      Option.flatMap(text, (value) => decodeMemoryMax(value.trim()))
+    )
+  );
+  const found = limits.flatMap((limit) => (Option.isSome(limit) ? [limit.value] : []));
+  return found.length === 0 ? Option.none<number>() : Option.some(Math.min(...found));
+});
 
 /** A kept secret's file holds no secret: it is empty, or not the shape that secret has. */
 export class KeptSecretMalformed extends Schema.TaggedError<KeptSecretMalformed>()(
@@ -234,13 +276,13 @@ export const keptSecret = Effect.fn("SelfHosted.keptSecret")(function* (
  *   `PATCHY_SESSION_SECRET`, for sign-in (#1739), each made on first start and kept.
  * - `PATCHY_COMPANY_DB_ADMIN_URL` and `PATCHY_COMPANY_DB_URL` default to `DATABASE_URL`, its own
  *   login, until the bundled Postgres makes ADR-0009's roles.
- * - The worker limits follow the container's cgroup v2 memory limit (`workerLimits`); with none,
- *   the registry's defaults apply. `memoryMax` is where the limit is read, for tests.
+ * - The worker limits follow the process's cgroup v2 memory limit (`memoryLimit`, `workerLimits`);
+ *   with none, the registry's defaults apply. Below `minimumMemoryBytes` start-up says so.
+ *   `cgroups` is where the limit is read, for tests.
  */
-export const settings = (memoryMax: string = cgroupMemoryMax) =>
+export const settings = (cgroups: Cgroups = hostCgroups) =>
   Layer.unwrap(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const environment = yield* ConfigProvider.ConfigProvider;
       const set = yield* Config.all({
@@ -265,28 +307,27 @@ export const settings = (memoryMax: string = cgroupMemoryMax) =>
         defaults.PATCHY_COMPANY_DB_URL = set.databaseUrl.value;
       }
 
-      const memoryLimit = Option.flatMap(
-        yield* Effect.option(fs.readFileString(memoryMax)),
-        (text) =>
-          // `max`, or no cgroup v2 file: the container has no limit.
-          decodeMemoryMax(text.trim())
-      );
+      const limited = yield* memoryLimit(cgroups);
+      if (Option.isSome(limited) && limited.value < minimumMemoryBytes)
+        yield* Console.log(
+          `The container's ${Math.floor(limited.value / MiB)} MiB memory limit is below the ${minimumMemoryBytes / MiB} MiB a self-hosted Patchy supports; its workers get the limits ${minimumMemoryBytes / MiB} MiB would give, and can take it past its limit.`
+        );
       const configured = Option.flatMap(set.limits, decodeLimitsJson);
       const overridden = Option.isSome(configured)
         ? ", with PATCHY_LIMITS_JSON's entries over them"
         : "";
       // A setting that doesn't parse is left as it is, for the limits to refuse by name.
       const limits =
-        Option.isNone(memoryLimit) || (Option.isSome(set.limits) && Option.isNone(configured))
+        Option.isNone(limited) || (Option.isSome(set.limits) && Option.isNone(configured))
           ? undefined
-          : { ...workerLimits(memoryLimit.value), ...Option.getOrElse(configured, () => ({})) };
-      if (Option.isNone(memoryLimit))
+          : { ...workerLimits(limited.value), ...Option.getOrElse(configured, () => ({})) };
+      if (Option.isNone(limited))
         yield* Console.log(
           `Worker limits: the registry's defaults, as the container has no memory limit${overridden}.`
         );
       else if (limits !== undefined)
         yield* Console.log(
-          `Worker limits from the container's ${Math.floor(memoryLimit.value / MiB)} MiB memory limit${overridden}: ${encodeLimitsJson(
+          `Worker limits from the container's ${Math.floor(limited.value / MiB)} MiB memory limit${overridden}: ${encodeLimitsJson(
             Object.fromEntries(workerLimitIds.map((id) => [id, limits[id]]))
           )}`
         );
