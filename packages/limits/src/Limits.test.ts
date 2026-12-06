@@ -59,29 +59,27 @@ it.layer(Limits.layer)("Limits", (it) => {
     })
   );
 
-  it.effect("answers whether the next attempt would be admitted without spending it", () =>
+  it.effect("gives a refunded attempt back to its window, never more than were spent", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(50_000);
-      const admits = Effect.flatMap(Limits.Limits, (limits) =>
-        limits.admits({ key: "checked", limit: 2, window: "1 second" })
-      );
-      // Asking leaves no window behind: the first spend still has the whole limit.
-      assert.deepStrictEqual(yield* admits, { allowed: true, remaining: 1, retryAfterSeconds: 0 });
-      assert.deepStrictEqual(yield* consume("checked"), {
+      const refund = (key: string) => Effect.flatMap(Limits.Limits, (limits) => limits.refund(key));
+      yield* consume("given-back");
+      yield* consume("given-back");
+      assert.isFalse((yield* consume("given-back")).allowed);
+      yield* refund("given-back");
+      assert.deepStrictEqual(yield* consume("given-back"), {
         allowed: true,
-        remaining: 1,
+        remaining: 0,
         retryAfterSeconds: 0
       });
-      assert.isTrue((yield* admits).allowed);
-      yield* consume("checked");
-      assert.deepStrictEqual(yield* admits, {
-        allowed: false,
-        reason: "rate",
-        remaining: 0,
-        retryAfterSeconds: 1
-      });
-      yield* TestClock.setTime(51_000);
-      assert.isTrue((yield* admits).allowed);
+
+      // Refunds past what was spent, or for a key never seen, free nothing more.
+      yield* refund("once");
+      yield* consume("once", 1);
+      yield* refund("once");
+      yield* refund("once");
+      yield* consume("once", 1);
+      assert.isFalse((yield* consume("once", 1)).allowed);
     })
   );
 
