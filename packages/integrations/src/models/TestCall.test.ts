@@ -636,7 +636,8 @@ it.layer(
                       remaining: 0,
                       retryAfterSeconds: 3
                     })
-                  : limits.consume(options)
+                  : limits.consume(options),
+              admits: limits.admits
             })
           )
         );
