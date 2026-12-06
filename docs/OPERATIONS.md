@@ -2297,11 +2297,21 @@ Set up Patchy at http://127.0.0.1:8470/setup?code=…
 The code is 32 random bytes in base64url, made by the first start that finds no
 company and kept in `secrets/first-run-code`, written as the other secrets are, so a
 link copied before a restart still works. Anyone who can read the server's logs or
-its data volume can set the instance up until it is. The code is written in that
-line and nowhere else: request events name a route, never its URL. It is compared
-in constant time and deleted once setup commits; a start that finds the company
-deletes one a crash left between the commit and the delete
-(`apps/server/src/SetupPage.ts`).
+its data volume can set the instance up until it is. It is compared in constant
+time and deleted once setup commits; a start that finds the company deletes one a
+crash left between the commit and the delete (`apps/server/src/SetupPage.ts`).
+
+Opening the link exchanges the code at once: `/setup` sets a ticket cookie and
+answers 303 to `/setup` with no query. The ticket is `HttpOnly`, `SameSite=Strict`
+and `Path=/setup`, `Secure` on an HTTPS origin, and lasts 30 minutes; it is made
+from the code, so it ends with it. The page, what it loads and the form's POST never
+carry the code in a URL, and the setup pages send `Referrer-Policy: strict-origin`,
+which gives nothing a path or query. A proxy in front that logs request targets
+logs the link once, when it is opened; the code is useless once setup succeeds.
+Inside the server the code is written in the start-up line and nowhere else:
+request events name a route, never its URL; Effect's own request log is off and its
+errors name only a path; and no entrypoint installs a tracer that exports spans,
+which would carry the query.
 
 Before setup (`apps/server/src/FirstRun.ts`):
 
@@ -2314,14 +2324,14 @@ Before setup (`apps/server/src/FirstRun.ts`):
   tells a person or their agent where the link is.
 - A request that isn't a GET or HEAD goes on, and finds no one signed in.
 
-`/setup` without the code, or with a wrong one, makes nothing and shows the command
-that prints the link; a wrong code answers 403. The code is compared, in constant
+`/setup` without the code or a live ticket, or with a wrong code, makes nothing and
+shows the command that prints the link; a wrong code answers 403. The code is compared, in constant
 time, before anything is counted: the right code always opens the form and spends
 nothing, so other people's wrong guesses from a shared address, behind a proxy,
 never stop it. Wrong codes count against their address for 15 minutes, as wrong
 passwords do, on a count of their own under `auth.signIn.failures.perAddress`
 ([limits](limits.md)); past it a wrong code answers 429 with `Retry-After`. With the
-code, one form takes the company's name, the person's name, their email and a
+ticket, one form takes the company's name, the person's name, their email and a
 password, under the rules sign-in holds people to. One transaction makes their
 account, the company, whose handle in patch addresses comes from its name as
 create-or-join would suggest it (`tools` when the name gives none a company can

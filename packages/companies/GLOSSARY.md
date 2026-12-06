@@ -89,7 +89,7 @@ The choice a signed-in person without a company makes: accept a live invitation 
 _Avoid_: onboarding wizard, organization picker
 
 **First-run setup**:
-How a self-hosted instance, which holds one company, gets it: `/setup`, opened with the link each start prints until the company exists, makes the company, its first admin and their account in one transaction, then signs them in. The link carries the **first-run code**, made once and kept on the data volume until setup is done, so a link from before a restart still works; without it the page makes nothing. Until setup every other page leads to `/setup`; afterwards it says the company is set up, and nothing makes another.
+How a self-hosted instance, which holds one company, gets it: `/setup`, opened with the link each start prints until the company exists, makes the company, its first admin and their account in one transaction, then signs them in. The link carries the **first-run code**, made once and kept on the data volume until setup is done, so a link from before a restart still works; opening it exchanges the code at once for a cookie only `/setup` receives, so no page carries it in a URL, and without either the page makes nothing. Until setup every other page leads to `/setup`; afterwards it says the company is set up, and nothing makes another.
 _Avoid_: setup link and setup code (the Final step's line and the device login's code, in [Auth](../auth/GLOSSARY.md)), onboarding (what an agent walks a person through after login), bootstrap, install
 
 **Verified domain**:

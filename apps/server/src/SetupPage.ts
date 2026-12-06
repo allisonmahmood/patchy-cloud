@@ -7,20 +7,30 @@
  *
  * - The link carries the first-run code, made once and kept in the data directory
  *   (`SelfHosted.kept.firstRunCode`) until setup is done, so a link copied before a restart still
- *   works. The start-up line is the only place it is written: request events name routes, never
- *   URLs, and nothing here logs it. It is compared in constant time and deleted once setup
- *   commits; a start that finds the company deletes one a crash left behind.
+ *   works. It is compared in constant time and deleted once setup commits; a start that finds the
+ *   company deletes one a crash left behind.
+ * - Opening the link exchanges its code at once for a ticket cookie, sent only to `/setup`, for
+ *   half an hour, and answers 303 to `/setup` with no query: the page, its assets and the form's
+ *   POST never carry the code in a URL, a `Referer` or the address bar. The ticket is the time it
+ *   ends and a MAC under the code, so it dies with the code once setup is done. The setup pages'
+ *   referrer policy gives anything at most the origin.
+ * - The start-up line is the only place the code is written. Nothing records a request's URL:
+ *   request events name routes; the server runs Effect's logger off (`disableLogger`), Effect's
+ *   errors name only a request's path, and its tracer, which would put the query on a span, runs
+ *   only under a tracer that exports one, which no entrypoint installs.
  * - A wrong code counts against its address as a wrong password does, on sign-in's per-address
  *   limit and window. The code is compared first: a right one always passes and spends nothing.
- * - Without the code, or with a wrong one, the page makes nothing and says where the link is.
- *   Once the company exists it says so and offers sign-in, and nothing makes another:
- *   `Companies.create` refuses under its lock, so two setups at once can't both make one.
+ * - Without the code or a live ticket, or with a wrong code, the page makes nothing and says where
+ *   the link is. Once the company exists it says so and offers sign-in, and nothing makes
+ *   another: `Companies.create` refuses under its lock, so two setups at once can't both make one.
  * - The email and password follow sign-in's rules (`PasswordSignIn.createAccount`), shown as the
  *   form's refusals. Nobody is recorded as accepting Patchy Cloud's terms (`Terms.Applies`).
  */
+import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -42,7 +52,6 @@ import {
   copyLine,
   copyScriptPath,
   Cryptography,
-  escapeAttribute,
   field,
   input,
   linkButton,
@@ -77,7 +86,19 @@ export const link = Layer.effectDiscard(
   })
 );
 
-/** Four short fields and the code. */
+/** The cookie the link's code is exchanged for, and how long it lasts: time to fill in the form. */
+const TICKET_COOKIE = "patchy_setup";
+const TICKET_SECONDS = 30 * 60;
+const TICKET_SHAPE = /^(\d{1,12})\.[A-Za-z0-9_-]{43}$/;
+
+/**
+ * The setup pages give anything they load or lead to at most the origin, never a path or query.
+ * Not `no-referrer`: with it a browser sends `Origin: null` on the form's POST, which
+ * `RequireSession.sameOrigin` refuses.
+ */
+const REFERRER_POLICY = "strict-origin";
+
+/** Four short fields. */
 const MAX_FORM_BYTES = 8_192;
 const MAX_NAME_LENGTH = 200;
 
@@ -132,8 +153,8 @@ const done = (company: string, status: number) =>
     status
   });
 
-/** The form, carrying the code it was opened with; after a refusal it keeps what was typed. */
-const form = (code: string, entered: Entered, refused?: Refused) => {
+/** The form, which the ticket cookie lets post; after a refusal it keeps what was typed. */
+const form = (entered: Entered, refused?: Refused) => {
   const error = (name: NonNullable<Refused["field"]>) =>
     refused?.field === name ? { error: refused.message } : {};
   const focus = (name: NonNullable<Refused["field"]>) =>
@@ -141,22 +162,20 @@ const form = (code: string, entered: Entered, refused?: Refused) => {
   return doorResponse({
     title: "Set up Patchy",
     status: refused?.status ?? 200,
-    body: `<form id="setup" method="post" action="${FirstRun.path}"><input type="hidden" name="code" value="${escapeAttribute(code)}"><div class="fields">${field(
-      {
-        id: "company",
-        label: "Company name",
-        ...error("company"),
-        control: (aria) =>
-          input(aria, {
-            name: "company",
-            value: entered.company,
-            required: true,
-            maxlength: MAX_NAME_LENGTH,
-            autocomplete: "organization",
-            autofocus: focus("company")
-          })
-      }
-    )}${field({
+    body: `<form id="setup" method="post" action="${FirstRun.path}"><div class="fields">${field({
+      id: "company",
+      label: "Company name",
+      ...error("company"),
+      control: (aria) =>
+        input(aria, {
+          name: "company",
+          value: entered.company,
+          required: true,
+          maxlength: MAX_NAME_LENGTH,
+          autocomplete: "organization",
+          autofocus: focus("company")
+        })
+    })}${field({
       id: "name",
       label: "Your name",
       ...error("name"),
@@ -268,22 +287,66 @@ export const make = Effect.gen(function* () {
   const addressOf = (request: HttpServerRequest.HttpServerRequest) =>
     Option.getOrElse(request.remoteAddress, () => "");
 
-  /** `GET /setup`: the form for the right code, the no-code page for any other, or done. */
+  /** The ticket for `code` that ends at `endsAt`, in seconds: that time and its MAC under the code. */
+  const ticketFor = Effect.fnUntraced(function* (code: string, endsAt: number) {
+    const mac = yield* cryptography.hmacSha256(code, `first-run-setup:${endsAt}`);
+    return `${endsAt}.${Buffer.from(mac).toString("base64url")}`;
+  });
+
+  /** Whether the request carries a ticket that hasn't ended, made for the kept code. */
+  const ticketed = Effect.fnUntraced(function* (request: HttpServerRequest.HttpServerRequest) {
+    const ticket = request.cookies[TICKET_COOKIE] ?? "";
+    const endsAt = Number(TICKET_SHAPE.exec(ticket)?.[1] ?? 0);
+    if (endsAt * 1_000 <= (yield* Clock.currentTimeMillis)) return false;
+    const code = yield* kept;
+    return Option.isSome(code) && (yield* same(ticket, yield* ticketFor(code.value, endsAt)));
+  });
+
+  const cookieOptions = {
+    httpOnly: true,
+    sameSite: "strict",
+    path: FirstRun.path,
+    secure: new URL(session.publicBaseUrl).protocol === "https:"
+  } as const;
+
+  /** The right code exchanged for a ticket, on the way to `/setup` with no query. */
+  const exchanged = Effect.fnUntraced(function* (code: string) {
+    const endsAt = Math.floor((yield* Clock.currentTimeMillis) / 1_000) + TICKET_SECONDS;
+    return HttpServerResponse.redirect(FirstRun.path, {
+      status: 303,
+      headers: { "cache-control": "no-store" }
+    }).pipe(
+      HttpServerResponse.setCookieUnsafe(TICKET_COOKIE, yield* ticketFor(code, endsAt), {
+        ...cookieOptions,
+        maxAge: Duration.seconds(TICKET_SECONDS)
+      })
+    );
+  });
+
+  /** A response that also ends the ticket, once setup is done. */
+  const spent = HttpServerResponse.expireCookieUnsafe(TICKET_COOKIE, cookieOptions);
+
+  /**
+   * `GET /setup`: done once the company exists. Otherwise the link's code is exchanged for a
+   * ticket at once, or refused; without one, a live ticket opens the form, and anything else gets
+   * the no-code page.
+   */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const existing = yield* companies.first;
     if (existing !== null) return done(existing.name, 200);
     const code = new URL(request.url, "http://setup.invalid").searchParams.get("code") ?? "";
-    if (code === "") return noCode(200);
-    return yield* check(code, addressOf(request)).pipe(
-      Effect.flatMap((right) => (right ? Effect.succeed(form(code, blank)) : refusedCode())),
-      Effect.catchTags({ SignInLimited: refusedCode })
-    );
+    if (code !== "")
+      return yield* check(code, addressOf(request)).pipe(
+        Effect.flatMap((right) => (right ? exchanged(code) : refusedCode())),
+        Effect.catchTags({ SignInLimited: refusedCode })
+      );
+    return (yield* ticketed(request)) ? form(blank) : noCode(200);
   });
 
   /**
-   * `POST /setup`: the company, its first admin and their account in one transaction, then the
-   * code deleted and the admin signed in on their way to Home.
+   * `POST /setup`, with a live ticket: the company, its first admin and their account in one
+   * transaction, then the code deleted and the admin signed in on their way to Home.
    */
   const submit = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -291,12 +354,8 @@ export const make = Effect.gen(function* () {
     const value = (name: string) => Option.getOrElse(UrlParams.getFirst(sent, name), () => "");
     const existing = yield* companies.first;
     if (existing !== null) return done(existing.name, 409);
+    if (!(yield* ticketed(request))) return yield* refusedCode();
     const address = addressOf(request);
-    const code = value("code");
-    const right = yield* check(code, address).pipe(
-      Effect.catchTags({ SignInLimited: (limited) => Effect.succeed(limited) })
-    );
-    if (right !== true) return yield* refusedCode(right === false ? undefined : right);
     const entered: Entered = {
       company: value("company").trim(),
       name: value("name").trim(),
@@ -304,10 +363,10 @@ export const make = Effect.gen(function* () {
     };
     const companyRefused = nameRefusal(entered.company, "Enter a company name.");
     if (companyRefused !== undefined)
-      return form(code, entered, { field: "company", message: companyRefused, status: 422 });
+      return form(entered, { field: "company", message: companyRefused, status: 422 });
     const nameRefused = nameRefusal(entered.name, "Enter your name.");
     if (nameRefused !== undefined)
-      return form(code, entered, { field: "name", message: nameRefused, status: 422 });
+      return form(entered, { field: "name", message: nameRefused, status: 422 });
     const password = Redacted.make(value("password"));
     const made = sql.withTransaction(
       Effect.gen(function* () {
@@ -340,32 +399,30 @@ export const make = Effect.gen(function* () {
           return yield* passwords.signIn({ email: entered.email, password, address }).pipe(
             Effect.map((cookies) =>
               withCookies(
-                HttpServerResponse.redirect("/", {
-                  status: 303,
-                  headers: { "cache-control": "private, no-store" }
-                }),
+                spent(
+                  HttpServerResponse.redirect("/", {
+                    status: 303,
+                    headers: { "cache-control": "private, no-store" }
+                  })
+                ),
                 cookies
               )
             ),
             // The company and its admin are made: whatever stopped this sign-in, the page does.
             Effect.catch(() =>
-              Effect.succeed(HttpServerResponse.redirect("/sign-in", { status: 303 }))
+              Effect.succeed(spent(HttpServerResponse.redirect("/sign-in", { status: 303 })))
             )
           );
         })
       ),
       Effect.catchTags({
         InvalidEmail: (refused) =>
-          Effect.succeed(
-            form(code, entered, { field: "email", message: refused.message, status: 422 })
-          ),
+          Effect.succeed(form(entered, { field: "email", message: refused.message, status: 422 })),
         AccountExists: (refused) =>
-          Effect.succeed(
-            form(code, entered, { field: "email", message: refused.message, status: 409 })
-          ),
+          Effect.succeed(form(entered, { field: "email", message: refused.message, status: 409 })),
         InvalidPasswordLength: (refused) =>
           Effect.succeed(
-            form(code, entered, { field: "password", message: refused.message, status: 422 })
+            form(entered, { field: "password", message: refused.message, status: 422 })
           ),
         // Another setup made the company first.
         OneCompanyOnly: () =>
@@ -379,12 +436,20 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  /** `/setup`, beside the sign-in's own pages; its form answers only from this origin. */
+  /**
+   * `/setup`, beside the sign-in's own pages, each answer under the setup pages' referrer policy;
+   * its form answers only from this origin.
+   */
   const pages = (router: HttpRouter.HttpRouter) =>
     Effect.gen(function* () {
       yield* signInPages(router);
       const unavailable = { SqlError: () => Effect.succeed(unavailableDoor("patchy")) };
-      yield* router.add("GET", FirstRun.path, view.pipe(Effect.catchTags(unavailable)));
+      const referrer = HttpServerResponse.setHeader("referrer-policy", REFERRER_POLICY);
+      yield* router.add(
+        "GET",
+        FirstRun.path,
+        view.pipe(Effect.catchTags(unavailable), Effect.map(referrer))
+      );
       yield* router.add(
         "POST",
         FirstRun.path,
@@ -399,7 +464,8 @@ export const make = Effect.gen(function* () {
                   status: 400
                 })
               )
-          })
+          }),
+          Effect.map(referrer)
         )
       );
     });
