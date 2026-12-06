@@ -329,14 +329,15 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  /** A response that also ends the ticket, once setup is done. */
+  /** A response that also ends the ticket: once setup is done, or sending a link off its code. */
   const spent = HttpServerResponse.expireCookieUnsafe(TICKET_COOKIE, cookieOptions);
 
   /**
    * `GET /setup`: done once the company exists. Otherwise the link's code is exchanged for a
    * ticket at once, or refused; without one, a live ticket opens the form, and anything else gets
    * the no-code page. With a code, a database that fails sends it to `/setup?unavailable`, which
-   * says Patchy is unavailable, so that page is never drawn at the address holding the code.
+   * says Patchy is unavailable, with any ticket ended, so that page is never drawn at the address
+   * holding the code.
    */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -352,7 +353,8 @@ export const make = Effect.gen(function* () {
       return (yield* ticketed(request)) ? form(blank) : noCode(200);
     });
     if (code === "") return yield* answer;
-    // The link opened while the database fails leaves its code's address before a page is drawn.
+    // The link opened while the database fails leaves its code's address before a page is drawn,
+    // with any ticket the browser held ended, as an invite or reset link's is.
     return yield* answer.pipe(
       Effect.catchTags({
         SqlError: () =>
@@ -360,7 +362,7 @@ export const make = Effect.gen(function* () {
             HttpServerResponse.redirect(`${FirstRun.path}?unavailable`, {
               status: 303,
               headers: { "cache-control": "no-store" }
-            })
+            }).pipe(spent)
           )
       })
     );
