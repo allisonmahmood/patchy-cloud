@@ -390,7 +390,7 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
           "Each artifact uses `PATCHY_MAX_BUNDLE_BYTES` " +
           "(10 MiB), with oversized artifacts refused as 413. Creates spend the per-token create limit " +
           "and live-patch quota; updates do not. `audience` is Company, Public or named teams; omitted, a create is open to the company and an update keeps its audience. " +
-          "It commits with the version, so a team patch is never briefly company-wide, and every publish reports it in `audience` with each team's name; `scope` stays `company` or `public` for older clients, so a team patch reports `company`. " +
+          "It commits with the version, so a team patch is never briefly company-wide, and every publish reports it in `audience` with each team's name; ordinary and team patches retain the `company` or `public` compatibility `scope`, so a team patch reports `company`. Personal Brains truthfully report `personal` in both fields; older clients must upgrade. " +
           "`scope` without `audience`, as older clients send, answers 400 `upgrade_required` for a patch open to teams. Named guest grants are separate from the audience. " +
           "Warnings name who the audience reaches that the patch's shared sources or team-only connections don't. `manifest.name` is an exact company-scoped name " +
           "(3–32 lowercase letters, digits or hyphens, starting and ending with a letter or digit); " +

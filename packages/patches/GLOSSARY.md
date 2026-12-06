@@ -142,7 +142,7 @@ _Avoid_: audit log, activity feed
 
 **Patch audience**:
 Who may open a patch: everyone at its company, anyone with the link to its current version (Public, for a page), or the people on any of one to 100 [teams](../companies/GLOSSARY.md). It must include the owner. A first publish commits it with the version and defaults to Company; later publishes keep it. The owner, or an admin, changes it without publishing, on a live, retired or recently deleted patch. A Personal Brain instead has an immutable personal audience that admits only its active owner; only create-only Brain setup can establish it. Guest grants add to ordinary audiences and never to personal. Roles do not bypass admission.
-_Avoid_: scope (the wire's two-valued reading of it), visibility, permissions
+_Avoid_: scope (the wire's compatibility reading, with personal reported explicitly), visibility, permissions
 
 **Content access**:
 Opening a patch: its page, description, versions, log, `pull` and agent tools. Only its audience and guest grants give it.
