@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -9,7 +10,12 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { RuntimeGroup, runtimeOperations, WIRE_VERSION } from "@patchy/api";
-import { PUBLIC_BASE_URL, signedInCookies, signSession } from "@patchy/auth/testing";
+import {
+  PUBLIC_BASE_URL,
+  plainHttpPageRequests,
+  signedInCookies,
+  signSession
+} from "@patchy/auth/testing";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Limits } from "@patchy/limits";
 import { client, headers, patchId, versionId, publicVersionId } from "./test/fixtures.js";
@@ -167,6 +173,7 @@ it.layer(Fixtures.layer())("runtime HTTP admission", (it) => {
           store: "images",
           name: "folder/photo.png"
         };
+        // Without fetch metadata the request's principal doesn't stand in for it here.
         for (const site of [undefined, "cross-site", "same-origin"]) {
           const response = yield* http.get(Fixtures.fileUrl(params), {
             headers: {
@@ -814,4 +821,44 @@ it.effect("staging preserves browser admission, tier gates and private adoption"
       )
     )
   )
+);
+
+it.layer(Fixtures.layer().pipe(Layer.provide(plainHttpPageRequests)))(
+  "runtime HTTP admission at a plain-HTTP address away from loopback",
+  (it) => {
+    it.effect("file reads take a principal without fetch metadata, never another site's", () =>
+      Effect.gen(function* () {
+        const http = yield* HttpClient.HttpClient;
+        const params = {
+          patchId,
+          versionId: publicVersionId,
+          store: "images",
+          name: "folder/photo.png"
+        };
+        const read = (sent: Record<string, string>, version = publicVersionId) =>
+          http.get(Fixtures.fileUrl({ ...params, versionId: version }), {
+            headers: { cookie: signedInCookies(), ...sent }
+          });
+        // Past admission, a public version's file is refused for being public, and the viewer's
+        // own read gets as far as a same-origin one does.
+        const publicRead = yield* read(headers({ userId: "changed" }));
+        assert.include(yield* publicRead.json, { code: "not_available_on_public" });
+        const admitted = yield* read(headers({ userId: DEV_SEED.userId }), versionId);
+        assert.include(yield* admitted.json, { code: "invalid_request" });
+        assert.strictEqual(admitted.status, 400);
+        for (const site of ["cross-site", "same-site", "none"]) {
+          const response = yield* read({
+            ...headers({ userId: "changed" }),
+            "sec-fetch-site": site
+          });
+          assert.include(yield* response.json, { code: "access_denied" }, site);
+          assert.strictEqual(response.status, 403);
+        }
+        // With no principal either, it is refused before fetch metadata is asked.
+        const unnamed = yield* read({ "x-patchy-wire": String(WIRE_VERSION) });
+        assert.include(yield* unnamed.json, { code: "invalid_request" });
+        assert.strictEqual(unnamed.status, 400);
+      }).pipe(Effect.provide(Fixtures.socket))
+    );
+  }
 );

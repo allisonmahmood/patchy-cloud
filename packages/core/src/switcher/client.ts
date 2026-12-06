@@ -78,7 +78,14 @@ export const switcherClient = (options: {
       credentials: "same-origin",
       cache: "no-store",
       redirect: "manual",
-      headers: { accept: "application/json" }
+      // The viewer the page was rendered for, as the runtime's requests name theirs. No page on
+      // another origin can send this header without a preflight, so at a plain-HTTP address away
+      // from loopback, where browsers say nothing of where a request comes from, it shows the
+      // server that this page asked.
+      headers: {
+        accept: "application/json",
+        "x-patchy-principal": JSON.stringify({ userId: who.viewer })
+      }
     });
     const body: unknown = await response.json().catch(() => undefined);
     if (response.ok) {

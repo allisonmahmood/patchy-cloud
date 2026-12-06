@@ -489,7 +489,9 @@ and integration operations are tier 2 handlers' callbacks: from a browser they a
 company; a current public version returns null for `me` and refuses every data
 operation, even to a signed-in viewer. Browser sessions, never machine tokens, enter this path; wire and
 principal headers bind each request. Mutations and Postgres calls additionally
-require the exact shell Origin, and file reads require same-origin fetch metadata.
+require the exact shell Origin, and file reads, like the live stream, require same-origin
+fetch metadata, or, on a self-hosted instance at a plain-HTTP address away from loopback, where
+browsers send none, the principal header in its place.
 The runtime records table and file mutations and integration calls before execution.
 Default limits include 300 calls per viewer per patch per minute, 32 outstanding
 requests and 64 MiB held per frame; the data-operation limits are below.
@@ -1162,8 +1164,9 @@ Bytes live under `files/<patchId>/<objectId>`, never a store or version key.
 Nothing under that storage prefix is served as a public URL. Runtime retrieval
 is authorized live and `no-store`, with the loaded version's store definition
 and the viewer's current company access. Raw GET requires same-origin fetch
-metadata; PUT requires the exact Origin; both require wire and principal
-headers. HTML and SVG stay bytes, never a navigable page. File mutations log
+metadata, or, where a self-hosted instance's plain-HTTP address gets none, the
+principal header in its place; PUT requires the exact Origin; both require wire
+and principal headers. HTML and SVG stay bytes, never a navigable page. File mutations log
 the store and name, not their body; reads are not logged. Frame-local blob URLs
 and ownership-transferring ArrayBuffers are available through the browser broker.
 

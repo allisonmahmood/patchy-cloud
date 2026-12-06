@@ -2,9 +2,12 @@
 import { generateKeyPairSync, sign } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { connect as netConnect, type AddressInfo } from "node:net";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import { Deployment } from "@patchy/core";
 import * as ClientDocumentNetwork from "./ClientDocumentNetwork.js";
+import * as PageRequests from "./PageRequests.js";
 
 /** Denied fetches, without credentials, query strings or fragments. */
 export const externalRequests: Array<string> = [];
@@ -86,6 +89,20 @@ export const { publicKey, privateKey } = generateKeyPairSync("rsa", {
 export const jwtKey = publicKey.export({ type: "spki", format: "pem" }).toString();
 export const publishableKey = (instance: "test" | "live" = "test") =>
   `pk_${instance}_${Buffer.from(`${FRONTEND_API_HOST}$`).toString("base64").replace(/=+$/, "")}`;
+
+/**
+ * How a self-hosted instance at a plain-HTTP address away from loopback tells its own pages'
+ * requests (`PageRequests`), decided as the server decides it, for a suite that checks a route
+ * under that rule as well as the default.
+ */
+export const plainHttpPageRequests = PageRequests.layer.pipe(
+  Layer.provide([
+    Deployment.layerSelfHosted({ reachesPatchysTeam: false }),
+    ConfigProvider.layer(
+      ConfigProvider.fromUnknown({ PATCHY_PUBLIC_BASE_URL: "http://patchy.home.arpa:8080" })
+    )
+  ])
+);
 
 /** Only configuration differs from the production Session layer. */
 export const clerkEnv = (): Record<string, string> => ({

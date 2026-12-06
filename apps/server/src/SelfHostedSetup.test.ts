@@ -635,6 +635,28 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
     })
   );
 
+  it.effect("takes a page's principal where its browser sends no fetch metadata", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const [{ id = "", email = "" } = {}] = yield* sql<{
+        readonly id: string;
+        readonly email: string;
+      }>`SELECT id, email FROM users`;
+      const cookie = (yield* post("/sign-in?return=%2F", { email, password })).cookie;
+      const principal = JSON.stringify({ userId: id });
+      // A browser at this plain-HTTP address says nothing of where the switcher's request came from.
+      const listed = yield* send("/switcher.json", {
+        headers: { cookie, "x-patchy-principal": principal }
+      });
+      assert.strictEqual(listed.status, 200);
+      assert.include(listed.body, '"handle":"acme-tools"');
+      const otherSite = yield* send("/switcher.json", {
+        headers: { cookie, "x-patchy-principal": principal, "sec-fetch-site": "same-site" }
+      });
+      assert.strictEqual(otherSite.status, 403);
+    })
+  );
+
   it.effect(
     "writes its code in the start-up line and nowhere else, and a start deletes a stray",
     () =>
@@ -714,6 +736,19 @@ it.layer(
       const home = yield* load("/", cookie);
       assert.strictEqual(home.status, 200);
       assert.include(home.body, "Acme Tools");
+      // Over HTTPS browsers send fetch metadata, and nothing stands in for it.
+      const [{ id = "" } = {}] = yield* (yield* SqlClient.SqlClient)<{
+        readonly id: string;
+      }>`SELECT id FROM users`;
+      const principal = JSON.stringify({ userId: id });
+      const unnamed = yield* send("/switcher.json", {
+        headers: { cookie, "x-patchy-principal": principal }
+      });
+      assert.strictEqual(unnamed.status, 403);
+      const listed = yield* send("/switcher.json", {
+        headers: { cookie, "x-patchy-principal": principal, "sec-fetch-site": "same-origin" }
+      });
+      assert.strictEqual(listed.status, 200);
     })
   );
 });
