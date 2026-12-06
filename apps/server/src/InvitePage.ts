@@ -254,8 +254,9 @@ export const make = Effect.gen(function* () {
   /**
    * The link opened: its token exchanged at once for a ticket on the way to `/invite` with no
    * query, or sent to the dead link's page. A token that opens nothing counts against the
-   * address, past whose limit it is sent to the page saying when to try again; one that opens an
-   * invite spends nothing.
+   * address, past whose limit it is sent to the page saying to try again later; one that opens an
+   * invite spends nothing. A token that opens nothing also ends any ticket the browser holds, so
+   * an earlier invite's form is never what a refused link lands on.
    */
   const exchange = Effect.fnUntraced(function* (token: string, address: string) {
     const opened = yield* links.open(token);
@@ -277,25 +278,20 @@ export const make = Effect.gen(function* () {
     if (taken.allowed)
       return yield* Effect.as(
         WideEvents.enrich({ code: "invite_link_refused" }),
-        away(`${InviteLinks.path}?refused`)
+        away(`${InviteLinks.path}?refused`).pipe(spent)
       );
     yield* WideEvents.enrich({ code: "rate_limited", limitId: "auth.signIn.failures.perAddress" });
-    const until = Math.ceil(now / 1_000) + taken.retryAfterSeconds;
-    return away(`${InviteLinks.path}?limited=${until}`);
+    return away(`${InviteLinks.path}?limited`).pipe(spent);
   });
 
   /**
-   * The page a token past the limit is sent to while the limit lasts, or nothing once it ended.
-   * `until` is the second it ends, from the address, so the wait it names is never longer than
-   * the limit's window.
+   * The page a token past the limit is sent to. Its address says nothing the server didn't
+   * decide, so the wait it names is the limit's whole window, the longest it can be.
    */
-  const limitedPage = Effect.fnUntraced(function* (until: string | null) {
-    if (until === null || !/^\d{1,12}$/.test(until)) return undefined;
-    const left = Number(until) - Math.floor((yield* Clock.currentTimeMillis) / 1_000);
-    if (left <= 0) return undefined;
+  const limitedPage = Effect.gen(function* () {
     const limited = new PasswordSignIn.SignInLimited({
       limitId: "auth.signIn.failures.perAddress",
-      retryAfterSeconds: Math.min(left, FAILURE_WINDOW_SECONDS)
+      retryAfterSeconds: FAILURE_WINDOW_SECONDS
     });
     return dead(yield* company, 429, limited.message).pipe(
       HttpServerResponse.setHeader("retry-after", String(limited.retryAfterSeconds))
@@ -304,8 +300,8 @@ export const make = Effect.gen(function* () {
 
   /**
    * `GET /invite`: with a token, the link opened, which always answers 303; when the database
-   * fails, to `/invite`, whose own answer then says so or asks for the link again. Without one,
-   * where a refused token was sent says why; otherwise a live ticket opens the form, one that ran
+   * fails, to the page saying Patchy is unavailable, with any ticket the browser held ended.
+   * Without one, where a refused token was sent says why, whatever ticket there is; otherwise a live ticket opens the form, one that ran
    * out, or none, says to open the link again, and one whose link stopped working gets the dead
    * link's page.
    */
@@ -319,13 +315,13 @@ export const make = Effect.gen(function* () {
           SqlError: () =>
             Effect.as(
               WideEvents.enrich({ outcome: "failure", code: "database_unavailable" }),
-              away(InviteLinks.path)
+              away(`${InviteLinks.path}?unavailable`).pipe(spent)
             )
         })
       );
     if (params.has("refused")) return dead(yield* company, 404);
-    const limited = yield* limitedPage(params.get("limited"));
-    if (limited !== undefined) return limited;
+    if (params.has("limited")) return yield* limitedPage;
+    if (params.has("unavailable")) return unavailableDoor("patchy");
     const ticket = ticketOf(request);
     if (ticket === undefined) return reopen();
     const opened = yield* opens(ticket);
@@ -344,8 +340,11 @@ export const make = Effect.gen(function* () {
     const value = (name: string) => Option.getOrElse(UrlParams.getFirst(sent, name), () => "");
     const ticket = ticketOf(request);
     if (ticket === undefined) return reopen();
-    // Another invite opened in this browser since this form was shown replaced its ticket.
-    if (value("invite") !== ticket.inviteId) return reopen(OTHER_INVITE);
+    // A form that names no invite can't be matched to the ticket; one that names another was
+    // shown before a second invite opened in this browser replaced its ticket.
+    const shown = value("invite");
+    if (shown === "") return reopen();
+    if (shown !== ticket.inviteId) return reopen(OTHER_INVITE);
     const opened = yield* opens(ticket);
     if (opened === "ended") return reopen(OPEN_TOO_LONG);
     if (opened === "dead") return dead(yield* company, 404);

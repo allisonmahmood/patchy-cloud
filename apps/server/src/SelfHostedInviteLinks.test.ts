@@ -569,8 +569,10 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
         () => send(path),
         () => sql`ALTER TABLE invites_away RENAME TO invites`.pipe(Effect.orDie)
       );
-      assert.deepStrictEqual([opened.status, opened.location], [303, "/invite"]);
-      assert.deepStrictEqual(opened.setCookies, []);
+      // To a page of its own, with any earlier ticket ended, so it never lands on another's form.
+      assert.deepStrictEqual([opened.status, opened.location], [303, "/invite?unavailable"]);
+      assert.isTrue(opened.setCookies.every((each) => each.startsWith("patchy_invite=;")));
+      assert.strictEqual((yield* send("/invite?unavailable")).status, 503);
     })
   );
 
@@ -768,24 +770,21 @@ it.layer(
       for (const wrong of ["one", "two"]) {
         const refused = yield* send(`/invite?token=${wrong}`);
         assert.deepStrictEqual([refused.status, refused.location], [303, "/invite?refused"]);
+        // A refused link ends any ticket the browser held, so it lands on no earlier invite's form.
+        assert.isTrue(refused.setCookies.some((each) => each.startsWith("patchy_invite=;")));
         deadPage(yield* send("/invite?refused"));
       }
-      // Past the limit, a wrong token goes to a page saying when to try again, until then.
+      // Past the limit, a wrong token goes to a page saying to try again after the window.
       const limited = yield* send(`/invite?token=${"B".repeat(43)}`);
-      assert.strictEqual(limited.status, 303);
-      const location = limited.location ?? "";
-      assert.match(location, /^\/invite\?limited=\d+$/);
-      const page = yield* send(location);
+      assert.deepStrictEqual([limited.status, limited.location], [303, "/invite?limited"]);
+      const page = yield* send("/invite?limited");
       assert.strictEqual(page.status, 429);
       assert.include(page.body, "Too many attempts. Try again in 15 minutes.");
       assert.strictEqual(page.retryAfter, "900");
-      // An address saying the limit lasts longer names no more than the limit's window.
-      const later = Number(location.split("=")[1]) + 3_600;
-      assert.strictEqual((yield* send(`/invite?limited=${later}`)).retryAfter, "900");
-      yield* TestClock.adjust("15 minutes");
-      reopenPage(yield* send(location));
-      // Past the limit, the working link is still exchanged for a ticket.
-      assert.strictEqual((yield* send(path)).status, 303);
+      // While the limit lasts, the working link is still exchanged for a ticket.
+      const worked = yield* send(path);
+      assert.deepStrictEqual([worked.status, worked.location], [303, "/invite"]);
+      assert.isTrue(worked.setCookies.some((each) => each.startsWith("patchy_invite=")));
     })
   );
 });
