@@ -99,7 +99,9 @@ skills and the index; `CLAUDE.md` imports `AGENTS.md`.
 Generation renders its Core, Primitives, Integrations and Helpers groups into
 `patchy-loop` at the `sdk-capabilities` marker and writes the same available
 entries to `index.json.capabilities`. A missing marker fails generation instead
-of serving a loop skill without its catalogue.
+of serving a loop skill without its catalogue. Its `requests-and-feedback`
+marker, at the end of the line before, adds the line pointing at Requests and
+feedback in the global skill only where the deployment reaches Patchy's team.
 Unavailable features are stated separately and do not produce announcements.
 The catalogue describes built APIs and distinguishes ECS fleet execution from
 the local executor. Built fleet code is not a claim that production deployment

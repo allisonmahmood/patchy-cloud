@@ -21,7 +21,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import { Analytics } from "../../packages/analytics/src/index.js";
 import { Looks, Users } from "../../packages/companies/src/index.js";
 import { Patches } from "../../packages/patches/src/index.js";
-import { NodeCryptography, WhatsNew } from "../../packages/core/src/index.js";
+import { Deployment, NodeCryptography, WhatsNew } from "../../packages/core/src/index.js";
 import { Binding, FileStaging } from "../../packages/runtime/src/core.js";
 import { Files } from "../../packages/primitives/src/index.js";
 import { PostgresExecution } from "../../packages/integrations/src/dev.js";
@@ -121,7 +121,8 @@ const layer = Layer.mergeAll(
   Layer.provideMerge(NodeCryptography.layer),
   Layer.provideMerge(NodeFileSystem.layer),
   Layer.provideMerge(NodePath.layer),
-  Layer.provideMerge(FetchHttpClient.layer)
+  Layer.provideMerge(FetchHttpClient.layer),
+  Layer.provideMerge(Deployment.layerDevelopment)
 );
 
 export const run = Effect.gen(function* () {
