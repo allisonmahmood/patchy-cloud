@@ -53,6 +53,7 @@ const instance = (settings: Record<string, string> = {}) =>
           ModelsSource.refusing
         ]),
         Layer.provideMerge(Layer.merge(SetupPage.layer, InviteMail.layerFailing)),
+        Layer.provideMerge(MachineTokens.layer),
         Layer.provideMerge(Deployment.layerSelfHosted({ reachesPatchysTeam: false })),
         Layer.provideMerge(NodeHttpServer.layerTest),
         Layer.provideMerge(Testing.emptyLayer(migrations))
@@ -150,7 +151,7 @@ const counts = Effect.gen(function* () {
       (SELECT count(*)::int FROM companies) AS companies,
       (SELECT count(*)::int FROM users) AS users,
       (SELECT count(*)::int FROM terms_acceptances) AS terms`;
-  return row;
+  return row ?? assert.fail("The counts came back empty");
 });
 const nothing = { accounts: 0, credentials: 0, companies: 0, users: 0, terms: 0 };
 
