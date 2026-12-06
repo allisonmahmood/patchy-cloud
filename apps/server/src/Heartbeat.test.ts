@@ -150,11 +150,11 @@ it.layer(Layer.mergeAll(Testing.layer(), NodeServices.layer, NodeCryptography.la
         expect(receiver.received).toHaveLength(1);
         const [sent] = receiver.received;
         expect(sent?.keys).toEqual([
-          "api_key",
           "event",
           "uuid",
           "distinct_id",
           "timestamp",
+          "options",
           "properties"
         ]);
         expect(sent).toMatchObject({
@@ -170,7 +170,6 @@ it.layer(Layer.mergeAll(Testing.layer(), NodeServices.layer, NodeCryptography.la
           agentConnections: 1,
           integrations: { postgres: 1, attio: 1 },
           invocations: { query: "100-999", mutation: "10-99", action: "0" },
-          $process_person_profile: false,
           $geoip_disable: true,
           $ip: "0.0.0.0"
         });

@@ -9,6 +9,15 @@
  * the company: it sends one event with exactly the fields it is given, under the instance's
  * install id. No setting turns it off; each caller has its own switch.
  *
+ * It posts to PostHog's capture v1, `<address>/i/v1/analytics/events`
+ * (posthog.com/docs/api/capture-v1), which answers for each event, by its uuid, whether it was
+ * stored. `send` answers true only for a 200 whose result for the event is `ok` or `warning`, the
+ * two PostHog documents as stored. Anything else is false: another status, a redirect, which is
+ * never followed, a body that isn't capture's, an event dropped over a project's quota (`drop`, or
+ * a 402 for the whole request) and `retry`. What no answer tells: a well-formed key that matches no
+ * project is answered `ok` and nothing is stored. (PostHog's legacy single-event endpoint, which
+ * this replaced, answered success even for an event a project's quota discarded.)
+ *
  * A repeat is harmless rather than prevented: every send of one event carries the same `uuid`,
  * derived from the install id, the event's name and its key, and the same `timestamp`. PostHog
  * treats events that share a uuid, an event name, a distinct id and the UTC day of their timestamp
@@ -18,17 +27,19 @@
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { HttpUrl } from "./PostHogClient.js";
 
-/** What a field may hold: JSON. */
+/** What a field may hold: JSON, whose numbers are finite. */
 export type Field =
   string | number | boolean | null | ReadonlyArray<Field> | { readonly [name: string]: Field };
 
@@ -61,12 +72,37 @@ export const host = Config.schema(HttpUrl, "PATCHY_RECEIVER_HOST").pipe(
 /** How long `send` waits for the receiver's answer before it counts the event as not accepted. */
 export const SEND_TIMEOUT = "5 seconds";
 
+/** Capture v1's analytics events, under any path the address carries, as a proxy's would. */
+const CAPTURE_PATH = "/i/v1/analytics/events";
+
 /**
- * PostHog's own properties on every event, after the fields so none can replace them: no person
- * profile for the install, no location looked up, and a placeholder in place of the address the
- * request came from, which PostHog otherwise keeps as `$ip`.
+ * Who sends, as capture v1 asks every request to say, in `PostHog-Sdk-Info` and `User-Agent`.
+ * PostHog keeps it as the event's `$lib` and `$lib_version`.
  */
-const controls = { $process_person_profile: false, $geoip_disable: true, $ip: "0.0.0.0" };
+const CLIENT = "patchy-self-hosted/1";
+
+/**
+ * Capture v1's options on every event: no person profile for the install, and the timestamp kept
+ * as sent, never corrected by the instance's clock, so every send of an event keeps its day.
+ */
+const options = { process_person_profile: false, disable_skew_correction: true };
+
+/**
+ * PostHog's own properties on every event, after the fields so none can replace them: no location
+ * looked up, and a placeholder where PostHog would otherwise keep the address the request came
+ * from as `$ip`. PostHog's servers see that address, as any server does; this asks that it not be
+ * kept, and Patchy's receiving project is set to discard it.
+ */
+const controls = { $geoip_disable: true, $ip: "0.0.0.0" };
+
+/** What capture v1 answers a request it read: a result for each event, by its uuid. */
+const Answered = Schema.Struct({
+  results: Schema.Record(Schema.String, Schema.Struct({ result: Schema.String }))
+});
+const decodeAnswered = Schema.decodeUnknownEffect(Answered);
+
+/** The results PostHog documents as stored: `ok`, and `warning`, stored with a change it names. */
+const stored: ReadonlyArray<string> = ["ok", "warning"];
 
 /** The first 16 of `bytes` as an RFC 9562 UUID of `version`, its version and variant bits set. */
 const formatUuid = (bytes: Uint8Array, version: number) => {
@@ -78,6 +114,20 @@ const formatUuid = (bytes: Uint8Array, version: number) => {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 };
 
+/**
+ * A request body as JSON, failing on what JSON can't hold rather than sending something else: a
+ * cycle, or a number that isn't finite, which JSON would otherwise carry as `null`.
+ */
+const encodeJson = Schema.encodeUnknownEffect(
+  Schema.fromJsonString(Schema.Unknown, {
+    replacer: (_name, value: unknown) => {
+      if (typeof value === "number" && !Number.isFinite(value))
+        throw new RangeError("JSON holds only finite numbers.");
+      return value;
+    }
+  })
+);
+
 export class Receiver extends Context.Service<
   Receiver,
   {
@@ -85,9 +135,9 @@ export class Receiver extends Context.Service<
     readonly configured: boolean;
     /**
      * Sends one event with exactly its fields, under the install id, and answers whether the
-     * receiver accepted it within `SEND_TIMEOUT`. Never fails: no key, a refusal, no way out and a
-     * wait that ran out all answer false. Nothing retries it; a caller that sends it again sends
-     * the same event.
+     * receiver stored it within `SEND_TIMEOUT`. Never fails: no key, fields JSON can't hold, a
+     * refusal, no way out and a wait that ran out all answer false. Nothing retries it; a caller
+     * that sends it again sends the same event.
      */
     readonly send: (event: Event) => Effect.Effect<boolean>;
   }
@@ -103,11 +153,11 @@ export const make = Effect.fn("Receiver.make")(function* (installId: string) {
   const configured = yield* Config.option(key);
   if (Option.isNone(configured))
     return Receiver.of({ configured: false, send: () => Effect.succeed(false) });
-  const projectKey = configured.value;
-  // PostHog's single-event capture, under any path the address carries, as a proxy's would.
-  const capture = `${(yield* host).replace(/\/+$/, "")}/i/v0/e/`;
-  const http = (yield* HttpClient.HttpClient).pipe(HttpClient.filterStatusOk);
+  const authorization = `Bearer ${Redacted.value(configured.value)}`;
+  const capture = `${(yield* host).replace(/\/+$/, "")}${CAPTURE_PATH}`;
+  const http = yield* HttpClient.HttpClient;
   const digest = yield* Digest.Digest;
+  const random = yield* SecureRandom.SecureRandom;
   const namespace = Buffer.from(installId.replaceAll("-", ""), "hex");
 
   /** The event's uuid: RFC 9562's name-based UUID, version 5, of `<event>/<key>` in the install's. */
@@ -117,27 +167,50 @@ export const make = Effect.fn("Receiver.make")(function* (installId: string) {
       (hash) => formatUuid(hash, 5)
     );
 
-  const send = Effect.fn("Receiver.send")((message: Event) =>
-    eventId(message.event, message.key).pipe(
-      Effect.flatMap((uuid) =>
-        http.execute(
-          HttpClientRequest.post(capture).pipe(
-            HttpClientRequest.bodyJsonUnsafe({
-              api_key: Redacted.value(projectKey),
-              event: message.event,
-              uuid,
-              distinct_id: installId,
-              timestamp: DateTime.formatIso(message.timestamp),
-              properties: { ...message.fields, ...controls }
-            })
-          )
+  const send = Effect.fn("Receiver.send")(
+    function* (message: Event) {
+      const uuid = yield* eventId(message.event, message.key);
+      const sentAt = DateTime.formatIso(yield* DateTime.now);
+      const body = yield* encodeJson({
+        created_at: sentAt,
+        batch: [
+          {
+            event: message.event,
+            uuid,
+            distinct_id: installId,
+            timestamp: DateTime.formatIso(message.timestamp),
+            options,
+            properties: { ...message.fields, ...controls }
+          }
+        ]
+      });
+      const response = yield* http.execute(
+        HttpClientRequest.post(capture).pipe(
+          HttpClientRequest.setHeaders({
+            authorization,
+            "user-agent": CLIENT,
+            "posthog-sdk-info": CLIENT,
+            // Every send is a request of its own and its first attempt; the event in it is what
+            // repeats.
+            "posthog-request-id": formatUuid(yield* random.randomBytes(16), 4),
+            "posthog-attempt": "1",
+            "posthog-request-timestamp": sentAt
+          }),
+          HttpClientRequest.bodyText(body, "application/json")
         )
-      ),
-      Effect.as(true),
-      Effect.timeoutOption(SEND_TIMEOUT),
-      Effect.map(Option.getOrElse(() => false)),
-      Effect.catch(() => Effect.succeed(false))
-    )
+      );
+      if (response.status !== 200) return false;
+      const answered = yield* Effect.flatMap(response.json, decodeAnswered);
+      return stored.includes(answered.results[uuid]?.result ?? "");
+    },
+    (sending) =>
+      sending.pipe(
+        // A redirect fails the request, so the event never goes on to another host.
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.timeoutOption(SEND_TIMEOUT),
+        Effect.map(Option.getOrElse(() => false)),
+        Effect.catch(() => Effect.succeed(false))
+      )
   );
 
   return Receiver.of({ configured: true, send });

@@ -344,12 +344,15 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
               );
               return {
                 logged: logged().length,
-                received: receiver.received.map(({ key, event, distinctId, properties }) => ({
-                  key,
-                  event,
-                  distinctId,
-                  companyId: properties.companyId
-                })),
+                received: receiver.received.map(
+                  ({ key, event, distinctId, properties, answer }) => ({
+                    key,
+                    event,
+                    distinctId,
+                    companyId: properties.companyId,
+                    answer
+                  })
+                ),
                 elsewhere: elsewhere.received.length
               };
             })
@@ -363,7 +366,13 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
             {
               logged: 1,
               received: [
-                { key: "phc_test", event: "wide.request", distinctId: "usr_1", companyId: "cmp_1" }
+                {
+                  key: "phc_test",
+                  event: "wide.request",
+                  distinctId: "usr_1",
+                  companyId: "cmp_1",
+                  answer: "accept"
+                }
               ],
               elsewhere: 0
             }

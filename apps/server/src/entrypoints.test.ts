@@ -179,7 +179,7 @@ it.effect(
       );
       expect(receiver.received).toHaveLength(1);
       expect(receiver.received[0]).toMatchObject({
-        path: "/i/v0/e/",
+        path: "/i/v1/analytics/events",
         key: "phc_test",
         event: "instance.heartbeat",
         distinctId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4/)
