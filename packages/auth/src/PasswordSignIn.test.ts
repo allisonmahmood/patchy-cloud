@@ -70,7 +70,7 @@ const layer = HttpRouter.serve(Layer.mergeAll(AuthPages.layer, probe, pages), {
   Layer.provide(Analytics.layerNoop),
   Layer.provide(Limits.layer),
   Layer.provideMerge(Testing.layer()),
-  Layer.provideMerge(Deployment.layerSelfHosted),
+  Layer.provideMerge(Deployment.layerSelfHosted({ reachesPatchysTeam: false })),
   Layer.provide(
     ConfigProvider.layer(
       ConfigProvider.fromUnknown({

@@ -8,18 +8,30 @@
  * in one transaction; business events follow the commit, and carry ids, never text. Linking,
  * unlinking, listing, reading one and withdrawing touch only the person's own submissions and
  * spend nothing.
+ *
+ * Where the store isn't one Patchy's team reads, on a self-hosted instance, each committed
+ * submission and withdrawal is also passed on to the team through the `Relay`, and its answer
+ * says whether the team was confirmed to have it (`reachedPatchysTeam`). The send starts with the
+ * commit, where nothing interrupts it, and a rollback sends nothing; a submission keeps the
+ * relay's answer on its row when that write succeeds in time.
  */
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
-import { Analytics } from "@patchy/analytics";
+import { Analytics, Receiver } from "@patchy/analytics";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import {
+  CodingAgent,
+  CURRENT_RELEASE,
+  type ReachedPatchysTeam,
   RequestStatus,
   SUBMISSION_TEXT_MAX,
   SUBMISSION_TITLE_MAX,
@@ -37,6 +49,8 @@ import * as Secrets from "./Secrets.js";
 export const PAGE_SIZE = 50;
 /** The most similar requests filing one returns. */
 export const SIMILAR_MAX = 3;
+/** How long keeping the relay's answer on a submission's row may take, its connection included. */
+export const KEEP_TIMEOUT = "3 seconds";
 
 const count = (value: number) => value.toLocaleString("en-US");
 
@@ -156,6 +170,29 @@ export interface Page {
 /** What sending can refuse; nothing is stored or spent for any of them but `SendLimited`. */
 export type SendRefusal = InvalidText | ContainsSecret | SendLimited;
 
+/**
+ * What an answer adds where the `Relay` passed it on: whether Patchy's team was confirmed to have
+ * it. Empty where there is no relay, as on Patchy Cloud.
+ */
+export interface Delivery {
+  readonly reachedPatchysTeam?: ReachedPatchysTeam;
+}
+
+/**
+ * The receiver a self-hosted instance passes each committed submission and withdrawal on to,
+ * since Patchy's team never reads its database: an `instance.submission` event with exactly the
+ * fields `submitted` lists, or an `instance.withdrawal` naming the submission's id. The instance
+ * waits for the receiver's answer, keeps a submission's on its row (`reached_patchys_team`) when
+ * that write succeeds in time, and nothing sends either again. None by default: on Patchy Cloud
+ * and in development the store is the one Patchy's team reads, so nothing is passed on and
+ * answers say nothing of it. The self-hosted entrypoint sets it while requests and feedback are
+ * on.
+ */
+export const Relay = Context.Reference<Option.Option<Receiver.Receiver["Service"]>>(
+  "@patchy/feedback/Feedback/Relay",
+  { defaultValue: () => Option.none() }
+);
+
 export class Feedback extends Context.Service<
   Feedback,
   {
@@ -171,13 +208,13 @@ export class Feedback extends Context.Service<
       readonly text: string;
       readonly why?: string | null;
     }) => Effect.Effect<
-      { readonly id: string; readonly similar: ReadonlyArray<RequestBrief> },
+      { readonly id: string; readonly similar: ReadonlyArray<RequestBrief> } & Delivery,
       SendRefusal | SqlError
     >;
     readonly sendFeedback: (input: {
       readonly sender: Sender;
       readonly text: string;
-    }) => Effect.Effect<{ readonly id: string }, SendRefusal | SqlError>;
+    }) => Effect.Effect<{ readonly id: string } & Delivery, SendRefusal | SqlError>;
     /**
      * Links the sender's own request `id` to `to`: another request of their company or a general
      * request, replacing any link it had and its reason.
@@ -221,12 +258,25 @@ export class Feedback extends Context.Service<
     }) => Effect.Effect<ReadonlyArray<RequestBrief>, SubmissionNotFound | SqlError>;
     /**
      * Deletes one of the person's submissions, and clears the links other requests had to it,
-     * their reasons included, in the same transaction. No other submission is deleted.
+     * their reasons included, in the same transaction. No other submission is deleted. Where there
+     * is a relay, it then asks Patchy's team to drop it, which their query does once Patchy's
+     * analytics has the withdrawal.
      */
     readonly withdraw: (input: {
       readonly person: Person;
       readonly id: string;
-    }) => Effect.Effect<{ readonly id: string }, SubmissionNotFound | SqlError>;
+    }) => Effect.Effect<{ readonly id: string } & Delivery, SubmissionNotFound | SqlError>;
+    /**
+     * Whether Patchy's team was confirmed to have the person's own submission `id`, as the relay
+     * answered when it was sent: `confirmed`, or `unconfirmed` for any other answer and for none
+     * kept. Where there is no relay it reads nothing and answers nothing, as on Patchy Cloud.
+     */
+    readonly delivery: (input: {
+      readonly person: Person;
+      readonly id: string;
+    }) => Effect.Effect<Delivery, SubmissionNotFound | SqlError>;
+    /** Whether there is a relay, so what is sent and withdrawn is passed on to Patchy's team. */
+    readonly passesOn: boolean;
   }
 >()("@patchy/feedback/Feedback") {}
 
@@ -261,6 +311,29 @@ const refuseSecrets = (fields: Readonly<Record<string, string | null>>) => {
   const secrets = Secrets.scan(fields);
   return secrets.length === 0 ? Effect.void : Effect.fail(new ContainsSecret({ secrets }));
 };
+
+/** The coding agents the CLI detects; `unknown`, which says it detected none, isn't one. */
+const isCodingAgent = Schema.is(CodingAgent);
+
+/**
+ * The agent an event names: one the CLI detects, by its id, or `other` for any other, so no name
+ * a person or an MCP client chose leaves the instance. An MCP client's name is matched as its id
+ * would be written, so "Claude Code" is `claude-code`. The dashboard names none.
+ */
+const relayedAgent = (sender: Sender) => {
+  if (sender.surface === "dashboard") return null;
+  const id = sender.agent
+    .trim()
+    .toLowerCase()
+    .replace(/[\s_]+/gu, "-");
+  return isCodingAgent(id) && id !== "unknown" ? id : "other";
+};
+
+/**
+ * Text as well-formed Unicode: half of a split character, a lone surrogate, which the receiver
+ * refuses and the store already keeps as U+FFFD, becomes U+FFFD.
+ */
+const wellFormed = (text: string) => text.replace(/\p{Cs}/gu, "\u{FFFD}");
 
 const MatchRow = Schema.Struct({
   id: Schema.String,
@@ -321,7 +394,91 @@ export const make = Effect.gen(function* () {
   const analytics = yield* Analytics.Analytics;
   const limits = yield* Limits.Limits;
   const operating = yield* OperatingLimits.OperatingLimits;
+  const relay = yield* Relay;
+  /** The layer's own scope, which closes before the database's. */
+  const scope = yield* Effect.scope;
   const dieOnSchemaError = { SchemaError: Effect.die } as const;
+
+  /**
+   * Inside a send's or a withdrawal's transaction: has the relay pass one event on once the
+   * outermost transaction commits, keyed by the submission's id so a repeat is the same event, and
+   * returns the effect that, after the commit, says whether Patchy's team has it; with no relay,
+   * one that says nothing. `afterCommit` starts the send in the stretch after COMMIT that nothing
+   * interrupts, so a request that goes away while it commits still sends, and a rollback, an
+   * enclosing transaction's included, sends nothing. The send runs apart from the request, in the
+   * layer's scope, so shutting down interrupts it before the database closes and leaves its answer
+   * unkept, which reads as unconfirmed; otherwise `keep` stores its answer before the request
+   * hears it. Inside an enclosing transaction the send waits for that one's commit, after this
+   * answers, so the answer is `unconfirmed`.
+   */
+  const relayOnCommit = Effect.fnUntraced(function* (
+    event: string,
+    id: string,
+    fields: Receiver.Fields,
+    keep: (stored: boolean) => Effect.Effect<void> = () => Effect.void
+  ) {
+    if (Option.isNone(relay)) return Effect.succeed<Delivery>({});
+    const receiver = relay.value;
+    const send = Effect.gen(function* () {
+      const timestamp = yield* DateTime.now;
+      const stored = yield* receiver.send({ event, key: id, timestamp, fields });
+      yield* keep(stored);
+      return { reachedPatchysTeam: stored ? "confirmed" : "unconfirmed" } satisfies Delivery;
+    });
+    const started = yield* Deferred.make<Fiber.Fiber<Delivery>>();
+    yield* sql.afterCommit(
+      Effect.flatMap(Effect.forkIn(send, scope), (fiber) => Deferred.succeed(started, fiber)).pipe(
+        Effect.asVoid
+      )
+    );
+    return Effect.flatMap(Deferred.isDone(started), (done) =>
+      done
+        ? Effect.flatMap(Deferred.await(started), Fiber.join)
+        : Effect.succeed<Delivery>({ reachedPatchysTeam: "unconfirmed" })
+    );
+  });
+
+  /**
+   * Keeps the relay's answer for a submission on its row, for its receipt to read, within
+   * `KEEP_TIMEOUT` of asking for a connection, so a row another transaction holds locked can't
+   * hold the request. A write that fails or runs out is logged and leaves none kept, which reads
+   * as unconfirmed.
+   */
+  const keepReached = (id: string) => (stored: boolean) =>
+    sql`UPDATE feedback.submissions SET reached_patchys_team = ${stored} WHERE id = ${id}`.pipe(
+      Effect.timeout(KEEP_TIMEOUT),
+      Effect.ignoreCause({ log: "Warn" })
+    );
+
+  /**
+   * A committed submission as Patchy's team receives it, with exactly these fields: its kind, its
+   * words made well-formed (a request's title and why, a feedback's note and no why), the surface,
+   * the agent (`relayedAgent`), the instance's release and its id. Never who sent it, their
+   * company, a patch, a host or what a request links to.
+   */
+  const submitted = (
+    sender: Sender,
+    row: {
+      readonly id: string;
+      readonly kind: SubmissionKind;
+      readonly text: string;
+      readonly why: string | null;
+    }
+  ) =>
+    relayOnCommit(
+      "instance.submission",
+      row.id,
+      {
+        kind: row.kind,
+        text: wellFormed(row.text),
+        why: row.why === null ? null : wellFormed(row.why),
+        surface: sender.surface,
+        agent: relayedAgent(sender),
+        release: CURRENT_RELEASE,
+        submissionId: row.id
+      },
+      keepReached(row.id)
+    );
 
   /** Commits `change`, then reports it; a refusal or rollback reports nothing. */
   const committed = <A, E>(
@@ -496,10 +653,11 @@ export const make = Effect.gen(function* () {
     const filed = yield* committed(
       Effect.gen(function* () {
         yield* insert(sender, { id, kind: "request", text, why });
+        const delivered = yield* submitted(sender, { id, kind: "request", text, why });
         const matches = yield* similar({ companyId: sender.companyId, id, text }).pipe(
           Effect.catchTags(dieOnSchemaError)
         );
-        return { id, similar: matches.map(brief) };
+        return { similar: matches.map(brief), delivered };
       }),
       ({ similar: matches }) =>
         analytics.track({
@@ -509,8 +667,9 @@ export const make = Effect.gen(function* () {
           properties: { ...subject(sender, id), matches: matches.length }
         })
     );
+    const delivery = yield* filed.delivered;
     yield* WideEvents.enrich({ submissionId: id });
-    return filed;
+    return { id, similar: filed.similar, ...delivery };
   });
 
   const sendFeedback = Effect.fn("Feedback.sendFeedback")(function* (input: {
@@ -522,16 +681,20 @@ export const make = Effect.gen(function* () {
     yield* refuseSecrets({ text });
     yield* spend(sender);
     const id = yield* cryptography.internalId("fbk");
-    yield* committed(insert(sender, { id, kind: "feedback", text, why: null }), () =>
-      analytics.track({
-        name: "feedback.sent",
-        principalId: sender.userId,
-        companyId: sender.companyId,
-        properties: subject(sender, id)
-      })
+    const row = { id, kind: "feedback", text, why: null } as const;
+    const delivered = yield* committed(
+      Effect.andThen(insert(sender, row), submitted(sender, row)),
+      () =>
+        analytics.track({
+          name: "feedback.sent",
+          principalId: sender.userId,
+          companyId: sender.companyId,
+          properties: subject(sender, id)
+        })
     );
+    const delivery = yield* delivered;
     yield* WideEvents.enrich({ submissionId: id });
-    return { id };
+    return { id, ...delivery };
   });
 
   const link = Effect.fn("Feedback.link")(function* (input: {
@@ -667,7 +830,7 @@ export const make = Effect.gen(function* () {
     readonly id: string;
   }) {
     if (unstorable(id)) return yield* new SubmissionNotFound({ id });
-    yield* sql.withTransaction(
+    const delivered = yield* sql.withTransaction(
       Effect.gen(function* () {
         const own = yield* sql`
           SELECT id FROM feedback.submissions
@@ -678,10 +841,30 @@ export const make = Effect.gen(function* () {
           UPDATE feedback.submissions SET link_request_id = NULL, link_why = NULL
           WHERE link_request_id = ${id}`;
         yield* sql`DELETE FROM feedback.submissions WHERE id = ${id}`;
+        return yield* relayOnCommit("instance.withdrawal", id, { submissionId: id });
       })
     );
+    const delivery = yield* delivered;
     yield* WideEvents.enrich({ submissionId: id });
-    return { id };
+    return { id, ...delivery };
+  });
+
+  const delivery = Effect.fn("Feedback.delivery")(function* ({
+    person,
+    id
+  }: {
+    readonly person: Person;
+    readonly id: string;
+  }) {
+    if (Option.isNone(relay)) return {} satisfies Delivery;
+    if (unstorable(id)) return yield* new SubmissionNotFound({ id });
+    const [own] = yield* sql<{ readonly reached: boolean | null }>`
+      SELECT reached_patchys_team AS reached FROM feedback.submissions
+      WHERE id = ${id} AND user_id = ${person.userId} AND company_id = ${person.companyId}`;
+    if (own === undefined) return yield* new SubmissionNotFound({ id });
+    return {
+      reachedPatchysTeam: own.reached === true ? "confirmed" : "unconfirmed"
+    } satisfies Delivery;
   });
 
   return Feedback.of({
@@ -692,7 +875,9 @@ export const make = Effect.gen(function* () {
     list,
     get,
     similarTo,
-    withdraw
+    withdraw,
+    delivery,
+    passesOn: Option.isSome(relay)
   });
 });
 

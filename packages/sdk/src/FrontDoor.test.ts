@@ -58,23 +58,28 @@ it.layer(frontDoor(Deployment.layerPatchyCloud))("the front door", (it) => {
   );
 });
 
-it.layer(frontDoor(Deployment.layerSelfHosted))("a self-hosted instance's front door", (it) => {
-  it.effect("names no waitlist, only the instance's own address", () =>
-    Effect.gen(function* () {
-      const text = yield* (yield* HttpClient.HttpClient)
-        .get("/llms.txt")
-        .pipe(Effect.flatMap((response) => response.text));
-      assert.include(
-        text,
-        `${installCommand("https://patchy.example", "posix")} && patchy login --api-url 'https://patchy.example' --json`
-      );
-      assert.notInclude(text, "waitlist");
-      // Each address, without the full stop of a sentence it ends.
-      const named = (text.match(/https?:\/\/[^\s'/]+/g) ?? []).map((url) => url.replace(/\.$/, ""));
-      assert.deepStrictEqual([...new Set(named)], ["https://patchy.example"]);
-    })
-  );
-});
+it.layer(frontDoor(Deployment.layerSelfHosted({ reachesPatchysTeam: false })))(
+  "a self-hosted instance's front door",
+  (it) => {
+    it.effect("names no waitlist, only the instance's own address", () =>
+      Effect.gen(function* () {
+        const text = yield* (yield* HttpClient.HttpClient)
+          .get("/llms.txt")
+          .pipe(Effect.flatMap((response) => response.text));
+        assert.include(
+          text,
+          `${installCommand("https://patchy.example", "posix")} && patchy login --api-url 'https://patchy.example' --json`
+        );
+        assert.notInclude(text, "waitlist");
+        // Each address, without the full stop of a sentence it ends.
+        const named = (text.match(/https?:\/\/[^\s'/]+/g) ?? []).map((url) =>
+          url.replace(/\.$/, "")
+        );
+        assert.deepStrictEqual([...new Set(named)], ["https://patchy.example"]);
+      })
+    );
+  }
+);
 
 const live = "abcdefghijklmnopqrstuvwxyz";
 const picked: string[] = [];

@@ -34,18 +34,19 @@ const filed =
   yield * (yield * Feedback.Feedback).sendRequest({ sender, text: "Gmail integration", why });
 ```
 
-`Feedback.Person` is `{ userId, companyId }`; a `Sender` is a person plus its surface. Requires `SqlClient`, `Cryptography`, `Analytics`, `Limits` and `OperatingLimits`; `Feedback.layer` builds it.
+`Feedback.Person` is `{ userId, companyId }`; a `Sender` is a person plus its surface. Requires `SqlClient`, `Cryptography`, `Analytics`, `Limits` and `OperatingLimits`, and reads `Feedback.Relay`, none unless the self-hosted entrypoint sets it; `Feedback.layer` builds it.
 
-| Method         | Input                        | Result                            | Fails with                                                                       |
-| -------------- | ---------------------------- | --------------------------------- | -------------------------------------------------------------------------------- |
-| `sendRequest`  | `{ sender, text, why? }`     | `{ id, similar }`                 | `InvalidText`, `ContainsSecret`, `SendLimited`, `SqlError`                       |
-| `sendFeedback` | `{ sender, text }`           | `{ id }`                          | `InvalidText`, `ContainsSecret`, `SendLimited`, `SqlError`                       |
-| `link`         | `{ sender, id, to, why? }`   | `{ id, link }`                    | `SubmissionNotFound`, `InvalidLink`, `InvalidText`, `ContainsSecret`, `SqlError` |
-| `unlink`       | `{ person, id }`             | `{ id, link: null }`              | `SubmissionNotFound`, `SqlError`                                                 |
-| `list`         | `{ person, kind?, cursor? }` | `{ submissions, nextCursor }`     | `InvalidCursor`, `SqlError`                                                      |
-| `get`          | `{ person, id }`             | a `SentRequest` or `SentFeedback` | `SubmissionNotFound`, `SqlError`                                                 |
-| `similarTo`    | `{ person, id }`             | `RequestBrief[]`                  | `SubmissionNotFound`, `SqlError`                                                 |
-| `withdraw`     | `{ person, id }`             | `{ id }`                          | `SubmissionNotFound`, `SqlError`                                                 |
+| Method         | Input                        | Result                                 | Fails with                                                                       |
+| -------------- | ---------------------------- | -------------------------------------- | -------------------------------------------------------------------------------- |
+| `sendRequest`  | `{ sender, text, why? }`     | `{ id, similar, reachedPatchysTeam? }` | `InvalidText`, `ContainsSecret`, `SendLimited`, `SqlError`                       |
+| `sendFeedback` | `{ sender, text }`           | `{ id, reachedPatchysTeam? }`          | `InvalidText`, `ContainsSecret`, `SendLimited`, `SqlError`                       |
+| `link`         | `{ sender, id, to, why? }`   | `{ id, link }`                         | `SubmissionNotFound`, `InvalidLink`, `InvalidText`, `ContainsSecret`, `SqlError` |
+| `unlink`       | `{ person, id }`             | `{ id, link: null }`                   | `SubmissionNotFound`, `SqlError`                                                 |
+| `list`         | `{ person, kind?, cursor? }` | `{ submissions, nextCursor }`          | `InvalidCursor`, `SqlError`                                                      |
+| `get`          | `{ person, id }`             | a `SentRequest` or `SentFeedback`      | `SubmissionNotFound`, `SqlError`                                                 |
+| `similarTo`    | `{ person, id }`             | `RequestBrief[]`                       | `SubmissionNotFound`, `SqlError`                                                 |
+| `withdraw`     | `{ person, id }`             | `{ id, reachedPatchysTeam? }`          | `SubmissionNotFound`, `SqlError`                                                 |
+| `delivery`     | `{ person, id }`             | `{ reachedPatchysTeam? }`              | `SubmissionNotFound`, `SqlError`                                                 |
 
 - `similar` and `link` are `RequestBrief`s from `@patchy/api`: `{ id, title, status, note? }`. At most `SIMILAR_MAX` (3) matches, from the company's own requests and general requests; feedback has none.
 - `list` pages hold `PAGE_SIZE` (50), newest first; `get` reads one of them by id, and `similarTo` matches one of the person's own requests again, ranked now. A `SentRequest` is `{ kind: "request", id, createdAt, surface, agent, title, status, link }`, a `SentFeedback` `{ kind: "feedback", id, createdAt, surface, agent }`; `createdAt` is a `Date`. No item carries a feedback note or any why.
@@ -70,3 +71,7 @@ const filed =
 
 - Sending spends `feedback.sends.perMinute` (10 per person per host replica, every surface and both kinds together). Linking, unlinking, listing, reading and withdrawing spend nothing, so a person at the limit can still withdraw.
 - After each commit, the service reports `request.sent` (with `matches`), `request.linked` (with `targetId` and `target`) and `feedback.sent`, each with `submissionId`, `surface` and `agent`. It enriches the current wide event with `submissionId`, and with the limit's peak and `limitId` on a refusal. Text never reaches either stream.
+
+### Passed on to Patchy's team
+
+A self-hosted instance's database is not one Patchy's team reads, so its entrypoint sets `Feedback.Relay` to the [receiver](../analytics/GLOSSARY.md) while requests and feedback are on. After each send commits, the service sends one `instance.submission` event with exactly `kind`, `text` and `why` (made well-formed, a lone surrogate becoming U+FFFD), `surface`, `agent` (an id the CLI detects, `other` for any other name, null from the dashboard), `release` and `submissionId`, keyed by the submission's id. After a withdrawal it sends `instance.withdrawal` with `submissionId` alone. Each registers its event with its transaction through Effect's `afterCommit`, so the send starts in the stretch after COMMIT that nothing interrupts: a request that goes away while it commits still sends, and a rollback, an enclosing transaction's included, sends nothing. It waits for the receiver's answer, which runs on in the service's own scope when the request goes away, so shutting down ends it before the database closes, and adds `reachedPatchysTeam` to the result: `confirmed` when Patchy's analytics answered that it stored the event, otherwise `unconfirmed`; nothing sends it again. Inside an enclosing transaction the send waits for that one's commit, so the answer is `unconfirmed`. A submission keeps the answer in `reached_patchys_team`, written before the result returns within `KEEP_TIMEOUT` (3 seconds) of asking for a connection, and `delivery` reads it for a request's receipt page, `confirmed` only when it is true; a write that fails or runs out, or a send shutdown ends, leaves it null, which reads as `unconfirmed`; without a relay the column stays null and `delivery` answers nothing. `passesOn` says whether there is a relay, for Withdraw's dialog. Without a relay, as on Patchy Cloud, nothing is passed on and results leave the field out. Linking and unlinking pass nothing on. [`docs/OPERATIONS.md`](../../docs/OPERATIONS.md#requests-and-feedback) has the fields and the team's query.

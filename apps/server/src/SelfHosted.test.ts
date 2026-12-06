@@ -3,7 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { Receiver, WideEvents, WideEventsPostHog } from "@patchy/analytics";
 import * as RecordingReceiver from "@patchy/analytics/testing";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { CredentialKeys } from "@patchy/integrations";
 import * as DeploymentConfig from "@patchy/limits/deployment-config";
 import { registry } from "@patchy/limits/registry";
@@ -286,6 +286,59 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
           // A value it doesn't know stops the start, naming the setting, rather than guess.
           const refused = yield* Effect.flip(line({ ...key, PATCHY_TELEMETRY: "of" }));
           expect(String(refused)).toContain("PATCHY_TELEMETRY");
+        })
+    );
+
+    it.effect(
+      "reaches Patchy's team with requests and feedback unless PATCHY_FEEDBACK=off or there is no key, whatever telemetry says",
+      () =>
+        Effect.gen(function* () {
+          const key = { PATCHY_RECEIVER_KEY: "phc_test" };
+          /** Whether the deployment reaches Patchy's team over `environment`, and the line it logs. */
+          const started = (environment: Record<string, string>) =>
+            Effect.gen(function* () {
+              const lines: Array<string> = [];
+              const stdout = yield* Console.Console;
+              const { reachesPatchysTeam } = yield* Deployment.Deployment.pipe(
+                Effect.provide(SelfHosted.deployment),
+                Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(environment))),
+                Effect.provideService(Console.Console, {
+                  ...stdout,
+                  log: (text: string) => {
+                    lines.push(text);
+                  }
+                })
+              );
+              return { reachesPatchysTeam, lines };
+            });
+          const on = {
+            reachesPatchysTeam: true,
+            lines: [
+              "Requests and feedback are on: what people and their agents send to Patchy goes to Patchy's team. Set PATCHY_FEEDBACK=off to turn them off."
+            ]
+          };
+          expect(yield* started(key)).toEqual(on);
+          expect(yield* started({ ...key, PATCHY_FEEDBACK: "on" })).toEqual(on);
+          // Telemetry's switches stop the heartbeat, never these.
+          expect(yield* started({ ...key, PATCHY_TELEMETRY: "off" })).toEqual(on);
+          expect(yield* started({ ...key, DO_NOT_TRACK: "1" })).toEqual(on);
+          expect(yield* started({ ...key, PATCHY_FEEDBACK: "off" })).toEqual({
+            reachesPatchysTeam: false,
+            lines: ["Requests and feedback are off, as PATCHY_FEEDBACK=off."]
+          });
+          const keyless: ReadonlyArray<Record<string, string>> = [
+            {},
+            { PATCHY_RECEIVER_KEY: "  " },
+            { PATCHY_FEEDBACK: "on" }
+          ];
+          for (const environment of keyless)
+            expect(yield* started(environment)).toEqual({
+              reachesPatchysTeam: false,
+              lines: ["Requests and feedback are off, as this instance has no receiver key."]
+            });
+          // A value it doesn't know stops the start, naming the setting, rather than guess.
+          const refused = yield* Effect.flip(started({ ...key, PATCHY_FEEDBACK: "false" }));
+          expect(String(refused)).toContain("PATCHY_FEEDBACK");
         })
     );
 

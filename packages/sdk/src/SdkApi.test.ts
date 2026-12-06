@@ -645,7 +645,8 @@ it.layer(layer)("SDK company generation", (it) => {
           (yield* loop(Deployment.layerPatchyCloud)).contents,
           `${logs}- When Patchy itself can't do what the person needs`
         );
-        const selfHosted = (yield* loop(Deployment.layerSelfHosted)).contents;
+        const selfHosted = (yield* loop(Deployment.layerSelfHosted({ reachesPatchysTeam: false })))
+          .contents;
         assert.include(selfHosted, `${logs}- \`pnpm patchy dev status\``);
         assert.notInclude(selfHosted, "Requests and feedback");
       })

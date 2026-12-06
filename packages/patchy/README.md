@@ -1674,20 +1674,29 @@ published patch repo it also names `patchy.json`'s patch. These commands run
 anywhere with the saved login and accept `--json`. Any text argument, or `--why`,
 may be `-` to read it from stdin; only one of them per call.
 
-| command                                                      | behaviour                                                                                                                                                  | `--json` success                                                  |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `patchy request "<what Patchy should do>" [--why "<need>"]`  | Stores the request, then prints its id and up to three similar requests, the company's own and Patchy's general ones, shipped ones with their public note. | `{ ok, id, similar: [{ id, title, status, note?, link }], next }` |
-| `patchy request link <id> <match-id> [--why "<reason>"]`     | Links your request to a match that is the same need, replacing any earlier link.                                                                           | `{ ok, id, link }`                                                |
-| `patchy request unlink <id>`                                 | Clears the link and its reason.                                                                                                                            | `{ ok, id, link: null }`                                          |
-| `patchy feedback "<what you ran, expected, and happened>"`   | Stores the feedback and prints its id.                                                                                                                     | `{ ok, id }`                                                      |
-| `patchy request list` or `patchy feedback list`              | One page of what you sent of that kind, through any surface, newest first; `--cursor` takes the page's `nextCursor`. Never a note or a why.                | `{ submissions, nextCursor }`                                     |
-| `patchy request withdraw <id>` or `patchy feedback withdraw` | Deletes one of yours, and clears other requests' links to it.                                                                                              | `{ ok, id }`                                                      |
+| command                                                      | behaviour                                                                                                                                                  | `--json` success                                                                       |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `patchy request "<what Patchy should do>" [--why "<need>"]`  | Stores the request, then prints its id and up to three similar requests, the company's own and Patchy's general ones, shipped ones with their public note. | `{ ok, id, reachedPatchysTeam?, similar: [{ id, title, status, note?, link }], next }` |
+| `patchy request link <id> <match-id> [--why "<reason>"]`     | Links your request to a match that is the same need, replacing any earlier link.                                                                           | `{ ok, id, link }`                                                                     |
+| `patchy request unlink <id>`                                 | Clears the link and its reason.                                                                                                                            | `{ ok, id, link: null }`                                                               |
+| `patchy feedback "<what you ran, expected, and happened>"`   | Stores the feedback and prints its id.                                                                                                                     | `{ ok, id, reachedPatchysTeam? }`                                                      |
+| `patchy request list` or `patchy feedback list`              | One page of what you sent of that kind, through any surface, newest first; `--cursor` takes the page's `nextCursor`. Never a note or a why.                | `{ submissions, nextCursor }`                                                          |
+| `patchy request withdraw <id>` or `patchy feedback withdraw` | Deletes one of yours, and clears other requests' links to it.                                                                                              | `{ ok, id, reachedPatchysTeam? }`                                                      |
 
 A filed request is exit 0 whether or not it has matches. Each match's `link` is
 the exact command that links to it, its ids quoted for the shell when they need
 it, and `next` says what is left: nothing, unless
 a match fully meets the need, or has shipped and the person should hear so.
 [`docs/API.md`](../../docs/API.md#feedback) owns the wire fields.
+
+A self-hosted instance passes each send and withdrawal on to Patchy's team and
+answers `reachedPatchysTeam`; Patchy Cloud's answers leave it out. `confirmed`,
+Patchy's analytics having answered that it stored the event, prints what Patchy
+Cloud's answer prints, and a withdrawal adds that Patchy's team has been told to
+drop it. `unconfirmed` is still exit 0, and nothing sends it again: a send's
+line says it is saved there and the instance couldn't confirm it reached
+Patchy's team; a withdrawal's, that it is deleted there and the instance
+couldn't confirm Patchy's team was asked to drop it.
 
 Before sending, the CLI checks what the store would refuse anyway and exits 1,
 `local`, with nothing sent: a request outside 3–200 characters once whitespace

@@ -13,16 +13,16 @@ The server learns what it is from the entrypoint that starts it, never from
 and chooses who signs people in; each place that differs asks the deployment what
 it needs, not which deployment it is:
 
-| Question                                                                                   | Patchy Cloud (`start.ts`)                          | Self-hosted (`selfhost.ts`)                                                                                                                                                 | Development                                               |
-| ------------------------------------------------------------------------------------------ | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
-| May the public origin be plain HTTP?                                                       | No, refused before Postgres                        | Yes                                                                                                                                                                         | Yes                                                       |
-| Must patch bytes go to [Neon Object Storage](#neon-object-storage)?                        | Yes, refused before Postgres without it            | No; they stay under the data directory                                                                                                                                      | No; without it they stay in `PATCHY_STORAGE_DIR`          |
-| May patch code run on the server's own machine (the in-process executor, local tasks)?     | No; tier 2 runs only with `EXECUTION_PROVIDER=ecs` | Yes, in the server's own container                                                                                                                                          | Yes                                                       |
-| May dev personas sign people in?                                                           | No                                                 | No                                                                                                                                                                          | Yes, on a loopback origin                                 |
-| May Clerk sign people in, with its waitlist, beta links, demo link and `/auth/session.js`? | Yes                                                | No; none of them exists, whatever is set                                                                                                                                    | Yes                                                       |
-| Does what people tell Patchy reach Patchy's team?                                          | Yes                                                | Not yet ([#1762](https://github.com/allisonmahmood/patchy-cloud/issues/1762)): requests and feedback are turned off, so nothing offers Tell Patchy and the API refuses them | Yes, to build Tell Patchy against                         |
-| Does Patchy run it on its own machines?                                                    | Yes                                                | No; What's new leaves out its news about what Patchy runs                                                                                                                   | Yes, so every What's new entry can be read before release |
-| Who signs people in                                                                        | Clerk                                              | The instance: email and password                                                                                                                                            | Dev personas when their secret is set, else Clerk         |
+| Question                                                                                   | Patchy Cloud (`start.ts`)                          | Self-hosted (`selfhost.ts`)                                                                                                                                                                                           | Development                                               |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| May the public origin be plain HTTP?                                                       | No, refused before Postgres                        | Yes                                                                                                                                                                                                                   | Yes                                                       |
+| Must patch bytes go to [Neon Object Storage](#neon-object-storage)?                        | Yes, refused before Postgres without it            | No; they stay under the data directory                                                                                                                                                                                | No; without it they stay in `PATCHY_STORAGE_DIR`          |
+| May patch code run on the server's own machine (the in-process executor, local tasks)?     | No; tier 2 runs only with `EXECUTION_PROVIDER=ecs` | Yes, in the server's own container                                                                                                                                                                                    | Yes                                                       |
+| May dev personas sign people in?                                                           | No                                                 | No                                                                                                                                                                                                                    | Yes, on a loopback origin                                 |
+| May Clerk sign people in, with its waitlist, beta links, demo link and `/auth/session.js`? | Yes                                                | No; none of them exists, whatever is set                                                                                                                                                                              | Yes                                                       |
+| Does what people tell Patchy reach Patchy's team?                                          | Yes                                                | Yes, passed on through the receiver, unless `PATCHY_FEEDBACK=off` or the image has no receiver key ([requests and feedback](#requests-and-feedback)); turned off, nothing offers Tell Patchy and the API refuses them | Yes, to build Tell Patchy against                         |
+| Does Patchy run it on its own machines?                                                    | Yes                                                | No; What's new leaves out its news about what Patchy runs                                                                                                                                                             | Yes, so every What's new entry can be read before release |
+| Who signs people in                                                                        | Clerk                                              | The instance: email and password                                                                                                                                                                                      | Dev personas when their secret is set, else Clerk         |
 
 Every Patchy Cloud host, production, staging and the tier 2 spike, runs `start.ts`;
 `PATCHY_ENVIRONMENT` tells them apart for Clerk's keys alone. Development is
@@ -2421,6 +2421,98 @@ event it is sent, refuses a request without a header capture v1 requires, and ca
 does over a quota, refuse, redirect, answer with a proxy's page, hang up or stay silent; nothing ever
 sends to a real project from a test.
 
+### Requests and feedback
+
+What a self-hosted instance's people and their agents send to Patchy's team, with Tell Patchy,
+`patchy request`, `patchy feedback` or `tell_patchy`, reaches the team. Nothing else connects an
+instance to Patchy, so it is on by default. The instance stores each submission in its own
+database, as Patchy Cloud does, then passes it on through the receiver as an event of its own
+(`Feedback.Relay` in `packages/feedback/src/Feedback.ts`, set by `selfhost.ts`). It never goes
+through the analytics client Patchy Cloud's events use, which names the person and the company,
+and turning requests and feedback on sends no wide events or business events.
+
+| Setting           | What it does                                                                                                                                                                                              |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PATCHY_FEEDBACK` | `on` by default; `off` turns requests and feedback off: no Tell Patchy, What you sent or Ask on the portal, no `tell_patchy`, and an API that refuses them in a sentence. Any other value stops the start |
+
+An image built without the receiver key has them off too. The compose file passes
+`PATCHY_FEEDBACK` through when `.env` or the shell sets it, and start-up logs one line saying
+whether they are on, with how to turn them off, or what turned them off. No page offers the
+setting. `PATCHY_TELEMETRY` and `DO_NOT_TRACK` leave requests and feedback alone: a person chooses
+to send each one.
+
+A submission is one PostHog event, `instance.submission`, sent the way the heartbeat is: to capture
+v1 at the receiver, under the install id as its `distinct_id`, with the same PostHog options and
+properties beside its fields. Its fields are these, and no others:
+
+| Field          | What it holds                                                                                                                                                                                    |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `kind`         | `request` or `feedback`                                                                                                                                                                          |
+| `text`         | a request's title, or the feedback's note, as stored: trimmed, a title on one line                                                                                                               |
+| `why`          | a request's why, or null when it has none; feedback's is always null                                                                                                                             |
+| `surface`      | `cli`, `mcp` or `dashboard`                                                                                                                                                                      |
+| `agent`        | the coding agent, by the id the CLI detects it as, such as `claude-code`; `other` for any other, the CLI detecting none included, and for an MCP client by another name; null from the dashboard |
+| `release`      | the release the instance runs, as `/api/release` reports it                                                                                                                                      |
+| `submissionId` | the submission's id on the instance, `req_…` or `fbk_…`                                                                                                                                          |
+
+An MCP client's name counts as a detected agent when it reads as one's id, so "Claude Code" is
+`claude-code`. Text is made well-formed before it is sent: half of a split character, which
+PostHog's capture refuses, becomes U+FFFD, as the instance's database keeps it. The words are the
+sender's own and can say anything; the secret check refuses a credential shape before anything is
+stored or sent. Nothing else goes: no name, email or id of the person, no name or id of the
+company, no patch, no host name, and nothing of what a request is linked to or why. Linking and
+unlinking stay on the instance and send nothing. Under `PATCHY_TELEMETRY=full`, which is for Patchy's
+own test instances and sends everything Patchy Cloud's own reporting sends with ids, a submission's
+event can be matched to the person who sent it through those events.
+
+Its `uuid` is the UUID v5 of `instance.submission/<submission id>` in the install id's namespace,
+so any repeat of it is the same event, and its `timestamp` is when it was sent. The instance starts
+sending it as the submission commits, in a step nothing interrupts, so a request that goes away
+while it commits still sends it and one that rolls back sends nothing, and waits up to five seconds
+for the answer, as the heartbeat's is judged. Confirmed, every surface says what it says on Patchy
+Cloud. Otherwise the submission stays on the instance, the answer says it is saved there and the
+instance couldn't confirm it reached Patchy's team, and nothing sends it again. The answer a
+person gets at once is what Patchy's analytics said. The instance then records it on the
+submission, in `reached_patchys_team`, and a request's receipt page reads what the instance last
+recorded there. That is nothing when the write failed, ran out after three seconds, or never ran
+because the instance stopped first, and the receipt then reads as not confirmed. Patchy Cloud's is
+always empty. The API's answer carries
+`reachedPatchysTeam`, `confirmed` or `unconfirmed`, which Patchy Cloud's leave out
+([API](API.md#feedback)); `tell_patchy` carries it too. Two cases no answer tells apart: a
+well-formed key that matches no project is answered as stored, and a wait that runs out can
+follow an event PostHog did store.
+
+Withdrawing deletes the submission on the instance, as on Patchy Cloud, and as that commits asks
+Patchy's team to drop it with one `instance.withdrawal` event whose only field is `submissionId`,
+keyed by that id as well. The team's query below hides the submission once Patchy's analytics
+has the withdrawal, and the answer says whether Patchy's analytics confirmed it stored it. It
+removes nothing from Patchy's analytics: the event the submission was sent as stays there. Patchy's team reads submissions with this query, which
+leaves out every one a withdrawal names, and counts a repeat once whether or not PostHog has
+merged it yet:
+
+```sql
+SELECT
+  properties.submissionId AS id,
+  any(distinct_id) AS install,
+  min(timestamp) AS sent,
+  any(properties.kind) AS kind,
+  any(properties.text) AS text,
+  any(properties.why) AS why,
+  any(properties.surface) AS surface,
+  any(properties.agent) AS agent,
+  any(properties.release) AS release
+FROM events
+WHERE event = 'instance.submission'
+  AND properties.submissionId NOT IN (
+    SELECT properties.submissionId FROM events WHERE event = 'instance.withdrawal'
+  )
+GROUP BY id
+ORDER BY sent DESC
+```
+
+A self-hosted instance has no general requests, which are Patchy's team's on Patchy Cloud: a
+request matches only its company's own, and every status is the instance's own, `open`.
+
 ### The image
 
 `node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:local`
@@ -2439,8 +2531,8 @@ server exiting against Postgres 16 with the message naming the minimum. Each run
 uses compose projects of its own and removes only those. `PATCHY_IMAGE` names the
 image the compose file runs.
 
-Two build inputs give the image [the heartbeat](#the-heartbeat)'s receiver, read from the build's
-environment: `PATCHY_RECEIVER_KEY`, the project key of Patchy's PostHog, and `PATCHY_RECEIVER_HOST`,
+Two build inputs give the image its receiver, for [the heartbeat](#the-heartbeat) and
+[requests and feedback](#requests-and-feedback), read from the build's environment: `PATCHY_RECEIVER_KEY`, the project key of Patchy's PostHog, and `PATCHY_RECEIVER_HOST`,
 its address, `https://us.i.posthog.com` unless set. The address is an http or https URL, under a
 path if a proxy's has one, with no credentials, query or fragment: the build refuses those without
 printing the value, and prints only the address's origin. The image carries both in its environment

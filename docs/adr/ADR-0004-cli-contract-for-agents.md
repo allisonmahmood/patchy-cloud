@@ -864,14 +864,14 @@ company's place, labelled "The Patchy look" and noting the company has none.
 
 ### Requests and feedback
 
-| command                                                          | behaviour                                                                                                    | `--json` success                                                  |
-| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `patchy request "<what Patchy should do>" [--why "<need>"]`      | Stores a request for Patchy's team, then lists up to three similar requests. Exit 0 with or without matches. | `{ ok, id, similar: [{ id, title, status, note?, link }], next }` |
-| `patchy request link <id> <match-id> [--why "<reason>"]`         | Links the person's request to a match that is the same need.                                                 | Wire body `{ ok, id, link }`                                      |
-| `patchy request unlink <id>`                                     | Clears the link and its reason.                                                                              | Wire body `{ ok, id, link: null }`                                |
-| `patchy feedback "<what was run, expected, happened>"`           | Stores feedback for Patchy's team.                                                                           | Wire body `{ ok, id }`                                            |
-| `patchy request list` / `patchy feedback list`                   | One page of the person's own of that kind, newest first; `--cursor <c>` continues. Never a note or a why.    | Wire body `{ submissions, nextCursor }`                           |
-| `patchy request withdraw <id>` / `patchy feedback withdraw <id>` | Deletes one of the person's own.                                                                             | Wire body `{ ok, id }`                                            |
+| command                                                          | behaviour                                                                                                    | `--json` success                                                                       |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `patchy request "<what Patchy should do>" [--why "<need>"]`      | Stores a request for Patchy's team, then lists up to three similar requests. Exit 0 with or without matches. | `{ ok, id, reachedPatchysTeam?, similar: [{ id, title, status, note?, link }], next }` |
+| `patchy request link <id> <match-id> [--why "<reason>"]`         | Links the person's request to a match that is the same need.                                                 | Wire body `{ ok, id, link }`                                                           |
+| `patchy request unlink <id>`                                     | Clears the link and its reason.                                                                              | Wire body `{ ok, id, link: null }`                                                     |
+| `patchy feedback "<what was run, expected, happened>"`           | Stores feedback for Patchy's team.                                                                           | Wire body `{ ok, id, reachedPatchysTeam? }`                                            |
+| `patchy request list` / `patchy feedback list`                   | One page of the person's own of that kind, newest first; `--cursor <c>` continues. Never a note or a why.    | Wire body `{ submissions, nextCursor }`                                                |
+| `patchy request withdraw <id>` / `patchy feedback withdraw <id>` | Deletes one of the person's own.                                                                             | Wire body `{ ok, id, reachedPatchysTeam? }`                                            |
 
 A filed request exits 0 even when it has matches: a failure exit would invite a
 retry, and a retry stores a real duplicate. Each match's `link` is the exact
@@ -901,6 +901,15 @@ bad cursor is a 400 without a code. A refusal status whose body doesn't decode
 is no answer, `unreachable`, exit 3. Sends never retry: a lost or unreadable
 answer stays exit 3, and its message says the submission may have been stored
 and to check `list` before sending again.
+
+`reachedPatchysTeam` comes only from a self-hosted instance, which passes each
+send and withdrawal on to Patchy's team: `confirmed`, Patchy's analytics having
+answered that it stored the event, prints Patchy Cloud's line, a withdrawal
+adding that the team has been asked to drop it. `unconfirmed` is still exit 0: a
+send is saved on the instance and its line says the instance couldn't confirm it
+reached Patchy's team, never that it was sent; a withdrawal is deleted there and
+its line says the instance couldn't confirm the team was told. An older CLI
+ignores the field, as it ignores any it doesn't know.
 
 These commands are never gated on an exact release. An older CLI has none of
 them. A newer CLI against an instance without them gets the API's catch-all 404,

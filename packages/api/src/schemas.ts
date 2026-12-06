@@ -1521,6 +1521,19 @@ export const RequestBrief = Schema.Struct({
 });
 export type RequestBrief = typeof RequestBrief.Type;
 
+/**
+ * Whether Patchy's team was confirmed to have what a self-hosted instance passed on to it: a
+ * submission once stored there, or its withdrawal. `confirmed` when Patchy's analytics answered
+ * that it stored the event. `unconfirmed` otherwise: a submission is saved on the instance but not
+ * confirmed to have reached Patchy's team, or a withdrawn submission is deleted on the instance but
+ * Patchy's team isn't confirmed to have been asked to drop it, which their query does once
+ * Patchy's analytics has the withdrawal. Nothing sends either again. Patchy Cloud stores what is
+ * sent where its team reads it, so its answers leave this out.
+ */
+export const ReachedPatchysTeam = Schema.Literals(["confirmed", "unconfirmed"]);
+export type ReachedPatchysTeam = typeof ReachedPatchysTeam.Type;
+const reached = { reachedPatchysTeam: Schema.optionalKey(ReachedPatchysTeam) };
+
 /** File a request: its title, why it is needed, and the patch whose repo the CLI ran in. */
 export class FileRequest extends Schema.Class<FileRequest>("FileRequest")({
   text: Schema.String,
@@ -1530,7 +1543,12 @@ export class FileRequest extends Schema.Class<FileRequest>("FileRequest")({
 
 /** The stored request's id and up to three similar requests. */
 export class RequestFiled extends Schema.Class<RequestFiled>("RequestFiled")(
-  { ok: Schema.Literal(true), id: Schema.String, similar: Schema.Array(RequestBrief) },
+  {
+    ok: Schema.Literal(true),
+    id: Schema.String,
+    similar: Schema.Array(RequestBrief),
+    ...reached
+  },
   { httpApiStatus: 201 }
 ) {}
 
@@ -1541,7 +1559,7 @@ export class SendFeedback extends Schema.Class<SendFeedback>("SendFeedback")({
 }) {}
 
 export class FeedbackSent extends Schema.Class<FeedbackSent>("FeedbackSent")(
-  { ok: Schema.Literal(true), id: Schema.String },
+  { ok: Schema.Literal(true), id: Schema.String, ...reached },
   { httpApiStatus: 201 }
 ) {}
 
@@ -1589,7 +1607,8 @@ export class Submissions extends Schema.Class<Submissions>("Submissions")({
 
 export class Withdrawn extends Schema.Class<Withdrawn>("Withdrawn")({
   ok: Schema.Literal(true),
-  id: Schema.String
+  id: Schema.String,
+  ...reached
 }) {}
 
 /** A field held a credential: each field and kind of credential, never the value. */
