@@ -3,16 +3,15 @@
 // `--target self-hosted`; it needs Docker with compose. It checks that:
 //
 // 1. `/healthz/deep` answers `ok` with the build revision the image carries.
-// 2. The server's logins are the three the `roles` service makes, none a superuser, and the
+// 2. The server's logins are the three Postgres's first start makes, none a superuser, and the
 //    server's environment holds no superuser's password; the logins hold what docs/OPERATIONS.md
-//    › Postgres roles lists and no more, and the superuser owns nothing in the platform database.
+//    › Postgres roles lists and no more, the superuser owns nothing in the platform database, and
+//    neither password is in either container's log.
 // 3. The credential key and session secret are made private on the data volume, and a stop and
 //    start keeps both.
 // 4. Under a container memory limit, the start-up line reports worker limits that follow it, and
 //    `PATCHY_LIMITS_JSON`'s entries go over them.
-// 5. A volume started as the compose file started one before the logins, the server signed in as
-//    the superuser, which start-up says, moves onto them at its next start from the shipped file.
-// 6. Against Postgres 16 the server exits with the message that names the minimum version.
+// 5. Against Postgres 16 the server exits with the message that names the minimum version.
 //
 // Each run makes its own compose projects, named from a random suffix after `--project`'s prefix,
 // so two runs never share one. It takes down only those, volumes included, at the end. Every
@@ -40,9 +39,9 @@ const { values } = parseArgs({
 const base = `${values.project ?? "patchy-selfhost-smoke"}-${randomBytes(4).toString("hex")}`;
 if (!/^[a-z0-9][a-z0-9_-]*$/.test(base))
   throw new Error(`--project must be lowercase letters, digits, dashes and underscores: ${base}`);
-// The first project runs the compose file as it is, then under a memory limit; the second as it
-// ran before Patchy's logins, then as it is; the third against Postgres 16.
-const projects = { current: base, before: `${base}-before`, old: `${base}-pg16` };
+// The first project runs the compose file as it is, then under a memory limit; the second against
+// Postgres 16.
+const projects = { current: base, old: `${base}-pg16` };
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const say = (message) => console.log(`[self-hosted] ${message}`);
 const freePort = () =>
@@ -58,7 +57,6 @@ const MiB = 1024 ** 2;
 // Each project publishes the server on a port of its own.
 const ports = {
   [projects.current]: await freePort(),
-  [projects.before]: await freePort(),
   [projects.old]: await freePort()
 };
 const env = {
@@ -80,25 +78,6 @@ const limited = override("limited", {
     environment: { PATCHY_LIMITS_JSON: JSON.stringify({ "execution.process.rss": 256 * MiB }) }
   }
 });
-// The compose file as it ran before Patchy's logins: the server signed in as the superuser for
-// everything, and no `roles` service. YAML, for its `!override` tags.
-const beforeLogins = path.join(overrides, "before-logins.yaml");
-const superuserUrl = "postgres://patchy:${POSTGRES_PASSWORD}@postgres:5432/patchy";
-writeFileSync(
-  beforeLogins,
-  `services:
-  roles:
-    profiles: [never]
-  patchy:
-    depends_on: !override
-      postgres:
-        condition: service_healthy
-    environment:
-      DATABASE_URL: ${superuserUrl}
-      PATCHY_COMPANY_DB_ADMIN_URL: ${superuserUrl}
-      PATCHY_COMPANY_DB_URL: ${superuserUrl}
-`
-);
 const postgres16 = override("postgres-16", {
   postgres: { image: "postgres:16-alpine" },
   // Exited, it stays exited, for its exit code and log to be read.
@@ -176,7 +155,7 @@ const asSuperuser = (project, query) =>
     compose(
       project,
       [],
-      ["exec", "-T", "postgres", "psql", "-U", "patchy", "-d", "patchy", "-AtX", "-c", query]
+      ["exec", "-T", "postgres", "psql", "-U", "postgres", "-d", "patchy", "-AtX", "-c", query]
     ) || "null"
   );
 
@@ -200,17 +179,17 @@ const documented = {
   // The maintenance databases keep PUBLIC's CONNECT, and hold nothing.
   databases: [
     { name: "patchy", owner: "patchy_platform", platform: true, provisioning: false, data: false },
-    { name: "postgres", owner: "patchy", platform: true, provisioning: true, data: true },
-    { name: "template1", owner: "patchy", platform: true, provisioning: true, data: true }
+    { name: "postgres", owner: "postgres", platform: true, provisioning: true, data: true },
+    { name: "template1", owner: "postgres", platform: true, provisioning: true, data: true }
   ],
   ownedBySuperuser: null
 };
 
 /**
- * The server's logins and what they hold: its three URLs name the logins `roles` makes, none a
- * superuser, its environment holds no superuser's password, and the logins, their memberships
- * (both ways) and the databases they reach are `documented`'s, with nothing in the platform database
- * left the superuser's.
+ * The server's logins and what they hold: its three URLs name the logins Postgres's first start
+ * makes, none a superuser, its environment holds no superuser's password, and the logins, their
+ * memberships (both ways) and the databases they reach are `documented`'s, with nothing in the
+ * platform database left the superuser's. Neither password is in either container's log.
  */
 const logins = (project, files = []) => {
   const server = compose(project, files, ["exec", "-T", "patchy", "env"]);
@@ -264,14 +243,9 @@ const logins = (project, files = []) => {
     throw new Error(
       `The logins hold\n${JSON.stringify(held, null, 2)}\nnot\n${JSON.stringify(documented, null, 2)}`
     );
-  const roles = compose(project, files, [
-    "ps",
-    "--all",
-    "--format",
-    "{{.State}} {{.ExitCode}}",
-    "roles"
-  ]);
-  if (roles !== "exited 0") throw new Error(`The roles service is ${roles}, not exited 0.`);
+  const logged = compose(project, files, ["logs", "--no-color"]);
+  for (const name of ["POSTGRES_PASSWORD", "PATCHY_DB_PASSWORD"])
+    if (logged.includes(env[name])) throw new Error(`A container's log holds ${name}.`);
 };
 
 /** The compose file on new volumes: health, the revision, and secrets that last a restart. */
@@ -285,7 +259,7 @@ const fresh = async () => {
   say(`/healthz/deep answered ok with revision ${revision} ${first.ms} ms after compose up`);
   logins(projects.current);
   say(
-    "the server signs in as patchy_platform, patchy_provisioning and patchy_data, none a superuser, holding what the docs list and no more"
+    "the server signs in as patchy_platform, patchy_provisioning and patchy_data, none a superuser, holding what the docs list and no more, and no log holds a password"
   );
 
   const kept = secrets();
@@ -322,45 +296,6 @@ const memoryLimited = async () => {
       `Start-up reported\n  ${line}\nnot\n  ${expected}\n${logs(projects.current, [limited])}`
     );
   say(`under a 1 GiB limit, start-up reported: ${line}`);
-};
-
-/**
- * A volume started as the compose file started one before Patchy's logins, then started from the
- * shipped file: the superuser made the platform database, and start-up said it signed in as one;
- * the next start's `roles` hands it over, and the server serves on the logins and says nothing.
- */
-const beforeTheLogins = async () => {
-  const project = projects.before;
-  compose(project, [beforeLogins], ["up", "--detach", "--quiet-pull"], 300_000);
-  await healthy(project, [beforeLogins]);
-  const said = compose(
-    project,
-    [beforeLogins],
-    ["logs", "--no-color", "--no-log-prefix", "patchy"]
-  );
-  const line = said
-    .split("\n")
-    .find((entry) => entry.startsWith("DATABASE_URL signs in as a Postgres superuser"));
-  if (line === undefined)
-    throw new Error(`Start-up never said it signed in as a superuser:\n${said}`);
-  const owned = asSuperuser(
-    project,
-    "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner = current_user"
-  );
-  if (!(owned > 0)) throw new Error("The superuser-run server's tables aren't the superuser's.");
-  say(
-    `started as before the logins, ${owned} platform tables were the superuser's, and start-up said: ${line}`
-  );
-
-  compose(project, [], ["up", "--detach"], 300_000);
-  await healthy(project);
-  logins(project);
-  const after = compose(project, [], ["logs", "--no-color", "--no-log-prefix", "patchy"]);
-  if (after.includes("DATABASE_URL signs in as a Postgres superuser"))
-    throw new Error(`Start-up said the server signs in as a superuser:\n${after}`);
-  say(
-    "started from the shipped file, the roles service handed it over and the server serves on the logins"
-  );
 };
 
 /** The compose file over Postgres 16, which the server must refuse by naming the minimum. */
@@ -417,9 +352,6 @@ try {
   await fresh();
   made.set(projects.current, [limited]);
   await memoryLimited();
-  made.set(projects.before, [beforeLogins]);
-  await beforeTheLogins();
-  made.set(projects.before, []);
   made.set(projects.old, [postgres16]);
   await tooOld();
   say("passed");

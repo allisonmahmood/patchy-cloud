@@ -73,8 +73,7 @@ jobs:
 
   # A self-hosted instance's image, started as a person starts it: the compose file on new
   # volumes with only its two generated passwords, its server's Postgres logins checked, then
-  # under a memory limit, then on a volume started as before the logins, then against Postgres 16.
-  # scripts/self-hosted-smoke.mjs.
+  # under a memory limit, then against Postgres 16. scripts/self-hosted-smoke.mjs.
   self-hosted:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
