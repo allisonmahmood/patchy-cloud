@@ -2580,8 +2580,9 @@ start names it (`SelfHosted.addressLines` in `apps/server/src/SelfHosted.ts`):
 This Patchy's address is https://patchy.home.arpa:8443, as PATCHY_PUBLIC_BASE_URL says. Patchy MCP answers only there, so a proxy in front must pass the Host header through.
 ```
 
-Patchy MCP, at `/mcp`, answers a request addressed to any other host or port with 421 and
-`invalid_host`, naming the address it answers at. No other route checks the host, and
+Once the instance is set up, Patchy MCP, at `/mcp`, answers a request addressed to any other host
+or port with 421 and `invalid_host`, naming the address it answers at; before setup it answers
+503 like everything else. No other route checks the host, and
 `/healthz` and `/healthz/deep` answer at any, so a health check can ask the container's own
 address. People browse at that address too: a form sent from a page at any other is refused as
 one from another site. Connecting an agent needs the instance to reach the internet: it fetches
@@ -2589,17 +2590,22 @@ the agent's client metadata document, from public addresses only.
 
 The image handles no certificates. For HTTPS, put a proxy of your own in front that ends TLS and:
 
-- passes the `Host` header through as the client sent it. nginx sends the upstream's own name
-  unless told `proxy_set_header Host $host`, and Patchy MCP then answers 421.
+- passes the `Host` header through as the client sent it, port included. nginx sends the
+  upstream's own name unless told `proxy_set_header Host $http_host` (`$host` drops the port), and
+  Patchy MCP then answers 421.
+- accepts a request body as large as a publish may be, 80 MiB with the default bundle size. nginx
+  refuses one over 1 MiB unless told `client_max_body_size 80m`.
 - doesn't buffer responses. Live queries are a stream, `text/event-stream` from
   `/api/runtime/stream`, and a proxy holding it back holds back every update. The server sends
   `X-Accel-Buffering: no`, which nginx honours.
 - adds each caller's address to `X-Forwarded-For`, with `PATCHY_TRUST_PROXY` set to the proxy's
   address ([its settings](#its-settings)).
 
-Caddy does all three as it is. This Caddyfile serves an instance at a private-network name with a
+Caddy does all four as it is. This Caddyfile serves an instance at a private-network name with a
 certificate from Caddy's own local authority, Caddy running beside the server in its compose
-project, with `PATCHY_PUBLIC_BASE_URL=https://patchy.home.arpa:8443`:
+project, with `PATCHY_PUBLIC_BASE_URL=https://patchy.home.arpa:8443`. Caddy's port 8443 is the one
+published, the name resolves to the machine Caddy runs on, and `PATCHY_TRUST_PROXY` is Caddy's
+address on the compose network:
 
 ```caddyfile
 patchy.home.arpa:8443 {
