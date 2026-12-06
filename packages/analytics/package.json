@@ -20,6 +20,11 @@
       "development": "./src/DatabaseMeter.ts",
       "types": "./dist/DatabaseMeter.d.ts",
       "import": "./dist/DatabaseMeter.js"
+    },
+    "./testing": {
+      "development": "./src/testing.ts",
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
     }
   },
   "files": [
