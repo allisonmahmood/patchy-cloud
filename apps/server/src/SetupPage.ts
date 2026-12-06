@@ -341,7 +341,7 @@ export const make = Effect.gen(function* () {
    */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const params = new URL(request.url, "http://setup.invalid").searchParams;
+    const params = FirstRun.queryOf(request.url);
     const code = params.get("code") ?? "";
     const answer = Effect.gen(function* () {
       const existing = yield* companies.first;

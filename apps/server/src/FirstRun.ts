@@ -72,6 +72,18 @@ const links = FindMyWay.make<"code" | "token">();
 links.on(reads, path, "code");
 for (const route of [InviteLinks.path, ResetLinks.path] as const) links.on(reads, route, "token");
 
+/**
+ * A request's query. The gate and the link pages all read it here, so they can't differ over
+ * what a request asked with; a target no address can be read from asks with nothing.
+ */
+export const queryOf = (url: string) => {
+  try {
+    return new URL(url, "http://patchy.invalid").searchParams;
+  } catch {
+    return new URLSearchParams();
+  }
+};
+
 const notSetUp = "This Patchy isn't set up yet.";
 
 /**
@@ -139,16 +151,10 @@ export const gate = Effect.gen(function* () {
       if (state === true || (state === false && passing === "before setup")) return yield* app;
       // A link opened with its secret while the gate can't tell is its own page's to answer, which
       // moves off the secret's address and ends any earlier ticket before it draws a page. The
-      // query is read as that page reads it: everything after the first `?`.
+      // query is read by the function that page reads it by.
       const secret =
         state === "unknown" ? links.find(request.method, request.url)?.handler : undefined;
-      const asked = request.url.indexOf("?");
-      if (
-        secret !== undefined &&
-        asked !== -1 &&
-        new URLSearchParams(request.url.slice(asked + 1)).has(secret)
-      )
-        return yield* app;
+      if (secret !== undefined && queryOf(request.url).has(secret)) return yield* app;
       return refusal(
         surfaces.find(request.method, request.url)?.handler ?? "page",
         state === "unknown"
