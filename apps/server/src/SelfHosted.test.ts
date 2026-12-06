@@ -1,6 +1,8 @@
 import { type AddressInfo, createServer, type Server, type Socket } from "node:net";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { WideEvents, WideEventsPostHog } from "@patchy/analytics";
+import * as RecordingReceiver from "@patchy/analytics/testing";
 import { NodeCryptography } from "@patchy/core";
 import { CredentialKeys } from "@patchy/integrations";
 import * as DeploymentConfig from "@patchy/limits/deployment-config";
@@ -8,6 +10,7 @@ import { registry } from "@patchy/limits/registry";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Cause from "effect/Cause";
+import * as Console from "effect/Console";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -106,9 +109,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
         yield* fs.writeFileString(`${data}/secrets/session-secret`, `${before}\n`, {
           mode: 0o600
         });
-        expect(yield* SelfHosted.keptSecret(data, SelfHosted.keptSecrets.sessionSecret)).toBe(
-          before
-        );
+        expect(yield* SelfHosted.keep(data, SelfHosted.kept.sessionSecret)).toBe(before);
       })
     );
 
@@ -117,13 +118,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
         const fs = yield* FileSystem.FileSystem;
         const data = yield* scratch;
         const values = yield* Effect.all(
-          Array.from({ length: 16 }, () =>
-            SelfHosted.keptSecret(data, SelfHosted.keptSecrets.sessionSecret)
-          ),
+          Array.from({ length: 16 }, () => SelfHosted.keep(data, SelfHosted.kept.sessionSecret)),
           { concurrency: "unbounded" }
         );
         expect(new Set(values).size).toBe(1);
-        expect(values[0]).toMatch(SelfHosted.keptSecrets.sessionSecret.shape);
+        expect(values[0]).toMatch(SelfHosted.kept.sessionSecret.shape);
         // No temporary file outlives its start.
         expect(yield* fs.readDirectory(`${data}/secrets`)).toEqual(["session-secret"]);
       })
@@ -136,7 +135,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
         yield* fs.makeDirectory(`${data}/secrets`, { mode: 0o700 });
         yield* fs.writeFileString(`${data}/secrets/credential-keys`, "", { mode: 0o600 });
         const refused = yield* throughSettings({ PATCHY_DATA_DIR: data }, kept).pipe(Effect.flip);
-        expect(refused).toBeInstanceOf(SelfHosted.KeptSecretMalformed);
+        expect(refused).toBeInstanceOf(SelfHosted.KeptFileMalformed);
         expect(refused.message).toContain(`${data}/secrets/credential-keys`);
       })
     );
@@ -198,6 +197,140 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
           Option.some(1024 * MiB)
         );
       })
+    );
+
+    it.effect("makes the install id once and keeps it beside the secrets, as no secret", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const data = yield* scratch;
+        const installId = Config.String("PATCHY_INSTALL_ID");
+        const first = yield* throughSettings({ PATCHY_DATA_DIR: data }, installId);
+        expect(first).toMatch(SelfHosted.kept.installId.shape);
+        expect((yield* fs.stat(`${data}/install-id`)).mode & 0o777).toBe(0o644);
+        expect(yield* throughSettings({ PATCHY_DATA_DIR: data }, installId)).toBe(first);
+      })
+    );
+
+    it.effect(
+      "says at start whether telemetry is on, and DO_NOT_TRACK or PATCHY_TELEMETRY=off win",
+      () =>
+        Effect.gen(function* () {
+          const data = yield* scratch;
+          const key = { PATCHY_RECEIVER_KEY: "phc_test" };
+          /** The telemetry line start-up logs with `environment` set. */
+          const line = (environment: Record<string, string>) =>
+            Effect.gen(function* () {
+              const lines: Array<string> = [];
+              const stdout = yield* Console.Console;
+              yield* throughSettings({ PATCHY_DATA_DIR: data, ...environment }, Effect.void).pipe(
+                Effect.provideService(Console.Console, {
+                  ...stdout,
+                  log: (text: string) => {
+                    lines.push(text);
+                  }
+                })
+              );
+              return lines.filter((text) => text.startsWith("Telemetry"));
+            });
+          const off = "Set PATCHY_TELEMETRY=off or DO_NOT_TRACK=1 to turn it off.";
+
+          expect(yield* line(key)).toEqual([
+            expect.stringMatching(/^Telemetry is on: .* never who uses it\./)
+          ]);
+          expect(yield* line(key)).toEqual([expect.stringContaining(off)]);
+          expect(yield* line({ ...key, PATCHY_TELEMETRY: "full" })).toEqual([
+            expect.stringMatching(
+              /^Telemetry is full: .* ids among them\. Set PATCHY_TELEMETRY=off/
+            )
+          ]);
+          for (const doNotTrack of ["1", "true"])
+            for (const setting of ["on", "full", "neither"])
+              expect(
+                yield* line({ ...key, DO_NOT_TRACK: doNotTrack, PATCHY_TELEMETRY: setting })
+              ).toEqual([
+                "Telemetry is off, as DO_NOT_TRACK is set: this instance sends Patchy no heartbeat."
+              ]);
+          expect(yield* line({ ...key, PATCHY_TELEMETRY: "off", DO_NOT_TRACK: "0" })).toEqual([
+            "Telemetry is off, as PATCHY_TELEMETRY=off: this instance sends Patchy no heartbeat."
+          ]);
+          const keyless: ReadonlyArray<Record<string, string>> = [{}, { PATCHY_TELEMETRY: "full" }];
+          for (const setting of keyless)
+            expect(yield* line(setting)).toEqual([
+              "Telemetry is off, as this image was built without a receiver key: this instance sends Patchy nothing."
+            ]);
+          // A value it doesn't know stops the start, naming the setting, rather than guess.
+          const refused = yield* Effect.flip(line({ ...key, PATCHY_TELEMETRY: "of" }));
+          expect(String(refused)).toContain("PATCHY_TELEMETRY");
+        })
+    );
+
+    it.effect(
+      "sends wide events to the receiver only under full, and to the log under every setting",
+      () =>
+        Effect.gen(function* () {
+          const data = yield* scratch;
+          const settings: ReadonlyArray<Record<string, string>> = [
+            {},
+            { PATCHY_TELEMETRY: "off" },
+            { PATCHY_TELEMETRY: "full" },
+            { PATCHY_TELEMETRY: "full", DO_NOT_TRACK: "1" }
+          ];
+          const seen = yield* Effect.forEach(settings, (setting) =>
+            Effect.gen(function* () {
+              const receiver = yield* RecordingReceiver.make("accept");
+              const lines: Array<string> = [];
+              const stdout = yield* Console.Console;
+              const logged = () => lines.filter((text) => text.includes('"type":"request"'));
+              // One request event. Its delivery is detached, so the scope stays open until the log
+              // has it; closing the scope then runs PostHog's shutdown flush.
+              yield* throughSettings(
+                {
+                  PATCHY_DATA_DIR: data,
+                  PATCHY_RECEIVER_KEY: "phc_test",
+                  PATCHY_RECEIVER_HOST: receiver.url,
+                  ...setting
+                },
+                Effect.gen(function* () {
+                  const events = yield* WideEvents.WideEvents;
+                  yield* events.withEvent(
+                    { type: "request", viewerId: "usr_1", companyId: "cmp_1" },
+                    Effect.void
+                  );
+                  yield* TestClock.withLive(
+                    Effect.sleep("10 millis").pipe(
+                      Effect.repeat({ until: () => logged().length > 0 }),
+                      Effect.timeout("5 seconds"),
+                      Effect.andThen(Effect.sleep("50 millis"))
+                    )
+                  );
+                }).pipe(Effect.provide(WideEventsPostHog.layer))
+              ).pipe(
+                Effect.provideService(Console.Console, {
+                  ...stdout,
+                  log: (text: string) => {
+                    lines.push(text);
+                  }
+                })
+              );
+              return {
+                logged: logged().length,
+                received: receiver.received.map(({ event, distinctId, properties }) => ({
+                  event,
+                  distinctId,
+                  companyId: properties.companyId
+                }))
+              };
+            })
+          );
+          const full = [{ event: "wide.request", distinctId: "usr_1", companyId: "cmp_1" }];
+          expect(seen).toEqual([
+            { logged: 1, received: [] },
+            { logged: 1, received: [] },
+            { logged: 1, received: full },
+            { logged: 1, received: [] }
+          ]);
+        }),
+      20_000
     );
   }
 );
