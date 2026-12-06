@@ -2191,16 +2191,18 @@ during teardown. Keep the private state until teardown succeeds.
 
 A self-hosted instance is one company's own Patchy, run from the self-hosted image
 with `self-hosted/compose.yaml`: Postgres 18 and the server, a named volume each,
-the server bound to loopback and run under an init process. Nothing documents it
+the server bound to loopback and run under an init process, and before it a one-shot
+service that makes the server's Postgres logins ([Postgres roles](#postgres-roles)). Nothing documents it
 for use yet: people sign in with email and password, but nothing makes the first
 account until setup lands ([#1740](https://github.com/allisonmahmood/patchy-cloud/issues/1740)).
 
 ### Its settings
 
 `DATABASE_URL` and `PATCHY_PUBLIC_BASE_URL` are the only required settings. The
-compose file sets both, from the Postgres password it refuses to start without and
-from `PATCHY_PORT` (default 8470); `PATCHY_BIND_ADDRESS` (default `127.0.0.1`) is the
-address the port is published on.
+compose file sets `DATABASE_URL` and both company database URLs to the logins its
+Postgres makes, with the `PATCHY_DB_PASSWORD` it refuses to start without, and
+`PATCHY_PUBLIC_BASE_URL` from `PATCHY_PORT` (default 8470); `PATCHY_BIND_ADDRESS`
+(default `127.0.0.1`) is the address the port is published on.
 
 Behind an HTTPS proxy of your own, set `PATCHY_TRUST_PROXY` in `.env` to the proxy's
 address as the server sees it, comma-separated addresses or CIDR blocks: for a proxy
@@ -2226,7 +2228,7 @@ to start, naming the setting.
 | `PATCHY_STORAGE_DIR`                                   | `patches/` in the data directory                                                                                          |
 | `PATCHY_CREDENTIAL_KEYS`                               | made on first start, one key named `k1`, and kept in `secrets/credential-keys`                                            |
 | `PATCHY_SESSION_SECRET`                                | 32 random bytes made on first start and kept in `secrets/session-secret`, signing session cookies; a setting is 32+ chars |
-| `PATCHY_COMPANY_DB_ADMIN_URL`, `PATCHY_COMPANY_DB_URL` | `DATABASE_URL`, its own login, until [#1746](https://github.com/allisonmahmood/patchy-cloud/issues/1746) makes the roles  |
+| `PATCHY_COMPANY_DB_ADMIN_URL`, `PATCHY_COMPANY_DB_URL` | `DATABASE_URL`, its own login, when only that is given; the compose file sets both ([Postgres roles](#postgres-roles))    |
 | `PATCHY_LIMITS_JSON`                                   | the worker limits the container's memory limit gives, with the setting's own entries over them                            |
 | `PATCHY_DEPLOYMENT_REVISION`                           | the build revision, which the image carries and `/healthz/deep` reports                                                   |
 
@@ -2243,6 +2245,97 @@ has hard links; a bind mount owned by root stops the start with a message naming
 the directory. Back up both databases and the data volume
 together, with the server stopped: losing `secrets/` makes saved integration
 credentials unreadable and ends every session.
+
+### Postgres roles
+
+The server signs in to Postgres as the three logins
+[ADR-0009](adr/ADR-0009-one-postgres-database-per-company.md#self-hosted-instances) names, never
+as a superuser: patch code runs in the server's container
+([ADR-0012](adr/ADR-0012-credential-free-execution-service.md#self-hosted-boundary)), so what the
+server's logins can do is what anything that got out of workerd there could do.
+
+| Login                                                | Holds                                                                | Because                                                                                                                                                                                                                                                  |
+| ---------------------------------------------------- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `patchy_platform`, `DATABASE_URL`                    | the platform database `patchy`, as its owner                         | every start migrates it, making tables, indexes, sequences, functions and the `feedback` schema; the server reads and writes it, and listens and notifies on it                                                                                          |
+| `patchy_provisioning`, `PATCHY_COMPANY_DB_ADMIN_URL` | `CREATEDB`, and `SET ROLE patchy_data` without inheriting its access | it makes each company database, from the maintenance database `postgres`, with `CREATE DATABASE ... OWNER patchy_data TEMPLATE template0`, which needs both; dropping one takes `SET ROLE`, as only the owner may                                        |
+| `patchy_data`, `PATCHY_COMPANY_DB_URL`               | each company database, as its owner                                  | it finishes provisioning as the owner (PUBLIC's access revoked, its own granted, the time zone and statement timeout set, the inventory made), runs each publish's DDL, and does every tier 1 and tier 2 read and write, live queries and files included |
+
+None is a superuser or may create roles, replicate or bypass row security. Only
+`patchy_platform` connects to the platform database, and only `patchy_data` to a
+company's. Advisory locks, `LISTEN` and `NOTIFY` need nothing granted, and no
+extension is used.
+
+**The compose file's Postgres makes them.** Its `roles` service runs
+`bun dist/selfhost-roles.js` from the image before the server at every start, signed
+in as the container's superuser, `patchy` (`apps/server/src/SelfHostedRoles.ts`). It
+makes whichever login is missing, gives each the privileges above and
+`PATCHY_DB_PASSWORD`, makes `patchy_platform` the platform database's owner and
+revokes PUBLIC's access to it, and makes `patchy_data` the owner of each company
+database the platform database places. In each of those databases, every schema,
+table, sequence and function the superuser owns goes to the database's login. The
+logins and the platform database change in one transaction, each company database in
+one of its own, and a rerun changes nothing. The server starts only once it has
+finished.
+
+`.env` holds two generated values. `POSTGRES_PASSWORD` is the superuser's, given to
+Postgres and `roles` only, so the server never holds it. `PATCHY_DB_PASSWORD` is the
+three logins', given to the server in its URLs: one between them, because the server
+holds all three anyway, and a password each would keep nothing from anyone who had
+one. Changing `PATCHY_DB_PASSWORD` and starting again changes the logins' password.
+Postgres reads `POSTGRES_PASSWORD` only on a new volume; to change the superuser's,
+`ALTER ROLE patchy PASSWORD` in `docker compose exec postgres psql -U patchy` first.
+
+**A volume made before the logins**, by the compose file before them, has the server's
+tables, company databases and everything in them owned by the superuser, which the
+server signed in as. Compose refuses to start until `.env` also holds
+`PATCHY_DB_PASSWORD`:
+
+```sh
+echo "PATCHY_DB_PASSWORD=$(openssl rand -hex 24)" >> .env
+docker compose up -d
+```
+
+That start's `roles` makes the logins and hands each database over, and the server
+starts on them with its people, patches and rows as they were. If the superuser owns
+anything else there, which Patchy never makes, `roles` names it, keeps nothing of that
+step and exits nonzero, and the server doesn't start: hand it to the database's login
+or drop it, then start again.
+
+**A Postgres of your own** gets the logins from `self-hosted/roles.sql`, run once as a
+superuser, or as a login with `CREATEROLE` and `CREATEDB` as on a managed Postgres. It
+makes the three logins above and the empty platform database `patchy`, owned by
+`patchy_platform`, with PUBLIC's access revoked. The test suites make their logins with
+this file, signed in with only `CREATEROLE` and `CREATEDB`, and the company database
+test layer and the server's test helper make and use company databases as them.
+
+```sh
+psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -v platform_password="$PLATFORM_PASSWORD" \
+  -v provisioning_password="$PROVISIONING_PASSWORD" -v data_password="$DATA_PASSWORD" \
+  -f self-hosted/roles.sql
+```
+
+Then give the server the three logins. The data login's URL names no database, as each
+company's own is used:
+
+```sh
+DATABASE_URL=postgres://patchy_platform:<platform password>@<host>:5432/patchy
+PATCHY_COMPANY_DB_ADMIN_URL=postgres://patchy_provisioning:<provisioning password>@<host>:5432/postgres
+PATCHY_COMPANY_DB_URL=postgres://patchy_data:<data password>@<host>:5432
+```
+
+Given only `DATABASE_URL`, the server still starts, as before, with that login doing all
+three jobs: it owns the platform database and needs `CREATEDB`. When it is a superuser,
+start-up logs one line pointing here. To move an instance that ran that way onto the
+three logins, run the `roles` service's command against its Postgres once, signed in
+as that superuser, with a generated password the three logins will share and their URLs
+then carry:
+
+```sh
+export PATCHY_DB_PASSWORD="$(openssl rand -hex 24)"
+docker run --rm -e PATCHY_DB_PASSWORD \
+  -e PATCHY_SUPERUSER_URL='postgres://<superuser>:<password>@<host>:5432/patchy' \
+  <self-hosted image> bun dist/selfhost-roles.js
+```
 
 ### Signing in
 

@@ -266,7 +266,8 @@ worker limits sized from the container's memory limit.
 
 What it lacks is the task boundary: an escape from workerd lands as the server's
 user in the server's container, where it can read the data volume, its secrets
-included, and reach Postgres with the server's login. That is a company's own
+included, and reach Postgres with the server's logins, none of them a superuser
+([ADR-0009](./ADR-0009-one-postgres-database-per-company.md#self-hosted-instances)). That is a company's own
 members' code on the company's own machine, a trust the instance accepts; the tier 2
 promise's "on Patchy's machines" is Patchy Cloud's. Children under users of their own
 are [#1755](https://github.com/allisonmahmood/patchy-cloud/issues/1755).
