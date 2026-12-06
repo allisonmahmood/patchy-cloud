@@ -2222,8 +2222,11 @@ to start, naming the setting.
 
 A proxy in front must not log the query of `/setup` and `/invite` requests: each
 opening of the [setup link](#first-run-setup) carries the first-run code there, and
-each opening of an [invite link](#invite-links) its token. With nginx, log `$uri`,
-which has no query, in place of `$request` or `$request_uri`:
+each opening of an [invite link](#invite-links) its token. With nginx, the access
+log can take `$uri`, which has no query, in place of `$request` or `$request_uri`.
+That covers the access log only: nginx's error log records the request line when an
+upstream fails or times out, so keep it where only the person who runs the instance
+reads it.
 
 ```nginx
 log_format patchy '$remote_addr [$time_local] "$request_method $uri" $status';
@@ -2415,9 +2418,10 @@ asks for the link to be opened again. The browser holds one ticket, so opening a
 second invite replaces the first's: each form carries the invite it shows, and one
 whose invite isn't the ticket's is refused before anything is written, asking for
 the link to be opened again. The invite pages send `Referrer-Policy: strict-origin`. Every other answer to a token is a 303
-as well, to `/invite?refused`, to `/invite?limited=` the second a limit ends, or to
-`/invite` when the database fails, so no page is shown at an address that holds a
-token. A proxy in front must not log the link's query
+as well, to `/invite?refused`, to `/invite?limited`, or to `/invite?unavailable`
+when the database fails, each ending any ticket the browser held, so no page is
+shown at an address that holds a token and a refused link never lands on an earlier
+invite's form. A proxy in front must not log the link's query
 ([its settings](#its-settings)). Inside the server the token is written nowhere:
 request events name a route, never its URL; Effect's own request log is off and its
 errors name only a path.
