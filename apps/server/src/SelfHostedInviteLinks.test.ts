@@ -79,6 +79,16 @@ const instance = (settings: Record<string, string> = {}) =>
     })
   ).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCryptography.layer)));
 
+/** The routes whose requests carry a token or answer with one. */
+const tokenRoutes = new Set([
+  "/invite",
+  "/settings/people/invites",
+  "/settings/people/invites/:id/link"
+]);
+
+/** Each request sent to a token's routes, as `METHOD route status`, whose event must arrive. */
+const answered: Array<string> = [];
+
 const send = (path: string, init: RequestInit = {}) =>
   Effect.gen(function* () {
     const { address } = yield* HttpServer.HttpServer;
@@ -87,6 +97,9 @@ const send = (path: string, init: RequestInit = {}) =>
       fetch(`http://127.0.0.1:${address.port}${path}`, { redirect: "manual", ...init })
     );
     const setCookies = response.headers.getSetCookie();
+    const route = new URL(path, PUBLIC).pathname.replace(/\/inv_[a-z0-9]{24}\//, "/:id/");
+    if (tokenRoutes.has(route))
+      answered.push(`${init.method ?? "GET"} ${route} ${response.status}`);
     return {
       status: response.status,
       location: response.headers.get("location"),
@@ -129,6 +142,44 @@ const lines = Effect.map(
   (all) => all.flat().map((line) => (typeof line === "string" ? line : JSON.stringify(line)))
 );
 
+/**
+ * Every line written, once each request `answered` holds has its wide event among them: events are
+ * written after their response, so this waits up to three seconds, and fails naming any missing.
+ */
+const linesWithEvents = Effect.gen(function* () {
+  const missing = (written: ReadonlyArray<string>) => {
+    const events = written.flatMap((line) => {
+      try {
+        const event: unknown = JSON.parse(line);
+        return typeof event === "object" &&
+          event !== null &&
+          "type" in event &&
+          event.type === "request" &&
+          "method" in event &&
+          "route" in event &&
+          "status" in event
+          ? [`${String(event.method)} ${String(event.route)} ${String(event.status)}`]
+          : [];
+      } catch {
+        return [];
+      }
+    });
+    const left = [...answered];
+    for (const event of events) {
+      const at = left.indexOf(event);
+      if (at !== -1) left.splice(at, 1);
+    }
+    return left;
+  };
+  let written = yield* lines;
+  for (let tries = 0; tries < 150 && missing(written).length > 0; tries += 1) {
+    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    written = yield* lines;
+  }
+  assert.deepStrictEqual(missing(written), [], "every request's wide event arrived");
+  return written;
+});
+
 /** The tables, any schema, whose rows hold `text` anywhere. */
 const holding = (text: string) =>
   Effect.gen(function* () {
@@ -140,7 +191,7 @@ const holding = (text: string) =>
     for (const { schema, name } of tables) {
       const [row] = yield* sql<{ readonly rows: number }>`
         SELECT count(*)::int AS rows FROM ${sql(schema)}.${sql(name)} t
-        WHERE t::text LIKE ${`%${text}%`}`;
+        WHERE strpos(t::text, ${text}) > 0`;
       if ((row?.rows ?? 0) > 0) found.push(`${schema}.${name}`);
     }
     return found;
@@ -681,12 +732,10 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
   it.effect("holds no token in the database, and writes none in any line", () =>
     Effect.gen(function* () {
       assert.isAtLeast(tokens.length, 8);
-      const written = yield* lines;
-      assert.isAbove(
-        written.filter((line) => line.includes('"route":"/invite"')).length,
-        10,
-        "the invite page's requests have their events"
-      );
+      assert.isAbove(answered.length, 50);
+      const written = yield* linesWithEvents;
+      // The scan finds what is there: the newest link's hash, in its invite.
+      assert.deepInclude(yield* holding(sha256(tokens.at(-1) ?? "")), "public.invites");
       for (const token of tokens) {
         assert.deepStrictEqual(yield* holding(token), [], token);
         assert.deepStrictEqual(
