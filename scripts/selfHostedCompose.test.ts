@@ -23,7 +23,8 @@ it("carries self-hosted/roles.sql as written as its Postgres's patchy-roles conf
 /**
  * The patchy-passwords config as Postgres's first start gets it, sourced into the entrypoint's bash
  * under `set -Eeo pipefail`, with psql a function that prints, one line a call, its arguments and
- * what it read, as `printf %q` writes it.
+ * what it read, as `printf %q` writes it. Its environment holds only the two passwords, as the step
+ * needs nothing but bash's built-ins and psql.
  */
 const passwords = (env: {
   readonly POSTGRES_PASSWORD: string;
@@ -32,11 +33,12 @@ const passwords = (env: {
   const content = compose.configs["patchy-passwords"]?.content ?? "";
   // Compose fills in a lone `$` as a variable and reads `$$` as `$`.
   expect(content.replaceAll("$$", "")).not.toContain("$");
-  const psql = `psql() { local read; read="$(cat; echo .)"; printf '%s\\t%q\\n' "$*" "\${read%.}"; }`;
-  return spawnSync("bash", ["-c", `set -Eeo pipefail\n${psql}\n${content.replaceAll("$$", "$")}`], {
-    env: { PATH: process.env.PATH, ...env },
-    encoding: "utf8"
-  });
+  const psql = `psql() { local input; IFS= read -r -d '' input || true; printf '%s\\t%q\\n' "$*" "$input"; }`;
+  return spawnSync(
+    "/bin/bash",
+    ["-c", `set -Eeo pipefail\n${psql}\n${content.replaceAll("$$", "$")}`],
+    { env, encoding: "utf8" }
+  );
 };
 
 it("gives the platform login its password last, each only through psql's prompt", () => {
