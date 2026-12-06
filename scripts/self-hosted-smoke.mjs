@@ -9,11 +9,13 @@
 //    `PATCHY_LIMITS_JSON`'s entries go over them.
 // 4. Against Postgres 16 the server exits with the message that names the minimum version.
 //
-// Each run makes its own compose projects, named from a random suffix unless `--project` names
-// them, and refuses to start if one already exists. It takes down only those, volumes included,
-// at the end. Every docker call has a timeout, so a hung one still reaches the cleanup.
+// Each run makes its own compose projects, named from a random suffix after `--project`'s prefix,
+// so two runs never share one. It takes down only those, volumes included, at the end. Every
+// docker call has a timeout, so a hung one still reaches the cleanup, and the cleanup repeats
+// until nothing carries the project's label, since a call that outlived its timeout can still be
+// making things.
 //
-// Usage: node scripts/self-hosted-smoke.mjs [--image patchy-self-hosted:ci] [--project NAME]
+// Usage: node scripts/self-hosted-smoke.mjs [--image patchy-self-hosted:ci] [--project PREFIX]
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -30,7 +32,7 @@ const { values } = parseArgs({
     project: { type: "string" }
   }
 });
-const base = values.project ?? `patchy-selfhost-smoke-${randomBytes(4).toString("hex")}`;
+const base = `${values.project ?? "patchy-selfhost-smoke"}-${randomBytes(4).toString("hex")}`;
 if (!/^[a-z0-9][a-z0-9_-]*$/.test(base))
   throw new Error(`--project must be lowercase letters, digits, dashes and underscores: ${base}`);
 // The first project runs the compose file as it is, then under a memory limit; the second
@@ -248,7 +250,13 @@ try {
 } finally {
   for (const [project, files] of made)
     try {
-      compose(project, files, ["down", "--volumes", "--remove-orphans"], 120_000);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        compose(project, files, ["down", "--volumes", "--remove-orphans"], 120_000);
+        if (leftovers(project) === "") break;
+        await sleep(2_000);
+      }
+      if (leftovers(project) !== "")
+        throw new Error(`${project} still has containers, volumes or networks.`);
     } catch (error) {
       console.error(`Taking down ${project} failed: ${error}`);
       failure ??= error;
