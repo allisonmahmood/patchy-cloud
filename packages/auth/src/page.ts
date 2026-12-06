@@ -99,6 +99,22 @@ export const unavailableDoor = (
     shell
   );
 
+/**
+ * What a deactivated person is told, on a page they are signed in to or when they sign in with
+ * the right password: their company's name and who can help. `foot` is a signed-in person's way
+ * out.
+ */
+export const deactivatedDoor = (company: string, foot?: string, shell?: SessionShell) =>
+  doorResponse(
+    {
+      title: "Your account is deactivated",
+      body: `<p>Your account at ${escapeHtml(company)} is deactivated. Ask an admin to reactivate it.</p>`,
+      ...(foot === undefined ? {} : { foot }),
+      status: 403
+    },
+    shell
+  );
+
 /** Cookie collections normally key by name, which would lose distinct Domain/Path setters. */
 export function withCookies(
   response: HttpServerResponse.HttpServerResponse,

@@ -7,11 +7,11 @@
  */
 import { Deployment } from "@patchy/core";
 import { ImapNetwork, ModelsSource } from "@patchy/integrations";
-import { launch, personasOrClerk } from "./launch.js";
+import { beforePostgres, launch, personasOrClerk } from "./launch.js";
 
 launch({
   deployment: Deployment.layerDevelopment,
-  signIn: personasOrClerk,
+  signIn: beforePostgres(personasOrClerk),
   mail: ImapNetwork.layer,
   models: ModelsSource.layer
 });

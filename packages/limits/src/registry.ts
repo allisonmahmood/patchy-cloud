@@ -2104,6 +2104,26 @@ export const registry = {
     refusal: "rate_limited",
     overridable: false
   },
+  "auth.signIn.failures.perAccount": {
+    kind: "operating",
+    default: 5,
+    unit: "attempts/15 minutes",
+    scope: "viewer",
+    measure:
+      "Failed email and password sign-ins on a self-hosted instance per email address per host replica, whether or not it has an account. Each attempt is counted before its password is checked and given back unless the email and password didn't match, so overlapping attempts can't pass it together; past it every sign-in for that email is refused until its 15 minutes end, before the password is checked",
+    refusal: "rate_limited",
+    overridable: false
+  },
+  "auth.signIn.failures.perAddress": {
+    kind: "operating",
+    default: 20,
+    unit: "attempts/15 minutes",
+    scope: "host",
+    measure:
+      "Failed email and password sign-ins on a self-hosted instance per source address per host replica, counted as for an email. Behind a proxy the address is the proxy's unless `PATCHY_TRUST_PROXY` names it; past it every sign-in from that address is refused until its 15 minutes end, before the password is checked",
+    refusal: "rate_limited",
+    overridable: false
+  },
   "mcp.requests.perMinute": {
     kind: "operating",
     default: 600,

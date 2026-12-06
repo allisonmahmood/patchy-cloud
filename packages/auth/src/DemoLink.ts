@@ -9,7 +9,6 @@
  * and sends the browser to Clerk's sign-in page with it, which signs the account in and returns
  * to Patchy. Any other secret, and the right one after its day, gets the given not-found page.
  */
-import { createClerkClient } from "@clerk/backend";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
@@ -84,6 +83,8 @@ export const routes = (notFound: HttpServerResponse.HttpServerResponse) =>
         secretKey: Config.Redacted("CLERK_SECRET_KEY")
       });
       const cryptography = yield* Cryptography.Cryptography;
+      // Clerk's SDK loads only where a demo link is configured, which only Patchy Cloud's is.
+      const { createClerkClient } = yield* Effect.promise(() => import("@clerk/backend"));
       const client = createClerkClient({
         apiUrl: yield* Session.backendApiUrl,
         secretKey: Redacted.value(secretKey),

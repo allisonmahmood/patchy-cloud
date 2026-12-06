@@ -9,11 +9,11 @@
  */
 import { Deployment } from "@patchy/core";
 import { ImapNetwork, ModelsSource } from "@patchy/integrations";
-import { clerk, launch } from "./launch.js";
+import { beforePostgres, clerk, launch } from "./launch.js";
 
 launch({
   deployment: Deployment.layerPatchyCloud,
-  signIn: clerk,
+  signIn: beforePostgres(clerk),
   mail: ImapNetwork.layer,
   models: ModelsSource.layer
 });

@@ -1,22 +1,29 @@
 /**
  * A self-hosted instance's entrypoint, the self-hosted image's command: the server as `launch.ts`
  * starts it, as the self-hosted deployment, with production's mail network and model providers.
+ * People sign in with email and password, and the instance holds their browser sessions itself
+ * (`@patchy/auth/password-sign-in`); this is the only module that loads it, and it never loads
+ * Clerk. Invitations aren't sent yet: invite links (#1741) replace the mail that always fails.
  * Patch files and secrets live under the data directory and tier 2 runs in workerd children in this
  * container, under worker limits that follow its memory limit (`SelfHosted.ts`). Postgres is waited
- * for and must be 17 or newer. Nobody can sign in yet: `NoSignIn` stands in until #1739.
+ * for and must be 17 or newer.
  */
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as PasswordSignIn from "@patchy/auth/password-sign-in";
+import { InviteMail } from "@patchy/companies";
 import { Deployment, NodeCryptography } from "@patchy/core";
 import { ImapNetwork, ModelsSource } from "@patchy/integrations";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { launch } from "./launch.js";
-import * as NoSignIn from "./NoSignIn.js";
 import * as SelfHosted from "./SelfHosted.js";
 
 launch({
   deployment: Deployment.layerSelfHosted,
-  signIn: NoSignIn.layer,
-  signInPages: NoSignIn.pages,
+  signIn: Effect.as(
+    PasswordSignIn.settings,
+    Layer.merge(PasswordSignIn.layer, InviteMail.layerFailing)
+  ),
   mail: ImapNetwork.layer,
   models: ModelsSource.layer,
   settings: SelfHosted.settings().pipe(Layer.provide([NodeServices.layer, NodeCryptography.layer])),
