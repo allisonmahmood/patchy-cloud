@@ -27,7 +27,7 @@ import {
   signHandshake,
   signSession
 } from "./testing.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { stalledUpload } from "../../../test/socket.js";
 
 const localRevocation = Layer.effect(
@@ -75,7 +75,7 @@ const layer = HttpRouter.serve(Layer.mergeAll(AuthPages.layer, receiptProbes), {
   Layer.provideMerge(
     Layer.mergeAll(
       localRevocation,
-      Companies.layer,
+      Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
       Users.layer,
       Teams.layer,
       InviteMail.layerRecording

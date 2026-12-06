@@ -13,7 +13,7 @@ import * as Testing from "@patchy/sql/testing";
 import * as Companies from "./Companies.js";
 import * as Directory from "./Directory.js";
 import * as Users from "./Users.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const createCompany = Effect.fn("createDirectoryCompany")(function* (handle: string) {
   const companies = yield* Companies.Companies;
@@ -53,10 +53,11 @@ const members = (companyId: string): Directory.Scope => ({ companyId, guests: ne
 const decodeWake = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ keys: Schema.Array(Schema.String) }))
 );
-const services = Layer.mergeAll(Companies.layer, Users.layer, Directory.layer).pipe(
-  Layer.provideMerge(Testing.layer()),
-  Layer.provideMerge(NodeCryptography.layer)
-);
+const services = Layer.mergeAll(
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
+  Users.layer,
+  Directory.layer
+).pipe(Layer.provideMerge(Testing.layer()), Layer.provideMerge(NodeCryptography.layer));
 
 it.layer(services)("company directory", (it) => {
   it.effect("keeps deactivated users resolvable but never candidates, and isolates companies", () =>

@@ -17,7 +17,7 @@ import {
   Join,
   Terms,
   Users,
-  type Companies,
+  Companies,
   type InviteMail
 } from "@patchy/companies";
 import { linkButton } from "@patchy/core";
@@ -214,6 +214,7 @@ export const layer: Layer.Layer<
   never,
   never,
   | HttpRouter.HttpRouter
+  | Companies.Companies
   | HttpRouter.Request.From<
       "Requires",
       | Session.Session
@@ -251,7 +252,7 @@ export const layer: Layer.Layer<
         errors(RequireSession.sameOrigin(RequireSession.forEnrollment(join)))
       );
       // The prompt's answer, where the terms apply; elsewhere nothing records an acceptance.
-      if (yield* Terms.Applies)
+      if ((yield* Companies.Companies).termsApply)
         yield* router.add(
           "POST",
           TermsPrompt.ACCEPT_PATH,

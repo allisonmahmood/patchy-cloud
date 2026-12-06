@@ -2,7 +2,7 @@ import * as IntegrationTesting from "@patchy/integrations/testing";
 import { afterAll, assert, describe, it } from "@effect/vitest";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Companies, Teams, Users } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { RuntimeLog } from "@patchy/runtime";
 import * as Testing from "@patchy/sql/testing";
 import * as Clock from "effect/Clock";
@@ -46,7 +46,7 @@ const services = Layer.mergeAll(
   IntegrationTesting.defaultLayer,
   keys,
   RuntimeLog.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   // Never called: these connections reach no database, PostHog project, Pidgeon or Attio.
   Layer.succeed(
