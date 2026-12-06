@@ -7,6 +7,7 @@
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
+import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -33,12 +34,50 @@ export class PostgresTooOld extends Schema.TaggedError<PostgresTooOld>()("Postgr
   }
 }
 
+// Start-up prints a failure whole, causes included, and a client failure can hold DATABASE_URL, its
+// password or an option's value. So the database errors below keep a failure's code, never the
+// failure itself.
+
 export class DatabaseUnavailable extends Schema.TaggedError<DatabaseUnavailable>()(
   "DatabaseUnavailable",
-  { waitedSeconds: Schema.Number, cause: Schema.Defect() }
+  {
+    waitedSeconds: Schema.Number,
+    /** The last failed attempt's SQLSTATE or system error code, when it had one. */
+    lastCode: Schema.optional(Schema.String)
+  }
 ) {
   override get message() {
-    return `Postgres at DATABASE_URL did not answer within ${this.waitedSeconds} seconds.`;
+    const last =
+      this.lastCode === undefined ? "" : `; the last attempt failed with ${this.lastCode}`;
+    return `Postgres at DATABASE_URL did not answer within ${this.waitedSeconds} seconds${last}.`;
+  }
+}
+
+/** Postgres refused the login DATABASE_URL gives, which waiting never changes. */
+export class DatabaseLoginRefused extends Schema.TaggedError<DatabaseLoginRefused>()(
+  "DatabaseLoginRefused",
+  { code: Schema.optional(Schema.String) }
+) {
+  override get message() {
+    const code = this.code === undefined ? "" : ` (${this.code})`;
+    return `Postgres at DATABASE_URL refused its login${code}: check the user and password it gives, and that the user may connect to its database.`;
+  }
+}
+
+/** The database DATABASE_URL names does not exist on its server: SQLSTATE 3D000. */
+export class DatabaseMissing extends Schema.TaggedError<DatabaseMissing>()("DatabaseMissing", {}) {
+  override get message() {
+    return "The database DATABASE_URL names does not exist on its Postgres server (3D000): create it, or name one that does.";
+  }
+}
+
+/** The Postgres client can't use DATABASE_URL as written, before it ever connects. */
+export class DatabaseUrlUnusable extends Schema.TaggedError<DatabaseUrlUnusable>()(
+  "DatabaseUrlUnusable",
+  {}
+) {
+  override get message() {
+    return "The Postgres client cannot use DATABASE_URL: check its form, its port and its options' values.";
   }
 }
 
@@ -278,48 +317,71 @@ const ServerVersion = Schema.Struct({
 });
 const decodeServerVersion = Schema.decodeUnknownEffect(ServerVersion);
 
-/**
- * Whether waiting may get an answer: a refused login or grant never passes by waiting, but a
- * refused connection or a server still starting does.
- */
-const mayPass = (error: unknown) =>
-  SqlError.isSqlError(error) &&
-  error.reason._tag !== "AuthenticationError" &&
-  error.reason._tag !== "AuthorizationError";
+const FailureCode = Schema.Struct({
+  code: Schema.String.check(Schema.isPattern(/^[0-9A-Z_]{1,32}$/))
+});
+const decodeFailureCode = Schema.decodeUnknownOption(FailureCode);
+/** A client failure's SQLSTATE (`3D000`) or system error code (`ECONNREFUSED`), if it has one. */
+const failureCode = (error: SqlError.SqlError) =>
+  Option.getOrUndefined(Option.map(decodeFailureCode(error.reason.cause), ({ code }) => code));
 const waitedSeconds = 60;
 
 /**
  * Waits up to a minute for Postgres at `DATABASE_URL` to answer, as a new volume's Postgres takes a
- * while to start listening, then refuses one older than `minimumPostgres`. It asks on a pool of its
- * own, closed before the server opens its own.
+ * while to start listening, then refuses one older than `minimumPostgres`. The minute bounds the
+ * first attempt and every retry together, so an attempt that never answers (a connect under
+ * `connect_timeout=0`, or a server that accepts and stays silent) ends there too. What waiting
+ * can't fix fails at once: a URL the client can't use, a refused login or grant, a database that
+ * doesn't exist. It asks on a pool of its own, closed on every path before the server opens its
+ * own.
  */
 export const checkDatabase = Effect.gen(function* () {
   const url = yield* Config.Redacted("DATABASE_URL");
-  const ask = Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const [row] = yield* sql`SELECT current_setting('server_version_num') AS "versionNumber",
-      current_setting('server_version') AS version`;
-    return yield* decodeServerVersion(row);
-  }).pipe(Effect.provide(Sql.layerFromUrl(url)));
+  let lastCode: string | undefined;
+  const ask = Effect.scoped(
+    Effect.gen(function* () {
+      // The client reads the URL as it is made, before it connects: a failure here is the URL's.
+      const client = yield* Layer.build(Sql.layerFromUrl(url)).pipe(
+        Effect.catchTags({ SqlError: () => Effect.fail(new DatabaseUrlUnusable()) })
+      );
+      const sql = Context.get(client, SqlClient.SqlClient);
+      const [row] = yield* sql`SELECT current_setting('server_version_num') AS "versionNumber",
+        current_setting('server_version') AS version`.pipe(
+        Effect.catchTags({
+          SqlError: (error) => {
+            const code = failureCode(error);
+            if (
+              error.reason._tag === "AuthenticationError" ||
+              error.reason._tag === "AuthorizationError"
+            )
+              return Effect.fail(new DatabaseLoginRefused({ code }));
+            if (code === "3D000") return Effect.fail(new DatabaseMissing());
+            lastCode = code;
+            return Effect.fail(error);
+          }
+        })
+      );
+      return yield* decodeServerVersion(row);
+    })
+  );
+  const unavailable = () => Effect.fail(new DatabaseUnavailable({ waitedSeconds, lastCode }));
   const server = yield* ask.pipe(
-    Effect.catchIf(mayPass, () =>
-      Console.log(
-        `Waiting up to ${waitedSeconds} seconds for Postgres at DATABASE_URL to answer.`
-      ).pipe(
-        Effect.andThen(
-          Effect.retry(ask, {
-            // Elapsed time, attempts included: each connect may take its own five seconds.
-            schedule: Schedule.spaced("1 second").pipe(
-              Schedule.upTo({ duration: `${waitedSeconds} seconds` })
-            ),
-            while: mayPass
-          })
+    Effect.catchTags({
+      SqlError: () =>
+        Console.log(
+          `Waiting up to ${waitedSeconds} seconds for Postgres at DATABASE_URL to answer.`
+        ).pipe(
+          Effect.andThen(
+            Effect.retry(ask, {
+              schedule: Schedule.spaced("1 second"),
+              while: SqlError.isSqlError
+            })
+          )
         )
-      )
-    ),
-    Effect.catchIf(mayPass, (cause) =>
-      Effect.fail(new DatabaseUnavailable({ waitedSeconds, cause }))
-    )
+    }),
+    Effect.timeoutOrElse({ duration: `${waitedSeconds} seconds`, orElse: unavailable }),
+    // Retries end only at the deadline; this types what they leave.
+    Effect.catchTags({ SqlError: unavailable })
   );
   yield* requirePostgres(server);
 });
