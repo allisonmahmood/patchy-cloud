@@ -951,7 +951,10 @@ export class SdkGroup extends HttpApiGroup.make("sdk", { topLevel: true })
     HttpApiEndpoint.get("release", "/release", { success: Release }).annotateMerge(
       describe(
         "The current tooling release, manifest and wire versions, and the builder toolchain's tested " +
-          "versions and accepted ranges. Unauthenticated. GET /sdk/patchy-<release>-<digest>.tgz " +
+          "versions and accepted ranges. `feedback` says whether the instance takes requests and " +
+          "feedback: false on a self-hosted one, and a CLI command that read it offers no " +
+          "`patchy feedback` when it fails. " +
+          "Unauthenticated. GET /sdk/patchy-<release>-<digest>.tgz " +
           "serves the exact tarball without authentication with Cache-Control: public, " +
           "max-age=31536000, immutable. The URL digest is lowercase SHA-256; integrity is the " +
           "SHA-512 Subresource Integrity digest of those bytes. Every advertised URL remains " +

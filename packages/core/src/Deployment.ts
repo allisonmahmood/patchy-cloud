@@ -36,7 +36,7 @@ export class Deployment extends Context.Service<
      * Whether what people and their agents tell Patchy reaches Patchy's team. When it doesn't,
      * nothing offers Tell Patchy: not the sidebar, What you sent, Integrations' Ask, Patchy MCP's
      * `tell_patchy` or its instructions, nor the API behind `patchy request` and `patchy
-     * feedback`, whose routes refuse.
+     * feedback`, whose routes refuse and whose release says so.
      */
     readonly reachesPatchysTeam: boolean;
   }

@@ -1028,7 +1028,12 @@ export class Release extends Schema.Class<Release>("Release")({
   }),
   manifestVersion: Schema.Int,
   wireVersion: Schema.Int,
-  toolchain: ReleaseToolchain
+  toolchain: ReleaseToolchain,
+  /**
+   * Whether the instance takes requests and feedback, which a self-hosted one doesn't. An
+   * instance released before it said leaves it out, and the CLI reads that as taking them.
+   */
+  feedback: Schema.optionalKey(Schema.Boolean)
 }) {}
 
 /**
