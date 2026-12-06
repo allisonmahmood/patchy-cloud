@@ -22,6 +22,7 @@ import {
   refuse
 } from "@patchy/api";
 import type { Looks } from "@patchy/companies";
+import { Deployment } from "@patchy/core";
 import type { ConnectionStore } from "@patchy/integrations";
 import type { Patches } from "@patchy/patches";
 import * as Artifact from "./Artifact.js";
@@ -58,18 +59,25 @@ export const layer: Layer.Layer<
   | Artifact.Artifact
   | Authorization
   | ConnectionStore.ConnectionStore
+  | Deployment.Deployment
   | Patches.Patches
   | Looks.Looks
   | FileSystem.FileSystem
 > = HttpApiBuilder.group(PatchyApi, "sdk", (handlers) =>
   Effect.gen(function* () {
     const artifact = yield* Artifact.Artifact;
+    // It says whether this instance takes requests and feedback, so the CLI offers
+    // `patchy feedback` only where it does.
+    const release = encodeRelease(
+      new Release({
+        ...artifact.release,
+        feedback: (yield* Deployment.Deployment).reachesPatchysTeam
+      })
+    );
     return handlers
       .handle("release", () =>
         Effect.succeed(
-          HttpServerResponse.jsonUnsafe(encodeRelease(artifact.release), {
-            headers: { "cache-control": "no-store" }
-          })
+          HttpServerResponse.jsonUnsafe(release, { headers: { "cache-control": "no-store" } })
         )
       )
       .handleRaw("generate", () =>

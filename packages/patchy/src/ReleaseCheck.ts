@@ -3,6 +3,7 @@ import { installCommand } from "@patchy/api";
 import * as Api from "./Api.js";
 import { ReleaseMismatch } from "./CliError.js";
 import * as Instance from "./Instance.js";
+import * as Output from "./Output.js";
 import { RELEASE } from "./release.js";
 
 /** The instance's install line in this platform's shell, which replaces the global CLI and skill. */
@@ -32,6 +33,18 @@ export const checkRelease = Effect.fn("checkRelease")(function* (
 });
 
 /**
+ * The instance's release, every command's one way to read it, so a failure later in the command
+ * knows whether the instance takes `patchy feedback`.
+ */
+export const readRelease = Effect.fn("readRelease")(function* (client: Api.Client) {
+  const release = yield* client
+    .release()
+    .pipe(Effect.catch((error) => Api.classify(error, "Could not read the instance release.")));
+  yield* Output.rememberRelease(release);
+  return release;
+});
+
+/**
  * New work outside a repo (a file or look publish, a new repo) runs only the global CLI, so
  * one whose release differs from its instance's is refused with the installer line that
  * replaces it, along with the global skill it carries. Returns the instance's release for
@@ -39,9 +52,7 @@ export const checkRelease = Effect.fn("checkRelease")(function* (
  */
 export const requireCurrentCli = Effect.fn("requireCurrentCli")(function* (client: Api.Client) {
   const instance = yield* Instance.Instance;
-  const release = yield* client
-    .release()
-    .pipe(Effect.catch((error) => Api.classify(error, "Could not read the instance release.")));
+  const release = yield* readRelease(client);
   yield* checkRelease(release.release, { cli: RELEASE }, { instanceUrl: instance.apiUrl });
   return release;
 });

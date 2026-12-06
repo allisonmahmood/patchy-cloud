@@ -36,6 +36,7 @@ import {
 } from "@patchy/api";
 import type { Snapshot } from "@patchy/api/postgres-snapshot";
 import { Analytics } from "@patchy/analytics";
+import { Deployment } from "@patchy/core";
 import { Teams, Looks } from "@patchy/companies";
 import { Patches } from "@patchy/patches";
 import { ConnectionStore, SqlConnectionStore } from "@patchy/integrations";
@@ -88,7 +89,7 @@ const loadArtifact = Effect.fn(function* (directory: string) {
 const routes = Layer.mergeAll(
   HttpApiBuilder.layer(HttpApi.make("patchy").add(SdkGroup)).pipe(
     Layer.provide(SdkApi.layer),
-    Layer.provide(Fixtures.authorization)
+    Layer.provide([Fixtures.authorization, Deployment.layerDevelopment])
   ),
   SdkApi.tarballLayer,
   HttpRouter.use((router) =>
@@ -153,6 +154,7 @@ it.layer(layer)("the packed SDK release", (it) => {
       assert.strictEqual(release.release, CURRENT_RELEASE);
       assert.strictEqual(release.manifestVersion, MANIFEST_VERSION);
       assert.strictEqual(release.wireVersion, WIRE_VERSION);
+      assert.strictEqual(release.feedback, true);
 
       const download = yield* client.get(new URL(release.package.tarball).pathname);
       assert.strictEqual(download.status, 200);
@@ -327,7 +329,7 @@ it.layer(layer)("the packed SDK release", (it) => {
           directory,
           Effect.gen(function* () {
             const release = yield* discoverRelease;
-            assert.deepStrictEqual(release, advertised.release);
+            assert.deepStrictEqual(release, new Release({ ...advertised.release, feedback: true }));
             const client = yield* HttpClient.HttpClient;
             const repaired = yield* client.get(new URL(release.package.tarball).pathname);
             assert.strictEqual(repaired.status, 200);
@@ -428,7 +430,10 @@ const sdkOver = <A, E, R>(dependencies: Layer.Layer<A, E, R>) =>
   HttpApiTest.groups(HttpApi.make("patchy").add(SdkGroup), ["sdk"]).pipe(
     Effect.provide(Fixtures.as(identity)),
     Effect.provide(
-      SdkApi.layer.pipe(Layer.provide(dependencies), Layer.provideMerge(Fixtures.authorization))
+      SdkApi.layer.pipe(
+        Layer.provide([dependencies, Deployment.layerDevelopment]),
+        Layer.provideMerge(Fixtures.authorization)
+      )
     ),
     Fixtures.ownRouter
   );

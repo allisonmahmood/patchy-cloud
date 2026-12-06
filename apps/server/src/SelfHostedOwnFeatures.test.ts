@@ -2,8 +2,9 @@
 /**
  * Patchy Cloud's own features on a server built as the self-hosted entrypoint builds it: no
  * waitlist, beta links, demo link or Clerk session script, no Tell Patchy on the portal or at
- * Patchy MCP's door, and a front door that names only the instance's own address. Each is
- * configured or stored as Patchy Cloud would have it, so its absence is the deployment's doing.
+ * Patchy MCP's door, a release that says it takes no requests or feedback, and a front door that
+ * names only the instance's own address. Each is configured or stored as Patchy Cloud would have
+ * it, so its absence is the deployment's doing.
  */
 import { request } from "node:http";
 import { assert, it } from "@effect/vitest";
@@ -149,6 +150,14 @@ it.layer(layer)("Patchy Cloud's own features on a self-hosted server", (it) => {
         url.replace(/\.$/, "")
       );
       assert.deepStrictEqual([...new Set(named)], [PUBLIC]);
+    })
+  );
+
+  it.effect("says in its release that it takes no requests or feedback", () =>
+    Effect.gen(function* () {
+      const release = yield* send("/api/release");
+      assert.strictEqual(release.status, 200);
+      assert.include(JSON.parse(release.body), { feedback: false });
     })
   );
 
