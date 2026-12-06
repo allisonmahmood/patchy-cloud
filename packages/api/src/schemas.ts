@@ -1523,10 +1523,11 @@ export type RequestBrief = typeof RequestBrief.Type;
 
 /**
  * Whether Patchy's team was confirmed to have what a self-hosted instance passed on to it: a
- * submission once stored there, or its withdrawal. `confirmed` when the receiver said it stored
- * the event; `unconfirmed` otherwise, when the submission is still kept on the instance and
- * nothing sends it again. Patchy Cloud stores what is sent where its team reads it, so its answers
- * leave this out.
+ * submission once stored there, or its withdrawal. `confirmed` when Patchy's analytics answered
+ * that it stored the event. `unconfirmed` otherwise: a submission is saved on the instance but not
+ * confirmed to have reached Patchy's team, or a withdrawal is deleted on the instance but Patchy's
+ * team isn't confirmed to have been told. Nothing sends either again. Patchy Cloud stores what is
+ * sent where its team reads it, so its answers leave this out.
  */
 export const ReachedPatchysTeam = Schema.Literals(["confirmed", "unconfirmed"]);
 export type ReachedPatchysTeam = typeof ReachedPatchysTeam.Type;

@@ -1690,11 +1690,13 @@ a match fully meets the need, or has shipped and the person should hear so.
 [`docs/API.md`](../../docs/API.md#feedback) owns the wire fields.
 
 A self-hosted instance passes each send and withdrawal on to Patchy's team and
-answers `reachedPatchysTeam`; Patchy Cloud's answers leave it out. `confirmed`
-prints what Patchy Cloud's answer prints, and a withdrawal adds that Patchy's
-team has been told to drop it. `unconfirmed` is still exit 0: the line says it
-is saved there and the instance couldn't confirm it reached Patchy's team, or
-was told to drop it, and nothing sends it again.
+answers `reachedPatchysTeam`; Patchy Cloud's answers leave it out. `confirmed`,
+Patchy's analytics having answered that it stored the event, prints what Patchy
+Cloud's answer prints, and a withdrawal adds that Patchy's team has been told to
+drop it. `unconfirmed` is still exit 0, and nothing sends it again: a send's
+line says it is saved there and the instance couldn't confirm it reached
+Patchy's team; a withdrawal's, that it is deleted there and the instance
+couldn't confirm Patchy's team was told to drop it.
 
 Before sending, the CLI checks what the store would refuse anyway and exits 1,
 `local`, with nothing sent: a request outside 3–200 characters once whitespace

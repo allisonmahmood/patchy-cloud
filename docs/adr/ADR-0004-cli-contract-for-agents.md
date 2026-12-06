@@ -903,11 +903,13 @@ answer stays exit 3, and its message says the submission may have been stored
 and to check `list` before sending again.
 
 `reachedPatchysTeam` comes only from a self-hosted instance, which passes each
-send and withdrawal on to Patchy's team: `confirmed` prints Patchy Cloud's line,
-a withdrawal adding that the team has been told to drop it; `unconfirmed` is
-still exit 0, a stored submission, and its line says the instance couldn't
-confirm it reached Patchy's team, never that it was sent. An older CLI ignores
-the field, as it ignores any it doesn't know.
+send and withdrawal on to Patchy's team: `confirmed`, Patchy's analytics having
+answered that it stored the event, prints Patchy Cloud's line, a withdrawal
+adding that the team has been told to drop it. `unconfirmed` is still exit 0: a
+send is saved on the instance and its line says the instance couldn't confirm it
+reached Patchy's team, never that it was sent; a withdrawal is deleted there and
+its line says the instance couldn't confirm the team was told. An older CLI
+ignores the field, as it ignores any it doesn't know.
 
 These commands are never gated on an exact release. An older CLI has none of
 them. A newer CLI against an instance without them gets the API's catch-all 404,

@@ -363,8 +363,10 @@ other people's personal details and pasted logs. `contains_secret` names the
 field to rewrite. Text or `--why` of `-` reads stdin. After exit 3 the send may
 have been stored: check `patchy request list` or `patchy feedback list` before
 sending again. `withdraw <id>` deletes one. From a self-hosted Patchy,
-`reachedPatchysTeam: "unconfirmed"` means it is saved there but may not have
-reached Patchy's team: tell the person.
+`reachedPatchysTeam: "confirmed"` means Patchy's analytics answered that it
+stored the event. `"unconfirmed"` means a send is saved on that Patchy but not
+confirmed to have reached Patchy's team, or a withdrawal is deleted there but
+Patchy's team isn't confirmed to have been told: tell the person.
 
 ## Good fits
 
