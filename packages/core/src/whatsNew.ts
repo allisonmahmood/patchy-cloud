@@ -24,8 +24,13 @@
  * - No PR numbers, file paths, jargon, hype, or "bug fixes and improvements". Announce only
  *   what this deploy makes available: nothing behind a flag or waiting on infrastructure.
  * - New and Improved changes reach the website too, so they must read well to anyone.
- * - Give a change or line about what not every instance has its `needs` (`Deployment`): `allowsClerk`
- *   for anything Clerk's, `reachesPatchysTeam` for Tell Patchy and Patchy's own sites and servers.
+ * - Give a change or line about what not every instance has its `needs`, the `Deployment`
+ *   questions it needs answered yes: `allowsClerk` for anything of Clerk's, such as its sign-in,
+ *   emailed invitations, the waitlist or the demo account; `reachesPatchysTeam` for Tell Patchy
+ *   and anything else that reaches Patchy's team, such as Ask; `runByPatchy` for what Patchy
+ *   operates, such as its servers, the machines that run tools and their capacity, size and
+ *   upkeep, or its own site. An entry that mixes what every instance has with what only some do
+ *   is marked whole.
  *
  * `patchChanges` is read by the agent whose refresh moves a patch repo across this release: each
  * way the release can make a patch built before it build or behave differently, such as a
@@ -187,7 +192,10 @@ export const releases: ReadonlyArray<Release> = [
       }
     ],
     behindTheScenes: [
-      "Patchy can now run a one-person company's tools on a smaller machine, and release it sooner once nobody is using them."
+      {
+        text: "Patchy can now run a one-person company's tools on a smaller machine, and release it sooner once nobody is using them.",
+        needs: ["runByPatchy"]
+      }
     ],
     patchChanges: []
   },
@@ -241,10 +249,16 @@ export const releases: ReadonlyArray<Release> = [
     ],
     behindTheScenes: [
       "Patchy now stores AI model providers and roles, and can call a model for a tool, ahead of tools using AI models on the company's own key. It's switched off for now.",
-      "When several companies open their tools at once, Patchy now starts machines for all of them together instead of a few at a time.",
+      {
+        text: "When several companies open their tools at once, Patchy now starts machines for all of them together instead of a few at a time.",
+        needs: ["runByPatchy"]
+      },
       "Pages can reach only the operations meant for them, and every form refuses a submission far larger than it could need.",
       "Tools' server code runs on a newer version of its engine, and Patchy's own libraries moved to their latest releases.",
-      "Patchy records how long each tool waits for its machine, and warns when there's no room left for spare machines."
+      {
+        text: "Patchy records how long each tool waits for its machine, and warns when there's no room left for spare machines.",
+        needs: ["runByPatchy"]
+      }
     ],
     patchChanges: [
       "Every table and file store is now shared, read-only, with the company's other tier 2 patches unless its definition says `shared: false`, and publish shares any the repo defines without it. Tables and stores provisioned before this release are shared too. If this patch's handlers filter a table's rows by viewer, such as per-person notes, add `{ shared: false }` to its definition (`table(\"…\", { … }, { shared: false })` or `files(description, { shared: false })`) and publish; while another live patch reads it, publish refuses with `has_dependants` unless forced.",
@@ -933,11 +947,15 @@ export const releases: ReadonlyArray<Release> = [
         title: "Patches with server code open faster",
         detail:
           "When you land on Home or All patches, Patchy now gets your company's server and the three patches you open most ready in the background, so opening one is quick. A patch you just used stays ready for ten minutes instead of one, loading a patch onto its server takes about a third of the time it did, and each company's server has twice the processing power.",
-        prs: [991, 992, 997, 999, 984]
+        prs: [991, 992, 997, 999, 984],
+        needs: ["runByPatchy"]
       }
     ],
     behindTheScenes: [
-      "Patchy can now run patches for more companies at the same time, so a busy day is less likely to leave anyone waiting for a free server."
+      {
+        text: "Patchy can now run patches for more companies at the same time, so a busy day is less likely to leave anyone waiting for a free server.",
+        needs: ["runByPatchy"]
+      }
     ],
     patchChanges: []
   },
@@ -1149,7 +1167,7 @@ export const releases: ReadonlyArray<Release> = [
       "Agents' calls to a tool have limits of their own, and a tool's server that only an agent is using rests a minute after its last call.",
       {
         text: "The New and Improved changes in this list are now public, so patchyhq.com can show them too.",
-        needs: ["reachesPatchysTeam"]
+        needs: ["runByPatchy"]
       },
       "We updated the libraries Patchy is built on to their latest fixes."
     ],
@@ -1490,7 +1508,10 @@ export const releases: ReadonlyArray<Release> = [
       }
     ],
     behindTheScenes: [
-      "The machines that run your tools' server code keep up their routine upkeep when the database is slow to answer, instead of stopping early and trying again later."
+      {
+        text: "The machines that run your tools' server code keep up their routine upkeep when the database is slow to answer, instead of stopping early and trying again later.",
+        needs: ["runByPatchy"]
+      }
     ],
     patchChanges: []
   },
@@ -1642,7 +1663,7 @@ export const releases: ReadonlyArray<Release> = [
     behindTheScenes: [
       {
         text: "Patchy Cloud’s first release went live on its own production servers.",
-        needs: ["reachesPatchysTeam"]
+        needs: ["runByPatchy"]
       }
     ],
     patchChanges: []

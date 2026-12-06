@@ -184,7 +184,9 @@ it.layer(layer)("Patchy Cloud's own features on a self-hosted server", (it) => {
       const { cookie, userId } = yield* signedIn("whats-new");
       const headers = { cookie };
       // November's Sign in with Google is Clerk's and Tell Patchy reaches Patchy's team; the 5th's
-      // one release only said what the waitlist's links are, which are Clerk's too.
+      // one release only said what the waitlist's links are, which are Clerk's too. Spare machines
+      // are Patchy's, and so is the smaller machine that, beside Sign in with Google, was all the
+      // 28th had to say.
       const november = yield* send("/whats-new/2026-11", { headers });
       assert.strictEqual(november.status, 200);
       assert.include(november.body, "Connect GitHub");
@@ -192,7 +194,9 @@ it.layer(layer)("Patchy Cloud's own features on a self-hosted server", (it) => {
         "Sign in with Google",
         "Tell Patchy what it",
         "waitlist",
-        ", 5 November<"
+        ", 5 November<",
+        "spare machines",
+        ", 28 November<"
       ])
         assert.notInclude(november.body, gone);
       const feed = yield* send("/whats-new.json");
