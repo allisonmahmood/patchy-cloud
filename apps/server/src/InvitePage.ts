@@ -9,7 +9,9 @@
  *   the page, its assets and the form's POST never carry the token in a URL, a `Referer` or the
  *   address bar. The ticket is the time it ends, the invite, and a MAC over both and the token's
  *   hash under the session secret, so it dies with the link (used, revoked, replaced or expired),
- *   and the hash the database keeps makes no ticket without that secret.
+ *   and the hash the database keeps makes no ticket without that secret. A ticket that ended, or
+ *   whose cookie is gone, as a browser drops it when it ends, says to open the link again: only a
+ *   ticket for a link that stopped working gets the dead link's page.
  * - Nothing writes the token: the invite keeps only its hash, request events name routes, the
  *   server runs Effect's logger off (`disableLogger`), and Effect's errors name only a request's
  *   path, never its query.
@@ -18,11 +20,12 @@
  *   nothing. A used, expired, revoked or replaced link and a token that never was one get one
  *   page: from a hash, the server can't tell them apart.
  * - Opening the page reads the invite without a lock. Accepting is one transaction: the invite
- *   locked, the ticket checked against its hash under that lock, with its expiry and revocation,
- *   then the account (`PasswordSignIn.createAccount`) and the person with the invited role
- *   (`Companies.consumeInvite`). Then they are signed in and land on Home. The email is the invite's and can't be changed; the name follows setup's rule
- *   and the password sign-in's, shown as the form's refusals. Nobody is recorded as accepting
- *   Patchy Cloud's terms (`Companies.termsApply`).
+ *   locked, the ticket checked under that lock against its hash and its own end, with the
+ *   invite's expiry and revocation, then the account (`PasswordSignIn.createAccount`) and the
+ *   person with the invited role (`Companies.consumeInvite`). Then they are signed in and land on
+ *   Home. The email is the invite's and can't be changed; the name follows setup's rule and the
+ *   password sign-in's, shown as the form's refusals. Nobody is recorded as accepting Patchy
+ *   Cloud's terms (`Companies.termsApply`).
  */
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -31,6 +34,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -94,12 +98,21 @@ const dead = (company: string, status: number, refused?: string) =>
     status
   });
 
-/** The page once its ticket has ended, while the link still works. */
-const reopen = doorResponse({
-  title: "Open your invite link again",
-  body: "<p>This page was open too long.</p>",
-  status: 403
-});
+/** The page sending someone back to their link, which may still work, with why when it's known. */
+const reopen = (why?: string) =>
+  doorResponse({
+    title: "Open your invite link again",
+    body: why === undefined ? "" : `<p>${why}</p>`,
+    status: 403
+  });
+const OPEN_TOO_LONG = "This page was open too long.";
+
+/** The ticket ended while its form waited for the invite's lock. */
+class InviteTicketEnded extends Schema.TaggedError<InviteTicketEnded>()("InviteTicketEnded", {}) {
+  override get message() {
+    return "The invite page's ticket ended.";
+  }
+}
 
 /** The form, which the ticket lets post; after a refusal it keeps the name. */
 const form = (opened: InviteLinks.Opened, name: string, refused?: Refused) =>
@@ -183,24 +196,26 @@ export const make = Effect.gen(function* () {
       : { endsAt: Number(endsAt), inviteId, value };
   };
 
-  /** Whether `ticket` was made for `opened`'s link as it is now. */
-  const holds = Effect.fnUntraced(function* (ticket: Ticket, opened: InviteLinks.Opened) {
-    return yield* same(ticket.value, yield* ticketFor(opened, ticket.endsAt));
+  /**
+   * Whether `ticket` lets its holder accept `opened` now: `dead` unless it was made for that link
+   * as it is now, `ended` once it ran out, else `live`.
+   */
+  const judge = Effect.fnUntraced(function* (ticket: Ticket, opened: InviteLinks.Opened) {
+    if (!(yield* same(ticket.value, yield* ticketFor(opened, ticket.endsAt))))
+      return "dead" as const;
+    return ticket.endsAt * 1_000 <= (yield* Clock.currentTimeMillis)
+      ? ("ended" as const)
+      : ("live" as const);
   });
 
-  /**
-   * What the request's ticket opens: the invite while its link works and the ticket holds,
-   * `ended` when the ticket ran out on a link that still works, or nothing.
-   */
-  const ticketed = Effect.fnUntraced(function* (request: HttpServerRequest.HttpServerRequest) {
-    const ticket = ticketOf(request);
-    if (ticket === undefined) return undefined;
+  /** What `ticket` opens, read without a lock: the invite while it lets its holder accept it. */
+  const opens = Effect.fnUntraced(function* (ticket: Ticket) {
     const opened = yield* links
       .pending(ticket.inviteId)
       .pipe(Effect.catchTags({ InviteLinkUnavailable: () => Effect.succeed(undefined) }));
-    if (opened === undefined || !(yield* holds(ticket, opened))) return undefined;
-    if (ticket.endsAt * 1_000 <= (yield* Clock.currentTimeMillis)) return "ended" as const;
-    return { ticket, opened };
+    if (opened === undefined) return "dead" as const;
+    const verdict = yield* judge(ticket, opened);
+    return verdict === "live" ? opened : verdict;
   });
 
   const addressOf = (request: HttpServerRequest.HttpServerRequest) =>
@@ -257,16 +272,19 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * `GET /invite`: with a token, the link opened. Without one, a live ticket opens the form, one
-   * that ran out says to open the link again, and anything else gets the dead link's page.
+   * `GET /invite`: with a token, the link opened. Without one, a live ticket opens the form; one
+   * that ran out, or none, says to open the link again; one whose link stopped working gets the
+   * dead link's page.
    */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const token = new URL(request.url, "http://invite.invalid").searchParams.get("token");
     if (token !== null) return yield* exchange(token, addressOf(request));
-    const found = yield* ticketed(request);
-    if (found === "ended") return reopen;
-    return found === undefined ? dead(yield* company, 404) : form(found.opened, "");
+    const ticket = ticketOf(request);
+    if (ticket === undefined) return reopen();
+    const opened = yield* opens(ticket);
+    if (opened === "ended") return reopen(OPEN_TOO_LONG);
+    return opened === "dead" ? dead(yield* company, 404) : form(opened, "");
   });
 
   /**
@@ -277,10 +295,11 @@ export const make = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
     const sent = yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES));
     const value = (name: string) => Option.getOrElse(UrlParams.getFirst(sent, name), () => "");
-    const found = yield* ticketed(request);
-    if (found === "ended") return reopen;
-    if (found === undefined) return dead(yield* company, 404);
-    const { ticket, opened } = found;
+    const ticket = ticketOf(request);
+    if (ticket === undefined) return reopen();
+    const opened = yield* opens(ticket);
+    if (opened === "ended") return reopen(OPEN_TOO_LONG);
+    if (opened === "dead") return dead(yield* company, 404);
     const name = value("name").trim();
     if (name === "")
       return form(opened, name, { field: "name", message: "Enter your name.", status: 422 });
@@ -294,9 +313,11 @@ export const make = Effect.gen(function* () {
     const accepted = sql.withTransaction(
       Effect.gen(function* () {
         // Locked, so a New link, a revoke or another acceptance waits, and checked again: the
-        // link may have stopped working since the ticket was read, which took no lock.
+        // link may have stopped working, or the ticket ended, while this waited for the lock.
         const held = yield* links.lockPending(ticket.inviteId);
-        if (!(yield* holds(ticket, held))) return yield* new InviteLinks.InviteLinkUnavailable();
+        const verdict = yield* judge(ticket, held);
+        if (verdict === "dead") return yield* new InviteLinks.InviteLinkUnavailable();
+        if (verdict === "ended") return yield* new InviteTicketEnded();
         const { userId } = yield* passwords.createAccount({
           email: held.invite.email,
           name,
@@ -354,7 +375,8 @@ export const make = Effect.gen(function* () {
         AlreadyInCompany: alreadyHasAccount,
         // The link stopped working since the ticket was read: used, revoked, replaced or expired.
         InviteLinkUnavailable: () => Effect.map(company, (named) => dead(named, 404)),
-        InviteUnavailable: () => Effect.map(company, (named) => dead(named, 404))
+        InviteUnavailable: () => Effect.map(company, (named) => dead(named, 404)),
+        InviteTicketEnded: () => Effect.succeed(reopen(OPEN_TOO_LONG))
       })
     );
   });

@@ -11,9 +11,12 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock, TestConsole } from "effect/testing";
@@ -216,6 +219,15 @@ const deadPage = (answer: { readonly status: number; readonly body: string }) =>
   assert.notInclude(answer.body, 'name="password"');
 };
 
+/** The page sending someone back to their link, with why when the server knows. */
+const reopenPage = (answer: { readonly status: number; readonly body: string }, why?: string) => {
+  assert.strictEqual(answer.status, 403);
+  assert.include(answer.body, "Open your invite link again");
+  if (why !== undefined) assert.include(answer.body, why);
+  assert.notInclude(answer.body, "This invite link doesn’t work");
+  assert.notInclude(answer.body, 'name="password"');
+};
+
 /** Words that say an email was or will be sent. */
 const mailWords = /\b(send|sent|resend|emailed|email didn|by email|didn’t send)\b/i;
 
@@ -341,7 +353,8 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
         Effect.gen(function* () {
           yield* sql`SELECT id FROM invites WHERE id = ${id} FOR UPDATE`;
           return yield* send("/invite", { headers: { cookie: invited } }).pipe(
-            Effect.timeout("2 seconds")
+            Effect.timeout("2 seconds"),
+            TestClock.withLive
           );
         })
       );
@@ -399,9 +412,52 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       assert.strictEqual(revoke.status, 303);
       deadPage(yield* send(revoked.path));
       deadPage(yield* post("/invite", { name: "Fay", password }, revokedTicket));
-      // A token that never was one, and the page with neither, say the same.
+      // So does a token that never was one.
       deadPage(yield* send(`/invite?token=${"A".repeat(43)}`));
-      deadPage(yield* send("/invite"));
+    })
+  );
+
+  it.effect("says to open the link again once its ticket is gone, or ended while it waited", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { path } = yield* makeLink(yield* admin, "lee@example.com");
+      // No ticket at all, as once the browser drops it.
+      reopenPage(yield* send("/invite"));
+      reopenPage(yield* post("/invite", { name: "Lee", password }));
+      // A form that waited for the invite's lock until its ticket ended.
+      const invited = yield* ticket(path);
+      const { id } = yield* inviteRow("lee@example.com");
+      const held = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holder = yield* Effect.forkChild(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`SELECT id FROM invites WHERE id = ${id} FOR UPDATE`;
+            yield* Deferred.succeed(held, undefined);
+            yield* Deferred.await(release);
+          })
+        )
+      );
+      yield* Deferred.await(held);
+      const joining = yield* Effect.forkChild(post("/invite", { name: "Lee", password }, invited));
+      yield* sql<{ readonly waiting: number }>`
+        SELECT count(*)::int AS waiting FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'`.pipe(
+        Effect.repeat({
+          until: ([row]) => row?.waiting === 1,
+          schedule: Schedule.spaced("20 millis")
+        }),
+        Effect.timeout("10 seconds"),
+        TestClock.withLive
+      );
+      yield* TestClock.adjust("30 minutes");
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(holder);
+      reopenPage(yield* Fiber.join(joining), "This page was open too long.");
+      const [{ accounts = -1 } = {}] = yield* sql<{ readonly accounts: number }>`
+        SELECT count(*)::int AS accounts FROM auth_users WHERE email = 'lee@example.com'`;
+      assert.strictEqual(accounts, 0);
+      assert.isFalse((yield* inviteRow("lee@example.com")).consumed);
     })
   );
 
@@ -413,9 +469,10 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
       const expiredTicket = yield* ticket(expired.path);
       yield* TestClock.adjust("30 minutes");
       // A ticket that ran out on a link that still works says to open the link again.
-      const reopened = yield* send("/invite", { headers: { cookie: expiredTicket } });
-      assert.strictEqual(reopened.status, 403);
-      assert.include(reopened.body, "Open your invite link again");
+      reopenPage(
+        yield* send("/invite", { headers: { cookie: expiredTicket } }),
+        "This page was open too long."
+      );
       const live = yield* ticket(expired.path);
       // Its invite runs out now, which the link and the ticket it just gave find as they're used.
       const now = yield* Clock.currentTimeMillis;
