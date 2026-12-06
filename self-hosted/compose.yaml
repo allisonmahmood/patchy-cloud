@@ -25,6 +25,10 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Write a generated POSTGRES_PASSWORD into .env first}
       # The password the first start's patchy-passwords config gives Patchy's logins.
       PATCHY_DB_PASSWORD: ${PATCHY_DB_PASSWORD:?Write a generated PATCHY_DB_PASSWORD into .env first, as the first lines of compose.yaml show}
+      # initdb trusts TCP connections from this container's own loopback unless told otherwise, so
+      # the superuser would sign in there with no password. Its socket stays trusted, for the first
+      # start's configs and for `docker compose exec postgres psql -U postgres`.
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
     configs:
       # Run in this order once, when the volume is new, by the image's own first start.
       - source: patchy-roles
@@ -36,7 +40,9 @@ services:
     healthcheck:
       # Over TCP: on a new volume the image first runs a setup server on its socket only, then
       # restarts it. A socket check passes during that, and Patchy would start and be refused.
-      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      # As the server's own login, never the superuser. pg_isready sends no password and signs in to
+      # nothing: it asks only whether Postgres accepts connections.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "patchy_platform", "-d", "patchy"]
       interval: 2s
       timeout: 3s
       retries: 30

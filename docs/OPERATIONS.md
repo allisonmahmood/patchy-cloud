@@ -2286,7 +2286,15 @@ the same): the three logins and the empty platform database, owned by
 `patchy_platform`, with PUBLIC's access revoked. `patchy-passwords` then gives each
 login `PATCHY_DB_PASSWORD` with psql's `\password`. Later starts run neither, and
 nothing in the compose file signs in as the superuser after the first: the server is
-given only the three logins.
+given only the three logins, and the health check probes as `patchy_platform` on the
+platform database.
+
+The compose file also has `initdb` require SCRAM on every TCP connection
+(`POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256`), the container's own loopback
+included, which `initdb` would otherwise trust: a superuser connection over TCP needs
+`POSTGRES_PASSWORD` even from inside the `postgres` container. Its socket stays
+trusted, as the first start's configs and the steps below use it, and only that
+container reaches it.
 
 `.env` holds two generated values. `POSTGRES_PASSWORD` is the superuser's, and only the
 `postgres` service holds it. `PATCHY_DB_PASSWORD` is the one password the three logins
@@ -2434,7 +2442,8 @@ Before it opens its own pool, the server waits up to a minute for Postgres at
 starts listening on TCP only after its first-start setup. The minute covers every
 attempt, so one that never answers, under `connect_timeout=0` or against a server
 that accepts and stays silent, ends there too. The compose file's health check runs
-`pg_isready` over TCP for the same reason; a socket check passes during that setup.
+`pg_isready` over TCP, as `patchy_platform`, for the same reason; a socket check passes
+during that setup.
 What waiting can't fix fails at once and says which it was: a URL the client can't
 use, a refused login or grant, or a database that doesn't exist (3D000). None of
 these messages carries the URL, its password or an option's value. A server older
@@ -2671,7 +2680,8 @@ whose file this repository doesn't carry: its titles are Geist. It sets no
 generated passwords, `/healthz/deep` answering `ok` with the revision, the server
 signing in as the three logins with no superuser's password in its environment, the
 logins holding what [Postgres roles](#postgres-roles) lists and no more, neither
-password in either container's log, a stop and start keeping both secrets, the
+password in either container's log, the superuser refused over TCP without its password
+on the Postgres container's own loopback, a stop and start keeping both secrets, the
 start-up line under a 1 GiB memory limit reporting worker limits that follow it with a
 `PATCHY_LIMITS_JSON` entry over them, and the server exiting against Postgres 16 with
 the message naming the minimum. Each run uses compose projects of its own and removes
