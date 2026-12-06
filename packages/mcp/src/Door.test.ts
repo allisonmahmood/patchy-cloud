@@ -436,7 +436,11 @@ it.layer(harness)("the door", (it) => {
   it.effect("offers no tell_patchy on a self-hosted instance, to list, read about or call", () =>
     Effect.gen(function* () {
       const { token } = yield* connected("self-hosted");
-      const send = yield* door(PRODUCTION, "203.0.113.14", Deployment.layerSelfHosted);
+      const send = yield* door(
+        PRODUCTION,
+        "203.0.113.14",
+        Deployment.layerSelfHosted({ reachesPatchysTeam: false })
+      );
       const listed = at((yield* send(modern(token, "tools/list"))).json, "result.tools");
       assert.deepStrictEqual(
         Array.isArray(listed) ? listed.map((tool) => at(tool, "name")) : listed,

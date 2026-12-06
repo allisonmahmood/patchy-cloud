@@ -31,7 +31,7 @@ const layer = Layer.unwrap(
       Layer.provide([ClientDocumentNetwork.layer, ImapNetwork.layer, ModelsSource.refusing]),
       Layer.provideMerge(Layer.merge(PasswordSignIn.layer, InviteMail.layerFailing)),
       Layer.provideMerge(Companies.layer),
-      Layer.provideMerge(Deployment.layerSelfHosted),
+      Layer.provideMerge(Deployment.layerSelfHosted({ reachesPatchysTeam: false })),
       Layer.provideMerge(NodeHttpServer.layerTest),
       Layer.provideMerge(Teams.layer),
       Layer.provideMerge(Testing.layer()),

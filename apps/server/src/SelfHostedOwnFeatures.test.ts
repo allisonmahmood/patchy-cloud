@@ -1,10 +1,11 @@
 // @effect-diagnostics nodeBuiltinImport:off -- the door answers only its own Host, which fetch never sends.
 /**
- * Patchy Cloud's own features on a server built as the self-hosted entrypoint builds it: no
- * waitlist, beta links, demo link or Clerk session script, no Tell Patchy on the portal or at
- * Patchy MCP's door, a release that says it takes no requests or feedback, and a front door that
- * names only the instance's own address. Each is configured or stored as Patchy Cloud would have
- * it, so its absence is the deployment's doing.
+ * Patchy Cloud's own features on a server built as the self-hosted entrypoint builds it, with
+ * requests and feedback turned off: no waitlist, beta links, demo link or Clerk session script, no
+ * Tell Patchy on the portal or at Patchy MCP's door, a release that says it takes no requests or
+ * feedback, and a front door that names only the instance's own address. Each is configured or
+ * stored as Patchy Cloud would have it, so its absence is the deployment's doing.
+ * `SelfHostedFeedback.test.ts` has requests and feedback on.
  */
 import { request } from "node:http";
 import { assert, it } from "@effect/vitest";
@@ -41,7 +42,7 @@ const layer = Layer.unwrap(
       Layer.provide([ClientDocumentNetwork.layer, ImapNetwork.layer, ModelsSource.refusing]),
       Layer.provideMerge(Layer.merge(PasswordSignIn.layer, InviteMail.layerFailing)),
       Layer.provideMerge(Layer.merge(Companies.layer, AgentConnections.layer)),
-      Layer.provideMerge(Deployment.layerSelfHosted),
+      Layer.provideMerge(Deployment.layerSelfHosted({ reachesPatchysTeam: false })),
       Layer.provideMerge(NodeHttpServer.layerTest),
       Layer.provideMerge(Teams.layer),
       Layer.provideMerge(Testing.layer()),

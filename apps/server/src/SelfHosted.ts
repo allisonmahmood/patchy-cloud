@@ -21,6 +21,8 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import { Receiver } from "@patchy/analytics";
+import { Deployment } from "@patchy/core";
+import { Feedback } from "@patchy/feedback";
 import { processRssBytes } from "@patchy/limits/deployment-config";
 import { registry } from "@patchy/limits/registry";
 import * as Sql from "@patchy/sql";
@@ -375,6 +377,69 @@ export const telemetryLine = (state: Telemetry) => {
       }
   }
 };
+
+/**
+ * Whether what people and their agents send with Tell Patchy, `patchy request`, `patchy feedback`
+ * and `tell_patchy` reaches Patchy's team, or what turned that off. Nothing else connects an
+ * instance to Patchy, so it is on by default. Telemetry's switches leave it alone: a person
+ * chooses to send each one.
+ */
+export type RequestsAndFeedback =
+  { readonly on: true } | { readonly on: false; readonly by: "PATCHY_FEEDBACK" | "image" };
+
+/**
+ * On unless `PATCHY_FEEDBACK=off`, or the image was built without a receiver key
+ * (`Receiver.configuredKey`), with no way to send any. A value other than `on` or `off` stops the
+ * start, naming the setting.
+ */
+export const requestsAndFeedback = Effect.gen(function* () {
+  const setting = yield* Config.schema(Schema.Literals(["on", "off"]), "PATCHY_FEEDBACK").pipe(
+    Config.withDefault("on" as const)
+  );
+  if (setting === "off") return { on: false, by: "PATCHY_FEEDBACK" } satisfies RequestsAndFeedback;
+  if (Option.isNone(yield* Receiver.configuredKey))
+    return { on: false, by: "image" } satisfies RequestsAndFeedback;
+  return { on: true } satisfies RequestsAndFeedback;
+});
+
+/** The one line start-up logs about requests and feedback, and how to turn them off. */
+export const requestsAndFeedbackLine = (state: RequestsAndFeedback) => {
+  if (state.on)
+    return "Requests and feedback are on: what people and their agents send to Patchy goes to Patchy's team. Set PATCHY_FEEDBACK=off to turn them off.";
+  switch (state.by) {
+    case "PATCHY_FEEDBACK":
+      return "Requests and feedback are off, as PATCHY_FEEDBACK=off.";
+    case "image":
+      return "Requests and feedback are off, as this instance has no receiver key.";
+  }
+};
+
+/**
+ * The self-hosted deployment, reaching Patchy's team as `requestsAndFeedback` decides once at
+ * start, said in its line.
+ */
+export const deployment = Layer.unwrap(
+  Effect.gen(function* () {
+    const state = yield* requestsAndFeedback;
+    yield* Console.log(requestsAndFeedbackLine(state));
+    return Deployment.layerSelfHosted({ reachesPatchysTeam: state.on });
+  })
+);
+
+/**
+ * The relay each request, feedback and withdrawal goes to Patchy's team through: the receiver
+ * (`receiver`), under the instance's install id, where the deployment reaches Patchy's team.
+ * Elsewhere there is none, as every way in refuses first anyway.
+ */
+export const relay = Layer.unwrap(
+  Effect.map(Deployment.Deployment, ({ reachesPatchysTeam }) =>
+    reachesPatchysTeam
+      ? Layer.effect(Feedback.Relay, Effect.map(Receiver.Receiver, Option.some)).pipe(
+          Layer.provide(receiver)
+        )
+      : Layer.empty
+  )
+);
 
 /**
  * The instance's own settings, as a config provider over the environment's. Whatever the

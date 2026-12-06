@@ -50,15 +50,16 @@ bun dist/selfhost.js as its command and its build revision in PATCHY_DEPLOYMENT_
 never with the display font, and with patch files under the data directory it picks.
 PATCHY_RECEIVER_KEY, the project key of Patchy's analytics, and PATCHY_RECEIVER_HOST, its
 address (default https://us.i.posthog.com, with no credentials, query or fragment), go into a
-self-hosted image for its heartbeat; built without the key, it sends Patchy nothing. A hosted
-image never reads either.`);
+self-hosted image for its heartbeat and its requests and feedback; built without the key, it
+sends Patchy nothing. A hosted image never reads either.`);
   process.exit(0);
 }
 if (values.target !== "hosted" && values.target !== "self-hosted")
   throw new Error(`--target is hosted or self-hosted, not ${values.target}.`);
 const selfHosted = values.target === "self-hosted";
-// Where a self-hosted image's heartbeat goes (docs/OPERATIONS.md › The heartbeat): Patchy's
-// analytics, by the project key the image is built with, which the repository never holds.
+// Where a self-hosted image's heartbeat and its requests and feedback go (docs/OPERATIONS.md › The
+// heartbeat, Requests and feedback): Patchy's analytics, by the project key the image is built
+// with, which the repository never holds.
 const receiver = selfHosted
   ? { key: process.env.PATCHY_RECEIVER_KEY ?? "", host: process.env.PATCHY_RECEIVER_HOST ?? "" }
   : { key: "", host: "" };
@@ -411,8 +412,8 @@ try {
     if (selfHosted)
       console.log(
         receiver.key === ""
-          ? "Built without PATCHY_RECEIVER_KEY: the image sends Patchy no heartbeat."
-          : `The image sends its heartbeat to ${receiverOrigin}.`
+          ? "Built without PATCHY_RECEIVER_KEY: the image sends Patchy no heartbeat, requests or feedback."
+          : `The image sends its heartbeat, requests and feedback to ${receiverOrigin}.`
       );
     console.log(`Exported ${values.tag} (${imageDigest}) to ${output}`);
   }
