@@ -10,10 +10,13 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
 import * as HttpServer from "effect/http/HttpServer";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock, TestConsole } from "effect/testing";
@@ -352,6 +355,51 @@ const sessionsOf = (email: string) =>
     return sessions;
   });
 
+/**
+ * `during` run inside a transaction this holds open, once it has run: its value, and what commits
+ * the transaction. A form sent meanwhile that needs a lock it took waits for it.
+ */
+const hold = <A, E, R>(during: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const ran = yield* Deferred.make<A>();
+    const release = yield* Deferred.make<void>();
+    const holder = yield* Effect.forkChild(
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* Deferred.succeed(ran, yield* during);
+          yield* Deferred.await(release);
+        })
+      )
+    );
+    const value = yield* Effect.raceFirst(
+      Deferred.await(ran),
+      Effect.andThen(Fiber.join(holder), () => assert.fail("The held transaction ended"))
+    );
+    return {
+      value,
+      release: Effect.andThen(Deferred.succeed(release, undefined), Fiber.join(holder))
+    };
+  });
+
+/**
+ * Until a statement waits on a lock, or `fiber` ends without one having waited: a form that doesn't
+ * take the lock a held transaction holds is answered without waiting.
+ */
+const waitsOrEnds = (fiber: Fiber.Fiber<unknown, unknown>) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    sql<{ readonly waiting: number }>`
+      SELECT count(*)::int AS waiting FROM pg_stat_activity
+      WHERE datname = current_database() AND wait_event_type = 'Lock'`.pipe(
+      Effect.repeat({
+        until: ([row]) => row?.waiting === 1 || fiber.pollUnsafe() !== undefined,
+        schedule: Schedule.spaced("20 millis")
+      }),
+      Effect.timeout("10 seconds"),
+      TestClock.withLive
+    )
+  );
+
 /** Words that say an email was or will be sent. */
 const mailWords = /\b(send|sent|resend|emailed|email didn|by email|check your (email|inbox))\b/i;
 
@@ -436,6 +484,48 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         assert.isTrue(yield* signedIn(elsewhere));
         assert.isDefined(yield* signIn("cy@example.com", changed));
         assert.isUndefined(yield* signIn("cy@example.com", reset));
+      }),
+    timeout
+  );
+
+  it.effect(
+    "keeps no session for a sign-in whose password a change or a reset replaced meanwhile",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const pat = yield* person("pat@example.com", "Pat");
+        /**
+         * A sign-in with `secret`, checked by better-auth and held before its session is made
+         * until `during` is answered: inserting a session checks its account under a key-share
+         * lock, which this holds off.
+         */
+        const signInAround = <A, E, R>(secret: string, during: Effect.Effect<A, E, R>) =>
+          Effect.gen(function* () {
+            const { release } = yield* hold(
+              sql`SELECT id FROM auth_users WHERE email = 'pat@example.com' FOR UPDATE`
+            );
+            const signingIn = yield* Effect.forkChild(signIn("pat@example.com", secret));
+            yield* waitsOrEnds(signingIn);
+            assert.isUndefined(signingIn.pollUnsafe(), "the sign-in waits to make its session");
+            const answered = yield* during;
+            yield* release;
+            return { signedIn: yield* Fiber.join(signingIn), answered };
+          });
+        // A change commits, ending the other sessions, before the old password's session is made.
+        const change = yield* signInAround(
+          password,
+          post("/password", { current: password, password: changed, confirm: changed }, pat.cookie)
+        );
+        assert.strictEqual(change.answered.status, 303);
+        assert.isUndefined(change.signedIn);
+        assert.strictEqual(yield* sessionsOf("pat@example.com"), 1);
+        // So does a reset, which ends every session.
+        const { path } = yield* madeReset(yield* admin, pat.id);
+        const used = yield* signInAround(changed, setPassword(yield* ticket(path), reset));
+        assert.strictEqual(used.answered.location, "/sign-in");
+        assert.isUndefined(used.signedIn);
+        assert.strictEqual(yield* sessionsOf("pat@example.com"), 0);
+        assert.isDefined(yield* signIn("pat@example.com", reset));
       }),
     timeout
   );

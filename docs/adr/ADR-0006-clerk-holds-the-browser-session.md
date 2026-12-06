@@ -100,7 +100,10 @@ all in the transaction that uses the link. A sign-in checks
 the session it makes under the person's row lock, which deactivation holds from
 before its delete until it commits, and deletes it if they are deactivated: a
 deactivated person keeps no session, whichever commits first, and their right
-password answers that their account is deactivated.
+password answers that their account is deactivated. It also checks, under the
+password's row lock, which a change and a reset hold from before they replace the
+password until they commit, that the password it was checked against is still the
+account's, and deletes the session and refuses the sign-in if not.
 
 **Reading a doored patch on Patchy Cloud needs Clerk once a minute, in the browser, not on the
 server.** The server verifies with a public key; the browser's refresh goes to
