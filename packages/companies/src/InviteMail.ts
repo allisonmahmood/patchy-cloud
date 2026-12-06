@@ -1,5 +1,3 @@
-import { createClerkClient } from "@clerk/backend";
-import { isClerkAPIResponseError } from "@clerk/backend/errors";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -50,6 +48,10 @@ export const make = Effect.gen(function* () {
   const secretKey = yield* Config.schema(
     Schema.Redacted(Schema.NonEmptyString),
     "CLERK_SECRET_KEY"
+  );
+  // Clerk's SDK loads only where Clerk sends invitations: a self-hosted instance never evaluates it.
+  const [{ createClerkClient }, { isClerkAPIResponseError }] = yield* Effect.promise(() =>
+    Promise.all([import("@clerk/backend"), import("@clerk/backend/errors")])
   );
   const client = createClerkClient({
     secretKey: Redacted.value(secretKey),

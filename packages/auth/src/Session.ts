@@ -1,8 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- loopback checks read IP literals with node:net.
 import { isIP } from "node:net";
-import { createClerkClient } from "@clerk/backend";
-import { isClerkAPIResponseError } from "@clerk/backend/errors";
-import { constants, createClerkRequest } from "@clerk/backend/internal";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -224,6 +221,15 @@ export const Pages = Context.Reference<
 export const make = Effect.gen(function* () {
   const settings = yield* config;
   const cryptography = yield* Cryptography.Cryptography;
+  // Clerk's SDK loads only where Clerk signs people in: a self-hosted instance never evaluates it.
+  const [{ createClerkClient }, { isClerkAPIResponseError }, { constants, createClerkRequest }] =
+    yield* Effect.promise(() =>
+      Promise.all([
+        import("@clerk/backend"),
+        import("@clerk/backend/errors"),
+        import("@clerk/backend/internal")
+      ])
+    );
   const { publishableKey, publicUrl } = settings;
   // Clerk keys encode exactly `<frontend-api-host>$`, with optional base64 padding.
   const decoded = yield* Effect.try({
