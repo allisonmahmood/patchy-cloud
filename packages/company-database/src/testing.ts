@@ -19,7 +19,11 @@ export const resourceChangesLayer = Layer.succeed(
   ResourceChanges.ResourceChanges.of({ publish: () => Effect.void })
 );
 
-/** Companies remain lazy; every test block owns its platform claims and their random database names. */
+/**
+ * Companies remain lazy; every test block owns its platform claims and their random database names.
+ * Company databases are made and used by the provisioning and data logins `self-hosted/roles.sql`
+ * makes, so every case runs on the privileges docs/OPERATIONS.md lists for them and no more.
+ */
 export const layer = (options?: {
   readonly maxBackends?: number;
   readonly capacity?: number;
@@ -28,7 +32,8 @@ export const layer = (options?: {
   Layer.unwrap(
     Effect.gen(function* () {
       const platform = yield* SqlClient.SqlClient;
-      const url = Redacted.make(inject("postgres").adminUrl);
+      const { adminUrl, logins } = inject("postgres");
+      const url = Redacted.make(adminUrl);
       // Registered before child layers: company pools drain before their databases are dropped.
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
@@ -46,8 +51,8 @@ export const layer = (options?: {
         }).pipe(Effect.orDie)
       );
       const settings = Layer.succeed(PgCompanyDatabases.CompanyDatabaseConfig, {
-        adminUrl: url,
-        dataUrl: url,
+        adminUrl: Redacted.make(logins.provisioningUrl),
+        dataUrl: Redacted.make(logins.dataUrl),
         maxBackends: options?.maxBackends ?? registry["company.connections.hostBackends"].default,
         capacity: options?.capacity ?? 100
       });
