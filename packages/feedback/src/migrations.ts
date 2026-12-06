@@ -61,7 +61,14 @@ export const migrations: Migrations = {
   // through its relay: true when Patchy's analytics answered that it stored the event, false
   // when it didn't, written when the relay answers. Null until then, and always on Patchy Cloud
   // and in development, which pass nothing on.
+  //
+  // A nullable column with no default changes only the catalog, but adding it takes
+  // `feedback.submissions`' exclusive lock. Behind a long read its wait would queue every send
+  // and list, so, as `0051_runtime_calls_model` does for `runtime_calls`, the step gives up after
+  // three seconds and the batch rolls back.
   "0053_submissions_reached_patchys_team": ddl(
-    `ALTER TABLE feedback.submissions ADD COLUMN reached_patchys_team BOOLEAN`
+    `SET LOCAL lock_timeout = '3s'`,
+    `ALTER TABLE feedback.submissions ADD COLUMN reached_patchys_team BOOLEAN`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };
