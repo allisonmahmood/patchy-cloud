@@ -37,7 +37,7 @@ The "Last updated" date the terms or the privacy notice prints, naming the dated
 _Avoid_: terms version, policy version, look revision
 
 **Terms acceptance**:
-A user's record of accepting a pair of terms revisions: who, which revisions, when and how. Sign-up records the pair in force when their user is created; the [terms prompt](../auth/GLOSSARY.md) records later ones. Each person accepts for themselves, guests included, and records are only ever added; one outlives the account it names.
+A user's record of accepting a pair of terms revisions: who, which revisions, when and how. Sign-up records the pair in force when their user is created; the [terms prompt](../auth/GLOSSARY.md) records later ones. Each person accepts for themselves, guests included, and records are only ever added; one outlives the account it names. The terms are those of the service Patchy runs, so a self-hosted instance records none, at first-run setup or later.
 _Avoid_: consent (an agent's consent, in Auth), agreement (the terms themselves), signature
 
 **Directory revision**:
@@ -85,8 +85,12 @@ An invitation for one email address to join a company with a role: Clerk sends t
 _Avoid_: add user, share the company
 
 **Create-or-join**:
-The choice a signed-in person without a company makes: accept a live invitation for their email or, without an invitation, name a company and choose its handle as its first admin. The person becomes a user in the chosen company at that moment.
+The choice a signed-in person without a company makes: accept a live invitation for their email or, without an invitation, name a company and choose its handle as its first admin. The person becomes a user in the chosen company at that moment. A self-hosted instance offers neither: it holds one company, made at first-run setup.
 _Avoid_: onboarding wizard, organization picker
+
+**First-run setup**:
+How a self-hosted instance, which holds one company, gets it: `/setup`, opened with the link each start prints until the company exists, makes the company, its first admin and their account in one transaction, then signs them in. The link carries the **first-run code**, made once and kept on the data volume until setup is done, so a link from before a restart still works; opening it exchanges the code at once for a cookie only `/setup` receives, so no page carries it in a URL, and without either the page makes nothing. Until setup every other page leads to `/setup` and the API, Patchy MCP and OAuth refuse; afterwards it says the company is set up, and nothing makes another.
+_Avoid_: setup link and setup code (the Final step's line and the device login's code, in [Auth](../auth/GLOSSARY.md)), onboarding (what an agent walks a person through after login), bootstrap, install
 
 **Verified domain**:
 A company's proven work-email domain, reserved for domain-based joining and SSO. The future verification and access rules live in [the product](../../docs/product.md#getting-into-a-company).

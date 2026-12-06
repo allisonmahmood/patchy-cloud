@@ -26,7 +26,7 @@ import { CURRENT_RELEASE } from "@patchy/api";
 import { AgentConnections, ClientDocumentNetwork, MachineTokens } from "@patchy/auth";
 import * as PasswordSignIn from "@patchy/auth/password-sign-in";
 import { Companies, InviteMail, Teams } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { ImapNetwork, ModelsSource } from "@patchy/integrations";
 import * as Testing from "@patchy/sql/testing";
 import * as Heartbeat from "./Heartbeat.js";
@@ -145,6 +145,12 @@ const posted = (path: string, headers: Record<string, string>, body: string) =>
   });
 
 /**
+ * Companies as the seeded template made its own, many to an instance as on Patchy Cloud, for a
+ * test's people to have companies of their own; the instance under test still holds one.
+ */
+const seeding = Companies.make.pipe(Effect.provide(Deployment.layerDevelopment));
+
+/**
  * Ada, the admin of a company named for `key` with agent access on, signed in, with the CLI's
  * token and two agent connections: one Claude Code, whose name is one the CLI detects, and one
  * named by its company.
@@ -159,7 +165,7 @@ const ada = Effect.fn("SelfHostedFeedback.ada")(function* (key: string) {
       password: Redacted.make(password)
     })
   );
-  const { company, user } = yield* (yield* Companies.Companies).create({
+  const { company, user } = yield* (yield* seeding).create({
     clerkUserId: userId,
     email,
     userName: "Ada",

@@ -14,13 +14,18 @@ import { Session } from "@patchy/auth";
 import { clerkEnv, PUBLIC_BASE_URL, signedInCookies, signSession } from "@patchy/auth/testing";
 import { Companies, Users } from "@patchy/companies";
 import * as Testing from "@patchy/company-database/testing";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { SUBMISSION_TEXT_MAX, SUBMISSION_TITLE_MAX } from "@patchy/api";
 import { Feedback } from "@patchy/feedback";
 import { Limits, OperatingLimits } from "@patchy/limits";
 import * as FeedbackPages from "./FeedbackPages.js";
 
-const services = Layer.mergeAll(Session.layer, Companies.layer, Users.layer, Feedback.layer).pipe(
+const services = Layer.mergeAll(
+  Session.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
+  Users.layer,
+  Feedback.layer
+).pipe(
   Layer.provideMerge(Layer.mergeAll(Limits.layer, OperatingLimits.layer, Analytics.layerNoop)),
   Layer.provideMerge(Testing.layer()),
   Layer.provideMerge(Testing.resourceChangesLayer),

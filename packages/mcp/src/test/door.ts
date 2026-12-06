@@ -62,7 +62,7 @@ export const harnessWith = (connections: ReadonlyArray<ConnectionStoreDev.DevCon
     MachineTokens.layer,
     CompanyAdmission.layer,
     Patches.layer,
-    Companies.layer,
+    Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
     Users.layer,
     Feedback.layer,
     WideEvents.layerWithSink.pipe(Layer.provide(sink))

@@ -215,9 +215,10 @@ const uuid = (bytes: Uint8Array) => {
 };
 
 /**
- * What a self-hosted instance makes and keeps: the two secrets its settings fill in, and the
- * install id, which is no secret. It is the sender of what the instance tells Patchy, so instances
- * can be counted (`receiver`); losing it only makes the instance count as a new one.
+ * What a self-hosted instance makes and keeps: the two secrets its settings fill in; the first-run
+ * code, a secret kept only until first-run setup is done (`SetupPage.ts`); and the install id,
+ * which is no secret. It is the sender of what the instance tells Patchy, so instances can be
+ * counted (`receiver`); losing it only makes the instance count as a new one.
  */
 export const kept = {
   credentialKeys: {
@@ -228,6 +229,12 @@ export const kept = {
   },
   sessionSecret: {
     file: "session-secret",
+    secret: true,
+    encode: (bytes) => Buffer.from(bytes).toString("base64url"),
+    shape: /^[A-Za-z0-9_-]{43}$/
+  },
+  firstRunCode: {
+    file: "first-run-code",
     secret: true,
     encode: (bytes) => Buffer.from(bytes).toString("base64url"),
     shape: /^[A-Za-z0-9_-]{43}$/

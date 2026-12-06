@@ -12,7 +12,7 @@ import * as Layer from "effect/Layer";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Companies, Users } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { randomToken, sha256 } from "../../../test/crypto.js";
 import { Limits } from "@patchy/limits";
 import * as Testing from "@patchy/sql/testing";
@@ -63,7 +63,12 @@ const loads = Layer.effect(
 
 const layer = Consents.layer.pipe(
   Layer.provideMerge(
-    Layer.mergeAll(AgentConnections.layer, MachineTokens.layer, Users.layer, Companies.layer)
+    Layer.mergeAll(
+      AgentConnections.layer,
+      MachineTokens.layer,
+      Users.layer,
+      Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment))
+    )
   ),
   Layer.provide(loads),
   Layer.provideMerge(Testing.layer()),

@@ -21,7 +21,8 @@ it needs, not which deployment it is:
 | May dev personas sign people in?                                                           | No                                                 | No                                                                                                                                                                                                                    | Yes, on a loopback origin                                 |
 | May Clerk sign people in, with its waitlist, beta links, demo link and `/auth/session.js`? | Yes                                                | No; none of them exists, whatever is set                                                                                                                                                                              | Yes                                                       |
 | Does what people tell Patchy reach Patchy's team?                                          | Yes                                                | Yes, passed on through the receiver, unless `PATCHY_FEEDBACK=off` or the image has no receiver key ([requests and feedback](#requests-and-feedback)); turned off, nothing offers Tell Patchy and the API refuses them | Yes, to build Tell Patchy against                         |
-| Does Patchy run it on its own machines?                                                    | Yes                                                | No; What's new leaves out its news about what Patchy runs                                                                                                                                                             | Yes, so every What's new entry can be read before release |
+| Does Patchy run it on its own machines?                                                    | Yes                                                | No; What's new leaves out its news about what Patchy runs, and Patchy Cloud's terms don't apply: no terms prompt, and no acceptance recorded                                                                          | Yes, so every What's new entry can be read before release |
+| Does it hold many companies?                                                               | Yes                                                | No: one, made at [first-run setup](#first-run-setup); nothing makes another, People has no guests, and What's new leaves out its news about them                                                                      | Yes                                                       |
 | Who signs people in                                                                        | Clerk                                              | The instance: email and password                                                                                                                                                                                      | Dev personas when their secret is set, else Clerk         |
 
 Every Patchy Cloud host, production, staging and the tier 2 spike, runs `start.ts`;
@@ -2192,8 +2193,9 @@ during teardown. Keep the private state until teardown succeeds.
 A self-hosted instance is one company's own Patchy, run from the self-hosted image
 with `self-hosted/compose.yaml`: Postgres 18 and the server, a named volume each,
 the server bound to loopback and run under an init process. Nothing documents it
-for use yet: people sign in with email and password, but nothing makes the first
-account until setup lands ([#1740](https://github.com/allisonmahmood/patchy-cloud/issues/1740)).
+for use yet. Until its one company exists, every start prints the link to
+[first-run setup](#first-run-setup), which makes the company and its first admin;
+people then sign in with email and password.
 
 ### Its settings
 
@@ -2242,7 +2244,11 @@ image, must be able to read and write the data directory, on a filesystem that
 has hard links; a bind mount owned by root stops the start with a message naming
 the directory. Back up both databases and the data volume
 together, with the server stopped: losing `secrets/` makes saved integration
-credentials unreadable and ends every session.
+credentials unreadable and ends every session. Restore them together too: stop the
+server before the restore and start it after. A running server remembers that its
+company exists, so one left running over a database restored to before
+[first-run setup](#first-run-setup) lets every request through as if it were set
+up, and only a start makes the first-run code and prints its link.
 
 ### Signing in
 
@@ -2273,15 +2279,96 @@ commits first. A wrong email and a wrong password get the same answer; past
 checked and is given back unless the email and password didn't match, so attempts
 sent together can't pass a limit. An email or password that couldn't be an
 account's counts as a wrong one, and so does an attempt whose request goes away
-before it is answered. Nothing on the page makes an account, and nothing else does
-yet: first-run setup
-([#1740](https://github.com/allisonmahmood/patchy-cloud/issues/1740)) and invite
-links ([#1741](https://github.com/allisonmahmood/patchy-cloud/issues/1741)) will,
-under the rules sign-in holds people to. An email, trimmed
+before it is answered. The page's title names the instance's company, "Sign in to
+Acme Tools". Nothing on it makes an account: [first-run setup](#first-run-setup)
+makes the first, and invite links
+([#1741](https://github.com/allisonmahmood/patchy-cloud/issues/1741)) will make the
+rest, under the rules sign-in holds people to. An email, trimmed
 and lower-cased, is at most 254 characters and passes the pattern better-auth's
 sign-in checks: a local part of ASCII letters, digits and `_'+-` in dot-separated
 parts, and a domain of dot-separated labels ending in a top-level name of two
 letters or more, so `sam@intranet` is refused. A password is 8 to 128 characters.
+
+### First-run setup
+
+A self-hosted instance holds one company, made at `/setup`. Until it exists, every
+start prints one line with the link, read with `docker compose logs patchy`:
+
+```text
+Set up Patchy at http://127.0.0.1:8470/setup?code=…
+```
+
+The code is 32 random bytes in base64url, made by the first start that finds no
+company and kept in `secrets/first-run-code`, written as the other secrets are, so a
+link copied before a restart still works. Anyone who can read the server's logs or
+its data volume can set the instance up until it is. It is compared in constant
+time and deleted once setup commits; a start that finds the company deletes one a
+crash left between the commit and the delete (`apps/server/src/SetupPage.ts`).
+
+Opening the link exchanges the code at once: `/setup` sets a ticket cookie and
+answers 303 to `/setup` with no query. The ticket is `HttpOnly`, `SameSite=Lax`
+and `Path=/setup`, `Secure` on an HTTPS origin, and lasts 30 minutes; it is made
+from the code, so it ends with it. `Lax`, so a link opened from another site's
+page, such as a web log viewer, still reaches the form, where a browser would
+withhold a `Strict` cookie on the redirect; the form's POST answers only from the
+instance's own origin. The page, what it loads and the form's POST never
+carry the code in a URL, and the setup pages send `Referrer-Policy: strict-origin`,
+which gives nothing a path or query. A proxy in front that logs request targets
+logs the link once, when it is opened; the code is useless once setup succeeds.
+Inside the server the code is written in the start-up line and nowhere else:
+request events name a route, never its URL; Effect's own request log is off and its
+errors name only a path; and no entrypoint installs a tracer that exports spans,
+which would carry the query.
+
+Before setup (`apps/server/src/FirstRun.ts`), only what setup needs and what is
+harmless and public answers, and nothing else writes anything. Each is an exact
+route and its methods, never a prefix, and a request is matched as Effect's router
+will route it: whatever its letter case, trailing slash, repeated slashes or
+escapes, up to its first `;`, with dot segments left as they are. So
+`POST /api/login/device;/../../../healthz`, which reads as `/healthz` once its dot
+segments are resolved, is the device login it routes to, and is refused.
+
+- `GET` and `HEAD` of `/healthz` and `/healthz/deep` answer, decided before
+  anything reads the database.
+- `GET` and `POST` of `/setup` answer, with the scripts and fonts its pages load.
+- The installer, `GET /install.mjs`, release discovery, `GET /api/release`, and
+  the SDK tarball the installer fetches answer.
+- Every other page, `/llms.txt` and a form's POST included, answers 303 to
+  `/setup`, whose page tells a person or their agent where the link is.
+- Every other API, Patchy MCP or OAuth request, whatever its method, answers 503
+  in that surface's own shape: `{ "ok": false, "error": "This Patchy isn't set up
+yet." }` on `/api/*`, and `{ "error": "not_set_up", "error_description": … }` on
+  `/mcp`, `/oauth/*` and `/.well-known/*`. A device login can't be started.
+- While the server can't tell whether the company exists, because the database
+  doesn't answer, everything but the health routes answers 503, in the same shapes;
+  a page shows Patchy is unavailable.
+
+Patchy Cloud and development hold many companies and have no such gate.
+
+`/setup` without the code or a live ticket, or with a wrong code, makes nothing and
+shows the command that prints the link; a wrong code answers 403. The code is compared, in constant
+time, before anything is counted: the right code always opens the form and spends
+nothing, so other people's wrong guesses from a shared address, behind a proxy,
+never stop it. Wrong codes count against their address for 15 minutes, as wrong
+passwords do, on a count of their own under `auth.signIn.failures.perAddress`
+([limits](limits.md)); past it a wrong code answers 429 with `Retry-After`. With the
+ticket, one form takes the company's name, the person's name, their email and a
+password, under the rules sign-in holds people to. One transaction makes their
+account, the company, whose handle in patch addresses comes from its name as
+create-or-join would suggest it (`tools` when the name gives none a company can
+have), and the person as its first admin. A failure midway keeps none of them, and
+the link still works. Then they are signed in and land on Home.
+
+Afterwards `/setup` says the company is set up and offers sign-in. Nothing makes
+another company: `Companies.create` refuses once one exists, deciding in a
+`READ COMMITTED` transaction that locks the companies table before it reads or
+writes anything, so two setups at once make one, whatever isolation Postgres
+defaults to; Patchy Cloud never takes that lock. The setup that waited looks for
+the company first and says it is set up, even when it is the same person's second
+tab, whose account the first made. Create-or-join refuses anyone
+signed in without a company, and tells them to ask an admin of the company, named,
+for an invite link. Nobody is asked to accept Patchy Cloud's terms, which are the
+terms of the service Patchy runs, and no acceptance is recorded, at setup or later.
 
 ### Starting
 

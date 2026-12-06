@@ -19,6 +19,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as SqlClient from "effect/sql/SqlClient";
 import { DEV_SEED } from "@patchy/auth/seed";
 import {
+  Deployment,
   fontFile,
   fontUrl,
   fonts,
@@ -34,7 +35,7 @@ import {
   signSession
 } from "@patchy/auth/testing";
 import { withSwitcherRelay } from "@patchy/serving/shell";
-import { answer, html, send, server, publish, publishBody } from "./test/server.js";
+import { answer, html, raw, send, server, publish, publishBody } from "./test/server.js";
 
 const publicBaseUrl = "https://patchy.example";
 const sessionCookie = (sub: string = DEV_SEED.clerkUserId, email: string = DEV_SEED.email) =>
@@ -53,6 +54,29 @@ const attributes = (tag: string): Record<string, string> =>
         .replaceAll("&amp;", "&")
     ])
   );
+
+/**
+ * Where an instance holds many companies, as on Patchy Cloud and in development, first-run setup's
+ * gate lets everything through: each spelling of a health route's path answers as the router
+ * reads it.
+ */
+const healthAnswersEverySpelling = Effect.gen(function* () {
+  for (const [targets, body] of [
+    [["/healthz", "/healthz/", "/HEALTHZ", "//healthz", "/healthz;x", "/healthz?x"], { ok: true }],
+    [
+      ["/healthz/deep", "/healthz/deep/", "/HealthZ/Deep", "//healthz//deep", "/healthz/deep;x"],
+      { ok: true, revision: "development" }
+    ]
+  ] as const)
+    for (const target of targets) {
+      const answered = yield* raw("GET", target);
+      assert.deepStrictEqual(
+        { status: answered.status, body: JSON.parse(answered.body) },
+        { status: 200, body },
+        target
+      );
+    }
+});
 
 it.effect("refuses startup without an explicit public base URL", () =>
   Effect.gen(function* () {
@@ -179,6 +203,11 @@ it.layer(
         body: { ok: false, error: "Missing or invalid API token." }
       });
     })
+  );
+
+  it.effect(
+    "answers the health routes however their path is spelled",
+    () => healthAnswersEverySpelling
   );
 
   it.effect("serves the enhancer to anyone, and no /~ui gallery without dev personas", () =>
@@ -686,6 +715,16 @@ it.layer(
     })
   );
 });
+
+it.layer(server({}, undefined, undefined, undefined, undefined, Deployment.layerPatchyCloud))(
+  "the server as Patchy Cloud deploys it",
+  (it) => {
+    it.effect(
+      "answers the health routes however their path is spelled",
+      () => healthAnswersEverySpelling
+    );
+  }
+);
 
 const decodeCreated = Schema.decodeUnknownSync(PublishCreated);
 const decodeUpdated = Schema.decodeUnknownSync(PublishUpdated);

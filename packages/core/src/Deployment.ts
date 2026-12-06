@@ -42,15 +42,25 @@ export class Deployment extends Context.Service<
     /**
      * Whether Patchy runs this instance on its own machines: the execution fleet, its capacity and
      * upkeep, and the site that reads its What's new. What's new asks, to leave out its news about
-     * what Patchy operates where someone else runs the instance.
+     * what Patchy operates where someone else runs the instance. So do Patchy Cloud's terms, which
+     * are the terms of the service Patchy runs: where Patchy doesn't run it, no one is asked to
+     * accept them, on any page, and no acceptance is recorded.
      */
     readonly runByPatchy: boolean;
+    /**
+     * Whether the instance holds many companies, as Patchy Cloud does: people start a company or
+     * join one, and share patches with guests from another. When it doesn't, it holds one company,
+     * made at first-run setup: until then every page leads to `/setup`; afterwards nothing makes
+     * another company, no page offers to start or join one, People has no guests and What's new
+     * leaves out its news about them.
+     */
+    readonly holdsManyCompanies: boolean;
   }
 >()("@patchy/core/Deployment") {}
 
 /**
  * Patchy Cloud: HTTPS, Neon Object Storage, patch code only on the ECS fleet, Clerk, Patchy's team
- * on the other end of Tell Patchy, and Patchy running all of it.
+ * on the other end of Tell Patchy, Patchy running all of it, and many companies.
  */
 export const layerPatchyCloud = Layer.succeed(
   Deployment,
@@ -61,16 +71,17 @@ export const layerPatchyCloud = Layer.succeed(
     allowsDevPersonas: false,
     allowsClerk: true,
     reachesPatchysTeam: true,
-    runByPatchy: true
+    runByPatchy: true,
+    holdsManyCompanies: true
   })
 );
 
 /**
  * Self-hosted: one company's own instance, from the image, on a machine the company runs. Any
  * origin, since HTTPS is the person's own proxy; files on the data volume; patch code in workerd
- * children in the server's own container; and no dev personas and no Clerk. Whether what is sent
- * to Patchy reaches Patchy's team is the entrypoint's to say, as it decides at start
- * (`SelfHosted.requestsAndFeedback` in the server).
+ * children in the server's own container; no dev personas and no Clerk; and its one company.
+ * Whether what is sent to Patchy reaches Patchy's team is the entrypoint's to say, as it decides at
+ * start (`SelfHosted.requestsAndFeedback` in the server).
  */
 export const layerSelfHosted = (settings: { readonly reachesPatchysTeam: boolean }) =>
   Layer.succeed(
@@ -82,14 +93,15 @@ export const layerSelfHosted = (settings: { readonly reachesPatchysTeam: boolean
       allowsDevPersonas: false,
       allowsClerk: false,
       reachesPatchysTeam: settings.reachesPatchysTeam,
-      runByPatchy: false
+      runByPatchy: false,
+      holdsManyCompanies: false
     })
   );
 
 /**
  * Development: any origin, files on disk, patch code on this machine, dev personas or Clerk, and
- * Patchy Cloud's own features, Tell Patchy among them, to build them against. It answers yes to
- * `runByPatchy` so every What's new entry can be read before release.
+ * Patchy Cloud's own features, Tell Patchy, its terms and many companies among them, to build them
+ * against. It answers yes to `runByPatchy` so every What's new entry can be read before release.
  */
 export const layerDevelopment = Layer.succeed(
   Deployment,
@@ -100,6 +112,7 @@ export const layerDevelopment = Layer.succeed(
     allowsDevPersonas: true,
     allowsClerk: true,
     reachesPatchysTeam: true,
-    runByPatchy: true
+    runByPatchy: true,
+    holdsManyCompanies: true
   })
 );

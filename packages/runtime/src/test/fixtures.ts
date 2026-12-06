@@ -32,7 +32,7 @@ import * as StreamAdmission from "../StreamAdmission.js";
 import { me } from "../me.js";
 import * as SubscriptionReads from "../SubscriptionReads.js";
 import * as Wakes from "../Wakes.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 export const patchId = "runtimepatch";
 export const versionId = "ver_aaaaaaaaaaaaaaaaaaaaaaaa";
@@ -133,7 +133,7 @@ export const layer = (
         RuntimeLog.layer,
         Session.layer,
         Layer.merge(Users.layer, Teams.layer),
-        Companies.layer
+        Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment))
       )
     ),
     Layer.provideMerge(seed.pipe(Layer.provideMerge(Testing.layer()))),

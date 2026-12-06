@@ -632,6 +632,7 @@ export const layer: Layer.Layer<
       | Patches.Patches
       | GuestGrants.GuestGrants
       | Session.Session
+      | Companies.Companies
       | Users.Users
       | Analytics.Analytics
       | SqlClient.SqlClient

@@ -6,7 +6,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
-import { WhatsNew, NodeCryptography } from "@patchy/core";
+import { Deployment, WhatsNew, NodeCryptography } from "@patchy/core";
 import { ddl } from "@patchy/sql";
 import * as Testing from "@patchy/sql/testing";
 import * as Companies from "./Companies.js";
@@ -120,7 +120,9 @@ it("names the current terms and privacy notice by plain dates, at their dated pa
   );
 });
 
-const database = Testing.layer().pipe(Layer.provideMerge(NodeCryptography.layer));
+const database = Testing.layer().pipe(
+  Layer.provideMerge(Layer.merge(NodeCryptography.layer, Deployment.layerDevelopment))
+);
 
 it.layer(Layer.mergeAll(Companies.layer, Users.layer).pipe(Layer.provideMerge(database)))(
   "Users",

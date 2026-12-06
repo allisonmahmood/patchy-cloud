@@ -2120,7 +2120,7 @@ export const registry = {
     unit: "attempts/15 minutes",
     scope: "host",
     measure:
-      "Failed email and password sign-ins on a self-hosted instance per source address per host replica, counted as for an email. Behind a proxy the address is the proxy's unless `PATCHY_TRUST_PROXY` names it; past it every sign-in from that address is refused until its 15 minutes end, before the password is checked",
+      "Failed email and password sign-ins on a self-hosted instance per source address per host replica, counted as for an email. Behind a proxy the address is the proxy's unless `PATCHY_TRUST_PROXY` names it; past it every sign-in from that address is refused until its 15 minutes end, before the password is checked. Wrong first-run codes at `/setup` count against the address the same way, on a count of their own; the right code is compared first, never counts and always passes",
     refusal: "rate_limited",
     overridable: false
   },

@@ -7,7 +7,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
-import { Cryptography, WhatsNew } from "@patchy/core";
+import { Cryptography, Deployment, WhatsNew } from "@patchy/core";
 import * as Terms from "./Terms.js";
 import { AlreadyInCompany, displayName, Role, User, type Claims } from "./Users.js";
 
@@ -116,6 +116,17 @@ export class AlreadyInvited extends Schema.TaggedError<AlreadyInvited>()("Alread
     return "This email already has a pending invitation to this company.";
   }
 }
+/**
+ * The instance holds one company (`holdsManyCompanies` answers no) and already has it, so no
+ * other is made: first-run setup made it, and nothing makes another.
+ */
+export class OneCompanyOnly extends Schema.TaggedError<OneCompanyOnly>()("OneCompanyOnly", {
+  companyId: Schema.String
+}) {
+  override get message() {
+    return "This Patchy already has its company.";
+  }
+}
 export class InviteUnavailable extends Schema.TaggedError<InviteUnavailable>()(
   "InviteUnavailable",
   {
@@ -126,6 +137,11 @@ export class InviteUnavailable extends Schema.TaggedError<InviteUnavailable>()(
     return "Invitation not found, expired, revoked or already consumed.";
   }
 }
+
+/** Set inside `withOneCompanyLock`, whose transaction already holds the lock `create` needs. */
+const LockHeld = Context.Reference<boolean>("@patchy/companies/Companies/LockHeld", {
+  defaultValue: () => false
+});
 
 export interface CreateInput {
   readonly handle: string;
@@ -147,17 +163,57 @@ export interface InviteInput {
   readonly invitedBy: string;
 }
 
-/** Admin actions are authorized by the caller; this service never sends mail. */
+/**
+ * Admin actions are authorized by the caller; this service never sends mail. It is built from the
+ * deployment, whose answers it binds once, so no caller, inside a request or outside one, can
+ * miss them.
+ */
 export class Companies extends Context.Service<
   Companies,
   {
+    /**
+     * Whether the instance holds many companies (`Deployment.holdsManyCompanies`). When it
+     * doesn't, it holds one, made at first-run setup: `create` refuses once a company exists,
+     * create-or-join offers nothing, and People names the company and has no guests.
+     */
+    readonly holdsManyCompanies: boolean;
+    /**
+     * Whether people accept Patchy Cloud's terms (`Deployment.runByPatchy`): they are the terms of
+     * the service Patchy runs, so where someone else runs the instance no one is asked to accept
+     * them and no acceptance is recorded, at sign-up or later.
+     */
+    readonly termsApply: boolean;
+    /**
+     * A company and its first admin, in one transaction, or in the caller's. Where the instance
+     * holds one company (`holdsManyCompanies`), it refuses once any company exists, deciding under
+     * `withOneCompanyLock`'s lock: in the caller's, or in a transaction of its own that takes it,
+     * so two at once can't both make one. There, a caller's transaction that isn't
+     * `withOneCompanyLock`'s is refused, as a `SqlError`.
+     */
     readonly create: (
       input: CreateInput
     ) => Effect.Effect<
       { readonly company: Company; readonly user: User },
-      InvalidHandle | ReservedHandle | HandleTaken | AlreadyInCompany | SqlError
+      InvalidHandle | ReservedHandle | HandleTaken | AlreadyInCompany | OneCompanyOnly | SqlError
     >;
+    /**
+     * `effect` in the transaction that may make the instance's one company, for a caller that
+     * writes more beside `create`, such as first-run setup's account. Where the instance holds
+     * one company, it is `READ COMMITTED` and locks the companies table before any statement
+     * reads or writes data, so a second waits until the first ends and then sees its company,
+     * whatever isolation the database defaults to; it must be the outermost transaction, or
+     * Postgres refuses it. Where it holds many, as on Patchy Cloud, a plain transaction that
+     * takes no lock.
+     */
+    readonly withOneCompanyLock: <A, E, R>(
+      effect: Effect.Effect<A, E, R>
+    ) => Effect.Effect<A, E | SqlError, R>;
     readonly findById: (companyId: string) => Effect.Effect<Company | null, SqlError>;
+    /**
+     * The first company ever made, or null before there is any: on an instance that holds one
+     * company, that company, or null until first-run setup has made it.
+     */
+    readonly first: Effect.Effect<Company | null, SqlError>;
     /** Whether a company already holds this handle; create still settles a race by its unique insert. */
     readonly isHandleTaken: (handle: string) => Effect.Effect<boolean, SqlError>;
     readonly createInvite: (
@@ -198,6 +254,7 @@ export class Companies extends Context.Service<
 
 export const make = Effect.gen(function* () {
   const cryptography = yield* Cryptography.Cryptography;
+  const { holdsManyCompanies, runByPatchy: termsApply } = yield* Deployment.Deployment;
   const sql = yield* SqlClient.SqlClient;
   const dieOnSchemaError = { SchemaError: Effect.die } as const;
   const companyColumns = sql`id, handle, name, created_at AS "createdAt"`;
@@ -211,6 +268,11 @@ export const make = Effect.gen(function* () {
     Request: Schema.String,
     Result: Company,
     execute: (id) => sql`SELECT ${companyColumns} FROM companies WHERE id = ${id}`
+  });
+  const firstCompany = SqlSchema.findOneOption({
+    Request: Schema.Void,
+    Result: Company,
+    execute: () => sql`SELECT ${companyColumns} FROM companies ORDER BY created_at, id LIMIT 1`
   });
   const companyByHandle = SqlSchema.findOneOption({
     Request: Schema.String,
@@ -238,14 +300,16 @@ export const make = Effect.gen(function* () {
       email: Schema.String,
       name: Schema.String,
       role: Role,
-      now: Schema.Number
+      now: Schema.Number,
+      termsApply: Schema.Boolean
     }),
     Result: User,
     // Creation and invitation acceptance both land here, so the name rule applies once.
     // A new member starts caught up on What's new; the history is still one click away.
-    // Their sign-up consent, the checkbox their account was made with, accepted the terms in
-    // force now, so a new user is recorded as accepting them and is never asked again.
-    execute: ({ id, companyId, clerkUserId, email, name, role, now }) => sql`
+    // Where the terms apply (`termsApply`), their sign-up consent, the checkbox their account
+    // was made with, accepted the terms in force now, so a new user is recorded as accepting them
+    // and is never asked again. Where they don't, nothing is recorded.
+    execute: ({ id, companyId, clerkUserId, email, name, role, now, termsApply }) => sql`
       WITH created AS (
         INSERT INTO users (id, company_id, clerk_user_id, email, name, role, created_at, whats_new_seen)
         VALUES (${id}, ${companyId}, ${clerkUserId}, ${email}, ${displayName({ name, email })}, ${role},
@@ -254,6 +318,7 @@ export const make = Effect.gen(function* () {
       ), accepted AS (
         INSERT INTO terms_acceptances (user_id, terms_revision, privacy_revision, via, accepted_at)
         SELECT id, ${Terms.current.terms}, ${Terms.current.privacy}, 'sign-up', "createdAt" FROM created
+        WHERE ${termsApply}
       )
       SELECT * FROM created`
   });
@@ -355,39 +420,64 @@ export const make = Effect.gen(function* () {
   const findById = Effect.fn("Companies.findById")((companyId: string) =>
     companyById(companyId).pipe(Effect.catchTags(dieOnSchemaError), Effect.map(Option.getOrNull))
   );
+  const first = firstCompany(undefined).pipe(
+    Effect.catchTags(dieOnSchemaError),
+    Effect.map(Option.getOrNull),
+    Effect.withSpan("Companies.first")
+  );
   const isHandleTaken = Effect.fn("Companies.isHandleTaken")((handle: string) =>
     companyByHandle(handle).pipe(Effect.catchTags(dieOnSchemaError), Effect.map(Option.isSome))
   );
-  const create = Effect.fn("Companies.create")((input: CreateInput) =>
+  /** The one-company transaction, as `withOneCompanyLock` describes it. */
+  const holdingTheCompany = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     sql.withTransaction(
       Effect.gen(function* () {
-        if (RESERVED_HANDLES.includes(input.handle))
-          return yield* new ReservedHandle({ handle: input.handle });
-        const handleLength = input.handle.length;
-        if (!isHandle(input.handle)) return yield* new InvalidHandle({ length: handleLength });
-        const now = yield* Clock.currentTimeMillis;
-        const company = yield* insertCompany({
-          id: yield* cryptography.internalId("cmp"),
-          handle: input.handle,
-          name: input.name,
-          now
-        });
-        if (Option.isNone(company)) return yield* new HandleTaken({ handle: input.handle });
-        const user = yield* insertUser({
-          id: yield* cryptography.internalId("usr"),
-          companyId: company.value.id,
-          clerkUserId: input.clerkUserId,
-          email: input.email.toLowerCase(),
-          name: input.userName,
-          role: "admin",
-          now
-        });
-        if (Option.isNone(user))
-          return yield* new AlreadyInCompany({ clerkUserId: input.clerkUserId });
-        return { company: company.value, user: user.value };
-      }).pipe(Effect.catchTags(dieOnSchemaError))
-    )
-  );
+        // Each statement after these sees what committed before it, the lock's holder included.
+        yield* sql`SET TRANSACTION ISOLATION LEVEL READ COMMITTED`;
+        yield* sql`LOCK TABLE companies IN SHARE ROW EXCLUSIVE MODE`;
+        return yield* Effect.provideService(effect, LockHeld, true);
+      })
+    );
+  const withOneCompanyLock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    holdsManyCompanies ? sql.withTransaction(effect) : holdingTheCompany(effect);
+  const create = Effect.fn("Companies.create")(function* (input: CreateInput) {
+    const oneCompany = !holdsManyCompanies;
+    const made = Effect.gen(function* () {
+      if (RESERVED_HANDLES.includes(input.handle))
+        return yield* new ReservedHandle({ handle: input.handle });
+      const handleLength = input.handle.length;
+      if (!isHandle(input.handle)) return yield* new InvalidHandle({ length: handleLength });
+      if (oneCompany) {
+        const existing = yield* first;
+        if (existing !== null) return yield* new OneCompanyOnly({ companyId: existing.id });
+      }
+      const now = yield* Clock.currentTimeMillis;
+      const company = yield* insertCompany({
+        id: yield* cryptography.internalId("cmp"),
+        handle: input.handle,
+        name: input.name,
+        now
+      });
+      if (Option.isNone(company)) return yield* new HandleTaken({ handle: input.handle });
+      const user = yield* insertUser({
+        id: yield* cryptography.internalId("usr"),
+        companyId: company.value.id,
+        clerkUserId: input.clerkUserId,
+        email: input.email.toLowerCase(),
+        name: input.userName,
+        role: "admin",
+        now,
+        termsApply
+      });
+      if (Option.isNone(user))
+        return yield* new AlreadyInCompany({ clerkUserId: input.clerkUserId });
+      return { company: company.value, user: user.value };
+    }).pipe(Effect.catchTags(dieOnSchemaError));
+    // Where the instance holds one company, decided under the lock: the caller's, or its own.
+    return yield* oneCompany && !(yield* LockHeld)
+      ? holdingTheCompany(made)
+      : sql.withTransaction(made);
+  });
   const createInvite = Effect.fn("Companies.createInvite")((input: InviteInput) =>
     sql.withTransaction(
       Effect.gen(function* () {
@@ -448,7 +538,8 @@ export const make = Effect.gen(function* () {
             email,
             name: input.name,
             role: invite.value.role,
-            now
+            now,
+            termsApply
           });
           // The unique Clerk id/email constraints arbitrate concurrent joins to
           // different companies. A losing transaction never consumes its invite.
@@ -498,8 +589,12 @@ export const make = Effect.gen(function* () {
   );
 
   return Companies.of({
+    holdsManyCompanies,
+    termsApply,
     create,
+    withOneCompanyLock,
     findById,
+    first,
     isHandleTaken,
     createInvite,
     listInvites,

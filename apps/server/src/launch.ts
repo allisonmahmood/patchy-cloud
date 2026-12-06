@@ -15,8 +15,8 @@
  * own; `development.ts`
  * development's deployment with production's networks; and the dev runner's entrypoint
  * development's deployment, its loopback mailboxes and its fake provider. Nothing a host reads
- * chooses between them. Only `selfhost.ts` brings the daily heartbeat, and the relay that passes
- * requests and feedback on to Patchy's team.
+ * chooses between them. Only `selfhost.ts` brings the daily heartbeat, the relay that passes
+ * requests and feedback on to Patchy's team, and first-run setup's line with its link.
  */
 // @effect-diagnostics nodeBuiltinImport:off -- the Node server is Node's to create.
 import { createServer } from "node:http";
@@ -90,7 +90,7 @@ export const beforePostgres = <G>(
 ): SignIn<G> => Effect.map(Layer.build(layer), Layer.succeedContext);
 
 /** What an entrypoint brings to the server. Only the self-hosted one brings the optional parts. */
-export interface Entry<E, F, G, H = never, I = never, J = never, K = never> {
+export interface Entry<E, F, G, H = never, I = never, J = never, K = never, L = never> {
   /** Built once, before anything else is read, through the entrypoint's settings. */
   readonly deployment: Layer.Layer<Deployment.Deployment, Config.ConfigError>;
   readonly signIn: SignIn<G>;
@@ -107,6 +107,11 @@ export interface Entry<E, F, G, H = never, I = never, J = never, K = never> {
    * unless given, as on Patchy Cloud, whose team reads that database.
    */
   readonly relay?: Layer.Layer<never, K, Deployment.Deployment>;
+  /**
+   * First-run setup's start-up line, built once the server is on its migrated database, as the
+   * heartbeat is: until the instance's one company exists, the link that makes it.
+   */
+  readonly firstRun?: Layer.Layer<never, L, SqlClient.SqlClient | Deployment.Deployment>;
 }
 
 /** The line the packed-CLI e2e and the dev runner wait for, exactly as written. */
@@ -121,7 +126,7 @@ const httpServer = Layer.unwrap(
   )
 );
 
-const server = <E, F, G, J, K>(
+const server = <E, F, G, J, K, L>(
   signIn: Layer.Layer<
     Server.SignIn,
     G,
@@ -130,7 +135,8 @@ const server = <E, F, G, J, K>(
   mail: Layer.Layer<Server.MailNetwork, E>,
   models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>,
   heartbeat: Layer.Layer<never, J, SqlClient.SqlClient>,
-  relay: Layer.Layer<never, K, Deployment.Deployment>
+  relay: Layer.Layer<never, K, Deployment.Deployment>,
+  firstRun: Layer.Layer<never, L, SqlClient.SqlClient | Deployment.Deployment>
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -156,8 +162,8 @@ const server = <E, F, G, J, K>(
       yield* announce;
     })
   ).pipe(
-    // Built after the server, so it counts what the server's migrations made.
-    Layer.provide(heartbeat),
+    // Built after the server, so each reads what the server's migrations made.
+    Layer.provide(Layer.merge(heartbeat, firstRun)),
     Layer.provideMerge(Server.layer),
     // Who signs people in reads and writes through the server's own pool.
     Layer.provide(signIn),
@@ -172,7 +178,7 @@ const server = <E, F, G, J, K>(
  * entrypoint checks the database, if it does, and the server runs until a signal, with who signs
  * people in built on its SQL client.
  */
-export const launch = <E, F, G, H, I, J, K>(entry: Entry<E, F, G, H, I, J, K>) =>
+export const launch = <E, F, G, H, I, J, K, L>(entry: Entry<E, F, G, H, I, J, K, L>) =>
   NodeRuntime.runMain(
     Effect.gen(function* () {
       yield* Config.all([
@@ -199,7 +205,8 @@ export const launch = <E, F, G, H, I, J, K>(entry: Entry<E, F, G, H, I, J, K>) =
           entry.mail,
           entry.models,
           entry.heartbeat ?? Layer.empty,
-          entry.relay ?? Layer.empty
+          entry.relay ?? Layer.empty,
+          entry.firstRun ?? Layer.empty
         )
       );
     }).pipe(

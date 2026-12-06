@@ -17,6 +17,7 @@ import * as ConnectionVisibility from "./ConnectionVisibility.js";
 import * as GuestGrants from "./GuestGrants.js";
 import * as Patches from "./Patches.js";
 import * as Fixtures from "./test/fixtures.js";
+import { Deployment } from "@patchy/core";
 
 const { admin, uploader, reader } = Fixtures.identities;
 const viewer = { companyId: admin.company.id, actorId: admin.user.id };
@@ -59,7 +60,13 @@ const held = Effect.fn("held")(function* <A, E>(effect: Effect.Effect<A, E>) {
 });
 const DAY = 24 * 60 * 60 * 1_000;
 const services = GuestGrants.layer.pipe(
-  Layer.provideMerge(Layer.mergeAll(Patches.layer, Users.layer, Companies.layer)),
+  Layer.provideMerge(
+    Layer.mergeAll(
+      Patches.layer,
+      Users.layer,
+      Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment))
+    )
+  ),
   Layer.provideMerge(Analytics.layerNoop),
   Layer.provideMerge(Fixtures.database)
 );

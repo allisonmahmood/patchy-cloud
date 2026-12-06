@@ -20,7 +20,7 @@ import {
   signHandshake,
   signSession
 } from "./testing.js";
-import { NodeCryptography, WhatsNew } from "@patchy/core";
+import { Deployment, NodeCryptography, WhatsNew } from "@patchy/core";
 
 // Resolves `claims` as their viewer, and answers the statements the resolve sent.
 const resolve = Effect.fn("RequireSessionTest.resolve")(function* (claims: {
@@ -52,7 +52,11 @@ const createCompany = Effect.fn("RequireSessionTest.createCompany")(function* (h
   });
 });
 
-const layer = Layer.mergeAll(Session.layer, Companies.layer, Users.layer).pipe(
+const layer = Layer.mergeAll(
+  Session.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
+  Users.layer
+).pipe(
   Layer.provideMerge(Testing.layer()),
   Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(clerkEnv()))),
   Layer.provideMerge(NodeCryptography.layer)

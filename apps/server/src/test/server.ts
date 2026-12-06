@@ -6,6 +6,7 @@ import { Teams } from "@patchy/companies";
  * `it.layer` brings — reaches every fiber the server forks.
  */
 import { randomUUID } from "node:crypto";
+import { request } from "node:http";
 import { inject } from "vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -17,6 +18,7 @@ import * as Layer from "effect/Layer";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpServer from "effect/http/HttpServer";
 import { CURRENT_RELEASE, MANIFEST_VERSION } from "@patchy/api";
 import { ClientDocumentNetwork } from "@patchy/auth";
 import { ImapNetwork, ModelsSource } from "@patchy/integrations";
@@ -78,6 +80,46 @@ export const server = (
 /** One request to the server, as the socket sees it. */
 export const send = (request: HttpClientRequest.HttpClientRequest) =>
   Effect.flatMap(HttpClient.HttpClient, (client) => client.execute(request));
+
+/**
+ * One request whose target goes on the wire exactly as written, dot segments and all, which fetch
+ * and `HttpClient` would resolve first. `body`, when given, is sent as JSON.
+ */
+export const raw = (method: string, target: string, body?: unknown) =>
+  Effect.gen(function* () {
+    const { address } = yield* HttpServer.HttpServer;
+    if (address._tag === "UnixPathAddress") return yield* Effect.die("A TCP listener is expected.");
+    return yield* Effect.callback<{
+      readonly status: number;
+      readonly location: string | undefined;
+      readonly body: string;
+    }>((resume) => {
+      const sent = request(
+        {
+          host: "127.0.0.1",
+          port: address.port,
+          path: target,
+          method,
+          headers: body === undefined ? {} : { "content-type": "application/json" }
+        },
+        (response) => {
+          let text = "";
+          response.on("data", (chunk: Buffer) => (text += chunk.toString("utf8")));
+          response.on("end", () =>
+            resume(
+              Effect.succeed({
+                status: response.statusCode ?? 0,
+                location: response.headers.location,
+                body: text
+              })
+            )
+          );
+        }
+      );
+      sent.end(body === undefined ? undefined : JSON.stringify(body));
+      return Effect.sync(() => sent.destroy());
+    });
+  });
 
 /** The status and decoded JSON body, for a response the test compares whole. */
 export const answer = (response: HttpClientResponse.HttpClientResponse) =>

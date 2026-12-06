@@ -5,7 +5,7 @@ import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import * as Testing from "@patchy/sql/testing";
 import * as Companies from "./Companies.js";
 import * as Directory from "./Directory.js";
@@ -78,10 +78,12 @@ const hold = Effect.fn("hold")(function* <A, E>(change: Effect.Effect<A, E>) {
   yield* Deferred.await(ran);
   return Deferred.succeed(commit, undefined).pipe(Effect.andThen(Fiber.join(fiber)));
 });
-const services = Layer.mergeAll(Companies.layer, Users.layer, Directory.layer, Teams.layer).pipe(
-  Layer.provideMerge(Testing.layer()),
-  Layer.provideMerge(NodeCryptography.layer)
-);
+const services = Layer.mergeAll(
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
+  Users.layer,
+  Directory.layer,
+  Teams.layer
+).pipe(Layer.provideMerge(Testing.layer()), Layer.provideMerge(NodeCryptography.layer));
 it.layer(services)("Teams", (it) => {
   it.effect("deletes a team for good with its memberships, keeping its history", () =>
     Effect.gen(function* () {

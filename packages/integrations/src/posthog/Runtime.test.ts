@@ -146,7 +146,7 @@ const versionId = "ver_aaaaaaaaaaaaaaaaaaaaaaaa";
 const tier1 = Layer.mergeAll(
   Session.layer,
   WideEvents.layerNoop,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   Limits.layer,
   OperatingLimits.layer,

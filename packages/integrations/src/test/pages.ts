@@ -30,7 +30,7 @@ import type * as GithubSource from "../github/Source.js";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { Cryptography } from "@patchy/core";
 import * as SqlConnectionStore from "../SqlConnectionStore.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import * as PatchVisibilityTest from "./patchVisibility.js";
 import { Limits } from "@patchy/limits";
 import * as WideEvents from "@patchy/analytics/wide-events";
@@ -70,7 +70,7 @@ export const services = (
 ) =>
   Layer.mergeAll(
     Session.layer,
-    Companies.layer,
+    Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
     Users.layer,
     HttpServer.layerServices,
     SqlConnectionStore.layer,

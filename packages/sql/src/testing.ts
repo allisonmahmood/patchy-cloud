@@ -62,11 +62,23 @@ export const templateUrl = Effect.suspend(() =>
   Effect.acquireRelease(createDatabase(inject("postgres").templateDatabase), dropDatabase)
 ).pipe(Effect.map((database) => database.url));
 
-/** An empty database migrated by `migrations`, reserved for the migrator's own tests. */
-export const emptyLayer = (migrations: Migrations) =>
+/**
+ * An empty database migrated by `migrations`, for the migrator's own tests and for a new instance's
+ * first run, which the seeded template's company would have set up already. `settings` are set on
+ * the database before anything connects, as an operator may change its defaults, such as
+ * `default_transaction_isolation`.
+ */
+export const emptyLayer = (
+  migrations: Migrations,
+  settings: Readonly<Record<string, string>> = {}
+) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const database = yield* Effect.acquireRelease(createDatabase(), dropDatabase);
+      for (const [name, value] of Object.entries(settings))
+        yield* admin(
+          `ALTER DATABASE "${database.name}" SET ${name} = '${value.replaceAll("'", "''")}'`
+        );
       return Layer.effectDiscard(migrate(migrations)).pipe(
         Layer.provideMerge(layerFromUrl(Redacted.make(database.url)))
       );

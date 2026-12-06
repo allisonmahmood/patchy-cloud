@@ -54,8 +54,12 @@ export interface JoinPage {
   readonly redirect?: string;
 }
 
-/** Server-side suggestion, for the first render and for a refused handle: plain forms run no client code. */
-const suggestedHandle = (name: string) =>
+/**
+ * A handle from a company's name, which may still break a rule: the create form's first render
+ * and a refused handle's fix suggest it, as plain forms run no client code, and first-run setup
+ * derives its company's handle from it.
+ */
+export const suggestedHandle = (name: string) =>
   name
     .toLowerCase()
     .normalize("NFKD")
@@ -249,7 +253,10 @@ const render = Effect.fn("Join.render")(function* (
 /**
  * Auth supplies verified claims and membership; Companies owns the page and its transactions.
  * `suggestedName` replaces the "<name>'s company" the create form otherwise starts with, such as
- * the name a beta link was made for; the person can still change it.
+ * the name a beta link was made for; the person can still change it. Where the instance holds one
+ * company (`Companies.holdsManyCompanies`), it starts and joins none: its people come with their user
+ * from first-run setup and its invites, so someone signed in without one is told to ask an admin
+ * of that company for an invite link.
  */
 export const handle = Effect.fn("Join.handle")(function* (
   claims: Claims,
@@ -258,6 +265,7 @@ export const handle = Effect.fn("Join.handle")(function* (
   suggestedName?: string
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
+  const companies = yield* Companies.Companies;
   if (membership) {
     const title = `You are in ${membership.company.name}`;
     return {
@@ -275,6 +283,20 @@ export const handle = Effect.fn("Join.handle")(function* (
       ...(request.method !== "POST" ? { redirect: door.returnTo ?? "/settings/people" } : {})
     } satisfies JoinPage;
   }
+  if (!companies.holdsManyCompanies) {
+    // Before first-run setup the gate sends this page to `/setup`, so the company is there.
+    const company = (yield* companies.first)?.name ?? "this Patchy";
+    const title = "You need an invite link";
+    return {
+      title,
+      ...doorPage({
+        title,
+        body: `<p>Ask an admin of ${escapeHtml(company)} for one.</p>`,
+        foot: door.foot
+      }),
+      status: 403
+    } satisfies JoinPage;
+  }
   if (request.method !== "POST")
     return yield* render(
       claims,
@@ -287,7 +309,6 @@ export const handle = Effect.fn("Join.handle")(function* (
     new URLSearchParams(yield* request.text.pipe(capBody(MAX_FORM_BYTES)))
   );
   const entered = { name: (fields.name ?? "").trim(), handle: fields.handle ?? "" };
-  const companies = yield* Companies.Companies;
   const analytics = yield* Analytics.Analytics;
   return yield* Effect.gen(function* () {
     const form = yield* decodeForm({ ...fields, name: entered.name });
@@ -366,6 +387,8 @@ export const handle = Effect.fn("Join.handle")(function* (
         }),
       AlreadyInCompany: () =>
         render(claims, door, entered, { message: "Already in a company.", status: 409 }),
+      // Only where the instance holds one company, which never gets this far.
+      OneCompanyOnly: Effect.die,
       InviteUnavailable: () =>
         render(claims, door, entered, {
           message: "This invitation is no longer available.",

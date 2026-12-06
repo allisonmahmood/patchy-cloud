@@ -18,7 +18,7 @@ import * as DeviceLogins from "../src/DeviceLogins.js";
 import * as MachineTokens from "../src/MachineTokens.js";
 import * as Session from "../src/Session.js";
 import { liveClient } from "./fixtures.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const settings = inject("clerk");
 // Closed configuration: even an ambient CLERK_JWT_KEY cannot bypass JWKS.
@@ -35,7 +35,7 @@ const config = ConfigProvider.make((path) =>
 const services = Layer.mergeAll(
   HttpServer.layerServices,
   Session.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   Teams.layer,
   InviteMail.layer

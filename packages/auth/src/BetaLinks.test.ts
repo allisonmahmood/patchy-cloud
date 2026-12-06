@@ -11,7 +11,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { TestClock } from "effect/testing";
 import { Analytics } from "@patchy/analytics";
 import { Companies, InviteMail, Teams, Users } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { Limits } from "@patchy/limits";
 import * as Testing from "@patchy/sql/testing";
 import * as AgentConnections from "./AgentConnections.js";
@@ -108,7 +108,7 @@ const someoneWaits = Effect.gen(function* () {
 
 const services = Layer.mergeAll(
   Session.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   Teams.layer,
   InviteMail.layerRecording

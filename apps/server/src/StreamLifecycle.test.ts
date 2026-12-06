@@ -29,13 +29,14 @@ import {
 import { SubscriptionReads } from "@patchy/primitives";
 import * as Fixtures from "../../../packages/patches/src/test/fixtures.js";
 import * as MemberDirectory from "./MemberDirectory.js";
+import { Deployment } from "@patchy/core";
 
 const identity = Fixtures.identities.uploader;
 const dependencies = Layer.mergeAll(
   OperatingLimits.layer,
   Limits.layer,
   Session.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   MemberDirectory.layer.pipe(
     Layer.provideMerge(
       GuestGrants.layer.pipe(Layer.provideMerge(Layer.mergeAll(Patches.layer, Users.layer)))
