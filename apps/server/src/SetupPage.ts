@@ -22,7 +22,8 @@
  *   limit and window. The code is compared first: a right one always passes and spends nothing.
  * - Without the code or a live ticket, or with a wrong code, the page makes nothing and says where
  *   the link is. Once the company exists it says so and offers sign-in, and nothing makes
- *   another: `Companies.create` refuses under its lock, so two setups at once can't both make one.
+ *   another: `Companies.create` refuses under its lock, so two setups at once can't both make one,
+ *   and the one that waited, the same person's second tab included, is told setup is done.
  * - The email and password follow sign-in's rules (`PasswordSignIn.createAccount`), shown as the
  *   form's refusals. Nobody is recorded as accepting Patchy Cloud's terms (`Companies.termsApply`).
  */
@@ -373,8 +374,13 @@ export const make = Effect.gen(function* () {
       return form(entered, { field: "name", message: nameRefused, status: 422 });
     const password = Redacted.make(value("password"));
     // The account joins the transaction that may make the company, under its lock from the start.
+    // A setup that waited on the lock looks for the company first: once another made it, setup
+    // is done, even when it was the same person in another tab, whose account now exists too.
     const made = companies.withOneCompanyLock(
       Effect.gen(function* () {
+        const madeMeanwhile = yield* companies.first;
+        if (madeMeanwhile !== null)
+          return yield* new Companies.OneCompanyOnly({ companyId: madeMeanwhile.id });
         const { userId } = yield* passwords.createAccount({
           email: entered.email,
           name: entered.name,
@@ -429,7 +435,7 @@ export const make = Effect.gen(function* () {
           Effect.succeed(
             form(entered, { field: "password", message: refused.message, status: 422 })
           ),
-        // Another setup made the company first.
+        // Another setup made the company first: done, as `/setup` answers after setup.
         OneCompanyOnly: () =>
           Effect.map(companies.first, (company) => done(company?.name ?? entered.company, 409)),
         // The handle is one a company may have, and no company or person exists yet.

@@ -625,68 +625,75 @@ it.layer(
   );
 });
 
-it.layer(instance({}, { default_transaction_isolation: "repeatable read" }))(
-  "first-run setup on a Postgres whose transactions default to repeatable read",
-  (it) => {
-    it.effect("makes one company when two setups overlap, and tells the other it is set up", () =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const cookie = yield* ticket(yield* printedCode);
-        // Until this lets go nobody inserts a person, the last thing a setup writes, so neither
-        // setup can commit before the other's transaction has started.
-        const held = yield* Deferred.make<void>();
-        const release = yield* Deferred.make<void>();
-        const holder = yield* Effect.forkChild(
-          sql.withTransaction(
-            Effect.gen(function* () {
-              yield* sql`LOCK TABLE users IN SHARE MODE`;
-              yield* Deferred.succeed(held, undefined);
-              yield* Deferred.await(release);
-            })
-          )
-        );
-        yield* Deferred.await(held);
-        const setups = yield* Effect.forkChild(
-          Effect.all(
-            [
-              post("/setup", filled(), cookie),
-              post("/setup", filled({ company: "Other Co", email: "bo@example.com" }), cookie)
-            ],
-            { concurrency: "unbounded" }
-          )
-        );
-        // Both are inside their transactions, each waiting on a lock: the first to insert its
-        // person, the second for the companies table, or, without that lock, for the people too.
-        yield* sql<{ readonly waiting: number }>`
-          SELECT count(*)::int AS waiting FROM pg_locks
-          WHERE NOT granted AND relation IN ('users'::regclass, 'companies'::regclass)`.pipe(
-          Effect.repeat({
-            until: ([row]) => row?.waiting === 2,
-            schedule: Schedule.spaced("20 millis")
-          }),
-          Effect.timeout("10 seconds"),
-          TestClock.withLive
-        );
-        yield* Deferred.succeed(release, undefined);
-        yield* Fiber.join(holder);
-        const answers = yield* Fiber.join(setups);
-        assert.sameMembers(
-          answers.map((answer) => answer.status),
-          [303, 409]
-        );
-        const made = answers.find((answer) => answer.status === 303);
-        const other = answers.find((answer) => answer.status === 409);
-        const [company] = yield* sql<{ readonly name: string }>`SELECT name FROM companies`;
-        assert.include(other?.body, `${company?.name ?? ""} is set up`);
-        assert.strictEqual(made?.location, "/");
-        assert.deepStrictEqual(yield* counts, {
-          accounts: 1,
-          credentials: 1,
-          companies: 1,
-          users: 1,
-          terms: 0
-        });
+/**
+ * Two setups at once with one ticket, the second sending `second` over the form, each inside its
+ * transaction before either commits: one company is made, and the other is told it is set up.
+ */
+const overlapping = (second: Record<string, string>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const cookie = yield* ticket(yield* printedCode);
+    // Until this lets go nobody inserts a person, the last thing a setup writes, so neither
+    // setup can commit before the other's transaction has started.
+    const held = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const holder = yield* Effect.forkChild(
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`LOCK TABLE users IN SHARE MODE`;
+          yield* Deferred.succeed(held, undefined);
+          yield* Deferred.await(release);
+        })
+      )
+    );
+    yield* Deferred.await(held);
+    const setups = yield* Effect.forkChild(
+      Effect.all([post("/setup", filled(), cookie), post("/setup", filled(second), cookie)], {
+        concurrency: "unbounded"
       })
     );
-  }
-);
+    // Both are inside their transactions, each waiting on a lock: the first to insert its
+    // person, the second for the companies table, or, without that lock, for the people too.
+    yield* sql<{ readonly waiting: number }>`
+      SELECT count(*)::int AS waiting FROM pg_locks
+      WHERE NOT granted AND relation IN ('users'::regclass, 'companies'::regclass)`.pipe(
+      Effect.repeat({
+        until: ([row]) => row?.waiting === 2,
+        schedule: Schedule.spaced("20 millis")
+      }),
+      Effect.timeout("10 seconds"),
+      TestClock.withLive
+    );
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(holder);
+    const answers = yield* Fiber.join(setups);
+    assert.sameMembers(
+      answers.map((answer) => answer.status),
+      [303, 409]
+    );
+    const made = answers.find((answer) => answer.status === 303);
+    const other = answers.find((answer) => answer.status === 409);
+    const [company] = yield* sql<{ readonly name: string }>`SELECT name FROM companies`;
+    assert.include(other?.body, `${company?.name ?? ""} is set up`);
+    assert.strictEqual(made?.location, "/");
+    assert.deepStrictEqual(yield* counts, {
+      accounts: 1,
+      credentials: 1,
+      companies: 1,
+      users: 1,
+      terms: 0
+    });
+  });
+
+for (const [who, second] of [
+  ["two people", { company: "Other Co", email: "bo@example.com" }],
+  ["one person in two tabs", {}]
+] as const)
+  it.layer(instance({}, { default_transaction_isolation: "repeatable read" }))(
+    `first-run setup by ${who} at once, on a Postgres whose transactions default to repeatable read`,
+    (it) => {
+      it.effect("makes one company, and tells the other setup it is set up", () =>
+        overlapping(second)
+      );
+    }
+  );
