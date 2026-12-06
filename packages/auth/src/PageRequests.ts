@@ -8,10 +8,11 @@
  * only `same-origin` passes. They say nothing to a plain-HTTP address away from loopback, as they
  * send Fetch Metadata only to HTTPS and loopback. There, where the deployment allows it
  * (`Deployment.allowsPagesWithoutFetchMetadata`), a request without the header passes when it
- * names its principal (`X-Patchy-Principal`): no page on another origin can send that header
- * without a CORS preflight, which Patchy never grants on these routes. Anywhere else, Patchy Cloud
- * and the dev runner among them, a request without `Sec-Fetch-Site: same-origin` is refused,
- * principal or not.
+ * carries `X-Patchy-Principal`: no page on another origin can send that header without a CORS
+ * preflight, which Patchy never grants on these routes. The header is the mark, whatever it
+ * says; what it says is each route's own to check, as the runtime checks it against the viewer.
+ * Anywhere else, Patchy Cloud and the dev runner among them, a request without
+ * `Sec-Fetch-Site: same-origin` is refused, principal or not.
  */
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -41,6 +42,15 @@ const sameOriginOrPrincipal: Rule = {
 };
 
 /**
+ * Whether browsers treat `address` as this computer's own, and a page there as they treat one
+ * over HTTPS, Fetch Metadata included: `localhost`, a `.localhost` name, `[::1]`, and every
+ * `127.x` address. Wider than `Session.isLoopback`, which the door, OAuth and dev personas go by
+ * and which counts `127.0.0.1` alone. A URL's host is already in dotted form.
+ */
+export const isOwnComputer = (address: URL) =>
+  isLoopback(address) || /^127(?:\.\d{1,3}){3}$/.test(address.hostname);
+
+/**
  * The rule as decided at start, which each route reads once as it is built. Unless `layer`
  * decides otherwise, only `Sec-Fetch-Site: same-origin` passes.
  */
@@ -58,7 +68,9 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const { allowsPagesWithoutFetchMetadata } = yield* Deployment.Deployment;
     const address = yield* publicUrlConfig;
-    return allowsPagesWithoutFetchMetadata && address.protocol === "http:" && !isLoopback(address)
+    return allowsPagesWithoutFetchMetadata &&
+      address.protocol === "http:" &&
+      !isOwnComputer(address)
       ? sameOriginOrPrincipal
       : sameOriginOnly;
   })
