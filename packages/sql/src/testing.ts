@@ -62,7 +62,10 @@ export const templateUrl = Effect.suspend(() =>
   Effect.acquireRelease(createDatabase(inject("postgres").templateDatabase), dropDatabase)
 ).pipe(Effect.map((database) => database.url));
 
-/** An empty database migrated by `migrations`, reserved for the migrator's own tests. */
+/**
+ * An empty database migrated by `migrations`, for the migrator's own tests and for a new instance's
+ * first run, which the seeded template's company would have set up already.
+ */
 export const emptyLayer = (migrations: Migrations) =>
   Layer.unwrap(
     Effect.gen(function* () {

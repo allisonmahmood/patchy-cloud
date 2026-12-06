@@ -56,6 +56,7 @@ import {
   Looks,
   Teams,
   TeamsPage,
+  Terms,
   Users
 } from "@patchy/companies";
 import {
@@ -132,6 +133,7 @@ import { Artifact, FrontDoor, SdkApi } from "@patchy/sdk";
 import { migrate } from "@patchy/sql";
 import * as ApiGuard from "./ApiGuard.js";
 import * as DevelopmentInvocation from "./DevelopmentInvocation.js";
+import * as FirstRun from "./FirstRun.js";
 import * as FleetInvocation from "./FleetInvocation.js";
 import * as MemberDirectory from "./MemberDirectory.js";
 import * as Moved from "./Moved.js";
@@ -240,6 +242,20 @@ const whatsNewShown = Layer.effect(
   RequireSession.WhatsNewShown,
   Effect.map(Deployment.Deployment, (deployment) =>
     WhatsNew.shownBy(WhatsNew.releases, (need) => deployment[need])
+  )
+);
+
+/**
+ * What Companies, its pages and the terms prompt follow from the deployment, on every request:
+ * whether it holds many companies, and whether Patchy Cloud's terms apply, which they do where
+ * Patchy runs it.
+ */
+const companiesAndTerms = Layer.unwrap(
+  Effect.map(Deployment.Deployment, ({ holdsManyCompanies, runByPatchy }) =>
+    Layer.mergeAll(
+      Layer.succeed(Companies.ManyCompanies, holdsManyCompanies),
+      Layer.succeed(Terms.Applies, runByPatchy)
+    )
   )
 );
 
@@ -547,17 +563,20 @@ const api = Layer.mergeAll(HttpApiBuilder.layer(PatchyApi), ApiGuard.notFound).p
  * What every request passes through, outermost first: the request events'
  * edge, so an event names the method the client sent; the trusted-proxy walk,
  * so everything after it keys on the client's address rather than the proxy's;
- * the serving headers, so a refusal is covered as well as a page; the API
- * guard; then the moved pages' rewrite, which hands an old POST to the
- * router under its new URL. One global middleware rather than five, so
- * the order is written down instead of left to how layers build.
+ * the serving headers, so a refusal is covered as well as a page; first-run
+ * setup's gate, which before an instance's one company exists sends its pages
+ * to `/setup` and is nothing elsewhere; the API guard; then the moved pages'
+ * rewrite, which hands an old POST to the router under its new URL. One
+ * global middleware rather than six, so the order is written down instead of
+ * left to how layers build.
  */
 const middleware = HttpRouter.middleware(
   Effect.gen(function* () {
     const events = yield* RequestEvents.edge;
     const trustedProxies = yield* TrustedProxies.make;
+    const firstRun = yield* FirstRun.gate;
     const guard = yield* ApiGuard.make;
-    return (app) => events(trustedProxies(servingHeaders(guard(Moved.rewrite(app)))));
+    return (app) => events(trustedProxies(servingHeaders(firstRun(guard(Moved.rewrite(app))))));
   }),
   { global: true }
 );
@@ -644,6 +663,7 @@ export const layer = Layer.mergeAll(
       teamReach,
       tellPatchy,
       whatsNewShown,
+      companiesAndTerms,
       PortalPages.navigation
     ])
   ),

@@ -1,0 +1,458 @@
+/**
+ * First-run setup on a server built as the self-hosted entrypoint builds it, over a new database
+ * the server migrates itself, with the start-up line built after it as `launch.ts` builds it: the
+ * link and its kept code, what answers before setup, the code's refusals and limit, the one
+ * transaction, setup itself, and afterwards one company and no terms prompt or acceptance anywhere.
+ */
+import { assert, it } from "@effect/vitest";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as HttpServer from "effect/http/HttpServer";
+import * as SqlClient from "effect/sql/SqlClient";
+import { TestConsole } from "effect/testing";
+import { inject } from "vitest";
+import { MachineTokens } from "@patchy/auth";
+import { clientDocumentFixtures, layerClientDocumentNetwork } from "@patchy/auth/testing";
+import { InviteMail } from "@patchy/companies";
+import { Deployment, NodeCryptography } from "@patchy/core";
+import { ImapNetwork, ModelsSource } from "@patchy/integrations";
+import * as Testing from "@patchy/sql/testing";
+import { sha256 } from "../../../test/crypto.js";
+import { migrations } from "./migrations.js";
+import * as SelfHosted from "./SelfHosted.js";
+import * as Server from "./Server.js";
+import * as SetupPage from "./SetupPage.js";
+import { html, publishBody } from "./test/server.js";
+
+const PUBLIC = "http://patchy.example";
+const CLAUDE_CODE = clientDocumentFixtures.claudeCode;
+const password = "a password nobody logs";
+/** What a browser says when it loads a page in a tab, which is all the terms prompt answers. */
+const pageLoad = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+
+/**
+ * A new self-hosted instance: the whole server on a new database, its data directory, and the
+ * start-up line built once the server is, writing to the test's console with the server's logs
+ * and wide events. `settings` go over the instance's own.
+ */
+const instance = (settings: Record<string, string> = {}) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const storageDir = yield* fs.makeTempDirectoryScoped({ prefix: "patchy-server-" });
+      const dataDir = yield* fs.makeTempDirectoryScoped({ prefix: "patchy-data-" });
+      const server = Server.layer.pipe(
+        Layer.provide([
+          layerClientDocumentNetwork([CLAUDE_CODE]),
+          ImapNetwork.layer,
+          ModelsSource.refusing
+        ]),
+        Layer.provideMerge(Layer.merge(SetupPage.layer, InviteMail.layerFailing)),
+        Layer.provideMerge(Deployment.layerSelfHosted({ reachesPatchysTeam: false })),
+        Layer.provideMerge(NodeHttpServer.layerTest),
+        Layer.provideMerge(Testing.emptyLayer(migrations))
+      );
+      return SetupPage.link.pipe(
+        Layer.provideMerge(server),
+        Layer.provideMerge(TestConsole.layer),
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              PATCHY_DATA_DIR: dataDir,
+              PATCHY_STORAGE_DIR: storageDir,
+              PATCHY_PUBLIC_BASE_URL: PUBLIC,
+              PATCHY_SESSION_SECRET: "s".repeat(43),
+              PATCHY_COMPANY_DB_ADMIN_URL: inject("postgres").adminUrl,
+              PATCHY_COMPANY_DB_URL: inject("postgres").adminUrl,
+              PATCHY_CREDENTIAL_KEYS: `test:${Buffer.alloc(32, 1).toString("base64")}`,
+              ...settings
+            })
+          )
+        )
+      );
+    })
+  ).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCryptography.layer)));
+
+const send = (path: string, init: RequestInit = {}) =>
+  Effect.gen(function* () {
+    const { address } = yield* HttpServer.HttpServer;
+    if (address._tag === "UnixPathAddress") return assert.fail("Expected a TCP listener");
+    const response = yield* Effect.promise(() =>
+      fetch(`http://127.0.0.1:${address.port}${path}`, { redirect: "manual", ...init })
+    );
+    return {
+      status: response.status,
+      location: response.headers.get("location"),
+      retryAfter: response.headers.get("retry-after"),
+      cookie: (response.headers.getSetCookie()[0] ?? "").split(";")[0] ?? "",
+      body: yield* Effect.promise(() => response.text())
+    };
+  });
+const post = (path: string, form: Record<string, string>, cookie?: string) =>
+  send(path, {
+    method: "POST",
+    headers: {
+      origin: PUBLIC,
+      "content-type": "application/x-www-form-urlencoded",
+      ...(cookie === undefined ? {} : { cookie })
+    },
+    body: new URLSearchParams(form).toString()
+  });
+/** A page loaded in a tab by whoever holds `cookie`. */
+const load = (path: string, cookie: string) => send(path, { headers: { cookie, ...pageLoad } });
+
+/** Every line the server and the start-up line wrote, wide events and logs alike. */
+const lines = Effect.map(
+  Effect.all([
+    TestConsole.logLines,
+    TestConsole.infoLines,
+    TestConsole.warnLines,
+    TestConsole.errorLines,
+    TestConsole.debugLines
+  ]),
+  (all) => all.flat().map((line) => (typeof line === "string" ? line : JSON.stringify(line)))
+);
+
+/** The link the start-up lines printed, each of them. */
+const printedLinks = Effect.map(lines, (written) =>
+  written.flatMap((line) => /^Set up Patchy at (\S+)$/.exec(line)?.[1] ?? [])
+);
+
+/**
+ * The start-up line again, as the server starting over the same database and data directory
+ * builds it, not the instance's memoized one: what it wrote, to a console of its own.
+ */
+const restart = Effect.scoped(
+  Effect.andThen(Layer.build(Layer.fresh(SetupPage.link)), TestConsole.logLines)
+).pipe(Effect.provide(Layer.fresh(TestConsole.layer)));
+
+const codeFile = Effect.gen(function* () {
+  const path = yield* Path.Path;
+  return path.join(yield* SelfHosted.dataDir, "secrets", SelfHosted.kept.firstRunCode.file);
+});
+
+/** How many rows each table that setup writes holds. */
+const counts = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const [row] = yield* sql<{
+    readonly accounts: number;
+    readonly credentials: number;
+    readonly companies: number;
+    readonly users: number;
+    readonly terms: number;
+  }>`SELECT (SELECT count(*)::int FROM auth_users) AS accounts,
+      (SELECT count(*)::int FROM auth_accounts) AS credentials,
+      (SELECT count(*)::int FROM companies) AS companies,
+      (SELECT count(*)::int FROM users) AS users,
+      (SELECT count(*)::int FROM terms_acceptances) AS terms`;
+  return row;
+});
+const nothing = { accounts: 0, credentials: 0, companies: 0, users: 0, terms: 0 };
+
+/** The form for `code`, filled in, with `changes` over it. */
+const filled = (code: string, changes: Record<string, string> = {}) => ({
+  code,
+  company: "Acme Tools",
+  name: "Ada Lovelace",
+  email: "ada@example.com",
+  password,
+  ...changes
+});
+
+it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
+  it.effect("prints a link at start with a code it keeps, the same after a restart", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const [printed] = yield* printedLinks;
+      assert.isDefined(printed);
+      const url = new URL(printed);
+      assert.strictEqual(`${url.origin}${url.pathname}`, `${PUBLIC}/setup`);
+      const code = url.searchParams.get("code") ?? "";
+      assert.match(code, /^[A-Za-z0-9_-]{43}$/);
+      const file = yield* codeFile;
+      assert.strictEqual((yield* fs.readFileString(file)).trim(), code);
+      assert.strictEqual((yield* fs.stat(file)).mode & 0o777, 0o600);
+      // A restart prints the same link.
+      assert.deepStrictEqual(yield* restart, [`Set up Patchy at ${printed}`]);
+    })
+  );
+
+  it.effect(
+    "before setup answers health routes, setup and machines, and sends pages to setup",
+    () =>
+      Effect.gen(function* () {
+        for (const path of ["/healthz", "/healthz/deep", "/install.mjs", "/api/release"])
+          assert.strictEqual((yield* send(path)).status, 200, path);
+        const setup = yield* send("/setup");
+        assert.strictEqual(setup.status, 200);
+        assert.include(setup.body, "Setup needs its link");
+        assert.include(setup.body, "docker compose logs patchy");
+        for (const path of ["/", "/sign-in", "/llms.txt", "/settings/people", "/acme/notes/"]) {
+          const page = yield* send(path);
+          assert.deepStrictEqual([page.status, page.location], [303, "/setup"], path);
+        }
+        // Machines answer as they would with no account: the door and the token endpoint.
+        assert.notStrictEqual((yield* send("/mcp")).status, 303);
+        assert.strictEqual((yield* post("/oauth/token", {})).location, null);
+        // A form posted anyway finds no one to sign in.
+        const signIn = yield* post("/sign-in", { email: "ada@example.com", password });
+        assert.strictEqual(signIn.status, 401);
+      })
+  );
+
+  it.effect("makes nothing without the code or with a wrong one, and says to read the logs", () =>
+    Effect.gen(function* () {
+      const [printed = ""] = yield* printedLinks;
+      const code = new URL(printed).searchParams.get("code") ?? "";
+      const wrong = `${code.slice(0, -1)}${code.endsWith("A") ? "B" : "A"}`;
+      for (const answer of [
+        yield* send(`/setup?code=${wrong}`),
+        yield* post("/setup", filled(wrong)),
+        yield* post("/setup", filled(""))
+      ]) {
+        assert.strictEqual(answer.status, 403);
+        assert.include(answer.body, "Setup needs its link");
+        assert.notInclude(answer.body, 'name="password"');
+      }
+      assert.deepStrictEqual(yield* counts, nothing);
+      // The right code opens the form, which carries it.
+      const form = yield* send(`/setup?code=${code}`);
+      assert.strictEqual(form.status, 200);
+      assert.include(form.body, "Set up Patchy");
+      assert.include(form.body, `name="code" value="${code}"`);
+    })
+  );
+
+  it.effect("refuses what account rules refuse, keeping what was typed, and makes nothing", () =>
+    Effect.gen(function* () {
+      const [printed = ""] = yield* printedLinks;
+      const code = new URL(printed).searchParams.get("code") ?? "";
+      const refusals = [
+        [{ email: "ada@intranet" }, 422, "Enter a full email address, such as name@example.com."],
+        [{ password: "short" }, 422, "Use a password of 8 to 128 characters."],
+        [{ company: " " }, 422, "Enter a company name."],
+        [{ name: "" }, 422, "Enter your name."],
+        [{ company: "x".repeat(201) }, 422, "Use at most 200 characters."]
+      ] as const;
+      for (const [change, status, message] of refusals) {
+        const refused = yield* post("/setup", filled(code, change));
+        assert.strictEqual(refused.status, status, message);
+        assert.include(refused.body, message);
+        assert.include(refused.body, 'aria-invalid="true"');
+        assert.include(refused.body, `name="code" value="${code}"`);
+        assert.notInclude(refused.body, password);
+      }
+      assert.include(
+        (yield* post("/setup", filled(code, { password: "short" }))).body,
+        "ada@example.com"
+      );
+      assert.deepStrictEqual(yield* counts, nothing);
+    })
+  );
+
+  it.effect("leaves no account, company or person when it fails midway", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const fs = yield* FileSystem.FileSystem;
+      const [printed = ""] = yield* printedLinks;
+      const code = new URL(printed).searchParams.get("code") ?? "";
+      // The admin's row is the transaction's last write, after the account and the company.
+      yield* sql`CREATE FUNCTION refuse_user() RETURNS trigger LANGUAGE plpgsql
+        AS $$ BEGIN RAISE EXCEPTION 'the server stopped'; END $$`;
+      yield* sql`CREATE TRIGGER refuse_user BEFORE INSERT ON users
+        FOR EACH ROW EXECUTE FUNCTION refuse_user()`;
+      const failed = yield* post("/setup", filled(code));
+      yield* sql`DROP TRIGGER refuse_user ON users`;
+      yield* sql`DROP FUNCTION refuse_user()`;
+      assert.strictEqual(failed.status, 503);
+      assert.deepStrictEqual(yield* counts, nothing);
+      // Nothing was made, so the link still works.
+      assert.isTrue(yield* fs.exists(yield* codeFile));
+      assert.strictEqual((yield* send(`/setup?code=${code}`)).status, 200);
+    })
+  );
+
+  it.effect("makes one company and its admin, signs them in and lands on Home", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const fs = yield* FileSystem.FileSystem;
+      const [printed = ""] = yield* printedLinks;
+      const code = new URL(printed).searchParams.get("code") ?? "";
+      // Two at once: one makes the company, the other is told it is set up.
+      const answers = yield* Effect.all(
+        [
+          post("/setup", filled(code)),
+          post("/setup", filled(code, { company: "Other Co", email: "bo@example.com" }))
+        ],
+        { concurrency: "unbounded" }
+      );
+      const made = answers.find((answer) => answer.status === 303);
+      const other = answers.find((answer) => answer.status === 409);
+      assert.isDefined(made);
+      assert.isDefined(other);
+      assert.strictEqual(made.location, "/");
+      assert.match(other.body, /(Acme Tools|Other Co) is set up/);
+      const [company] = yield* sql<{ readonly name: string; readonly handle: string }>`
+        SELECT name, handle FROM companies`;
+      assert.isDefined(company);
+      const name = company.name;
+      assert.deepStrictEqual(yield* counts, {
+        accounts: 1,
+        credentials: 1,
+        companies: 1,
+        users: 1,
+        terms: 0
+      });
+      const [admin] = yield* sql<{ readonly role: string }>`SELECT role FROM users`;
+      assert.strictEqual(admin?.role, "admin");
+      assert.strictEqual(company.handle, name === "Acme Tools" ? "acme-tools" : "other-co");
+      assert.isFalse(yield* fs.exists(yield* codeFile));
+      const home = yield* load("/", made.cookie);
+      assert.strictEqual(home.status, 200);
+      assert.include(home.body, name);
+      assert.notInclude(home.body, "updated our terms");
+    })
+  );
+
+  it.effect("afterwards refuses setup, names the company and makes no other", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const [printed = ""] = yield* printedLinks;
+      const code = new URL(printed).searchParams.get("code") ?? "";
+      const [{ name = "", email = "" } = {}] = yield* sql<{
+        readonly name: string;
+        readonly email: string;
+      }>`SELECT c.name, u.email FROM companies c JOIN users u ON u.company_id = c.id`;
+      for (const answer of [
+        yield* send("/setup"),
+        yield* send(`/setup?code=${code}`),
+        yield* post("/setup", filled(code, { company: "Second Co", email: "cy@example.com" }))
+      ]) {
+        assert.include(answer.body, `${name} is set up`);
+        assert.include(answer.body, 'href="/sign-in"');
+      }
+      const signInPage = yield* send("/sign-in");
+      assert.strictEqual(signInPage.status, 200);
+      assert.include(signInPage.body, `<h1 class="page-heading">Sign in to ${name}</h1>`);
+      const signedIn = yield* post("/sign-in?return=%2F", { email, password });
+      assert.strictEqual(signedIn.status, 303);
+      const cookie = signedIn.cookie;
+      // Create-or-join offers nothing and makes nothing.
+      const join = yield* load("/join", cookie);
+      assert.strictEqual(join.status, 303);
+      const create = yield* post(
+        "/join",
+        { action: "create", name: "Third Co", handle: "third" },
+        cookie
+      );
+      assert.strictEqual(create.status, 409);
+      assert.notInclude(create.body, "Create company");
+      // People names the company, and has no guests.
+      const people = yield* load("/settings/people", cookie);
+      assert.strictEqual(people.status, 200);
+      assert.match(people.body, new RegExp(`<p class="ph-meta">${name}`));
+      assert.notInclude(people.body, "Guests");
+      assert.notInclude((yield* load("/settings/people?show=guests", cookie)).body, "Guests");
+      assert.strictEqual((yield* counts).companies, 1);
+    })
+  );
+
+  it.effect("shows no terms prompt on the portal, a patch, CLI confirmation or agent consent", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const [{ id = "", email = "" } = {}] = yield* sql<{
+        readonly id: string;
+        readonly email: string;
+      }>`SELECT id, email FROM users`;
+      yield* sql`UPDATE companies SET agent_access_on = true`;
+      const cookie = (yield* post("/sign-in?return=%2F", { email, password })).cookie;
+      const { token } = yield* (yield* MachineTokens.MachineTokens).mint({
+        userId: id,
+        name: "Ada's laptop"
+      });
+      const published = yield* send("/api/publish", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(publishBody({ html: html("Team notes") }))
+      });
+      assert.strictEqual(published.status, 201);
+      const patch = new URL((JSON.parse(published.body) as { address: string }).address).pathname;
+      const device = yield* send("/api/login/device", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ machineNameHint: "Ada's desktop" })
+      });
+      const { verificationUrl } = JSON.parse(device.body) as { verificationUrl: string };
+      const consent = `/oauth/authorize?${new URLSearchParams({
+        response_type: "code",
+        client_id: CLAUDE_CODE.url,
+        redirect_uri: "http://127.0.0.1:53682/callback",
+        code_challenge: Buffer.from(sha256("a verifier"), "hex").toString("base64url"),
+        code_challenge_method: "S256",
+        state: "state",
+        resource: `${PUBLIC}/mcp`,
+        scope: "patches"
+      })}`;
+      const verification = new URL(verificationUrl);
+      for (const path of ["/", patch, `${verification.pathname}${verification.search}`, consent]) {
+        const page = yield* load(path, cookie);
+        assert.strictEqual(page.status, 200, path);
+        assert.notInclude(page.body, "updated our terms", path);
+      }
+      // Nothing records an acceptance: the prompt's answer isn't there.
+      assert.strictEqual((yield* post("/auth/terms", { userId: id }, cookie)).status, 404);
+      assert.strictEqual((yield* counts).terms, 0);
+    })
+  );
+
+  it.effect(
+    "writes its code in the start-up line and nowhere else, and a start deletes a stray",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const [printed = ""] = yield* printedLinks;
+        const code = new URL(printed).searchParams.get("code") ?? "";
+        // Wide events are written after their response; the last setup's has arrived by now.
+        const written = yield* lines;
+        assert.isAbove(
+          written.filter((line) => line.includes('"route":"/setup"')).length,
+          5,
+          "setup's requests have their events"
+        );
+        assert.deepStrictEqual(
+          written.filter((line) => line.includes(code)),
+          [`Set up Patchy at ${printed}`]
+        );
+        // A code left by a crash between commit and delete goes at the next start, which prints none.
+        const file = yield* codeFile;
+        yield* fs.writeFileString(file, `${code}\n`);
+        assert.deepStrictEqual(yield* restart, []);
+        assert.isFalse(yield* fs.exists(file));
+      })
+  );
+});
+
+it.layer(
+  instance({ PATCHY_LIMITS_JSON: JSON.stringify({ "auth.signIn.failures.perAddress": 2 }) })
+)("first-run setup's limit", (it) => {
+  it.effect("counts wrong codes against the address, as sign-in counts wrong passwords", () =>
+    Effect.gen(function* () {
+      const [printed = ""] = yield* printedLinks;
+      const code = new URL(printed).searchParams.get("code") ?? "";
+      assert.strictEqual((yield* send(`/setup?code=${code}`)).status, 200);
+      for (const wrong of ["one", "two"])
+        assert.strictEqual((yield* send(`/setup?code=${wrong}`)).status, 403);
+      // Past the limit even the right code is refused, before it is checked.
+      const limited = yield* post("/setup", filled(code));
+      assert.strictEqual(limited.status, 429);
+      assert.include(limited.body, "Too many attempts. Try again in 15 minutes.");
+      assert.isNotNull(limited.retryAfter);
+      assert.deepStrictEqual(yield* counts, nothing);
+    })
+  );
+});
