@@ -20,7 +20,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { Deployment } from "@patchy/core";
 import { ImapNetwork } from "@patchy/integrations";
-import { launch, personasOrClerk } from "@patchy/server/launch";
+import { beforePostgres, launch, personasOrClerk } from "@patchy/server/launch";
 import { devModels } from "./devModels.js";
 import { directLoopback } from "./directLoopback.js";
 
@@ -42,7 +42,7 @@ const listed = (file: string) => (): ReadonlyArray<ImapNetwork.LoopbackServer> =
 
 launch({
   deployment: Deployment.layerDevelopment,
-  signIn: personasOrClerk,
+  signIn: beforePostgres(personasOrClerk),
   mail: Layer.unwrap(
     Effect.map(Config.option(Config.String("PATCHY_DEV_MAILBOXES")), (file) =>
       ImapNetwork.loopback(Option.isSome(file) ? listed(file.value) : () => [])

@@ -10,8 +10,9 @@
  *
  * What the deployment allows, who signs people in, where mailboxes are reached, and where model
  * calls go are the entrypoint's: `start.ts` brings Patchy Cloud's deployment, Clerk, production's
- * network and each model provider's address; `selfhost.ts` the self-hosted deployment with
- * production's networks, and settings and a database check of its own; `development.ts`
+ * network and each model provider's address; `selfhost.ts` the self-hosted deployment with its own
+ * email and password sign-in, production's networks, and settings and a database check of its
+ * own; `development.ts`
  * development's deployment with production's networks; and the dev runner's entrypoint
  * development's deployment, its loopback mailboxes and its fake provider. Nothing a host reads
  * chooses between them.
@@ -25,7 +26,9 @@ import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type * as Scope from "effect/Scope";
 import * as HttpServer from "effect/http/HttpServer";
+import type * as SqlClient from "effect/sql/SqlClient";
 import { ClientDocumentNetwork, DemoLink, DevPersonas, Session } from "@patchy/auth";
 import { InviteMail } from "@patchy/companies";
 import { PgCompanyDatabases } from "@patchy/company-database";
@@ -65,12 +68,30 @@ export const personasOrClerk = Layer.unwrap(
   )
 );
 
+/**
+ * Who signs people in, as an entrypoint brings it: run before Postgres, it checks its settings and
+ * answers with its layer, which the server builds on its own SQL client. The layer may bring pages
+ * of its own (`Session.Pages`).
+ */
+export type SignIn<G> = Effect.Effect<
+  Layer.Layer<
+    Server.SignIn,
+    G,
+    Cryptography.Cryptography | Deployment.Deployment | SqlClient.SqlClient
+  >,
+  G,
+  Cryptography.Cryptography | Deployment.Deployment | Scope.Scope
+>;
+
+/** A sign-in that needs no database, such as Clerk or the personas, built whole before Postgres. */
+export const beforePostgres = <G>(
+  layer: Layer.Layer<Server.SignIn, G, Cryptography.Cryptography | Deployment.Deployment>
+): SignIn<G> => Effect.map(Layer.build(layer), Layer.succeedContext);
+
 /** What an entrypoint brings to the server. Only the self-hosted one brings the optional parts. */
 export interface Entry<E, F, G, H = never, I = never> {
   readonly deployment: Layer.Layer<Deployment.Deployment>;
-  readonly signIn: Layer.Layer<Server.SignIn, G, Cryptography.Cryptography | Deployment.Deployment>;
-  /** The routes who signs people in serves, beside the app's own. */
-  readonly signInPages?: Server.SignInPages;
+  readonly signIn: SignIn<G>;
   readonly mail: Layer.Layer<Server.MailNetwork, E>;
   readonly models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>;
   /** A config provider over the environment's, for settings the entrypoint fills in itself. */
@@ -91,8 +112,12 @@ const httpServer = Layer.unwrap(
   )
 );
 
-const server = <E, F>(
-  signInPages: Server.SignInPages,
+const server = <E, F, G>(
+  signIn: Layer.Layer<
+    Server.SignIn,
+    G,
+    Cryptography.Cryptography | Deployment.Deployment | SqlClient.SqlClient
+  >,
   mail: Layer.Layer<Server.MailNetwork, E>,
   models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>
 ) =>
@@ -120,16 +145,19 @@ const server = <E, F>(
       yield* announce;
     })
   ).pipe(
-    Layer.provideMerge(Server.layerWith(signInPages)),
+    Layer.provideMerge(Server.layer),
+    // Who signs people in reads and writes through the server's own pool.
+    Layer.provide(signIn),
     Layer.provide([Sql.layer, ClientDocumentNetwork.layer, mail, models]),
     Layer.provide(httpServer)
   );
 
 /**
- * Fills in the entrypoint's settings, checks required settings and builds who signs people in
+ * Fills in the entrypoint's settings and checks required settings, who signs people in included,
  * before acquiring Postgres, so an unreachable database cannot hide a missing Clerk key (or
- * personas secret) or public origin behind a connection error. Then the entrypoint checks the
- * database, if it does, and the server runs until a signal.
+ * personas secret, or session secret) or public origin behind a connection error. Then the
+ * entrypoint checks the database, if it does, and the server runs until a signal, with who signs
+ * people in built on its SQL client.
  */
 export const launch = <E, F, G, H, I>(entry: Entry<E, F, G, H, I>) =>
   NodeRuntime.runMain(
@@ -146,16 +174,12 @@ export const launch = <E, F, G, H, I>(entry: Entry<E, F, G, H, I>) =>
       if ((yield* DevPersonas.enabled) && !(yield* Deployment.Deployment).allowsDevPersonas)
         return yield* new DevPersonas.DevPersonasOutsideDevelopment();
       yield* Session.servedUrl;
-      const signIn = yield* Layer.build(entry.signIn);
+      const signIn = yield* entry.signIn;
       // Where the deployment requires it, patch bytes go to Neon Object Storage, never to a disk
       // the next deploy discards.
       if ((yield* Deployment.Deployment).requiresObjectStorage) yield* S3ContentStore.config;
       if (entry.checkDatabase !== undefined) yield* entry.checkDatabase;
-      return yield* Layer.launch(
-        server(entry.signInPages ?? Layer.empty, entry.mail, entry.models).pipe(
-          Layer.provide(Layer.succeedContext(signIn))
-        )
-      );
+      return yield* Layer.launch(server(signIn, entry.mail, entry.models));
     }).pipe(
       Effect.scoped,
       // The one crypto layer, for sign-in, the server and signing a model provider's requests.
