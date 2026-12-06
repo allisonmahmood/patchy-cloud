@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { CURRENT_RELEASE, WIRE_VERSION } from "@patchy/api";
+import { WhatsNew } from "@patchy/core";
 import * as GrantedGuests from "./GrantedGuests.js";
 import * as LoadedVersions from "./LoadedVersions.js";
 
@@ -28,6 +29,7 @@ it.effect("rechecks current audience for owners and admins on an already loaded 
       whatsNewSeen: 0,
       singleKeyShortcuts: true,
       tellPatchy: true,
+      whatsNew: WhatsNew.everything,
       role: "admin" as const
     };
     let eligible = true;

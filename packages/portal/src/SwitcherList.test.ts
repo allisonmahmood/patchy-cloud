@@ -35,7 +35,7 @@ const switcherList = Effect.fn("SwitcherListTest.switcherList")(function* (perso
 const listFor = (person: Person, handle: string) => ({
   viewer: { id: person.id, companyId: person.companyId, role: person.role },
   company: { handle, name: "Northwind" },
-  whatsNewUnseen: WhatsNew.changesSince(0).length
+  whatsNewUnseen: WhatsNew.changesSince(WhatsNew.everything, 0).length
 });
 
 it.layer(socket)("the switcher's list", (it) => {

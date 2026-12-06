@@ -28,7 +28,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { Analytics, WideEventsPostHog } from "@patchy/analytics";
 import { PatchyApi } from "@patchy/api";
-import { Deployment } from "@patchy/core";
+import { Deployment, WhatsNew } from "@patchy/core";
 import {
   AgentConnections,
   AuthApi,
@@ -233,6 +233,14 @@ const ownedPatches = Layer.effect(
 const tellPatchy = Layer.effect(
   RequireSession.TellPatchy,
   Effect.map(Deployment.Deployment, ({ reachesPatchysTeam }) => reachesPatchysTeam)
+);
+
+/** What's new's pages, feed and dot show only the entries whose needs the deployment meets. */
+const whatsNewShown = Layer.effect(
+  RequireSession.WhatsNewShown,
+  Effect.map(Deployment.Deployment, (deployment) =>
+    WhatsNew.shownBy(WhatsNew.releases, (need) => deployment[need])
+  )
 );
 
 /** People's guests are Patches' grants, which Companies cannot depend on. */
@@ -627,7 +635,14 @@ const app = Layer.mergeAll(
  */
 export const layer = Layer.mergeAll(
   HttpRouter.serve(app, { disableLogger: true, disableListenLog: true }).pipe(
-    Layer.provide([ownedPatches, companyGuests, teamReach, tellPatchy, PortalPages.navigation])
+    Layer.provide([
+      ownedPatches,
+      companyGuests,
+      teamReach,
+      tellPatchy,
+      whatsNewShown,
+      PortalPages.navigation
+    ])
   ),
   sweeper,
   Layer.effectContext(
