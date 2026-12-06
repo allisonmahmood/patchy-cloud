@@ -604,8 +604,8 @@ export const superuserLine =
  * bounds the first attempt and every retry together, so an attempt that never answers (a connect
  * under `connect_timeout=0`, or a server that accepts and stays silent) ends there too. What
  * waiting can't fix fails at once: a URL the client can't use, a connection Postgres turns away,
- * its first query refused, a database that doesn't exist. It asks on a pool of its own, closed on every path before the
- * server opens its own.
+ * its first query refused, a database that doesn't exist. It asks on a pool of its own, closed on
+ * every path before the server opens its own.
  */
 export const checkDatabase = Effect.gen(function* () {
   const url = yield* Config.Redacted("DATABASE_URL");
