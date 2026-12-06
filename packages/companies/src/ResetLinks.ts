@@ -12,11 +12,13 @@
  *   stops working; using it, revoking it or deactivating the person deletes the row.
  * - An admin makes one for anyone active in the company but themselves: they change their own
  *   password with their current one. A deactivated person gets none, since no link may sign them
- *   in, and their reactivation revives none. The form carries the expiry of the link its row
+ *   in, and their reactivation revives none. Make's form carries the expiry of the link its row
  *   showed, or none, and a link made since is never replaced by it: a repeat of the form, such as
- *   a reload of the page showing the link, makes no other and leaves that one working.
+ *   a reload of the page showing the link, makes no other and leaves that one working. Revoke's
+ *   carries it too, and ends only that link.
  * - Making and revoking are checked under the admin's company lock and the person's row lock,
- *   which deactivation takes too.
+ *   which deactivation and `reset-password` take too, and read the person's link in a statement
+ *   of its own once that lock is held, so they see a link made by whoever held it before.
  * - Using one is the reset page's, in the server (`ResetPage.ts`), which opens a link by its token
  *   (`open`), shows its form from a read that takes no lock (`pending`), and sets the password
  *   under the person's row lock (`lockPending`), deleting the link (`consume`) in the same
@@ -112,6 +114,16 @@ export interface Made {
 export type Created =
   ({ readonly repeated: false } & Made) | { readonly repeated: true; readonly person: Person };
 
+/**
+ * Revoke reset link's answer: the link its row showed ended, `revoked` while it still worked, or
+ * nothing ended: `none` when no working link is out, `newer` when one was made since the row was
+ * drawn, which keeps working.
+ */
+export interface Revoked {
+  readonly person: Person;
+  readonly outcome: "revoked" | "none" | "newer";
+}
+
 /** A person's reset link a token opens, with what its page shows and the hash it has now. */
 export interface Opened {
   readonly userId: string;
@@ -126,9 +138,7 @@ class PersonRow extends Schema.Class<PersonRow>("ResetLinks.PersonRow")({
   id: Schema.String,
   name: Schema.String,
   email: Schema.String,
-  deactivated: Schema.Boolean,
-  /** When the person's stored link stops working, ended or not, or null without one. */
-  expiresAt: Schema.NullOr(Schema.Date)
+  deactivated: Schema.Boolean
 }) {}
 
 class OpenedRow extends Schema.Class<OpenedRow>("ResetLinks.OpenedRow")({
@@ -137,6 +147,10 @@ class OpenedRow extends Schema.Class<OpenedRow>("ResetLinks.OpenedRow")({
   email: Schema.String,
   company: Schema.String,
   linkHash: Schema.String,
+  expiresAt: Schema.Date
+}) {}
+
+class ExpiryRow extends Schema.Class<ExpiryRow>("ResetLinks.ExpiryRow")({
   expiresAt: Schema.Date
 }) {}
 
@@ -176,17 +190,15 @@ export class ResetLinks extends Context.Service<
       email: string
     ) => Effect.Effect<Made, ResetAccountNotFound | ResetDeactivated | SqlError>;
     /**
-     * Ends `userId`'s reset link, by the admin `actorId`, themselves included; `revoked` is false
-     * when they had none that still worked.
+     * Ends `userId`'s reset link, by the admin `actorId`, themselves included, when it is the one
+     * whose expiry, in epoch milliseconds, the form's row showed as `shown`.
      */
     readonly revoke: (input: {
       readonly companyId: string;
       readonly actorId: string;
       readonly userId: string;
-    }) => Effect.Effect<
-      { readonly person: Person; readonly revoked: boolean },
-      Users.RoleForbidden | Users.UserNotFound | SqlError
-    >;
+      readonly shown: number;
+    }) => Effect.Effect<Revoked, Users.RoleForbidden | Users.UserNotFound | SqlError>;
     /** The working reset link whose token is `token`, if there is one. */
     readonly open: (token: string) => Effect.Effect<Option.Option<Opened>, SqlError>;
     /** `userId`'s working reset link, read without a lock. */
@@ -210,10 +222,9 @@ export const make = Effect.gen(function* () {
   const base = yield* Config.String("PATCHY_PUBLIC_BASE_URL");
   const dieOnSchemaError = { SchemaError: Effect.die } as const;
 
-  /** A person, locked until the transaction ends, with their stored link. */
+  /** A person, locked until the transaction ends. */
   const person = (where: Statement.Fragment) => sql`
-    SELECT u.id, u.name, u.email, u.deactivated_at IS NOT NULL AS deactivated,
-      (SELECT r.expires_at FROM reset_links r WHERE r.user_id = u.id) AS "expiresAt"
+    SELECT u.id, u.name, u.email, u.deactivated_at IS NOT NULL AS deactivated
     FROM users u WHERE ${where} FOR UPDATE OF u`;
   const lockedInCompany = SqlSchema.findOneOption({
     Request: Schema.Struct({ companyId: Schema.String, userId: Schema.String }),
@@ -225,6 +236,12 @@ export const make = Effect.gen(function* () {
     Request: Schema.String,
     Result: PersonRow,
     execute: (email) => person(sql`u.email = ${email}`)
+  });
+  const storedFor = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: ExpiryRow,
+    execute: (userId) =>
+      sql`SELECT expires_at AS "expiresAt" FROM reset_links WHERE user_id = ${userId}`
   });
   const stored = SqlSchema.findAll({
     Request: Schema.String,
@@ -258,13 +275,23 @@ export const make = Effect.gen(function* () {
   const personOf = (row: PersonRow): Person => ({ id: row.id, name: row.name, email: row.email });
 
   /**
-   * A new token for the person in `row`, locked by the caller, its hash replacing any earlier
-   * link's: always later than the expiry it replaces, so a repeat finds it moved even when it
-   * comes within the same millisecond.
+   * When the stored link of `row`'s person, locked by the caller, stops working, in epoch
+   * milliseconds, ended or not, or null without one. It is read by a statement of its own once
+   * the lock is held: the statement that waited for the lock reads what was stored before it
+   * started, not a link made by whoever held the lock meanwhile.
    */
-  const attach = Effect.fnUntraced(function* (row: PersonRow) {
+  const storedExpiry = Effect.fnUntraced(function* (row: PersonRow) {
+    const found = yield* storedFor(row.id).pipe(Effect.catchTags(dieOnSchemaError));
+    return Option.isSome(found) ? found.value.expiresAt.getTime() : null;
+  });
+
+  /**
+   * A new token for the person in `row`, locked by the caller, its hash replacing any earlier
+   * link's, whose expiry is `earlier`: always later than that, so a repeat finds it moved even
+   * when it comes within the same millisecond.
+   */
+  const attach = Effect.fnUntraced(function* (row: PersonRow, earlier: number | null) {
     const now = yield* Clock.currentTimeMillis;
-    const earlier = row.expiresAt?.getTime();
     const expiresAt = Math.max(now + LIFETIME_MS, (earlier ?? 0) + 1);
     const token = yield* cryptography.token();
     yield* sql`INSERT INTO reset_links (user_id, token_hash, expires_at)
@@ -275,7 +302,7 @@ export const make = Effect.gen(function* () {
       person: personOf(row),
       expiresAt: DateTime.toDateUtc(DateTime.makeUnsafe(expiresAt)),
       link: Redacted.make(new URL(`${path}?token=${token}`, base).href),
-      replaced: earlier !== undefined && earlier > now
+      replaced: earlier !== null && earlier > now
     } satisfies Made;
   });
 
@@ -311,10 +338,10 @@ export const make = Effect.gen(function* () {
           const row = yield* lockForAdmin(input);
           if (row.deactivated) return yield* new ResetDeactivated({ email: row.email });
           // A link made since the row was drawn is one somebody may already have handed over.
-          const stored = row.expiresAt?.getTime() ?? null;
+          const stored = yield* storedExpiry(row);
           if (stored !== null && stored !== input.shown)
             return { repeated: true, person: personOf(row) } satisfies Created;
-          return { repeated: false, ...(yield* attach(row)) } satisfies Created;
+          return { repeated: false, ...(yield* attach(row, stored)) } satisfies Created;
         })
       )
   );
@@ -326,22 +353,29 @@ export const make = Effect.gen(function* () {
         const row = yield* lockedByEmail(normalized).pipe(Effect.catchTags(dieOnSchemaError));
         if (Option.isNone(row)) return yield* new ResetAccountNotFound({ email: normalized });
         if (row.value.deactivated) return yield* new ResetDeactivated({ email: row.value.email });
-        return yield* attach(row.value);
+        return yield* attach(row.value, yield* storedExpiry(row.value));
       })
     )
   );
 
   const revoke = Effect.fn("ResetLinks.revoke")(
-    (input: { readonly companyId: string; readonly actorId: string; readonly userId: string }) =>
+    (input: {
+      readonly companyId: string;
+      readonly actorId: string;
+      readonly userId: string;
+      readonly shown: number;
+    }) =>
       sql.withTransaction(
         Effect.gen(function* () {
           const row = yield* lockForAdmin(input);
+          const stored = yield* storedExpiry(row);
           const now = yield* Clock.currentTimeMillis;
+          const working = stored !== null && stored > now;
+          // A link made since the row was drawn is one somebody may already have handed over.
+          if (stored !== input.shown)
+            return { person: personOf(row), outcome: working ? "newer" : "none" } satisfies Revoked;
           yield* sql`DELETE FROM reset_links WHERE user_id = ${row.id}`;
-          return {
-            person: personOf(row),
-            revoked: row.expiresAt !== null && row.expiresAt.getTime() > now
-          };
+          return { person: personOf(row), outcome: working ? "revoked" : "none" } satisfies Revoked;
         })
       )
   );

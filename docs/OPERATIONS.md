@@ -2474,7 +2474,9 @@ UTC, and the menu's **Revoke reset link** ends it. Making another ends the earli
 one, and the dialog says so. The form carries the expiry of the link its row was
 drawn with, or none, so a repeat of it, such as a reload of the page showing the
 link, makes no other and leaves that one working, as does a form drawn before
-another admin made one.
+another admin or the [command](#a-locked-out-sole-admin) made one. **Revoke reset
+link** carries the expiry too, and ends only the link its row showed: one made since
+keeps working, and the receipt says a new one was made.
 
 ```text
 http://127.0.0.1:8470/reset?token=…
@@ -2488,8 +2490,8 @@ set a new password without it. Their own row still revokes a link the
 [command](#a-locked-out-sole-admin) made for them. A deactivated person gets none:
 deactivation deletes their link, as it deletes their sessions, and reactivation
 revives neither. Making and revoking are checked under the admin's company lock and
-the person's row lock, which deactivation takes too
-(`packages/companies/src/ResetLinks.ts`).
+the person's row lock, which deactivation and the command take too, and read the
+person's link once that lock is held (`packages/companies/src/ResetLinks.ts`).
 
 Opening the link exchanges its token as an invite link's is: `/reset` sets a ticket
 cookie and answers 303 to `/reset` with no query. The ticket is `HttpOnly`,
