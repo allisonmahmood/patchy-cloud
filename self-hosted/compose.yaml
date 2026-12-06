@@ -8,8 +8,9 @@
 # with a proxy of your own, set PATCHY_PUBLIC_BASE_URL to the address people use, and set
 # PATCHY_TRUST_PROXY in .env to the proxy's address as Patchy sees it, comma-separated addresses or
 # CIDR blocks: for a proxy on this host, the gateway of the patchy_default network
-# (docker network inspect patchy_default). Without it every request seems to come from the proxy,
-# so twenty wrong passwords from anyone stop everyone signing in for 15 minutes.
+# (docker network inspect patchy_default). The proxy must add each caller's address to
+# X-Forwarded-For. Without the setting every request seems to come from the proxy, so twenty wrong
+# passwords from anyone stop everyone signing in for 15 minutes.
 name: patchy
 
 services:
