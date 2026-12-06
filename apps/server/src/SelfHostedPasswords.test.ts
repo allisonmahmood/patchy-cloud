@@ -1032,18 +1032,24 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
           "/sign-in"
         );
         assert.isDefined(yield* signIn("ada@example.com"));
-        // It makes none for an email no one has, or for a deactivated person, saying why.
+        // It makes none for an email no one has, for a deactivated person, or for an account
+        // with no password here, saying why.
         const [fay] = yield* sql<{ readonly companyId: string; readonly userId: string }>`
         SELECT company_id AS "companyId", id AS "userId" FROM users WHERE email = 'fay@example.com'`;
         yield* (yield* Users.make).deactivate(fay ?? assert.fail("No Fay"));
+        const ned = yield* person("ned@example.com", "Ned");
+        yield* sql`DELETE FROM auth_accounts WHERE user_id = (
+          SELECT clerk_user_id FROM users WHERE id = ${ned.id})`;
         for (const [email, why] of [
           ["nobody@example.com", "No one here has the email nobody@example.com."],
-          ["fay@example.com", "fay@example.com is deactivated. Reactivate them first."]
+          ["fay@example.com", "fay@example.com is deactivated. Reactivate them first."],
+          ["ned@example.com", "ned@example.com has no password here."]
         ] as const) {
           const exit = yield* Effect.exit(ResetPassword.run(email));
           assert.strictEqual(Exit.isFailure(exit) ? ResetPassword.stopped(exit.cause) : "", why);
         }
         assert.isUndefined(yield* resetRow(fay?.userId ?? ""));
+        assert.isUndefined(yield* resetRow(ned.id));
       }),
     timeout
   );

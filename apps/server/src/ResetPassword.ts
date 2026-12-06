@@ -2,9 +2,9 @@
  * `reset-password <email>`, for whoever runs a self-hosted instance whose only admin is locked out:
  * a reset link for the account with that email, printed once to the terminal that ran it, never to
  * the server's log. It is the same kind of link People's Make reset link makes, working once for
- * 24 hours and ending any earlier one, and it is made for anyone active, admins included. The
- * command reaches the instance's database at `DATABASE_URL` and writes the link for
- * `PATCHY_PUBLIC_BASE_URL`, as the server in the same container does. Its entry is
+ * 24 hours and ending any earlier one, and it is made for anyone active with a password here,
+ * admins included. The command reaches the instance's database at `DATABASE_URL` and writes the
+ * link for `PATCHY_PUBLIC_BASE_URL`, as the server in the same container does. Its entry is
  * `reset-password.ts`.
  */
 import * as Cause from "effect/Cause";
@@ -17,7 +17,11 @@ import { ResetLinks } from "@patchy/companies";
 import { dateLabel } from "@patchy/core";
 
 const isRefusal = Schema.is(
-  Schema.Union([ResetLinks.ResetAccountNotFound, ResetLinks.ResetDeactivated])
+  Schema.Union([
+    ResetLinks.ResetAccountNotFound,
+    ResetLinks.ResetDeactivated,
+    ResetLinks.ResetNoPassword
+  ])
 );
 
 /** Prints a new reset link for the account with `email`: who it is for and until when, then the link. */

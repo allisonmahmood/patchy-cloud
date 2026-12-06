@@ -81,6 +81,18 @@ export class ResetDeactivated extends Schema.TaggedError<ResetDeactivated>()("Re
   }
 }
 
+/**
+ * The person `reset-password` was given has no password here to reset: their account signs in
+ * some other way, as a person seeded for development or one Clerk holds does.
+ */
+export class ResetNoPassword extends Schema.TaggedError<ResetNoPassword>()("ResetNoPassword", {
+  email: Schema.String
+}) {
+  override get message() {
+    return `${this.email} has no password here.`;
+  }
+}
+
 /** No person on this instance has the email `reset-password` was given. */
 export class ResetAccountNotFound extends Schema.TaggedError<ResetAccountNotFound>()(
   "ResetAccountNotFound",
@@ -136,6 +148,8 @@ export interface Opened {
 
 class PersonRow extends Schema.Class<PersonRow>("ResetLinks.PersonRow")({
   id: Schema.String,
+  /** What the person's `users.clerk_user_id` holds: their account's id. */
+  accountId: Schema.String,
   name: Schema.String,
   email: Schema.String,
   deactivated: Schema.Boolean
@@ -184,11 +198,12 @@ export class ResetLinks extends Context.Service<
     >;
     /**
      * A new reset link for the person with this email, ending any earlier one: `reset-password`'s,
-     * run in the container by whoever runs the instance, for anyone active, admins included.
+     * run in the container by whoever runs the instance, for anyone active with a password here,
+     * admins included.
      */
     readonly createFor: (
       email: string
-    ) => Effect.Effect<Made, ResetAccountNotFound | ResetDeactivated | SqlError>;
+    ) => Effect.Effect<Made, ResetAccountNotFound | ResetDeactivated | ResetNoPassword | SqlError>;
     /**
      * Ends `userId`'s reset link, by the admin `actorId`, themselves included, when it is the one
      * whose expiry, in epoch milliseconds, the form's row showed as `shown`.
@@ -224,7 +239,8 @@ export const make = Effect.gen(function* () {
 
   /** A person, locked until the transaction ends. */
   const person = (where: Statement.Fragment) => sql`
-    SELECT u.id, u.name, u.email, u.deactivated_at IS NOT NULL AS deactivated
+    SELECT u.id, u.clerk_user_id AS "accountId", u.name, u.email,
+      u.deactivated_at IS NOT NULL AS deactivated
     FROM users u WHERE ${where} FOR UPDATE OF u`;
   const lockedInCompany = SqlSchema.findOneOption({
     Request: Schema.Struct({ companyId: Schema.String, userId: Schema.String }),
@@ -353,6 +369,11 @@ export const make = Effect.gen(function* () {
         const row = yield* lockedByEmail(normalized).pipe(Effect.catchTags(dieOnSchemaError));
         if (Option.isNone(row)) return yield* new ResetAccountNotFound({ email: normalized });
         if (row.value.deactivated) return yield* new ResetDeactivated({ email: row.value.email });
+        // Auth owns the passwords. An account without one has nothing a link could replace.
+        const password =
+          yield* sql`SELECT 1 FROM auth_accounts WHERE user_id = ${row.value.accountId}
+          AND provider_id = 'credential' AND password IS NOT NULL`;
+        if (password.length === 0) return yield* new ResetNoPassword({ email: row.value.email });
         return yield* attach(row.value, yield* storedExpiry(row.value));
       })
     )

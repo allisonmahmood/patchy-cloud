@@ -6,9 +6,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
+import * as SqlClient from "effect/sql/SqlClient";
 import { expect } from "vitest";
 import * as RecordingReceiver from "@patchy/analytics/testing";
 import { clerkEnv } from "@patchy/auth/testing";
+import * as Sql from "@patchy/sql";
 import * as Testing from "@patchy/sql/testing";
 
 const subprocessTimeout = 60_000;
@@ -192,7 +195,7 @@ it.effect(
 );
 
 it.effect(
-  "reset-password prints a reset link for an account once, and says why when it makes none",
+  "reset-password prints a reset link for an account with a password, and says why when it makes none",
   () =>
     Effect.gen(function* () {
       const databaseUrl = yield* Testing.templateUrl;
@@ -210,15 +213,27 @@ it.effect(
           encoding: "utf8",
           timeout: subprocessTimeout
         });
+      const refused = (email: string, why: string) => {
+        const answer = run(email);
+        expect(answer.status).toBe(1);
+        expect(answer.stdout).toBe("");
+        expect(answer.stderr).toBe(`${why}\n`);
+      };
+      refused("nobody@example.com", "No one here has the email nobody@example.com.");
+      // The seeded persona signs in without a password, so it has none to reset, until it has one.
+      refused("dev@patchy.local", "dev@patchy.local has no password here.");
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO auth_users (id, name, email)
+          VALUES ('user_dev', 'Patchy Dev', 'dev@patchy.local')`;
+        yield* sql`INSERT INTO auth_accounts (id, account_id, provider_id, user_id, password)
+          VALUES ('acc_dev', 'user_dev', 'credential', 'user_dev', 'a stored hash')`;
+      }).pipe(Effect.provide(Sql.layerFromUrl(Redacted.make(databaseUrl)), { local: true }));
       const made = run("dev@patchy.local");
       expect(made.status, made.stderr).toBe(0);
       expect(made.stdout).toMatch(
         /^Reset link for dev@patchy\.local, working once until \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC:\nhttp:\/\/patchy\.example:8470\/reset\?token=[A-Za-z0-9_-]{43}\n$/
       );
-      const refused = run("nobody@example.com");
-      expect(refused.status).toBe(1);
-      expect(refused.stdout).toBe("");
-      expect(refused.stderr).toBe("No one here has the email nobody@example.com.\n");
     }).pipe(Effect.scoped),
   75_000
 );
