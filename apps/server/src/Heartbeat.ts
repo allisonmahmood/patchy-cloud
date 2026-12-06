@@ -4,9 +4,12 @@
  * one `instance.heartbeat` event, through `Receiver.send`, under the instance's install id. Only
  * the self-hosted entrypoint runs it, and not while telemetry is off (`SelfHosted.telemetry`).
  *
- * The instance checks every hour, starting as it starts. A heartbeat is due when none was accepted
- * in the 24 hours before, by the time the last accepted one was kept on the data volume; so a
- * restart sends nothing new, and a heartbeat the receiver didn't accept goes again within the hour.
+ * The instance checks every hour, starting as it starts. A heartbeat belongs to a UTC day, and is
+ * due when none has been accepted for today, by the day last accepted, kept on the data volume; so
+ * a restart sends nothing new, and one the receiver didn't accept goes again within the hour. Every
+ * send of a day's heartbeat is the same event: its key is the day and its timestamp the day's start
+ * (`Receiver.Event`), so when one goes twice, because its answer was lost, the day couldn't be kept
+ * or two processes share the volume, the receiver keeps one. Nothing locks against that.
  */
 import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
@@ -26,7 +29,7 @@ const EVENT = "instance.heartbeat";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** The file in the data directory that holds when the receiver last accepted a heartbeat. */
+/** The file in the data directory that holds the UTC day the receiver last accepted a heartbeat for. */
 const SENT_FILE = "heartbeat-sent";
 
 /**
@@ -119,9 +122,9 @@ const gather = Effect.fn("Heartbeat.gather")(function* (now: number) {
 });
 
 /**
- * One check: when no heartbeat was accepted in the 24 hours before now, by the clock, gather one
- * and send it, and keep the time it was accepted. A kept time that doesn't parse, or one later
- * than now, as after the clock was set back, counts as none.
+ * One check: when no heartbeat has been accepted for today, the UTC day by the clock, gather one,
+ * send it as today's, and keep the day. A kept day other than today, as after the clock was set
+ * back, counts as none: today's heartbeat goes, and is the same event however often it does.
  */
 export const pass = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -129,21 +132,24 @@ export const pass = Effect.gen(function* () {
   const receiver = yield* Receiver.Receiver;
   const sentFile = path.join(yield* SelfHosted.dataDir, SENT_FILE);
   const now = yield* Clock.currentTimeMillis;
+  const today = DateTime.startOf(DateTime.makeUnsafe(now), "day");
+  const day = DateTime.formatIsoDateUtc(today);
   const last = yield* fs.readFileString(sentFile).pipe(
-    Effect.map((text) => Date.parse(text.trim())),
+    Effect.map((text) => text.trim()),
     Effect.catchIf(
       (error) => error.reason._tag === "NotFound",
-      () => Effect.succeed(Number.NaN)
+      () => Effect.succeed("")
     )
   );
-  if (now - last >= 0 && now - last < DAY_MS) return;
+  if (last === day) return;
   const heartbeat = yield* gather(now);
-  if (!(yield* receiver.send(EVENT, heartbeat))) return;
-  // Whole or not at all: a torn file would read as no heartbeat and send another.
+  if (!(yield* receiver.send({ event: EVENT, key: day, timestamp: today, fields: heartbeat })))
+    return;
+  yield* Console.log(`Patchy accepted the heartbeat for ${day}: ${encodeHeartbeat(heartbeat)}`);
+  // Whole or not at all: a torn file would read as no day and send the day's heartbeat again.
   const temporary = `${sentFile}.${now}`;
-  yield* fs.writeFileString(temporary, `${DateTime.formatIso(DateTime.makeUnsafe(now))}\n`);
+  yield* fs.writeFileString(temporary, `${day}\n`);
   yield* fs.rename(temporary, sentFile);
-  yield* Console.log(`Patchy accepted the daily heartbeat: ${encodeHeartbeat(heartbeat)}`);
 });
 
 /** Checks every hour, from start, unless telemetry is off. */

@@ -11,6 +11,7 @@ import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Cause from "effect/Cause";
 import * as Console from "effect/Console";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -215,7 +216,12 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
               PATCHY_RECEIVER_HOST: receiver.url
             },
             Effect.flatMap(Receiver.Receiver, (sender) =>
-              sender.send("instance.heartbeat", {})
+              sender.send({
+                event: "instance.heartbeat",
+                key: "2026-12-01",
+                timestamp: DateTime.makeUnsafe("2026-12-01T00:00:00Z"),
+                fields: {}
+              })
             ).pipe(Effect.provide(SelfHosted.receiver))
           );
           yield* start;

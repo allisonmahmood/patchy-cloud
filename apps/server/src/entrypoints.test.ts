@@ -171,7 +171,7 @@ it.effect(
             PATCHY_RECEIVER_KEY: "phc_test",
             PATCHY_RECEIVER_HOST: receiver.url
           },
-          /Patchy accepted the daily heartbeat/
+          /Patchy accepted the heartbeat for /
         )
       );
       expect(output).toContain(
