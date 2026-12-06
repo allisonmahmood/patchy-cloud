@@ -1,11 +1,13 @@
 import { assert, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import { TestClock } from "effect/testing";
@@ -94,7 +96,7 @@ const admin = Effect.fn(function* (email: string, handle: string) {
     name: "Acme",
     handle
   });
-  return { companyId: company.id, userId: user.id };
+  return { companyId: company.id, userId: user.id, accountId: userId };
 });
 
 /** An account that signs in with `password`, a member of `companyId` as `userId`; its id. */
@@ -435,6 +437,46 @@ it.layer(layer)("password sign-in", (it) => {
         address: "192.0.2.50"
       });
       assert.isAbove(cookies.length, 0);
+    })
+  );
+
+  it.effect("logs a failure inside better-auth as its error, without the row Postgres quotes", () =>
+    Effect.gen(function* () {
+      const passwords = yield* PasswordSignIn.PasswordSignIn;
+      const email = "refused-row@example.com";
+      const { accountId } = yield* admin(email, "acme-refused-row");
+      // Postgres refuses every new session, and quotes the row in its error: the session's
+      // token beside its account's id, which stands for the token the test never sees.
+      yield* Effect.acquireRelease(
+        ddl("ALTER TABLE auth_sessions ADD CONSTRAINT refuse_sessions CHECK (false) NOT VALID"),
+        () => Effect.orDie(ddl("ALTER TABLE auth_sessions DROP CONSTRAINT refuse_sessions"))
+      );
+      const logged: Array<{ readonly level: string; readonly cause: Cause.Cause<unknown> }> = [];
+      const failed = yield* passwords
+        .signIn({ email, password: Redacted.make(password), address: "192.0.2.40" })
+        .pipe(
+          Effect.flip,
+          Effect.provide(
+            Logger.layer([
+              Logger.make((log) => {
+                logged.push({ level: log.logLevel, cause: log.cause });
+              })
+            ])
+          )
+        );
+      assert.strictEqual(failed._tag, "PasswordSignInFailed");
+
+      const errors = logged.filter((log) => log.level === "Error");
+      assert.strictEqual(errors.length, 1);
+      const [{ cause }] = errors as [(typeof errors)[number]];
+      const error = Cause.squash(cause);
+      assert.instanceOf(error, PasswordSignIn.PasswordSignInFailed);
+      if (error instanceof PasswordSignIn.PasswordSignInFailed)
+        assert.strictEqual((error.cause as { readonly _tag?: string })._tag, "SqlError");
+      const written = `${Cause.pretty(cause)}\n${JSON.stringify(error)}`;
+      assert.include(written, "refuse_sessions");
+      assert.notInclude(written, accountId);
+      assert.notInclude(written, password);
     })
   );
 

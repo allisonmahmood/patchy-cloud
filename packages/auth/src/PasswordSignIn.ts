@@ -19,12 +19,15 @@
  *   made and where people sign in, so every account made is one that can sign in.
  * - A new session is settled under the person's row lock, the one deactivation takes: a
  *   deactivated person keeps none, whichever commits first.
+ * - better-auth's failures other than a wrong email or password are logged as Patchy's typed
+ *   errors, without the row values Postgres quotes in them, such as a session's token.
  * - The session secret signs the session cookie: `PATCHY_SESSION_SECRET`, which the self-hosted
  *   settings make and keep. Cookies are `HttpOnly`, `SameSite=Lax` and `Secure` on HTTPS only.
  */
 import { createAdapterFactory, type CleanedWhere } from "better-auth/adapters";
 import { isAPIError } from "better-auth/api";
 import { betterAuth } from "better-auth/minimal";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
@@ -150,6 +153,27 @@ const isEmail = Schema.is(
 );
 const normalized = (email: string) => email.trim().toLowerCase();
 
+/**
+ * Postgres's error fields that can quote values: `detail` holds a refused row or key, such as
+ * "Failing row contains (…)" with a session's token or an account's password hash, and `hint`,
+ * `where` and `internalQuery` can quote statements. Its message, code, table and constraint stay.
+ */
+const quoting = ["detail", "hint", "where", "internalQuery"] as const;
+
+/** Drops `quoting`'s fields along a failed query's chain of causes, in place. */
+const dropQuotedValues = (error: SqlError) =>
+  Effect.sync(() => {
+    const seen = new Set<unknown>();
+    const pending: Array<unknown> = [error];
+    while (pending.length > 0) {
+      const next = pending.pop();
+      if (typeof next !== "object" || next === null || seen.has(next)) continue;
+      seen.add(next);
+      for (const field of quoting) Reflect.deleteProperty(next, field);
+      pending.push(Reflect.get(next, "cause"), Reflect.get(next, "reason"));
+    }
+  });
+
 /** better-auth's fields as `0052_password_sign_in` names their columns. */
 const columns = {
   user: {
@@ -197,7 +221,8 @@ const likeEscaped = (value: string) => value.replace(/[\\%_]/g, (character) => `
  * better-auth's database: its calls as statements on Patchy's SQL client, run by `run` on fibers of
  * the layer's scope. The factory has already mapped models and fields to tables and columns, and
  * dates and booleans pass as they are. They run outside any caller's transaction, as better-auth
- * awaits each call itself; `createAccount` is the one write that joins one.
+ * awaits each call itself; `createAccount` is the one write that joins one. `run` drops the values
+ * a failed query quotes before better-auth sees it.
  */
 const adapter = (
   sql: SqlClient.SqlClient,
@@ -362,7 +387,9 @@ export const make = Effect.gen(function* () {
   const cryptography = yield* Cryptography.Cryptography;
   const limits = yield* Limits.Limits;
   const deployment = yield* DeploymentConfig.load;
-  const run = yield* FiberSet.makeRuntimePromise<never, unknown, SqlError>();
+  const runPromise = yield* FiberSet.makeRuntimePromise<never, unknown, SqlError>();
+  const run = <A>(effect: Effect.Effect<A, SqlError>) =>
+    runPromise(Effect.tapError(effect, dropQuotedValues));
   const auth = betterAuth({
     baseURL: publicUrl.origin,
     secret: Redacted.value(secret),
@@ -404,11 +431,11 @@ export const make = Effect.gen(function* () {
     const userId = yield* cryptography.internalId("auth_user");
     const made = yield* sql`INSERT INTO auth_users (id, name, email)
       VALUES (${userId}, ${account.name}, ${email})
-      ON CONFLICT (email) DO NOTHING RETURNING id`;
+      ON CONFLICT (email) DO NOTHING RETURNING id`.pipe(Effect.tapError(dropQuotedValues));
     if (made.length === 0) return yield* new AccountExists({ email });
     yield* sql`INSERT INTO auth_accounts (id, account_id, provider_id, user_id, password)
       VALUES (${yield* cryptography.internalId("auth_account")}, ${userId}, 'credential',
-        ${userId}, ${hash})`;
+        ${userId}, ${hash})`.pipe(Effect.tapError(dropQuotedValues));
     return { userId };
   });
 
@@ -496,7 +523,13 @@ export const make = Effect.gen(function* () {
     }
     return yield* check(email, attempt.password).pipe(
       Effect.tap(() => giveBack),
-      Effect.tapError((error) => (error._tag === "SignInRefused" ? Effect.void : giveBack))
+      Effect.tapError((error) => (error._tag === "SignInRefused" ? Effect.void : giveBack)),
+      // better-auth's own logger is off: what went wrong inside it is logged here.
+      Effect.tapError((error) =>
+        error._tag === "PasswordSignInFailed"
+          ? Effect.logError("Password sign-in failed.", Cause.fail(error))
+          : Effect.void
+      )
     );
   });
 
@@ -509,7 +542,11 @@ export const make = Effect.gen(function* () {
     const found = yield* Effect.tryPromise({
       try: () => auth.api.getSession({ headers: new Headers({ cookie }), returnHeaders: true }),
       catch: (cause) => new Session.SessionError({ operation: "authenticate", cause })
-    });
+    }).pipe(
+      Effect.tapError((error) =>
+        Effect.logError("Password session check failed.", Cause.fail(error))
+      )
+    );
     const cookies = found.headers.getSetCookie();
     if (found.response === null) return signedOut("password-session-missing", cookies);
     const { session, user } = found.response;
