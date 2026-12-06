@@ -14,9 +14,10 @@
  *   row lock against the expiry its form showed, so a repeat of the same form, such as a reload of
  *   the page showing the new link, makes no other and leaves that link working.
  * - Accepting is the invite page's, in the server (`InvitePage.ts`), which opens a link by its
- *   token (`open`) and accepts it under the invite's row lock (`pending`), inside the transaction
- *   that makes the account and the person. Expiry, revocation, use and replacement are all
- *   checked there, when the link is used.
+ *   token (`open`), shows its form from a read that takes no lock (`pending`), and accepts it
+ *   under the invite's row lock (`lockPending`), inside the transaction that makes the account
+ *   and the person. Expiry, revocation, use and replacement are all checked there, when the link
+ *   is used.
  */
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
@@ -109,12 +110,15 @@ export class InviteLinks extends Context.Service<
     ) => Effect.Effect<Renewed, Companies.InviteUnavailable | SqlError>;
     /** The pending, unexpired invite whose link carries `token`, if there is one. */
     readonly open: (token: string) => Effect.Effect<Option.Option<Opened>, SqlError>;
-    /**
-     * The pending, unexpired invite `inviteId`, while it has a link, locked until the caller's
-     * transaction ends, so accepting it, a New link and a revoke wait for each other; outside a
-     * transaction the lock ends with the read.
-     */
+    /** The pending, unexpired invite `inviteId`, while it has a link, read without a lock. */
     readonly pending: (inviteId: string) => Effect.Effect<Opened, InviteLinkUnavailable | SqlError>;
+    /**
+     * `pending`, locked until the caller's transaction ends, so accepting it, a New link and a
+     * revoke wait for each other. Only inside a transaction.
+     */
+    readonly lockPending: (
+      inviteId: string
+    ) => Effect.Effect<Opened, InviteLinkUnavailable | SqlError>;
   }
 >()("@patchy/companies/InviteLinks") {}
 
@@ -139,11 +143,16 @@ export const make = Effect.gen(function* () {
     Result: OpenedRow,
     execute: (hash) => opened(sql`i.link_token_hash = ${hash}`)
   });
+  const byId = (id: string) => opened(sql`i.id = ${id} AND i.link_token_hash IS NOT NULL`);
+  const findById = SqlSchema.findOneOption({
+    Request: Schema.String,
+    Result: OpenedRow,
+    execute: byId
+  });
   const lockedById = SqlSchema.findOneOption({
     Request: Schema.String,
     Result: OpenedRow,
-    execute: (id) =>
-      sql`${opened(sql`i.id = ${id} AND i.link_token_hash IS NOT NULL`)} FOR UPDATE OF i`
+    execute: (id) => sql`${byId(id)} FOR UPDATE OF i`
   });
   /** The row as `Opened`, while its invite hasn't expired. */
   const live = Effect.fnUntraced(function* (row: Option.Option<OpenedRow>) {
@@ -212,14 +221,20 @@ export const make = Effect.gen(function* () {
     return yield* live(row);
   });
 
-  const pending = Effect.fn("InviteLinks.pending")(function* (inviteId: string) {
-    const row = yield* lockedById(inviteId).pipe(Effect.catchTags(dieOnSchemaError));
+  /** The row's invite, while its link works. */
+  const working = Effect.fnUntraced(function* (row: Option.Option<OpenedRow>) {
     const found = yield* live(row);
     if (Option.isNone(found)) return yield* new InviteLinkUnavailable();
     return found.value;
   });
+  const pending = Effect.fn("InviteLinks.pending")(function* (inviteId: string) {
+    return yield* working(yield* findById(inviteId).pipe(Effect.catchTags(dieOnSchemaError)));
+  });
+  const lockPending = Effect.fn("InviteLinks.lockPending")(function* (inviteId: string) {
+    return yield* working(yield* lockedById(inviteId).pipe(Effect.catchTags(dieOnSchemaError)));
+  });
 
-  return InviteLinks.of({ create, renew, open, pending });
+  return InviteLinks.of({ create, renew, open, pending, lockPending });
 });
 
 export const layer = Layer.effect(InviteLinks, make);

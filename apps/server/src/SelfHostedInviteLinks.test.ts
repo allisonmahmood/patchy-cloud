@@ -331,6 +331,24 @@ it.layer(instance())("invite links on a self-hosted instance", (it) => {
     })
   );
 
+  it.effect("opens the join page while accepting holds the invite's lock", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { path } = yield* makeLink(yield* admin, "kit@example.com");
+      const invited = yield* ticket(path);
+      const { id } = yield* inviteRow("kit@example.com");
+      const page = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SELECT id FROM invites WHERE id = ${id} FOR UPDATE`;
+          return yield* send("/invite", { headers: { cookie: invited } }).pipe(
+            Effect.timeout("2 seconds")
+          );
+        })
+      );
+      assert.strictEqual(page.status, 200);
+    })
+  );
+
   it.effect("leaves no account or person, and the link working, when joining fails midway", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
