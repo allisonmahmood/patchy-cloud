@@ -441,18 +441,21 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
 it.layer(
   instance({ PATCHY_LIMITS_JSON: JSON.stringify({ "auth.signIn.failures.perAddress": 2 }) })
 )("first-run setup's limit", (it) => {
-  it.effect("counts wrong codes against the address, as sign-in counts wrong passwords", () =>
+  it.effect("counts only wrong codes against the address; the right one always passes", () =>
     Effect.gen(function* () {
       const [printed = ""] = yield* printedLinks;
       const code = new URL(printed).searchParams.get("code") ?? "";
-      assert.strictEqual((yield* send(`/setup?code=${code}`)).status, 200);
+      // The right code spends nothing: the address still has both its wrong guesses after it.
+      for (let opened = 0; opened < 3; opened++)
+        assert.strictEqual((yield* send(`/setup?code=${code}`)).status, 200);
       for (const wrong of ["one", "two"])
         assert.strictEqual((yield* send(`/setup?code=${wrong}`)).status, 403);
-      // Past the limit even the right code is refused, before it is checked.
-      const limited = yield* post("/setup", filled(code));
+      const limited = yield* send("/setup?code=three");
       assert.strictEqual(limited.status, 429);
       assert.include(limited.body, "Too many attempts. Try again in 15 minutes.");
       assert.isNotNull(limited.retryAfter);
+      // Past the limit, the right code still opens the form.
+      assert.strictEqual((yield* send(`/setup?code=${code}`)).status, 200);
       assert.deepStrictEqual(yield* counts, nothing);
     })
   );
