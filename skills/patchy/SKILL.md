@@ -362,7 +362,9 @@ words about the problem. Leave out keys, connection strings, rows, file contents
 other people's personal details and pasted logs. `contains_secret` names the
 field to rewrite. Text or `--why` of `-` reads stdin. After exit 3 the send may
 have been stored: check `patchy request list` or `patchy feedback list` before
-sending again. `withdraw <id>` deletes one.
+sending again. `withdraw <id>` deletes one. From a self-hosted Patchy,
+`reachedPatchysTeam: "unconfirmed"` means it is saved there but may not have
+reached Patchy's team: tell the person.
 
 ## Good fits
 

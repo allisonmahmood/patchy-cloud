@@ -2,10 +2,12 @@
  * What `patchy request` and `patchy feedback` print and check before sending: the documents agents
  * read under `--json`, the lines a person reads otherwise, and each text's bounds. A filed
  * request's document adds, to each match, the exact command that links to it, and `next`, which
- * says what is left to do. Pure: the commands in `commands.ts` call the instance and hand the
- * answers here.
+ * says what is left to do. A self-hosted instance's answers say whether Patchy's team was
+ * confirmed to have what it passed on (`reachedPatchysTeam`), and the lines say so. Pure: the
+ * commands in `commands.ts` call the instance and hand the answers here.
  */
 import {
+  type ReachedPatchysTeam,
   type RequestBrief,
   type RequestFiled,
   type RequestLinked,
@@ -13,7 +15,8 @@ import {
   SUBMISSION_TITLE_MAX,
   SUBMISSION_TITLE_MIN,
   type SubmissionKind,
-  type Submissions
+  type Submissions,
+  type Withdrawn
 } from "@patchy/api";
 
 /**
@@ -47,6 +50,9 @@ export const next = (similar: ReadonlyArray<RequestBrief>): string =>
 export const filedDocument = (filed: RequestFiled) => ({
   ok: true,
   id: filed.id,
+  ...(filed.reachedPatchysTeam === undefined
+    ? {}
+    : { reachedPatchysTeam: filed.reachedPatchysTeam }),
   similar: filed.similar.map((match): Match => ({
     ...match,
     link: `patchy request link ${shellWord(filed.id)} ${shellWord(match.id)}`
@@ -54,11 +60,36 @@ export const filedDocument = (filed: RequestFiled) => ({
   next: next(filed.similar)
 });
 
+/**
+ * A send's first line: sent to Patchy's team, or, when a self-hosted instance couldn't confirm
+ * that, saved there.
+ */
+export const sentLine = (
+  kind: SubmissionKind,
+  id: string,
+  reached: ReachedPatchysTeam | undefined
+) =>
+  reached === "unconfirmed"
+    ? `Saved ${kind} ${id} here. This Patchy couldn't confirm it reached Patchy's team.`
+    : `Sent ${kind} ${id} to Patchy's team.`;
+
+/** A withdrawal's line, with whether Patchy's team was told to drop it where an instance tells it. */
+export const withdrawnLine = (withdrawn: Withdrawn) => {
+  switch (withdrawn.reachedPatchysTeam) {
+    case undefined:
+      return `Withdrew ${withdrawn.id}: it is deleted.`;
+    case "confirmed":
+      return `Withdrew ${withdrawn.id}: it is deleted here, and Patchy's team has been told to drop it.`;
+    case "unconfirmed":
+      return `Withdrew ${withdrawn.id}: it is deleted here. This Patchy couldn't confirm Patchy's team was told to drop it.`;
+  }
+};
+
 const briefLine = (brief: RequestBrief) => `${brief.id}  ${brief.status}  ${brief.title}`;
 
 /** The id, then each match with its note and link command, then what is left. */
 export const filedLines = (document: ReturnType<typeof filedDocument>) => [
-  `Sent request ${document.id} to Patchy's team.`,
+  sentLine("request", document.id, document.reachedPatchysTeam),
   ...(document.similar.length === 0
     ? []
     : [
