@@ -50,3 +50,17 @@ it("gives the platform login its password last, each only through psql's prompt"
     )
   );
 });
+
+it("refuses, before any login has a password, a PATCHY_DB_PASSWORD that is the superuser's or holds a line break", () => {
+  const refusals = [
+    { POSTGRES_PASSWORD: "same-password", PATCHY_DB_PASSWORD: "same-password" },
+    { POSTGRES_PASSWORD: "superuser-password", PATCHY_DB_PASSWORD: "first-line\nsecond-line" }
+  ].map(passwords);
+  for (const run of refusals) {
+    expect(run.status).toBe(1);
+    expect(run.stdout).toBe("");
+  }
+  expect(refusals[0]?.stderr).toContain("PATCHY_DB_PASSWORD is the same as POSTGRES_PASSWORD");
+  expect(refusals[1]?.stderr).toContain("PATCHY_DB_PASSWORD holds a line break");
+  for (const run of refusals) expect(run.stderr).not.toMatch(/same-password|-line/);
+});
