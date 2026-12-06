@@ -2,7 +2,7 @@
  * The daily heartbeat. Nothing connects a self-hosted instance to Patchy, so once a day at most
  * it tells Patchy that it exists and roughly how much it is used, and nothing about who uses it:
  * one `instance.heartbeat` event, through `Receiver.send`, under the instance's install id. Only
- * the self-hosted entrypoint runs it, unless telemetry is off (`SelfHosted.telemetry`).
+ * the self-hosted entrypoint runs it, and not while telemetry is off (`SelfHosted.telemetry`).
  *
  * The instance checks every hour, starting as it starts. A heartbeat is due when none was accepted
  * in the 24 hours before, by the time the last accepted one was kept on the data volume; so a
@@ -22,12 +22,12 @@ import { CURRENT_RELEASE } from "@patchy/api";
 import * as SelfHosted from "./SelfHosted.js";
 import * as Server from "./Server.js";
 
-export const EVENT = "instance.heartbeat";
+const EVENT = "instance.heartbeat";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** The file in the data directory that holds when the receiver last accepted a heartbeat. */
-export const SENT_FILE = "heartbeat-sent";
+const SENT_FILE = "heartbeat-sent";
 
 /**
  * What a heartbeat carries, and nothing else. Counts are of the whole instance, which holds one
@@ -51,11 +51,10 @@ const Heartbeat = Schema.Struct({
     action: Schema.String
   })
 });
-export type Heartbeat = typeof Heartbeat.Type;
 const encodeHeartbeat = Schema.encodeSync(Schema.fromJsonString(Heartbeat));
 
 /** The order of magnitude a count falls in: `0`, `1-9`, `10-99` and so on, up to `1000000+`. */
-export const bucket = (count: number) => {
+const bucket = (count: number) => {
   if (count <= 0) return "0";
   const digits = Math.min(Math.floor(Math.log10(count)), 6);
   const floor = 10 ** digits;
@@ -78,7 +77,7 @@ const decodeCounts = Schema.decodeUnknownEffect(Counts);
  * aren't counted. The rollups have no index on their minute, so that one table is read whole,
  * once a day.
  */
-export const gather = Effect.fn("Heartbeat.gather")(function* (now: number) {
+const gather = Effect.fn("Heartbeat.gather")(function* (now: number) {
   const sql = yield* SqlClient.SqlClient;
   const since = DateTime.formatIso(DateTime.makeUnsafe(now - DAY_MS));
   const [row] = yield* sql`
@@ -116,7 +115,7 @@ export const gather = Effect.fn("Heartbeat.gather")(function* (now: number) {
       mutation: bucket(counts.invocations.mutation ?? 0),
       action: bucket(counts.invocations.action ?? 0)
     }
-  } satisfies Heartbeat;
+  } satisfies typeof Heartbeat.Type;
 });
 
 /**
