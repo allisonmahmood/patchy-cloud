@@ -103,14 +103,6 @@ export const open = Effect.fn("PersonalBrainCodex.open")(function* (binary: stri
     Stream.splitLines,
     Stream.runForEach((line) =>
       Effect.gen(function* () {
-        if (line.length > 4_000_000) {
-          for (const reply of pending.values())
-            yield* Deferred.fail(
-              reply,
-              new CodexImportError({ code: "history_response_too_large" })
-            );
-          return;
-        }
         const parsed = decodeFrame(line);
         if (Option.isNone(parsed)) return;
         const frame = parsed.value;

@@ -147,13 +147,15 @@ it("refuses unresolved manual suppression before reading history messages", asyn
 
 it("continues past a bounded window without reanalyzing existing or suppressed events", async () => {
   const f = await fixture();
-  const first = await runCli([...f.args, "--allow-history", "--max-events", "1"], { env: f.env });
+  const first = await runCli([...f.args, "--allow-history", "--max-events", "1"], {
+    env: { ...f.env, PATCHY_TEST_OMIT: "true" }
+  });
   const page = JSON.parse(first.stdout);
-  expect(page).toMatchObject({ created: 1, deferred: 1 });
+  expect(page).toMatchObject({ omitted: 1, created: 0, deferred: 1 });
   expect(page.next).toMatch(/^[a-f0-9]{64}$/);
   const second = await runCli(
     [...f.args, "--allow-history", "--max-events", "1", "--after-event", page.next],
-    { env: f.env }
+    { env: { ...f.env, PATCHY_TEST_OMIT: "true" } }
   );
   expect(second, second.stderr).toMatchObject({ status: 0, stderr: "" });
   expect(JSON.parse(second.stdout)).toMatchObject({ created: 1, deferred: 0, next: null });

@@ -27,7 +27,15 @@ if (process.argv[2] === "exec") {
   console.log(
     JSON.stringify({
       type: "item.completed",
-      item: { type: "agent_message", text: JSON.stringify({ lesson }) }
+      item: {
+        type: "agent_message",
+        text: JSON.stringify({
+          lesson:
+            process.env.PATCHY_TEST_OMIT === "true" && text.includes("keep triage rows visible")
+              ? null
+              : lesson
+        })
+      }
     })
   );
   process.exit(0);
