@@ -265,7 +265,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
           expect(yield* line(key)).toEqual([expect.stringContaining(off)]);
           expect(yield* line({ ...key, PATCHY_TELEMETRY: "full" })).toEqual([
             expect.stringMatching(
-              /^Telemetry is full: .* ids among them\. Set PATCHY_TELEMETRY=off/
+              /^Telemetry is full: .* business events, with the ids of people, .* Set PATCHY_TELEMETRY=off/
             )
           ]);
           for (const doNotTrack of ["1", "true"])
