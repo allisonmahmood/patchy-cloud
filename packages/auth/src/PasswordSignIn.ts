@@ -188,9 +188,12 @@ export const settings = Config.schema(SessionSecret, "PATCHY_SESSION_SECRET");
  */
 export const failureWindow = Duration.minutes(15);
 
-/** Where a signed-in person changes their own password, and where sign-in's Forgot password? opens. */
+/**
+ * Where a signed-in person changes their own password, and where sign-in's Forgot password? opens:
+ * one segment each, since two would be a company's patch address.
+ */
 const CHANGE_PATH = "/password";
-const FORGOT_PATH = "/sign-in/forgot";
+const FORGOT_PATH = "/forgot-password";
 
 /** A password's length in UTF-16 units, as better-auth counts it; better-auth is given the same. */
 const passwordLength = { minimum: 8, maximum: 128 } as const;
@@ -941,14 +944,17 @@ const page = (
     })}${linkButton("Forgot password?", FORGOT_PATH, { kind: "quiet", block: true })}`
   });
 
-/** Forgot password?: an instance sends no email, so an admin of `company` makes a reset link. */
+/**
+ * Forgot password?: an instance sends no email, so an admin of `company` makes a reset link, as
+ * its title says.
+ */
 const forgotPage = (company: string | undefined) =>
   doorResponse({
     title:
       company === undefined
         ? "Ask an admin for a reset link"
         : `Ask an admin of ${company} for a reset link`,
-    body: "<p>Admins make reset links from People.</p>",
+    body: "",
     actions: linkButton("Back to sign in", "/sign-in", { block: true })
   });
 
