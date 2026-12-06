@@ -94,6 +94,22 @@ describe("htmlPage app body", () => {
     );
   });
 
+  it("offers Change password in the account menu only where the instance holds the password", () => {
+    const menu = (shell: Partial<AppShell["viewer"]>) => {
+      const html = htmlPage({
+        title: "Home",
+        app: { viewer: { ...viewer, ...shell }, section: "home" },
+        body: ""
+      });
+      return html.slice(html.indexOf('id="account-menu"'), html.indexOf("/logout"));
+    };
+    expect(menu({})).not.toContain("Change password");
+    // After Your agents, before the shortcuts switch.
+    expect(menu({ changePasswordPath: "/password" })).toContain(
+      `Your agents</a><a class="menu-item" href="/password">${icon("lock")}Change password</a><form method="post" action="/api/me/shortcuts">`
+    );
+  });
+
   it("lists the viewer's pins under the places, in the order given, each with its way out", () => {
     const pinned = (shell: Partial<AppShell["viewer"]>) => {
       const html = htmlPage({
