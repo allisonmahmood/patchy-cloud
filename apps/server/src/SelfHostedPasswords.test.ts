@@ -640,8 +640,17 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         // The link keeps the token's hash and nothing else of it, for 24 hours.
         const row = yield* resetRow(bo.id);
         assert.strictEqual(row?.hash, sha256(token));
+        // The dialog stands at the list under it, where a reload in a browser running the page's
+        // script goes: People, with no dialog and no link.
+        assert.match(
+          answer.body,
+          /<section [^>]*data-dialog[^>]* data-address="\/settings\/people"/
+        );
         // People says one is out and until when, and the menu revokes it.
         const listed = yield* load("/settings/people", cookie);
+        assert.strictEqual(listed.status, 200);
+        assert.notInclude(listed.body, " data-dialog");
+        assert.notInclude(listed.body, "/reset?token=");
         assert.match(
           listed.body,
           /bo@example\.com · Reset link out until <time datetime="[^"]+">[^<]+ UTC<\/time>/

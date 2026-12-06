@@ -2477,9 +2477,10 @@ People, a person's menu has **Make reset link…**, which shows the link once, i
 dialog, selectable whole with a Copy button, as an invite link is. It works once,
 for 24 hours. While it works the person's row says "Reset link out until …", in
 UTC, and the menu's **Revoke reset link** ends it. Making another ends the earlier
-one, and the dialog says so. The form carries the expiry of the link its row was
-drawn with, or none, so a repeat of it, such as a reload of the page showing the
-link, makes no other and leaves that one working, as does a form drawn before
+one, and the dialog says so. A reload of the page showing the link loads People,
+with the link not shown again. The form carries the expiry of the link its row was
+drawn with, or none, so a repeat of it, such as a reload in a browser without
+script, makes no other and leaves that one working, as does a form drawn before
 another admin or the [command](#a-locked-out-sole-admin) made one. **Revoke reset
 link** carries the expiry too, and ends only the link its row showed: one made since
 keeps working, and the receipt says a new one was made.
