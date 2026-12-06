@@ -47,12 +47,28 @@ Host: bun dist/start.js (default, user bun, uid 1000). Exec: bun dist/exec.js.
 Fleet operations, such as a deploy's promote: bun dist/fleet.js.
 --target self-hosted builds a self-hosted instance's image instead: the same runtime with
 bun dist/selfhost.js as its command and its build revision in PATCHY_DEPLOYMENT_REVISION,
-never with the display font, and with patch files under the data directory it picks.`);
+never with the display font, and with patch files under the data directory it picks.
+PATCHY_RECEIVER_KEY, the project key of Patchy's analytics, and PATCHY_RECEIVER_HOST, its
+address (default https://us.i.posthog.com), go into a self-hosted image for its heartbeat;
+built without the key, it sends Patchy nothing. A hosted image never reads either.`);
   process.exit(0);
 }
 if (values.target !== "hosted" && values.target !== "self-hosted")
   throw new Error(`--target is hosted or self-hosted, not ${values.target}.`);
 const selfHosted = values.target === "self-hosted";
+// Where a self-hosted image's heartbeat goes (docs/OPERATIONS.md › The heartbeat): Patchy's
+// analytics, by the project key the image is built with, which the repository never holds.
+const receiver = selfHosted
+  ? { key: process.env.PATCHY_RECEIVER_KEY ?? "", host: process.env.PATCHY_RECEIVER_HOST ?? "" }
+  : { key: "", host: "" };
+if (receiver.key !== "" && !/^\S+$/.test(receiver.key))
+  throw new Error("PATCHY_RECEIVER_KEY must be one word, with no spaces.");
+if (receiver.host !== "" && receiver.key === "")
+  throw new Error(
+    "PATCHY_RECEIVER_HOST needs PATCHY_RECEIVER_KEY: an image without a key sends nothing."
+  );
+if (receiver.host !== "" && !/^https?:\/\/\S+$/.test(receiver.host))
+  throw new Error("PATCHY_RECEIVER_HOST must be an http or https URL.");
 if (process.platform !== "linux" || process.arch !== "x64") {
   throw new Error("The server image recipe requires Linux x64 (the ECS X86_64 target).");
 }
@@ -326,7 +342,10 @@ try {
         // build in /healthz/deep, as a Patchy Cloud host reports the one its task definition names.
         ...(selfHosted
           ? [`PATCHY_DEPLOYMENT_REVISION=${revision}`]
-          : ["PATCHY_STORAGE_DIR=/data/patches"])
+          : ["PATCHY_STORAGE_DIR=/data/patches"]),
+        // A self-hosted image's receiver, only when it was built with one.
+        ...(receiver.key === "" ? [] : [`PATCHY_RECEIVER_KEY=${receiver.key}`]),
+        ...(receiver.host === "" ? [] : [`PATCHY_RECEIVER_HOST=${receiver.host}`])
       ],
       ExposedPorts: { "3000/tcp": {} },
       Volumes: { "/data": {} },
@@ -374,6 +393,12 @@ try {
         2
       ) + "\n"
     );
+    if (selfHosted)
+      console.log(
+        receiver.key === ""
+          ? "Built without PATCHY_RECEIVER_KEY: the image sends Patchy no heartbeat."
+          : `The image sends its heartbeat to ${receiver.host || "https://us.i.posthog.com"}.`
+      );
     console.log(`Exported ${values.tag} (${imageDigest}) to ${output}`);
   }
 } finally {
