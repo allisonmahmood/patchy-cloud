@@ -300,9 +300,15 @@ export const make = Effect.gen(function* () {
     return Option.isSome(code) && (yield* same(ticket, yield* ticketFor(code.value, endsAt)));
   });
 
+  /**
+   * `Lax`, not `Strict`: a link opened from another site, such as a web log viewer, starts a
+   * cross-site navigation, and a browser withholds a `Strict` cookie on its redirect, so the form
+   * would never open. `Lax` still withholds the ticket from another site's POST, and the form's
+   * POST answers only from this origin besides (`RequireSession.sameOrigin`).
+   */
   const cookieOptions = {
     httpOnly: true,
-    sameSite: "strict",
+    sameSite: "lax",
     path: FirstRun.path,
     secure: new URL(session.publicBaseUrl).protocol === "https:"
   } as const;

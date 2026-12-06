@@ -2302,9 +2302,12 @@ time and deleted once setup commits; a start that finds the company deletes one 
 crash left between the commit and the delete (`apps/server/src/SetupPage.ts`).
 
 Opening the link exchanges the code at once: `/setup` sets a ticket cookie and
-answers 303 to `/setup` with no query. The ticket is `HttpOnly`, `SameSite=Strict`
+answers 303 to `/setup` with no query. The ticket is `HttpOnly`, `SameSite=Lax`
 and `Path=/setup`, `Secure` on an HTTPS origin, and lasts 30 minutes; it is made
-from the code, so it ends with it. The page, what it loads and the form's POST never
+from the code, so it ends with it. `Lax`, so a link opened from another site's
+page, such as a web log viewer, still reaches the form, where a browser would
+withhold a `Strict` cookie on the redirect; the form's POST answers only from the
+instance's own origin. The page, what it loads and the form's POST never
 carry the code in a URL, and the setup pages send `Referrer-Policy: strict-origin`,
 which gives nothing a path or query. A proxy in front that logs request targets
 logs the link once, when it is opened; the code is useless once setup succeeds.
