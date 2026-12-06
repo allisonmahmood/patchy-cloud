@@ -49,8 +49,9 @@ Fleet operations, such as a deploy's promote: bun dist/fleet.js.
 bun dist/selfhost.js as its command and its build revision in PATCHY_DEPLOYMENT_REVISION,
 never with the display font, and with patch files under the data directory it picks.
 PATCHY_RECEIVER_KEY, the project key of Patchy's analytics, and PATCHY_RECEIVER_HOST, its
-address (default https://us.i.posthog.com), go into a self-hosted image for its heartbeat;
-built without the key, it sends Patchy nothing. A hosted image never reads either.`);
+address (default https://us.i.posthog.com, with no credentials, query or fragment), go into a
+self-hosted image for its heartbeat; built without the key, it sends Patchy nothing. A hosted
+image never reads either.`);
   process.exit(0);
 }
 if (values.target !== "hosted" && values.target !== "self-hosted")
@@ -67,8 +68,22 @@ if (receiver.host !== "" && receiver.key === "")
   throw new Error(
     "PATCHY_RECEIVER_HOST needs PATCHY_RECEIVER_KEY: an image without a key sends nothing."
   );
-if (receiver.host !== "" && !/^https?:\/\/\S+$/.test(receiver.host))
-  throw new Error("PATCHY_RECEIVER_HOST must be an http or https URL.");
+// Parsed as Receiver.host parses it at start (packages/analytics/src/Receiver.ts), and refused
+// without echoing it: credentials would be printed, and a query or fragment would carry the capture
+// path inside it. Only its origin is ever printed.
+const receiverOrigin = (() => {
+  if (receiver.host === "") return "https://us.i.posthog.com";
+  if (!URL.canParse(receiver.host))
+    throw new Error("PATCHY_RECEIVER_HOST must be an http or https URL.");
+  const url = new URL(receiver.host);
+  if (url.protocol !== "http:" && url.protocol !== "https:")
+    throw new Error("PATCHY_RECEIVER_HOST must be an http or https URL.");
+  if (url.username !== "" || url.password !== "")
+    throw new Error("PATCHY_RECEIVER_HOST must carry no credentials.");
+  if (/[?#]/.test(receiver.host))
+    throw new Error("PATCHY_RECEIVER_HOST must carry no query or fragment.");
+  return url.origin;
+})();
 if (process.platform !== "linux" || process.arch !== "x64") {
   throw new Error("The server image recipe requires Linux x64 (the ECS X86_64 target).");
 }
@@ -397,7 +412,7 @@ try {
       console.log(
         receiver.key === ""
           ? "Built without PATCHY_RECEIVER_KEY: the image sends Patchy no heartbeat."
-          : `The image sends its heartbeat to ${receiver.host || "https://us.i.posthog.com"}.`
+          : `The image sends its heartbeat to ${receiverOrigin}.`
       );
     console.log(`Exported ${values.tag} (${imageDigest}) to ${output}`);
   }
