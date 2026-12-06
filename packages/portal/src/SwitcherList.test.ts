@@ -6,12 +6,7 @@ import * as Cookies from "effect/http/Cookies";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 import { MachineTokens } from "@patchy/auth";
-import {
-  plainHttpPageRequests,
-  publishableKey,
-  signedInCookies,
-  signSession
-} from "@patchy/auth/testing";
+import { publishableKey, signedInCookies, signSession } from "@patchy/auth/testing";
 import { GuestGrants, Patches } from "@patchy/patches";
 import { Cryptography, WhatsNew } from "@patchy/core";
 import {
@@ -22,7 +17,8 @@ import {
   actor,
   publish,
   sessionCookie,
-  request
+  request,
+  plainHttpPageRequests
 } from "./test/fixtures.js";
 
 /** The principal the switcher's script names: the viewer its page was rendered for. */

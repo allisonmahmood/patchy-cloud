@@ -15,12 +15,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { RuntimeStreamFrame, RuntimeStreamGroup } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Session } from "@patchy/auth";
-import {
-  PUBLIC_BASE_URL,
-  plainHttpPageRequests,
-  signedInCookies,
-  signSession
-} from "@patchy/auth/testing";
+import { PUBLIC_BASE_URL, signedInCookies, signSession } from "@patchy/auth/testing";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { ContractLimits } from "@patchy/limits";
 import * as RuntimeStream from "./RuntimeStream.js";
@@ -278,7 +273,7 @@ it.layer(layer)("stream HTTP admission", (it) => {
   );
 });
 
-it.layer(layer.pipe(Layer.provide(plainHttpPageRequests)))(
+it.layer(layer.pipe(Layer.provide(Fixtures.plainHttpPageRequests)))(
   "stream HTTP admission at a plain-HTTP address away from loopback",
   (it) => {
     it.effect(
