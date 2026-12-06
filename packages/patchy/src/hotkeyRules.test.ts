@@ -7,9 +7,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   characterShortcut,
   duplicateWarnings,
-  editsText,
   permitted,
-  steps
+  steps,
+  waitsInFields
 } from "./hotkeyRules.js";
 
 afterEach(() => {
@@ -74,8 +74,8 @@ it("warns once when two enabled hotkeys in one scope and place share a hotkey, n
   ]);
 });
 
-it("says which chords a text field edits with, by a sequence's first step", () => {
-  const editing = [
+it("holds back editing chords and sequences with any typing or editing step in text fields", () => {
+  const waits = [
     "Mod+A",
     "Mod+a",
     "Mod+C",
@@ -92,9 +92,17 @@ it("says which chords a text field edits with, by a sequence's first step", () =
     "Mod+ArrowUp",
     "Mod+Home",
     "Mod+Shift+End",
-    "Mod+Z G"
+    "Mod+Z G",
+    "Mod+K A",
+    "Mod+K Mod+A",
+    "Escape A",
+    "G Mod+A",
+    "Alt+A",
+    "A",
+    "Backspace",
+    "ArrowLeft"
   ];
-  const others = [
+  const fires = [
     "Mod+K",
     "Mod+S",
     "Mod+B",
@@ -102,15 +110,17 @@ it("says which chords a text field edits with, by a sequence's first step", () =
     "Mod+/",
     "Mod+Shift+A",
     "Mod+Alt+A",
-    "Alt+A",
-    "A",
-    "Backspace",
-    "ArrowLeft",
     "Mod+PageUp",
-    "G Mod+A"
+    "Escape",
+    "Shift+Escape",
+    "F2",
+    "Shift+F10",
+    "Mod+K Mod+S",
+    "Mod+K Escape",
+    "Mod+K F2"
   ];
-  expect(editing.filter((hotkey) => !editsText(hotkey))).toEqual([]);
-  expect(others.filter(editsText)).toEqual([]);
+  expect(waits.filter((hotkey) => !waitsInFields(hotkey))).toEqual([]);
+  expect(fires.filter(waitsInFields)).toEqual([]);
 });
 
 it("splits a sequence into steps and gives a lone trailing letter its capital", () => {

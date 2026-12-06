@@ -32,9 +32,9 @@ import { useCallback, useId, useLayoutEffect, useRef, useState } from "preact/ho
 import {
   characterShortcut,
   duplicateWarnings,
-  editsText,
   permitted,
   steps,
+  waitsInFields,
   type Mounted
 } from "./hotkeyRules.js";
 import { addSheetStyles, narrowest, sections, type Placed } from "./hotkeySheet.js";
@@ -239,11 +239,12 @@ const definition = (binding: Checked): UseHotkeyDefinition => ({
   },
   options: {
     enabled: binding.enabled ?? true,
-    // TanStack's own choice fires every Mod chord in a text field. The ones that edit text wait
-    // there instead, unless the hotkey asks for the field's keys.
+    // TanStack's own choice fires every Mod chord in a text field and checks only a sequence's
+    // first step. Editing chords and sequences with any typing or editing step wait there instead,
+    // unless the hotkey asks for the field's keys.
     ignoreInputs:
       binding.whileTyping === undefined
-        ? editsText(binding.hotkey) || "auto"
+        ? waitsInFields(binding.hotkey) || "auto"
         : !binding.whileTyping,
     // A key the page already handled is no hotkey's. TanStack doesn't count its own prevention.
     ignoreDefaultPrevented: true,
@@ -629,6 +630,7 @@ function Sheet(props: {
       .map((command) => ({
         hotkey: command.hotkey,
         run: (event: KeyboardEvent) => props.onRun(command, event),
+        repeat: false,
         within: dialog
       }))
   );
@@ -855,7 +857,9 @@ export function HotkeySheet<const S extends string = "?">(props: HotkeySheetProp
   useLayoutEffect(keepTabInModals, []);
   useLayoutEffect(() => getHotkeyManager().activateScope(sheetOpener), []);
   // Reads where the viewer is as it opens, before the sheet takes focus or holds anything back.
+  // Clear any half-typed sequence on the page so dismissing the sheet can't complete it.
   const show = useCallback(() => {
+    getHotkeyManager().resetSequenceProgress();
     const opened = where();
     setFrom((open) => open ?? opened);
     setHome(modalAround(opened.focus));

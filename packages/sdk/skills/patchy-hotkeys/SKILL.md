@@ -81,7 +81,8 @@ useHotkey("Enter", saveTitle, { within: titleField });
     function keys.
   - The Mod chords a field edits with wait: Mod with A, C, X, V, Z or Y, Mod+Shift with Z or V,
     and Mod, Shift or not, with Backspace, Delete, an arrow, Home or End. So a page's `"Mod+A"`
-    "Select all" or `"Mod+Z"` "Undo" needs no guard for fields.
+    "Select all" or `"Mod+Z"` "Undo" needs no guard for fields. A sequence whose steps include
+    any typing or editing key, such as `"Mod+K A"`, waits there too.
   - While an input method composes, as for Japanese or Chinese, no hotkey fires: its keys,
     Enter, Escape and the arrows included, are the input method's.
 - Mod with B, I or U fires from a text field, contenteditable included, where the browser
@@ -114,6 +115,8 @@ useHotkey("Enter", saveTitle, { within: titleField });
   one that fires stops the key's propagation there: bubble-phase `window` listeners never see
   it. Listeners that already ran, such as a field's own `onKeyDown` or a `window` capture
   listener, still do. A field that stops a key's propagation keeps every hotkey from seeing it.
+  The one exception is `HotkeySheet`'s `"Mod+/"`, which listens in the capture phase on the
+  document so it runs ahead of element hotkeys and a field's bubble handler.
 - Holding a chord fires it again with each key repeat; `repeat: false` fires it once per
   press. `repeat` only matters for a chord that can be held: a held key's repeats are no steps,
   so a sequence fires once per completion.
@@ -390,7 +393,9 @@ viewer who finds it once learns Mod+/.
   announces the command's label.
 - Escape and Tab are the sheet's while it is open, at every step: Escape closes it and Tab
   moves through its buttons. A command whose keys use either, such as `"G Escape"` or
-  `"Tab A"`, runs from its button alone there.
+  `"Tab A"`, runs from its button alone there. Focused buttons in the sheet also keep Enter and
+  Space to activate themselves, so a command on Enter or Space runs from its button while one has
+  focus.
 - Other hotkeys wait while it is open. Escape, its close button or a tap outside it closes the
   sheet alone, never a dialog under it, and focus goes back to where it was.
 - `title` sets its heading and accessible name, "Keyboard shortcuts" by default. `hotkey` sets

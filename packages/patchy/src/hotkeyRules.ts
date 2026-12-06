@@ -79,13 +79,24 @@ export const characterShortcut = (hotkey: string, within: Element | undefined): 
 const editing =
   /^Mod\+(?:[ACVXYZ]|Shift\+[VZ]|(?:Shift\+)?(?:Backspace|Delete|Arrow(?:Left|Right|Up|Down)|Home|End))$/;
 
+// Whether one step waits in a text field when `whileTyping` is unset: a chord the field edits
+// with, or a step TanStack's `"auto"` skips (not a Mod/Ctrl/Meta chord, Escape, or a function key).
+const stepWaits = (step: string): boolean => {
+  if (editing.test(step)) return true;
+  const parsed = parseHotkey(step as HotkeyChord);
+  if (parsed.ctrl || parsed.meta) return false;
+  const key = parsed.key ?? parsed.code;
+  return key !== "Escape" && !/^F([1-9]|1[0-2])$/.test(key);
+};
+
 /**
- * Whether a hotkey is a chord a text field edits with: Mod with A, C, X, V, Z or Y, Mod+Shift
- * with Z or V, and Mod, Shift or not, with Backspace, Delete, an arrow, Home or End. TanStack
- * fires every Mod chord from a text field, so `hotkeys.ts` asks it to leave these to the field. A
- * sequence is read by its first step, as TanStack reads one.
+ * Whether a hotkey waits in a text field when `whileTyping` is unset. Any step may be a Mod chord
+ * a text field edits with (Mod with A, C, X, V, Z or Y, Mod+Shift with Z or V, or Mod, Shift or
+ * not, with Backspace, Delete, an arrow, Home or End), or a step TanStack's `"auto"` skips — which
+ * TanStack checks only on a sequence's first step, so a sequence such as `"Mod+K A"` would
+ * otherwise swallow `a` in a field.
  */
-export const editsText = (hotkey: string): boolean => editing.test(steps(hotkey)[0] ?? "");
+export const waitsInFields = (hotkey: string): boolean => steps(hotkey).some(stepWaits);
 
 const refused = new Set<string>();
 

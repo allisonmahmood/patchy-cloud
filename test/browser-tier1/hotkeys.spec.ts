@@ -366,7 +366,7 @@ function CreateTask(props: { close: () => void }) {
   const group = "Create task";
   useHotkey("Escape", () => { fired.push("dialog Escape"); props.close(); }, { label: "Close", group });
   useHotkey("P 5", () => { fired.push("dialog P 5"); setPriority(5); }, { label: "Priority 5", group });
-  useHotkey("A", () => { fired.push("dialog A"); setAssigned(true); }, { label: "Assign to me", group });
+  useHotkey("A", () => { fired.push("dialog A"); setAssigned(true); }, { label: "Assign to me", group, repeat: false });
   useHotkey("D", () => setNotesShown(false), { label: "Discard notes", group });
   useHotkey("T", () => setPicking(true), { label: "Pick a date", group });
   useHotkey("G Escape", () => { fired.push("dialog G Escape"); props.close(); }, { label: "Leave", group });
@@ -439,6 +439,7 @@ function App() {
   useHotkey("Mod+Y", log("page Mod+Y"), { whileTyping: true });
   useHotkey("M", log("page M"), { whileTyping: true });
   useHotkey("Mod+K", log("page Mod+K"));
+  useHotkey("Mod+K A", log("page Mod+K A"));
   useHotkey("C", () => setCreating(true));
   return <main>
     <input id="field" aria-label="Field" />
@@ -1294,6 +1295,7 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
         await view.locator("#field").focus();
     }
     await page.keyboard.press("ControlOrMeta+k");
+    await page.keyboard.press("a");
     await firedNext(frame, ["page Mod+K"]);
     await arrivedNext([
       "a untouched",
@@ -1302,7 +1304,8 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
       "ArrowLeft untouched",
       "Home untouched",
       "l untouched",
-      "Enter untouched"
+      "Enter untouched",
+      "a untouched"
     ]);
     // whileTyping: true takes a typing key and an editing chord from the field.
     await view.locator("#field").fill("abc");
@@ -1456,7 +1459,15 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
         return [String(selection), selection.anchorOffset, selection.focusOffset];
       })
     ).toEqual(["world", 11, 6]);
-    await firedNext(frame, []);
+    // Opening the sheet with Mod+/ resets any half-typed sequence on the page.
+    await view.locator("#body").focus();
+    await page.keyboard.press("g");
+    await page.keyboard.press("ControlOrMeta+/");
+    await expect(sheet).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+    await page.keyboard.press("h");
+    await firedNext(frame, ["page G"]);
   });
 
   await test.step("from a dialog's field, Mod+/ lists the dialog's commands; P 5 runs by key, and the caret and selection come back", async () => {
@@ -1530,6 +1541,21 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
     ).toEqual([6, 11]);
     await firedNext(frame, ["dialog P 5"]);
     await page.keyboard.press("ControlOrMeta+/");
+    // A repeated keydown doesn't close the sheet or announce a repeat: false command that skips it.
+    await sheet.evaluate((dialog) =>
+      dialog.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "a",
+          code: "KeyA",
+          repeat: true,
+          bubbles: true,
+          cancelable: true
+        })
+      )
+    );
+    await expect(sheet).toBeVisible();
+    await expect(announced).toHaveText("Priority 5");
+    await firedNext(frame, []);
     await sheet.locator(".hotkey-command", { hasText: "Assign to me" }).click();
     await expect(sheet).toBeHidden();
     await expect(notes).toBeFocused();
