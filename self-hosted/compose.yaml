@@ -3,6 +3,7 @@
 #
 #   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
 #   docker compose up -d
+#   docker compose logs patchy    # until it is set up, prints the link that sets it up
 #
 # Patchy answers on http://127.0.0.1:8470 (PATCHY_PORT, PATCHY_BIND_ADDRESS). Put HTTPS in front
 # with a proxy of your own, set PATCHY_PUBLIC_BASE_URL to the address people use, and set

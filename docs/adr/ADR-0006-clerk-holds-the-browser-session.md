@@ -64,7 +64,9 @@ through Patchy's own SQL client. A session is a row, and the browser holds an
 `HttpOnly`, `SameSite=Lax` cookie for it, signed with the instance's kept session
 secret and `Secure` when the public address is HTTPS. Accounts are made inside
 Patchy's own transaction, beside the company rows they belong to, under the same
-email and password rules sign-in holds, so every account made can sign in. A
+email and password rules sign-in holds, so every account made can sign in. The
+first is made at first-run setup, with the instance's one company and as its first
+admin; the rest come from invite links. A
 person's user row holds their account's id where Patchy Cloud's holds Clerk's, in
 the same column. Patchy Cloud's entrypoint never loads better-auth, and the
 self-hosted one never loads Clerk's SDK.

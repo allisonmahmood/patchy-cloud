@@ -41,7 +41,7 @@ The browser's sign-in, held by Clerk on Patchy Cloud and by the instance itself 
 _Avoid_: token (a machine's credential, not a browser's), cookie (how, not what)
 
 **Password sign-in**:
-A self-hosted instance's sign-in: the email and password of a person's account, checked by the instance, which then holds their session. Accounts come only from setup and invite links, each made in one transaction with the person's user and under the email and password rules sign-in holds. Wrong passwords are refused for a while once an email or an address has tried too many, and a deactivated person's right password makes no session.
+A self-hosted instance's sign-in: the email and password of a person's account, checked by the instance, which then holds their session. Accounts come only from [first-run setup](../companies/GLOSSARY.md#language) and invite links, each made in one transaction with the person's user and under the email and password rules sign-in holds. Its page names the instance's company. Wrong passwords are refused for a while once an email or an address has tried too many, and a deactivated person's right password makes no session.
 _Avoid_: login (the CLI's), local auth, better-auth (the library, not what a person does)
 
 **Demo link**:
@@ -57,7 +57,7 @@ The signed-in user, their company and role on a first-party page or at a company
 _Avoid_: bearer, machine, principal
 
 **Terms prompt**:
-The card that stands in for a viewer's page, at the page's own address, while they haven't accepted the current [terms revisions](../companies/GLOSSARY.md#language): "We've updated our terms", Accept and Sign out. It appears only for a top-level page load in a browser, at the two page boundaries, a first-party page and a company patch's door, and never to a fetch, frame, stream, form post, public patch or client without a browser's fetch metadata. Accept records the revisions it showed, as the account it showed, then goes on to that page. A guest is asked for themselves.
+The card that stands in for a viewer's page, at the page's own address, while they haven't accepted the current [terms revisions](../companies/GLOSSARY.md#language): "We've updated our terms", Accept and Sign out. It appears only for a top-level page load in a browser, at the two page boundaries, a first-party page and a company patch's door, and never to a fetch, frame, stream, form post, public patch or client without a browser's fetch metadata. Accept records the revisions it showed, as the account it showed, then goes on to that page. A guest is asked for themselves. Where Patchy doesn't run the instance, its terms don't apply, so a self-hosted instance never shows the prompt.
 _Avoid_: terms gate, consent screen (an agent's consent page), terms wall
 
 **Setup link**:

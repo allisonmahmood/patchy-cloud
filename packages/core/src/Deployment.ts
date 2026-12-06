@@ -51,7 +51,8 @@ export class Deployment extends Context.Service<
      * Whether the instance holds many companies, as Patchy Cloud does: people start a company or
      * join one, and share patches with guests from another. When it doesn't, it holds one company,
      * made at first-run setup: until then every page leads to `/setup`; afterwards nothing makes
-     * another company, no page offers to start or join one, and nothing names a guest.
+     * another company, no page offers to start or join one, People has no guests and What's new
+     * leaves out its news about them.
      */
     readonly holdsManyCompanies: boolean;
   }
