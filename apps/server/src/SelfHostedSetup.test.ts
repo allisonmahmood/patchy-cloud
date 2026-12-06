@@ -33,7 +33,7 @@ import { migrations } from "./migrations.js";
 import * as SelfHosted from "./SelfHosted.js";
 import * as Server from "./Server.js";
 import * as SetupPage from "./SetupPage.js";
-import { html, publishBody } from "./test/server.js";
+import { html, publishBody, raw } from "./test/server.js";
 
 const PUBLIC = "http://patchy.example";
 const CLAUDE_CODE = clientDocumentFixtures.claudeCode;
@@ -257,6 +257,45 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
         assert.strictEqual(refused.status, 503, path);
         assert.deepStrictEqual(JSON.parse(refused.body), body, path);
       }
+      const [{ logins = -1 } = {}] = yield* sql<{ readonly logins: number }>`
+        SELECT count(*)::int AS logins FROM device_logins`;
+      assert.strictEqual(logins, 0);
+      assert.deepStrictEqual(yield* counts, nothing);
+    })
+  );
+
+  it.effect("before setup decides a request by the route Effect's router finds for it", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const notSetUp = { ok: false, error: "This Patchy isn't set up yet." };
+      // A device login's body, which would make one if the request reached it.
+      const login = { machineNameHint: "a laptop" };
+      // The router reads a path up to its first `;`, whatever its letter case, and never resolves a
+      // dot segment, so each of these is the route before its `;` to the router, whatever it
+      // spells once resolved.
+      for (const [method, target] of [
+        ["POST", "/api/login/device;/../../../healthz"],
+        ["POST", "/api/login/device;/../../../setup"],
+        ["GET", "/api/me;/../../install.mjs"],
+        ["POST", "/API/login/device"]
+      ] as const) {
+        const refused = yield* raw(method, target, method === "POST" ? login : undefined);
+        assert.strictEqual(refused.status, 503, target);
+        assert.deepStrictEqual(JSON.parse(refused.body), notSetUp, target);
+      }
+      for (const [method, target] of [
+        ["POST", "/healthz"],
+        ["POST", "/sign-in;/../setup"],
+        ["GET", "/sign-in;/../../assets/ui.js"],
+        ["GET", "/sign-in;/../../api/release"],
+        ["GET", "/sign-in;/../../sdk/patchy-0.1.0-abc.tgz"]
+      ] as const) {
+        const refused = yield* raw(method, target, method === "POST" ? login : undefined);
+        assert.deepStrictEqual([refused.status, refused.location], [303, "/setup"], target);
+      }
+      // Paths the router reads as a health route are one.
+      for (const target of ["/healthz/", "/HEALTHZ", "//healthz/deep", "/healthz;x"])
+        assert.strictEqual((yield* raw("GET", target)).status, 200, target);
       const [{ logins = -1 } = {}] = yield* sql<{ readonly logins: number }>`
         SELECT count(*)::int AS logins FROM device_logins`;
       assert.strictEqual(logins, 0);
