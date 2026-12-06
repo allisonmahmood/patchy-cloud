@@ -1120,45 +1120,40 @@ it.layer(
   })
 )("passwords on an HTTPS origin, with limits of two wrong passwords and tokens", (it) => {
   it.effect(
-    "counts wrong current passwords with sign-in's, and a right one gives its count back",
+    "counts wrong current passwords apart from sign-in's, and a right one gives its count back",
     () =>
       Effect.gen(function* () {
         const { cookie } = yield* person("jo@example.com", "Jo");
+        const change = (from: string, to: string) =>
+          post("/password", { current: from, password: to, confirm: to }, cookie);
+        const signInStatus = (secret: string) =>
+          Effect.map(
+            post("/sign-in", { email: "jo@example.com", password: secret }),
+            (answer) => answer.status
+          );
         // Right ones spend nothing.
         for (const [from, to] of [
           [password, changed],
           [changed, password],
           [password, changed]
         ] as const)
-          assert.strictEqual(
-            (yield* post("/password", { current: from, password: to, confirm: to }, cookie)).status,
-            303
-          );
+          assert.strictEqual((yield* change(from, to)).status, 303);
         for (let wrong = 0; wrong < 2; wrong++)
-          assert.strictEqual(
-            (yield* post("/password", { current: reset, password: reset, confirm: reset }, cookie))
-              .status,
-            422
-          );
-        // Past the limit even the right one is refused, here and at sign-in, which share the counts.
-        const limited = yield* post(
-          "/password",
-          { current: changed, password: reset, confirm: reset },
-          cookie
-        );
+          assert.strictEqual((yield* change(reset, reset)).status, 422);
+        // Past the limit even the right one is refused, while sign-in still takes it.
+        const limited = yield* change(changed, reset);
         assert.strictEqual(limited.status, 429);
         assert.include(limited.body, "Too many attempts. Try again in 15 minutes.");
         assert.strictEqual(limited.retryAfter, "900");
-        assert.strictEqual(
-          (yield* post("/sign-in", { email: "jo@example.com", password: changed })).status,
-          429
-        );
+        assert.strictEqual(yield* signInStatus(changed), 303);
         yield* TestClock.adjust("15 minutes");
-        assert.strictEqual(
-          (yield* post("/password", { current: changed, password: reset, confirm: reset }, cookie))
-            .status,
-          303
-        );
+        assert.strictEqual((yield* change(changed, reset)).status, 303);
+        // Wrong sign-ins for the email, from anyone, never stop its owner changing it.
+        for (let wrong = 0; wrong < 2; wrong++)
+          assert.strictEqual(yield* signInStatus(password), 401);
+        assert.strictEqual(yield* signInStatus(reset), 429);
+        assert.strictEqual((yield* change(reset, changed)).status, 303);
+        yield* TestClock.adjust("15 minutes");
       }),
     timeout
   );

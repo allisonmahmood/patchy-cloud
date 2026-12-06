@@ -130,7 +130,8 @@ its own HTTP limiter, so Patchy counts wrong passwords per email and per address
 refuses either, before the password is checked, once it has seen too many. Each
 attempt is counted before it is checked and given back unless it was wrong, so
 attempts sent together can't pass a limit. A wrong current password, given to change
-it, counts on the same counts. Behind a proxy, the per-address count
+it, counts under the same limits on counts of its own, so wrong sign-ins for
+someone's email never stop them changing it. Behind a proxy, the per-address count
 needs the proxy named in `PATCHY_TRUST_PROXY`. A wrong email and a wrong password get
 the same answer. No log line or wide event carries a session token or a password;
 better-auth's own logger and telemetry are off, and what fails inside it is logged as
