@@ -58,21 +58,40 @@ export class DatabaseUnavailable extends Schema.TaggedError<DatabaseUnavailable>
 }
 
 /**
- * Postgres refused the login DATABASE_URL gives, which waiting never changes: a password it
- * doesn't hold, a user that doesn't exist, which Postgres tells a client the same way (28P01), or
- * a user that may not connect to the database (42501). On the compose file's Postgres a user that
- * doesn't exist is a volume made before Patchy's logins, which nothing moves onto them, and one
- * with no password a volume whose first start stopped before it gave the platform login its own.
+ * Postgres turned away the connection DATABASE_URL gives, which waiting never changes. By its
+ * SQLSTATE: 28P01, a password it doesn't hold or a user that doesn't exist, which Postgres tells a
+ * client the same way; 28000, whatever the password, a pg_hba.conf with no line that accepts the
+ * user, database and address, or one that rejects them, or a user that may not log in; 42501, a
+ * user that may not connect to the database. On the compose file's Postgres a user that doesn't
+ * exist is a volume made before Patchy's logins, which nothing moves onto them, and one with no
+ * password a volume whose first start stopped before it gave the platform login its own.
  */
 export class DatabaseLoginRefused extends Schema.TaggedError<DatabaseLoginRefused>()(
   "DatabaseLoginRefused",
   { code: Schema.optional(Schema.String) }
 ) {
   override get message() {
-    if (this.code === "42501")
-      return "Postgres at DATABASE_URL let its user sign in but not connect to its database (42501): grant the user CONNECT on it, or name a database it may use.";
+    switch (this.code) {
+      case "42501":
+        return "Postgres at DATABASE_URL let its user sign in but not connect to its database (42501): grant the user CONNECT on it, or name a database it may use.";
+      case "28000":
+        return "Postgres at DATABASE_URL turned its user away (28000), whatever its password: its pg_hba.conf has no line that accepts this user on this database from the server's address, or one that rejects it, or the user may not log in. Add a line that accepts it, with sslmode=verify-full in DATABASE_URL if the line is hostssl, or give the user LOGIN.";
+    }
     const code = this.code === undefined ? "" : ` (${this.code})`;
     return `Postgres at DATABASE_URL refused its login${code}: the user doesn't exist there, or its password is wrong. The compose file's Postgres makes Patchy's logins once, on a new volume, with the PATCHY_DB_PASSWORD then in .env: if that has changed, put it back. A volume whose first start stopped part-way leaves this login without a password, and one from before Patchy had logins holds none: start from a new volume; the server never signed in to the first, and no released image ever made the second, so there is nothing to carry over. docs/OPERATIONS.md › Postgres roles shows how to tell which, and makes the logins on a Postgres of your own.`;
+  }
+}
+
+/**
+ * Postgres let DATABASE_URL's user connect, then refused it start-up's first query (42501), which
+ * reads what any user may on a Postgres as installed.
+ */
+export class DatabaseQueryRefused extends Schema.TaggedError<DatabaseQueryRefused>()(
+  "DatabaseQueryRefused",
+  {}
+) {
+  override get message() {
+    return "Postgres at DATABASE_URL let its user connect, then refused it start-up's first query (42501), which reads the server's version with pg_catalog.current_setting and the user's own role from pg_catalog.pg_roles. Any user may read both on a Postgres as installed, so PUBLIC's access to them has been taken away in this database: give it back, or grant it to this user.";
   }
 }
 
@@ -584,8 +603,8 @@ export const superuserLine =
  * when the login it signed in as is a superuser, whatever role it may then act as. The minute
  * bounds the first attempt and every retry together, so an attempt that never answers (a connect
  * under `connect_timeout=0`, or a server that accepts and stays silent) ends there too. What
- * waiting can't fix fails at once: a URL the client can't use, a refused login or grant, a
- * database that doesn't exist. It asks on a pool of its own, closed on every path before the
+ * waiting can't fix fails at once: a URL the client can't use, a connection Postgres turns away,
+ * its first query refused, a database that doesn't exist. It asks on a pool of its own, closed on every path before the
  * server opens its own.
  */
 export const checkDatabase = Effect.gen(function* () {
@@ -598,17 +617,23 @@ export const checkDatabase = Effect.gen(function* () {
         Effect.catchTags({ SqlError: () => Effect.fail(new DatabaseUrlUnusable()) })
       );
       const sql = Context.get(client, SqlClient.SqlClient);
-      const [row] = yield* sql`SELECT current_setting('server_version_num') AS "versionNumber",
-        current_setting('server_version') AS version,
-        (SELECT rolsuper FROM pg_roles WHERE rolname = session_user) AS superuser`.pipe(
+      // Qualified, so a table or function a user's search_path puts first can't answer instead.
+      const asked = sql`SELECT pg_catalog.current_setting('server_version_num') AS "versionNumber",
+        pg_catalog.current_setting('server_version') AS version,
+        (SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = session_user) AS superuser`;
+      const [row] = yield* asked.pipe(
         Effect.catchTags({
           SqlError: (error) => {
             const code = failureCode(error);
-            if (
-              error.reason._tag === "AuthenticationError" ||
-              error.reason._tag === "AuthorizationError"
-            )
+            if (error.reason._tag === "AuthenticationError")
               return Effect.fail(new DatabaseLoginRefused({ code }));
+            // The client names the phase: refused while connecting, it is the database's CONNECT.
+            if (error.reason._tag === "AuthorizationError")
+              return Effect.fail(
+                error.reason.operation === "query"
+                  ? new DatabaseQueryRefused()
+                  : new DatabaseLoginRefused({ code })
+              );
             if (code === "3D000") return Effect.fail(new DatabaseMissing());
             lastCode = code;
             return Effect.fail(error);
