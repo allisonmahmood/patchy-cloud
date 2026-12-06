@@ -890,6 +890,10 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         const secondTicket = yield* ticket(second.path);
         const refused = yield* post("/reset", { person: hal.id, password: reset }, secondTicket);
         reopenPage(refused, "Another reset link was opened in this browser.");
+        // A form that names nobody just says to open the link again.
+        const unnamed = yield* post("/reset", { password: reset }, secondTicket);
+        reopenPage(unnamed);
+        assert.notInclude(unnamed.body, "Another reset link was opened in this browser.");
         assert.isDefined(yield* signIn("hal@example.com"));
         assert.isDefined(yield* signIn("ivy@example.com"));
         assert.isDefined(yield* resetRow(hal.id));
@@ -923,6 +927,32 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
           [(yield* setPassword(opened, reset)).location, yield* sessionsOf("kit@example.com")],
           ["/sign-in", 0]
         );
+      }),
+    timeout
+  );
+
+  it.effect(
+    "sends a link off its token's address, ending the earlier ticket, when the database fails",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const lou = yield* person("lou@example.com", "Lou");
+        const { path } = yield* madeReset(yield* admin, lou.id);
+        const earlier = { headers: { cookie: yield* ticket(path) } };
+        const opened = yield* Effect.acquireUseRelease(
+          sql`ALTER TABLE reset_links RENAME TO reset_links_away`,
+          () => send(path, earlier),
+          () => sql`ALTER TABLE reset_links_away RENAME TO reset_links`.pipe(Effect.orDie)
+        );
+        // To a page of its own, with the ticket ended, so it never lands on an earlier form.
+        assert.deepStrictEqual([opened.status, opened.location], [303, "/reset?unavailable"]);
+        assert.deepStrictEqual(
+          opened.setCookies.map((each) => each.split(";")[0]),
+          ["patchy_reset="]
+        );
+        const page = yield* send("/reset?unavailable", earlier);
+        assert.strictEqual(page.status, 503);
+        assert.include(page.body, "Patchy is unavailable");
       }),
     timeout
   );
@@ -1115,20 +1145,32 @@ it.layer(
           assert.strictEqual(answer.status, 303);
           assert.include((answer.setCookies[0] ?? "").split("; "), "Secure");
         }
+        // The browser sends the ticket the working link gave it with each wrong token.
+        const earlier = { headers: { cookie: yield* ticket(path) } };
+        const ended = (answer: { readonly setCookies: ReadonlyArray<string> }) =>
+          assert.deepStrictEqual(
+            answer.setCookies.map((each) => each.split(";")[0]),
+            ["patchy_reset="]
+          );
         for (const wrong of ["one", "two"]) {
-          const refused = yield* send(`/reset?token=${wrong}`);
+          const refused = yield* send(`/reset?token=${wrong}`, earlier);
           assert.deepStrictEqual([refused.status, refused.location], [303, "/reset?refused"]);
-          deadPage(yield* send("/reset?refused"));
+          // A refused link ends that ticket, so it lands on no earlier link's form.
+          ended(refused);
+          deadPage(yield* send("/reset?refused", earlier));
         }
-        const limited = yield* send(`/reset?token=${"B".repeat(43)}`);
-        const location = limited.location ?? "";
-        assert.match(location, /^\/reset\?limited=\d+$/);
-        const page = yield* send(location);
+        // Past the limit, a wrong token goes to a page saying to try again after the window.
+        const limited = yield* send(`/reset?token=${"B".repeat(43)}`, earlier);
+        assert.deepStrictEqual([limited.status, limited.location], [303, "/reset?limited"]);
+        ended(limited);
+        const page = yield* send("/reset?limited", earlier);
         assert.strictEqual(page.status, 429);
         assert.include(page.body, "Too many attempts. Try again in 15 minutes.");
         assert.strictEqual(page.retryAfter, "900");
-        // Past the limit, the working link is still exchanged for a ticket.
-        assert.strictEqual((yield* send(path)).status, 303);
+        // While the limit lasts, the working link is still exchanged for a ticket.
+        const worked = yield* send(path);
+        assert.deepStrictEqual([worked.status, worked.location], [303, "/reset"]);
+        assert.match(worked.cookie, /^patchy_reset=\d+\./);
       }),
     timeout
   );

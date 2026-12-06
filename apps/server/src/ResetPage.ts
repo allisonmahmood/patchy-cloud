@@ -8,15 +8,17 @@
  *   cookie, sent only to `/reset`, for 15 minutes, and answers 303 to `/reset` with no query: the
  *   page, its assets and the form's POST never carry the token in a URL, a `Referer` or the
  *   address bar. Every other answer to a token is a 303 too, to `/reset?refused`, to
- *   `/reset?limited=` the second its limit ends, or, when the database fails, to `/reset`, so no
- *   page is shown at an address holding a token. The ticket is the time it ends, the person, and a
+ *   `/reset?limited`, or, when the database fails, to `/reset?unavailable`, each ending any ticket
+ *   the browser held, so no page is shown at an address holding a token and a refused link never
+ *   lands on an earlier link's form. The ticket is the time it ends, the person, and a
  *   MAC over both and the token's hash under the session secret, so it dies with the link (used,
  *   revoked, replaced or expired), and the hash the database keeps makes no ticket without that
  *   secret. A ticket that ended, or whose cookie is gone, says to open the link again: only a ticket
  *   for a link that stopped working gets the dead link's page.
  * - The ticket is one cookie for the browser, so opening a second reset link replaces the first's.
  *   Each form carries the person it shows, which sets nothing alone, and a form whose person isn't
- *   the ticket's is refused before anything is written, saying to open the link again.
+ *   the ticket's is refused before anything is written, saying another link was opened; one that
+ *   names nobody just says to open the link again.
  * - Nothing writes the token or the password: the link keeps only the token's hash, request events
  *   name routes, the server runs Effect's logger off (`disableLogger`), and Effect's errors name
  *   only a request's path, never its query.
@@ -81,7 +83,7 @@ const MAX_FORM_BYTES = 8_192;
 const away = (to: string) =>
   HttpServerResponse.redirect(to, { status: 303, headers: { "cache-control": "no-store" } });
 
-/** The longest wait a page at `/reset?limited=` names, whatever its address says. */
+/** The wait the page at `/reset?limited` names: the limit's whole window, the longest it can be. */
 const FAILURE_WINDOW_SECONDS = Duration.toSeconds(PasswordSignIn.failureWindow);
 
 /** A ticket as its cookie carries it. */
@@ -227,8 +229,9 @@ export const make = Effect.gen(function* () {
   /**
    * The link opened: its token exchanged at once for a ticket on the way to `/reset` with no
    * query, or sent to the dead link's page. A token that opens nothing counts against the address,
-   * past whose limit it is sent to the page saying when to try again; one that opens a link spends
-   * nothing.
+   * past whose limit it is sent to the page saying to try again later; one that opens a link
+   * spends nothing. A token that opens nothing also ends any ticket the browser holds, so an
+   * earlier link's form is never what a refused link lands on.
    */
   const exchange = Effect.fnUntraced(function* (token: string, address: string) {
     const opened = yield* resets.open(token);
@@ -250,25 +253,20 @@ export const make = Effect.gen(function* () {
     if (taken.allowed)
       return yield* Effect.as(
         WideEvents.enrich({ code: "reset_link_refused" }),
-        away(`${ResetLinks.path}?refused`)
+        away(`${ResetLinks.path}?refused`).pipe(spent)
       );
     yield* WideEvents.enrich({ code: "rate_limited", limitId: "auth.signIn.failures.perAddress" });
-    const until = Math.ceil(now / 1_000) + taken.retryAfterSeconds;
-    return away(`${ResetLinks.path}?limited=${until}`);
+    return away(`${ResetLinks.path}?limited`).pipe(spent);
   });
 
   /**
-   * The page a token past the limit is sent to while the limit lasts, or nothing once it ended.
-   * `until` is the second it ends, from the address, so the wait it names is never longer than the
-   * limit's window.
+   * The page a token past the limit is sent to. Its address says nothing the server didn't
+   * decide, so the wait it names is the limit's whole window, the longest it can be.
    */
-  const limitedPage = Effect.fnUntraced(function* (until: string | null) {
-    if (until === null || !/^\d{1,12}$/.test(until)) return undefined;
-    const left = Number(until) - Math.floor((yield* Clock.currentTimeMillis) / 1_000);
-    if (left <= 0) return undefined;
+  const limitedPage = Effect.gen(function* () {
     const limited = new PasswordSignIn.SignInLimited({
       limitId: "auth.signIn.failures.perAddress",
-      retryAfterSeconds: Math.min(left, FAILURE_WINDOW_SECONDS)
+      retryAfterSeconds: FAILURE_WINDOW_SECONDS
     });
     return dead(yield* company, 429, limited.message).pipe(
       HttpServerResponse.setHeader("retry-after", String(limited.retryAfterSeconds))
@@ -277,10 +275,10 @@ export const make = Effect.gen(function* () {
 
   /**
    * `GET /reset`: with a token, the link opened, which always answers 303; when the database fails,
-   * to `/reset`, whose own answer then says so or asks for the link again. Without one, where a
-   * refused token was sent says why; otherwise a live ticket opens the form, one that ran out, or
-   * none, says to open the link again, and one whose link stopped working gets the dead link's
-   * page.
+   * to the page saying Patchy is unavailable, with any ticket the browser held ended. Without one,
+   * where a refused token was sent says why, whatever ticket there is; otherwise a live ticket
+   * opens the form, one that ran out, or none, says to open the link again, and one whose link
+   * stopped working gets the dead link's page.
    */
   const view = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -292,13 +290,13 @@ export const make = Effect.gen(function* () {
           SqlError: () =>
             Effect.as(
               WideEvents.enrich({ outcome: "failure", code: "database_unavailable" }),
-              away(ResetLinks.path)
+              away(`${ResetLinks.path}?unavailable`).pipe(spent)
             )
         })
       );
     if (params.has("refused")) return dead(yield* company, 404);
-    const limited = yield* limitedPage(params.get("limited"));
-    if (limited !== undefined) return limited;
+    if (params.has("limited")) return yield* limitedPage;
+    if (params.has("unavailable")) return unavailableDoor("patchy");
     const ticket = ticketOf(request);
     if (ticket === undefined) return reopen();
     const opened = yield* opens(ticket);
@@ -317,8 +315,11 @@ export const make = Effect.gen(function* () {
     const value = (name: string) => Option.getOrElse(UrlParams.getFirst(sent, name), () => "");
     const ticket = ticketOf(request);
     if (ticket === undefined) return reopen();
-    // Another reset link opened in this browser since this form was shown replaced its ticket.
-    if (value("person") !== ticket.userId) return reopen(OTHER_LINK);
+    // A form that names nobody can't be matched to the ticket; one that names someone else was
+    // shown before another reset link opened in this browser replaced its ticket.
+    const shown = value("person");
+    if (shown === "") return reopen();
+    if (shown !== ticket.userId) return reopen(OTHER_LINK);
     const opened = yield* opens(ticket);
     if (opened === "ended") return reopen(OPEN_TOO_LONG);
     if (opened === "dead") return dead(yield* company, 404);
