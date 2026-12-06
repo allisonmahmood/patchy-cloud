@@ -565,7 +565,7 @@ const FailureCode = Schema.Struct({
 });
 const decodeFailureCode = Schema.decodeUnknownOption(FailureCode);
 /** A client failure's SQLSTATE (`3D000`) or system error code (`ECONNREFUSED`), if it has one. */
-export const failureCode = (error: SqlError.SqlError) =>
+const failureCode = (error: SqlError.SqlError) =>
   Option.getOrUndefined(Option.map(decodeFailureCode(error.reason.cause), ({ code }) => code));
 const waitedSeconds = 60;
 
