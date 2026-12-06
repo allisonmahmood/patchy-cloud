@@ -6,7 +6,7 @@
  * Only a top-level page load is prompted, by what the browser says it is loading: never a
  * fetch, a frame, a stream or a form post, and never a client without a browser's fetch
  * metadata, so agents, machine tokens and the CLI pass. A form post goes through, and the page
- * it redirects to asks.
+ * it redirects to asks. Where the terms don't apply (`Terms.Applies`), no one is ever asked.
  */
 import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -74,7 +74,7 @@ export const prompt = Effect.fn("TermsPrompt.prompt")(function* (
   user: Shown["user"]
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
-  if (!isPageLoad(request)) return null;
+  if (!(yield* Terms.Applies) || !isPageLoad(request)) return null;
   const users = yield* Users.Users;
   if (yield* users.hasAcceptedTerms({ userId: user.id, revisions: Terms.current })) return null;
   yield* WideEvents.enrich({ code: "terms_prompted" });
