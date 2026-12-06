@@ -642,7 +642,7 @@ describe("refusals", () => {
 
 describe("on a self-hosted instance", () => {
   const notTaken =
-    "This Patchy is self-hosted, so it doesn't take requests or feedback: nothing sent from it reaches Patchy's team.";
+    "Requests and feedback are turned off on this Patchy, so nothing sent from it reaches Patchy's team.";
 
   it("request and feedback are exit 2 in the instance's words, and never say they sent", async () => {
     const instance = await stubInstance(

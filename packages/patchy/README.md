@@ -1702,8 +1702,8 @@ Refusals are `rejected`, exit 2, in the instance's words with their `code`:
 `not_found` an id that isn't one of yours, and `invalid_link` a match you
 couldn't have been shown. An instance without requests answers these routes
 with its catch-all 404, which is exit 2: "<instance> doesn't take requests yet."
-A self-hosted instance refuses every one of them as exit 2 in its own words,
-since nothing sent from it reaches Patchy's team.
+An instance with requests and feedback turned off, as a self-hosted one may be,
+refuses every one of them as exit 2 in its own words.
 A refusal whose body can't be read is exit 3. A send whose answer is lost or
 unreadable is exit 3 and may have been stored: the CLI never sends it again, and
 its message says to check `list` first.
@@ -1872,8 +1872,8 @@ unreadable body, or after an `Unexpected error`, the CLI adds `If Patchy got thi
 on the next line, or `feedbackHint` under `--json`. No answer at all or one cut off
 mid-body, a refusal, a local mistake, a sign-in state and `patchy feedback`'s own
 failures carry none, nor does a command's failure once it has read the instance's
-release and that says the instance takes no requests or feedback, as a self-hosted
-one's does.
+release and that says the instance takes no requests or feedback, as one with them
+turned off does.
 Text diagnostics can include multiple repair or validation lines. Branch on the
 exit code and optional domain code, not prose or its line count.
 

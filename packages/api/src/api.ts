@@ -822,10 +822,10 @@ export class LookGroup extends HttpApiGroup.make("look", { topLevel: true })
   .middleware(Authorization)
   .prefix("/api") {}
 
-/** How every requests-and-feedback route answers on a self-hosted instance, said on each. */
+/** How every requests-and-feedback route answers where they are turned off, said on each. */
 const notTakenSelfHosted =
-  " A self-hosted instance takes no requests or feedback, since nothing sent from it reaches " +
-  "Patchy's team: this route answers 404 with a sentence saying so and stores nothing.";
+  " An instance with requests and feedback turned off, as a self-hosted one may be, reaches " +
+  "nobody on Patchy's team: this route answers 404 with a sentence saying so and stores nothing.";
 
 export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: true })
   .add(
@@ -952,7 +952,7 @@ export class SdkGroup extends HttpApiGroup.make("sdk", { topLevel: true })
       describe(
         "The current tooling release, manifest and wire versions, and the builder toolchain's tested " +
           "versions and accepted ranges. `feedback` says whether the instance takes requests and " +
-          "feedback: false on a self-hosted one, and a CLI command that read it offers no " +
+          "feedback: false where they are turned off, as on a self-hosted one they may be, and a CLI command that read it offers no " +
           "`patchy feedback` when it fails. " +
           "Unauthenticated. GET /sdk/patchy-<release>-<digest>.tgz " +
           "serves the exact tarball without authentication with Cache-Control: public, " +
