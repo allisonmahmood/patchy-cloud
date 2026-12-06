@@ -9,7 +9,8 @@
  * the client document network and the mail network from whoever launches it:
  * `start.ts` brings Postgres from `DATABASE_URL`, a Node server on `PORT`,
  * Patchy Cloud's deployment, Clerk and production's networks; `selfhost.ts`
- * the self-hosted deployment, with sign-in pages of its own; the dev runner
+ * the self-hosted deployment, with its own email and password sign-in, which
+ * brings its `/sign-in` page; the dev runner
  * the same as development, with its loopback mailboxes; a test brings a fresh
  * database, `NodeHttpServer.layerTest`, development unless it says otherwise
  * and, when it connects agents, fixture documents.
@@ -44,7 +45,7 @@ import {
   OAuthEndpoints,
   OAuthMetadata,
   RequireSession,
-  type Session,
+  Session,
   ViewerApi
 } from "@patchy/auth";
 import {
@@ -142,7 +143,8 @@ import * as SetupPickup from "./SetupPickup.js";
 export type DocumentNetwork = ClientDocumentNetwork.ClientDocumentNetwork;
 /**
  * Who signs people in and how their invitations reach them, which the launcher brings as well:
- * Clerk from Patchy Cloud's entrypoint, or dev personas where development's sets their secret.
+ * Clerk from Patchy Cloud's entrypoint, dev personas where development's sets their secret, or a
+ * self-hosted instance's own email and password sign-in.
  */
 export type SignIn = Session.Session | InviteMail.InviteMail;
 /**
@@ -551,61 +553,61 @@ const landing = HttpRouter.use((router) =>
   })
 );
 
-/** Routes an entrypoint brings with who signs people in, such as the page its Sign in leads to. */
-export type SignInPages = Layer.Layer<never, never, HttpRouter.HttpRouter>;
+/**
+ * The routes who signs people in serves itself (`Session.Pages`), such as a self-hosted
+ * instance's `/sign-in`; Clerk's pages are on its own site, and the personas' come below.
+ */
+const signInPages = HttpRouter.use((router) =>
+  Effect.gen(function* () {
+    const add = yield* Session.Pages;
+    yield* add(router);
+  })
+);
 
 /**
  * The routes and middleware as one router application. Request events wrap
  * every route from outside, so a route's own middleware runs inside its event.
  */
-const app = (signInPages: SignInPages) =>
+const app = Layer.mergeAll(
   Layer.mergeAll(
-    Layer.mergeAll(
-      api,
-      SdkApi.tarballLayer,
-      FrontDoor.layer.pipe(Layer.provide(SetupPickup.layer)),
-      Pages.layer,
-      PortalPages.layer,
-      Fonts.layer,
-      landing,
-      Moved.routes,
-      AuthPages.layer,
-      DemoLink.routes(Pages.notFound),
-      BetaLinkPages.routes(Pages.notFound),
-      OAuthMetadata.layer,
-      OAuthEndpoints.layer,
-      Door.layer,
-      Layer.unwrap(
-        // The persona picker and the `/~ui` gallery exist only where personas sign people in.
-        Effect.map(DevPersonas.enabled, (personas) =>
-          personas ? Layer.mergeAll(DevPersonas.routes, Gallery.layer) : Layer.empty
-        )
-      ),
-      ConnectionPages.layer,
-      ConnectionPages.modelsRoutes(Pages.notFound),
-      signInPages
-    ).pipe(Layer.provide(RequestEvents.layer)),
-    middleware
-  );
-
-/**
- * The server: serving the app, with the entrypoint's sign-in pages beside its own, sweeping, and
- * closing both with the scope. Its runtime and guest grants are the ones a test drives besides the
- * socket.
- */
-export const layerWith = (signInPages: SignInPages) =>
-  Layer.mergeAll(
-    HttpRouter.serve(app(signInPages), { disableLogger: true, disableListenLog: true }).pipe(
-      Layer.provide([ownedPatches, companyGuests, teamReach, PortalPages.navigation])
+    api,
+    SdkApi.tarballLayer,
+    FrontDoor.layer.pipe(Layer.provide(SetupPickup.layer)),
+    Pages.layer,
+    PortalPages.layer,
+    Fonts.layer,
+    landing,
+    Moved.routes,
+    AuthPages.layer,
+    DemoLink.routes(Pages.notFound),
+    BetaLinkPages.routes(Pages.notFound),
+    OAuthMetadata.layer,
+    OAuthEndpoints.layer,
+    Door.layer,
+    Layer.unwrap(
+      // The persona picker and the `/~ui` gallery exist only where personas sign people in.
+      Effect.map(DevPersonas.enabled, (personas) =>
+        personas ? Layer.mergeAll(DevPersonas.routes, Gallery.layer) : Layer.empty
+      )
     ),
-    sweeper,
-    Layer.effectContext(
-      Effect.context<Runtime.Runtime | RuntimeStream.RuntimeStream | GuestGrants.GuestGrants>()
-    )
-  ).pipe(Layer.provide(services));
+    ConnectionPages.layer,
+    ConnectionPages.modelsRoutes(Pages.notFound),
+    signInPages
+  ).pipe(Layer.provide(RequestEvents.layer)),
+  middleware
+);
 
 /**
- * The server with no sign-in pages from its entrypoint: Clerk's are on its own site, and the
- * personas' come with the app.
+ * The server: serving the app, with the pages of whoever signs people in beside its own, sweeping,
+ * and closing both with the scope. Its runtime and guest grants are the ones a test drives besides
+ * the socket.
  */
-export const layer = layerWith(Layer.empty);
+export const layer = Layer.mergeAll(
+  HttpRouter.serve(app, { disableLogger: true, disableListenLog: true }).pipe(
+    Layer.provide([ownedPatches, companyGuests, teamReach, PortalPages.navigation])
+  ),
+  sweeper,
+  Layer.effectContext(
+    Effect.context<Runtime.Runtime | RuntimeStream.RuntimeStream | GuestGrants.GuestGrants>()
+  )
+).pipe(Layer.provide(services));
