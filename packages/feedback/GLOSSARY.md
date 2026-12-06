@@ -33,7 +33,7 @@ A request's pointer to the same need: another request of its company or a genera
 _Avoid_: merge, duplicate of, vote
 
 **Withdraw**:
-A person deleting one of their own submissions, which clears other requests' links to it, reasons included. The way out when something sensitive slipped through. On a self-hosted instance the relay then tells Patchy's team to drop it; Patchy's analytics keeps the event it was sent.
+A person deleting one of their own submissions, which clears other requests' links to it, reasons included. The way out when something sensitive slipped through. On a self-hosted instance the relay then asks Patchy's team to drop it, which their query does once Patchy's analytics has the withdrawal; Patchy's analytics keeps the event it was sent.
 _Avoid_: retract, cancel, delete (for the act)
 
 **Secret check**:

@@ -2471,18 +2471,22 @@ sending it as the submission commits, in a step nothing interrupts, so a request
 while it commits still sends it and one that rolls back sends nothing, and waits up to five seconds
 for the answer, as the heartbeat's is judged. Confirmed, every surface says what it says on Patchy
 Cloud. Otherwise the submission stays on the instance, the answer says it is saved there and the
-instance couldn't confirm it reached Patchy's team, and nothing sends it again. The instance keeps
-the answer on the submission, in `reached_patchys_team`, for a request's receipt page to read;
-Patchy Cloud's is always empty. The API's answer carries
+instance couldn't confirm it reached Patchy's team, and nothing sends it again. The answer a
+person gets at once is what Patchy's analytics said. The instance then records it on the
+submission, in `reached_patchys_team`, and a request's receipt page reads what the instance last
+recorded there. That is nothing when the write failed, ran out after three seconds, or never ran
+because the instance stopped first, and the receipt then reads as not confirmed. Patchy Cloud's is
+always empty. The API's answer carries
 `reachedPatchysTeam`, `confirmed` or `unconfirmed`, which Patchy Cloud's leave out
 ([API](API.md#feedback)); `tell_patchy` carries it too. Two cases no answer tells apart: a
 well-formed key that matches no project is answered as stored, and a wait that runs out can
 follow an event PostHog did store.
 
-Withdrawing deletes the submission on the instance, as on Patchy Cloud, and as that commits sends one
-`instance.withdrawal` event whose only field is `submissionId`, keyed by that id as well, and says
-whether Patchy's team was told to drop it. It removes nothing from Patchy's analytics: the event
-the submission was sent as stays there. Patchy's team reads submissions with this query, which
+Withdrawing deletes the submission on the instance, as on Patchy Cloud, and as that commits asks
+Patchy's team to drop it with one `instance.withdrawal` event whose only field is `submissionId`,
+keyed by that id as well. The team's query below hides the submission once Patchy's analytics
+has the withdrawal, and the answer says whether Patchy's analytics confirmed it stored it. It
+removes nothing from Patchy's analytics: the event the submission was sent as stays there. Patchy's team reads submissions with this query, which
 leaves out every one a withdrawal names, and counts a repeat once whether or not PostHog has
 merged it yet:
 

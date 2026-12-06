@@ -259,7 +259,8 @@ export class Feedback extends Context.Service<
     /**
      * Deletes one of the person's submissions, and clears the links other requests had to it,
      * their reasons included, in the same transaction. No other submission is deleted. Where there
-     * is a relay, it then tells Patchy's team to drop it.
+     * is a relay, it then asks Patchy's team to drop it, which their query does once Patchy's
+     * analytics has the withdrawal.
      */
     readonly withdraw: (input: {
       readonly person: Person;
