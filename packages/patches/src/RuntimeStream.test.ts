@@ -32,6 +32,7 @@ import * as TestMemberDirectory from "../../primitives/src/test/memberDirectory.
 import * as LoadedVersions from "./LoadedVersions.js";
 import * as Patches from "./Patches.js";
 import * as Fixtures from "./test/fixtures.js";
+import { Deployment } from "@patchy/core";
 
 const identity = Fixtures.identities.uploader;
 const actor = { userId: identity.user.id, admin: false };
@@ -43,7 +44,7 @@ const dependencies = Layer.mergeAll(
   OperatingLimits.layer,
   Limits.layer,
   Session.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer
 ).pipe(
   Layer.provideMerge(Analytics.layerNoop),

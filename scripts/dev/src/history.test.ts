@@ -9,7 +9,7 @@ import { TestClock } from "effect/testing";
 import { expect } from "vitest";
 import { AgentConnections, MachineTokens } from "@patchy/auth";
 import { Companies, Users, Teams } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import {
   AttioSource,
   ConnectionStore,
@@ -45,7 +45,7 @@ const sources = Layer.mergeAll(
 it.layer(
   Layer.mergeAll(
     SqlConnectionStore.layer.pipe(Layer.provide(sources)),
-    Companies.layer,
+    Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
     Users.layer,
     InvocationLog.layer,
     MachineTokens.layer,

@@ -111,7 +111,7 @@ export interface Entry<E, F, G, H = never, I = never, J = never, K = never, L = 
    * First-run setup's start-up line, built once the server is on its migrated database, as the
    * heartbeat is: until the instance's one company exists, the link that makes it.
    */
-  readonly firstRun?: Layer.Layer<never, L, SqlClient.SqlClient>;
+  readonly firstRun?: Layer.Layer<never, L, SqlClient.SqlClient | Deployment.Deployment>;
 }
 
 /** The line the packed-CLI e2e and the dev runner wait for, exactly as written. */
@@ -136,7 +136,7 @@ const server = <E, F, G, J, K, L>(
   models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>,
   heartbeat: Layer.Layer<never, J, SqlClient.SqlClient>,
   relay: Layer.Layer<never, K, Deployment.Deployment>,
-  firstRun: Layer.Layer<never, L, SqlClient.SqlClient>
+  firstRun: Layer.Layer<never, L, SqlClient.SqlClient | Deployment.Deployment>
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {

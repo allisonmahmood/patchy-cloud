@@ -7,6 +7,7 @@ import { Companies, Users } from "@patchy/companies";
 import * as GuestGrants from "./GuestGrants.js";
 import * as Patches from "./Patches.js";
 import * as Fixtures from "./test/fixtures.js";
+import { Deployment } from "@patchy/core";
 
 const live = { state: "live", current: true } as const;
 const current = { tier: 1, manifest: { uses: {} } };
@@ -83,7 +84,13 @@ it("admits guests to the current version only", () => {
 
 it.layer(
   GuestGrants.layer.pipe(
-    Layer.provideMerge(Layer.mergeAll(Patches.layer, Users.layer, Companies.layer)),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        Patches.layer,
+        Users.layer,
+        Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment))
+      )
+    ),
     Layer.provideMerge(Analytics.layerNoop),
     Layer.provideMerge(Fixtures.database)
   )

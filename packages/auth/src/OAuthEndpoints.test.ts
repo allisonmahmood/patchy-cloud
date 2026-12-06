@@ -19,7 +19,7 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Companies, Users } from "@patchy/companies";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import { randomToken, sha256 } from "../../../test/crypto.js";
 import { Limits } from "@patchy/limits";
 import * as Testing from "@patchy/sql/testing";
@@ -175,7 +175,7 @@ const clerkSession = Layer.unwrap(
 const services = Consents.layer.pipe(
   Layer.provide(loads),
   Layer.provideMerge(Layer.mergeAll(AgentConnections.layer, clerkSession, Users.layer)),
-  Layer.provideMerge(Companies.layer),
+  Layer.provideMerge(Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment))),
   Layer.provideMerge(Limits.layer),
   Layer.provideMerge(Testing.layer()),
   Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))),

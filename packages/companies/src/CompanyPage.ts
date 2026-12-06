@@ -406,7 +406,7 @@ const guestRemoval = (viewer: Viewer, guest: Guest) => {
  * `/settings/people`, People: everyone in the company, its open invitations and its guests,
  * narrowed by a segmented filter and a search. Admins invite from the header and manage each row
  * from its menu; members read the same list. Where the instance holds one company
- * (`Companies.ManyCompanies`), the header names it and there are no guests, nor their filter.
+ * (`Companies.holdsManyCompanies`), the header names it and there are no guests, nor their filter.
  */
 const render = Effect.fn("CompanyPage.render")(function* (
   viewer: Viewer,
@@ -415,7 +415,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
   const companies = yield* Companies.Companies;
   const users = yield* (yield* Users.Users).list(viewer.company.id);
   const invites = yield* companies.listInvites(viewer.company.id);
-  const many = yield* Companies.ManyCompanies;
+  const many = companies.holdsManyCompanies;
   const companyGuests = many ? yield* Guests : undefined;
   const guests =
     companyGuests === undefined ? [] : yield* companyGuests.list(viewer.company.id, viewer.user.id);
