@@ -14,6 +14,7 @@
     "integrations:check": "node scripts/generate-integration-catalogs.mjs --check",
     "build": "node scripts/generate-integration-catalogs.mjs && turbo run build",
     "beta-links": "bun --conditions=development packages/auth/scripts/beta-links.ts",
+    "brain-recovery": "bun --conditions=development scripts/brain-recovery.ts",
     "dev": "bun --conditions=development scripts/dev/src/main.ts",
     "patchy": "node --import tsx --conditions=development packages/patchy/src/index.ts",
     "seed:dev": "bun scripts/seed-dev.mjs",

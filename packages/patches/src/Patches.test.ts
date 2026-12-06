@@ -1872,11 +1872,11 @@ it.layer(
     )
   )
 )("Personal Brain protection", (it) => {
-  it.effect("accepts the learning template provenance without widening personal access", () =>
+  it.effect("accepts the correction template provenance without widening personal access", () =>
     Effect.gen(function* () {
       const service = yield* Patches.Patches;
       const request = Fixtures.recordInput(reader, {
-        personalBrain: { initialTemplateVersion: 2 },
+        personalBrain: { initialTemplateVersion: 3 },
         manifest: { ...Fixtures.manifest, tier: 2 }
       });
       const created = yield* create(request);
@@ -1887,7 +1887,7 @@ it.layer(
           request.ownerUserId,
           "https://patchy.example"
         )).brain!.initialTemplateVersion,
-        2
+        3
       );
       assert.isFalse(
         yield* service.admitsMember(request.patchId, uploader.company.id, uploader.user.id)

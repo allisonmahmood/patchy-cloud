@@ -101,7 +101,7 @@ A **Personal Brain** is one tier 2 patch per person in their current company, cr
 
 The stored `personal` scope is deliberately distinct from company scope. Old server binaries reject it and can fail whole patch-list reads after a rollback. Once personal rows exist, rolling back to a release without personal readers requires a reviewed compatibility path; otherwise fix forward. Runtime's `company` transport mode means authenticated access and is separate from this owner-only audience.
 
-The maintained version 2 starter begins empty and adds personal lessons from
+The maintained version 3 starter begins empty and adds personal lessons from
 explicit corrections during authorized patch work. The working agent interprets
 the person's preferences or taste; the Brain validates and stores them rather
 than calling a second model. A lesson records its guidance, applicability,
@@ -127,12 +127,40 @@ Recognized secrets are refused at this durable write, with body-free errors and
 receipts. There is no cached brief, immutable memory history or separate search
 store. The private page and inspect/source tools explain retained lessons; the
 agent cites an id and revision when a lesson materially affects a decision.
-The loop can repeat during normal work; editing, narrowing, forgetting, broader
-pattern consolidation, history integrations and background learning remain
-future increments. Contradictory feedback governs the task and is surfaced for
-memory correction rather than silently overwriting or duplicating a lesson.
-Existing Brains preserve their code and initial template provenance until an
-explicit owner edit/publish; setup performs no template upgrade.
+Version 3 adds owner-authorized correction and forgetting. Edit replaces current
+guidance/applicability within the same canonical patch scope and advances its
+revision; it keeps the original supporting observation and archives no old lesson
+prose. Forget removes the inspected lesson and its supporting observation while
+leaving original conversations untouched. An indexed private event registry keeps
+only opaque suppression after removal, independently of deletable evidence. Active
+capture fingerprints remain independent of editable wording, so a capture retry
+cannot undo a correction. A private control row supplies the write fence read
+before preparing changes. Edits and forgetting advance it; stale prepares and
+stale inspected revisions are refused atomically. Normal receipts/diagnostics
+contain no private prose. Suppression is never silently evicted or packed into a
+bounded singleton aggregate; exact suppression requires growing storage.
+
+An agent explains the inspected removal footprint before applying an authorized
+forget, and reconsiders after a conflict. Native event identities and manual keys
+are distinct; imports must reconcile known aliases before learning. A newly minted
+unrelated key is not proof of new evidence. A genuinely new correction can teach
+similar guidance. Broader consolidation, history integrations and background
+learning remain future increments. Source disconnection will stop future access
+and learning without itself erasing previously authorized minimized lessons.
+
+These controls apply to new maintained version 3 Brains. Existing Brains preserve
+their code and initial provenance: version 1 has readiness only, version 2 has
+capture/recall, and setup upgrades neither. Safe activation on an existing Brain
+must disable old unguarded handlers and unsafe rollback; that is upgrade work.
+Arbitrary owner rewrites or separately created copies are outside maintained
+forgetting, not governed by the template's own checks.
+
+Database recovery preserves latest corrected content and forgetting before
+serving resumes: the stopped recovery tool copies current memory directly from
+the authoritative pre-restore/displaced branch, verifies it and rotates write
+fences. It retains no prose archive and reports counts only. Missing source or
+identity/schema disagreement keeps serving stopped. SQL suppression alone does
+not survive whole-branch rollback; the supported recovery procedure is required.
 
 ### Versions and publishing
 

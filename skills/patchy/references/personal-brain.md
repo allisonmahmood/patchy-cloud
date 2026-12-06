@@ -117,15 +117,40 @@ retain only enough context to explain applicability. Search first to avoid
 duplicates. Use a stable native source-event key where available, otherwise one
 reusable `manual:` capture key. Supply only source locators actually available.
 Silence and the agent's own proposals do not establish preferences. Conflicting
-feedback governs the current task; report that retained memory needs correction
-instead of creating competing lessons. A rejected write is unrecorded, not a
+feedback governs the current task. Use the correction flow below when the Brain
+supports it, instead of creating competing lessons. A rejected write is unrecorded, not a
 reason to stop unrelated work. Explain material applications with the lesson id
 and revision; its inspect/source tools and private page show the support.
 
-The maintained version 2 starter is empty but supports this loop. Version 1
-provided only empty brief/status. Discover an existing Brain's actual tools;
-setup never upgrades it. Updating one requires an explicit owner edit/publish,
-preserving its initial provenance and privacy. Editing/forgetting lessons,
-history imports, automatic consolidation and background learning are separate
-increments. Keep retained content in the Brain, out of public repositories and
-diagnostic output; original conversations remain at source.
+For a Brain whose status exposes `writeFence`, read status **before preparing**
+each capture and pass that fence as `expectedFence`. On `stale_write`, reread
+and reconsider the prepared capture; merely substituting a current fence is
+not enough. Never mint another event key to bypass `source_forgotten`.
+
+## Correcting and forgetting
+
+Discover the Brain's actual tools. Under the owner's instruction, inspect the
+target lesson and read its evidence. Use `edit` with the inspected
+`expectedRevision` and `expectedFence` to replace current guidance or narrow
+applicability within its existing patch. Explain that editing replaces the
+lesson without archiving old wording; its original supporting correction remains.
+
+For forget, explain that the inspected lesson and its supporting correction,
+context and source reference will be removed, while the original conversation
+stays untouched. Resolve an ambiguous target before applying the authorized
+forget. Pass that inspect's revision and fence. After `stale_write` or
+`revision_changed`, inspect again, reconsider, and explain a changed removal
+footprint before retrying. `already_absent` is safe. A retry receipt may describe
+an earlier commit and is not proof that a lesson still exists: inspect if needed.
+Confirm disappearance through the read tools, without printing memory into logs.
+
+Fresh maintained version 3 Brains support these controls. Version 2 supports
+capture and recall; version 1 supplied only empty brief/status. Setup preserves
+existing Brains and never upgrades them. Do not republish a starter over an
+existing Brain to obtain controls: supported upgrades must preserve content and
+prevent older unguarded handlers from writing again. Report unavailable controls.
+
+Keep retained content in the Brain, out of public repositories and diagnostic
+output. History imports, automatic consolidation and background learning remain
+separate increments. Source disconnect will stop future source access/learning;
+it does not itself forget previously retained lessons.

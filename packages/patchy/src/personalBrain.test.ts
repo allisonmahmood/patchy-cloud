@@ -16,6 +16,7 @@ import { executeConfig } from "./executeConfig.js";
 import { personalBrainFiles } from "./personalBrainTemplate.js";
 import type { Invocation } from "@patchy/runtime/dev";
 import type { Json } from "./config.js";
+import { CompanyDatabases } from "@patchy/company-database";
 
 const identity = new Identity({
   user: { id: "usr_brain_owner", name: "Builder", email: "builder@example.test" },
@@ -37,6 +38,7 @@ const decodeReceipt = Schema.decodeUnknownSync(
   })
 );
 const decodeCursor = Schema.decodeUnknownSync(Schema.Struct({ cursor: Schema.String }));
+const decodeFence = Schema.decodeUnknownSync(Schema.Struct({ writeFence: Schema.String }));
 const correction = {
   eventKey: "manual:invented-correction-1",
   patchId: "salesdashboard",
@@ -139,15 +141,282 @@ const brain = Effect.gen(function* () {
         return reply.answer.structuredContent;
       })
     );
-  return { call, settlements };
+  const capture = (args: Record<string, Json>) =>
+    Effect.gen(function* () {
+      const { writeFence } = decodeFence((yield* call("status")).result);
+      return yield* call("remember", { ...args, expectedFence: writeFence });
+    });
+  const seedSuppression = (count: number) =>
+    Effect.gen(function* () {
+      const databases = yield* CompanyDatabases.CompanyDatabases;
+      yield* databases.withCompany(identity.company.id)(
+        Effect.gen(function* () {
+          const sql = yield* CompanyDatabases.CompanyConnection;
+          yield* sql.unsafe(
+            `INSERT INTO p_personalbrain.events (id, "keyHash", state)
+        SELECT 'seed_' || n, lpad(to_hex(n), 64, '0'), 'forgotten' FROM generate_series(1, $1::integer) n`,
+            [count]
+          );
+        })
+      );
+    }).pipe(Effect.provideContext(resources.context));
+  return { call, capture, settlements, seedSuppression };
 });
+
+it.live(
+  "corrects current guidance without letting an original capture overwrite it",
+  () =>
+    Effect.gen(function* () {
+      const { call } = yield* brain;
+      const { writeFence } = decodeFence((yield* call("status")).result);
+      const first = decodeReceipt(
+        (yield* call("remember", { ...correction, expectedFence: writeFence })).result
+      );
+      const inspected = yield* call("inspect", { lessonId: first.lessonId });
+      const guard = decodeFence(inspected.result);
+      const guidance = "Keep actionable rows visible on dense account triage screens.";
+      const appliesWhen = "Dense account triage screens; not presentation dashboards.";
+      const edited = yield* call("edit", {
+        lessonId: first.lessonId,
+        expectedRevision: first.revision,
+        expectedFence: guard.writeFence,
+        guidance,
+        appliesWhen,
+        basis: "stated"
+      });
+      assert.nestedPropertyVal(edited, "result.revision", 2);
+      assert.nestedPropertyVal(
+        yield* call("brief", { patchId: correction.patchId }),
+        "result.knowledge.0.guidance",
+        guidance
+      );
+      const current = decodeFence((yield* call("status")).result);
+      const retried = yield* call("remember", {
+        ...correction,
+        expectedFence: current.writeFence
+      });
+      assert.nestedPropertyVal(retried, "result.outcome", "already_recorded");
+      assert.nestedPropertyVal(retried, "result.revision", 2);
+      const detail = yield* call("inspect", { lessonId: first.lessonId });
+      assert.nestedPropertyVal(detail, "result.lesson.guidance", guidance);
+      assert.nestedPropertyVal(detail, "result.lesson.appliesWhen", appliesWhen);
+      assert.nestedPropertyVal(detail, "result.lesson.patchId", correction.patchId);
+      assert.nestedPropertyVal(
+        yield* call("readSource", { observationId: first.observationId }),
+        "result.correction",
+        correction.correction
+      );
+    }).pipe(
+      Effect.provide([
+        NodeServices.layer,
+        NodeCryptography.layer,
+        FetchHttpClient.layer,
+        WideEvents.layerNoop
+      ])
+    ),
+  { timeout: 60_000 }
+);
+
+it.live(
+  "forgets retained content, suppresses its replay, and still accepts a new correction",
+  () =>
+    Effect.gen(function* () {
+      const { call, capture, settlements } = yield* brain;
+      const first = decodeReceipt((yield* capture(correction)).result);
+      yield* capture({
+        ...correction,
+        eventKey: "manual:unrelated",
+        patchId: "settingspatch",
+        guidance: "Use plain links in settings."
+      });
+      const { writeFence } = decodeFence(
+        (yield* call("inspect", { lessonId: first.lessonId })).result
+      );
+      const forget = {
+        lessonId: first.lessonId,
+        expectedRevision: first.revision,
+        expectedFence: writeFence
+      };
+      assert.nestedPropertyVal(yield* call("forget", forget), "result.outcome", "forgotten");
+      assert.nestedPropertyVal(
+        yield* call("inspect", { lessonId: first.lessonId }),
+        "error.code",
+        "not_found"
+      );
+      assert.nestedPropertyVal(
+        yield* call("readSource", { observationId: first.observationId }),
+        "error.code",
+        "not_found"
+      );
+      assert.nestedPropertyVal(
+        yield* call("brief", { patchId: correction.patchId }),
+        "result.knowledge.length",
+        0
+      );
+      assert.nestedPropertyVal(
+        yield* call("search", { patchId: correction.patchId, words: "actionable" }),
+        "result.knowledge.length",
+        0
+      );
+      assert.nestedPropertyVal(
+        yield* call("brief", { patchId: "settingspatch" }),
+        "result.knowledge.length",
+        1
+      );
+      assert.nestedPropertyVal(
+        yield* call("remember", { ...correction, expectedFence: writeFence }),
+        "error.code",
+        "stale_write"
+      );
+      assert.nestedPropertyVal(yield* capture(correction), "error.code", "source_forgotten");
+      assert.nestedPropertyVal(yield* call("forget", forget), "result.outcome", "already_absent");
+      assert.nestedPropertyVal(
+        yield* capture({ ...correction, eventKey: "manual:genuinely-new-correction" }),
+        "result.outcome",
+        "created"
+      );
+      const diagnostics = JSON.stringify(settlements);
+      for (const value of [correction.guidance, correction.correction, correction.sourceReference])
+        assert.notInclude(diagnostics, value);
+    }).pipe(
+      Effect.provide([
+        NodeServices.layer,
+        NodeCryptography.layer,
+        FetchHttpClient.layer,
+        WideEvents.layerNoop
+      ])
+    ),
+  { timeout: 60_000 }
+);
+
+it.live(
+  "keeps fresh learning usable with thousands of suppression records and repeated forgetting",
+  () =>
+    Effect.gen(function* () {
+      const { call, capture, seedSuppression } = yield* brain;
+      yield* seedSuppression(5000);
+      assert.nestedPropertyVal(yield* call("status"), "result.empty", true);
+      for (let n = 0; n < 10; n++) {
+        const receipt = decodeReceipt(
+          (yield* capture({ ...correction, eventKey: `manual:cycle-${n}` })).result
+        );
+        const { writeFence } = decodeFence(
+          (yield* call("inspect", { lessonId: receipt.lessonId })).result
+        );
+        assert.nestedPropertyVal(
+          yield* call("forget", {
+            lessonId: receipt.lessonId,
+            expectedRevision: receipt.revision,
+            expectedFence: writeFence
+          }),
+          "result.outcome",
+          "forgotten"
+        );
+      }
+      assert.nestedPropertyVal(yield* call("status"), "result.empty", true);
+      assert.nestedPropertyVal(
+        yield* capture({ ...correction, eventKey: "manual:cycle-0" }),
+        "error.code",
+        "source_forgotten"
+      );
+      assert.nestedPropertyVal(yield* capture(correction), "result.outcome", "created");
+    }).pipe(
+      Effect.provide([
+        NodeServices.layer,
+        NodeCryptography.layer,
+        FetchHttpClient.layer,
+        WideEvents.layerNoop
+      ])
+    ),
+  { timeout: 90_000 }
+);
+
+it.live(
+  "rechecks the inspected removal footprint and refuses secrets and other owners on changes",
+  () =>
+    Effect.gen(function* () {
+      const { call, capture } = yield* brain;
+      const first = decodeReceipt((yield* capture(correction)).result);
+      const { writeFence } = decodeFence(
+        (yield* call("inspect", { lessonId: first.lessonId })).result
+      );
+      const edit = {
+        lessonId: first.lessonId,
+        expectedRevision: first.revision,
+        expectedFence: writeFence,
+        guidance: "Only dense account triage needs compact controls.",
+        appliesWhen: "Dense triage only.",
+        basis: "stated"
+      };
+      const other = { ...mount.person, user: { ...identity.user, id: "usr_other" } };
+      assert.nestedPropertyVal(yield* call("edit", edit, other), "error.code", "private_memory");
+      assert.nestedPropertyVal(
+        yield* call(
+          "forget",
+          { lessonId: first.lessonId, expectedRevision: first.revision, expectedFence: writeFence },
+          other
+        ),
+        "error.code",
+        "private_memory"
+      );
+      const secret = ["gh", "p_", "a1B2".repeat(9)].join("");
+      for (const field of ["guidance", "appliesWhen", "expectedFence"])
+        assert.nestedPropertyVal(
+          yield* call("edit", { ...edit, [field]: secret }),
+          "error.code",
+          "contains_secret"
+        );
+      assert.nestedPropertyVal(yield* call("edit", edit), "result.revision", 2);
+      const current = decodeFence((yield* call("inspect", { lessonId: first.lessonId })).result);
+      assert.nestedPropertyVal(
+        yield* call("forget", {
+          lessonId: first.lessonId,
+          expectedRevision: 1,
+          expectedFence: current.writeFence
+        }),
+        "error.code",
+        "revision_changed"
+      );
+      assert.nestedPropertyVal(
+        yield* call("forget", {
+          lessonId: first.lessonId,
+          expectedRevision: 2,
+          expectedFence: writeFence
+        }),
+        "error.code",
+        "stale_write"
+      );
+      assert.nestedPropertyVal(
+        yield* call("forget", {
+          lessonId: first.lessonId,
+          expectedRevision: 2,
+          expectedFence: secret
+        }),
+        "error.code",
+        "contains_secret"
+      );
+      assert.nestedPropertyVal(
+        yield* call("brief", { patchId: correction.patchId }),
+        "result.knowledge.0.revision",
+        2
+      );
+    }).pipe(
+      Effect.provide([
+        NodeServices.layer,
+        NodeCryptography.layer,
+        FetchHttpClient.layer,
+        WideEvents.layerNoop
+      ])
+    ),
+  { timeout: 60_000 }
+);
 
 it.live(
   "retains taste from an explicit correction and briefs only the patch it applies to",
   () =>
     Effect.gen(function* () {
-      const { call } = yield* brain;
-      const learned = yield* call("remember", correction);
+      const { call, capture } = yield* brain;
+      const learned = yield* capture(correction);
       assert.property(learned, "result");
       const brief = yield* call("brief", { patchId: "salesdashboard" });
       assert.nestedPropertyVal(
@@ -189,14 +458,14 @@ it.live(
   "deduplicates a correction across fresh calls and refuses conflicting reuse without changing the lesson",
   () =>
     Effect.gen(function* () {
-      const { call, settlements } = yield* brain;
-      const first = decodeReceipt((yield* call("remember", correction)).result);
-      assert.deepStrictEqual(decodeReceipt((yield* call("remember", correction)).result), {
+      const { call, capture, settlements } = yield* brain;
+      const first = decodeReceipt((yield* capture(correction)).result);
+      assert.deepStrictEqual(decodeReceipt((yield* capture(correction)).result), {
         ...first,
         outcome: "already_recorded"
       });
       assert.nestedPropertyVal(
-        yield* call("remember", { ...correction, guidance: "Contradictory new wording." }),
+        yield* capture({ ...correction, guidance: "Contradictory new wording." }),
         "error.code",
         "source_conflict"
       );
@@ -229,7 +498,7 @@ it.live(
   "refuses recognized secrets at every durable field and leaves fresh valid work able to proceed",
   () =>
     Effect.gen(function* () {
-      const { call } = yield* brain;
+      const { call, capture } = yield* brain;
       const secret = ["gh", "p_", "a1B2".repeat(9)].join("");
       for (const field of [
         "eventKey",
@@ -241,17 +510,17 @@ it.live(
         "appliesWhen"
       ])
         assert.nestedPropertyVal(
-          yield* call("remember", { ...correction, [field]: secret }),
+          yield* capture({ ...correction, [field]: secret }),
           "error.code",
           "contains_secret"
         );
       assert.nestedPropertyVal(
-        yield* call("remember", { ...correction, correction: "x".repeat(2001) }),
+        yield* capture({ ...correction, correction: "x".repeat(2001) }),
         "error.code",
         "invalid_input"
       );
       assert.nestedPropertyVal(yield* call("status"), "result.empty", true);
-      assert.nestedPropertyVal(yield* call("remember", correction), "result.outcome", "created");
+      assert.nestedPropertyVal(yield* capture(correction), "result.outcome", "created");
     }).pipe(
       Effect.provide([
         NodeServices.layer,
@@ -267,10 +536,9 @@ it.live(
   "continues a scoped search after an empty matching page and refuses a different recorder",
   () =>
     Effect.gen(function* () {
-      const { call } = yield* brain;
-      yield* call("remember", { ...correction, guidance: "The distinctive oldest preference." });
-      for (let n = 0; n < 10; n++)
-        yield* call("remember", { ...correction, eventKey: "manual:later-" + n });
+      const { call, capture } = yield* brain;
+      yield* capture({ ...correction, guidance: "The distinctive oldest preference." });
+      for (let n = 0; n < 10; n++) yield* capture({ ...correction, eventKey: "manual:later-" + n });
       const first = yield* call("search", { patchId: correction.patchId, words: "distinctive" });
       assert.nestedPropertyVal(first, "result.knowledge.length", 0);
       const page = decodeCursor(first.result);
