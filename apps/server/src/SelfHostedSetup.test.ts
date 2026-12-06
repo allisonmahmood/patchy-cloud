@@ -345,20 +345,26 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
     Effect.gen(function* () {
       const code = yield* printedCode;
       const wrong = `${code.slice(0, -1)}${code.endsWith("A") ? "B" : "A"}`;
-      // A ticket made for another code, or one past its end, is no ticket.
+      // A ticket made for another code is no ticket.
       const forged = `patchy_setup=4102444800.${"A".repeat(43)}`;
-      const ended = `patchy_setup=1.${"A".repeat(43)}`;
+      // A real ticket opens the form until it ends, half an hour after it was issued, and then is
+      // no ticket either.
+      const issued = yield* ticket(code);
+      const opened = (cookie: string) => send("/setup", { headers: { cookie } });
+      assert.include((yield* opened(issued)).body, 'name="password"');
+      yield* TestClock.adjust("30 minutes");
       for (const answer of [
         yield* send(`/setup?code=${wrong}`),
         yield* post("/setup", filled()),
         yield* post("/setup", filled(), forged),
-        yield* post("/setup", filled(), ended)
+        yield* post("/setup", filled(), issued)
       ]) {
         assert.strictEqual(answer.status, 403);
         assert.include(answer.body, "Setup needs its link");
         assert.notInclude(answer.body, 'name="password"');
       }
-      assert.include((yield* send("/setup", { headers: { cookie: forged } })).body, "Setup needs");
+      for (const cookie of [forged, issued])
+        assert.include((yield* opened(cookie)).body, "Setup needs its link");
       assert.deepStrictEqual(yield* counts, nothing);
     })
   );
