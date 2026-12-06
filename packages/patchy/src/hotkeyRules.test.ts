@@ -1,16 +1,20 @@
+import {
+  HotkeyManager,
+  toHotkeyRegistrationView,
+  type HotkeyChord
+} from "@tanstack/preact-hotkeys";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   characterShortcut,
   duplicateWarnings,
-  fieldKeeps,
+  editsText,
   permitted,
-  steps,
-  type Field,
-  type Press
+  steps
 } from "./hotkeyRules.js";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  HotkeyManager.resetInstance();
 });
 
 const run = () => {};
@@ -70,179 +74,43 @@ it("warns once when two enabled hotkeys in one scope and place share a hotkey, n
   ]);
 });
 
-// A keydown as `fieldKeeps` reads it: off a Mac unless `metaKey` stands in for Mod.
-const press = (
-  key: string,
-  held: Partial<Omit<Press, "key" | "getModifierState">> & { altGraph?: boolean } = {}
-): Press => ({
-  key,
-  code: /^[a-z]$/i.test(key) ? `Key${key.toUpperCase()}` : key,
-  ctrlKey: false,
-  metaKey: false,
-  altKey: false,
-  shiftKey: false,
-  isComposing: false,
-  keyCode: 0,
-  ...held,
-  getModifierState: (name) => name === "AltGraph" && held.altGraph === true
-});
-const kept =
-  (field: Field, within: boolean, mac = false, whileTyping?: boolean) =>
-  (event: Press) =>
-    fieldKeeps(event, field, { within, whileTyping }, mac);
-
-// No option lets a hotkey take these: `whileTyping: true` changes nothing here, and `within` only
-// opens a one-line field's own Enter, Escape and arrows.
-it("keeps every key that types, composes or edits with a text field, within it or not", () => {
-  const typing = [
-    press("a"),
-    press("A", { shiftKey: true }),
-    press("5"),
-    press(" "),
-    press("?", { shiftKey: true }),
-    press("å", { altKey: true }),
-    press("a", { altKey: true }),
-    press("@", { ctrlKey: true, altKey: true, altGraph: true })
-  ];
-  const composing = [
-    press("Process", { isComposing: true }),
-    press("Enter", { isComposing: true }),
-    press("Escape", { isComposing: true }),
-    press("ArrowDown", { keyCode: 229 }),
-    press("Dead"),
-    press("Unidentified")
-  ];
+it("says which chords a text field edits with, by a sequence's first step", () => {
   const editing = [
-    press("Backspace"),
-    press("Backspace", { ctrlKey: true }),
-    press("Delete", { altKey: true }),
-    press("ArrowLeft"),
-    press("ArrowRight", { ctrlKey: true, shiftKey: true }),
-    press("Home", { shiftKey: true }),
-    press("End"),
-    press("ArrowUp", { shiftKey: true }),
-    press("ArrowDown", { ctrlKey: true }),
-    press("PageUp", { altKey: true }),
-    press("a", { ctrlKey: true }),
-    press("c", { ctrlKey: true }),
-    press("x", { ctrlKey: true }),
-    press("v", { ctrlKey: true }),
-    press("z", { ctrlKey: true }),
-    press("y", { ctrlKey: true }),
-    press("Z", { ctrlKey: true, shiftKey: true }),
-    press("V", { ctrlKey: true, shiftKey: true }),
-    // A Russian layout's Ctrl+ф, on A's key, selects all too.
-    { ...press("ф", { ctrlKey: true }), code: "KeyA" }
+    "Mod+A",
+    "Mod+a",
+    "Mod+C",
+    "Mod+X",
+    "Mod+V",
+    "Mod+Z",
+    "Mod+Y",
+    "Mod+Shift+Z",
+    "Mod+Shift+V",
+    "Mod+Backspace",
+    "Mod+Delete",
+    "Mod+ArrowLeft",
+    "Mod+Shift+ArrowRight",
+    "Mod+ArrowUp",
+    "Mod+Home",
+    "Mod+Shift+End",
+    "Mod+Z G"
   ];
-  for (const field of ["line", "lines", "rich"] as const)
-    for (const within of [false, true])
-      for (const whileTyping of [undefined, true])
-        expect(
-          [...typing, ...composing, ...editing].filter(
-            (event) => !kept(field, within, false, whileTyping)(event)
-          )
-        ).toEqual([]);
-});
-
-it("keeps a field of lines' up, down, Page Up, Page Down and plain Enter, and rich text's B, I and U", () => {
-  const lines = [
-    press("ArrowUp"),
-    press("ArrowDown"),
-    press("PageUp"),
-    press("PageDown"),
-    press("Enter")
+  const others = [
+    "Mod+K",
+    "Mod+S",
+    "Mod+B",
+    "Mod+Enter",
+    "Mod+/",
+    "Mod+Shift+A",
+    "Mod+Alt+A",
+    "Alt+A",
+    "A",
+    "Backspace",
+    "ArrowLeft",
+    "Mod+PageUp",
+    "G Mod+A"
   ];
-  for (const within of [false, true]) {
-    expect(lines.filter(kept("lines", within))).toEqual(lines);
-    expect(lines.filter(kept("rich", within))).toEqual(lines);
-  }
-  const formatting = ["b", "i", "u"].map((key) => press(key, { ctrlKey: true }));
-  expect(formatting.filter(kept("rich", false))).toEqual(formatting);
-  // In a plain field, Mod+B is a chord like any other.
-  expect(formatting.filter(kept("lines", false))).toEqual([]);
-  expect(formatting.filter(kept("line", false))).toEqual([]);
-});
-
-it("lets Mod chords and Escape out of a text field, and a one-line field's Enter and arrows to a hotkey within it", () => {
-  const out = [
-    press("k", { ctrlKey: true }),
-    press("Enter", { ctrlKey: true }),
-    press("s", { ctrlKey: true }),
-    press("/", { ctrlKey: true }),
-    press("A", { ctrlKey: true, shiftKey: true }),
-    press("Escape"),
-    press("Escape", { shiftKey: true })
-  ];
-  for (const field of ["line", "lines", "rich"] as const)
-    for (const within of [false, true]) expect(out.filter(kept(field, within))).toEqual([]);
-  const own = [press("Enter"), press("ArrowUp"), press("ArrowDown")];
-  expect(own.filter(kept("line", true))).toEqual([]);
-  expect(own.filter(kept("line", false))).toEqual(own);
-  // Only those, and only bare: other single keys and Shift or Alt chords wait, within or not.
-  const waiting = [
-    press("Enter", { shiftKey: true }),
-    press("ArrowDown", { altKey: true }),
-    press("PageDown"),
-    press("Tab"),
-    press("F2")
-  ];
-  expect(waiting.filter(kept("line", true))).toEqual(waiting);
-  // A field of lines keeps its plain Enter even from a hotkey within it.
-  expect([press("Enter")].filter(kept("lines", true))).toHaveLength(1);
-});
-
-it("holds every key back from a whileTyping: false hotkey in a text field, even within the field", () => {
-  const leaving = [
-    press("k", { ctrlKey: true }),
-    press("Enter", { ctrlKey: true }),
-    press("Escape"),
-    press("Enter"),
-    press("ArrowDown")
-  ];
-  for (const field of ["line", "lines", "rich"] as const)
-    for (const within of [false, true])
-      expect(leaving.filter(kept(field, within, false, false))).toEqual(leaving);
-  // A read-only field isn't a text field, so the option leaves its keys as they were.
-  expect(kept("read-only", true, false, false)(press("Escape"))).toBe(false);
-});
-
-it("reads Mod as ⌘ on a Mac, where Ctrl+A is a chord the field doesn't own", () => {
-  expect(kept("line", false, true)(press("a", { metaKey: true }))).toBe(true);
-  expect(kept("line", false, true)(press("k", { metaKey: true }))).toBe(false);
-  // ⌃A isn't Mod+A on a Mac, so it waits with the other keys that aren't Mod chords.
-  expect(kept("line", false, true)(press("a", { ctrlKey: true }))).toBe(true);
-  expect(kept("line", false, true)(press("Enter", { ctrlKey: true }))).toBe(true);
-  expect(kept("line", false, true)(press("Enter", { metaKey: true }))).toBe(false);
-});
-
-it("leaves a read-only field its caret and selection keys and Mod with A and C, and fires the rest", () => {
-  const keeps = [
-    press("ArrowLeft"),
-    press("ArrowRight", { shiftKey: true }),
-    press("ArrowUp"),
-    press("ArrowDown", { shiftKey: true }),
-    press("Home"),
-    press("End", { shiftKey: true }),
-    press("PageUp"),
-    press("PageDown", { shiftKey: true }),
-    press("a", { ctrlKey: true }),
-    press("c", { ctrlKey: true })
-  ];
-  const fires = [
-    press("l"),
-    press("?", { shiftKey: true }),
-    press("Enter"),
-    press("Escape"),
-    press("Backspace"),
-    press("k", { ctrlKey: true }),
-    press("x", { ctrlKey: true }),
-    press("z", { ctrlKey: true }),
-    press("ArrowLeft", { ctrlKey: true })
-  ];
-  for (const within of [false, true]) {
-    expect(keeps.filter(kept("read-only", within))).toEqual(keeps);
-    expect(fires.filter(kept("read-only", within))).toEqual([]);
-  }
+  expect(editing.filter((hotkey) => !editsText(hotkey))).toEqual([]);
+  expect(others.filter(editsText)).toEqual([]);
 });
 
 it("splits a sequence into steps and gives a lone trailing letter its capital", () => {
@@ -340,6 +208,21 @@ it("calls a hotkey a character shortcut when every step types text, with no Mod,
   ];
   expect(characters.filter((hotkey) => !page(hotkey))).toEqual([]);
   expect(exempt.filter(page)).toEqual([]);
+
+  // TanStack does the stopping and the sheet draws it from this rule, so the two must agree: each
+  // hotkey registered page-wide, with character keys suspended, is suspended only if it is one.
+  const manager = HotkeyManager.getInstance();
+  const document = { nodeType: 9, addEventListener: () => {}, removeEventListener: () => {} };
+  manager.suspendCharacterKeys();
+  for (const hotkey of [...characters, ...exempt])
+    manager.register(steps(hotkey) as HotkeyChord[], () => {}, {
+      target: document as unknown as Document,
+      conflictBehavior: "allow"
+    });
+  const stopped = [...manager.registrations.state.values()]
+    .filter((registration) => toHotkeyRegistrationView(registration).status === "suspended")
+    .map(({ hotkey }) => (typeof hotkey === "string" ? hotkey : hotkey.join(" ")));
+  expect(stopped).toEqual(characters.map((hotkey) => steps(hotkey).join(" ")));
 });
 
 it("leaves a hotkey within an element to it, but not one within the page's body or root", () => {

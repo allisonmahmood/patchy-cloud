@@ -154,7 +154,7 @@ A keyboard shortcut a page registers through `patchy/hotkeys`: one chord such as
 `G H`. It fires while its component is mounted; while a `HotkeyScope` is mounted, only
 the hotkeys inside it fire. One `within` an element fires only while focus is inside it,
 and the narrowest place wins: element, then dialog, then page. A text field keeps the
-keys that type or edit text, whatever a hotkey asks. Patchy keeps `Mod+Shift+K` for its
+keys that type or edit text, unless a hotkey asks for them. Patchy keeps `Mod+Shift+K` for its
 switcher; the key never reaches patch code. A page-wide hotkey whose every step types a
 character is a single-key shortcut, which stops for a viewer who turned
 [single-key shortcuts](../companies/GLOSSARY.md) off.

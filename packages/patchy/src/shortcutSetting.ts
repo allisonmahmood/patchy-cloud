@@ -1,6 +1,6 @@
 /**
- * The viewer's single-key shortcut setting, as `patchy/hotkeys` obeys it. Internal: `hotkeys.ts`
- * reads it as each key arrives, and its sheet shows and changes it.
+ * The viewer's single-key shortcut setting, as `patchy/hotkeys` obeys it. Internal: while it is
+ * off, TanStack stops character shortcuts here, and the sheet in `hotkeys.ts` shows and changes it.
  *
  * The shell names the patch's frame `patchy:shortcuts=on` or `patchy:shortcuts=off` before the
  * frame's document loads, so the value is read as this module evaluates, from an eager import or
@@ -20,6 +20,9 @@ export interface ShortcutSetting {
 
 const named = /^patchy:shortcuts=(on|off)$/.exec(globalThis.window?.name ?? "");
 let current: ShortcutSetting = { on: named?.[1] !== "off", shown: false };
+// While the setting is off, what turns character shortcuts back on. TanStack stops them itself:
+// each page-wide hotkey whose every step types a character, Shift or not.
+let resume = current.on ? undefined : getHotkeyManager().suspendCharacterKeys();
 const listeners = new Set<() => void>();
 const update = (next: ShortcutSetting) => {
   current = next;
@@ -48,13 +51,13 @@ export const subscribeShortcutSetting = (listener: () => void): (() => void) => 
 
 /**
  * Asks the shell to change the setting, which it confirms in its own dialog, and takes its answer
- * for this tab. It waits on the viewer, so no reply deadline applies. A sequence part-way through
- * when the value changes starts again.
+ * for this tab. It waits on the viewer, so no reply deadline applies.
  */
 export const askShell = async (): Promise<void> => {
   if (transport === undefined) return;
   const answer = await transport.call("shortcuts.setting", {});
   if (typeof answer !== "boolean" || answer === current.on) return;
-  getHotkeyManager().resetSequenceProgress();
+  resume?.();
+  resume = answer ? undefined : getHotkeyManager().suspendCharacterKeys();
   update({ ...current, on: answer });
 };
