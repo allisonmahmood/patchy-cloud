@@ -31,6 +31,13 @@ const requiredHeaders = [
   "posthog-request-timestamp"
 ];
 
+/**
+ * Whether a string in a request's JSON holds half of a split character, a lone surrogate, which
+ * JSON can only carry as an escape and PostHog's capture refuses as invalid. The receiver answers
+ * such a request with a 400 and records its events as `malformed`.
+ */
+const loneSurrogate = /\p{Cs}/u;
+
 /** One event as it reached the recording receiver. */
 export interface Received {
   /** The path it was posted to: capture v1's `/i/v1/analytics/events`, from either sender. */
@@ -88,8 +95,16 @@ export const make = (initial: Answer = "accept") =>
         request.on("end", () => {
           const body = Buffer.concat(chunks);
           const json = request.headers["content-encoding"] === "gzip" ? gunzipSync(body) : body;
-          const { batch }: { readonly batch: ReadonlyArray<Sent> } = JSON.parse(json.toString());
-          const malformed = requiredHeaders.some((name) => request.headers[name] === undefined);
+          let split = false;
+          const { batch }: { readonly batch: ReadonlyArray<Sent> } = JSON.parse(
+            json.toString(),
+            (_name, value: unknown) => {
+              if (typeof value === "string" && loneSurrogate.test(value)) split = true;
+              return value;
+            }
+          );
+          const malformed =
+            split || requiredHeaders.some((name) => request.headers[name] === undefined);
           for (const event of batch)
             received.push({
               path: request.url ?? "",
@@ -104,7 +119,9 @@ export const make = (initial: Answer = "accept") =>
               answer: malformed ? "malformed" : answer
             });
           const asJson = { "content-type": "application/json" };
-          if (malformed) response.writeHead(400, asJson).end('{"code":"missing_required_headers"}');
+          if (split) response.writeHead(400, asJson).end('{"code":"invalid_payload"}');
+          else if (malformed)
+            response.writeHead(400, asJson).end('{"code":"missing_required_headers"}');
           else if (answer === "accept")
             response.writeHead(200, asJson).end(results(batch, { result: "ok" }));
           else if (answer === "overQuota")

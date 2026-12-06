@@ -1,5 +1,9 @@
+// @effect-diagnostics nodeBuiltinImport:off -- a closed loopback port is a receiver nobody can reach.
+import { createServer } from "node:net";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -7,9 +11,10 @@ import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as TestClock from "effect/testing/TestClock";
-import { Analytics } from "@patchy/analytics";
+import { Analytics, Receiver } from "@patchy/analytics";
+import * as RecordingReceiver from "@patchy/analytics/testing";
 import * as WideEvents from "@patchy/analytics/wide-events";
-import { SubmissionId } from "@patchy/api";
+import { CURRENT_RELEASE, SubmissionId } from "@patchy/api";
 import { NodeCryptography } from "@patchy/core";
 import { Limits, OperatingLimits } from "@patchy/limits";
 import * as Testing from "@patchy/sql/testing";
@@ -25,13 +30,54 @@ const sink = Layer.succeed(WideEvents.Sink)(
   WideEvents.Sink.of({ write: (event) => Effect.sync(() => void wide.push(event)) })
 );
 
-const layer = Layer.mergeAll(
-  Feedback.layer,
-  WideEvents.layerWithSink.pipe(Layer.provide(sink))
-).pipe(
-  Layer.provideMerge(Layer.mergeAll(Limits.layer, OperatingLimits.layer, recording)),
-  Layer.provideMerge(Testing.layer()),
-  Layer.provideMerge(Layer.mergeAll(NodeCryptography.layer, NodeCrypto.layer))
+/** The service over a migrated database, with `relay` beneath it, `Layer.empty` for none. */
+const served = <ROut, E>(relay: Layer.Layer<ROut, E>) =>
+  Layer.mergeAll(Feedback.layer, WideEvents.layerWithSink.pipe(Layer.provide(sink))).pipe(
+    Layer.provideMerge(relay),
+    Layer.provideMerge(Layer.mergeAll(Limits.layer, OperatingLimits.layer, recording)),
+    Layer.provideMerge(Testing.layer()),
+    Layer.provideMerge(Layer.mergeAll(NodeCryptography.layer, NodeCrypto.layer))
+  );
+
+const layer = served(Layer.empty);
+
+const installId = "3d6f0a8e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
+
+/** The recording receiver a relayed block's events reach. */
+class Recorder extends Context.Service<Recorder, RecordingReceiver.RecordingReceiver>()(
+  "@patchy/feedback/test/Recorder"
+) {}
+
+/** A self-hosted instance's relay: the receiver, built as the image builds it, at `url`. */
+const relayTo = (url: string) =>
+  Layer.effect(Feedback.Relay, Effect.map(Receiver.Receiver, Option.some)).pipe(
+    Layer.provide(Receiver.layer(installId)),
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({ PATCHY_RECEIVER_KEY: "phc_test", PATCHY_RECEIVER_HOST: url })
+      )
+    ),
+    Layer.provide(NodeCryptography.layer)
+  );
+
+/** A relay to a recording receiver of its own, which tests read as `Recorder`. */
+const recorded = Layer.unwrap(
+  Effect.map(RecordingReceiver.make("accept"), (recorder) =>
+    Layer.merge(Layer.succeed(Recorder, recorder), relayTo(recorder.url))
+  )
+);
+
+/** A loopback address nothing listens on: a port the system gave, then closed. */
+const closedPort = Effect.promise(
+  () =>
+    new Promise<string>((resolve) => {
+      const listener = createServer();
+      listener.listen(0, "127.0.0.1", () => {
+        const address = listener.address();
+        const port = typeof address === "object" && address !== null ? address.port : 0;
+        listener.close(() => resolve(`http://127.0.0.1:${port}`));
+      });
+    })
 );
 
 /** A company with two people, and the ways each of them sends. */
@@ -701,3 +747,233 @@ it.layer(layer)("requests and feedback", (it) => {
       })
   );
 });
+
+it.layer(layer)("answers where nothing is passed on", (it) => {
+  it.effect("say nothing of Patchy's team, as Patchy Cloud's do", () =>
+    Effect.gen(function* () {
+      const c = yield* company("cloud");
+      const feedback = yield* Feedback.Feedback;
+      const filed = yield* send(c.ada.cli, "Gmail integration");
+      const sent = yield* feedback.sendFeedback({ sender: c.ada.cli, text: "It broke" });
+      const withdrawn = yield* feedback.withdraw({ person: c.ada, id: sent.id });
+      assert.deepStrictEqual(Object.keys(filed), ["id", "similar"]);
+      assert.deepStrictEqual(Object.keys(sent), ["id"]);
+      assert.deepStrictEqual(Object.keys(withdrawn), ["id"]);
+    })
+  );
+});
+
+/** What each event carried besides PostHog's own properties, which every event has. */
+const fieldsOf = (received: RecordingReceiver.Received) =>
+  Struct.omit(received.properties, ["$geoip_disable", "$ip"]);
+
+it.layer(served(recorded))("passed on to Patchy's team", (it) => {
+  it.effect(
+    "sends each submission as its own event with exactly its fields, and says Patchy's team has it",
+    () =>
+      Effect.gen(function* () {
+        const recorder = yield* Recorder;
+        const c = yield* company("relayed");
+        const feedback = yield* Feedback.Feedback;
+        const before = recorder.received.length;
+        const unknownCli = { ...c.ada.cli, agent: "unknown" } satisfies Feedback.Sender;
+        const claudeCode = { ...c.ada.mcp, agent: "Claude Code" } satisfies Feedback.Sender;
+        const fromCli = yield* send(c.ada.cli, "Gmail integration", "Sales reads replies");
+        const fromMcp = yield* send(claudeCode, "Slack integration");
+        const fromPage = yield* feedback.sendFeedback({
+          sender: c.ada.dashboard,
+          text: "  The publish refusal made no sense  "
+        });
+        const unnamed = yield* feedback.sendFeedback({ sender: unknownCli, text: "Odd" });
+        const chosen = yield* feedback.sendFeedback({ sender: c.ada.mcp, text: "Odd too" });
+
+        for (const answer of [fromCli, fromMcp, fromPage, unnamed, chosen])
+          assert.strictEqual(answer.reachedPatchysTeam, "confirmed");
+        const events = recorder.received.slice(before);
+        assert.deepStrictEqual(
+          events.map((received): unknown => ({
+            event: received.event,
+            distinctId: received.distinctId,
+            key: received.key,
+            keys: received.keys,
+            answer: received.answer,
+            fields: fieldsOf(received)
+          })),
+          [
+            [
+              fromCli.id,
+              "request",
+              "Gmail integration",
+              "Sales reads replies",
+              "cli",
+              "claude-code"
+            ],
+            [fromMcp.id, "request", "Slack integration", null, "mcp", "claude-code"],
+            [fromPage.id, "feedback", "The publish refusal made no sense", null, "dashboard", null],
+            [unnamed.id, "feedback", "Odd", null, "cli", "other"],
+            [chosen.id, "feedback", "Odd too", null, "mcp", "other"]
+          ].map(([submissionId, kind, text, why, surface, agent]) => ({
+            event: "instance.submission",
+            distinctId: installId,
+            key: "phc_test",
+            keys: ["event", "uuid", "distinct_id", "timestamp", "options", "properties"],
+            answer: "accept",
+            fields: { kind, text, why, surface, agent, release: CURRENT_RELEASE, submissionId }
+          }))
+        );
+        // Each submission is its own event, the same uuid for any repeat of it.
+        assert.strictEqual(new Set(events.map(({ uuid }) => uuid)).size, events.length);
+        for (const { properties } of events) {
+          assert.strictEqual(properties.$ip, "0.0.0.0");
+          assert.strictEqual(properties.$geoip_disable, true);
+        }
+      })
+  );
+
+  it.effect("makes split characters whole, so the receiver takes the words", () =>
+    Effect.gen(function* () {
+      const recorder = yield* Recorder;
+      const c = yield* company("surrogate");
+      const before = recorder.received.length;
+      // Each half of 🙂 alone, as a cut or a bad paste leaves them.
+      const [high, low] = [String.fromCharCode(0xd83d), String.fromCharCode(0xde42)];
+      const split = `Publishing a title with ${high} in it broke`;
+      const filed = yield* send(c.ada.cli, "Emoji in titles", `${split}, and 🙂 too`);
+      const sent = yield* (yield* Feedback.Feedback).sendFeedback({
+        sender: c.ada.dashboard,
+        text: `${low}${split}`
+      });
+      assert.strictEqual(filed.reachedPatchysTeam, "confirmed");
+      assert.strictEqual(sent.reachedPatchysTeam, "confirmed");
+      const [request, feedback] = recorder.received.slice(before);
+      assert.strictEqual(request?.answer, "accept");
+      assert.strictEqual(
+        request?.properties.why,
+        "Publishing a title with \u{FFFD} in it broke, and 🙂 too"
+      );
+      assert.strictEqual(feedback?.answer, "accept");
+      assert.strictEqual(
+        feedback?.properties.text,
+        "\u{FFFD}Publishing a title with \u{FFFD} in it broke"
+      );
+    })
+  );
+
+  it.effect("refuses a credential before anything is stored or sent", () =>
+    Effect.gen(function* () {
+      const recorder = yield* Recorder;
+      const sql = yield* SqlClient.SqlClient;
+      const c = yield* company("leaky");
+      const before = recorder.received.length;
+      const token = ["gh", "p_", "a1B2".repeat(9)].join("");
+      const refused = yield* send(c.ada.cli, "Gmail integration", `My key is ${token}`).pipe(
+        Effect.flip
+      );
+      const refusedNote = yield* (yield* Feedback.Feedback)
+        .sendFeedback({ sender: c.ada.mcp, text: token })
+        .pipe(Effect.flip);
+      assert.strictEqual(refused._tag, "ContainsSecret");
+      assert.strictEqual(refusedNote._tag, "ContainsSecret");
+      assert.strictEqual(recorder.received.length, before);
+      const [counted] = yield* sql<{ count: string }>`
+        SELECT count(*)::text AS count FROM feedback.submissions WHERE company_id = ${c.id}`;
+      assert.strictEqual(counted?.count, "0");
+    })
+  );
+
+  it.effect(
+    "withdrawing sends one withdrawal naming the id, which the team's query leaves out",
+    () =>
+      Effect.gen(function* () {
+        const recorder = yield* Recorder;
+        const c = yield* company("withdrawn");
+        const feedback = yield* Feedback.Feedback;
+        const before = recorder.received.length;
+        const kept = yield* send(c.ada.cli, "Gmail integration");
+        const taken = yield* feedback.sendFeedback({ sender: c.ada.cli, text: "Said too much" });
+        const withdrawn = yield* feedback.withdraw({ person: c.ada, id: taken.id });
+        assert.deepStrictEqual(withdrawn, { id: taken.id, reachedPatchysTeam: "confirmed" });
+        const events = recorder.received.slice(before);
+        assert.deepStrictEqual(
+          events.map(({ event, properties }) => [event, properties.submissionId]),
+          [
+            ["instance.submission", kept.id],
+            ["instance.submission", taken.id],
+            ["instance.withdrawal", taken.id]
+          ]
+        );
+        const [, submitted, withdrawal] = events;
+        assert.deepStrictEqual(fieldsOf(withdrawal!), { submissionId: taken.id });
+        assert.notStrictEqual(withdrawal?.uuid, submitted?.uuid);
+        // The team's query: every submission no withdrawal names.
+        const withdrawals = new Set(
+          events
+            .filter(({ event }) => event === "instance.withdrawal")
+            .map(({ properties }) => properties.submissionId)
+        );
+        assert.deepStrictEqual(
+          events
+            .filter(
+              ({ event, properties }) =>
+                event === "instance.submission" && !withdrawals.has(properties.submissionId)
+            )
+            .map(({ properties }) => properties.submissionId),
+          [kept.id]
+        );
+        // Linking and unlinking are the instance's own, and pass nothing on.
+        const other = yield* send(c.ben.cli, "Gmail integration please");
+        const sent = recorder.received.length;
+        yield* feedback.link({ sender: c.ada.cli, id: kept.id, to: other.id, why: "Same" });
+        yield* feedback.unlink({ person: c.ada, id: kept.id });
+        assert.strictEqual(recorder.received.length, sent);
+      })
+  );
+
+  it.effect(
+    "keeps what the receiver refused, says it couldn't confirm it, and sends nothing again",
+    () =>
+      Effect.gen(function* () {
+        const recorder = yield* Recorder;
+        const c = yield* company("refused");
+        const feedback = yield* Feedback.Feedback;
+        const before = recorder.received.length;
+        yield* recorder.answer("refuse");
+        const filed = yield* send(c.ada.cli, "Gmail integration");
+        const sent = yield* feedback.sendFeedback({ sender: c.ada.cli, text: "It broke" });
+        const withdrawn = yield* feedback.withdraw({ person: c.ada, id: sent.id });
+        yield* recorder.answer("accept");
+        assert.strictEqual(filed.reachedPatchysTeam, "unconfirmed");
+        assert.strictEqual(sent.reachedPatchysTeam, "unconfirmed");
+        assert.strictEqual(withdrawn.reachedPatchysTeam, "unconfirmed");
+        assert.lengthOf(yield* stored(filed.id), 1);
+        assert.deepStrictEqual(
+          recorder.received.slice(before).map(({ event, answer }) => [event, answer]),
+          [
+            ["instance.submission", "refuse"],
+            ["instance.submission", "refuse"],
+            ["instance.withdrawal", "refuse"]
+          ]
+        );
+      })
+  );
+});
+
+it.layer(served(Layer.unwrap(Effect.map(closedPort, relayTo))))(
+  "passed on to a receiver nobody can reach",
+  (it) => {
+    it.effect("keeps the submission and says it couldn't confirm Patchy's team has it", () =>
+      Effect.gen(function* () {
+        const c = yield* company("unreachable");
+        const filed = yield* send(c.ada.mcp, "Gmail integration");
+        const sent = yield* (yield* Feedback.Feedback).sendFeedback({
+          sender: c.ada.dashboard,
+          text: "It broke"
+        });
+        assert.strictEqual(filed.reachedPatchysTeam, "unconfirmed");
+        assert.strictEqual(sent.reachedPatchysTeam, "unconfirmed");
+        assert.lengthOf(yield* stored(filed.id), 1);
+        assert.lengthOf(yield* stored(sent.id), 1);
+      })
+    );
+  }
+);
