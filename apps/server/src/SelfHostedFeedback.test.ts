@@ -467,6 +467,18 @@ it.layer(instance({}))("requests and feedback on a self-hosted instance with not
         assert.include(sentPage.body, "Request sent: Notion integration");
         assert.notInclude(sentPage.body, "saved here");
         assert.notInclude(savedPage.body, 'name="unconfirmed"');
+        // Each page reads the answer kept on its row, not an empty column.
+        const reached = (path: string) =>
+          Effect.flatMap(SqlClient.SqlClient, (sql) =>
+            Effect.map(
+              sql<{ reached: boolean | null }>`
+                SELECT reached_patchys_team AS reached FROM feedback.submissions
+                WHERE id = ${/\/feedback\/(req_[a-z0-9]{24})\/sent$/.exec(path)?.[1] ?? ""}`,
+              ([row]) => row?.reached
+            )
+          );
+        assert.isFalse(yield* reached(location));
+        assert.isTrue(yield* reached(accepted.location ?? ""));
         // Its Same need returns to its address, which still says it is saved here.
         const sameNeed = yield* send(`${location.replace(/\/sent$/, "")}/link`, {
           method: "POST",

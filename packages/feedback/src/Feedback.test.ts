@@ -785,6 +785,16 @@ const receivedFrom = (recorder: RecordingReceiver.RecordingReceiver, from: numbe
     TestClock.withLive
   );
 
+/** What a submission's row kept of the relay's answer: true, false, or null for none. */
+const reachedOf = (id: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    Effect.map(
+      sql<{ reached: boolean | null }>`
+        SELECT reached_patchys_team AS reached FROM feedback.submissions WHERE id = ${id}`,
+      ([row]) => row?.reached
+    )
+  );
+
 it.layer(served(recorded))("passed on to Patchy's team", (it) => {
   it.effect(
     "sends each submission as its own event with exactly its fields, and says Patchy's team has it",
@@ -947,40 +957,36 @@ it.layer(served(recorded))("passed on to Patchy's team", (it) => {
       })
   );
 
-  it.effect(
-    "passes a send and a withdrawal on when their request goes away as they commit",
-    () =>
-      Effect.gen(function* () {
-        const recorder = yield* Recorder;
-        const sql = yield* SqlClient.SqlClient;
-        const c = yield* company("interrupted");
-        const feedback = yield* Feedback.Feedback;
-        const before = recorder.received.length;
-        yield* Testing.interruptDuringCommit(
-          "feedback.submissions",
-          feedback.sendFeedback({ sender: c.ada.cli, text: "Said too much" })
-        );
-        const [row] = yield* sql<{ id: string }>`
-          SELECT id FROM feedback.submissions WHERE company_id = ${c.id}`;
-        const id = row!.id;
-        yield* receivedFrom(recorder, before, 1);
-        yield* Testing.interruptDuringCommit(
-          "feedback.submissions",
-          feedback.withdraw({ person: c.ada, id }),
-          "DELETE"
-        );
-        const events = yield* receivedFrom(recorder, before, 2);
-        assert.deepStrictEqual(
-          events.map(({ event, properties }) => [event, properties.submissionId]),
-          [
-            ["instance.submission", id],
-            ["instance.withdrawal", id]
-          ]
-        );
-        assert.lengthOf(yield* stored(id), 0);
-      }),
-    // Each of its two commits sleeps a second.
-    15_000
+  it.effect("passes a send and a withdrawal on when their request goes away as they commit", () =>
+    Effect.gen(function* () {
+      const recorder = yield* Recorder;
+      const sql = yield* SqlClient.SqlClient;
+      const c = yield* company("interrupted");
+      const feedback = yield* Feedback.Feedback;
+      const before = recorder.received.length;
+      yield* Testing.interruptDuringCommit(
+        "feedback.submissions",
+        feedback.sendFeedback({ sender: c.ada.cli, text: "Said too much" })
+      );
+      const [row] = yield* sql<{ id: string }>`
+        SELECT id FROM feedback.submissions WHERE company_id = ${c.id}`;
+      const id = row!.id;
+      yield* receivedFrom(recorder, before, 1);
+      yield* Testing.interruptDuringCommit(
+        "feedback.submissions",
+        feedback.withdraw({ person: c.ada, id }),
+        "DELETE"
+      );
+      const events = yield* receivedFrom(recorder, before, 2);
+      assert.deepStrictEqual(
+        events.map(({ event, properties }) => [event, properties.submissionId]),
+        [
+          ["instance.submission", id],
+          ["instance.withdrawal", id]
+        ]
+      );
+      assert.lengthOf(yield* stored(id), 0);
+    })
   );
 
   it.effect("passes nothing on from a transaction that rolls back around it", () =>
@@ -991,16 +997,17 @@ it.layer(served(recorded))("passed on to Patchy's team", (it) => {
       const feedback = yield* Feedback.Feedback;
       const kept = yield* feedback.sendFeedback({ sender: c.ada.cli, text: "Kept" });
       const before = recorder.received.length;
-      yield* sql
+      const rolledBack = yield* sql
         .withTransaction(
           Effect.gen(function* () {
             yield* send(c.ada.cli, "Gmail integration");
             yield* feedback.sendFeedback({ sender: c.ada.mcp, text: "It broke" });
             yield* feedback.withdraw({ person: c.ada, id: kept.id });
-            return yield* Effect.fail("rolled back");
+            return yield* Effect.fail("rolled back" as const);
           })
         )
         .pipe(Effect.flip);
+      assert.strictEqual(rolledBack, "rolled back");
       // A send after it is the next event the receiver gets.
       const after = yield* feedback.sendFeedback({ sender: c.ada.cli, text: "After" });
       const events = yield* receivedFrom(recorder, before, 1);
@@ -1035,6 +1042,9 @@ it.layer(served(recorded))("passed on to Patchy's team", (it) => {
       assert.deepStrictEqual(yield* reached(taken.id), { reachedPatchysTeam: "confirmed" });
       assert.deepStrictEqual(yield* reached(refused.id), { reachedPatchysTeam: "unconfirmed" });
       assert.deepStrictEqual(yield* reached(unanswered.id), { reachedPatchysTeam: "unconfirmed" });
+      // Each answer is on its row, not read from an empty column.
+      assert.isTrue(yield* reachedOf(taken.id));
+      assert.isFalse(yield* reachedOf(refused.id));
       const theirs = yield* feedback.delivery({ person: c.ben, id: taken.id }).pipe(Effect.flip);
       assert.strictEqual(theirs._tag, "SubmissionNotFound");
     })

@@ -2,6 +2,7 @@
  * Isolated databases on vitest's Postgres cluster, dropped with their layers.
  * Capability tests clone the migrated, seeded template; migrator tests start empty.
  */
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -76,10 +77,11 @@ export const emptyLayer = (migrations: Migrations) =>
  * Runs `change` and interrupts it during its COMMIT, the moment a client
  * disconnect can land after a change committed. A deferred trigger makes
  * committing an insert into `table`, or a delete from it with `statement`,
- * take a second; the interrupt arrives once a COMMIT is sleeping in that
- * trigger, never during an earlier transaction of `change`, and waits for
- * `change` to settle. Checks that a change reports with its commit
- * (`withReportedCommit`, `afterCommit`) end to end.
+ * wait for an advisory lock this helper holds; the interrupt is requested once
+ * a COMMIT is waiting in that trigger, never during an earlier transaction of
+ * `change`, and only then is the lock released, so the COMMIT can't finish
+ * first. Waits for `change` to settle. Checks that a change reports with its
+ * commit (`withReportedCommit`, `afterCommit`) end to end.
  */
 export const interruptDuringCommit = <A, E, R>(
   table: string,
@@ -88,22 +90,41 @@ export const interruptDuringCommit = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const trigger = `slow_commit_${table.replace(".", "_")}`;
+    const trigger = `held_commit_${table.replace(".", "_")}`;
     yield* Effect.acquireRelease(
       ddl(
-        `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NULL; END $$`,
+        `CREATE FUNCTION ${trigger}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(hashtext('${trigger}')); RETURN NULL; END $$`,
         `CREATE CONSTRAINT TRIGGER ${trigger} AFTER ${statement} ON ${table} DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ${trigger}()`
       ),
       () =>
         ddl(`DROP TRIGGER ${trigger} ON ${table}`, `DROP FUNCTION ${trigger}()`).pipe(Effect.orDie)
     );
+    // The lock, held by a transaction of its own until `release`.
+    const held = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const holder = yield* Effect.forkChild(
+      sql.withTransaction(
+        Effect.gen(function* () {
+          yield* sql`SELECT pg_advisory_xact_lock(hashtext(${trigger}))`;
+          yield* Deferred.succeed(held, undefined);
+          yield* Deferred.await(release);
+        })
+      )
+    );
+    yield* Deferred.await(held);
     const fiber = yield* Effect.forkChild(change);
     yield* sql`SELECT pid FROM pg_stat_activity
       WHERE datname = current_database() AND state = 'active' AND query ILIKE 'commit%'
-        AND wait_event = 'PgSleep'`.pipe(
+        AND wait_event_type = 'Lock' AND wait_event = 'advisory'`.pipe(
       Effect.repeat({ until: (rows) => rows.length === 1 }),
       Effect.timeout("10 seconds"),
       TestClock.withLive
     );
-    yield* Fiber.interrupt(fiber);
+    // Starting at once requests the interrupt before the fork returns.
+    const interrupting = yield* Effect.forkChild(Fiber.interrupt(fiber), {
+      startImmediately: true
+    });
+    yield* Deferred.succeed(release, undefined);
+    yield* Fiber.join(holder);
+    yield* Fiber.join(interrupting);
   }).pipe(Effect.scoped);
