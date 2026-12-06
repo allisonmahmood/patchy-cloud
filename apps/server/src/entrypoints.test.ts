@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,39 +43,52 @@ const loaded = (entrypoint: string, env: NodeJS.ProcessEnv) => {
 };
 
 /**
- * Starts the real entrypoint in a process of its own until it serves, its routes all built, then
- * stops it with SIGTERM, and answers with every module it loaded on the way.
+ * Starts the real entrypoint in a process of its own until it serves, its routes all built, asks
+ * its `/healthz` once over loopback, then stops it with SIGTERM. Answers with that status and every
+ * module it loaded on the way.
  */
 const served = (entrypoint: string, env: NodeJS.ProcessEnv) =>
-  new Promise<ReadonlyArray<string>>((resolve, reject) => {
-    const directory = mkdtempSync(join(tmpdir(), "patchy-entrypoint-"));
-    const file = join(directory, "loaded-modules");
-    const child = spawn(process.execPath, command(entrypoint), {
-      env: { ...env, PATCHY_LOADED_MODULES: file, PATCHY_DATA_DIR: directory }
-    });
-    let output = "";
-    let listening = false;
-    const timer = setTimeout(() => child.kill("SIGKILL"), subprocessTimeout);
-    const read = (chunk: Buffer) => {
-      output += chunk.toString("utf8");
-      if (!listening && output.includes("server listening")) {
-        listening = true;
-        child.kill("SIGTERM");
-      }
-    };
-    child.stdout.on("data", read);
-    child.stderr.on("data", read);
-    child.on("error", reject);
-    child.on("exit", () => {
-      clearTimeout(timer);
-      try {
-        if (!listening) reject(new Error(`The entrypoint stopped before serving:\n${output}`));
-        else resolve(readFileSync(file, "utf8").split("\n"));
-      } finally {
-        rmSync(directory, { recursive: true, force: true });
-      }
-    });
-  });
+  new Promise<{ readonly health: number; readonly modules: ReadonlyArray<string> }>(
+    (resolve, reject) => {
+      const directory = mkdtempSync(join(tmpdir(), "patchy-entrypoint-"));
+      const file = join(directory, "loaded-modules");
+      const child = spawn(process.execPath, command(entrypoint), {
+        env: { ...env, PATCHY_LOADED_MODULES: file, PATCHY_DATA_DIR: directory }
+      });
+      let output = "";
+      let asked = false;
+      let health: number | undefined;
+      const timer = setTimeout(() => child.kill("SIGKILL"), subprocessTimeout);
+      const read = (chunk: Buffer) => {
+        output += chunk.toString("utf8");
+        const address = /server listening on (\S+)/.exec(output)?.[1];
+        if (asked || address === undefined) return;
+        asked = true;
+        request(new URL("/healthz", address.replace("0.0.0.0", "127.0.0.1")), (response) => {
+          health = response.statusCode;
+          response.resume().on("end", () => child.kill("SIGTERM"));
+        })
+          .on("error", (error) => {
+            output += `\n/healthz: ${error.message}`;
+            child.kill("SIGTERM");
+          })
+          .end();
+      };
+      child.stdout.on("data", read);
+      child.stderr.on("data", read);
+      child.on("error", reject);
+      child.on("exit", () => {
+        clearTimeout(timer);
+        try {
+          if (health === undefined)
+            reject(new Error(`The entrypoint stopped before /healthz answered:\n${output}`));
+          else resolve({ health, modules: readFileSync(file, "utf8").split("\n") });
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      });
+    }
+  );
 
 const reaches = (modules: ReadonlyArray<string>, name: string) =>
   modules.some((url) => url.includes(`/node_modules/${name}/`));
@@ -104,7 +118,7 @@ it.effect(
     Effect.gen(function* () {
       const databaseUrl = yield* Testing.templateUrl;
       // A demo link and Clerk's keys, which Patchy Cloud's routes would build Clerk's client from.
-      const modules = yield* Effect.promise(() =>
+      const { modules } = yield* Effect.promise(() =>
         served("./selfhost.ts", {
           ...clerkEnv(),
           DATABASE_URL: databaseUrl,
@@ -124,7 +138,7 @@ it.effect(
   () =>
     Effect.gen(function* () {
       const databaseUrl = yield* Testing.templateUrl;
-      yield* Effect.promise(() =>
+      const { health } = yield* Effect.promise(() =>
         served("./selfhost.ts", {
           DATABASE_URL: databaseUrl,
           PATCHY_PUBLIC_BASE_URL: "http://localhost:8470",
@@ -132,6 +146,7 @@ it.effect(
           PATCHY_DEMO_LINK: "not a demo link"
         })
       );
+      expect(health).toBe(200);
     }).pipe(Effect.scoped),
   75_000
 );
