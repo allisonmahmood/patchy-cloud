@@ -363,7 +363,7 @@ export const telemetryLine = (state: Telemetry) => {
     case "on":
       return `Telemetry is on: once a day this instance tells Patchy its release and how much it is used, never who uses it. ${turnOff}`;
     case "full":
-      return `Telemetry is full: besides the daily heartbeat, this instance sends Patchy every event Patchy Cloud reports, wide events with their ids among them. ${turnOff}`;
+      return `Telemetry is full: besides the daily heartbeat, this instance sends Patchy everything Patchy Cloud's own reporting sends, wide events and business events, with the ids of people, the company, patches and more. ${turnOff}`;
     case "off":
       switch (state.by) {
         case "DO_NOT_TRACK":

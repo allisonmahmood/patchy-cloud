@@ -1,6 +1,6 @@
 /**
- * The daily heartbeat. Nothing connects a self-hosted instance to Patchy, so once a day at most
- * it tells Patchy that it exists and roughly how much it is used, and nothing about who uses it:
+ * The daily heartbeat. Nothing connects a self-hosted instance to Patchy, so once a UTC day it
+ * tells Patchy that it exists and roughly how much it is used, and nothing about who uses it:
  * one `instance.heartbeat` event, through `Receiver.send`, under the instance's install id. Only
  * the self-hosted entrypoint runs it, and not while telemetry is off (`SelfHosted.telemetry`).
  *
