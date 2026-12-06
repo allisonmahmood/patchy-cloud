@@ -822,6 +822,11 @@ export class LookGroup extends HttpApiGroup.make("look", { topLevel: true })
   .middleware(Authorization)
   .prefix("/api") {}
 
+/** How every requests-and-feedback route answers on a self-hosted instance, said on each. */
+const notTakenSelfHosted =
+  " A self-hosted instance takes no requests or feedback, since nothing sent from it reaches " +
+  "Patchy's team: this route answers 404 with a sentence saying so and stores nothing.";
+
 export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: true })
   .add(
     HttpApiEndpoint.post("fileRequest", "/requests", {
@@ -849,7 +854,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "person sends `feedback.sends.perMinute` (10) requests and feedback a minute together, " +
           "over every surface, per host replica; past it, 429 `rate_limited` with " +
           "`retryAfterSeconds`. After a lost reply, read the list before sending again. The " +
-          "JSON body is limited to 64 KiB."
+          "JSON body is limited to 64 KiB." +
+          notTakenSelfHosted
       )
     ),
     HttpApiEndpoint.put("linkRequest", "/requests/:id/link", {
@@ -874,7 +880,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "request, missing or another's alike, answers 404 `not_found`; a `to` of the request " +
           "itself, another company's, feedback or none answers 422 `invalid_link`. Links don't " +
           "chain: linking to a company request passes on no status. Spends no sends. The JSON " +
-          "body is limited to 64 KiB."
+          "body is limited to 64 KiB." +
+          notTakenSelfHosted
       )
     ),
     HttpApiEndpoint.delete("unlinkRequest", "/requests/:id/link", {
@@ -885,7 +892,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
       describe(
         "Clear the link of one of the token's person's own requests, and its reason. A request " +
           "with no link answers the same. Not the person's own request answers 404 `not_found`. " +
-          "Spends no sends."
+          "Spends no sends." +
+          notTakenSelfHosted
       )
     ),
     HttpApiEndpoint.post("sendFeedback", "/feedback", {
@@ -898,7 +906,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "token's person: `text` is the note, 1–4,000 characters. `patch` and the `Patchy-Cli` " +
           "header are recorded as filing a request records them. Answers 201 with its `id`. " +
           "The credential check, bounds, `feedback.sends.perMinute` and the 64 KiB body limit " +
-          "are filing's."
+          "are filing's." +
+          notTakenSelfHosted
       )
     ),
     HttpApiEndpoint.get("listSubmissions", "/submissions", {
@@ -916,7 +925,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "`createdAt`, `surface` (`cli`, `mcp` or `dashboard`) and `agent`, null from the " +
           "dashboard; a request adds its `title`, `status` and `link`, the target as a match " +
           "shows it or null. Never a feedback note or any `why`. Responses are private, " +
-          "no-store."
+          "no-store." +
+          notTakenSelfHosted
       )
     ),
     HttpApiEndpoint.delete("withdraw", "/submissions/:id", {
@@ -928,7 +938,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
         "Withdraw one of the token's person's requests or feedback: it is deleted, and links " +
           "other requests had to it are cleared with their reasons. Nothing else is deleted. " +
           "The way out when something sensitive slipped through. Not the person's own answers " +
-          "404 `not_found`. Spends no sends."
+          "404 `not_found`. Spends no sends." +
+          notTakenSelfHosted
       )
     )
   )
