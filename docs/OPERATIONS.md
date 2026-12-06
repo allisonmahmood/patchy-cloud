@@ -2363,6 +2363,14 @@ that the two differ: a new value for either must differ from the other.
 steps below puts a password in a command's arguments, a shell history, or a statement
 Postgres could log.
 
+The three logins also get whatever PUBLIC may do in the cluster's other databases: on
+a Postgres as installed, each may connect to every database whose owner hasn't revoked
+that, and read and write there what PUBLIC is granted. Use a cluster that holds only
+Patchy, or confine the logins in `pg_hba.conf`, with lines that let `patchy_platform`
+reach only `patchy`, `patchy_provisioning` only `postgres`, and `patchy_data` only the
+company databases, whose names start `patchy_company_` (the pattern
+`/^patchy_company_`), above a line that rejects the three anywhere else.
+
 1. Run the file once, signed in as a superuser, or as a login with `CREATEROLE` and
    `CREATEDB`, as on a managed Postgres. psql asks for that login's password, or reads
    it from `~/.pgpass`:
@@ -2372,11 +2380,14 @@ Postgres could log.
    ```
 
 2. Give each login its password with psql's `\password`, which asks for it twice
-   without echoing it and sends Postgres only a SCRAM verifier. Make one with
-   `openssl rand -hex 24` and paste it at each prompt:
+   without echoing it and sends Postgres only a verifier, made by the session's
+   `password_encryption`. Set that to SCRAM first: on a cluster set to MD5, `\password`
+   would store MD5 verifiers, which a `pg_hba.conf` line asking for `scram-sha-256`
+   refuses. Make the password with `openssl rand -hex 24` and paste it at each prompt:
 
    ```sh
    psql "host=<host> user=<admin> dbname=postgres"
+   postgres=> SET password_encryption = 'scram-sha-256';
    postgres=> \password patchy_platform
    postgres=> \password patchy_provisioning
    postgres=> \password patchy_data
@@ -2394,27 +2405,55 @@ Postgres could log.
    PATCHY_COMPANY_DB_URL=postgres://patchy_data:<password>@<host>:5432
    ```
 
-A password changes later the same way, with `\password`, then the environment file. The
-test suites make their logins with this file, signed in with only `CREATEROLE` and
-`CREATEDB`, and the company database test layer and the server's test helper make and
-use company databases as them.
+   On a Postgres that takes TLS, end each URL with `?sslmode=verify-full`. psql asks
+   for TLS by itself, so the steps above can pass where a URL without `sslmode` is
+   turned away; the server uses TLS only when its URL asks. With any `sslmode` that
+   asks, `require` included, the server checks the certificate's chain, and that it
+   names the URL's host, against the certificate authorities its runtime trusts: a
+   certificate from a public authority for that host name works as it is, and one from
+   a private authority needs that authority's certificate in the server's container,
+   named by `NODE_EXTRA_CA_CERTS`. A certificate it doesn't trust leaves start-up
+   waiting its minute, then naming the certificate's error, such as
+   `UNABLE_TO_VERIFY_LEAF_SIGNATURE`:
 
-**If `roles.sql` stops half-way**, it has made some of the logins and perhaps the
-platform database; it isn't one transaction, as `CREATE DATABASE` can't run in one, and
-running it again stops at the first login that exists. If it stopped at its first
-`CREATE ROLE` because `patchy_platform` already exists, it made nothing, and this
-cluster already holds a Patchy's logins: leave them. Otherwise, before any server has
-started on them, undo it in psql as the same login, then run it again:
+   ```sh
+   DATABASE_URL=postgres://patchy_platform:<password>@<host>:5432/patchy?sslmode=verify-full
+   PATCHY_COMPANY_DB_ADMIN_URL=postgres://patchy_provisioning:<password>@<host>:5432/postgres?sslmode=verify-full
+   PATCHY_COMPANY_DB_URL=postgres://patchy_data:<password>@<host>:5432?sslmode=verify-full
+   ```
+
+A password changes later the same way, with `SET password_encryption` and `\password`,
+then the environment file. The test suites make their logins with this file, signed in
+with only `CREATEROLE` and `CREATEDB`, and the company database test layer and the
+server's test helper make and use company databases as them.
+
+**If `roles.sql` stops part-way**, it has made some of what it makes; it isn't one
+transaction, as `CREATE DATABASE` can't run in one. Running it again stops at the first
+login that exists, whether this run or an earlier one made it, so first list what
+exists, in psql as the same login:
 
 ```sql
+SELECT rolname FROM pg_catalog.pg_roles WHERE rolname IN ('patchy_platform', 'patchy_provisioning', 'patchy_data')
+UNION ALL SELECT datname FROM pg_catalog.pg_database WHERE datname = 'patchy';
+```
+
+If what it lists belongs to an install no server has used yet, remove exactly that, in
+this order, leaving out the lines for what it doesn't list, then run the file again:
+
+```sql
+-- If it lists patchy, which only its owner may drop:
 SET ROLE patchy_platform;
-DROP DATABASE IF EXISTS patchy;
+DROP DATABASE patchy;
 RESET ROLE;
-DROP ROLE IF EXISTS patchy_provisioning, patchy_data, patchy_platform;
+-- Each login it lists:
+DROP ROLE patchy_provisioning;
+DROP ROLE patchy_data;
+DROP ROLE patchy_platform;
 ```
 
 `SET ROLE` is how a login with `CREATEROLE` drops the database the file made; a
-superuser runs it too.
+superuser runs it too. If a server has used them, or might have, leave them: this
+cluster holds a Patchy already, and a second needs a cluster of its own.
 
 Given only `DATABASE_URL`, the server still starts, as before, with that login doing all
 three jobs: it owns the platform database and needs `CREATEDB`. When the login it signs
