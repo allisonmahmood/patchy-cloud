@@ -179,6 +179,45 @@ it.layer(layer)("Patchy Cloud's own features on a self-hosted server", (it) => {
     })
   );
 
+  it.effect("leaves What's new's entries about what it lacks off its pages, feed and dot", () =>
+    Effect.gen(function* () {
+      const { cookie, userId } = yield* signedIn("whats-new");
+      const headers = { cookie };
+      // November's Sign in with Google is Clerk's and Tell Patchy reaches Patchy's team; the 5th's
+      // one release only said what the waitlist's links are, which are Clerk's too.
+      const november = yield* send("/whats-new/2026-11", { headers });
+      assert.strictEqual(november.status, 200);
+      assert.include(november.body, "Connect GitHub");
+      for (const gone of [
+        "Sign in with Google",
+        "Tell Patchy what it",
+        "waitlist",
+        ", 5 November<"
+      ])
+        assert.notInclude(november.body, gone);
+      const feed = yield* send("/whats-new.json");
+      assert.include(feed.body, "Connect GitHub");
+      assert.notInclude(feed.body, "Sign in with Google");
+      // Release 47's one change is Sign in with Google, so it adds nothing new to see.
+      const sql = yield* SqlClient.SqlClient;
+      const unseen = Effect.fn(function* (seen: number) {
+        yield* sql`UPDATE users SET whats_new_seen = ${seen} WHERE id = ${userId}`;
+        const home = yield* send("/", { headers });
+        // Only this origin's scripts may ask for the switcher's list.
+        const list = yield* send("/switcher.json", {
+          headers: { ...headers, "sec-fetch-site": "same-origin" }
+        });
+        return [
+          /What’s new: (\d+) changes? since your last visit/.exec(home.body)?.[1],
+          String((JSON.parse(list.body) as { whatsNewUnseen: number }).whatsNewUnseen)
+        ];
+      });
+      const [sidebar, switcher] = yield* unseen(46);
+      assert.strictEqual(sidebar, switcher);
+      assert.deepStrictEqual(yield* unseen(47), [sidebar, switcher]);
+    })
+  );
+
   it.effect("offers no tell_patchy at Patchy MCP's door, in its tools or its instructions", () =>
     Effect.gen(function* () {
       const { userId } = yield* signedIn("door");

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RequireSession } from "@patchy/auth";
+import { WhatsNew } from "@patchy/core";
 import { renderAgentAside } from "./render.js";
 
 const viewer = (role: "admin" | "member") =>
@@ -9,7 +10,8 @@ const viewer = (role: "admin" | "member") =>
     role,
     whatsNewSeen: 0,
     singleKeyShortcuts: true,
-    tellPatchy: true
+    tellPatchy: true,
+    whatsNew: WhatsNew.everything
   }) satisfies RequireSession.Viewer["Service"];
 
 describe("renderAgentAside", () => {

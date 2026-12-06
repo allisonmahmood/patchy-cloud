@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { sha256 } from "../../../test/crypto.js";
+import { WhatsNew } from "@patchy/core";
 import { GuestGrants, Patches } from "@patchy/patches";
 import {
   reported,
@@ -183,7 +184,8 @@ it.layer(socket)("the Share dialog on a socket", (it) => {
             role: "member",
             whatsNewSeen: 0,
             singleKeyShortcuts: true,
-            tellPatchy: true
+            tellPatchy: true,
+            whatsNew: WhatsNew.everything
           },
           publicBaseUrl: "https://patchy.example",
           back: "/patches",

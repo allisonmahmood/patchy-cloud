@@ -1,6 +1,6 @@
 // Owns What's new: a page per month at `/whats-new/YYYY-MM`, the newest at `/whats-new`, the bell's
-// seen marker and script, and the public feed at `/whats-new.json`. What other surfaces need is in
-// `shared/`.
+// seen marker and script, and the public feed at `/whats-new.json`, each showing the releases as the
+// deployment does (`RequireSession.WhatsNewShown`). What other surfaces need is in `shared/`.
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as Layer from "effect/Layer";
@@ -60,8 +60,8 @@ const dayLabel = (date: string) => {
 };
 
 /** Consecutive releases written the same day read as one day. */
-const byDay = (releases: ReadonlyArray<WhatsNew.Release>) =>
-  releases.reduce<Array<Array<WhatsNew.Release>>>((grouped, release) => {
+const byDay = (releases: ReadonlyArray<WhatsNew.Shown>) =>
+  releases.reduce<Array<Array<WhatsNew.Shown>>>((grouped, release) => {
     const last = grouped.at(-1);
     if (last?.[0]?.date === release.date) last.push(release);
     else grouped.push([release]);
@@ -69,8 +69,8 @@ const byDay = (releases: ReadonlyArray<WhatsNew.Release>) =>
   }, []);
 
 /** One day: its changes, newest first, then the work nobody would notice. */
-const day = (releases: ReadonlyArray<WhatsNew.Release>, seen: number) => {
-  const changes = releases.flatMap((release) => release.changes);
+const day = (releases: ReadonlyArray<WhatsNew.Shown>, seen: number) => {
+  const changes = releases.flatMap((release) => release.changes.map(({ change }) => change));
   const behind = releases.flatMap((release) => release.behindTheScenes);
   const tally = WhatsNew.tally(changes);
   return section({
@@ -78,7 +78,7 @@ const day = (releases: ReadonlyArray<WhatsNew.Release>, seen: number) => {
     ...(tally === "" ? {} : { action: `<span class="meta">${tally}</span>` }),
     body: `${releases
       .flatMap((release) =>
-        release.changes.map((change, n) =>
+        release.changes.map(({ n, change }) =>
           changeEntry({
             id: WhatsNewLinks.changeId(release, n),
             href: WhatsNewLinks.permalink(release, n),
@@ -99,7 +99,7 @@ const day = (releases: ReadonlyArray<WhatsNew.Release>, seen: number) => {
  * months either side. While anything is newer than `seen`, those links carry it, so the month
  * they open marks what is new to the viewer after this page has raised their marker.
  */
-export const render = (releases: ReadonlyArray<WhatsNew.Release>, month: string, seen: number) => {
+export const render = (releases: ReadonlyArray<WhatsNew.Shown>, month: string, seen: number) => {
   const months = [...new Set(releases.map(WhatsNewLinks.monthOf))];
   const at = months.indexOf(month);
   if (at === -1) return undefined;
@@ -130,9 +130,9 @@ export const render = (releases: ReadonlyArray<WhatsNew.Release>, month: string,
  * The changelog as anyone may read it, for patchyhq.com: New and Improved changes only, without
  * their PRs, `through` or behind-the-scenes lines. A release with none of those is left out.
  */
-export const publicReleases = (releases: ReadonlyArray<WhatsNew.Release>) =>
+export const publicReleases = (releases: ReadonlyArray<WhatsNew.Shown>) =>
   releases.flatMap(({ id, date, changes }) => {
-    const shown = changes.flatMap(({ kind, title, detail }) =>
+    const shown = changes.flatMap(({ change: { kind, title, detail } }) =>
       kind === "New" || kind === "Improved" ? [{ kind, title, detail }] : []
     );
     return shown.length > 0 ? [{ id, date, changes: shown }] : [];
@@ -171,9 +171,6 @@ const markSeen = (userId: string, through: number) =>
     users.markWhatsNewSeen({ userId, through: Math.min(through, WhatsNew.latestRelease) })
   ).pipe(Effect.catchTags({ SqlError: () => Effect.void }));
 
-const newestMonth =
-  WhatsNew.releases[0] === undefined ? "" : WhatsNewLinks.monthOf(WhatsNew.releases[0]);
-
 /**
  * A month's page, the newest when `month` is missing. It marks what shipped after the viewer's
  * marker, or after `?since=` when that is lower, as a link out of a panel or page drawn before
@@ -187,9 +184,11 @@ const page = (month: string | undefined) =>
     const since = decodeSince(
       new URL(request.url, session.publicBaseUrl).searchParams.get("since") ?? undefined
     ).pipe(Option.getOrElse(() => viewer.whatsNewSeen));
+    const newestMonth =
+      viewer.whatsNew[0] === undefined ? "" : WhatsNewLinks.monthOf(viewer.whatsNew[0]);
     const shown = month ?? newestMonth;
     // `since` can only mark more, never hide what the viewer hasn't seen.
-    const content = render(WhatsNew.releases, shown, Math.min(since, viewer.whatsNewSeen));
+    const content = render(viewer.whatsNew, shown, Math.min(since, viewer.whatsNewSeen));
     if (content === undefined)
       return pageResponse(
         {
@@ -272,9 +271,11 @@ export const layer: Layer.Layer<
     yield* router.add(
       "GET",
       "/whats-new.json",
-      HttpServerResponse.jsonUnsafe(
-        { releases: publicReleases(WhatsNew.releases) },
-        { headers: { "cache-control": "public, max-age=300" } }
+      Effect.map(RequireSession.WhatsNewShown, (shown) =>
+        HttpServerResponse.jsonUnsafe(
+          { releases: publicReleases(shown) },
+          { headers: { "cache-control": "public, max-age=300" } }
+        )
       )
     );
   })

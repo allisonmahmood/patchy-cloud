@@ -5,7 +5,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { Users } from "@patchy/companies";
-import { type PinnedPatch, copyLine, copyScriptPath, linkButton } from "@patchy/core";
+import { type PinnedPatch, copyLine, copyScriptPath, linkButton, WhatsNew } from "@patchy/core";
 import * as Receipt from "./Receipt.js";
 import * as Session from "./Session.js";
 import * as TermsPrompt from "./TermsPrompt.js";
@@ -30,6 +30,8 @@ export class Viewer extends Context.Service<
     readonly singleKeyShortcuts: boolean;
     /** Whether their pages offer Tell Patchy, as `TellPatchy` answers for everyone alike. */
     readonly tellPatchy: boolean;
+    /** What's new as their pages show it, as `WhatsNewShown` answers for everyone alike. */
+    readonly whatsNew: ReadonlyArray<WhatsNew.Shown>;
     /** Their pinned patches, for the sidebar; absent where no page is drawn, as under `withoutPins`. */
     readonly pins?: ReadonlyArray<PinnedPatch>;
     /** What their last form did, shown once on this page; see `Receipt`. */
@@ -54,6 +56,15 @@ export const Pins = Context.Reference<
 export const TellPatchy = Context.Reference<boolean>("@patchy/auth/RequireSession/TellPatchy", {
   defaultValue: () => true
 });
+
+/**
+ * What's new as signed-in pages and its feed show it, which hosting answers from the deployment's
+ * answers to each entry's needs; by default, every release whole.
+ */
+export const WhatsNewShown = Context.Reference<ReadonlyArray<WhatsNew.Shown>>(
+  "@patchy/auth/RequireSession/WhatsNewShown",
+  { defaultValue: () => WhatsNew.everything }
+);
 
 export class SignedIn extends Context.Service<
   SignedIn,
@@ -220,7 +231,8 @@ export const resolveViewer = Effect.gen(function* () {
     role: user.role,
     whatsNewSeen: user.whatsNewSeen,
     singleKeyShortcuts: user.singleKeyShortcuts,
-    tellPatchy: yield* TellPatchy
+    tellPatchy: yield* TellPatchy,
+    whatsNew: yield* WhatsNewShown
   });
 });
 

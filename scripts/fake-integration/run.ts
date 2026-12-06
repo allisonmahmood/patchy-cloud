@@ -21,7 +21,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import { Analytics } from "../../packages/analytics/src/index.js";
 import { Looks, Users } from "../../packages/companies/src/index.js";
 import { Patches } from "../../packages/patches/src/index.js";
-import { NodeCryptography } from "../../packages/core/src/index.js";
+import { NodeCryptography, WhatsNew } from "../../packages/core/src/index.js";
 import { Binding, FileStaging } from "../../packages/runtime/src/core.js";
 import { Files } from "../../packages/primitives/src/index.js";
 import { PostgresExecution } from "../../packages/integrations/src/dev.js";
@@ -262,7 +262,13 @@ export const run = Effect.gen(function* () {
 
   // Rendered on its connection page and in the CLI's detail.
   const page = yield* ConnectionPage.read(
-    { ...identity, whatsNewSeen: 0, singleKeyShortcuts: true, tellPatchy: true },
+    {
+      ...identity,
+      whatsNewSeen: 0,
+      whatsNew: WhatsNew.everything,
+      singleKeyShortcuts: true,
+      tellPatchy: true
+    },
     { kind: "view", id: "conn_fake", tab: "overview" },
     new URLSearchParams()
   );

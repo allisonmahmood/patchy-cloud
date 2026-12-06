@@ -9,7 +9,7 @@
  * month it opens still marks what is new to them.
  */
 import { whatsNewPath } from "./places.js";
-import { type Change, type Release, releases } from "./whatsNew.js";
+import type { Change, Release, Shown } from "./whatsNew.js";
 
 /** A release's month, `YYYY-MM`, which names its page. */
 export const monthOf = (release: Pick<Release, "date">) => release.date.slice(0, 7);
@@ -27,13 +27,13 @@ export const permalink = (release: Pick<Release, "id" | "date">, n: number, sinc
 
 /** A change with the release it shipped in and its place there, newest first. */
 export interface Entry {
-  readonly release: Release;
+  readonly release: Shown;
   readonly n: number;
   readonly change: Change;
 }
 
-/** Every change released after `seen`, newest first, with what its permalink needs. */
-export const entriesSince = (seen: number): ReadonlyArray<Entry> =>
-  releases
+/** Every change of `shown` released after `seen`, newest first, with what its permalink needs. */
+export const entriesSince = (shown: ReadonlyArray<Shown>, seen: number): ReadonlyArray<Entry> =>
+  shown
     .filter((release) => release.id > seen)
-    .flatMap((release) => release.changes.map((change, n) => ({ release, n, change })));
+    .flatMap((release) => release.changes.map(({ n, change }) => ({ release, n, change })));
