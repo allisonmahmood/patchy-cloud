@@ -18,7 +18,8 @@ describe("htmlPage app body", () => {
     user: { id: "usr_sam", name: "Sam", email: "sam@northwind.example" },
     company: { id: "cmp_northwind", name: "Northwind" },
     whatsNewSeen: latestRelease,
-    singleKeyShortcuts: true
+    singleKeyShortcuts: true,
+    tellPatchy: true
   };
   const places = (html: string) =>
     [
@@ -191,7 +192,8 @@ describe("htmlPage app body", () => {
           },
           company: { id: "cmp_'<b>", name: "R&D <script>alert(2)</script>" },
           whatsNewSeen: latestRelease,
-          singleKeyShortcuts: true
+          singleKeyShortcuts: true,
+          tellPatchy: true
         },
         section: "people"
       },
@@ -306,6 +308,19 @@ describe("htmlPage app body", () => {
     });
     expect(sent.slice(sent.indexOf("<body>"))).not.toContain('aria-current="page"');
     expect(sent).toContain("<title>What you sent – Northwind</title>");
+  });
+
+  it("leaves Tell Patchy, its panel, What you sent and its script out where it isn't offered", () => {
+    const html = htmlPage({
+      title: "Home",
+      app: { viewer: { ...viewer, tellPatchy: false }, section: "home" },
+      body: ""
+    });
+    const body = html.slice(html.indexOf("<body>"));
+    for (const gone of ["Tell Patchy", "tell-patchy", "/feedback"])
+      expect(body).not.toContain(gone);
+    expect(body).toContain('popovertarget="whats-new"');
+    expect(body).toContain('popovertarget="account-menu"');
   });
 
   it("draws a refused Tell Patchy form with the field's error and the kind as sent, never the text", () => {

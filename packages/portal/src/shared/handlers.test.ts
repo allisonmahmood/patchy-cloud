@@ -90,7 +90,8 @@ const summaryFor = Effect.fn("HandlersTest.summaryFor")(function* (person: Perso
       company: { id: person.companyId, handle, name: "Northwind" },
       role: person.role,
       whatsNewSeen: 0,
-      singleKeyShortcuts: true
+      singleKeyShortcuts: true,
+      tellPatchy: true
     })
   );
   return summary === undefined

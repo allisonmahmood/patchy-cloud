@@ -418,7 +418,8 @@ const index = Effect.fn("ConnectionPage.index")(function* (
       rotate: rotateLabel,
       filters: filters(query),
       now,
-      notice
+      notice,
+      tellPatchy: viewer.tellPatchy
     }),
     status: notice?.status
   } satisfies Page;
@@ -444,7 +445,8 @@ const catalogue = Effect.fn("ConnectionPage.catalogue")(function* (
       rows: rowsOf(connections, new Map(), new Map(), now, admin).filter(
         (row) => row.integration.key !== "models" || row.status === "connected"
       ),
-      offers: yield* catalogueOffers
+      offers: yield* catalogueOffers,
+      tellPatchy: viewer.tellPatchy
     })
   } satisfies Page;
 });

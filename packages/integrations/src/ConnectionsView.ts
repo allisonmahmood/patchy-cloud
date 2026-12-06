@@ -361,13 +361,14 @@ const connectionsTable = (
 
 /**
  * Every integration Patchy offers, one row each: its mark, name, one line and Connect, then a
- * row to ask for another. The same at the same width on the catalogue page and on an empty
- * Integrations page. Members read it without Connect.
+ * row to ask for another where Tell Patchy is offered. The same at the same width on the catalogue
+ * page and on an empty Integrations page. Members read it without Connect.
  */
 export const catalogue = (
   offers: ReadonlyArray<Offer>,
   rows_: ReadonlyArray<Pick<Row, "integration">>,
-  admin: boolean
+  admin: boolean,
+  tellPatchy: boolean
 ) =>
   rows(
     [
@@ -389,12 +390,16 @@ export const catalogue = (
             : {})
         });
       }),
-      row({
-        lead: productMark("+", { dashed: true }),
-        name: "Something else",
-        description: "Tell us what you'd connect",
-        end: ask("Ask", { kind: "quiet", size: "sm", ariaLabel: "Ask for an integration" })
-      })
+      ...(tellPatchy
+        ? [
+            row({
+              lead: productMark("+", { dashed: true }),
+              name: "Something else",
+              description: "Tell us what you'd connect",
+              end: ask("Ask", { kind: "quiet", size: "sm", ariaLabel: "Ask for an integration" })
+            })
+          ]
+        : [])
     ],
     true
   );
@@ -487,6 +492,8 @@ export const renderIndex = (input: {
   readonly filters: Filters;
   readonly now: number;
   readonly notice?: Notice;
+  /** Whether Tell Patchy is offered, for the ways to ask Patchy for an integration. */
+  readonly tellPatchy: boolean;
 }): Template => {
   const { admin, rows: given } = input;
   const all = [...given].sort((a, b) => name(a).localeCompare(name(b)));
@@ -494,7 +501,7 @@ export const renderIndex = (input: {
     return indexPage({
       title: "Integrations",
       meta: [escapeHtml(admin ? "Nothing is connected yet" : onlyAdmins(input.admins))],
-      content: `${feedback(input.notice)}<div class="page-flow">${catalogue(input.offers, all, admin)}</div>`
+      content: `${feedback(input.notice)}<div class="page-flow">${catalogue(input.offers, all, admin, input.tellPatchy)}</div>`
     });
   // A member's link to Unused shows everything rather than a view they cannot choose.
   const filters =
@@ -510,9 +517,16 @@ export const renderIndex = (input: {
       escapeHtml(plural(all.length, "connection")),
       ...(admin ? [] : [escapeHtml(onlyAdmins(input.admins))])
     ],
-    actions: admin
-      ? linkButton("Connect an integration", cataloguePath, { kind: "primary", icon: "plus" })
-      : ask("Ask for an integration"),
+    ...(admin
+      ? {
+          actions: linkButton("Connect an integration", cataloguePath, {
+            kind: "primary",
+            icon: "plus"
+          })
+        }
+      : input.tellPatchy
+        ? { actions: ask("Ask for an integration") }
+        : {}),
     ...(all.length >= CONTROLS_AT ? { toolbar: toolbar(all, filters, admin) } : {}),
     content: `${feedback(input.notice)}${
       shown.length === 0
@@ -533,13 +547,16 @@ export const renderCatalogue = (input: {
   readonly admins: ReadonlyArray<string>;
   readonly rows: ReadonlyArray<Row>;
   readonly offers: ReadonlyArray<Offer>;
+  readonly tellPatchy: boolean;
 }): Template =>
   settingsPage({
     parent: { label: "Integrations", href: indexPath },
     title: "Connect an integration",
     ...(input.admin ? {} : { meta: [escapeHtml(onlyAdmins(input.admins))] }),
     // The catalogue's one width, here and on an empty Integrations page.
-    cards: [`<div class="page-flow">${catalogue(input.offers, input.rows, input.admin)}</div>`]
+    cards: [
+      `<div class="page-flow">${catalogue(input.offers, input.rows, input.admin, input.tellPatchy)}</div>`
+    ]
   });
 
 // ---------- one connection ----------

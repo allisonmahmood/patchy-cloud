@@ -73,7 +73,8 @@ it.layer(layer)("resolveViewer", (it) => {
           },
           role: "admin",
           whatsNewSeen: created.user.whatsNewSeen,
-          singleKeyShortcuts: true
+          singleKeyShortcuts: true,
+          tellPatchy: true
         });
       const sub = created.user.clerkUserId;
       const unchanged = yield* resolve({ sub, email: "Resolve-One@Example.com", name: "Ada" });

@@ -8,7 +8,8 @@ const viewer = (role: "admin" | "member") =>
     company: { id: "cmp_brightline", handle: "brightline", name: "Bright & <Co>" },
     role,
     whatsNewSeen: 0,
-    singleKeyShortcuts: true
+    singleKeyShortcuts: true,
+    tellPatchy: true
   }) satisfies RequireSession.Viewer["Service"];
 
 describe("renderAgentAside", () => {

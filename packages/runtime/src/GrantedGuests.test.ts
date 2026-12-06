@@ -27,6 +27,7 @@ it.effect("rechecks current audience for owners and admins on an already loaded 
       company: { id: "company", name: "Company", handle: "company" },
       whatsNewSeen: 0,
       singleKeyShortcuts: true,
+      tellPatchy: true,
       role: "admin" as const
     };
     let eligible = true;

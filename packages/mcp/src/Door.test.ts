@@ -9,6 +9,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { AgentConnections } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Companies } from "@patchy/companies";
+import { Deployment } from "@patchy/core";
 import { OperatingLimits } from "@patchy/limits";
 import * as Tools from "./Tools.js";
 import {
@@ -407,10 +408,13 @@ it.layer(harness)("the door", (it) => {
   );
 
   it("keeps the instructions under 512 characters with the longest name and company", () => {
-    const long = Tools.instructions({
-      user: { name: "Ä".repeat(300), email: "ada@example.com" },
-      company: { name: "Z".repeat(300) }
-    });
+    const long = Tools.instructions(
+      {
+        user: { name: "Ä".repeat(300), email: "ada@example.com" },
+        company: { name: "Z".repeat(300) }
+      },
+      true
+    );
     assert.isBelow([...long].length, 512);
     assert.include(long, "Send what Patchy itself lacks or gets wrong to tell_patchy.");
     assert.include(long, `You act for ${"Ä".repeat(63)}… at ${"Z".repeat(63)}…`);
@@ -426,6 +430,29 @@ it.layer(harness)("the door", (it) => {
       assert.strictEqual(at(unknown.json, "error.code"), -32602);
       assert.include(unknown.event, { code: "unknown_tool", outcome: "refused" });
       assert.isUndefined(unknown.event.type === "request" ? unknown.event.mcpTool : undefined);
+    })
+  );
+
+  it.effect("offers no tell_patchy on a self-hosted instance, to list, read about or call", () =>
+    Effect.gen(function* () {
+      const { token } = yield* connected("self-hosted");
+      const send = yield* door(PRODUCTION, "203.0.113.14", Deployment.layerSelfHosted);
+      const listed = at((yield* send(modern(token, "tools/list"))).json, "result.tools");
+      assert.deepStrictEqual(
+        Array.isArray(listed) ? listed.map((tool) => at(tool, "name")) : listed,
+        ["find_patches", "open_patch", "read_patch", "change_patch"]
+      );
+      const instructions = String(
+        at((yield* send(modern(token, "server/discover"))).json, "result.instructions")
+      );
+      assert.include(instructions, "Every change is logged as them, via you.");
+      assert.notInclude(instructions, "tell_patchy");
+      const told = yield* send(call(token, "tell_patchy", { kind: "feedback", text: "Confusing" }));
+      assert.strictEqual(at(told.json, "error.code"), -32602);
+      assert.strictEqual(
+        at(told.json, "error.message"),
+        "Patchy MCP has no tool tell_patchy; its tools are find_patches, open_patch, read_patch, change_patch."
+      );
     })
   );
 

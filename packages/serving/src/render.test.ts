@@ -182,7 +182,8 @@ describe("patch pages", () => {
         company: { id: DEV_SEED.companyId, handle: DEV_SEED.companyHandle, name: "Company" },
         role: "member",
         whatsNewSeen: 0,
-        singleKeyShortcuts: true
+        singleKeyShortcuts: true,
+        tellPatchy: true
       },
       now: Date.UTC(2026, 0, 1)
     });
@@ -205,7 +206,8 @@ describe("patch pages", () => {
         company: { id: DEV_SEED.companyId, handle: DEV_SEED.companyHandle, name: "Company" },
         role: "member",
         whatsNewSeen: 0,
-        singleKeyShortcuts: true
+        singleKeyShortcuts: true,
+        tellPatchy: true
       },
       now: Date.UTC(2026, 0, 1)
     });
@@ -224,7 +226,8 @@ describe("patch pages", () => {
         company: { id: DEV_SEED.companyId, handle: DEV_SEED.companyHandle, name: "Company" },
         role: "member",
         whatsNewSeen: 0,
-        singleKeyShortcuts: true
+        singleKeyShortcuts: true,
+        tellPatchy: true
       },
       now: Date.UTC(2026, 8, 1, 2)
     });
@@ -247,7 +250,8 @@ describe("patch pages", () => {
         company: { id: DEV_SEED.companyId, handle: DEV_SEED.companyHandle, name: "Company" },
         role: "member" as const,
         whatsNewSeen: 0,
-        singleKeyShortcuts: true
+        singleKeyShortcuts: true,
+        tellPatchy: true
       }
     };
     const before = renderAddressNotice({ ...input, now: Date.parse(purgeAt) - 1 }).body;

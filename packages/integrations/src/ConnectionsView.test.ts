@@ -112,7 +112,11 @@ const NOW = Date.UTC(2026, 9, 13, 12);
 
 const index = (
   rows: ReadonlyArray<View.Row>,
-  options: { readonly admin?: boolean; readonly filters?: Partial<View.Filters> } = {}
+  options: {
+    readonly admin?: boolean;
+    readonly filters?: Partial<View.Filters>;
+    readonly tellPatchy?: boolean;
+  } = {}
 ) =>
   View.renderIndex({
     admin: options.admin ?? true,
@@ -124,7 +128,8 @@ const index = (
     offers,
     rotate: () => "Replace key",
     filters: { ...View.noFilters, ...options.filters },
-    now: NOW
+    now: NOW,
+    tellPatchy: options.tellPatchy ?? true
   }).body;
 /** The connection names the table lists, in order. */
 const listed = (html: string) =>
@@ -267,13 +272,25 @@ describe("the connections index", () => {
   });
 
   it("counts every connection an offered integration already has, connected or not", () => {
-    const html = View.renderCatalogue({ admin: true, admins: [], rows: thirty, offers }).body;
+    const html = View.renderCatalogue({
+      admin: true,
+      admins: [],
+      rows: thirty,
+      offers,
+      tellPatchy: true
+    }).body;
     expect(html).toContain("Your own database, read-only · 9 connected");
     expect(html).toContain("Events and people from a project · 3 connected");
   });
 
   it("lists one row per offered integration with Connect, then a row to ask for another", () => {
-    const html = View.renderCatalogue({ admin: true, admins: [], rows: [], offers }).body;
+    const html = View.renderCatalogue({
+      admin: true,
+      admins: [],
+      rows: [],
+      offers,
+      tellPatchy: true
+    }).body;
     expect(html).toContain('<h1 class="title">Connect an integration</h1>');
     expect(html).toContain('href="/settings/integrations/connect/postgres"');
     expect(html).toContain('aria-label="Connect Postgres"');
@@ -287,7 +304,13 @@ describe("the connections index", () => {
     );
     expect(html).toContain('<span class="im" aria-hidden="true">Pg</span>');
     expect(html).toContain('<span class="im im-dashed" aria-hidden="true">+</span>');
-    const member = View.renderCatalogue({ admin: false, admins: ["Dana"], rows: [], offers }).body;
+    const member = View.renderCatalogue({
+      admin: false,
+      admins: ["Dana"],
+      rows: [],
+      offers,
+      tellPatchy: true
+    }).body;
     expect(member).not.toContain("connect/postgres");
     expect(member).toContain("Only admins connect integrations. Admins: Dana.");
     expect(member).toContain("Something else");
@@ -302,6 +325,18 @@ describe("the connections index", () => {
     expect(member).toContain("Only admins connect integrations. Admins: Dana and Jordan.");
     expect(member).not.toContain("connect/postgres");
     expect(member).toContain("Tell us what you'd connect");
+  });
+
+  it("offers no way to ask Patchy for an integration where Tell Patchy isn't offered", () => {
+    const pages = [
+      index([], { tellPatchy: false }),
+      index([], { admin: false, tellPatchy: false }),
+      index(thirty, { admin: false, tellPatchy: false }),
+      View.renderCatalogue({ admin: true, admins: [], rows: [], offers, tellPatchy: false }).body
+    ];
+    for (const html of pages)
+      for (const gone of ["/feedback", "Something else", "Ask for an integration"])
+        expect(html).not.toContain(gone);
   });
 
   it("escapes names, descriptions and the search it echoes", () => {
@@ -626,7 +661,8 @@ describe("an admin's pause beside an integration's own reason", () => {
         offers,
         rotate: () => "Replace key",
         filters: { ...View.noFilters, view },
-        now: NOW
+        now: NOW,
+        tellPatchy: true
       }).body;
     expect(listed("paused")).toContain(">airtable/ops-base</a>");
     expect(listed("attention")).toContain(">airtable/ops-base</a>");

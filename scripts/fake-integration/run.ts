@@ -262,7 +262,7 @@ export const run = Effect.gen(function* () {
 
   // Rendered on its connection page and in the CLI's detail.
   const page = yield* ConnectionPage.read(
-    { ...identity, whatsNewSeen: 0, singleKeyShortcuts: true },
+    { ...identity, whatsNewSeen: 0, singleKeyShortcuts: true, tellPatchy: true },
     { kind: "view", id: "conn_fake", tab: "overview" },
     new URLSearchParams()
   );

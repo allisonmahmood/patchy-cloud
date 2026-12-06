@@ -31,6 +31,11 @@ export const layer: Routes = Layer.mergeAll(
   }),
   UserLifecyclePage.layer,
   WhatsNewPages.layer,
-  FeedbackPages.layer,
   SwitcherList.layer
 );
+
+/**
+ * Tell Patchy's pages: What you sent, its composer and dialogs, and the panel's script. The server
+ * mounts them beside `layer` only where the deployment reaches Patchy's team.
+ */
+export const tellPatchy: Routes = FeedbackPages.layer;
