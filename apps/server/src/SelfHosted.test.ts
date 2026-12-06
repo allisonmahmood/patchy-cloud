@@ -21,6 +21,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import { TestConsole } from "effect/testing";
 import { inject } from "vitest";
 import * as SelfHosted from "./SelfHosted.js";
 
@@ -492,8 +493,16 @@ const checkAt = (url: string) =>
     Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: url })))
   );
 
-it.effect("finds the test database's Postgres new enough", () =>
-  checkAt(inject("postgres").adminUrl)
+it.effect(
+  "finds the test database's Postgres new enough, and says when its login is a superuser",
+  () =>
+    Effect.gen(function* () {
+      // The platform login self-hosted/roles.sql makes, and the cluster's superuser.
+      yield* checkAt(inject("postgres").logins.platformUrl);
+      expect(yield* TestConsole.logLines).toEqual([]);
+      yield* checkAt(inject("postgres").adminUrl);
+      expect(yield* TestConsole.logLines).toEqual([SelfHosted.superuserLine]);
+    }).pipe(Effect.provide(TestConsole.layer))
 );
 
 it.effect("ends a first attempt that never answers at the deadline, its pool closed", () =>
