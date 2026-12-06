@@ -2352,7 +2352,8 @@ another company: `Companies.create` refuses once one exists, deciding in a
 `READ COMMITTED` transaction that locks the companies table before it reads or
 writes anything, so two setups at once make one, whatever isolation Postgres
 defaults to; Patchy Cloud never takes that lock. Create-or-join refuses anyone
-signed in without a company. Nobody is asked to accept Patchy Cloud's terms, which are the
+signed in without a company, and tells them to ask an admin of the company, named,
+for an invite link. Nobody is asked to accept Patchy Cloud's terms, which are the
 terms of the service Patchy runs, and no acceptance is recorded, at setup or later.
 
 ### Starting

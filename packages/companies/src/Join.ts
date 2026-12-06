@@ -255,7 +255,8 @@ const render = Effect.fn("Join.render")(function* (
  * `suggestedName` replaces the "<name>'s company" the create form otherwise starts with, such as
  * the name a beta link was made for; the person can still change it. Where the instance holds one
  * company (`Companies.holdsManyCompanies`), it starts and joins none: its people come with their user
- * from first-run setup and its invites, so someone signed in without one is refused.
+ * from first-run setup and its invites, so someone signed in without one is told to ask an admin
+ * of that company for an invite link.
  */
 export const handle = Effect.fn("Join.handle")(function* (
   claims: Claims,
@@ -264,6 +265,7 @@ export const handle = Effect.fn("Join.handle")(function* (
   suggestedName?: string
 ) {
   const request = yield* HttpServerRequest.HttpServerRequest;
+  const companies = yield* Companies.Companies;
   if (membership) {
     const title = `You are in ${membership.company.name}`;
     return {
@@ -281,11 +283,17 @@ export const handle = Effect.fn("Join.handle")(function* (
       ...(request.method !== "POST" ? { redirect: door.returnTo ?? "/settings/people" } : {})
     } satisfies JoinPage;
   }
-  if (!(yield* Companies.Companies).holdsManyCompanies) {
-    const title = "No company to join";
+  if (!companies.holdsManyCompanies) {
+    // Before first-run setup the gate sends this page to `/setup`, so the company is there.
+    const company = (yield* companies.first)?.name ?? "this Patchy";
+    const title = "You need an invite link";
     return {
       title,
-      ...doorPage({ title, body: "<p>This Patchy holds one company.</p>", foot: door.foot }),
+      ...doorPage({
+        title,
+        body: `<p>Ask an admin of ${escapeHtml(company)} for one.</p>`,
+        foot: door.foot
+      }),
       status: 403
     } satisfies JoinPage;
   }
@@ -301,7 +309,6 @@ export const handle = Effect.fn("Join.handle")(function* (
     new URLSearchParams(yield* request.text.pipe(capBody(MAX_FORM_BYTES)))
   );
   const entered = { name: (fields.name ?? "").trim(), handle: fields.handle ?? "" };
-  const companies = yield* Companies.Companies;
   const analytics = yield* Analytics.Analytics;
   return yield* Effect.gen(function* () {
     const form = yield* decodeForm({ ...fields, name: entered.name });

@@ -1645,7 +1645,8 @@ export const releases: ReadonlyArray<Release> = [
         title: "Creating a company explains a handle it can’t use",
         detail:
           "If Patchy can’t use the company handle you typed, it now says why beside the field and suggests one that works when it can. Before, some mistakes, like a capital letter, stopped the form without saying why.",
-        prs: [553]
+        prs: [553],
+        needs: ["holdsManyCompanies"]
       }
     ],
     behindTheScenes: [],
