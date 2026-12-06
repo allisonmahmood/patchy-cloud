@@ -2532,15 +2532,17 @@ docker compose exec patchy bun dist/reset-password.js admin@example.com
 ```
 
 It prints the link once, to that terminal and never to the server's log: the same
-kind of link People makes, for any active account, ending any earlier one.
+kind of link People makes, for any active account with a password, ending any
+earlier one.
 
 ```text
 Reset link for admin@example.com, working once until 7 Dec 2026, 10:42 UTC:
 http://127.0.0.1:8470/reset?token=…
 ```
 
-An email no one has, or a deactivated person's, makes none, and the command says
-why and exits 1 (`apps/server/src/ResetPassword.ts`). Patchy Cloud's image carries
+An email no one has, a deactivated person's, or an account with no password here
+makes none, and the command says why and exits 1
+(`apps/server/src/ResetPassword.ts`). Patchy Cloud's image carries
 the same file and never runs it.
 
 ### Starting
