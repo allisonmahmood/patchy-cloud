@@ -2244,7 +2244,11 @@ image, must be able to read and write the data directory, on a filesystem that
 has hard links; a bind mount owned by root stops the start with a message naming
 the directory. Back up both databases and the data volume
 together, with the server stopped: losing `secrets/` makes saved integration
-credentials unreadable and ends every session.
+credentials unreadable and ends every session. Restore them together too: stop the
+server before the restore and start it after. A running server remembers that its
+company exists, so one left running over a database restored to before
+[first-run setup](#first-run-setup) lets every request through as if it were set
+up, and only a start makes the first-run code and prints its link.
 
 ### Signing in
 
