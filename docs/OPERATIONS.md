@@ -2361,7 +2361,9 @@ yet." }` on `/api/*`, and `{ "error": "not_set_up", "error_description": … }` 
   `/mcp`, `/oauth/*` and `/.well-known/*`. A device login can't be started.
 - While the server can't tell whether the company exists, because the database
   doesn't answer, everything but the health routes answers 503, in the same shapes;
-  a page shows Patchy is unavailable.
+  a page shows Patchy is unavailable. A setup, invite or reset link opened then is
+  first sent to its page without its code or token, `/reset?unavailable` for a
+  reset link, so that page is never drawn at an address that holds one.
 
 Patchy Cloud and development hold many companies and have no such gate.
 
