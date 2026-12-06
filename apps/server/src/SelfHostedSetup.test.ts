@@ -370,16 +370,12 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
       assert.deepStrictEqual([opened.status, opened.location], [303, "/setup"]);
       assert.strictEqual(opened.body, "");
       assert.strictEqual(opened.referrerPolicy, "strict-origin");
-      // HttpOnly, sent only to /setup and only from this site, for half an hour; Secure on HTTPS.
+      // HttpOnly, sent only to /setup, never on another site's POST, for half an hour; Secure on
+      // HTTPS. Lax, so a link opened from another site's page still reaches the form.
       const [cookie = "", ...attributes] = opened.setCookie.split("; ");
       assert.match(cookie, /^patchy_setup=\d+\.[A-Za-z0-9_-]{43}$/);
       assert.notInclude(cookie, code);
-      assert.sameMembers(attributes, [
-        "Max-Age=1800",
-        "Path=/setup",
-        "HttpOnly",
-        "SameSite=Strict"
-      ]);
+      assert.sameMembers(attributes, ["Max-Age=1800", "Path=/setup", "HttpOnly", "SameSite=Lax"]);
       // The ticket opens the form, which holds no code, under a referrer policy with no path.
       const form = yield* send("/setup", { headers: { cookie: opened.cookie } });
       assert.strictEqual(form.status, 200);
