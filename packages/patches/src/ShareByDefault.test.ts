@@ -276,7 +276,7 @@ it.layer(
 
         // Wire PgCompanyDatabases + Inventory over WakesPostgres as apps/server/src/fleet.ts does,
         // and listen on a separate WakesPostgres instance modeling another live host.
-        const url = Redacted.make(inject("postgres").adminUrl);
+        const { logins } = inject("postgres");
         const fleetWakes = yield* WakesPostgres.make;
         const fleetChanges = Layer.succeed(
           ResourceChanges.ResourceChanges,
@@ -289,8 +289,8 @@ it.layer(
             Layer.provide(Reactivity.layer),
             Layer.provide(
               Layer.succeed(PgCompanyDatabases.CompanyDatabaseConfig, {
-                adminUrl: url,
-                dataUrl: url,
+                adminUrl: Redacted.make(logins.provisioningUrl),
+                dataUrl: Redacted.make(logins.dataUrl),
                 maxBackends: 8,
                 capacity: 10
               })
