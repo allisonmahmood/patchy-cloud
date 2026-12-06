@@ -2313,16 +2313,25 @@ request events name a route, never its URL; Effect's own request log is off and 
 errors name only a path; and no entrypoint installs a tracer that exports spans,
 which would carry the query.
 
-Before setup (`apps/server/src/FirstRun.ts`):
+Before setup (`apps/server/src/FirstRun.ts`), only what setup needs and what is
+harmless and public answers, and nothing else writes anything:
 
-- `/healthz`, `/healthz/deep`, `/setup` and `/assets/*`, which its page loads, answer.
-- What machines call answers as it would with no account at all: the API
-  (`/api/*`, so release discovery answers and protected routes refuse 401), Patchy
-  MCP's door (`/mcp`), its OAuth metadata (`/.well-known/*`) and the installer
-  (`/install.mjs`), which a script runs.
-- Every other page, `/llms.txt` included, answers 303 to `/setup`, whose page
-  tells a person or their agent where the link is.
-- A request that isn't a GET or HEAD goes on, and finds no one signed in.
+- `/healthz` and `/healthz/deep` answer, decided before anything reads the
+  database.
+- `/setup`, and the `/assets/*` its page loads, answer.
+- The installer, `/install.mjs`, release discovery, `GET /api/release`, and the
+  SDK tarball the installer fetches answer.
+- Every other page, `/llms.txt` and a form's POST included, answers 303 to
+  `/setup`, whose page tells a person or their agent where the link is.
+- Every other API, Patchy MCP or OAuth request, whatever its method, answers 503
+  in that surface's own shape: `{ "ok": false, "error": "This Patchy isn't set up
+yet." }` on `/api/*`, and `{ "error": "not_set_up", "error_description": … }` on
+  `/mcp`, `/oauth/*` and `/.well-known/*`. A device login can't be started.
+- While the server can't tell whether the company exists, because the database
+  doesn't answer, everything but the health routes answers 503, in the same shapes;
+  a page shows Patchy is unavailable.
+
+Patchy Cloud and development hold many companies and have no such gate.
 
 `/setup` without the code or a live ticket, or with a wrong code, makes nothing and
 shows the command that prints the link; a wrong code answers 403. The code is compared, in constant

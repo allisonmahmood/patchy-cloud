@@ -202,27 +202,99 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
     })
   );
 
-  it.effect(
-    "before setup answers health routes, setup and machines, and sends pages to setup",
-    () =>
-      Effect.gen(function* () {
-        for (const path of ["/healthz", "/healthz/deep", "/install.mjs", "/api/release"])
-          assert.strictEqual((yield* send(path)).status, 200, path);
-        const setup = yield* send("/setup");
-        assert.strictEqual(setup.status, 200);
-        assert.include(setup.body, "Setup needs its link");
-        assert.include(setup.body, "docker compose logs patchy");
-        for (const path of ["/", "/sign-in", "/llms.txt", "/settings/people", "/acme/notes/"]) {
-          const page = yield* send(path);
-          assert.deepStrictEqual([page.status, page.location], [303, "/setup"], path);
-        }
-        // Machines answer as they would with no account: the door and the token endpoint.
-        assert.notStrictEqual((yield* send("/mcp")).status, 303);
-        assert.strictEqual((yield* post("/oauth/token", {})).location, null);
-        // A form posted anyway finds no one to sign in.
-        const signIn = yield* post("/sign-in", { email: "ada@example.com", password });
-        assert.strictEqual(signIn.status, 401);
-      })
+  it.effect("before setup answers only setup and what is public, and refuses the rest", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      for (const path of ["/healthz", "/healthz/deep", "/install.mjs", "/api/release"])
+        assert.strictEqual((yield* send(path)).status, 200, path);
+      const setup = yield* send("/setup");
+      assert.strictEqual(setup.status, 200);
+      assert.include(setup.body, "Setup needs its link");
+      assert.include(setup.body, "docker compose logs patchy");
+      // Every other page leads to setup, whatever its method.
+      for (const [path, init] of [
+        ["/", {}],
+        ["/sign-in", {}],
+        ["/llms.txt", {}],
+        ["/settings/people", {}],
+        ["/acme/notes/", {}],
+        ["/sign-in", { method: "POST", headers: { origin: PUBLIC }, body: "email=a&password=b" }]
+      ] as const) {
+        const page = yield* send(path, init);
+        assert.deepStrictEqual([page.status, page.location], [303, "/setup"], path);
+      }
+      // The API, Patchy MCP's door and OAuth each refuse in their own shape, writing nothing.
+      const json = { "content-type": "application/json" };
+      for (const [path, init, body] of [
+        [
+          "/api/login/device",
+          { method: "POST", headers: json, body: "{}" },
+          { ok: false, error: "This Patchy isn't set up yet." }
+        ],
+        ["/api/me", {}, { ok: false, error: "This Patchy isn't set up yet." }],
+        [
+          "/mcp",
+          { method: "POST", headers: json, body: "{}" },
+          { error: "not_set_up", error_description: "This Patchy isn't set up yet." }
+        ],
+        [
+          "/oauth/token",
+          { method: "POST", body: new URLSearchParams({ grant_type: "refresh_token" }) },
+          { error: "not_set_up", error_description: "This Patchy isn't set up yet." }
+        ],
+        [
+          "/.well-known/oauth-authorization-server",
+          {},
+          { error: "not_set_up", error_description: "This Patchy isn't set up yet." }
+        ]
+      ] as const) {
+        const refused = yield* send(path, init);
+        assert.strictEqual(refused.status, 503, path);
+        assert.deepStrictEqual(JSON.parse(refused.body), body, path);
+      }
+      const [{ logins = -1 } = {}] = yield* sql<{ readonly logins: number }>`
+        SELECT count(*)::int AS logins FROM device_logins`;
+      assert.strictEqual(logins, 0);
+      assert.deepStrictEqual(yield* counts, nothing);
+    })
+  );
+
+  it.effect("answers 503 to all but the health routes while it can't tell if it is set up", () =>
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const hidden = Effect.acquireRelease(
+        sql`ALTER TABLE companies RENAME TO companies_hidden`,
+        () => sql`ALTER TABLE companies_hidden RENAME TO companies`.pipe(Effect.orDie)
+      );
+      const answers = yield* Effect.scoped(
+        Effect.andThen(
+          hidden,
+          Effect.all([
+            send("/healthz"),
+            send("/setup"),
+            send("/install.mjs"),
+            send("/api/release"),
+            send("/mcp", { method: "POST", body: "{}" })
+          ])
+        )
+      );
+      assert.deepStrictEqual(
+        answers.map((answer) => answer.status),
+        [200, 503, 503, 503, 503]
+      );
+      const [, setup, , release, door] = answers;
+      assert.include(setup?.body, "Patchy is unavailable");
+      assert.deepStrictEqual(JSON.parse(release?.body ?? ""), {
+        ok: false,
+        error: "Patchy is unavailable. Try again shortly."
+      });
+      assert.deepStrictEqual(JSON.parse(door?.body ?? ""), {
+        error: "temporarily_unavailable",
+        error_description: "Try again shortly."
+      });
+      // Told again, it answers as before setup.
+      assert.strictEqual((yield* send("/setup")).status, 200);
+    })
   );
 
   it.effect("makes nothing without the code or with a wrong one, and says to read the logs", () =>
