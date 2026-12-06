@@ -22,6 +22,7 @@ import * as AgentConnections from "./AgentConnections.js";
 import * as ClientDocuments from "./ClientDocuments.js";
 import * as Consents from "./Consents.js";
 import * as OAuthEndpoints from "./OAuthEndpoints.js";
+import * as RequireSession from "./RequireSession.js";
 import { DEV_SEED } from "./seed.js";
 import * as Session from "./Session.js";
 import { clerkEnv, layerClientDocumentNetwork, signedInCookies, signSession } from "./testing.js";
@@ -522,6 +523,19 @@ it.layer(services)("the authorization server's endpoints", (it) => {
       assert.include(csp, "form-action 'self' https://agent.example;");
       assert.include(csp, "frame-ancestors 'none'");
       assert.strictEqual(page.headers.get("cache-control"), "private, no-store");
+    })
+  );
+
+  it.effect("promises no requests or feedback where pages don't offer Tell Patchy", () =>
+    Effect.gen(function* () {
+      yield* setAccess(true);
+      const html = yield* text(
+        yield* consentPage(authorizeQuery(pkce().challenge)).pipe(
+          Effect.provideService(RequireSession.TellPatchy, false)
+        )
+      );
+      assert.include(html, "Every change it makes is logged as Patchy Dev via Agent");
+      assert.notInclude(html, "requests and feedback");
     })
   );
 

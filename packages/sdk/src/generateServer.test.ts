@@ -9,6 +9,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import { CURRENT_RELEASE, GenerateRequest, MANIFEST_VERSION } from "@patchy/api";
 import { Analytics } from "@patchy/analytics";
 import { Looks } from "@patchy/companies";
+import { Deployment } from "@patchy/core";
 import { Patches } from "@patchy/patches";
 import { CompanyDatabases } from "@patchy/company-database";
 import * as Effect from "effect/Effect";
@@ -24,7 +25,7 @@ const decodeGenerate = Schema.decodeUnknownSync(GenerateRequest);
 const generationLayer = Layer.mergeAll(Patches.layer, Looks.layer).pipe(
   Layer.provideMerge(Analytics.layerNoop),
   Layer.provideMerge(Fixtures.database),
-  Layer.provideMerge([NodeFileSystem.layer, NodePath.layer])
+  Layer.provideMerge([NodeFileSystem.layer, NodePath.layer, Deployment.layerDevelopment])
 );
 
 it.effect(

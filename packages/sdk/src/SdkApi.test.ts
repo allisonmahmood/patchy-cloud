@@ -36,6 +36,7 @@ import {
 } from "@patchy/api";
 import type { Snapshot } from "@patchy/api/postgres-snapshot";
 import { Analytics } from "@patchy/analytics";
+import { Deployment } from "@patchy/core";
 import { Teams, Looks } from "@patchy/companies";
 import { Patches } from "@patchy/patches";
 import { ConnectionStore, SqlConnectionStore } from "@patchy/integrations";
@@ -88,7 +89,7 @@ const loadArtifact = Effect.fn(function* (directory: string) {
 const routes = Layer.mergeAll(
   HttpApiBuilder.layer(HttpApi.make("patchy").add(SdkGroup)).pipe(
     Layer.provide(SdkApi.layer),
-    Layer.provide(Fixtures.authorization)
+    Layer.provide([Fixtures.authorization, Deployment.layerDevelopment])
   ),
   SdkApi.tarballLayer,
   HttpRouter.use((router) =>
@@ -129,6 +130,7 @@ const layer = HttpRouter.serve(routes, { disableLogger: true, disableListenLog: 
     )
   ),
   Layer.provideMerge(NodeHttpServer.layerTest),
+  Layer.provideMerge(Deployment.layerDevelopment),
   Layer.provide(
     ConfigProvider.layer(
       ConfigProvider.fromUnknown({
@@ -153,6 +155,7 @@ it.layer(layer)("the packed SDK release", (it) => {
       assert.strictEqual(release.release, CURRENT_RELEASE);
       assert.strictEqual(release.manifestVersion, MANIFEST_VERSION);
       assert.strictEqual(release.wireVersion, WIRE_VERSION);
+      assert.strictEqual(release.feedback, true);
 
       const download = yield* client.get(new URL(release.package.tarball).pathname);
       assert.strictEqual(download.status, 200);
@@ -327,7 +330,7 @@ it.layer(layer)("the packed SDK release", (it) => {
           directory,
           Effect.gen(function* () {
             const release = yield* discoverRelease;
-            assert.deepStrictEqual(release, advertised.release);
+            assert.deepStrictEqual(release, new Release({ ...advertised.release, feedback: true }));
             const client = yield* HttpClient.HttpClient;
             const repaired = yield* client.get(new URL(release.package.tarball).pathname);
             assert.strictEqual(repaired.status, 200);
@@ -424,11 +427,17 @@ const generateRequest = (
   serverModules: [],
   skills
 });
-const sdkOver = <A, E, R>(dependencies: Layer.Layer<A, E, R>) =>
+const sdkOver = <A, E, R>(
+  dependencies: Layer.Layer<A, E, R>,
+  deployment: Layer.Layer<Deployment.Deployment> = Deployment.layerDevelopment
+) =>
   HttpApiTest.groups(HttpApi.make("patchy").add(SdkGroup), ["sdk"]).pipe(
     Effect.provide(Fixtures.as(identity)),
     Effect.provide(
-      SdkApi.layer.pipe(Layer.provide(dependencies), Layer.provideMerge(Fixtures.authorization))
+      SdkApi.layer.pipe(
+        Layer.provide([dependencies, deployment]),
+        Layer.provideMerge(Fixtures.authorization)
+      )
     ),
     Fixtures.ownRouter
   );
@@ -618,6 +627,27 @@ it.layer(layer)("SDK company generation", (it) => {
         const placements =
           yield* sql`SELECT company_id FROM company_databases WHERE company_id = ${identity.company.id}`;
         assert.deepStrictEqual(placements, []);
+      })
+  );
+
+  it.effect(
+    "points the loop skill at requests and feedback only where Patchy's team is reached",
+    () =>
+      Effect.gen(function* () {
+        const loop = Effect.fn(function* (deployment: Layer.Layer<Deployment.Deployment>) {
+          const { files } = yield* (yield* sdkOver(Layer.empty, deployment)).generate({
+            payload: generateRequest()
+          });
+          return files.find(({ path }) => path === ".agents/skills/patchy-loop/SKILL.md")!;
+        });
+        const logs = "Continue with `--before <next>`.\n";
+        assert.include(
+          (yield* loop(Deployment.layerPatchyCloud)).contents,
+          `${logs}- When Patchy itself can't do what the person needs`
+        );
+        const selfHosted = (yield* loop(Deployment.layerSelfHosted)).contents;
+        assert.include(selfHosted, `${logs}- \`pnpm patchy dev status\``);
+        assert.notInclude(selfHosted, "Requests and feedback");
       })
   );
 

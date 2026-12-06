@@ -2,7 +2,8 @@
  * What's new: the changelog behind What's new in the sidebar and `/whats-new`. It ships with the
  * server, so production shows the releases its own commit carries, and a rollback shows the
  * older list. Its New and Improved changes are public too: patchyhq.com reads them from
- * `/whats-new.json`, without the PRs, `through` or behind-the-scenes lines.
+ * `/whats-new.json`, without the PRs, `through` or behind-the-scenes lines. Every instance shows
+ * the list as its deployment does (`shownBy`): without the entries whose needs it doesn't meet.
  *
  * The agent that deploys writes the next release, following AGENTS.md › Deploying. Put it
  * first: `id` one above the newest, `date` today, `through` the full sha of `origin/main`
@@ -23,6 +24,13 @@
  * - No PR numbers, file paths, jargon, hype, or "bug fixes and improvements". Announce only
  *   what this deploy makes available: nothing behind a flag or waiting on infrastructure.
  * - New and Improved changes reach the website too, so they must read well to anyone.
+ * - Give a change or line about what not every instance has its `needs`, the `Deployment`
+ *   questions it needs answered yes: `allowsClerk` for anything of Clerk's, such as its sign-in,
+ *   emailed invitations, the waitlist or the demo account; `reachesPatchysTeam` for Tell Patchy
+ *   and anything else that reaches Patchy's team, such as Ask; `runByPatchy` for what Patchy
+ *   operates, such as its servers, the machines that run tools and their capacity, size and
+ *   upkeep, or its own site. An entry that mixes what every instance has with what only some do
+ *   is marked whole.
  *
  * `patchChanges` is read by the agent whose refresh moves a patch repo across this release: each
  * way the release can make a patch built before it build or behave differently, such as a
@@ -31,8 +39,13 @@
  * none.
  */
 
+import type { Deployment } from "./Deployment.js";
+
 /** New: they could not do it before. Improved: it works better. Fixed: it was broken. */
 export type ChangeKind = "New" | "Improved" | "Fixed";
+
+/** A question the deployment answers (`Deployment`), which an entry can need it to answer yes. */
+export type Need = keyof Deployment["Service"];
 
 export interface Change {
   readonly kind: ChangeKind;
@@ -42,7 +55,12 @@ export interface Change {
   readonly detail: string;
   /** The merged PRs it describes, for review; readers never see them. */
   readonly prs: ReadonlyArray<number>;
+  /** What it needs the deployment to answer yes, when it is about what not every instance has. */
+  readonly needs?: ReadonlyArray<Need>;
 }
+
+/** A behind-the-scenes line: a sentence, or one with what it needs, as a change's `needs`. */
+export type Line = string | { readonly text: string; readonly needs: ReadonlyArray<Need> };
 
 export interface Release {
   /** One above the previous release. A person has seen everything up to their marker's id. */
@@ -52,7 +70,7 @@ export interface Release {
   /** The full sha of main it was written from; the next release starts after it. */
   readonly through: string;
   readonly changes: ReadonlyArray<Change>;
-  readonly behindTheScenes: ReadonlyArray<string>;
+  readonly behindTheScenes: ReadonlyArray<Line>;
   /** How it can change a patch built before it, for the agent refreshing that patch's repo. */
   readonly patchChanges: ReadonlyArray<string>;
 }
@@ -148,7 +166,10 @@ export const releases: ReadonlyArray<Release> = [
     changes: [],
     behindTheScenes: [
       "Tools' server code runs on a newer version of its engine, which clears memory before a busy tool reaches its limit. Patchy's own libraries, Node and Bun moved to their latest releases.",
-      "Signing in is stricter about which tokens count as a session.",
+      {
+        text: "Signing in is stricter about which tokens count as a session.",
+        needs: ["allowsClerk"]
+      },
       "The coming AI models work grew: an admin page for model providers and roles, key checks and usage, more providers and real model calls while building a tool. It's still switched off."
     ],
     patchChanges: [
@@ -166,11 +187,15 @@ export const releases: ReadonlyArray<Release> = [
         title: "Sign in with Google",
         detail:
           "Choose Continue with Google on the sign-in page instead of waiting for an emailed code. It opens the same account, as long as your Google account uses the email you joined Patchy with. Email codes still work.",
-        prs: [1572]
+        prs: [1572],
+        needs: ["allowsClerk"]
       }
     ],
     behindTheScenes: [
-      "Patchy can now run a one-person company's tools on a smaller machine, and release it sooner once nobody is using them."
+      {
+        text: "Patchy can now run a one-person company's tools on a smaller machine, and release it sooner once nobody is using them.",
+        needs: ["runByPatchy"]
+      }
     ],
     patchChanges: []
   },
@@ -224,10 +249,16 @@ export const releases: ReadonlyArray<Release> = [
     ],
     behindTheScenes: [
       "Patchy now stores AI model providers and roles, and can call a model for a tool, ahead of tools using AI models on the company's own key. It's switched off for now.",
-      "When several companies open their tools at once, Patchy now starts machines for all of them together instead of a few at a time.",
+      {
+        text: "When several companies open their tools at once, Patchy now starts machines for all of them together instead of a few at a time.",
+        needs: ["runByPatchy"]
+      },
       "Pages can reach only the operations meant for them, and every form refuses a submission far larger than it could need.",
       "Tools' server code runs on a newer version of its engine, and Patchy's own libraries moved to their latest releases.",
-      "Patchy records how long each tool waits for its machine, and warns when there's no room left for spare machines."
+      {
+        text: "Patchy records how long each tool waits for its machine, and warns when there's no room left for spare machines.",
+        needs: ["runByPatchy"]
+      }
     ],
     patchChanges: [
       "Every table and file store is now shared, read-only, with the company's other tier 2 patches unless its definition says `shared: false`, and publish shares any the repo defines without it. Tables and stores provisioned before this release are shared too. If this patch's handlers filter a table's rows by viewer, such as per-person notes, add `{ shared: false }` to its definition (`table(\"…\", { … }, { shared: false })` or `files(description, { shared: false })`) and publish; while another live patch reads it, publish refuses with `has_dependants` unless forced.",
@@ -359,7 +390,8 @@ export const releases: ReadonlyArray<Release> = [
         title: "Tell Patchy what it's missing",
         detail:
           "Tell Patchy, at the foot of the sidebar, sends Patchy's team a request for something Patchy can't do yet, or feedback on something it got wrong. A request shows similar ones already asked for and where each stands. What you sent lists everything you and your agents sent, and you can take any of it back. Your agents can send them too, from the CLI or through Patchy's connection for agents.",
-        prs: [1217, 1218, 1219, 1227, 1228]
+        prs: [1217, 1218, 1219, 1227, 1228],
+        needs: ["reachesPatchysTeam"]
       },
       {
         kind: "New",
@@ -569,7 +601,10 @@ export const releases: ReadonlyArray<Release> = [
     through: "1d59c40877c532357904972954c18a35f05d762a",
     changes: [],
     behindTheScenes: [
-      "Patchy can now give a prospect a link that lets one person on their team skip the waitlist, for someone whose email nobody knows yet."
+      {
+        text: "Patchy can now give a prospect a link that lets one person on their team skip the waitlist, for someone whose email nobody knows yet.",
+        needs: ["allowsClerk"]
+      }
     ],
     patchChanges: []
   },
@@ -579,7 +614,10 @@ export const releases: ReadonlyArray<Release> = [
     through: "dc89c7008196471b9e1c6bf51d2ef3ea7858088b",
     changes: [],
     behindTheScenes: [
-      "Patchy can now give reviewers a sign-in link to a demo account, for people nobody can invite by email."
+      {
+        text: "Patchy can now give reviewers a sign-in link to a demo account, for people nobody can invite by email.",
+        needs: ["allowsClerk"]
+      }
     ],
     patchChanges: []
   },
@@ -909,11 +947,15 @@ export const releases: ReadonlyArray<Release> = [
         title: "Patches with server code open faster",
         detail:
           "When you land on Home or All patches, Patchy now gets your company's server and the three patches you open most ready in the background, so opening one is quick. A patch you just used stays ready for ten minutes instead of one, loading a patch onto its server takes about a third of the time it did, and each company's server has twice the processing power.",
-        prs: [991, 992, 997, 999, 984]
+        prs: [991, 992, 997, 999, 984],
+        needs: ["runByPatchy"]
       }
     ],
     behindTheScenes: [
-      "Patchy can now run patches for more companies at the same time, so a busy day is less likely to leave anyone waiting for a free server."
+      {
+        text: "Patchy can now run patches for more companies at the same time, so a busy day is less likely to leave anyone waiting for a free server.",
+        needs: ["runByPatchy"]
+      }
     ],
     patchChanges: []
   },
@@ -1123,7 +1165,10 @@ export const releases: ReadonlyArray<Release> = [
     ],
     behindTheScenes: [
       "Agents' calls to a tool have limits of their own, and a tool's server that only an agent is using rests a minute after its last call.",
-      "The New and Improved changes in this list are now public, so patchyhq.com can show them too.",
+      {
+        text: "The New and Improved changes in this list are now public, so patchyhq.com can show them too.",
+        needs: ["runByPatchy"]
+      },
       "We updated the libraries Patchy is built on to their latest fixes."
     ],
     patchChanges: []
@@ -1378,21 +1423,24 @@ export const releases: ReadonlyArray<Release> = [
         title: "The Connections page stays clear with one connection or thirty",
         detail:
           "Each of your company's data connections is now one row in a table that shows what it reaches, whether it's working and which tools use it. New ones start from Connect a source, and each connection's own page keeps its actions together. If you need a source Patchy doesn't connect yet, the page tells you how to ask.",
-        prs: [657]
+        prs: [657],
+        needs: ["reachesPatchysTeam"]
       },
       {
         kind: "Improved",
         title: "Find anyone on the Company page",
         detail:
           "The Company page is now one table of people and invites, with a search box and tabs for admins, invites and deactivated people. Invites that need you, because the email didn't go out or the invite expired, come first with a Resend button beside them. Each row keeps its actions in one menu.",
-        prs: [661]
+        prs: [661],
+        needs: ["allowsClerk"]
       },
       {
         kind: "New",
         title: "Invite many people at once",
         detail:
           "Paste up to 50 email addresses into the invite box, separated by commas or new lines, and each person gets their own invitation. If any address is wrong, nothing is sent and your list stays in the box so you can fix it.",
-        prs: [661]
+        prs: [661],
+        needs: ["allowsClerk"]
       },
       {
         kind: "Fixed",
@@ -1460,7 +1508,10 @@ export const releases: ReadonlyArray<Release> = [
       }
     ],
     behindTheScenes: [
-      "The machines that run your tools' server code keep up their routine upkeep when the database is slow to answer, instead of stopping early and trying again later."
+      {
+        text: "The machines that run your tools' server code keep up their routine upkeep when the database is slow to answer, instead of stopping early and trying again later.",
+        needs: ["runByPatchy"]
+      }
     ],
     patchChanges: []
   },
@@ -1609,7 +1660,12 @@ export const releases: ReadonlyArray<Release> = [
     date: "2026-10-05",
     through: "48153dc8ba948d6903f735be1f5598b6386e6e60",
     changes: [],
-    behindTheScenes: ["Patchy Cloud’s first release went live on its own production servers."],
+    behindTheScenes: [
+      {
+        text: "Patchy Cloud’s first release went live on its own production servers.",
+        needs: ["runByPatchy"]
+      }
+    ],
     patchChanges: []
   }
 ];
@@ -1627,9 +1683,47 @@ export const patchChangesBetween = (from: number, to: number) =>
     .reverse()
     .flatMap((release) => release.patchChanges.map((change) => ({ release: release.id, change })));
 
-/** Every change released after `seen`, newest first. */
-export const changesSince = (seen: number): ReadonlyArray<Change> =>
-  releases.filter((release) => release.id > seen).flatMap((release) => release.changes);
+/**
+ * A release as a deployment shows it: the changes and lines whose needs it meets, each change
+ * with its place among the release's own changes, `n`, which names its permalink.
+ */
+export interface Shown {
+  readonly id: number;
+  readonly date: string;
+  readonly changes: ReadonlyArray<{ readonly n: number; readonly change: Change }>;
+  readonly behindTheScenes: ReadonlyArray<string>;
+}
+
+/**
+ * `list` as a deployment that answers yes to what `meets` does shows it, newest first: each
+ * entry only where it meets the entry's needs, and no release left with nothing to show. A change
+ * keeps its place, so its permalink is the same on every instance.
+ */
+export const shownBy = (
+  list: ReadonlyArray<Release>,
+  meets: (need: Need) => boolean
+): ReadonlyArray<Shown> =>
+  list.flatMap(({ id, date, changes, behindTheScenes }) => {
+    const met = (needs: ReadonlyArray<Need> = []) => needs.every(meets);
+    const shown: Shown = {
+      id,
+      date,
+      changes: changes.flatMap((change, n) => (met(change.needs) ? [{ n, change }] : [])),
+      behindTheScenes: behindTheScenes.flatMap((line) =>
+        typeof line === "string" ? [line] : met(line.needs) ? [line.text] : []
+      )
+    };
+    return shown.changes.length + shown.behindTheScenes.length > 0 ? [shown] : [];
+  });
+
+/** Every release whole, as a deployment that meets every need shows it. */
+export const everything = shownBy(releases, () => true);
+
+/** Every change of `shown` released after `seen`, newest first. */
+export const changesSince = (shown: ReadonlyArray<Shown>, seen: number): ReadonlyArray<Change> =>
+  shown
+    .filter((release) => release.id > seen)
+    .flatMap((release) => release.changes.map(({ change }) => change));
 
 /** "1 new · 2 improved · 7 fixed", leaving out kinds with none. */
 export const tally = (changes: ReadonlyArray<Change>): string =>

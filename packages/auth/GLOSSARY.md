@@ -45,11 +45,11 @@ A self-hosted instance's sign-in: the email and password of a person's account, 
 _Avoid_: login (the CLI's), local auth, better-auth (the library, not what a person does)
 
 **Demo link**:
-The address `/signin/<secret>` that signs whoever opens it in as one configured account until its end date, minting a one-use Clerk sign-in token per visit. Only the secret's digest is configured; any other secret is an unknown address. It is for reviewers nobody can invite by email, and every open is reported.
+The address `/signin/<secret>` that signs whoever opens it in as one configured account until its end date, minting a one-use Clerk sign-in token per visit. Only the secret's digest is configured; any other secret is an unknown address. It is for reviewers nobody can invite by email, and every open is reported. It exists only where the deployment allows Clerk, so never on a self-hosted instance.
 _Avoid_: magic link (Clerk's emailed link), guest access (a patch's guests), backdoor
 
 **Beta link**:
-The address `/join/<secret>` that lets one person past the waitlist when nobody knows their email yet, made by the operator for a company's name. The first email entered on it keeps it for good, and Clerk emails that address an ordinary invitation; the person's first create-or-join marks it used and starts their company with its name. It takes an email until its end date, 30 days unless made otherwise. Only the secret's SHA-256 is stored, and one live link holds an address. Revoking withdraws its invitation.
+The address `/join/<secret>` that lets one person past the waitlist when nobody knows their email yet, made by the operator for a company's name. The first email entered on it keeps it for good, and Clerk emails that address an ordinary invitation; the person's first create-or-join marks it used and starts their company with its name. It takes an email until its end date, 30 days unless made otherwise. Only the secret's SHA-256 is stored, and one live link holds an address. Revoking withdraws its invitation. Beta links exist only where the deployment allows Clerk, so never on a self-hosted instance.
 _Avoid_: invite code, invitation (Clerk's, which a beta link asks for), pass, demo link (one shared account)
 
 **Viewer**:

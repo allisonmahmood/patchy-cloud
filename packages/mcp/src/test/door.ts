@@ -29,6 +29,7 @@ import { AgentConnections, MachineTokens } from "@patchy/auth";
 import { Companies, Teams, Users } from "@patchy/companies";
 import * as CompanyTesting from "@patchy/company-database/testing";
 import { contentHash } from "../../../../test/crypto.js";
+import { Deployment } from "@patchy/core";
 import { Feedback } from "@patchy/feedback";
 import { ConnectionStoreDev } from "@patchy/integrations/dev";
 import { Limits, OperatingLimits } from "@patchy/limits";
@@ -108,10 +109,15 @@ export interface Sent {
 }
 
 /**
- * A door for an instance at `base`, and a way to send it requests from `address`. Requests
- * carry the instance's own `Host` unless a test says otherwise.
+ * A door for an instance at `base`, Patchy Cloud's unless `deployment` says otherwise, and a way to
+ * send it requests from `address`. Requests carry the instance's own `Host` unless a test says
+ * otherwise.
  */
-export const door = (base: string, address: string) =>
+export const door = (
+  base: string,
+  address: string,
+  deployment: Layer.Layer<Deployment.Deployment> = Deployment.layerPatchyCloud
+) =>
   Effect.gen(function* () {
     const app = yield* HttpRouter.toHttpEffect(
       Layer.mergeAll(
@@ -121,9 +127,10 @@ export const door = (base: string, address: string) =>
         )
       )
     ).pipe(
-      Effect.provide(
-        ConfigProvider.layer(ConfigProvider.fromUnknown({ PATCHY_PUBLIC_BASE_URL: base }))
-      )
+      Effect.provide([
+        ConfigProvider.layer(ConfigProvider.fromUnknown({ PATCHY_PUBLIC_BASE_URL: base })),
+        deployment
+      ])
     );
     const wide = yield* WideEvents.WideEvents;
     return Effect.fn("send")(function* (sent: Sent) {

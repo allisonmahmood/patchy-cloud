@@ -123,13 +123,15 @@ const installer = readFileSync(path.join(packageDir, "../sdk/front-door/install.
 
 /**
  * A stub instance: every request recorded, answered by `handler`. Like an instance's front door,
- * it serves `/install.mjs` with its own address baked in.
+ * it serves `/install.mjs` with its own address baked in. Its release says whether it takes
+ * requests and feedback only when `feedback` is given, as an older instance's never does.
  */
 export const stubInstance = async (
   handler: Handler,
   release = () => CURRENT_RELEASE,
   tarball?: Buffer,
-  releaseToolchain = toolchain
+  releaseToolchain = toolchain,
+  feedback?: boolean
 ) => {
   const requests: Recorded[] = [];
   let url = "";
@@ -167,7 +169,8 @@ export const stubInstance = async (
           package: { tarball: tarballPath, integrity: releaseArtifact.integrity },
           manifestVersion: MANIFEST_VERSION,
           wireVersion: WIRE_VERSION,
-          toolchain: releaseToolchain
+          toolchain: releaseToolchain,
+          ...(feedback === undefined ? {} : { feedback })
         });
         return;
       }

@@ -1,6 +1,6 @@
 # Feedback
 
-How people and their agents tell Patchy what it lacks and what it gets wrong: one store for requests and feedback, whichever surface sent them, and the general requests Patchy's team writes so a need can cross companies. Who sent something comes from the surface that authenticated them: the CLI through [Auth](../auth/GLOSSARY.md)'s machine tokens, the dashboard through a browser session, Patchy MCP through an agent connection. Its product decisions live in [the product](../../docs/product.md#requests-and-feedback).
+How people and their agents tell Patchy what it lacks and what it gets wrong: one store for requests and feedback, whichever surface sent them, and the general requests Patchy's team writes so a need can cross companies. Who sent something comes from the surface that authenticated them: the CLI through [Auth](../auth/GLOSSARY.md)'s machine tokens, the dashboard through a browser session, Patchy MCP through an agent connection. Every way in, the CLI's API group included, is offered only where the deployment reaches Patchy's team; elsewhere the group refuses each route. Its product decisions live in [the product](../../docs/product.md#requests-and-feedback).
 
 ## Language
 

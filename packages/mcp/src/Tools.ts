@@ -1,9 +1,10 @@
 /**
- * What every worker agent is shown first: the door's five fixed tools, four that disclose a
- * company's patches progressively and `tell_patchy`, which sends Patchy's team a request or
- * feedback, and the instructions naming who the agent acts for (docs/product.md › The door ›
- * What a client learns first). The tool list is identical for everyone, so it carries the loop
- * in its descriptions for clients that skip instructions.
+ * What every worker agent is shown first: the door's fixed tools, four that disclose a company's
+ * patches progressively and, where the deployment reaches Patchy's team, `tell_patchy`, which
+ * sends that team a request or feedback, and the instructions naming who the agent acts for
+ * (docs/product.md › The door › What a client learns first). The tool list is identical for
+ * everyone on an instance, so it carries the loop in its descriptions for clients that skip
+ * instructions.
  */
 import {
   agentToolsBytes,
@@ -24,8 +25,6 @@ export const NAMES = [
   "tell_patchy"
 ] as const;
 export type Name = (typeof NAMES)[number];
-
-export const isName = (name: string): name is Name => NAMES.some((known) => known === name);
 
 /** The longest strings the catalogue's arguments take, as `tools/list` advertises them. */
 export const SEARCH_CHARS = 200;
@@ -181,6 +180,13 @@ export const tools: readonly Tool[] = [
   }
 ];
 
+/**
+ * The tools a door offers: all five where what is sent to Patchy reaches Patchy's team, otherwise
+ * the four that disclose patches.
+ */
+export const offered = (tellPatchy: boolean): readonly Tool[] =>
+  tellPatchy ? tools : tools.filter((tool) => tool.name !== "tell_patchy");
+
 /** The most characters of a name the instructions carry, so they stay under 512. */
 const NAME_LIMIT = 64;
 
@@ -189,16 +195,19 @@ const cut = (name: string) =>
 
 /**
  * What a connection is told first, under 512 characters: who it acts for and at which company,
- * the loop, that it reaches only what builders added, that every change is logged, and that
- * what Patchy itself lacks or gets wrong goes to `tell_patchy`.
+ * the loop, that it reaches only what builders added, that every change is logged, and, where the
+ * door offers it, that what Patchy itself lacks or gets wrong goes to `tell_patchy`.
  */
-export const instructions = (identity: {
-  readonly user: { readonly name: string; readonly email: string };
-  readonly company: { readonly name: string };
-}): string => {
+export const instructions = (
+  identity: {
+    readonly user: { readonly name: string; readonly email: string };
+    readonly company: { readonly name: string };
+  },
+  tellPatchy: boolean
+): string => {
   const person = cut(identity.user.name.trim() === "" ? identity.user.email : identity.user.name);
   const company = cut(identity.company.name);
-  return `You act for ${person} at ${company} through Patchy, where company tools are patches. find_patches lists those they can open, open_patch shows one's tools, read_patch runs a read and change_patch a change. You reach only tools builders added for agents; if one is missing, name the patch's owner. Every change is logged as them, via you. Send what Patchy itself lacks or gets wrong to tell_patchy.`;
+  return `You act for ${person} at ${company} through Patchy, where company tools are patches. find_patches lists those they can open, open_patch shows one's tools, read_patch runs a read and change_patch a change. You reach only tools builders added for agents; if one is missing, name the patch's owner. Every change is logged as them, via you.${tellPatchy ? " Send what Patchy itself lacks or gets wrong to tell_patchy." : ""}`;
 };
 
 /** "Ada", "Ada and Ben", "Ada, Ben and Cleo". */

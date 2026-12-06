@@ -7,6 +7,7 @@
  * `docs/API.md`.
  */
 import * as Context from "effect/Context";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SchemaGetter from "effect/SchemaGetter";
 import * as HttpApi from "effect/http-api/HttpApi";
@@ -822,6 +823,30 @@ export class LookGroup extends HttpApiGroup.make("look", { topLevel: true })
   .middleware(Authorization)
   .prefix("/api") {}
 
+/**
+ * The feedback group's switch, inside `Authorization`: where requests and feedback are turned off,
+ * it answers every route of the group once the token is checked, before anything of the request is
+ * decoded. The feedback package provides it from the deployment.
+ */
+export class FeedbackSwitch extends HttpApiMiddleware.Service<FeedbackSwitch>()(
+  "@patchy/api/api/FeedbackSwitch"
+) {}
+
+/**
+ * The switch on, passing every route through: what a test of another group provides, since a test
+ * server stubs the feedback group's routes too.
+ */
+export const feedbackSwitchOn = Layer.succeed(
+  FeedbackSwitch,
+  FeedbackSwitch.of((httpEffect) => httpEffect)
+);
+
+/** How every requests-and-feedback route answers where they are turned off, said on each. */
+const turnedOff =
+  " An instance with requests and feedback turned off reaches nobody on Patchy's team: once the " +
+  "token is checked, this route answers 404 with a sentence saying so, before reading anything " +
+  "of the request, and stores nothing.";
+
 export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: true })
   .add(
     HttpApiEndpoint.post("fileRequest", "/requests", {
@@ -849,7 +874,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "person sends `feedback.sends.perMinute` (10) requests and feedback a minute together, " +
           "over every surface, per host replica; past it, 429 `rate_limited` with " +
           "`retryAfterSeconds`. After a lost reply, read the list before sending again. The " +
-          "JSON body is limited to 64 KiB."
+          "JSON body is limited to 64 KiB." +
+          turnedOff
       )
     ),
     HttpApiEndpoint.put("linkRequest", "/requests/:id/link", {
@@ -874,7 +900,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "request, missing or another's alike, answers 404 `not_found`; a `to` of the request " +
           "itself, another company's, feedback or none answers 422 `invalid_link`. Links don't " +
           "chain: linking to a company request passes on no status. Spends no sends. The JSON " +
-          "body is limited to 64 KiB."
+          "body is limited to 64 KiB." +
+          turnedOff
       )
     ),
     HttpApiEndpoint.delete("unlinkRequest", "/requests/:id/link", {
@@ -885,7 +912,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
       describe(
         "Clear the link of one of the token's person's own requests, and its reason. A request " +
           "with no link answers the same. Not the person's own request answers 404 `not_found`. " +
-          "Spends no sends."
+          "Spends no sends." +
+          turnedOff
       )
     ),
     HttpApiEndpoint.post("sendFeedback", "/feedback", {
@@ -898,7 +926,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "token's person: `text` is the note, 1–4,000 characters. `patch` and the `Patchy-Cli` " +
           "header are recorded as filing a request records them. Answers 201 with its `id`. " +
           "The credential check, bounds, `feedback.sends.perMinute` and the 64 KiB body limit " +
-          "are filing's."
+          "are filing's." +
+          turnedOff
       )
     ),
     HttpApiEndpoint.get("listSubmissions", "/submissions", {
@@ -916,7 +945,8 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
           "`createdAt`, `surface` (`cli`, `mcp` or `dashboard`) and `agent`, null from the " +
           "dashboard; a request adds its `title`, `status` and `link`, the target as a match " +
           "shows it or null. Never a feedback note or any `why`. Responses are private, " +
-          "no-store."
+          "no-store." +
+          turnedOff
       )
     ),
     HttpApiEndpoint.delete("withdraw", "/submissions/:id", {
@@ -928,10 +958,13 @@ export class FeedbackGroup extends HttpApiGroup.make("feedback", { topLevel: tru
         "Withdraw one of the token's person's requests or feedback: it is deleted, and links " +
           "other requests had to it are cleared with their reasons. Nothing else is deleted. " +
           "The way out when something sensitive slipped through. Not the person's own answers " +
-          "404 `not_found`. Spends no sends."
+          "404 `not_found`. Spends no sends." +
+          turnedOff
       )
     )
   )
+  // The last middleware runs first, so the token is checked before the switch answers.
+  .middleware(FeedbackSwitch)
   .middleware(Authorization)
   .prefix("/api") {}
 
@@ -940,7 +973,10 @@ export class SdkGroup extends HttpApiGroup.make("sdk", { topLevel: true })
     HttpApiEndpoint.get("release", "/release", { success: Release }).annotateMerge(
       describe(
         "The current tooling release, manifest and wire versions, and the builder toolchain's tested " +
-          "versions and accepted ranges. Unauthenticated. GET /sdk/patchy-<release>-<digest>.tgz " +
+          "versions and accepted ranges. `feedback` says whether the instance takes requests and " +
+          "feedback: false where they are turned off, and a CLI command that read it offers no " +
+          "`patchy feedback` when it fails. " +
+          "Unauthenticated. GET /sdk/patchy-<release>-<digest>.tgz " +
           "serves the exact tarball without authentication with Cache-Control: public, " +
           "max-age=31536000, immutable. The URL digest is lowercase SHA-256; integrity is the " +
           "SHA-512 Subresource Integrity digest of those bytes. Every advertised URL remains " +

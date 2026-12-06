@@ -28,7 +28,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { SqlError } from "effect/sql/SqlError";
 import { Analytics, WideEventsPostHog } from "@patchy/analytics";
 import { PatchyApi } from "@patchy/api";
-import { Deployment } from "@patchy/core";
+import { Deployment, WhatsNew } from "@patchy/core";
 import {
   AgentConnections,
   AuthApi,
@@ -226,6 +226,20 @@ const ownedPatches = Layer.effect(
         for (const { owner } of rows) counts.set(owner.id, (counts.get(owner.id) ?? 0) + 1);
         return counts;
       }).pipe(Effect.catchTags({ PatchUnavailable: Effect.die, WrongState: Effect.die }))
+  )
+);
+
+/** Signed-in pages offer Tell Patchy where the deployment reaches Patchy's team, as its pages are. */
+const tellPatchy = Layer.effect(
+  RequireSession.TellPatchy,
+  Effect.map(Deployment.Deployment, ({ reachesPatchysTeam }) => reachesPatchysTeam)
+);
+
+/** What's new's pages, feed and dot show only the entries whose needs the deployment meets. */
+const whatsNewShown = Layer.effect(
+  RequireSession.WhatsNewShown,
+  Effect.map(Deployment.Deployment, (deployment) =>
+    WhatsNew.shownBy(WhatsNew.releases, (need) => deployment[need])
   )
 );
 
@@ -579,8 +593,25 @@ const app = Layer.mergeAll(
     landing,
     Moved.routes,
     AuthPages.layer,
-    DemoLink.routes(Pages.notFound),
-    BetaLinkPages.routes(Pages.notFound),
+    Layer.unwrap(
+      // What only Clerk serves exists only where the deployment allows Clerk: its browser
+      // session script, beta links, whose invitations it sends, and the demo link.
+      Effect.map(Deployment.Deployment, ({ allowsClerk }) =>
+        allowsClerk
+          ? Layer.mergeAll(
+              AuthPages.sessionScript,
+              DemoLink.routes(Pages.notFound),
+              BetaLinkPages.routes(Pages.notFound)
+            )
+          : Layer.empty
+      )
+    ),
+    Layer.unwrap(
+      // Tell Patchy's pages, where what is sent to Patchy reaches Patchy's team.
+      Effect.map(Deployment.Deployment, ({ reachesPatchysTeam }) =>
+        reachesPatchysTeam ? PortalPages.tellPatchy : Layer.empty
+      )
+    ),
     OAuthMetadata.layer,
     OAuthEndpoints.layer,
     Door.layer,
@@ -604,7 +635,14 @@ const app = Layer.mergeAll(
  */
 export const layer = Layer.mergeAll(
   HttpRouter.serve(app, { disableLogger: true, disableListenLog: true }).pipe(
-    Layer.provide([ownedPatches, companyGuests, teamReach, PortalPages.navigation])
+    Layer.provide([
+      ownedPatches,
+      companyGuests,
+      teamReach,
+      tellPatchy,
+      whatsNewShown,
+      PortalPages.navigation
+    ])
   ),
   sweeper,
   Layer.effectContext(

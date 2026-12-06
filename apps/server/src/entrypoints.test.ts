@@ -1,12 +1,24 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import { expect } from "vitest";
 import { clerkEnv } from "@patchy/auth/testing";
+import * as Testing from "@patchy/sql/testing";
 
 const subprocessTimeout = 60_000;
+
+/** How an entrypoint runs under the module recorder, which writes every module it loads to a file. */
+const command = (entrypoint: string) => [
+  "--conditions=development",
+  "--import",
+  fileURLToPath(new URL("./test/loaded-modules.mjs", import.meta.url)),
+  fileURLToPath(new URL(entrypoint, import.meta.url))
+];
 
 /**
  * Starts the real entrypoint in a process of its own, refused before it serves anything, and
@@ -17,20 +29,11 @@ const loaded = (entrypoint: string, env: NodeJS.ProcessEnv) => {
   const directory = mkdtempSync(join(tmpdir(), "patchy-entrypoint-"));
   const file = join(directory, "loaded-modules");
   try {
-    const result = spawnSync(
-      process.execPath,
-      [
-        "--conditions=development",
-        "--import",
-        fileURLToPath(new URL("./test/loaded-modules.mjs", import.meta.url)),
-        fileURLToPath(new URL(entrypoint, import.meta.url))
-      ],
-      {
-        env: { ...env, PATCHY_LOADED_MODULES: file, PATCHY_DATA_DIR: directory },
-        encoding: "utf8",
-        timeout: subprocessTimeout
-      }
-    );
+    const result = spawnSync(process.execPath, command(entrypoint), {
+      env: { ...env, PATCHY_LOADED_MODULES: file, PATCHY_DATA_DIR: directory },
+      encoding: "utf8",
+      timeout: subprocessTimeout
+    });
     expect(result.status, `${result.stdout}${result.stderr}`).toBe(1);
     expect(`${result.stdout}${result.stderr}`).not.toContain("server listening");
     return readFileSync(file, "utf8").split("\n");
@@ -38,6 +41,55 @@ const loaded = (entrypoint: string, env: NodeJS.ProcessEnv) => {
     rmSync(directory, { recursive: true, force: true });
   }
 };
+
+/**
+ * Starts the real entrypoint in a process of its own until it serves, its routes all built, asks
+ * its `/healthz` once over loopback, then stops it with SIGTERM. Answers with that status and every
+ * module it loaded on the way.
+ */
+const served = (entrypoint: string, env: NodeJS.ProcessEnv) =>
+  new Promise<{ readonly health: number; readonly modules: ReadonlyArray<string> }>(
+    (resolve, reject) => {
+      const directory = mkdtempSync(join(tmpdir(), "patchy-entrypoint-"));
+      const file = join(directory, "loaded-modules");
+      const child = spawn(process.execPath, command(entrypoint), {
+        env: { ...env, PATCHY_LOADED_MODULES: file, PATCHY_DATA_DIR: directory }
+      });
+      let output = "";
+      let asked = false;
+      let health: number | undefined;
+      const timer = setTimeout(() => child.kill("SIGKILL"), subprocessTimeout);
+      const read = (chunk: Buffer) => {
+        output += chunk.toString("utf8");
+        const address = /server listening on (\S+)/.exec(output)?.[1];
+        if (asked || address === undefined) return;
+        asked = true;
+        request(new URL("/healthz", address.replace("0.0.0.0", "127.0.0.1")), (response) => {
+          health = response.statusCode;
+          response.resume().on("end", () => child.kill("SIGTERM"));
+        })
+          .on("error", (error) => {
+            output += `\n/healthz: ${error.message}`;
+            child.kill("SIGTERM");
+          })
+          .end();
+      };
+      child.stdout.on("data", read);
+      child.stderr.on("data", read);
+      child.on("error", reject);
+      child.on("exit", () => {
+        clearTimeout(timer);
+        try {
+          if (health === undefined)
+            reject(new Error(`The entrypoint stopped before /healthz answered:\n${output}`));
+          else resolve({ health, modules: readFileSync(file, "utf8").split("\n") });
+        } finally {
+          rmSync(directory, { recursive: true, force: true });
+        }
+      });
+    }
+  );
+
 const reaches = (modules: ReadonlyArray<string>, name: string) =>
   modules.some((url) => url.includes(`/node_modules/${name}/`));
 
@@ -60,9 +112,41 @@ it("Patchy Cloud's entrypoint never loads better-auth, even once Clerk signs peo
   expect(reaches(modules, "better-auth")).toBe(false);
 }, 75_000);
 
-it("a self-hosted instance's entrypoint never loads Clerk's SDK", () => {
-  // Refused at DATABASE_URL, once every module it imports has loaded.
-  const modules = loaded("./selfhost.ts", { PATCHY_PUBLIC_BASE_URL: "http://localhost:8470" });
-  expect(reaches(modules, "better-auth")).toBe(true);
-  expect(reaches(modules, "@clerk/backend")).toBe(false);
-}, 75_000);
+it.effect(
+  "a self-hosted instance's entrypoint never loads Clerk's SDK, even serving with Clerk's settings",
+  () =>
+    Effect.gen(function* () {
+      const databaseUrl = yield* Testing.templateUrl;
+      // A demo link and Clerk's keys, which Patchy Cloud's routes would build Clerk's client from.
+      const { modules } = yield* Effect.promise(() =>
+        served("./selfhost.ts", {
+          ...clerkEnv(),
+          DATABASE_URL: databaseUrl,
+          PATCHY_PUBLIC_BASE_URL: "http://localhost:8470",
+          PORT: "0",
+          PATCHY_DEMO_LINK: `${"0".repeat(64)}:user_demo:2999-01-01`
+        })
+      );
+      expect(reaches(modules, "better-auth")).toBe(true);
+      expect(reaches(modules, "@clerk/backend")).toBe(false);
+    }).pipe(Effect.scoped),
+  75_000
+);
+
+it.effect(
+  "a self-hosted instance starts and serves with a malformed demo link, which it ignores",
+  () =>
+    Effect.gen(function* () {
+      const databaseUrl = yield* Testing.templateUrl;
+      const { health } = yield* Effect.promise(() =>
+        served("./selfhost.ts", {
+          DATABASE_URL: databaseUrl,
+          PATCHY_PUBLIC_BASE_URL: "http://localhost:8470",
+          PORT: "0",
+          PATCHY_DEMO_LINK: "not a demo link"
+        })
+      );
+      expect(health).toBe(200);
+    }).pipe(Effect.scoped),
+  75_000
+);

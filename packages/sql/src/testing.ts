@@ -53,6 +53,14 @@ export const layer = () =>
     })
   );
 
+/**
+ * A clone of the migrated, seeded template for a process of its own to connect to, such as a
+ * started entrypoint: its URL, the database dropped when the scope closes.
+ */
+export const templateUrl = Effect.suspend(() =>
+  Effect.acquireRelease(createDatabase(inject("postgres").templateDatabase), dropDatabase)
+).pipe(Effect.map((database) => database.url));
+
 /** An empty database migrated by `migrations`, reserved for the migrator's own tests. */
 export const emptyLayer = (migrations: Migrations) =>
   Layer.unwrap(

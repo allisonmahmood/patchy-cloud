@@ -4,6 +4,7 @@ import { DEV_SEED } from "@patchy/auth/seed";
 import type { Patches } from "@patchy/patches";
 import { sessionScripts } from "@patchy/auth";
 import { appStyles, servedStyles, switcherRelay, switcherTag } from "@patchy/core/html";
+import { everything } from "@patchy/core/whatsNew";
 import {
   ignoresShortcutSetting,
   renderPatchWrapper,
@@ -182,7 +183,9 @@ describe("patch pages", () => {
         company: { id: DEV_SEED.companyId, handle: DEV_SEED.companyHandle, name: "Company" },
         role: "member",
         whatsNewSeen: 0,
-        singleKeyShortcuts: true
+        singleKeyShortcuts: true,
+        tellPatchy: true,
+        whatsNew: everything
       },
       now: Date.UTC(2026, 0, 1)
     });
@@ -205,7 +208,9 @@ describe("patch pages", () => {
         company: { id: DEV_SEED.companyId, handle: DEV_SEED.companyHandle, name: "Company" },
         role: "member",
         whatsNewSeen: 0,
-        singleKeyShortcuts: true
+        singleKeyShortcuts: true,
+        tellPatchy: true,
+        whatsNew: everything
       },
       now: Date.UTC(2026, 0, 1)
     });
@@ -224,7 +229,9 @@ describe("patch pages", () => {
         company: { id: DEV_SEED.companyId, handle: DEV_SEED.companyHandle, name: "Company" },
         role: "member",
         whatsNewSeen: 0,
-        singleKeyShortcuts: true
+        singleKeyShortcuts: true,
+        tellPatchy: true,
+        whatsNew: everything
       },
       now: Date.UTC(2026, 8, 1, 2)
     });
@@ -247,7 +254,9 @@ describe("patch pages", () => {
         company: { id: DEV_SEED.companyId, handle: DEV_SEED.companyHandle, name: "Company" },
         role: "member" as const,
         whatsNewSeen: 0,
-        singleKeyShortcuts: true
+        singleKeyShortcuts: true,
+        tellPatchy: true,
+        whatsNew: everything
       }
     };
     const before = renderAddressNotice({ ...input, now: Date.parse(purgeAt) - 1 }).body;

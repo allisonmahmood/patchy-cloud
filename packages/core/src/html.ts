@@ -7,7 +7,7 @@ import { uiScriptTag } from "./ui/enhancer.js";
 import { icon, type IconName } from "./ui/icons.js";
 import { escapeAttribute, escapeHtml } from "./escape.js";
 import { pagePlaces, type Place, places } from "./places.js";
-import { latestRelease } from "./whatsNew.js";
+import { latestRelease, type Shown } from "./whatsNew.js";
 import { entriesSince, monthHref, permalink } from "./whatsNewLinks.js";
 import { relayScript, relayScriptHash } from "./generated/relay-script.js";
 import { switcherDigest } from "./generated/switcher-script.js";
@@ -58,8 +58,12 @@ export interface AppShell {
     readonly company: { readonly id: string; readonly name: string };
     /** The newest What's new release the person has seen. */
     readonly whatsNewSeen: number;
+    /** What's new as their deployment shows it: only the entries whose needs it meets. */
+    readonly whatsNew: ReadonlyArray<Shown>;
     /** Whether patches' single-key shortcuts fire for them; the account menu switches it. */
     readonly singleKeyShortcuts: boolean;
+    /** Whether the sidebar's foot offers Tell Patchy, which reaches Patchy's team. */
+    readonly tellPatchy: boolean;
     readonly pins?: ReadonlyArray<PinnedPatch>;
     /** One line naming what their last form did, shown once at the top of the page it lands on. */
     readonly receipt?: string | undefined;
@@ -99,16 +103,17 @@ const plural = (count: number) => `${count} ${count === 1 ? "change" : "changes"
 const HEADLINES = 5;
 
 /**
- * What's new, at the foot of the sidebar, opens a panel of headlines: what shipped since the
- * viewer's last visit, or the latest once they are caught up, then See all changes. Each headline
+ * What's new, at the foot of the sidebar, opens a panel of headlines from `releases`, What's new as
+ * the deployment shows it: what shipped since the viewer's last visit, or the latest once they are
+ * caught up, then See all changes. Each headline
  * is its change's permalink. Opening it clears the dot through `/whats-new/seen`, which
  * `/whats-new/bell.js` posts from the panel's `data-through`; the page loads that script only
  * while there is a dot to clear. Until then its links carry the marker it was drawn with, so the
  * page they open still marks what is new.
  */
-function whatsNew(seen: number, current: boolean): string {
-  const unseen = entriesSince(seen);
-  const shown = (unseen.length > 0 ? unseen : entriesSince(0)).slice(0, HEADLINES);
+function whatsNew(releases: ReadonlyArray<Shown>, seen: number, current: boolean): string {
+  const unseen = entriesSince(releases, seen);
+  const shown = (unseen.length > 0 ? unseen : entriesSince(releases, 0)).slice(0, HEADLINES);
   const since = unseen.length > 0 ? seen : undefined;
   const label =
     unseen.length > 0 ? `What’s new: ${plural(unseen.length)} since your last visit` : "What’s new";
@@ -251,9 +256,9 @@ function pinnedNavigation(viewer: AppShell["viewer"]): string {
 
 /**
  * Every signed-in page's frame: a sidebar beside the page, holding the brand, the patch search,
- * New patch, the places and, at its foot, What's new, Tell Patchy and the account. Below 1024px it folds into
- * a top bar of the brand, the search and Menu, which opens the rest of the same markup as a
- * popover, so there is one nav and no script. A page's `overlay` sits over the whole frame,
+ * New patch, the places and, at its foot, What's new, Tell Patchy where it is offered, and the
+ * account. Below 1024px it folds into a top bar of the brand, the search and Menu, which opens the
+ * rest of the same markup as a popover, so there is one nav and no script. A page's `overlay` sits over the whole frame,
  * which goes inert behind it.
  */
 function appBody(app: AppShell, body: string): string {
@@ -269,12 +274,13 @@ function appBody(app: AppShell, body: string): string {
   // New patch's dialog is Home's, at `/?new`.
   const newPatch = linkButton("New patch", "/?new", { icon: "plus", size: "sm", block: true });
   const menuButton = `<button type="button" class="btn btn-quiet btn-sm app-menu-button" popovertarget="app-menu"><span class="app-menu-closed">${icon("menu")}Menu</span><span class="app-menu-opened">${icon("close")}Close</span></button>`;
-  const foot = `<div class="app-foot">${whatsNew(app.viewer.whatsNewSeen, app.section === "whats-new")}${tellPatchyButton}${account(app.viewer)}</div>`;
+  const tell = app.viewer.tellPatchy;
+  const foot = `<div class="app-foot">${whatsNew(app.viewer.whatsNew, app.viewer.whatsNewSeen, app.section === "whats-new")}${tell ? tellPatchyButton : ""}${account(app.viewer)}</div>`;
   const receipt =
     app.viewer.receipt === undefined
       ? ""
       : `<p class="note note-ok app-receipt" role="status">${escapeHtml(app.viewer.receipt)}</p>`;
-  return `<div class="app"${app.overlay === undefined ? "" : " inert"}><aside class="app-side"><div class="app-side-inner"><a class="brand" href="/"><span class="glyph" aria-hidden="true"></span><span class="brand-name">${escapeHtml(app.viewer.company.name)}</span></a>${search}${menuButton}<div class="app-menu" id="app-menu" popover>${newPatch}<nav class="app-nav" aria-label="Primary">${nav(app.section)}</nav>${pinnedNavigation(app.viewer)}${foot}</div>${tellPatchy()}</div></aside><main class="app-page">${receipt}${body}</main></div>${app.overlay === undefined ? "" : `<div class="modal-scrim"></div>${app.overlay}`}`;
+  return `<div class="app"${app.overlay === undefined ? "" : " inert"}><aside class="app-side"><div class="app-side-inner"><a class="brand" href="/"><span class="glyph" aria-hidden="true"></span><span class="brand-name">${escapeHtml(app.viewer.company.name)}</span></a>${search}${menuButton}<div class="app-menu" id="app-menu" popover>${newPatch}<nav class="app-nav" aria-label="Primary">${nav(app.section)}</nav>${pinnedNavigation(app.viewer)}${foot}</div>${tell ? tellPatchy() : ""}</div></aside><main class="app-page">${receipt}${body}</main></div>${app.overlay === undefined ? "" : `<div class="modal-scrim"></div>${app.overlay}`}`;
 }
 
 /**

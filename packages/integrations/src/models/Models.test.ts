@@ -1,5 +1,5 @@
 import { assert, it } from "@effect/vitest";
-import { PatchyApi, authorizationClient } from "@patchy/api";
+import { PatchyApi, authorizationClient, feedbackSwitchOn } from "@patchy/api";
 import { Authorization as BearerAuthorization, MachineTokens } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Teams } from "@patchy/companies";
@@ -34,6 +34,7 @@ const decodeOlderDetail = Schema.decodeUnknownEffect(Release45.ConnectionDetail)
 // The page harness's store, with the switch on as in every test, under the connections API.
 const layer = ConnectionsApi.layer.pipe(
   Layer.provideMerge(BearerAuthorization.layer),
+  Layer.provideMerge(feedbackSwitchOn),
   Layer.provideMerge(MachineTokens.layer),
   Layer.provideMerge(Pages.services(PidgeonSource.layer))
 );

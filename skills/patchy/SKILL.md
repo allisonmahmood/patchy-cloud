@@ -342,7 +342,8 @@ recovery retains the saved attempt's notices.
 
 `patchy request` and `patchy feedback` reach Patchy's team, the people who build
 Patchy: not the company, a patch's owner or your harness's own feedback tool. A
-patch's own bug, or an agent tool it lacks, goes to that patch's owner.
+patch's own bug, or an agent tool it lacks, goes to that patch's owner. A
+self-hosted Patchy can have them turned off, and then says so.
 
 - **Request** when Patchy can't do what the person needs, such as an integration,
   a command or an SDK capability, even after a workaround. Name the capability,

@@ -1,7 +1,7 @@
 import * as IntegrationTesting from "@patchy/integrations/testing";
 import { Teams } from "@patchy/companies";
 import { assert, it } from "@effect/vitest";
-import { Authorization, PatchyApi, authorizationClient } from "@patchy/api";
+import { Authorization, PatchyApi, authorizationClient, feedbackSwitchOn } from "@patchy/api";
 import { Authorization as BearerAuthorization, MachineTokens } from "@patchy/auth";
 import { DEV_SEED } from "@patchy/auth/seed";
 import { Snapshot } from "@patchy/api/postgres-snapshot";
@@ -87,6 +87,7 @@ const seed = Effect.gen(function* () {
 });
 const layer = Layer.mergeAll(ConnectionsApi.layer, HttpServer.layerServices).pipe(
   Layer.provideMerge(BearerAuthorization.layer),
+  Layer.provideMerge(feedbackSwitchOn),
   Layer.provideMerge(MachineTokens.layer),
   Layer.provideMerge(
     SqlConnectionStore.layer.pipe(
