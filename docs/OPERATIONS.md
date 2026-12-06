@@ -19,7 +19,7 @@ it needs, not which deployment it is:
 | Must patch bytes go to [Neon Object Storage](#neon-object-storage)?                    | Yes, refused before Postgres without it            | No; they stay under the data directory | No; without it they stay in `PATCHY_STORAGE_DIR`  |
 | May patch code run on the server's own machine (the in-process executor, local tasks)? | No; tier 2 runs only with `EXECUTION_PROVIDER=ecs` | Yes, in the server's own container     | Yes                                               |
 | May dev personas sign people in?                                                       | No                                                 | No                                     | Yes, on a loopback origin                         |
-| Who signs people in                                                                    | Clerk                                              | Nobody yet: a stand-in until #1739     | Dev personas when their secret is set, else Clerk |
+| Who signs people in                                                                    | Clerk                                              | The instance: email and password       | Dev personas when their secret is set, else Clerk |
 
 Every Patchy Cloud host, production, staging and the tier 2 spike, runs `start.ts`;
 `PATCHY_ENVIRONMENT` tells them apart for Clerk's keys alone. Development is
@@ -2189,9 +2189,8 @@ during teardown. Keep the private state until teardown succeeds.
 A self-hosted instance is one company's own Patchy, run from the self-hosted image
 with `self-hosted/compose.yaml`: Postgres 18 and the server, a named volume each,
 the server bound to loopback and run under an init process. Nothing documents it
-for use yet: until sign-in lands ([#1739](https://github.com/allisonmahmood/patchy-cloud/issues/1739)),
-`apps/server/src/NoSignIn.ts` stands in, nobody is signed in, and the door's Sign in
-leads to a page saying this build can't sign anyone in.
+for use yet: people sign in with email and password, but nothing makes the first
+account until setup lands ([#1740](https://github.com/allisonmahmood/patchy-cloud/issues/1740)).
 
 ### Its settings
 
@@ -2201,15 +2200,15 @@ from `PATCHY_PORT` (default 8470); `PATCHY_BIND_ADDRESS` (default `127.0.0.1`) i
 address the port is published on. `selfhost.ts` fills in the rest beneath whatever
 the environment sets (`apps/server/src/SelfHosted.ts`):
 
-| Setting                                                | Self-hosted default                                                                                                      |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ |
-| `PATCHY_DATA_DIR`                                      | `/data`, the image's data volume                                                                                         |
-| `PATCHY_STORAGE_DIR`                                   | `patches/` in the data directory                                                                                         |
-| `PATCHY_CREDENTIAL_KEYS`                               | made on first start, one key named `k1`, and kept in `secrets/credential-keys`                                           |
-| `PATCHY_SESSION_SECRET`                                | 32 random bytes made on first start and kept in `secrets/session-secret`, for sign-in; nothing reads it until #1739      |
-| `PATCHY_COMPANY_DB_ADMIN_URL`, `PATCHY_COMPANY_DB_URL` | `DATABASE_URL`, its own login, until [#1746](https://github.com/allisonmahmood/patchy-cloud/issues/1746) makes the roles |
-| `PATCHY_LIMITS_JSON`                                   | the worker limits the container's memory limit gives, with the setting's own entries over them                           |
-| `PATCHY_DEPLOYMENT_REVISION`                           | the build revision, which the image carries and `/healthz/deep` reports                                                  |
+| Setting                                                | Self-hosted default                                                                                                       |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `PATCHY_DATA_DIR`                                      | `/data`, the image's data volume                                                                                          |
+| `PATCHY_STORAGE_DIR`                                   | `patches/` in the data directory                                                                                          |
+| `PATCHY_CREDENTIAL_KEYS`                               | made on first start, one key named `k1`, and kept in `secrets/credential-keys`                                            |
+| `PATCHY_SESSION_SECRET`                                | 32 random bytes made on first start and kept in `secrets/session-secret`, signing session cookies; a setting is 32+ chars |
+| `PATCHY_COMPANY_DB_ADMIN_URL`, `PATCHY_COMPANY_DB_URL` | `DATABASE_URL`, its own login, until [#1746](https://github.com/allisonmahmood/patchy-cloud/issues/1746) makes the roles  |
+| `PATCHY_LIMITS_JSON`                                   | the worker limits the container's memory limit gives, with the setting's own entries over them                            |
+| `PATCHY_DEPLOYMENT_REVISION`                           | the build revision, which the image carries and `/healthz/deep` reports                                                   |
 
 The secrets directory is mode 0700 and each file 0600. A secret is written once:
 whole and synced under a temporary name, then linked to its own name, which never
@@ -2221,6 +2220,25 @@ has hard links; a bind mount owned by root stops the start with a message naming
 the directory. Back up both databases and the data volume
 together, with the server stopped: losing `secrets/` makes saved integration
 credentials unreadable and ends every session.
+
+### Signing in
+
+A self-hosted instance holds its own browser sessions
+([ADR-0006](adr/ADR-0006-clerk-holds-the-browser-session.md)): `/sign-in` takes an
+email and password, checked by better-auth (`@patchy/auth/password-sign-in`), used
+as a library whose routes are never mounted and whose telemetry and logger are off.
+Its tables, `auth_users`, `auth_sessions`, `auth_accounts` and `auth_verifications`,
+are in every platform database and stay empty on Patchy Cloud. A person's
+`users.clerk_user_id` holds their `auth_users.id`. The session cookie is `HttpOnly`
+and `SameSite=Lax`, `Secure` only when `PATCHY_PUBLIC_BASE_URL` is HTTPS, and signed
+with `PATCHY_SESSION_SECRET`; a session ends a week after it was last renewed, and
+using it renews it at most once a day. Sign-out deletes that session, and
+deactivating a person deletes all of theirs. A wrong email and a wrong password get
+the same answer; past `auth.signIn.failures.perAccount` failures for an email or
+`auth.signIn.failures.perAddress` from an address in 15 minutes
+([limits](limits.md)), sign-in is refused before the password is checked, answering
+429 with `Retry-After`. Nothing on the page makes an account: setup and invite links
+make them.
 
 ### Starting
 

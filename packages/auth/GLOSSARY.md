@@ -1,6 +1,6 @@
 # Auth
 
-Who a caller is: Clerk sessions and viewers, user-owned machine tokens and agent connections, device login, client documents, consent and revocation. Auth draws the user and company behind each credential from [Companies](../companies/GLOSSARY.md); [Patches](../patches/GLOSSARY.md) uses the resulting identity without owning authentication.
+Who a caller is: browser sessions, Clerk's on Patchy Cloud and a self-hosted instance's own, and viewers, user-owned machine tokens and agent connections, device login, client documents, consent and revocation. Auth draws the user and company behind each credential from [Companies](../companies/GLOSSARY.md); [Patches](../patches/GLOSSARY.md) uses the resulting identity without owning authentication.
 
 ## Language
 
@@ -37,8 +37,12 @@ The boundary that extracts a machine token or an agent connection's access token
 _Avoid_: header validation
 
 **Session**:
-The browser's sign-in held by Clerk and kept fresh while a person reads a first-party page or company patch. A session can exist before a company is chosen or after deactivation, so signing out remains available even when company access is refused. Tier 2 viewer callbacks trust the admission JWT until its expiry, then share one backend session check for the rest of the invocation. Database membership, role and deactivation are still checked on every callback.
+The browser's sign-in, held by Clerk on Patchy Cloud and by the instance itself on a self-hosted instance, and kept fresh while a person reads a first-party page or company patch. A session can exist before a company is chosen or after deactivation, so signing out remains available even when company access is refused; deactivation ends a self-hosted instance's sessions, and reactivation revives none. Tier 2 viewer callbacks trust the admission JWT until its expiry, then share one backend session check for the rest of the invocation. Database membership, role and deactivation are still checked on every callback.
 _Avoid_: token (a machine's credential, not a browser's), cookie (how, not what)
+
+**Password sign-in**:
+A self-hosted instance's sign-in: the email and password of a person's account, checked by the instance, which then holds their session. Accounts come only from setup and invite links, each made in one transaction with the person's user, and wrong passwords are refused for a while once an email or an address has tried too many.
+_Avoid_: login (the CLI's), local auth, better-auth (the library, not what a person does)
 
 **Demo link**:
 The address `/signin/<secret>` that signs whoever opens it in as one configured account until its end date, minting a one-use Clerk sign-in token per visit. Only the secret's digest is configured; any other secret is an unknown address. It is for reviewers nobody can invite by email, and every open is reported.
