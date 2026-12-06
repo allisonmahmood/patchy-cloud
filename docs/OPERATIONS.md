@@ -2240,18 +2240,33 @@ A self-hosted instance holds its own browser sessions
 ([ADR-0006](adr/ADR-0006-clerk-holds-the-browser-session.md)): `/sign-in` takes an
 email and password, checked by better-auth (`@patchy/auth/password-sign-in`), used
 as a library whose routes are never mounted and whose telemetry and logger are off.
-Its tables, `auth_users`, `auth_sessions`, `auth_accounts` and `auth_verifications`,
-are in every platform database and stay empty on Patchy Cloud. A person's
+better-auth sends telemetry only when an operator sets both
+`BETTER_AUTH_TELEMETRY_ENDPOINT` and `BETTER_AUTH_TELEMETRY`, which Patchy never
+does. What fails inside it other than a wrong email or password, such as a database
+refusing a query, is logged as Patchy's own error with its cause, less the values
+Postgres quotes in an error's detail, which can hold a session's token. Its tables,
+`auth_users`, `auth_sessions`, `auth_accounts` and `auth_verifications`, are in
+every platform database and stay empty on Patchy Cloud. A person's
 `users.clerk_user_id` holds their `auth_users.id`. The session cookie is `HttpOnly`
 and `SameSite=Lax`, `Secure` only when `PATCHY_PUBLIC_BASE_URL` is HTTPS, and signed
 with `PATCHY_SESSION_SECRET`; a session ends a week after it was last renewed, and
 using it renews it at most once a day. Sign-out deletes that session, and
-deactivating a person deletes all of theirs. A wrong email and a wrong password get
-the same answer; past `auth.signIn.failures.perAccount` failures for an email or
+deactivating a person deletes all of theirs. A deactivated person's right password
+makes no session and answers that their account is deactivated: the session
+better-auth makes is checked under the person's row lock, the one deactivation holds
+while it deletes their sessions, and deleted if they are deactivated, whichever
+commits first. A wrong email and a wrong password get the same answer; past
+`auth.signIn.failures.perAccount` failures for an email or
 `auth.signIn.failures.perAddress` from an address in 15 minutes
 ([limits](limits.md)), sign-in is refused before the password is checked, answering
-429 with `Retry-After`. Nothing on the page makes an account: setup and invite links
-make them.
+429 with `Retry-After`. Each attempt counts against both before its password is
+checked and is given back unless the email and password didn't match, so attempts
+sent together can't pass a limit. Nothing on the page makes an account: setup and
+invite links make them, under the rules sign-in holds people to. An email, trimmed
+and lower-cased, is at most 254 characters and passes the pattern better-auth's
+sign-in checks: a local part of ASCII letters, digits and `_'+-` in dot-separated
+parts, and a domain of dot-separated labels ending in a top-level name of two
+letters or more, so `sam@intranet` is refused. A password is 8 to 128 characters.
 
 ### Starting
 
