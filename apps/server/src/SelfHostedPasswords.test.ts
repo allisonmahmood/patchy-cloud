@@ -367,71 +367,77 @@ const text = (body: string) =>
  * Each case hashes and checks several passwords, which better-auth's scrypt makes deliberately
  * slow, and a loaded machine slower: more than the default five seconds a case.
  */
-const timeout = "30 seconds";
+const timeout = 30_000;
 
-it.layer(instance(), { timeout })("passwords on a self-hosted instance", (it) => {
-  it.effect("changes your own password with your current one, keeping only this session", () =>
-    Effect.gen(function* () {
-      const { cookie } = yield* person("cy@example.com", "Cy Twombly");
-      const elsewhere = (yield* signIn("cy@example.com")) ?? assert.fail("No second session");
-      // The account menu leads to the change page, a door of its own.
-      const home = yield* load("/", cookie);
-      assert.include(home.body, '<a class="menu-item" href="/password"><svg viewBox="0 0 24 24"');
-      assert.include(home.body, "Change password</a>");
-      const page = yield* load("/password", cookie);
-      assert.strictEqual(page.status, 200);
-      assert.include(page.body, '<h1 class="page-heading">Change your password</h1>');
-      for (const name of ["current", "password", "confirm"])
-        assert.include(page.body, `name="${name}"`);
-      assert.include(page.body, 'autocomplete="current-password"');
-      assert.include(page.body, "Signed in as <span");
-      assert.include(page.body, "cy@example.com");
-      const done = yield* post(
-        "/password",
-        { current: password, password: changed, confirm: changed },
-        cookie
-      );
-      assert.deepStrictEqual([done.status, done.location], [303, "/"]);
-      // This session stays, and Home says what changed; the other one ended in the same step.
-      const after = yield* load("/", `${cookie}; ${done.cookie}`);
-      assert.strictEqual(after.status, 200);
-      assert.include(after.body, "Changed your password and signed you out everywhere else");
-      assert.isFalse(yield* signedIn(elsewhere));
-      assert.strictEqual(yield* sessionsOf("cy@example.com"), 1);
-      // The new password signs in, and the old one doesn't.
-      assert.isUndefined(yield* signIn("cy@example.com"));
-      assert.isDefined(yield* signIn("cy@example.com", changed));
-    })
+it.layer(instance())("passwords on a self-hosted instance", (it) => {
+  it.effect(
+    "changes your own password with your current one, keeping only this session",
+    () =>
+      Effect.gen(function* () {
+        const { cookie } = yield* person("cy@example.com", "Cy Twombly");
+        const elsewhere = (yield* signIn("cy@example.com")) ?? assert.fail("No second session");
+        // The account menu leads to the change page, a door of its own.
+        const home = yield* load("/", cookie);
+        assert.include(home.body, '<a class="menu-item" href="/password"><svg viewBox="0 0 24 24"');
+        assert.include(home.body, "Change password</a>");
+        const page = yield* load("/password", cookie);
+        assert.strictEqual(page.status, 200);
+        assert.include(page.body, '<h1 class="page-heading">Change your password</h1>');
+        for (const name of ["current", "password", "confirm"])
+          assert.include(page.body, `name="${name}"`);
+        assert.include(page.body, 'autocomplete="current-password"');
+        assert.include(page.body, "Signed in as <span");
+        assert.include(page.body, "cy@example.com");
+        const done = yield* post(
+          "/password",
+          { current: password, password: changed, confirm: changed },
+          cookie
+        );
+        assert.deepStrictEqual([done.status, done.location], [303, "/"]);
+        // This session stays, and Home says what changed; the other one ended in the same step.
+        const after = yield* load("/", `${cookie}; ${done.cookie}`);
+        assert.strictEqual(after.status, 200);
+        assert.include(after.body, "Changed your password and signed you out everywhere else");
+        assert.isFalse(yield* signedIn(elsewhere));
+        assert.strictEqual(yield* sessionsOf("cy@example.com"), 1);
+        // The new password signs in, and the old one doesn't.
+        assert.isUndefined(yield* signIn("cy@example.com"));
+        assert.isDefined(yield* signIn("cy@example.com", changed));
+      }),
+    timeout
   );
 
-  it.effect("refuses a mismatch, a short password and a wrong current one, changing nothing", () =>
-    Effect.gen(function* () {
-      const cookie = (yield* signIn("cy@example.com", changed)) ?? assert.fail("No session");
-      const elsewhere = (yield* signIn("cy@example.com", changed)) ?? assert.fail("No session");
-      for (const [form, message] of [
-        [
-          { current: changed, password: reset, confirm: `${reset}!` },
-          "The new passwords don’t match."
-        ],
-        [
-          { current: changed, password: "short", confirm: "short" },
-          "Use a password of 8 to 128 characters."
-        ],
-        [
-          { current: password, password: reset, confirm: reset },
-          "That isn’t your current password."
-        ]
-      ] as const) {
-        const refused = yield* post("/password", form, cookie);
-        assert.strictEqual(refused.status, 422, message);
-        assert.include(refused.body, message);
-        assert.include(refused.body, 'aria-invalid="true"');
-        for (const secret of passwords) assert.notInclude(refused.body, secret);
-      }
-      assert.isTrue(yield* signedIn(elsewhere));
-      assert.isDefined(yield* signIn("cy@example.com", changed));
-      assert.isUndefined(yield* signIn("cy@example.com", reset));
-    })
+  it.effect(
+    "refuses a mismatch, a short password and a wrong current one, changing nothing",
+    () =>
+      Effect.gen(function* () {
+        const cookie = (yield* signIn("cy@example.com", changed)) ?? assert.fail("No session");
+        const elsewhere = (yield* signIn("cy@example.com", changed)) ?? assert.fail("No session");
+        for (const [form, message] of [
+          [
+            { current: changed, password: reset, confirm: `${reset}!` },
+            "The new passwords don’t match."
+          ],
+          [
+            { current: changed, password: "short", confirm: "short" },
+            "Use a password of 8 to 128 characters."
+          ],
+          [
+            { current: password, password: reset, confirm: reset },
+            "That isn’t your current password."
+          ]
+        ] as const) {
+          const refused = yield* post("/password", form, cookie);
+          assert.strictEqual(refused.status, 422, message);
+          assert.include(refused.body, message);
+          assert.include(refused.body, 'aria-invalid="true"');
+          for (const secret of passwords) assert.notInclude(refused.body, secret);
+        }
+        assert.isTrue(yield* signedIn(elsewhere));
+        assert.isDefined(yield* signIn("cy@example.com", changed));
+        assert.isUndefined(yield* signIn("cy@example.com", reset));
+      }),
+    timeout
   );
 
   it.effect(
@@ -490,7 +496,8 @@ it.layer(instance(), { timeout })("passwords on a self-hosted instance", (it) =>
         );
         const none = yield* load("/settings/people", `${cookie}; ${again.cookie}`);
         assert.include(none.body, "Bo Diddley has no reset link out");
-      })
+      }),
+    timeout
   );
 
   it.effect(
@@ -530,7 +537,8 @@ it.layer(instance(), { timeout })("passwords on a self-hosted instance", (it) =>
         }
         assert.strictEqual((yield* resetRow(id))?.hash, sha256(second.token));
         yield* ticket(second.path);
-      })
+      }),
+    timeout
   );
 
   it.effect(
@@ -584,58 +592,68 @@ it.layer(instance(), { timeout })("passwords on a self-hosted instance", (it) =>
         deadPage(yield* send("/reset", { headers: { cookie: opened.cookie } }));
         deadPage(yield* setPassword(opened.cookie, changed));
         assert.isDefined(yield* signIn("dee@example.com", reset));
-      })
+      }),
+    timeout
   );
 
-  it.effect("refuses a link once its 24 hours are up, and a ticket that outlived it", () =>
-    Effect.gen(function* () {
-      const cookie = yield* admin;
-      const eve = yield* person("eve@example.com", "Eve");
-      const { path } = yield* madeReset(cookie, eve.id);
-      const early = yield* ticket(path);
-      // A ticket that ran out on a link that still works says to open the link again.
-      yield* TestClock.adjust("15 minutes");
-      reopenPage(
-        yield* send("/reset", { headers: { cookie: early } }),
-        "This page was open too long."
-      );
-      reopenPage(yield* setPassword(early, reset), "This page was open too long.");
-      const late = yield* ticket(path);
-      yield* TestClock.adjust("1430 minutes");
-      deadPage(yield* follow(path));
-      deadPage(yield* setPassword(late, reset));
-      assert.notInclude((yield* load("/settings/people", cookie)).body, "Reset link out until");
-      assert.isDefined(yield* signIn("eve@example.com"));
-      // No ticket at all, as once the browser drops it.
-      reopenPage(yield* send("/reset"));
-      reopenPage(yield* post("/reset", { password: reset }));
-    })
+  it.effect(
+    "refuses a link once its 24 hours are up, and a ticket that outlived it",
+    () =>
+      Effect.gen(function* () {
+        const cookie = yield* admin;
+        const eve = yield* person("eve@example.com", "Eve");
+        const { path } = yield* madeReset(cookie, eve.id);
+        const early = yield* ticket(path);
+        // A ticket that ran out on a link that still works says to open the link again.
+        yield* TestClock.adjust("15 minutes");
+        reopenPage(
+          yield* send("/reset", { headers: { cookie: early } }),
+          "This page was open too long."
+        );
+        reopenPage(yield* setPassword(early, reset), "This page was open too long.");
+        const late = yield* ticket(path);
+        yield* TestClock.adjust("1430 minutes");
+        deadPage(yield* follow(path));
+        deadPage(yield* setPassword(late, reset));
+        assert.notInclude((yield* load("/settings/people", cookie)).body, "Reset link out until");
+        assert.isDefined(yield* signIn("eve@example.com"));
+        // No ticket at all, as once the browser drops it.
+        reopenPage(yield* send("/reset"));
+        reopenPage(yield* post("/reset", { password: reset }));
+      }),
+    timeout
   );
 
-  it.effect("ends a link when its person is deactivated, and reactivating them revives none", () =>
-    Effect.gen(function* () {
-      const cookie = yield* admin;
-      const sql = yield* SqlClient.SqlClient;
-      const fay = yield* person("fay@example.com", "Fay");
-      const { path } = yield* madeReset(cookie, fay.id);
-      const opened = yield* ticket(path);
-      const [{ companyId = "" } = {}] = yield* sql<{ readonly companyId: string }>`
+  it.effect(
+    "ends a link when its person is deactivated, and reactivating them revives none",
+    () =>
+      Effect.gen(function* () {
+        const cookie = yield* admin;
+        const sql = yield* SqlClient.SqlClient;
+        const fay = yield* person("fay@example.com", "Fay");
+        const { path } = yield* madeReset(cookie, fay.id);
+        const opened = yield* ticket(path);
+        const [{ companyId = "" } = {}] = yield* sql<{ readonly companyId: string }>`
         SELECT company_id AS "companyId" FROM users WHERE id = ${fay.id}`;
-      const users = yield* Users.make;
-      yield* users.deactivate({ companyId, userId: fay.id });
-      assert.isUndefined(yield* resetRow(fay.id));
-      deadPage(yield* follow(path));
-      deadPage(yield* setPassword(opened, reset));
-      // Their row offers none while they're deactivated, and a form for one is refused.
-      const people = yield* load("/settings/people?show=deactivated", cookie);
-      assert.isUndefined(shownOn(people.body, fay.id));
-      const refused = yield* makeReset(cookie, fay.id);
-      assert.strictEqual(refused.answer.status, 409);
-      assert.include(refused.answer.body, "fay@example.com is deactivated. Reactivate them first.");
-      yield* users.reactivate({ companyId, userId: fay.id });
-      deadPage(yield* follow(path));
-      assert.strictEqual(shownOn((yield* load("/settings/people", cookie)).body, fay.id), "");
-    })
+        const users = yield* Users.make;
+        yield* users.deactivate({ companyId, userId: fay.id });
+        assert.isUndefined(yield* resetRow(fay.id));
+        deadPage(yield* follow(path));
+        deadPage(yield* setPassword(opened, reset));
+        // Their row offers none while they're deactivated, and a form for one is refused.
+        const people = yield* load("/settings/people?show=deactivated", cookie);
+        assert.isUndefined(shownOn(people.body, fay.id));
+        const refused = yield* makeReset(cookie, fay.id);
+        assert.strictEqual(refused.answer.status, 409);
+        assert.include(
+          refused.answer.body,
+          "fay@example.com is deactivated. Reactivate them first."
+        );
+        yield* users.reactivate({ companyId, userId: fay.id });
+        deadPage(yield* follow(path));
+        assert.strictEqual(shownOn((yield* load("/settings/people", cookie)).body, fay.id), "");
+      }),
+    timeout
   );
 
   it.effect(
@@ -664,108 +682,118 @@ it.layer(instance(), { timeout })("passwords on a self-hosted instance", (it) =>
         const refused = yield* makeReset(member, ada);
         assert.strictEqual(refused.answer.status, 403);
         assert.isUndefined(yield* resetRow(ada));
-      })
+      }),
+    timeout
   );
 
-  it.effect("sets only the password of the person a form showed, after another link opened", () =>
-    Effect.gen(function* () {
-      const cookie = yield* admin;
-      const hal = yield* person("hal@example.com", "Hal");
-      const ivy = yield* person("ivy@example.com", "Ivy");
-      const first = yield* madeReset(cookie, hal.id);
-      const second = yield* madeReset(cookie, ivy.id);
-      yield* ticket(first.path);
-      const secondTicket = yield* ticket(second.path);
-      const refused = yield* post("/reset", { person: hal.id, password: reset }, secondTicket);
-      reopenPage(refused, "Another reset link was opened in this browser.");
-      assert.isDefined(yield* signIn("hal@example.com"));
-      assert.isDefined(yield* signIn("ivy@example.com"));
-      assert.isDefined(yield* resetRow(hal.id));
-    })
+  it.effect(
+    "sets only the password of the person a form showed, after another link opened",
+    () =>
+      Effect.gen(function* () {
+        const cookie = yield* admin;
+        const hal = yield* person("hal@example.com", "Hal");
+        const ivy = yield* person("ivy@example.com", "Ivy");
+        const first = yield* madeReset(cookie, hal.id);
+        const second = yield* madeReset(cookie, ivy.id);
+        yield* ticket(first.path);
+        const secondTicket = yield* ticket(second.path);
+        const refused = yield* post("/reset", { person: hal.id, password: reset }, secondTicket);
+        reopenPage(refused, "Another reset link was opened in this browser.");
+        assert.isDefined(yield* signIn("hal@example.com"));
+        assert.isDefined(yield* signIn("ivy@example.com"));
+        assert.isDefined(yield* resetRow(hal.id));
+      }),
+    timeout
   );
 
-  it.effect("leaves the password, the sessions and the link as they were when setting fails", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      const kit = yield* person("kit@example.com", "Kit");
-      const { path } = yield* madeReset(yield* admin, kit.id);
-      const opened = yield* ticket(path);
-      // Deleting the link is the transaction's last write, after the password and the sessions.
-      yield* sql`CREATE FUNCTION refuse_reset() RETURNS trigger LANGUAGE plpgsql
+  it.effect(
+    "leaves the password, the sessions and the link as they were when setting fails",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const kit = yield* person("kit@example.com", "Kit");
+        const { path } = yield* madeReset(yield* admin, kit.id);
+        const opened = yield* ticket(path);
+        // Deleting the link is the transaction's last write, after the password and the sessions.
+        yield* sql`CREATE FUNCTION refuse_reset() RETURNS trigger LANGUAGE plpgsql
         AS $$ BEGIN RAISE EXCEPTION 'the server stopped'; END $$`;
-      yield* sql`CREATE TRIGGER refuse_reset BEFORE DELETE ON reset_links
+        yield* sql`CREATE TRIGGER refuse_reset BEFORE DELETE ON reset_links
         FOR EACH ROW EXECUTE FUNCTION refuse_reset()`;
-      const failed = yield* setPassword(opened, reset);
-      yield* sql`DROP TRIGGER refuse_reset ON reset_links`;
-      yield* sql`DROP FUNCTION refuse_reset()`;
-      assert.strictEqual(failed.status, 503);
-      assert.isTrue(yield* signedIn(kit.cookie));
-      assert.isDefined(yield* signIn("kit@example.com"));
-      assert.isUndefined(yield* signIn("kit@example.com", reset));
-      // Nothing was set, so the link and its ticket still work.
-      assert.strictEqual((yield* send("/reset", { headers: { cookie: opened } })).status, 200);
-      assert.deepStrictEqual(
-        [(yield* setPassword(opened, reset)).location, yield* sessionsOf("kit@example.com")],
-        ["/sign-in", 0]
-      );
-    })
+        const failed = yield* setPassword(opened, reset);
+        yield* sql`DROP TRIGGER refuse_reset ON reset_links`;
+        yield* sql`DROP FUNCTION refuse_reset()`;
+        assert.strictEqual(failed.status, 503);
+        assert.isTrue(yield* signedIn(kit.cookie));
+        assert.isDefined(yield* signIn("kit@example.com"));
+        assert.isUndefined(yield* signIn("kit@example.com", reset));
+        // Nothing was set, so the link and its ticket still work.
+        assert.strictEqual((yield* send("/reset", { headers: { cookie: opened } })).status, 200);
+        assert.deepStrictEqual(
+          [(yield* setPassword(opened, reset)).location, yield* sessionsOf("kit@example.com")],
+          ["/sign-in", 0]
+        );
+      }),
+    timeout
   );
 
-  it.effect("reset-password prints a link for an account, an admin's included", () =>
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* admin;
-      // What the command printed, without the server's own lines written meanwhile.
-      const printed = (since: number) =>
-        Effect.map(TestConsole.logLines, (all) =>
-          all
-            .slice(since)
-            .flatMap((line) => (typeof line === "string" && !line.startsWith("{") ? [line] : []))
+  it.effect(
+    "reset-password prints a link for an account, an admin's included",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* admin;
+        // What the command printed, without the server's own lines written meanwhile.
+        const printed = (since: number) =>
+          Effect.map(TestConsole.logLines, (all) =>
+            all
+              .slice(since)
+              .flatMap((line) => (typeof line === "string" && !line.startsWith("{") ? [line] : []))
+          );
+        const pathOf = (link: string) => `${new URL(link).pathname}${new URL(link).search}`;
+        const before = (yield* TestConsole.logLines).length;
+        yield* ResetPassword.run("ADA@example.com");
+        const [said = "", link = "", ...rest] = yield* printed(before);
+        printedOnPurpose.add(link);
+        assert.match(
+          said,
+          /^Reset link for ada@example\.com, working once until \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC:$/
         );
-      const pathOf = (link: string) => `${new URL(link).pathname}${new URL(link).search}`;
-      const before = (yield* TestConsole.logLines).length;
-      yield* ResetPassword.run("ADA@example.com");
-      const [said = "", link = "", ...rest] = yield* printed(before);
-      printedOnPurpose.add(link);
-      assert.match(
-        said,
-        /^Reset link for ada@example\.com, working once until \d{1,2} [A-Z][a-z]{2} \d{4}, \d{2}:\d{2} UTC:$/
-      );
-      assert.match(link, new RegExp(`^${PUBLIC}/reset\\?token=[A-Za-z0-9_-]{43}$`));
-      assert.deepStrictEqual(rest, []);
-      const token = new URL(link).searchParams.get("token") ?? "";
-      tokens.push(token);
-      // It is the kind of link People makes.
-      const [{ id = "" } = {}] = yield* sql<{ readonly id: string }>`
+        assert.match(link, new RegExp(`^${PUBLIC}/reset\\?token=[A-Za-z0-9_-]{43}$`));
+        assert.deepStrictEqual(rest, []);
+        const token = new URL(link).searchParams.get("token") ?? "";
+        tokens.push(token);
+        // It is the kind of link People makes.
+        const [{ id = "" } = {}] = yield* sql<{ readonly id: string }>`
         SELECT id FROM users WHERE email = 'ada@example.com'`;
-      assert.strictEqual((yield* resetRow(id))?.hash, sha256(token));
-      const opened = yield* ticket(pathOf(link));
-      // Made again, it ends that one and says so.
-      const middle = (yield* TestConsole.logLines).length;
-      yield* ResetPassword.run("ada@example.com");
-      const [, newest = "", note] = yield* printed(middle);
-      printedOnPurpose.add(newest);
-      assert.strictEqual(note, "The earlier reset link no longer works.");
-      tokens.push(new URL(newest).searchParams.get("token") ?? "");
-      deadPage(yield* setPassword(opened, password));
-      assert.strictEqual(
-        (yield* setPassword(yield* ticket(pathOf(newest)), password)).location,
-        "/sign-in"
-      );
-      assert.isDefined(yield* signIn("ada@example.com"));
-      // It makes none for an email no one has, or for a deactivated person, saying why.
-      const [fay] = yield* sql<{ readonly companyId: string; readonly userId: string }>`
+        assert.strictEqual((yield* resetRow(id))?.hash, sha256(token));
+        const opened = yield* ticket(pathOf(link));
+        // Made again, it ends that one and says so.
+        const middle = (yield* TestConsole.logLines).length;
+        yield* ResetPassword.run("ada@example.com");
+        const [, newest = "", note] = yield* printed(middle);
+        printedOnPurpose.add(newest);
+        assert.strictEqual(note, "The earlier reset link no longer works.");
+        tokens.push(new URL(newest).searchParams.get("token") ?? "");
+        deadPage(yield* setPassword(opened, password));
+        assert.strictEqual(
+          (yield* setPassword(yield* ticket(pathOf(newest)), password)).location,
+          "/sign-in"
+        );
+        assert.isDefined(yield* signIn("ada@example.com"));
+        // It makes none for an email no one has, or for a deactivated person, saying why.
+        const [fay] = yield* sql<{ readonly companyId: string; readonly userId: string }>`
         SELECT company_id AS "companyId", id AS "userId" FROM users WHERE email = 'fay@example.com'`;
-      yield* (yield* Users.make).deactivate(fay ?? assert.fail("No Fay"));
-      for (const [email, why] of [
-        ["nobody@example.com", "No one here has the email nobody@example.com."],
-        ["fay@example.com", "fay@example.com is deactivated. Reactivate them first."]
-      ] as const) {
-        const exit = yield* Effect.exit(ResetPassword.run(email));
-        assert.strictEqual(Exit.isFailure(exit) ? ResetPassword.stopped(exit.cause) : "", why);
-      }
-      assert.isUndefined(yield* resetRow(fay?.userId ?? ""));
-    })
+        yield* (yield* Users.make).deactivate(fay ?? assert.fail("No Fay"));
+        for (const [email, why] of [
+          ["nobody@example.com", "No one here has the email nobody@example.com."],
+          ["fay@example.com", "fay@example.com is deactivated. Reactivate them first."]
+        ] as const) {
+          const exit = yield* Effect.exit(ResetPassword.run(email));
+          assert.strictEqual(Exit.isFailure(exit) ? ResetPassword.stopped(exit.cause) : "", why);
+        }
+        assert.isUndefined(yield* resetRow(fay?.userId ?? ""));
+      }),
+    timeout
   );
 
   it.effect(
@@ -804,25 +832,29 @@ it.layer(instance(), { timeout })("passwords on a self-hosted instance", (it) =>
           yield* follow(`/reset?token=${"A".repeat(43)}`)
         ];
         for (const page of pages) assert.notMatch(text(page.body), mailWords);
-      })
+      }),
+    timeout
   );
 
-  it.effect("holds no token or password in the database, and writes none in any line", () =>
-    Effect.gen(function* () {
-      assert.isAtLeast(tokens.length, 10);
-      assert.isAbove(answered.length, 40);
-      const written = yield* linesWithEvents;
-      // The scan finds what is there: the newest link's hash, in its row.
-      assert.deepInclude(yield* holding(sha256(tokens.at(-1) ?? "")), "public.reset_links");
-      for (const secret of [...tokens, ...passwords]) {
-        assert.deepStrictEqual(yield* holding(secret), [], secret);
-        assert.deepStrictEqual(
-          written.filter((line) => line.includes(secret) && !printedOnPurpose.has(line)),
-          [],
-          secret
-        );
-      }
-    })
+  it.effect(
+    "holds no token or password in the database, and writes none in any line",
+    () =>
+      Effect.gen(function* () {
+        assert.isAtLeast(tokens.length, 10);
+        assert.isAbove(answered.length, 40);
+        const written = yield* linesWithEvents;
+        // The scan finds what is there: the newest link's hash, in its row.
+        assert.deepInclude(yield* holding(sha256(tokens.at(-1) ?? "")), "public.reset_links");
+        for (const secret of [...tokens, ...passwords]) {
+          assert.deepStrictEqual(yield* holding(secret), [], secret);
+          assert.deepStrictEqual(
+            written.filter((line) => line.includes(secret) && !printedOnPurpose.has(line)),
+            [],
+            secret
+          );
+        }
+      }),
+    timeout
   );
 });
 
@@ -833,8 +865,7 @@ it.layer(
       "auth.signIn.failures.perAccount": 2,
       "auth.signIn.failures.perAddress": 2
     })
-  }),
-  { timeout }
+  })
 )("passwords on an HTTPS origin, with limits of two wrong passwords and tokens", (it) => {
   it.effect(
     "counts wrong current passwords with sign-in's, and a right one gives its count back",
@@ -876,34 +907,38 @@ it.layer(
             .status,
           303
         );
-      })
+      }),
+    timeout
   );
 
-  it.effect("counts only tokens that open nothing; a working link always passes", () =>
-    Effect.gen(function* () {
-      const cookie = yield* admin;
-      const kim = yield* person("kim@example.com", "Kim");
-      const { path, link } = yield* madeReset(cookie, kim.id);
-      assert.isTrue(link.startsWith("https://patchy.example/reset?token="));
-      for (let opened = 0; opened < 3; opened++) {
-        const answer = yield* send(path);
-        assert.strictEqual(answer.status, 303);
-        assert.include((answer.setCookies[0] ?? "").split("; "), "Secure");
-      }
-      for (const wrong of ["one", "two"]) {
-        const refused = yield* send(`/reset?token=${wrong}`);
-        assert.deepStrictEqual([refused.status, refused.location], [303, "/reset?refused"]);
-        deadPage(yield* send("/reset?refused"));
-      }
-      const limited = yield* send(`/reset?token=${"B".repeat(43)}`);
-      const location = limited.location ?? "";
-      assert.match(location, /^\/reset\?limited=\d+$/);
-      const page = yield* send(location);
-      assert.strictEqual(page.status, 429);
-      assert.include(page.body, "Too many attempts. Try again in 15 minutes.");
-      assert.strictEqual(page.retryAfter, "900");
-      // Past the limit, the working link is still exchanged for a ticket.
-      assert.strictEqual((yield* send(path)).status, 303);
-    })
+  it.effect(
+    "counts only tokens that open nothing; a working link always passes",
+    () =>
+      Effect.gen(function* () {
+        const cookie = yield* admin;
+        const kim = yield* person("kim@example.com", "Kim");
+        const { path, link } = yield* madeReset(cookie, kim.id);
+        assert.isTrue(link.startsWith("https://patchy.example/reset?token="));
+        for (let opened = 0; opened < 3; opened++) {
+          const answer = yield* send(path);
+          assert.strictEqual(answer.status, 303);
+          assert.include((answer.setCookies[0] ?? "").split("; "), "Secure");
+        }
+        for (const wrong of ["one", "two"]) {
+          const refused = yield* send(`/reset?token=${wrong}`);
+          assert.deepStrictEqual([refused.status, refused.location], [303, "/reset?refused"]);
+          deadPage(yield* send("/reset?refused"));
+        }
+        const limited = yield* send(`/reset?token=${"B".repeat(43)}`);
+        const location = limited.location ?? "";
+        assert.match(location, /^\/reset\?limited=\d+$/);
+        const page = yield* send(location);
+        assert.strictEqual(page.status, 429);
+        assert.include(page.body, "Too many attempts. Try again in 15 minutes.");
+        assert.strictEqual(page.retryAfter, "900");
+        // Past the limit, the working link is still exchanged for a ticket.
+        assert.strictEqual((yield* send(path)).status, 303);
+      }),
+    timeout
   );
 });
