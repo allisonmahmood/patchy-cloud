@@ -662,8 +662,9 @@ const render = Effect.fn("CompanyPage.render")(function* (
               fields: `<input type="hidden" name="role" value="${next}">`
             }
           ];
-    // Its form carries the stored link's expiry, ended or not, so a link made since is never
-    // replaced by it. An admin changes their own password instead, so their row only revokes.
+    // Make's form carries the stored link's expiry, ended or not, so a link made since is never
+    // replaced by it, and Revoke's the working link's, so it ends only that one. An admin
+    // changes their own password instead, so their row only revokes.
     const stored = resets?.get(user.id);
     const resetOut = stored !== undefined && stored.getTime() > now && !off ? stored : undefined;
     const reset: MenuItem[] =
@@ -688,7 +689,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
                     kind: "post",
                     label: "Revoke reset link",
                     action: `${path}/reset-links/revoke`,
-                    fields: filterFields({ show, query }),
+                    fields: `${filterFields({ show, query })}<input type="hidden" name="shown" value="${resetOut.getTime()}">`,
                     danger: true
                   }
                 ] satisfies MenuItem[]))
@@ -1018,9 +1019,9 @@ const renewLink = Effect.fn("CompanyPage.renewLink")(function* (
 /**
  * Make reset link's and Revoke reset link's answers. Make shows the new link once, in a dialog over
  * the list its menu came from; a repeat of its form, such as a reload of the page showing the link,
- * finds a link made since, makes nothing and says one was made, so that one keeps working. A form
- * without the link its row showed makes nothing either: there is nothing to compare. Revoke goes
- * back to the list with a receipt.
+ * finds a link made since, makes nothing and says one was made, so that one keeps working. Revoke
+ * goes back to the list with a receipt, and a link made since its row was drawn keeps working
+ * too. A form without the link its row showed changes nothing: there is nothing to compare.
  */
 const resetLink = Effect.fn("CompanyPage.resetLink")(function* (
   viewer: Viewer,
@@ -1033,24 +1034,33 @@ const resetLink = Effect.fn("CompanyPage.resetLink")(function* (
   const filter = filterOf(sent("show"), sent("q"));
   const back = peopleHref(filter.show, filter.query);
   const person = { companyId: viewer.company.id, actorId: viewer.user.id, userId: action.id };
+  const shown = sent("shown");
+  const madeSince = (named: ResetLinks.Person) =>
+    `A new reset link was already made for ${personName(named)}`;
   if (action.kind === "revoke-reset-link") {
-    const { person: revoked, revoked: ended } = yield* resets.revoke(person);
+    if (shown === undefined || !/^\d{1,15}$/.test(shown))
+      return yield* render(viewer, {
+        filter,
+        notice: { message: "Choose Revoke reset link from the list again.", status: 400 }
+      });
+    const revoked = yield* resets.revoke({ ...person, shown: Number(shown) });
+    const named = personName(revoked.person);
     return done(
-      ended
-        ? `Revoked the reset link for ${personName(revoked)}`
-        : `${personName(revoked)} has no reset link out`,
+      revoked.outcome === "revoked"
+        ? `Revoked the reset link for ${named}`
+        : revoked.outcome === "newer"
+          ? madeSince(revoked.person)
+          : `${named} has no reset link out`,
       back
     );
   }
-  const shown = sent("shown");
   if (shown === undefined || !/^(\d{1,15})?$/.test(shown))
     return yield* render(viewer, {
       filter,
       notice: { message: "Choose Make reset link from the list again.", status: 400 }
     });
   const created = yield* resets.create({ ...person, shown: shown === "" ? null : Number(shown) });
-  if (created.repeated)
-    return done(`A new reset link was already made for ${personName(created.person)}`, back);
+  if (created.repeated) return done(madeSince(created.person), back);
   return yield* render(viewer, { filter, reset: created });
 });
 
