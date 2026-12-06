@@ -2589,9 +2589,9 @@ address. People browse at that address too: a form sent from a page at any other
 one from another site. Connecting an agent needs the instance to reach the internet: it fetches
 the agent's client metadata document, from public addresses only.
 
-Give Patchy a host name of its own. A browser sends a site's cookies to every port of its host,
-over HTTPS as over plain HTTP, so another service at the same name on another port is sent
-Patchy's session cookie with each request a signed-in person's browser makes to it.
+Give Patchy a host name of its own. A browser's cookies for a host go to every port of it, over
+HTTPS as over plain HTTP, so another service at the same name on another port can be sent
+Patchy's session cookie by a signed-in person's browser.
 
 The image handles no certificates. For HTTPS, put a proxy of your own in front that ends TLS and:
 
@@ -2624,7 +2624,7 @@ Each device and client then trusts that authority, whose root Caddy keeps at
 takes it from `NODE_EXTRA_CA_CERTS`, as Node does.
 
 Plain HTTP is accepted. At this computer's own addresses (`localhost`, a `.localhost` name,
-`127.0.0.1` or `[::1]`) browsers treat it as they treat HTTPS. At any other, such as a home
+any `127.x` address or `[::1]`) browsers treat it as they treat HTTPS. At any other, such as a home
 server's name on a private network, everything works, patches included, but it costs this, and
 start-up warns once:
 
@@ -2644,11 +2644,12 @@ PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. P
 Browsers send such a page's requests no Fetch Metadata headers (`Sec-Fetch-Site`), by which the
 runtime's stream and reads and the switcher's list tell a request from one of the instance's own
 pages. So at a plain-HTTP address away from loopback, and only there, a request without that header
-counts as the instance's own when it names its principal (`X-Patchy-Principal`), as Patchy's pages
-do. A page on another origin, another port of the same host included, can't send that header
-without a CORS preflight, which Patchy never grants, and a form or a link can't send it at all. A
-`Sec-Fetch-Site` that a browser does send must still say `same-origin`. Over HTTPS and on loopback
-nothing stands in for it.
+counts as the instance's own when it carries an `X-Patchy-Principal` header, as the requests of
+Patchy's own pages do. A page on another origin, another port of the same host included, can't
+send that header without a CORS preflight, which Patchy never grants, and a form or a link can't
+send it at all. A `Sec-Fetch-Site` that a browser does send must still say `same-origin`. Over
+HTTPS and on loopback nothing stands in for it. A proxy in front passes both headers through as
+the browser sent them, and adds neither.
 
 ### Worker limits
 

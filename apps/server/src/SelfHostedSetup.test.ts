@@ -654,6 +654,23 @@ it.layer(instance())("first-run setup on a new self-hosted instance", (it) => {
         headers: { cookie, "x-patchy-principal": principal, "sec-fetch-site": "same-site" }
       });
       assert.strictEqual(otherSite.status, 403);
+      // The runtime was built with the same rule: its stream reads on past where the request came
+      // from, and refuses this one for the wire version it lacks.
+      const stream = `/api/runtime/stream?patchId=${"a".repeat(12)}&versionId=ver_${"a".repeat(24)}&documentId=${"d".repeat(16)}`;
+      const opened = yield* send(stream, {
+        headers: { cookie, "x-patchy-principal": principal }
+      });
+      assert.deepStrictEqual(
+        [opened.status, JSON.parse(opened.body).code],
+        [400, "invalid_request"]
+      );
+      const fromElsewhere = yield* send(stream, {
+        headers: { cookie, "x-patchy-principal": principal, "sec-fetch-site": "same-site" }
+      });
+      assert.deepStrictEqual(
+        [fromElsewhere.status, JSON.parse(fromElsewhere.body).code],
+        [403, "access_denied"]
+      );
     })
   );
 
@@ -745,6 +762,13 @@ it.layer(
         headers: { cookie, "x-patchy-principal": principal }
       });
       assert.strictEqual(unnamed.status, 403);
+      const stream = yield* send(
+        `/api/runtime/stream?patchId=${"a".repeat(12)}&versionId=ver_${"a".repeat(24)}&documentId=${"d".repeat(16)}`,
+        {
+          headers: { cookie, "x-patchy-principal": principal }
+        }
+      );
+      assert.deepStrictEqual([stream.status, JSON.parse(stream.body).code], [403, "access_denied"]);
       const listed = yield* send("/switcher.json", {
         headers: { cookie, "x-patchy-principal": principal, "sec-fetch-site": "same-origin" }
       });

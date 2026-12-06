@@ -53,9 +53,15 @@ it.effect(
         "http://localhost:3000",
         "http://patchy.localhost:3000",
         "http://127.0.0.1:3000",
+        // Any 127.x address is this computer's to a browser.
+        "http://127.0.0.2:3000",
+        "http://127.255.255.254",
         "http://[::1]:3000"
       ])
         assert.deepStrictEqual(yield* passes(selfHosted, address), sameOriginOnly, address);
+      // An address that only starts like one is another computer's.
+      for (const address of ["http://127.example:3000", "http://12.7.0.1"])
+        assert.isTrue((yield* passes(selfHosted, address)).principalAlone, address);
       // Patchy Cloud and development never take it, whatever their address.
       for (const deployment of [Deployment.layerPatchyCloud, Deployment.layerDevelopment])
         assert.deepStrictEqual(

@@ -334,6 +334,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
           });
           for (const loopback of [
             "http://127.0.0.1:8470",
+            "http://127.0.0.2:8470",
             "http://localhost:8470",
             "http://patchy.localhost",
             "http://[::1]:8470"

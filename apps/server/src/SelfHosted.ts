@@ -21,7 +21,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import { Receiver } from "@patchy/analytics";
-import { Session } from "@patchy/auth";
+import { PageRequests, Session } from "@patchy/auth";
 import { Deployment } from "@patchy/core";
 import { Feedback } from "@patchy/feedback";
 import { processRssBytes } from "@patchy/limits/deployment-config";
@@ -398,7 +398,7 @@ export const telemetryLine = (state: Telemetry) => {
 export const addressLines = (publicUrl: URL) => ({
   address: `This Patchy's address is ${publicUrl.origin}, as PATCHY_PUBLIC_BASE_URL says. Patchy MCP answers only there, so a proxy in front must pass the Host header through.`,
   warning:
-    publicUrl.protocol === "http:" && !Session.isLoopback(publicUrl)
+    publicUrl.protocol === "http:" && !PageRequests.isOwnComputer(publicUrl)
       ? Option.some(
           `PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, nothing copies to the clipboard, a patch that uses a browser feature reserved for HTTPS fails, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address.`
         )
