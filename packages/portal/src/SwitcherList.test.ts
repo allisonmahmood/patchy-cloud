@@ -1,11 +1,17 @@
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Cookies from "effect/http/Cookies";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as SqlClient from "effect/sql/SqlClient";
 import { MachineTokens } from "@patchy/auth";
-import { publishableKey, signedInCookies, signSession } from "@patchy/auth/testing";
+import {
+  plainHttpPageRequests,
+  publishableKey,
+  signedInCookies,
+  signSession
+} from "@patchy/auth/testing";
 import { GuestGrants, Patches } from "@patchy/patches";
 import { Cryptography, WhatsNew } from "@patchy/core";
 import {
@@ -19,6 +25,10 @@ import {
   request
 } from "./test/fixtures.js";
 
+/** The principal the switcher's script names: the viewer its page was rendered for. */
+const principal = (person: Person) => ({
+  "x-patchy-principal": JSON.stringify({ userId: person.id })
+});
 /** `/switcher.json` as a script on a Patchy page asks for it, unless `headers` say otherwise. */
 const switcher = (
   person: Person | null,
@@ -195,6 +205,12 @@ it.layer(socket)("the switcher's list", (it) => {
             "access_denied"
           );
         yield* refused(yield* switcher(null, { cookie }), 403, "access_denied");
+        // Without fetch metadata the principal doesn't stand in for it here.
+        yield* refused(
+          yield* switcher(null, { cookie, ...principal(member) }),
+          403,
+          "access_denied"
+        );
         yield* refused(
           yield* switcher(null, {
             cookie,
@@ -259,3 +275,35 @@ it.layer(socket)("the switcher's list", (it) => {
     })
   );
 });
+
+it.layer(socket.pipe(Layer.provide(plainHttpPageRequests)))(
+  "the switcher's list at a plain-HTTP address away from loopback",
+  (it) => {
+    it.effect("answers a script that names its principal without fetch metadata", () =>
+      Effect.gen(function* () {
+        const workspace = yield* company();
+        const { member } = workspace;
+        const response = yield* switcher(member, principal(member));
+        assert.strictEqual(response.status, 200);
+        assert.deepInclude(yield* response.json, listFor(member, workspace.handle));
+
+        const { token } = yield* (yield* MachineTokens.MachineTokens).mint({
+          userId: member.id,
+          name: "Switcher plain HTTP machine"
+        });
+        // Nothing to show where it came from, another site's word, or a machine token: refused.
+        for (const headers of [
+          {},
+          { "sec-fetch-site": "cross-site", ...principal(member) },
+          { "sec-fetch-site": "same-site", ...principal(member) },
+          { "sec-fetch-site": "none", ...principal(member) },
+          { authorization: `Bearer ${token}`, ...principal(member) }
+        ]) {
+          const refused = yield* switcher(member, headers);
+          assert.strictEqual(refused.status, 403);
+          assert.deepInclude(yield* refused.json, { ok: false, code: "access_denied" });
+        }
+      })
+    );
+  }
+);
