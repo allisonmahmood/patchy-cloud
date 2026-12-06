@@ -20,10 +20,11 @@
  *   A wrong current password on `/password` counts the same way, under the same limits, on counts
  *   of its own per account and per address, so failed sign-ins for someone's email never stop
  *   them changing their password.
- * - Changing a password ends the person's other sessions and keeps the one they changed it from,
- *   under the person's row lock, and writes nothing once they are deactivated or that session has
- *   ended; setting one from a reset link (`setPassword`) ends every session, in the transaction
- *   that uses the link.
+ * - Changing a password ends the person's other browser sessions and keeps the one they changed
+ *   it from, under the person's row lock, and writes nothing once they are deactivated or that
+ *   session has ended; setting one from a reset link (`setPassword`) ends every browser session,
+ *   in the transaction that uses the link. Neither ends a CLI login or an agent connection: the
+ *   person ends those on Your agents, and deactivation ends them all.
  * - One email rule and one password length (core's `isAccountEmail`, `passwordLength`) hold where
  *   accounts are made and where people sign in, so every account made is one that can sign in.
  * - A new session is settled under the person's row lock, the one deactivation takes, and the
@@ -1058,7 +1059,7 @@ const submitChange = Effect.fnUntraced(function* (
           }),
           {
             userId: viewer.user.id,
-            text: "Changed your password and signed you out everywhere else",
+            text: "Changed your password and signed you out of other browsers",
             publicBaseUrl: session.publicBaseUrl
           }
         )

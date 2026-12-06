@@ -478,7 +478,7 @@ it.layer(instance())("passwords on a self-hosted instance", (it) => {
         // This session stays, and Home says what changed; the other one ended in the same step.
         const after = yield* load("/", `${cookie}; ${done.cookie}`);
         assert.strictEqual(after.status, 200);
-        assert.include(after.body, "Changed your password and signed you out everywhere else");
+        assert.include(after.body, "Changed your password and signed you out of other browsers");
         assert.isFalse(yield* signedIn(elsewhere));
         assert.strictEqual(yield* sessionsOf("cy@example.com"), 1);
         // The new password signs in, and the old one doesn't.
