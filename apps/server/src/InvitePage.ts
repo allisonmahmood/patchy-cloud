@@ -17,10 +17,10 @@
  *   on sign-in's per-address limit and window. One that opens one always passes and spends
  *   nothing. A used, expired, revoked or replaced link and a token that never was one get one
  *   page: from a hash, the server can't tell them apart.
- * - Accepting is one transaction: the invite locked, the ticket checked against its hash under
- *   that lock, with its expiry and revocation, then the account (`PasswordSignIn.createAccount`)
- *   and the person with the invited role (`Companies.consumeInvite`). Then they are signed in and
- *   land on Home. The email is the invite's and can't be changed; the name follows setup's rule
+ * - Opening the page reads the invite without a lock. Accepting is one transaction: the invite
+ *   locked, the ticket checked against its hash under that lock, with its expiry and revocation,
+ *   then the account (`PasswordSignIn.createAccount`) and the person with the invited role
+ *   (`Companies.consumeInvite`). Then they are signed in and land on Home. The email is the invite's and can't be changed; the name follows setup's rule
  *   and the password sign-in's, shown as the form's refusals. Nobody is recorded as accepting
  *   Patchy Cloud's terms (`Companies.termsApply`).
  */
@@ -294,8 +294,8 @@ export const make = Effect.gen(function* () {
     const accepted = sql.withTransaction(
       Effect.gen(function* () {
         // Locked, so a New link, a revoke or another acceptance waits, and checked again: the
-        // link may have stopped working since the ticket was read.
-        const held = yield* links.pending(ticket.inviteId);
+        // link may have stopped working since the ticket was read, which took no lock.
+        const held = yield* links.lockPending(ticket.inviteId);
         if (!(yield* holds(ticket, held))) return yield* new InviteLinks.InviteLinkUnavailable();
         const { userId } = yield* passwords.createAccount({
           email: held.invite.email,
