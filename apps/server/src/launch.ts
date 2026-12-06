@@ -15,7 +15,7 @@
  * own; `development.ts`
  * development's deployment with production's networks; and the dev runner's entrypoint
  * development's deployment, its loopback mailboxes and its fake provider. Nothing a host reads
- * chooses between them.
+ * chooses between them. Only `selfhost.ts` brings the daily heartbeat.
  */
 // @effect-diagnostics nodeBuiltinImport:off -- the Node server is Node's to create.
 import { createServer } from "node:http";
@@ -89,7 +89,7 @@ export const beforePostgres = <G>(
 ): SignIn<G> => Effect.map(Layer.build(layer), Layer.succeedContext);
 
 /** What an entrypoint brings to the server. Only the self-hosted one brings the optional parts. */
-export interface Entry<E, F, G, H = never, I = never> {
+export interface Entry<E, F, G, H = never, I = never, J = never> {
   readonly deployment: Layer.Layer<Deployment.Deployment>;
   readonly signIn: SignIn<G>;
   readonly mail: Layer.Layer<Server.MailNetwork, E>;
@@ -98,6 +98,8 @@ export interface Entry<E, F, G, H = never, I = never> {
   readonly settings?: Layer.Layer<never, H>;
   /** What the entrypoint checks of the platform database once settings pass, before serving. */
   readonly checkDatabase?: Effect.Effect<void, I>;
+  /** The daily heartbeat, which starts once the server is built on its migrated database. */
+  readonly heartbeat?: Layer.Layer<never, J, SqlClient.SqlClient>;
 }
 
 /** The line the packed-CLI e2e and the dev runner wait for, exactly as written. */
@@ -112,14 +114,15 @@ const httpServer = Layer.unwrap(
   )
 );
 
-const server = <E, F, G>(
+const server = <E, F, G, J>(
   signIn: Layer.Layer<
     Server.SignIn,
     G,
     Cryptography.Cryptography | Deployment.Deployment | SqlClient.SqlClient
   >,
   mail: Layer.Layer<Server.MailNetwork, E>,
-  models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>
+  models: Layer.Layer<Server.ModelProviders, F, ModelsSource.Signing>,
+  heartbeat: Layer.Layer<never, J, SqlClient.SqlClient>
 ) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -145,6 +148,8 @@ const server = <E, F, G>(
       yield* announce;
     })
   ).pipe(
+    // Built after the server, so it counts what the server's migrations made.
+    Layer.provide(heartbeat),
     Layer.provideMerge(Server.layer),
     // Who signs people in reads and writes through the server's own pool.
     Layer.provide(signIn),
@@ -159,7 +164,7 @@ const server = <E, F, G>(
  * entrypoint checks the database, if it does, and the server runs until a signal, with who signs
  * people in built on its SQL client.
  */
-export const launch = <E, F, G, H, I>(entry: Entry<E, F, G, H, I>) =>
+export const launch = <E, F, G, H, I, J>(entry: Entry<E, F, G, H, I, J>) =>
   NodeRuntime.runMain(
     Effect.gen(function* () {
       yield* Config.all([
@@ -180,7 +185,9 @@ export const launch = <E, F, G, H, I>(entry: Entry<E, F, G, H, I>) =>
       // the next deploy discards.
       if ((yield* Deployment.Deployment).requiresObjectStorage) yield* S3ContentStore.config;
       if (entry.checkDatabase !== undefined) yield* entry.checkDatabase;
-      return yield* Layer.launch(server(signIn, entry.mail, entry.models));
+      return yield* Layer.launch(
+        server(signIn, entry.mail, entry.models, entry.heartbeat ?? Layer.empty)
+      );
     }).pipe(
       Effect.scoped,
       // The one crypto layer, for sign-in, the server and signing a model provider's requests.
