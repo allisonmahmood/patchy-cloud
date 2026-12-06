@@ -5,15 +5,20 @@
 // 1. `/healthz/deep` answers `ok` with the build revision the image carries.
 // 2. The credential key and session secret are made private on the data volume, and a stop and
 //    start keeps both.
+// 3. Under a container memory limit, the start-up line reports worker limits that follow it, and
+//    `PATCHY_LIMITS_JSON`'s entries go over them.
+// 4. Against Postgres 16 the server exits with the message that names the minimum version.
 //
-// Each run makes its own compose project, named from a random suffix unless `--project` names it,
-// and refuses to start if it already exists. It takes down only that, volumes included, at the
-// end. Every docker call has a timeout, so a hung one still reaches the cleanup.
+// Each run makes its own compose projects, named from a random suffix unless `--project` names
+// them, and refuses to start if one already exists. It takes down only those, volumes included,
+// at the end. Every docker call has a timeout, so a hung one still reaches the cleanup.
 //
 // Usage: node scripts/self-hosted-smoke.mjs [--image patchy-self-hosted:ci] [--project NAME]
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -28,7 +33,9 @@ const { values } = parseArgs({
 const base = values.project ?? `patchy-selfhost-smoke-${randomBytes(4).toString("hex")}`;
 if (!/^[a-z0-9][a-z0-9_-]*$/.test(base))
   throw new Error(`--project must be lowercase letters, digits, dashes and underscores: ${base}`);
-const projects = { current: base };
+// The first project runs the compose file as it is, then under a memory limit; the second
+// against Postgres 16.
+const projects = { current: base, old: `${base}-pg16` };
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const say = (message) => console.log(`[self-hosted] ${message}`);
 const freePort = () =>
@@ -40,13 +47,32 @@ const freePort = () =>
     });
   });
 
+const MiB = 1024 ** 2;
 // Each project publishes the server on a port of its own.
-const ports = { [projects.current]: await freePort() };
+const ports = { [projects.current]: await freePort(), [projects.old]: await freePort() };
 const env = {
   ...process.env,
   POSTGRES_PASSWORD: randomBytes(24).toString("hex"),
   PATCHY_IMAGE: values.image
 };
+// Compose files over the shipped one, each a case's change to it. JSON is YAML.
+const overrides = mkdtempSync(path.join(tmpdir(), "patchy-self-hosted-smoke-"));
+const override = (name, services) => {
+  const file = path.join(overrides, `${name}.yaml`);
+  writeFileSync(file, JSON.stringify({ services }));
+  return file;
+};
+const limited = override("limited", {
+  patchy: {
+    mem_limit: "1g",
+    environment: { PATCHY_LIMITS_JSON: JSON.stringify({ "execution.process.rss": 256 * MiB }) }
+  }
+});
+const postgres16 = override("postgres-16", {
+  postgres: { image: "postgres:16-alpine" },
+  // Exited, it stays exited, for its exit code and log to be read.
+  patchy: { restart: "no" }
+});
 
 const docker = (args, timeout = 60_000, port) =>
   execFileSync("docker", args, {
@@ -133,6 +159,62 @@ const fresh = async () => {
   say(`a stop and start kept both secrets; /healthz/deep answered ${again.ms} ms after start`);
 };
 
+/** The server recreated under a 1 GiB limit, with one worker limit set by hand. */
+const memoryLimited = async () => {
+  compose(projects.current, [limited], ["up", "--detach", "patchy"], 120_000);
+  await healthy(projects.current, [limited]);
+  const lines = compose(
+    projects.current,
+    [limited],
+    ["logs", "--no-color", "--no-log-prefix", "patchy"]
+  );
+  const line = lines.split("\n").find((entry) => entry.startsWith("Worker limits"));
+  // From 1 GiB the server keeps 512 MiB, the workers get 4 processes in 512 MiB
+  // (SelfHosted.workerLimits), and the setting's 256 MiB goes over the derived 512 MiB per process.
+  const expected =
+    "Worker limits from the container's 1024 MiB memory limit, with PATCHY_LIMITS_JSON's entries over them: " +
+    JSON.stringify({
+      "execution.residency.processes": 4,
+      "execution.residency.bytes": 512 * MiB,
+      "execution.process.rss": 256 * MiB
+    });
+  if (line !== expected)
+    throw new Error(
+      `Start-up reported\n  ${line}\nnot\n  ${expected}\n${logs(projects.current, [limited])}`
+    );
+  say(`under a 1 GiB limit, start-up reported: ${line}`);
+};
+
+/** The compose file over Postgres 16, which the server must refuse by naming the minimum. */
+const tooOld = async () => {
+  compose(projects.old, [postgres16], ["up", "--detach", "--quiet-pull"], 300_000);
+  const deadline = Date.now() + 120_000;
+  let state = "";
+  for (; Date.now() < deadline; await sleep(500)) {
+    state = compose(
+      projects.old,
+      [postgres16],
+      ["ps", "--all", "--format", "{{.State}} {{.ExitCode}}", "patchy"]
+    );
+    if (state.startsWith("exited")) break;
+  }
+  const output = compose(
+    projects.old,
+    [postgres16],
+    ["logs", "--no-color", "--no-log-prefix", "patchy"]
+  );
+  const refusal = output
+    .split("\n")
+    .find((entry) => entry.includes("Patchy needs Postgres 17 or newer"));
+  if (!state.startsWith("exited") || state === "exited 0" || refusal === undefined)
+    throw new Error(
+      `Against Postgres 16 the server should exit naming the minimum (${state}):\n${output}`
+    );
+  say(
+    `against Postgres 16 the server ${state.replace("exited", "exited with code")}: ${refusal.trim()}`
+  );
+};
+
 /** Anything compose labels as one of this run's projects, made by an earlier run. */
 const leftovers = (project) =>
   ["ps --all", "volume ls", "network ls"]
@@ -155,6 +237,10 @@ try {
       throw new Error(`Compose project ${project} already exists; this run makes its own.`);
   made.set(projects.current, []);
   await fresh();
+  made.set(projects.current, [limited]);
+  await memoryLimited();
+  made.set(projects.old, [postgres16]);
+  await tooOld();
   say("passed");
 } catch (error) {
   failure = error;
@@ -167,5 +253,6 @@ try {
       console.error(`Taking down ${project} failed: ${error}`);
       failure ??= error;
     }
+  rmSync(overrides, { recursive: true, force: true });
 }
 if (failure !== undefined) throw failure;

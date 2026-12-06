@@ -2266,5 +2266,9 @@ whose file this repository doesn't carry: its titles are Geist. It sets no
 `hosted`, builds Patchy Cloud's image exactly as before. CI's `self-hosted` job, in
 `server-image.yml`, builds the self-hosted image and runs
 `scripts/self-hosted-smoke.mjs`: the compose file on new volumes with only a
-generated password, `/healthz/deep` answering `ok` with the revision, and a stop and
-start keeping both secrets. `PATCHY_IMAGE` names the image the compose file runs.
+generated password, `/healthz/deep` answering `ok` with the revision, a stop and
+start keeping both secrets, the start-up line under a 1 GiB memory limit reporting
+worker limits that follow it with a `PATCHY_LIMITS_JSON` entry over them, and the
+server exiting against Postgres 16 with the message naming the minimum. Each run
+uses compose projects of its own and removes only those. `PATCHY_IMAGE` names the
+image the compose file runs.
