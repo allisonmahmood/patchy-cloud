@@ -59,8 +59,8 @@ export const migrations: Migrations = {
   ),
   // Whether Patchy's team was confirmed to have a submission a self-hosted instance passed on
   // through its relay: true when Patchy's analytics answered that it stored the event, false
-  // when it didn't, written when the relay answers. Null until then, and always on Patchy Cloud
-  // and in development, which pass nothing on.
+  // when it didn't, written when the relay answers. Null until then, when that write fails or
+  // runs out, and always on Patchy Cloud and in development, which pass nothing on.
   //
   // A nullable column with no default changes only the catalog, but adding it takes
   // `feedback.submissions`' exclusive lock. Behind a long read its wait would queue every send

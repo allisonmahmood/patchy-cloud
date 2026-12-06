@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -1051,6 +1052,55 @@ it.layer(served(recorded))("passed on to Patchy's team", (it) => {
       const theirs = yield* feedback.delivery({ person: c.ben, id: taken.id }).pipe(Effect.flip);
       assert.strictEqual(theirs._tag, "SubmissionNotFound");
     })
+  );
+
+  it.effect("gives up keeping the answer on a row another transaction holds, and answers", () =>
+    Effect.gen(function* () {
+      const recorder = yield* Recorder;
+      const sql = yield* SqlClient.SqlClient;
+      const c = yield* company("locked");
+      const feedback = yield* Feedback.Feedback;
+      const before = recorder.received.length;
+      yield* recorder.answer("hold");
+      const request = yield* Effect.forkChild(
+        feedback.sendFeedback({ sender: c.ada.cli, text: "Said too much" })
+      );
+      const [event] = yield* receivedFrom(recorder, before, 1);
+      const id = String(event?.properties.submissionId);
+      const locked = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const holder = yield* Effect.forkChild(
+        sql.withTransaction(
+          Effect.gen(function* () {
+            yield* sql`SELECT id FROM feedback.submissions WHERE id = ${id} FOR UPDATE`;
+            yield* Deferred.succeed(locked, undefined);
+            yield* Deferred.await(release);
+          })
+        )
+      );
+      yield* Deferred.await(locked);
+      // The receiver's wait runs out, and keeping its answer waits on the lock.
+      yield* TestClock.adjust(Receiver.SEND_TIMEOUT);
+      yield* sql`SELECT pid FROM pg_stat_activity
+        WHERE datname = current_database() AND wait_event_type = 'Lock'
+          AND query ILIKE 'UPDATE feedback.submissions SET reached_patchys_team%'`.pipe(
+        Effect.repeat({
+          until: (rows) => rows.length === 1,
+          schedule: Schedule.spaced("10 millis")
+        }),
+        Effect.timeout("10 seconds"),
+        TestClock.withLive
+      );
+      yield* TestClock.adjust(Feedback.KEEP_TIMEOUT);
+      const answered = yield* Fiber.join(request).pipe(
+        Effect.timeout("3 seconds"),
+        TestClock.withLive
+      );
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(holder);
+      assert.strictEqual(answered.reachedPatchysTeam, "unconfirmed");
+      assert.isNull(yield* reachedOf(id));
+    }).pipe(Effect.ensuring(Effect.flatMap(Recorder, (recorder) => recorder.answer("accept"))))
   );
 
   it.effect("ends a send still waiting on the receiver when the service closes, keeping none", () =>

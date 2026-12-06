@@ -13,7 +13,7 @@
  * submission and withdrawal is also passed on to the team through the `Relay`, and its answer
  * says whether the team was confirmed to have it (`reachedPatchysTeam`). The send starts with the
  * commit, where nothing interrupts it, and a rollback sends nothing; a submission keeps the
- * relay's answer on its row.
+ * relay's answer on its row when that write succeeds in time.
  */
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -49,6 +49,8 @@ import * as Secrets from "./Secrets.js";
 export const PAGE_SIZE = 50;
 /** The most similar requests filing one returns. */
 export const SIMILAR_MAX = 3;
+/** How long keeping the relay's answer on a submission's row may take, its connection included. */
+export const KEEP_TIMEOUT = "3 seconds";
 
 const count = (value: number) => value.toLocaleString("en-US");
 
@@ -180,10 +182,11 @@ export interface Delivery {
  * The receiver a self-hosted instance passes each committed submission and withdrawal on to,
  * since Patchy's team never reads its database: an `instance.submission` event with exactly the
  * fields `submitted` lists, or an `instance.withdrawal` naming the submission's id. The instance
- * waits for the receiver's answer, keeps a submission's on its row (`reached_patchys_team`), and
- * nothing sends either again. None by default: on Patchy Cloud and in development the store is
- * the one Patchy's team reads, so nothing is passed on and answers say nothing of it. The
- * self-hosted entrypoint sets it while requests and feedback are on.
+ * waits for the receiver's answer, keeps a submission's on its row (`reached_patchys_team`) when
+ * that write succeeds in time, and nothing sends either again. None by default: on Patchy Cloud
+ * and in development the store is the one Patchy's team reads, so nothing is passed on and
+ * answers say nothing of it. The self-hosted entrypoint sets it while requests and feedback are
+ * on.
  */
 export const Relay = Context.Reference<Option.Option<Receiver.Receiver["Service"]>>(
   "@patchy/feedback/Feedback/Relay",
@@ -435,11 +438,14 @@ export const make = Effect.gen(function* () {
   });
 
   /**
-   * Keeps the relay's answer for a submission on its row, for its receipt to read. A write that
-   * fails is logged and leaves none kept, which reads as unconfirmed.
+   * Keeps the relay's answer for a submission on its row, for its receipt to read, within
+   * `KEEP_TIMEOUT` of asking for a connection, so a row another transaction holds locked can't
+   * hold the request. A write that fails or runs out is logged and leaves none kept, which reads
+   * as unconfirmed.
    */
   const keepReached = (id: string) => (stored: boolean) =>
     sql`UPDATE feedback.submissions SET reached_patchys_team = ${stored} WHERE id = ${id}`.pipe(
+      Effect.timeout(KEEP_TIMEOUT),
       Effect.ignoreCause({ log: "Warn" })
     );
 
