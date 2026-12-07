@@ -126,7 +126,12 @@ it.effect("names the desktop client only where its exchange hands out a browser 
     assert.isUndefined(yield* advertised({}));
     assert.isUndefined(yield* advertised({ desktop: "" }));
     // A client id is a document's https URL, as a parser writes it; anything else stops the start.
-    for (const desktop of ["http://desktop.example/client.json", "https://Desktop.example/c"]) {
+    // Not https, not as a parser writes it, or no path: none is a client Patchy would ever load.
+    for (const desktop of [
+      "http://desktop.example/client.json",
+      "https://Desktop.example/c",
+      "https://desktop.example/"
+    ]) {
       const exit = yield* Effect.exit(advertised({ desktop }));
       assert.isTrue(Exit.isFailure(exit), desktop);
     }
