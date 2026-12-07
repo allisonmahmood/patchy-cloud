@@ -108,11 +108,13 @@ export const renderLiveNote = (row: Patches.ReadPatch, viewer: Viewer, publicBas
     tone: "info",
     title,
     body: `<p>${
-      row.audience.kind === "public"
-        ? "Anyone with the link can open it."
-        : row.audience.kind === "teams"
-          ? `Signed-in people on ${sentenceList(row.audience.teams.map((team) => team.name))} can open it.`
-          : `Signed-in people at ${escapeHtml(viewer.company.name)} can open it.`
+      row.audience.kind === "personal"
+        ? "Only you and agents authorized as you can open it."
+        : row.audience.kind === "public"
+          ? "Anyone with the link can open it."
+          : row.audience.kind === "teams"
+            ? `Signed-in people on ${sentenceList(row.audience.teams.map((team) => team.name))} can open it.`
+            : `Signed-in people at ${escapeHtml(viewer.company.name)} can open it.`
     } To change it, tell your agent what to change.</p>`,
     action: `<div class="btn-group">${linkButton("Open it", address, { kind: "primary", size: "sm" })}${copyButton(url, { label: "Copy link", size: "sm" })}</div>`
   });

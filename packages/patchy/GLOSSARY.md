@@ -21,7 +21,7 @@ The contract an agent branches on: 0 success, 1 locally fixable, 2 refused by th
 _Avoid_: error code (ambiguous with the wire's `code`), status (ambiguous with HTTP and with the probe)
 
 **State dir**:
-The user-level home for the CLI's remembered instance choice, credentials, pending login, file-mode pending publish, patch cache and latest look preview. Repo-local state is separate and travels with its patch repo.
+The user-level home for the CLI's remembered instance choice, credentials, pending login, file-mode pending publish, patch cache, initial Personal Brain working copies and latest look preview. A Brain working copy is keyed by authenticated instance/company/person and is never its authoritative identity. Repo-local state is separate and travels with its patch repo.
 _Avoid_: config directory, dotfiles
 
 **Login handoff**:

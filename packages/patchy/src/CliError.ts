@@ -20,6 +20,7 @@ import {
   PatchDeleted,
   PatchRetired,
   PatchState,
+  PersonalBrainExists,
   SourcesOff,
   ToolRefusal,
   WrongState
@@ -49,6 +50,7 @@ export class LocalError extends Schema.TaggedError<LocalError>()("LocalError", {
 
 /** Structured details at the CLI output boundary, including installed CLI failures. */
 export const refusalFields = {
+  patchId: Schema.optionalKey(PersonalBrainExists.fields.patchId),
   owner: Schema.optionalKey(NotOwner.fields.owner),
   dependants: Schema.optionalKey(HasDependants.fields.dependants),
   hiddenCount: Schema.optionalKey(Schema.Number),
@@ -91,6 +93,7 @@ const refusal = Schema.Union([
   HasDependants,
   SourcesOff,
   WrongState,
+  PersonalBrainExists,
   Schema.Struct({
     ok: Schema.Literal(false),
     error: Schema.String,
