@@ -2,8 +2,15 @@
 # a generated Postgres password into .env beside this file; compose refuses to start without one:
 #
 #   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
+#   docker login ghcr.io          # while the image is private: a GitHub token that reads packages
 #   docker compose up -d
 #   docker compose logs patchy    # until it is set up, prints the link that sets it up
+#
+# That runs the newest published release. PATCHY_IMAGE runs another image: a release by its number,
+# such as ghcr.io/allisonmahmood/patchy-self-hosted:0.52.0, or one built from a checkout
+# (docs/OPERATIONS.md › The image), which needs no sign-in:
+#
+#   PATCHY_IMAGE=patchy-self-hosted:local docker compose up -d
 #
 # Patchy answers on http://127.0.0.1:8470 (PATCHY_PORT, PATCHY_BIND_ADDRESS). Put HTTPS in front
 # with a proxy of your own, set PATCHY_PUBLIC_BASE_URL to the address people use, and set
@@ -34,7 +41,8 @@ services:
     restart: unless-stopped
 
   patchy:
-    image: ${PATCHY_IMAGE:-patchy-self-hosted:local}
+    # The one place the repository's name lives: publishing reads it from here.
+    image: ${PATCHY_IMAGE:-ghcr.io/allisonmahmood/patchy-self-hosted:latest}
     # An init process as PID 1 reaps the server's workerd children and forwards signals.
     init: true
     depends_on:
