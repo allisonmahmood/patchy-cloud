@@ -117,7 +117,7 @@ jobs:
       # kept across a restart, sharing, `patchy logs` and an MCP client over OAuth.
       - name: Run the whole journey on it
         run: node scripts/self-hosted-journey.mjs --image patchy-self-hosted:ci
-      # The failing step's screenshots and the server's whole log.
+      # The failing step's screenshots and the server's whole log, with the run's credentials masked.
       - name: Keep what a failed journey saw
         if: failure()
         uses: actions/upload-artifact@v7
