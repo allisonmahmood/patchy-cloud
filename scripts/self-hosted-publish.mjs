@@ -172,7 +172,8 @@ const composeRepository = () => {
 
 /**
  * crane's answer, or `undefined` when the registry says what it's asked for doesn't exist (`missing`
- * matches its error). `input` goes to it on stdin.
+ * matches its error). `input` goes to it on stdin. A failure with `input` says only that it
+ * failed: a registry can echo what it was sent, and what this sends holds the receiver key.
  */
 const crane = (args, { missing, input } = {}) => {
   const result = spawnSync("crane", args, {
@@ -185,6 +186,8 @@ const crane = (args, { missing, input } = {}) => {
   if (result.error) throw new Error(`crane ${args[0]} couldn't run: ${result.error.message}`);
   if (result.status === 0) return result.stdout.trim();
   if (missing?.test(result.stderr)) return undefined;
+  if (input !== undefined)
+    throw new Error(`crane ${args.slice(0, 2).join(" ")} failed with exit code ${result.status}.`);
   throw new Error(`crane ${args[0]} failed: ${result.stderr.trim()}`);
 };
 

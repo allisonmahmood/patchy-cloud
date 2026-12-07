@@ -2936,8 +2936,8 @@ its steps ran:
   write packages, so a branch's copy of it never runs with that permission. Start it from `main`,
   with any commit on `main`.
 
-Its three jobs keep anything that can write packages, and the receiver key, away from code it
-didn't bring:
+Its jobs keep anything that can write packages, and the receiver key, away from code it didn't
+bring; a fourth, report, only words a failure:
 
 - **plan** can read packages. It runs only this workflow's own script, which reads the release
   the commit carries from git, as data, reads the registry's tags, and decides what the run may
@@ -3039,12 +3039,12 @@ run with a number to publish builds its image and then fails in push, before it 
 naming the secret, so no release image goes out silent. Then the first publish, by hand, creates
 the package, linked to this repository; GitHub makes it private, and nothing here changes that.
 
-**When a run fails** or is cancelled, production is unaffected, and the run says in red what it
-left, in its annotations and its summary:
-
-- "Self-hosted image not published": no tag was written.
-- "Self-hosted image published, latest not moved": the release's number is published, and
-  `latest` still points at an older release.
+**When a run fails** or is cancelled, production is unaffected, and the run says so in red, in
+its annotations and its summary: "Self-hosted image publish did not finish". It doesn't say which
+tags were written, since a step can be cut off just after its tag landed; the package's page
+shows them. Whatever was written is whole: the number is tagged only after its image was checked,
+and `latest` only from that number. After a first publish that stopped between the two, the number
+exists and `latest` doesn't yet. A run cancelled as a whole may not reach its report.
 
 Fix what the failed job says, then re-run the run's failed jobs, which keeps its plan and, if its
 build finished, its image. That image is kept for a day: after that a re-run's push can't fetch it

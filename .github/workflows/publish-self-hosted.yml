@@ -214,9 +214,6 @@ jobs:
       group: publish-self-hosted-image
       cancel-in-progress: false
       queue: max
-    # The number's step's outcome, so the report can say whether the number is published.
-    outputs:
-      number: ${{ steps.number.outcome }}
     steps:
       # This workflow's own commit, as in plan: nothing of the released commit runs here.
       - uses: actions/checkout@v7
@@ -279,27 +276,20 @@ jobs:
   # Any job that failed or was cancelled, a push cancelled while it waited among them. The number is
   # published when the plan found it published or the number's step succeeded.
   report:
-    name: Say what wasn't published
+    name: Say the publish did not finish
     needs: [plan, build, push]
     if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
+      # One message, true wherever the run stopped: a step can be cut off after its tag was
+      # written, so this job doesn't claim to know which tags exist. The package's own page does.
       - env:
           COMMIT: ${{ needs.plan.outputs.commit }}
           RELEASE: ${{ needs.plan.outputs.release }}
-          NUMBER: ${{ needs.plan.outputs.number }}
-          LATEST: ${{ needs.plan.outputs.latest }}
-          NUMBER_STEP: ${{ needs.push.outputs.number }}
         run: |
-          retry="Fix what the failed job says, then re-run this run's failed jobs. Publishing uses the image the run built, which is kept for a day; after that a re-run can't publish, so start this workflow by hand${COMMIT:+ with commit $COMMIT} instead (docs/OPERATIONS.md › Publishing the image)."
-          if [[ -n "$RELEASE" && -n "$LATEST" && ( -z "$NUMBER" || "$NUMBER_STEP" == success ) ]]; then
-            title="Self-hosted image published, latest not moved"
-            message="$RELEASE is published, but latest wasn't moved to it. Production is unaffected. $retry Either finishes it."
-          else
-            title="Self-hosted image not published"
-            message="Production is unaffected: this workflow runs only after Deploy has finished and only publishes the self-hosted image. $retry"
-          fi
+          title="Self-hosted image publish did not finish"
+          message="Production is unaffected: this workflow runs only after Deploy has finished and only publishes the self-hosted image. ${RELEASE:+The package's tags show whether $RELEASE or latest was written before it stopped. }Fix what the failed job says, then re-run this run's failed jobs, which writes only what is still missing. Publishing uses the image the run built, which is kept for a day; after that a re-run can't publish, so start this workflow by hand${COMMIT:+ with commit $COMMIT} instead (docs/OPERATIONS.md › Publishing the image)."
           echo "::error title=$title::$message"
           echo "**$title.** $message" >> "$GITHUB_STEP_SUMMARY"
