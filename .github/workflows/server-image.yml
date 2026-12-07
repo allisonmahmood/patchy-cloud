@@ -111,6 +111,10 @@ jobs:
         run: |
           docker load --input "$RUNNER_TEMP/self-hosted.tar"
           node scripts/self-hosted-smoke.mjs --image patchy-self-hosted:ci
+      # The rules a release's image is published by, against a throwaway local registry
+      # (docs/OPERATIONS.md › Publishing the image).
+      - name: Run the publish rules against a local registry
+        run: node scripts/self-hosted-publish-rules.mjs
       - name: Install Chromium
         uses: ./.github/actions/playwright
       # Setup, an invite link, the instance's own CLI publishing both tiers, a live query, a file
