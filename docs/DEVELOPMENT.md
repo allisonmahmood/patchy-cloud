@@ -185,7 +185,17 @@ which both sign in again and find everything, the admin reads the patch's log wi
 prints one line; a failure names the step, what it expected and what came back,
 prints the server's last log lines, and saves a screenshot of every open page and
 the server's whole log in `.local/self-hosted-journey/` (`--artifacts`), which CI
-uploads. To run it on an image you built:
+uploads.
+
+Its checks hold the product to what a person would notice. The live update must
+reach the page already open: Chromium's own records show the same patch frame
+document, no request from the page, and the row in a snapshot on the stream its
+shell already held. While the patch is narrowed to a team, the teammate outside it
+gets the 404 page and the admin on it still reads it; widened, the teammate reads it
+again. `patchy logs` must answer for the patch asked for, with the successful calls
+this run made.
+
+To run it on an image you built:
 
 ```sh
 node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:local --output .local/self-hosted.tar
@@ -194,14 +204,28 @@ pnpm exec playwright install chromium
 node scripts/self-hosted-journey.mjs --image patchy-self-hosted:local
 ```
 
-It needs Docker with compose, curl, pnpm and the npm registry, which the tier 2
-repo installs from, and takes a little over a minute, more than half of it the tier
-2 repo's first install. The CLI can reach only the instance it started: it lives in a
-throwaway home and state directory, none of your `PATCHY_`, npm or pnpm settings
-reach it, it runs outside any checkout, and every call carries `--api-url`. The
-compose project gets a random name and is taken down with its volumes, and the
-instance runs with telemetry and requests off, so even an image built with a
-receiver key sends Patchy nothing.
+The image build needs Linux x64, the Node that `scripts/image-builder-node.sh`
+prints, pnpm from `packageManager`, GNU tar and crane v0.22.1, which the
+`self-hosted` job in `server-image.yml` downloads and checks against its pinned
+checksum; `node scripts/build-server-image.mjs --help` lists them. The journey needs
+Docker with compose, curl, pnpm and the npm registry, which the tier 2 repo installs
+from, and takes a little over a minute, more than half of it the tier 2 repo's first
+install.
+
+The CLI can reach only the instance the journey started. It runs outside any
+checkout with `--api-url` on every call, and Home's install line runs in a shell
+only once it is exactly the line that instance is meant to give; then `patchy
+status`, given no address, must find the instance in the state the login saved.
+Every child gets a small environment of its own instead of yours: the CLI, pnpm and
+the install line a throwaway home, state directory, npm prefix and temporary
+directory, all inside one directory the run removes, and none of your `PATCHY_`,
+npm, pnpm, Node, proxy or curl settings; compose reads an empty env file in place of
+any `.env`. The compose project gets a random name and is taken down with its
+volumes, retried if a takedown times out, and the instance runs with telemetry and
+requests off, so even an image built with a receiver key sends Patchy nothing.
+Setup and login codes, invite and setup line secrets, OAuth codes and tokens and
+passwords are masked in everything it prints or saves, and a page that shows one
+gets no screenshot.
 
 Connecting an agent makes the instance fetch the client's metadata document, and
 only from a public address, so the MCP client presents its own,
@@ -209,9 +233,14 @@ only from a public address, so the MCP client presents its own,
 GitHub: a change to it reaches the journey once it lands there, and
 `ClientDocuments.test.ts` checks the committed one against the instance's rules.
 `--client-document <url>` presents another public document, one listing a
-`http://127.0.0.1` redirect. The steps after the restart take only the record the
-earlier steps return and a CLI logged in as the admin, so they can run on their own
-against an instance that already holds a company.
+`http://127.0.0.1` redirect.
+
+The steps after the restart read the company's name, people, patches and what each
+holds from the record the earlier steps return, but they can't run on their own yet:
+they use the run's own instance, browser and logged-in CLI. Running them against an
+instance an older image made, as updating's CI (#1750) needs, takes keeping that
+record and the CLI's state directory between runs and a way to start the journey at
+those steps.
 
 ## The local instance: `pnpm dev`
 
