@@ -3007,23 +3007,42 @@ reports at `/api/release` and which names its newest What's new release
 registry. The plan job reads every Deploy run GitHub holds. It pages through the Deploy workflow's
 runs unfiltered, 100 at a time, until a page isn't full, since GitHub stops a list filtered by
 branch, status, event or actor at 1,000 runs, and passes over runs off `main` itself. GitHub lists
-each run's latest attempt, and the job fetches every re-run's earlier attempts one by one. It
-decides only from the whole list: every page must give the same count of runs, the pages must hold
-exactly that many, each once, and every earlier attempt must be there. A run that starts or is
-deleted while the pages are read moves the runs after it from one page to the next, and changes
-the count. When a page or an attempt can't be fetched, or the list doesn't add up, the run stops
-red with `This run couldn't read the whole history of Deploy runs: <why>. It publishes nothing;
-re-run this run's failed jobs to read it again.`, and writes nothing.
+each run's latest attempt, and the job fetches every re-run's earlier attempts one by one. The run
+stops red, and writes nothing, when:
+
+- A page of the list, or an earlier attempt, can't be fetched or read: GitHub answers with an
+  error, or with something that isn't JSON or isn't a page of runs, a run on a page has no id and
+  attempt, or an earlier attempt isn't the one asked for.
+- The pages don't add up: a page counts its runs differently from page 1, a run is listed twice,
+  or the pages hold more or fewer runs than they count. A run that starts or is deleted while the
+  pages are read does this, since it moves the runs after it from one page to the next and changes
+  the count.
+- The list doesn't hold the attempt this run follows, as that attempt or a later one, a list with
+  no runs among them. The event that started this run says that attempt exists, so a list without
+  it isn't whole or isn't current.
+
+Each of those says `This run couldn't read the whole history of Deploy runs: <why>. It publishes
+nothing; re-run this run's failed jobs to read it again.`
+
+It also stops red when the list counts 1,000 runs or more. GitHub may cut a list off at 1,000
+results, and a list cut off there counts only the runs it kept, so it can't be told from a whole
+one. A re-run would read the same list, so the run says `This run can't be sure it read the whole
+history of Deploy runs: the list counts 1,000 runs, and GitHub may cut a list off at 1,000. It
+publishes nothing. If this deploy brought a release production had never run, start this workflow
+by hand with this commit to publish it.` GitHub keeps a run for at most 90 days here, so reaching
+1,000 takes more than eleven Deploy runs a day.
+
+Two more replies stop it, each saying so: a re-run whose id or attempt isn't a number, and an
+attempt that succeeded on `main` listed with no time it finished. Any other reply is taken as the
+whole list.
 
 Reading it costs a run that follows a Deploy run one request for each 100 Deploy runs GitHub
 holds, plus one, and one for each earlier attempt of a re-run among them: 2 requests for 100 runs
-with no re-runs, 11 for 1,000. Runs started by hand, and those that follow a rotation step, read
+with no re-runs, 10 for 999. Runs started by hand, and those that follow a rotation step, read
 none. The job's token may make 1,000 requests an hour, shared across the repository. GitHub keeps
 a run only for the repository's retention period, at most 90 days for a public repository, so a
 release production last ran before then counts as never run: a later deploy of a release below it,
-but above every release run since, publishes that release. GitHub's changelog also says it
-reports a count above 2,500 runs as "2,500+"; if it does here, a longer history can't be shown
-whole, and every run that follows a Deploy run stops red.
+but above every release run since, publishes that release.
 
 Every attempt that succeeded and finished before the one this run follows counts, other than that
 one, whatever its kind: a rotation step puts its commit in production as a release does. Each
@@ -3111,13 +3130,14 @@ first run after runs were named, rollbacks by a new run and by a re-run, re-runs
 attempts and with earlier ones that failed, rotation steps on the same, an older and a newer
 commit, deploys finishing close together, attempts that didn't succeed or ran off `main`, a publish
 run re-run days later, names that don't say what was deployed, which it passes over and never
-repeats, commits off `main` or carrying no release, each passed over once, and 1,050 runs over 11
+repeats, commits off `main` or carrying no release, each passed over once, and 999 runs over 10
 pages, the newest release deployed by an earlier attempt of a run on the last), that a history that
 can't be shown whole stops it (a run started or deleted while the pages were read, a run listed
 twice, pages short of the count, an earlier attempt not fetched, a run with no id, a page that
-isn't JSON, no page), and that a Deploy run ruled out by what production ran reads nothing from the
-registry. Then each publish run follows a Deploy run in a made-up history of
-production. It covers each row of the table above but the rotation step, which the workflow stops
+isn't JSON, no page, no runs, runs without the attempt the run follows or with it only at an
+earlier one, and 1,000 runs or more, whole or as a list cut off at 1,000 gives them), and that a
+Deploy run ruled out by what production ran reads nothing from the registry. Then each publish run
+follows a Deploy run in a made-up history of production. It covers each row of the table above but the rotation step, which the workflow stops
 before the script: among them a Deploy run re-run after a rollback, a deploy of a release a
 rotation step brought first and a rollback after a rotation step to a newer release, each writing
 nothing and then published by hand, and a deploy that failed and then succeeded on a re-run,
