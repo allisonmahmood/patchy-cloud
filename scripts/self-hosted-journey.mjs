@@ -330,16 +330,37 @@ const streamFrames = (text) =>
       }
     });
 /**
- * The runtime streams `page`'s shell opens, from Chromium's own network record: each
- * `/api/runtime/stream` request by id and whether it is still open, and the frames that arrive on
- * one after `listen` asks for its bytes. Attach it before the page opens a patch.
+ * What `page`'s shell asks of the runtime for its documents, from Chromium's own network record:
+ * each `/api/runtime/stream` request by id, the patch, version and document it is for and whether
+ * it is still open, the frames that arrive on one after `listen` asks for its bytes, and the live
+ * queries each document subscribed to. Attach it before the page opens a patch.
  */
 const watchStreams = async (page) => {
   const cdp = await page.context().newCDPSession(page);
   const streams = new Map();
+  const subscriptions = [];
   cdp.on("Network.requestWillBeSent", ({ requestId, request }) => {
-    if (new URL(request.url).pathname === "/api/runtime/stream" && !streams.has(requestId))
-      streams.set(requestId, { open: true, decoder: new TextDecoder(), text: "" });
+    const { pathname, searchParams } = new URL(request.url);
+    if (pathname === "/api/runtime/stream" && !streams.has(requestId))
+      streams.set(requestId, {
+        patchId: searchParams.get("patchId"),
+        versionId: searchParams.get("versionId"),
+        documentId: searchParams.get("documentId"),
+        open: true,
+        decoder: new TextDecoder(),
+        text: ""
+      });
+    if (pathname === "/api/runtime/subscriptions") {
+      let body;
+      try {
+        body = JSON.parse(request.postData ?? "");
+      } catch {
+        return;
+      }
+      const added = { subscribe: [body.subscription], replace: body.subscriptions }[body.type];
+      for (const subscription of added ?? [])
+        subscriptions.push({ documentId: body.documentId, ...subscription });
+    }
   });
   cdp.on("Network.dataReceived", ({ requestId, data }) => {
     const stream = streams.get(requestId);
@@ -351,17 +372,37 @@ const watchStreams = async (page) => {
       const stream = streams.get(requestId);
       if (stream !== undefined) stream.open = false;
     });
-  await cdp.send("Network.enable");
+  // The subscription requests' bodies come with their records, up to this size.
+  await cdp.send("Network.enable", { maxPostDataSize: 65_536 });
   return {
-    /** The ids of the streams still open. */
-    open: () => [...streams].filter(([, stream]) => stream.open).map(([id]) => id),
+    /** The ids of the streams still open for this patch, version and document. */
+    open: ({ patchId, versionId, documentId }) =>
+      [...streams]
+        .filter(
+          ([, stream]) =>
+            stream.open &&
+            stream.patchId === patchId &&
+            stream.versionId === versionId &&
+            stream.documentId === documentId
+        )
+        .map(([id]) => id),
     isOpen: (id) => streams.get(id)?.open === true,
     /** From now on, keeps what arrives on stream `id`. */
     listen: async (id) => {
       await cdp.send("Network.streamResourceContent", { requestId: id });
     },
-    /** The frames that arrived on stream `id` since `listen`. */
-    frames: (id) => streamFrames(streams.get(id)?.text ?? "")
+    /** The frames that arrived on stream `id` since `listen`, in order. */
+    frames: (id) => streamFrames(streams.get(id)?.text ?? ""),
+    /** The ids of document `documentId`'s live queries of the tier 2 handler `handler`. */
+    queries: (documentId, handler) =>
+      subscriptions
+        .filter(
+          (subscription) =>
+            subscription.documentId === documentId &&
+            subscription.op === "server.call" &&
+            subscription.args?.handler === handler
+        )
+        .map((subscription) => subscription.id)
   };
 };
 
@@ -959,38 +1000,73 @@ const make = async () => {
     return `init --tier 2, refresh and publish from the repo at ${tier2.path} (${handlers.length} handlers); both people opened it and its live query is ready`;
   });
 
+  // The shell sends nothing on its own once its live queries are answered: the switcher fetches at
+  // load and when opened, a stream reconciles only while the server hasn't admitted or answered
+  // its subscriptions, and reconnects only once it drops. So while the note arrives, a request
+  // that could have fetched it some other way than the open stream is the page polling or
+  // reloading, and fails the step.
   await step("live query", async () => {
     const note = "Sam's note, from the other browser";
     // The admin's page as it is before the note, by Chromium's own records: the document in its
-    // patch frame, and the streams its shell has open.
+    // patch frame, the patch, version and document the shell names it with, and the one stream
+    // the shell holds open for that document.
     const patchFrame = async () =>
       (await adminPage.locator("#patch").elementHandle())?.contentFrame();
     const frame = await patchFrame();
-    const streams = adminStreams.open();
+    const opened = await adminPage.locator("#patch").evaluate((element) => ({
+      patchId: element.dataset.patchId,
+      versionId: element.dataset.versionId,
+      documentId: element.dataset.nonce
+    }));
+    const held = adminStreams.open(opened);
     check(
-      frame !== null && frame !== undefined && streams.length > 0,
-      "the admin's patch open in its frame, with a stream its shell holds open",
-      `${frame ? "a frame" : "no frame"} and ${streams.length} open streams`
+      frame !== null &&
+        frame !== undefined &&
+        opened.patchId === tier2.patchId &&
+        held.length === 1,
+      `the admin's patch ${tier2.patchId} open in its frame, with one stream its shell holds open for that document`,
+      `${frame ? "a frame" : "no frame"} of patch ${opened.patchId} and ${held.length} open streams for its document`
     );
-    for (const id of streams) await adminStreams.listen(id);
+    const [stream] = held;
+    await adminStreams.listen(stream);
     const changes = [];
-    const requests = [];
+    const refetches = [];
     const named = (changed) =>
       changed === adminPage.mainFrame()
         ? "the page"
         : changed === frame
           ? "the patch frame"
           : "a frame";
+    /** What `request` could fetch the note with besides the open stream, or undefined. */
+    const refetch = (request) => {
+      const { pathname } = new URL(request.url());
+      let body;
+      try {
+        body = JSON.parse(request.postData() ?? "");
+      } catch {}
+      if (pathname === "/api/runtime/stream") return "a new stream";
+      if (pathname === "/api/runtime/subscriptions" && body?.type !== "unsubscribe")
+        return `a subscription ${body?.type ?? "change"}`;
+      if (pathname === "/api/runtime/call" && body?.op !== "me")
+        return `a ${[body?.op ?? "runtime", body?.args?.handler].filter(Boolean).join(" ")} call`;
+      return undefined;
+    };
     const listeners = {
       frameattached: (changed) => changes.push(`${named(changed)} attached`),
       framedetached: (changed) => changes.push(`${named(changed)} detached`),
       framenavigated: (changed) => changes.push(`${named(changed)} navigated to ${changed.url()}`),
-      request: (request) => requests.push(`${request.method()} ${request.url()}`)
+      request: (request) => {
+        const what = refetch(request);
+        if (what !== undefined)
+          refetches.push(`${request.method()} ${new URL(request.url()).pathname}: ${what}`);
+      }
     };
     for (const [event, listener] of Object.entries(listeners)) adminPage.on(event, listener);
-    const started = Date.now();
     const teammateFrame = teammatePage.frameLocator("#patch");
     await teammateFrame.getByLabel("Note").fill(note);
+    // Only frames that arrive after this count: the note's can't come before the click.
+    const before = adminStreams.frames(stream).length;
+    const started = Date.now();
     await teammateFrame.getByRole("button", { name: "Add note" }).click();
     try {
       await expect(adminPage.frameLocator("#patch").locator("#notes li")).toHaveText([note], {
@@ -1006,38 +1082,39 @@ const make = async () => {
       changes.length === 0 ? "a different frame in #patch" : changes
     );
     check(
-      requests.length === 0,
-      "the admin's page to send no request while the note arrived: no query, subscription or new stream",
-      requests
+      refetches.length === 0,
+      "the admin's page to send nothing that could fetch the note besides its open stream while it arrived: no runtime call, subscribe, replace or new stream",
+      refetches
     );
-    // Chromium can report a chunk a moment after the page has drawn it.
-    const carried = (id) =>
-      adminStreams
-        .frames(id)
-        .some(
-          (event) =>
-            event.type === "snapshot" &&
-            Array.isArray(event.result) &&
-            event.result.some((row) => row?.title === note)
-        );
-    let carrier;
-    for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(100))
-      if ((carrier = streams.find(carried)) !== undefined) break;
+    const queries = adminStreams.queries(opened.documentId, "notes.list");
     check(
-      carrier !== undefined && adminStreams.isOpen(carrier),
-      "the note in a snapshot on the stream the admin's shell had open before the click, still open",
-      streams.map(
-        (id) =>
-          `${adminStreams.isOpen(id) ? "open" : "closed"} stream: ${
-            adminStreams
-              .frames(id)
-              .map((event) => event.type)
-              .join(", ") || "nothing"
-          }`
-      )
+      queries.length > 0,
+      "the admin's page to have subscribed its document to a live query of notes.list",
+      "no such subscription"
+    );
+    const after = () => adminStreams.frames(stream).slice(before);
+    const ours = (event) => event.type === "snapshot" && queries.includes(event.id);
+    const withNote = (event) =>
+      Array.isArray(event.result) && event.result.some((row) => row?.title === note);
+    const carried = () => after().some((event) => ours(event) && withNote(event));
+    // Chromium can report a chunk a moment after the page has drawn it.
+    const deadline = Date.now() + 5_000;
+    while (!carried() && Date.now() < deadline) await sleep(100);
+    check(
+      carried() && adminStreams.isOpen(stream),
+      "the note in a snapshot of the page's notes.list query, after the click, on the stream its shell held for the document, still open",
+      `${adminStreams.isOpen(stream) ? "the open" : "the closed"} stream carried ${
+        after()
+          .map((event) =>
+            event.type === "snapshot"
+              ? `a snapshot of ${ours(event) ? "notes.list" : "another query"} ${withNote(event) ? "with" : "without"} the note`
+              : event.type
+          )
+          .join(", ") || "nothing"
+      } after the click`
     );
     tier2.notes.push(note);
-    return `${teammate.name} added "${note}"; ${ms} ms after the click it reached ${admin.name}'s open page in a snapshot on the stream its shell already held, with no request and the patch frame's document never replaced`;
+    return `${teammate.name} added "${note}"; ${ms} ms after the click it reached ${admin.name}'s open page in a snapshot of its notes.list query on the stream its shell already held for the document, with nothing that could fetch it otherwise and the patch frame's document never replaced`;
   });
 
   await step("upload", async () => {
