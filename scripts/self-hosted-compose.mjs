@@ -30,23 +30,26 @@ export const leftovers = (docker, project) =>
     .join("; ");
 
 /**
- * Takes `project` down with `down()`, a `compose down --volumes` with a timeout of its own, until
- * nothing carries its label. A `down` that fails or times out is tried again, three times in all,
- * since a call that outlived its timeout can still be making things. Throws naming what is left.
+ * Takes `project` down with `down()`, a `compose down --volumes` with a timeout of its own, until a
+ * `down` succeeds and nothing carries its label after it. A `down` that fails or times out is tried
+ * again, three times in all, even when nothing is left right after it: a call that outlived its
+ * timeout, `up`'s or `down`'s, can still be making things. Throws naming what is left.
  */
 export const takeDown = async (docker, project, down) => {
   let failure;
   let left;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt > 0) await sleep(2_000);
+    let downed = true;
     try {
       down();
     } catch (error) {
       failure = error;
+      downed = false;
     }
     try {
       left = leftovers(docker, project);
-      if (left === "") return;
+      if (left === "" && downed) return;
     } catch (error) {
       failure = error;
       left = undefined;
@@ -56,6 +59,8 @@ export const takeDown = async (docker, project, down) => {
   throw new Error(
     left === undefined
       ? `${project} couldn't be listed after three takedowns${last}`
-      : `${project} still has ${left} after three takedowns${last}`
+      : left === ""
+        ? `${project}'s takedown failed three times, though nothing carries its label now${last}`
+        : `${project} still has ${left} after three takedowns${last}`
   );
 };
