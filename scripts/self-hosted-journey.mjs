@@ -609,13 +609,15 @@ const connectAgent = async (page, documentUrl, company) => {
   const listener = createServer();
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
   const redirectUri = `http://127.0.0.1:${listener.address().port}${listed.pathname}`;
-  // Only the answer to this run's request ends the wait: one with another state, or none, is
-  // refused and waited past.
+  // Only the answer to this run's request ends the wait: one with another state, none, or a target
+  // that isn't an address at all, such as `//`, is refused and waited past.
   const answered = new Promise((resolve) =>
     listener.on("request", (request, response) => {
-      const url = new URL(request.url ?? "/", redirectUri);
-      if (url.pathname !== listed.pathname) return response.writeHead(404).end();
-      if (url.searchParams.get("state") !== state)
+      const target = request.url ?? "";
+      const url = URL.canParse(target, redirectUri) ? new URL(target, redirectUri) : undefined;
+      if (url !== undefined && url.pathname !== listed.pathname)
+        return response.writeHead(404).end();
+      if (url?.searchParams.get("state") !== state)
         return response
           .writeHead(400, { "content-type": "text/plain" })
           .end("This is not the answer to the sign-in this client started.");
