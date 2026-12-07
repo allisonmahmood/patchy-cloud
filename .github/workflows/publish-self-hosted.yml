@@ -117,11 +117,13 @@ jobs:
         with:
           node-version: ${{ env.IMAGE_NODE }}
           package-manager-cache: false
-      # Production's own history: every attempt of the 1,000 most recent Deploy runs on main, of
-      # every kind, since an attempt counts when it finished. gh lists each run's latest attempt,
-      # and a re-run's earlier ones come one by one. The script reads names and everything else in
-      # the list as untrusted text, and each commit's release from git as data, once it is on main;
-      # the attempt this run follows comes from the event, so a re-run of this run reads what
+      # Production's own history: every attempt of every Deploy run GitHub holds, of every kind,
+      # since an attempt counts when it finished. The list is read unfiltered, 100 runs a page to a
+      # page that isn't full: GitHub stops a list filtered by branch, status, event or actor at
+      # 1,000 runs. It lists each run's latest attempt, and a re-run's earlier ones come one by
+      # one. The script decides only from the whole list, and reads names and everything else in
+      # it as untrusted text, and each commit's release from git as data, once it is on main; the
+      # attempt this run follows comes from the event, so a re-run of this run reads what
       # production ran before that attempt, not since.
       - name: Find the newest release production ran before
         id: ran
@@ -134,19 +136,27 @@ jobs:
           FINISHED: ${{ github.event.workflow_run.updated_at }}
         run: |
           stop() { echo "::error::$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
-          gh run list --workflow deploy.yml --branch main --limit 1000 \
-            --json databaseId,attempt,displayTitle,status,conclusion,updatedAt,headBranch > "$RUNNER_TEMP/runs.json"
-          jq -r '.[] | select(.attempt > 1) | "\(.databaseId) \(.attempt)"' "$RUNNER_TEMP/runs.json" |
+          unread() {
+            stop "This run couldn't read the whole history of Deploy runs: $1 couldn't be fetched. It publishes nothing; re-run this run's failed jobs to read it again."
+          }
+          history=$RUNNER_TEMP/deploy-history
+          mkdir -p "$history"
+          for ((page = 1; ; page++)); do
+            gh api "repos/$GH_REPO/actions/workflows/deploy.yml/runs?per_page=100&page=$page&exclude_pull_requests=true" \
+              > "$history/page-$page.json" || unread "page $page of the list"
+            listed=$(jq '.workflow_runs | length' "$history/page-$page.json") || unread "page $page of the list"
+            ((listed == 100)) || break
+          done
+          jq -r '.workflow_runs[]? | select(.run_attempt > 1) | "\(.id) \(.run_attempt)"' "$history"/page-*.json |
             while read -r id attempts; do
               [[ "$id" =~ ^[0-9]+$ && "$attempts" =~ ^[0-9]+$ ]] ||
                 stop "The list of Deploy runs has a run id or attempt that isn't a number, so this run publishes nothing."
               for ((attempt = 1; attempt < attempts; attempt++)); do
                 gh api "repos/$GH_REPO/actions/runs/$id/attempts/$attempt?exclude_pull_requests=true" \
-                  --jq '{databaseId: .id, attempt: .run_attempt, displayTitle: .display_title, status,
-                    conclusion, updatedAt: .updated_at, headBranch: .head_branch}'
+                  > "$history/attempt-$id-$attempt.json" || unread "attempt $attempt of Deploy run $id"
               done
-            done | jq --slurp --slurpfile latest "$RUNNER_TEMP/runs.json" '$latest[0] + .' > "$RUNNER_TEMP/attempts.json"
-          node scripts/self-hosted-publish.mjs ran-before --runs "$RUNNER_TEMP/attempts.json" --run "$RUN_ID" \
+            done
+          node scripts/self-hosted-publish.mjs ran-before --history "$history" --run "$RUN_ID" \
             --attempt "$RUN_ATTEMPT" --finished "$FINISHED" --json > "$RUNNER_TEMP/ran.json" 2> "$RUNNER_TEMP/ran.err" ||
             stop "$(< "$RUNNER_TEMP/ran.err")"
           jq -r .why "$RUNNER_TEMP/ran.json" | tee -a "$GITHUB_STEP_SUMMARY"

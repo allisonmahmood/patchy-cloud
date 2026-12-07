@@ -5,16 +5,19 @@
 // First, that every `run:` block of the Publish self-hosted image workflow parses as bash: a step
 // that doesn't, such as the failure report, fails only once it runs.
 //
-// Then `ran-before`, on lists of Deploy run attempts shaped as the workflow lists them, over
-// commits of a scratch repository: the newest release production ran before the attempt a run
-// follows, for the first Deploy run after runs were named (none), a new release, rollbacks by a new
-// run and by re-running an old one, re-runs with several attempts and ones whose earlier attempts
-// failed, rotation steps on the same, an older and a newer commit, two deploys finishing close
-// together with their publish runs in either order, runs that failed, were cancelled, are running
-// or ran off main, and a publish run re-run days later. Names that don't say what a run deployed
-// are passed over and never repeated, commits not on main or carrying no release are passed over
-// once each, none that can be read is none, and a list that isn't one stops it. Then that a Deploy
-// run ruled out by what production ran reads nothing from the registry.
+// Then `ran-before`, on histories of Deploy runs paged as the workflow fetches them from GitHub,
+// over commits of a scratch repository: the newest release production ran before the attempt a
+// run follows, for the first Deploy run after runs were named (none), a new release, rollbacks by
+// a new run and by re-running an old one, re-runs with several attempts and ones whose earlier
+// attempts failed, rotation steps on the same, an older and a newer commit, two deploys finishing
+// close together with their publish runs in either order, runs that failed, were cancelled, are
+// running or ran off main, a publish run re-run days later, and 1,050 runs over 11 pages, the
+// newest release on the last. Names that don't say what a run deployed are passed over and never
+// repeated, commits not on main or carrying no release are passed over once each, and none that
+// can be read is none. A history that can't be shown whole stops it: a run started or deleted
+// while the pages were read, a run listed twice, pages short of the count, an earlier attempt not
+// fetched, a run with no id, a page that isn't JSON, and no page. Then that a Deploy run ruled out
+// by what production ran reads nothing from the registry.
 //
 // Then a sequence of runs against the registry. Each Deploy run joins a made-up history of
 // production's deploys, and its publish run asks `ran-before` from that history, then calls `plan`,
@@ -242,29 +245,61 @@ const shaOf = (n) => createHash("sha1").update(`commit ${n}`).digest("hex");
 /** A time on a made-up day, `minutes` and `seconds` after noon, as GitHub lists one. */
 const clock = (minutes, seconds = 0) =>
   new Date(Date.UTC(2027, 0, 4, 12, minutes, seconds)).toISOString().replace(".000Z", "Z");
-/** An attempt of a Deploy run as the workflow lists it: by default one that succeeded on main. */
-const listed = (databaseId, attempt, displayTitle, minutes, differs = {}) => ({
-  databaseId,
-  attempt,
-  displayTitle,
+/**
+ * An attempt of a Deploy run as GitHub's REST API gives it: by default one that succeeded on main.
+ */
+const listed = (id, run_attempt, display_title, minutes, differs = {}) => ({
+  id,
+  run_attempt,
+  display_title,
   status: "completed",
   conclusion: "success",
-  updatedAt: clock(minutes),
-  headBranch: "main",
+  updated_at: clock(minutes),
+  head_branch: "main",
   ...differs
 });
 /**
- * `ran-before`'s answer for `runs` and the attempt a run follows, `{ run, attempt, finished }` as
- * the workflow's step gets them from the event, and `runs` written as given when it is a string.
+ * A directory holding `attempts`, every attempt of every Deploy run, as the workflow's step
+ * fetches them from GitHub: each run's latest attempt in the list, newest run first, 100 to a page,
+ * each page counting the runs, and each earlier attempt on its own.
  */
-const findRanBefore = (runs, { run, attempt, finished }) => {
-  const file = path.join(scratch, `runs-${randomBytes(4).toString("hex")}.json`);
-  writeFileSync(file, typeof runs === "string" ? runs : JSON.stringify(runs));
-  return publish([
-    ...["ran-before", "--runs", file, "--run", String(run), "--attempt", String(attempt)],
+const historyOf = (attempts) => {
+  const directory = path.join(scratch, `history-${randomBytes(4).toString("hex")}`);
+  mkdirSync(directory);
+  const latest = new Map();
+  for (const attempt of attempts) {
+    const listedYet = latest.get(attempt.id);
+    if (listedYet === undefined || attempt.run_attempt > listedYet.run_attempt)
+      latest.set(attempt.id, attempt);
+  }
+  const runs = [...latest.values()].toSorted((a, b) => b.id - a.id);
+  for (let page = 1; page === 1 || (page - 1) * 100 <= runs.length; page += 1)
+    writeFileSync(
+      path.join(directory, `page-${page}.json`),
+      JSON.stringify({
+        total_count: runs.length,
+        workflow_runs: runs.slice((page - 1) * 100, page * 100)
+      })
+    );
+  for (const attempt of attempts)
+    if (attempt !== latest.get(attempt.id))
+      writeFileSync(
+        path.join(directory, `attempt-${attempt.id}-${attempt.run_attempt}.json`),
+        JSON.stringify(attempt)
+      );
+  return directory;
+};
+/**
+ * `ran-before`'s answer for `history`, a directory as `historyOf` writes one, and the attempt a run
+ * follows, `{ run, attempt, finished }` as the workflow's step gets them from the event.
+ */
+const ranBeforeIn = (history, { run, attempt, finished }) =>
+  publish([
+    ...["ran-before", "--history", history, "--run", String(run), "--attempt", String(attempt)],
     ...["--finished", finished, "--source", source, "--json"]
   ]);
-};
+/** `ran-before`'s answer for `attempts`, every attempt of every Deploy run, fetched whole. */
+const findRanBefore = (attempts, follows) => ranBeforeIn(historyOf(attempts), follows);
 
 /**
  * Every `run:` block of the publish workflow, with the line it starts on. A block is the lines
@@ -494,7 +529,7 @@ try {
         listed(1, 1, release(r50), 0),
         listed(2, 1, release(r53), 10, { conclusion: "failure" }),
         listed(3, 1, release(r53), 12, { conclusion: "cancelled" }),
-        listed(4, 1, release(r53), 14, { headBranch: "feature" }),
+        listed(4, 1, release(r53), 14, { head_branch: "feature" }),
         listed(5, 1, release(r53), 16, { status: "in_progress", conclusion: "" }),
         listed(6, 1, release(r51), 20)
       ],
@@ -518,7 +553,7 @@ try {
       title: "the attempt it follows, listed as finishing a moment before the event says",
       runs: [
         listed(1, 1, release(r50), 0),
-        { ...listed(2, 1, release(r51), 10), updatedAt: clock(9, 59) }
+        { ...listed(2, 1, release(r51), 10), updated_at: clock(9, 59) }
       ],
       follows: [2, 1, 10],
       ran: 50
@@ -572,7 +607,23 @@ try {
       ran: 50,
       says: ["1 attempt whose name doesn't say"],
       hidden
-    }))
+    })),
+    {
+      title:
+        "1,050 runs over 11 pages, the newest release first deployed by an earlier attempt on the last",
+      runs: [
+        listed(1, 1, release(r52), 0),
+        listed(2, 1, release(r53), 1),
+        listed(2, 2, release(r53), 2, { conclusion: "failure" }),
+        ...Array.from({ length: 1047 }, (_, index) =>
+          listed(index + 3, 1, release(r50), index + 3)
+        ),
+        listed(1050, 1, release(r51), 1050)
+      ],
+      follows: [1050, 1, 1050],
+      ran: 53,
+      first: `Deploy run 2 of ${r53}`
+    }
   ];
   for (const { title, runs, follows, ran, first, says = [], hidden, once } of cases) {
     const [run, attempt, minutes] = follows;
@@ -589,17 +640,97 @@ try {
       throw new Error(`${title}: ran-before didn't name ${once} exactly once: ${why}`);
     say(`ran-before, ${title}: ${why.replaceAll("\n", " ")}`);
   }
-  for (const [title, runs, refused] of [
-    ["a list that isn't a list", "{}", "isn't a list"],
+  // Each a history of 250 runs, run 5 re-run, that can't be shown whole, changed in a file as a
+  // fetch would leave it: ran-before refuses it, saying why, rather than decide.
+  const pageOf = (history, page) =>
+    JSON.parse(readFileSync(path.join(history, `page-${page}.json`), "utf8"));
+  const rewrite = (history, name, value) =>
+    writeFileSync(
+      path.join(history, name),
+      typeof value === "string" ? value : JSON.stringify(value)
+    );
+  for (const [title, change, refused] of [
     [
-      "an entry with no run id",
-      [{ attempt: 1, displayTitle: release(r50) }],
-      "no run id and attempt"
+      "a run started while the pages were read",
+      (history) => {
+        const [first, second] = [pageOf(history, 1), pageOf(history, 2)];
+        const shifted = [first.workflow_runs.at(-1), ...second.workflow_runs.slice(0, -1)];
+        rewrite(history, "page-2.json", { total_count: 251, workflow_runs: shifted });
+      },
+      "page 2 of the list counts 251 runs and page 1 counted 250, so the list changed while it was read"
     ],
-    ["a list that isn't JSON", `[{"displayTitle": "unclosed-marker`, "isn't a readable JSON list"]
+    [
+      "a run deleted while the pages were read, which drops the next page's first",
+      (history) => {
+        const [second, third] = [pageOf(history, 2), pageOf(history, 3)];
+        rewrite(history, "page-2.json", {
+          total_count: 249,
+          workflow_runs: [...second.workflow_runs.slice(1), third.workflow_runs[0]]
+        });
+        rewrite(history, "page-3.json", {
+          total_count: 249,
+          workflow_runs: third.workflow_runs.slice(1)
+        });
+      },
+      "page 2 of the list counts 249 runs and page 1 counted 250"
+    ],
+    [
+      "a run listed twice and another missing, the count unchanged",
+      (history) => {
+        const [first, second] = [pageOf(history, 1), pageOf(history, 2)];
+        const shifted = [first.workflow_runs.at(-1), ...second.workflow_runs.slice(0, -1)];
+        rewrite(history, "page-2.json", { total_count: 250, workflow_runs: shifted });
+      },
+      "Deploy run 151 is listed twice, so the list changed while it was read"
+    ],
+    [
+      "pages that stop short of the runs GitHub counts",
+      (history) => rmSync(path.join(history, "page-3.json")),
+      "the list's pages hold 200 runs, and GitHub counts 250"
+    ],
+    [
+      "an earlier attempt not fetched",
+      (history) => rmSync(path.join(history, "attempt-5-1.json")),
+      "attempt 1 of Deploy run 5 wasn't fetched"
+    ],
+    [
+      "a run with no id",
+      (history) => {
+        const { workflow_runs: runs } = pageOf(history, 1);
+        rewrite(history, "page-1.json", {
+          total_count: 250,
+          workflow_runs: [{ ...runs[0], id: undefined }, ...runs.slice(1)]
+        });
+      },
+      "run 1 of page 1 of the list has no run id and attempt"
+    ],
+    [
+      "a page that isn't JSON",
+      (history) => rewrite(history, "page-2.json", `{"workflow_runs": [{"unclosed-marker`),
+      "page 2 of the list isn't JSON"
+    ],
+    [
+      "no page fetched",
+      (history) => rmSync(path.join(history, "page-1.json")),
+      "no page of the list was fetched"
+    ]
   ]) {
-    const found = await findRanBefore(runs, { run: 9, attempt: 1, finished: clock(30) });
-    if (found.status !== 1 || !found.stderr.includes(refused) || found.stderr.includes("marker"))
+    const history = historyOf([
+      ...Array.from({ length: 250 }, (_, index) => listed(index + 1, 1, release(r50), index)),
+      listed(5, 2, release(r50), 300)
+    ]);
+    change(history);
+    const found = await ranBeforeIn(history, { run: 250, attempt: 1, finished: clock(400) });
+    if (
+      found.status !== 1 ||
+      found.stdout !== "" ||
+      !found.stderr.startsWith("This run couldn't read the whole history of Deploy runs: ") ||
+      !found.stderr.includes(refused) ||
+      !found.stderr.endsWith(
+        "It publishes nothing; re-run this run's failed jobs to read it again."
+      ) ||
+      found.stderr.includes("marker")
+    )
       throw new Error(`${title}: ran-before should refuse with "${refused}": ${found.stderr}`);
     say(`ran-before, ${title}: refused: ${found.stderr}`);
   }
@@ -668,13 +799,11 @@ try {
       again === undefined
         ? listed(history.length + 1, 1, `Deploy ${kind} ${made.commit}`, minute, differs)
         : listed(
-            again.databaseId,
+            again.id,
             Math.max(
-              ...history
-                .filter((entry) => entry.databaseId === again.databaseId)
-                .map((entry) => entry.attempt)
+              ...history.filter((entry) => entry.id === again.id).map((entry) => entry.run_attempt)
             ) + 1,
-            again.displayTitle,
+            again.display_title,
             minute,
             differs
           );
@@ -690,9 +819,9 @@ try {
     let found = { release: null, why: "" };
     if (follows !== undefined) {
       const answer = await findRanBefore(history, {
-        run: follows.databaseId,
-        attempt: follows.attempt,
-        finished: follows.updatedAt
+        run: follows.id,
+        attempt: follows.run_attempt,
+        finished: follows.updated_at
       });
       if (answer.status !== 0) throw new Error(`${title}: ran-before failed: ${answer.stderr}`);
       found = JSON.parse(answer.stdout);

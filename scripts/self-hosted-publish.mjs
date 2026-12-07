@@ -8,12 +8,12 @@
 //   repository
 //         The registry repository releases go to: the one whose `latest` is the compose file's
 //         default image, so a release goes where an install pulls from. Asks no registry.
-//   ran-before --runs FILE --run ID --attempt N --finished TIME [--source DIR] [--json]
+//   ran-before --history HISTORY --run ID --attempt N --finished TIME [--source DIR] [--json]
 //         The newest release production ran before the Deploy run attempt a run follows
-//         (`ranBefore`), or none, and why. FILE is every attempt of every Deploy run on main, as
-//         the workflow lists them; ID, N and TIME are the followed attempt's run id, attempt and
-//         finish time. DIR is a clone whose origin/main holds the commits deployed, by default
-//         this script's.
+//         (`ranBefore`), or none, and why. HISTORY is the directory the workflow fetched every
+//         Deploy run into (`historyIn`), and is refused unless it holds the whole list; ID, N and
+//         TIME are the followed attempt's run id, attempt and finish time. DIR is a clone whose
+//         origin/main holds the commits deployed, by default this script's.
 //   plan  --repository REPO --commit SHA --trigger deploy|hand [--ran-before RELEASE|none]
 //         [--source DIR] [--json]
 //         What a run for the commit may write, and why. Writes nothing. `deploy` is a Deploy run
@@ -133,10 +133,92 @@ const publishable = ({ release, published, latest }) => {
 /** A Deploy run's name, as deploy.yml writes it: the run's kind and the commit it deployed. */
 const deployName = /^Deploy (release|overlap|seal) ([0-9a-f]{40})$/;
 
+/** Why a run decides nothing from a history of Deploy runs that may be missing some. */
+const incomplete = (reason) =>
+  new Error(
+    `This run couldn't read the whole history of Deploy runs: ${reason}. It publishes nothing; re-run this run's failed jobs to read it again.`
+  );
+
+/** A file of a fetched history, parsed, or undefined when there is none. Never quotes it. */
+const historyFile = (directory, name, what) => {
+  let text;
+  try {
+    text = readFileSync(path.join(directory, name), "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return undefined;
+    throw incomplete(`${what} can't be read`);
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw incomplete(`${what} isn't JSON`);
+  }
+};
+
+/**
+ * Every attempt of every Deploy run, for `ranBefore`, from what the workflow fetched into
+ * `directory` from GitHub's REST API: the Deploy workflow's runs, unfiltered, newest first and
+ * each as its latest attempt, as the pages `page-1.json` on, and each earlier attempt of a re-run
+ * as `attempt-<run>-<attempt>.json`.
+ *
+ * It is the whole list or nothing: every page must give the same count of runs, the pages must
+ * hold exactly that many, each once, and every earlier attempt must be there. Paged by number, a
+ * run that starts while the pages are read shifts the ones after it a place later, and one deleted
+ * shifts them a place earlier, dropping one; either changes the count.
+ */
+const historyIn = (directory) => {
+  const runs = [];
+  let counted;
+  for (let page = 1; ; page += 1) {
+    const what = `page ${page} of the list`;
+    const listed = historyFile(directory, `page-${page}.json`, what);
+    if (listed === undefined) break;
+    const { total_count: total, workflow_runs: held } = listed ?? {};
+    if (!Number.isSafeInteger(total) || !Array.isArray(held))
+      throw incomplete(`${what} isn't a page of runs`);
+    counted ??= total;
+    if (total !== counted)
+      throw incomplete(
+        `${what} counts ${total} runs and page 1 counted ${counted}, so the list changed while it was read`
+      );
+    for (const [index, run] of held.entries()) {
+      if (
+        !Number.isSafeInteger(run?.id) ||
+        run.id < 1 ||
+        !Number.isSafeInteger(run.run_attempt) ||
+        run.run_attempt < 1
+      )
+        throw incomplete(`run ${index + 1} of ${what} has no run id and attempt`);
+      runs.push(run);
+    }
+  }
+  if (counted === undefined) throw incomplete("no page of the list was fetched");
+  const ids = new Set();
+  for (const { id } of runs) {
+    if (ids.has(id))
+      throw incomplete(`Deploy run ${id} is listed twice, so the list changed while it was read`);
+    ids.add(id);
+  }
+  if (runs.length !== counted)
+    throw incomplete(`the list's pages hold ${runs.length} runs, and GitHub counts ${counted}`);
+  return runs.flatMap((run) => [
+    ...Array.from({ length: run.run_attempt - 1 }, (_, index) => {
+      const what = `attempt ${index + 1} of Deploy run ${run.id}`;
+      const earlier = historyFile(directory, `attempt-${run.id}-${index + 1}.json`, what);
+      if (earlier === undefined) throw incomplete(`${what} wasn't fetched`);
+      if (earlier?.id !== run.id || earlier.run_attempt !== index + 1)
+        throw incomplete(`${what} isn't that attempt`);
+      return earlier;
+    }),
+    run
+  ]);
+};
+
 /**
  * The newest release production ran before the Deploy run attempt a Deploy-triggered run follows.
- * `runs` is every attempt of every Deploy run on main, each `{ databaseId, attempt, displayTitle,
- * status, conclusion, updatedAt, headBranch }` as `gh run list` names them, and untrusted text;
+ * `runs` is every attempt of every Deploy run, as `historyIn` reads them, each `{ id,
+ * run_attempt, display_title, status, conclusion, updated_at, head_branch }` as GitHub's REST API
+ * names them, its id and attempt checked and the rest untrusted text;
  * `trigger` is the attempt the run follows, `{ run, attempt, finished }`, `finished` in
  * milliseconds. `read(commit)` is the release a commit on main carries, `{ release }`, or why it
  * can't say, `{ reason }`; it is asked once for each commit.
@@ -153,31 +235,22 @@ const deployName = /^Deploy (release|overlap|seal) ([0-9a-f]{40})$/;
  * passed over and which attempt first deployed that release. A name is never repeated.
  */
 const ranBefore = (runs, trigger, read) => {
-  if (!Array.isArray(runs)) throw new Error("The list of Deploy runs isn't a list.");
   const counted = runs
-    .map((entry, index) => {
-      const { databaseId: id, attempt } = entry ?? {};
-      if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(attempt) || attempt < 1)
-        throw new Error(`Entry ${index} of the list of Deploy runs has no run id and attempt.`);
-      return entry;
-    })
     .filter(
       (entry) =>
-        !(entry.databaseId === trigger.run && entry.attempt === trigger.attempt) &&
+        !(entry.id === trigger.run && entry.run_attempt === trigger.attempt) &&
         entry.status === "completed" &&
         entry.conclusion === "success" &&
-        entry.headBranch === "main"
+        entry.head_branch === "main"
     )
     .map((entry) => {
-      const finished = typeof entry.updatedAt === "string" ? Date.parse(entry.updatedAt) : NaN;
+      const finished = typeof entry.updated_at === "string" ? Date.parse(entry.updated_at) : NaN;
       if (Number.isNaN(finished))
-        throw new Error(`Deploy run ${entry.databaseId} is listed with no time it finished.`);
+        throw new Error(`Deploy run ${entry.id} is listed with no time it finished.`);
       return { ...entry, finished };
     })
     .filter(({ finished }) => finished < trigger.finished)
-    .toSorted(
-      (a, b) => a.finished - b.finished || a.databaseId - b.databaseId || a.attempt - b.attempt
-    );
+    .toSorted((a, b) => a.finished - b.finished || a.id - b.id || a.run_attempt - b.run_attempt);
   if (counted.length === 0) return { why: ["No Deploy run on main succeeded before this one."] };
   const why = [];
   const releases = new Map();
@@ -185,11 +258,11 @@ const ranBefore = (runs, trigger, read) => {
   let newest;
   for (const entry of counted) {
     const which =
-      entry.attempt === 1
-        ? `Deploy run ${entry.databaseId}`
-        : `attempt ${entry.attempt} of Deploy run ${entry.databaseId}`;
+      entry.run_attempt === 1
+        ? `Deploy run ${entry.id}`
+        : `attempt ${entry.run_attempt} of Deploy run ${entry.id}`;
     const [, kind, commit] =
-      deployName.exec(typeof entry.displayTitle === "string" ? entry.displayTitle : "") ?? [];
+      deployName.exec(typeof entry.display_title === "string" ? entry.display_title : "") ?? [];
     if (kind === undefined) {
       unnamed += 1;
       continue;
@@ -473,16 +546,9 @@ const releaseOnMain = (source) => (commit) => {
   }
 };
 
-const findRanBefore = ({ runs, run: id, attempt, finished, source, json }) => {
-  let listed;
-  try {
-    listed = JSON.parse(readFileSync(runs, "utf8"));
-  } catch (error) {
-    // Not the parser's message, which quotes what it read.
-    throw new Error(`${runs} isn't a readable JSON list of Deploy runs.`, { cause: error });
-  }
+const findRanBefore = ({ history, run: id, attempt, finished, source, json }) => {
   const found = ranBefore(
-    listed,
+    historyIn(history),
     { run: Number(id), attempt: Number(attempt), finished: Date.parse(finished) },
     releaseOnMain(source)
   );
@@ -536,7 +602,7 @@ const push = ({ repository, commit, release, tags, image }) => {
 
 const needs = {
   repository: [],
-  "ran-before": ["runs", "run", "attempt", "finished"],
+  "ran-before": ["history", "run", "attempt", "finished"],
   plan: ["repository", "commit", "trigger"],
   push: ["repository", "commit", "release", "tags", "image"]
 };
@@ -546,7 +612,7 @@ try {
     allowPositionals: true,
     options: {
       repository: { type: "string" },
-      runs: { type: "string" },
+      history: { type: "string" },
       run: { type: "string" },
       attempt: { type: "string" },
       finished: { type: "string" },
