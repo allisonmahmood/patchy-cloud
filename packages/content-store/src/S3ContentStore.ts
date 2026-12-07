@@ -19,7 +19,7 @@ import * as ContentStore from "./ContentStore.js";
 /** Selecting a bucket selects S3; every other setting is then required at startup. */
 export const bucket = Config.NonEmptyString("PATCHY_S3_BUCKET");
 
-/** All five settings; a production host checks them before acquiring Postgres. */
+/** All five settings; a deployment that requires object storage checks them before Postgres. */
 export const config = Config.all({
   name: bucket,
   endpoint: Config.URL("PATCHY_S3_ENDPOINT"),

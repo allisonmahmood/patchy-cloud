@@ -1,5 +1,5 @@
 import { handlerKinds, type GuestProtocol, type Manifest } from "@patchy/api";
-import { Cryptography } from "@patchy/core";
+import { Cryptography, Deployment } from "@patchy/core";
 import * as Local from "@patchy/execution/local";
 import { MutationTransaction, QuerySnapshot } from "@patchy/primitives";
 import {
@@ -72,12 +72,12 @@ export const make = Effect.fn("DevExecution.make")(function* (
     Effect.provideContext(invocationContext),
     Effect.provideService(CallbackGateway.CallbackGateway, gateway)
   );
+  // A builder's machine runs their own patch code, as development's deployment allows.
   const executor = yield* Local.make({
     companyId: version.companyId,
     callbackUrls: [listener.url],
-    environment: "development",
     ...(options.workerdFrom === undefined ? {} : { workerdFrom: options.workerdFrom })
-  });
+  }).pipe(Effect.provide(Deployment.layerDevelopment));
   const bundles = new WeakMap<typeof Manifest.Type, GuestProtocol.Bundle>();
   const invocation = yield* Invocation.makeDev({
     callbackUrl: listener.url,

@@ -47,6 +47,7 @@ import * as ServerBundles from "./ServerBundles.js";
 import * as StreamLimits from "./StreamLimits.js";
 import * as Subscriptions from "./Subscriptions.js";
 import * as Wakes from "./Wakes.js";
+import { Deployment } from "@patchy/core";
 
 const row = Schema.decodeUnknownEffect(TableRow);
 const decodeFrame = Schema.decodeUnknownSync(RuntimeStreamFrame);
@@ -208,9 +209,8 @@ it.live(
       };
       const executor = yield* Local.make({
         companyId: binding.companyId,
-        callbackUrls: [listener.url],
-        environment: "test"
-      }).pipe(Effect.provide(WideEvents.layerNoop));
+        callbackUrls: [listener.url]
+      }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
       const invocations = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
         Effect.provideService(Executor.Executor, executor),
         Effect.provideService(ServerBundles.ServerBundles, { load: () => Effect.succeed(bundle) })
@@ -425,9 +425,8 @@ const sharedReaders = Effect.fnUntraced(function* (prefix: string) {
   );
   const executor = yield* Local.make({
     companyId: company,
-    callbackUrls: [listener.url],
-    environment: "test"
-  }).pipe(Effect.provide(WideEvents.layerNoop));
+    callbackUrls: [listener.url]
+  }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
   const authority = {
     hold: undefined as Deferred.Deferred<void> | undefined,
     reached: yield* Queue.unbounded<void>()

@@ -48,6 +48,7 @@ import {
   publish,
   type Person
 } from "./test/door.js";
+import { Deployment } from "@patchy/core";
 
 const warehouse = { kind: "postgres" as const, id: "con_door_warehouse", handle: "warehouse" };
 
@@ -249,9 +250,8 @@ it.layer(services, { excludeTestServices: true, timeout: 90_000 })(
           };
           const executor = yield* Local.make({
             companyId: acme.id,
-            callbackUrls: [listener.url],
-            environment: "test"
-          }).pipe(Effect.provide(WideEvents.layerNoop));
+            callbackUrls: [listener.url]
+          }).pipe(Effect.provide([WideEvents.layerNoop, Deployment.layerDevelopment]));
           yield* executor.bind(bundle);
           const invocation = yield* Invocation.make({ callbackUrl: listener.url }).pipe(
             Effect.provideService(Executor.Executor, executor),

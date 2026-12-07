@@ -34,7 +34,7 @@ import * as LocalTaskStore from "./localTaskStore.js";
 import * as TaskProvider from "./TaskProvider.js";
 import * as ActiveMembersTest from "./test/activeMembers.js";
 import * as MemoryTasks from "./test/memoryTasks.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const callbackUrl = "http://127.0.0.1:32127/callback";
 const source = `let count = 0; export default { async fetch(request) {
@@ -48,7 +48,9 @@ const services = Layer.merge(OperatingLimits.layer, ActiveMembersTest.layer).pip
   Layer.provideMerge(Testing.layer()),
   Layer.merge(WideEvents.layerNoop),
   Layer.merge(FetchHttpClient.layer),
-  Layer.provideMerge(Layer.merge(NodeCrypto.layer, NodeCryptography.layer))
+  Layer.provideMerge(
+    Layer.mergeAll(NodeCrypto.layer, NodeCryptography.layer, Deployment.layerDevelopment)
+  )
 );
 const setup = Effect.fn("FleetTest.setup")(function* (
   name: string,

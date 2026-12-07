@@ -26,7 +26,7 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as SqlClient from "effect/sql/SqlClient";
 import { answer, publish, send, server } from "./test/server.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const origin = "https://patchy.example";
 const fixtures = [
@@ -80,7 +80,10 @@ const manifest: typeof Manifest.Type = {
   }
 };
 
-const testServer = (env: Record<string, string> = {}) =>
+const testServer = (
+  env: Record<string, string> = {},
+  deployment: Layer.Layer<Deployment.Deployment> = Deployment.layerDevelopment
+) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -110,7 +113,14 @@ const testServer = (env: Record<string, string> = {}) =>
           EXECUTION_CALLBACK_URLS: JSON.stringify(resource.callbackUrls)
         };
       }
-      return server({ ...env, ...fleetConfig, PATCHY_STORAGE_DIR: directory }).pipe(
+      return server(
+        { ...env, ...fleetConfig, PATCHY_STORAGE_DIR: directory },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        deployment
+      ).pipe(
         Layer.provideMerge(
           FilesystemContentStore.layer.pipe(
             Layer.provide(
@@ -121,7 +131,8 @@ const testServer = (env: Record<string, string> = {}) =>
       );
     })
   ).pipe(
-    Layer.provide([FetchHttpClient.layer, NodeFileSystem.layer]),
+    // The local fleet's resource cleans up its tasks as development, which owns them.
+    Layer.provide([FetchHttpClient.layer, NodeFileSystem.layer, Deployment.layerDevelopment]),
     Layer.provideMerge(NodeCryptography.layer)
   );
 
@@ -263,136 +274,131 @@ const call = (
     )
   );
 
-it.layer(testServer({ NODE_ENV: "development" }), { excludeTestServices: true })(
-  "the existing dev cloud server",
-  (it) => {
-    it.effect(
-      "executes queries and nested actions on company-isolated workerd with callbacks",
-      () =>
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`INSERT INTO companies (id, handle, name)
+it.layer(testServer(), { excludeTestServices: true })("the existing dev cloud server", (it) => {
+  it.effect(
+    "executes queries and nested actions on company-isolated workerd with callbacks",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`INSERT INTO companies (id, handle, name)
         VALUES (${fixtures[1].companyId}, 'execution-other', 'Other execution company')`;
-          yield* sql`INSERT INTO users (id, clerk_user_id, company_id, email, name, role)
+        yield* sql`INSERT INTO users (id, clerk_user_id, company_id, email, name, role)
         VALUES (${fixtures[1].userId}, ${fixtures[1].clerkUserId}, ${fixtures[1].companyId},
           ${fixtures[1].email}, 'Other viewer', 'member')`;
-          for (const fixture of fixtures) {
-            yield* retain(fixture);
-            assert.deepStrictEqual(yield* answer(yield* call(fixture, "demo.read")), {
-              status: 200,
-              body: {
-                ok: true,
-                value: { answer: 40, viewer: fixture.userId, company: fixture.companyId }
-              }
-            });
-            assert.deepStrictEqual(yield* answer(yield* call(fixture, "demo.nested")), {
-              status: 200,
-              body: {
-                ok: true,
-                value: {
-                  answer: 42,
-                  viewer: fixture.userId,
-                  company: fixture.companyId,
-                  via: "action"
-                }
-              }
-            });
-          }
-          const matrix = yield* answer(yield* call(fixtures[0], "demo.callbackMatrix"));
-          assert.strictEqual(matrix.status, 200);
-          const body = matrix.body as {
-            readonly ok: boolean;
-            readonly value: {
-              readonly replies: Readonly<
-                Record<string, { readonly code: string; readonly error: string }>
-              >;
-              readonly githubLimit: unknown;
-            };
-          };
-          assert.isTrue(body.ok);
-          for (const op of integrationOps) {
-            if (writes.has(op)) {
-              assert.deepStrictEqual(body.value.replies[op], {
-                code: "access_denied",
-                error:
-                  "This action only reads, so it can't change anything. The patch's builder can make it a write action."
-              });
-            } else {
-              assert.strictEqual(body.value.replies[op]?.code, "invalid_request", op);
-              assert.notInclude(body.value.replies[op]!.error, "Unknown callback operation", op);
+        for (const fixture of fixtures) {
+          yield* retain(fixture);
+          assert.deepStrictEqual(yield* answer(yield* call(fixture, "demo.read")), {
+            status: 200,
+            body: {
+              ok: true,
+              value: { answer: 40, viewer: fixture.userId, company: fixture.companyId }
             }
-          }
-          assert.deepStrictEqual(body.value.githubLimit, {
-            code: "too_large",
-            limitId: githubLimit.limitId,
-            value: githubLimit.value
           });
-          const denied = yield* call(fixtures[0], "demo.read", fixtures[1]);
-          assert.strictEqual(denied.status, 403);
-          const tree = yield* sql<{ company_id: string; handler: string; outcome: string }>`
+          assert.deepStrictEqual(yield* answer(yield* call(fixture, "demo.nested")), {
+            status: 200,
+            body: {
+              ok: true,
+              value: {
+                answer: 42,
+                viewer: fixture.userId,
+                company: fixture.companyId,
+                via: "action"
+              }
+            }
+          });
+        }
+        const matrix = yield* answer(yield* call(fixtures[0], "demo.callbackMatrix"));
+        assert.strictEqual(matrix.status, 200);
+        const body = matrix.body as {
+          readonly ok: boolean;
+          readonly value: {
+            readonly replies: Readonly<
+              Record<string, { readonly code: string; readonly error: string }>
+            >;
+            readonly githubLimit: unknown;
+          };
+        };
+        assert.isTrue(body.ok);
+        for (const op of integrationOps) {
+          if (writes.has(op)) {
+            assert.deepStrictEqual(body.value.replies[op], {
+              code: "access_denied",
+              error:
+                "This action only reads, so it can't change anything. The patch's builder can make it a write action."
+            });
+          } else {
+            assert.strictEqual(body.value.replies[op]?.code, "invalid_request", op);
+            assert.notInclude(body.value.replies[op]!.error, "Unknown callback operation", op);
+          }
+        }
+        assert.deepStrictEqual(body.value.githubLimit, {
+          code: "too_large",
+          limitId: githubLimit.limitId,
+          value: githubLimit.value
+        });
+        const denied = yield* call(fixtures[0], "demo.read", fixtures[1]);
+        assert.strictEqual(denied.status, 403);
+        const tree = yield* sql<{ company_id: string; handler: string; outcome: string }>`
         SELECT child.company_id, child.handler, child.outcome
         FROM runtime_invocations child JOIN runtime_invocations parent ON child.parent_id = parent.id
         WHERE parent.handler = 'demo.nested' ORDER BY child.company_id`;
-          assert.deepStrictEqual(
-            tree,
-            fixtures.map((fixture) => ({
-              company_id: fixture.companyId,
-              handler: "demo.read",
-              outcome: "success"
-            }))
-          );
-          assert.deepStrictEqual(yield* sql`SELECT company_id FROM company_databases`, []);
-        }),
-      30_000
-    );
+        assert.deepStrictEqual(
+          tree,
+          fixtures.map((fixture) => ({
+            company_id: fixture.companyId,
+            handler: "demo.read",
+            outcome: "success"
+          }))
+        );
+        assert.deepStrictEqual(yield* sql`SELECT company_id FROM company_databases`, []);
+      }),
+    30_000
+  );
 
-    it.effect(
-      "commits a callback-free mutation once per key and admits an action's nested mutation",
-      () =>
-        Effect.gen(function* () {
-          const source = yield* serverSource;
-          const response = yield* publish(DEV_SEED.token, {
-            html: "<!doctype html><html><body><h1>Mutation</h1></body></html>",
-            server: source,
-            manifest
-          });
-          assert.strictEqual(response.status, 201);
-          const published = (yield* response.json) as { patchId: string; versionId: string };
-          const fixture = { ...fixtures[0], ...published };
-          const mutationKey = `${Date.now()}-${randomBytes(16).toString("base64url")}`;
-          const committed = yield* answer(
-            yield* call(fixture, "demo.commit", fixture, mutationKey)
-          );
-          assert.strictEqual(committed.status, 200);
-          assert.deepInclude(committed.body, { ok: true });
-          assert.deepStrictEqual(
-            yield* answer(yield* call(fixture, "demo.commit", fixture, mutationKey)),
-            committed
-          );
-          const nested = yield* answer(yield* call(fixture, "demo.nestedMutation"));
-          assert.strictEqual(nested.status, 200);
-          assert.deepInclude(nested.body, { ok: true });
-          const sql = yield* SqlClient.SqlClient;
-          const tree = yield* sql<{
-            handler: string;
-            outcome: string;
-            child_ms: number;
-            parent_ms: number;
-          }>`
+  it.effect(
+    "commits a callback-free mutation once per key and admits an action's nested mutation",
+    () =>
+      Effect.gen(function* () {
+        const source = yield* serverSource;
+        const response = yield* publish(DEV_SEED.token, {
+          html: "<!doctype html><html><body><h1>Mutation</h1></body></html>",
+          server: source,
+          manifest
+        });
+        assert.strictEqual(response.status, 201);
+        const published = (yield* response.json) as { patchId: string; versionId: string };
+        const fixture = { ...fixtures[0], ...published };
+        const mutationKey = `${Date.now()}-${randomBytes(16).toString("base64url")}`;
+        const committed = yield* answer(yield* call(fixture, "demo.commit", fixture, mutationKey));
+        assert.strictEqual(committed.status, 200);
+        assert.deepInclude(committed.body, { ok: true });
+        assert.deepStrictEqual(
+          yield* answer(yield* call(fixture, "demo.commit", fixture, mutationKey)),
+          committed
+        );
+        const nested = yield* answer(yield* call(fixture, "demo.nestedMutation"));
+        assert.strictEqual(nested.status, 200);
+        assert.deepInclude(nested.body, { ok: true });
+        const sql = yield* SqlClient.SqlClient;
+        const tree = yield* sql<{
+          handler: string;
+          outcome: string;
+          child_ms: number;
+          parent_ms: number;
+        }>`
           SELECT child.handler, child.outcome, child.db_ms AS child_ms, parent.db_ms AS parent_ms
           FROM runtime_invocations child JOIN runtime_invocations parent ON child.parent_id = parent.id
           WHERE parent.handler = 'demo.nestedMutation'`;
-          assert.strictEqual(tree.length, 1);
-          assert.strictEqual(tree[0]!.handler, "demo.commit");
-          assert.strictEqual(tree[0]!.outcome, "success");
-          assert.isAtLeast(tree[0]!.parent_ms, tree[0]!.child_ms);
-        }),
-      30_000
-    );
-  }
-);
+        assert.strictEqual(tree.length, 1);
+        assert.strictEqual(tree[0]!.handler, "demo.commit");
+        assert.strictEqual(tree[0]!.outcome, "success");
+        assert.isAtLeast(tree[0]!.parent_ms, tree[0]!.child_ms);
+      }),
+    30_000
+  );
+});
 
-it.layer(testServer({ NODE_ENV: "test", EXECUTION_PROVIDER: "local-fleet" }), {
+it.layer(testServer({ EXECUTION_PROVIDER: "local-fleet" }), {
   excludeTestServices: true
 })("fleet-backed cloud server", (it) => {
   it.effect(
@@ -445,7 +451,7 @@ it.layer(testServer({ NODE_ENV: "test", EXECUTION_PROVIDER: "local-fleet" }), {
   );
 });
 
-it.layer(testServer({ NODE_ENV: "production" }))("production tier 2 admission", (it) => {
+it.layer(testServer({}, Deployment.layerPatchyCloud))("Patchy Cloud tier 2 admission", (it) => {
   it.effect("refuses publication and never runs a retained bundle on the local executor", () =>
     Effect.gen(function* () {
       const source = yield* serverSource;

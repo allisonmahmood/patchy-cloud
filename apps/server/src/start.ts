@@ -1,11 +1,19 @@
 /**
- * The production entrypoint, which every host runs: the server as `launch.ts` starts it, with
- * production's mail network, which reaches public addresses only, and each model provider at its
- * own address, Bedrock's in the region its admin chose.
- * The dev runner has its own entrypoint for its loopback mailboxes and fake model provider; this
- * one never includes them.
+ * Patchy Cloud's entrypoint, which every one of its hosts runs: the server as `launch.ts` starts
+ * it, as Patchy Cloud's deployment, with Clerk signing people in, production's mail network,
+ * which reaches public addresses only, and each model provider at its own address, Bedrock's in
+ * the region its admin chose.
+ * Development has its own entrypoints, `development.ts` and the dev runner's, for running patch
+ * code on the machine, dev personas, and the dev runner's loopback mailboxes and fake model
+ * provider; this one never includes them.
  */
+import { Deployment } from "@patchy/core";
 import { ImapNetwork, ModelsSource } from "@patchy/integrations";
-import { launch } from "./launch.js";
+import { clerk, launch } from "./launch.js";
 
-launch(ImapNetwork.layer, ModelsSource.layer);
+launch({
+  deployment: Deployment.layerPatchyCloud,
+  signIn: clerk,
+  mail: ImapNetwork.layer,
+  models: ModelsSource.layer
+});

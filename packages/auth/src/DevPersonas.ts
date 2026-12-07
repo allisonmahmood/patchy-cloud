@@ -14,6 +14,7 @@ import { Users } from "@patchy/companies";
 import {
   button,
   Cryptography,
+  Deployment,
   escapeAttribute,
   field,
   input,
@@ -27,10 +28,11 @@ import { doorResponse, returnPath, withCookies } from "./page.js";
 /**
  * Dev personas: anyone signs in as any email, no Clerk. The dev runner's
  * environments (`pnpm dev up`) turn this on by setting
- * `PATCHY_DEV_PERSONAS_SECRET`. It refuses to start unless `NODE_ENV` is
- * development or test and the public origin is loopback, and the server then
- * listens on loopback only, so neither a stray secret nor a LAN neighbour can
- * sign in. `/dev/sign-in?as=<email>&return=<path>` signs in, unless the
+ * `PATCHY_DEV_PERSONAS_SECRET`. It refuses to start unless the deployment
+ * allows personas, as only development's does, and the public origin is
+ * loopback, and the server then listens on loopback only, so neither a stray
+ * secret nor a LAN neighbour can sign in.
+ * `/dev/sign-in?as=<email>&return=<path>` signs in, unless the
  * browser says another site sent it there; `/dev/sign-in` lists the active
  * people to pick from. With `PATCHY_DEV_PERSONAS_KEY` set, as on an instance
  * `pnpm dev eval` grades, the door opens only with `key=<it>`: the builders
@@ -40,10 +42,10 @@ import { doorResponse, returnPath, withCookies } from "./page.js";
 
 export class DevPersonasOutsideDevelopment extends Schema.TaggedError<DevPersonasOutsideDevelopment>()(
   "DevPersonasOutsideDevelopment",
-  { environment: Schema.String }
+  {}
 ) {
   override get message() {
-    return `Dev personas run only with NODE_ENV=development or test, not ${this.environment}.`;
+    return "Dev personas run only in development.";
   }
 }
 
@@ -61,13 +63,11 @@ export const enabled = Config.option(Config.Redacted("PATCHY_DEV_PERSONAS_SECRET
   Config.map(Option.isSome)
 );
 
-/** No default for NODE_ENV: personas need an explicit development or test process. */
-export const config = Config.all({
+const config = Config.all({
   secret: Config.Redacted("PATCHY_DEV_PERSONAS_SECRET"),
   /** When set, `/dev/sign-in` answers only requests carrying it as `key`. */
   key: Config.option(Config.Redacted("PATCHY_DEV_PERSONAS_KEY")),
-  publicUrl: Session.publicUrlConfig,
-  environment: Config.String("NODE_ENV")
+  publicUrl: Session.publicUrlConfig
 });
 
 export const COOKIE = "patchy_dev_person";
@@ -79,9 +79,9 @@ const encodeClaims = Schema.encodeSync(Claims);
 
 /** Settings checked once, plus the cookie codec both the Session and the route use. */
 const persona = Effect.gen(function* () {
-  const { secret, key, publicUrl, environment } = yield* config;
-  if (environment !== "development" && environment !== "test")
-    return yield* new DevPersonasOutsideDevelopment({ environment });
+  const { secret, key, publicUrl } = yield* config;
+  if (!(yield* Deployment.Deployment).allowsDevPersonas)
+    return yield* new DevPersonasOutsideDevelopment();
   if (!Session.isLoopback(publicUrl))
     return yield* new DevPersonasOnPublicOrigin({ origin: publicUrl.origin });
   const cryptography = yield* Cryptography.Cryptography;

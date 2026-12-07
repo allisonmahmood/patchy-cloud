@@ -21,7 +21,7 @@
   },
   "scripts": {
     "build": "effect-tsgo tsc -p tsconfig.json",
-    "dev": "tsx --conditions=development watch src/start.ts",
+    "dev": "tsx --conditions=development watch src/development.ts",
     "start": "bun dist/start.js",
     "exec": "bun dist/exec.js",
     "fleet": "bun dist/fleet.js",

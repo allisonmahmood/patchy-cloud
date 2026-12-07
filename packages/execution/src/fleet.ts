@@ -83,7 +83,6 @@ export interface Options {
   readonly replicaId: string;
   readonly deploymentRevision: string;
   readonly automaticHousekeeping?: boolean;
-  readonly dev?: boolean;
 }
 const isExecutionReason = Schema.is(Executor.ExecutionError.fields.reason);
 const isLifecycleError = Schema.is(ExecutionLifecycle.LifecycleError);
@@ -1053,7 +1052,7 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
       const paused = yield* store
         .pausedUntil(companyId, patchId)
         .pipe(Effect.mapError(lifecycleFailure));
-      if (!options.dev && paused > now) {
+      if (paused > now) {
         const threshold = yield* limits
           .get({ companyId, limitId: "execution.breaker.kills" })
           .pipe(Effect.mapError(lifecycleFailure));
@@ -1115,7 +1114,7 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
     touch: Effect.fn("Fleet.touch")(
       function* (version) {
         const now = yield* Clock.currentTimeMillis;
-        if (!options.dev && (yield* store.pausedUntil(version.companyId, version.patchId)) > now)
+        if ((yield* store.pausedUntil(version.companyId, version.patchId)) > now)
           return { outcome: "paused" as const };
         const binding = (yield* store.findCompany(version.companyId))[0];
         if (binding?.state !== "active") return { outcome: "unbound" as const };

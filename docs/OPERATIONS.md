@@ -6,6 +6,30 @@ deploy. The local loop is in [Development](DEVELOPMENT.md). Production has run a
 `https://cloud.patchyhq.com` since its first release on 2026-10-05
 ([#416](https://github.com/allisonmahmood/patchy-cloud/issues/416)).
 
+## Deployments
+
+The server learns what it is from the entrypoint that starts it, never from
+`NODE_ENV`. Each entrypoint provides a `Deployment` (`packages/core/src/Deployment.ts`)
+and chooses who signs people in; each place that differs asks the deployment what
+it needs, not which deployment it is:
+
+| Question                                                                               | Patchy Cloud (`start.ts`)                          | Development                                       |
+| -------------------------------------------------------------------------------------- | -------------------------------------------------- | ------------------------------------------------- |
+| May the public origin be plain HTTP?                                                   | No, refused before Postgres                        | Yes                                               |
+| Must patch bytes go to [Neon Object Storage](#neon-object-storage)?                    | Yes, refused before Postgres without it            | No; without it they stay in `PATCHY_STORAGE_DIR`  |
+| May patch code run on the server's own machine (the in-process executor, local tasks)? | No; tier 2 runs only with `EXECUTION_PROVIDER=ecs` | Yes                                               |
+| May dev personas sign people in?                                                       | No                                                 | Yes, on a loopback origin                         |
+| Who signs people in                                                                    | Clerk                                              | Dev personas when their secret is set, else Clerk |
+
+Every Patchy Cloud host, production, staging and the tier 2 spike, runs `start.ts`;
+`PATCHY_ENVIRONMENT` tells them apart for Clerk's keys alone. Development is
+provided by `apps/server/src/development.ts`, the production build run as
+development, which `pnpm --filter @patchy/server dev`, the browser tiers, the packed
+CLI e2e, the server-image smoke and the rollback rehearsal start; by the dev runner's
+own entrypoint, with its loopback mailboxes and fake model provider; and by the test
+layers. The image and the task definition still set `NODE_ENV=production`, which
+Patchy's own code doesn't read.
+
 ## Running the server by hand
 
 Unlike `pnpm dev`, a hand-started server reads the environment you give it, not
@@ -33,13 +57,16 @@ token. It never believes a forwarded host, so the load balancer preserves the
 Preserved, two `Host` fields reach the door too, which refuses them. A proxy put
 in front of the server must pass `Host` through the same way.
 
-Before it touches Postgres, a `NODE_ENV=production` host also refuses a
-`PATCHY_PUBLIC_BASE_URL` that is not HTTPS and a missing or incomplete
-[Neon Object Storage](#neon-object-storage) configuration, since a container's
-disk is gone on the next deploy. `PATCHY_ENVIRONMENT` names the deployment, such
-as `production` or `staging`; with `PATCHY_ENVIRONMENT=production` the host also
-refuses Clerk's `pk_test_`/`sk_test_` keys. Staging and the tier 2 spike keep
-development or fake keys.
+That command starts the development entrypoint. Before it touches Postgres,
+Patchy Cloud's entrypoint also refuses a `PATCHY_PUBLIC_BASE_URL` that is not
+HTTPS and a missing or incomplete [Neon Object Storage](#neon-object-storage)
+configuration, since a container's disk is gone on the next deploy
+([Deployments](#deployments)). `PATCHY_ENVIRONMENT` labels a Patchy Cloud host's
+environment, such as `production` or `staging`. It chooses no deployment: both
+run Patchy Cloud's. It is read for Clerk's keys alone: with
+`PATCHY_ENVIRONMENT=production` the host also refuses Clerk's
+`pk_test_`/`sk_test_` keys. Staging and the tier 2 spike keep development or
+fake keys.
 
 `GET /healthz` always answers `{ "ok": true }`: it is the load balancer's and
 ECS's check, so a database blip does not make ECS replace every host.
@@ -1061,8 +1088,8 @@ S3-compatible API. Otherwise it stores bytes under `PATCHY_STORAGE_DIR` on the
 local filesystem. Local development and offline tests keep the filesystem
 layer; the worktree runner does not forward ambient storage settings.
 
-Configure all five dedicated settings for a server deployment; a
-`NODE_ENV=production` host refuses to start without them. The
+Configure all five dedicated settings for a server deployment; Patchy Cloud's
+entrypoint refuses to start without them. The
 [live contract suite](#the-live-content-store-suite) uses the spike names listed above.
 
 | Setting                       | Value                                                     |
@@ -1230,9 +1257,10 @@ no database and reports interrupted attempt identities without classifying commi
 
 ### Exercising the fleet offline
 
-An isolated host can opt into `EXECUTION_PROVIDER=local-fleet` with `NODE_ENV=test`
-or `development`. The default dev executor remains no-pool; production refuses
-the local task provider. Do not use a daily-driver instance for fleet checks.
+An isolated host started as development can opt into
+`EXECUTION_PROVIDER=local-fleet`. The default dev executor remains no-pool; Patchy
+Cloud's entrypoint refuses the local task provider. Do not use a daily-driver
+instance for fleet checks.
 
 This path runs the same controller as the ECS provider, over the
 platform database. Local hosts on one Linux machine share a durable task directory;
@@ -2022,7 +2050,8 @@ binary differs from the lockfile's, the one CI tests on.
 `.github/workflows/server-image.yml` builds it twice and compares the archives,
 then runs it with `scripts/server-image-smoke.mjs`.
 The default command is `bun dist/start.js`, as user `bun` (uid 1000); exec tasks
-override it with `bun dist/exec.js`. Only the supervisor runs as root, retaining the
+override it with `bun dist/exec.js`. The smoke's hosts run `bun dist/development.js`,
+since Patchy Cloud's entrypoint refuses their local tasks and plain-HTTP origin. Only the supervisor runs as root, retaining the
 capabilities needed to chown temporary files, switch child uid/gid, sample and
 kill children. Workerd children have distinct unprivileged uids and empty
 environments. The execution package's build bundles their loader worker into

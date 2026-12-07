@@ -18,7 +18,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as Store from "./localTaskStore.js";
 import * as TaskProvider from "./TaskProvider.js";
-import { Cryptography } from "@patchy/core";
+import { Cryptography, Deployment } from "@patchy/core";
 
 const decodeBind = Schema.decodeUnknownEffect(Management.BindReply);
 const decodeInvoke = Schema.decodeUnknownEffect(GuestProtocol.InvokeReply);
@@ -73,11 +73,14 @@ const filesystem = <A>(
     })
   );
 
-/** Independently constructed clients share files and detached owners, never host-owned processes. */
+/**
+ * Independently constructed clients share files and detached owners, never host-owned processes.
+ * Its tasks run patch code on this machine, so it refuses a deployment that allows no local
+ * execution.
+ */
 export const make = Effect.fn("LocalTaskProvider.make")(function* (options: Options) {
   const cryptography = yield* Cryptography.Cryptography;
-  const environment = yield* Config.String("NODE_ENV").pipe(Config.withDefault("development"));
-  if (environment === "production")
+  if (!(yield* Deployment.Deployment).allowsLocalExecution)
     return yield* new TaskProvider.TaskProviderError({
       operation: "start",
       reason: "production_refused"

@@ -1,6 +1,6 @@
 import * as WideEvents from "@patchy/analytics/wide-events";
+import { Deployment } from "@patchy/core";
 import * as Executor from "@patchy/runtime/executor";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -11,7 +11,6 @@ import * as WorkerHttp from "./workerHttp.js";
 
 export interface Options extends Omit<Supervisor.Options, "residencyAccounting"> {
   readonly companyId: string;
-  readonly environment?: "development" | "test" | "production";
 }
 
 const isExecutionReason = Schema.is(Executor.ExecutionError.fields.reason);
@@ -26,12 +25,12 @@ const executionError = (cause: Supervisor.SupervisorError) =>
 
 /**
  * No pool and no replay. Hosts rebind after a killed or evicted generation. With no fleet to
- * collect them, it emits each ended process's wide event itself, within a second.
+ * collect them, it emits each ended process's wide event itself, within a second. It runs patch
+ * code in this process's children, so it refuses a deployment that allows no local execution.
  */
 export const make = Effect.fn("LocalExecutor.make")(
   function* (options: Options) {
-    const environment = yield* Config.String("NODE_ENV").pipe(Config.withDefault("development"));
-    if (environment === "production" || options.environment === "production")
+    if (!(yield* Deployment.Deployment).allowsLocalExecution)
       return yield* new Executor.ExecutionError({
         operation: "bind",
         reason: "production_refused"
