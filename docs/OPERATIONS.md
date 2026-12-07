@@ -2985,13 +2985,22 @@ reports at `/api/release` and which names its newest What's new release
   published one, so it stays the newest. The first publish creates it.
 - The first publish is started by hand. Until then a Deploy run writes nothing, so a rollback can't
   be the first.
-- A Deploy run writes nothing for a release older than the newest published one, which covers a
-  rollback, and nothing for a release already published and pointed at, which covers a deploy with
-  no new release. The registry can't tell a rollback from a release whose publish was missed, so
-  that one is published by hand.
+- A Deploy run publishes the release of the commit it deployed when that release is newer than
+  every published one. Otherwise it writes nothing, unless its release is the newest published one
+  and `latest` lags behind it, which it moves. So it writes nothing for a rollback to an older
+  release, nor for a deploy with no new release. The registry can't tell a rollback from a release
+  whose publish was missed, so that one is published by hand.
+- A run started by hand writes its commit's release number if it is missing, and moves `latest`
+  only forward.
+
+Nothing records which deploys happened, so two consequences of these rules stand:
+
+- If the publishes of two releases in a row failed and were left, a rollback to the earlier of them
+  publishes it and moves `latest` forward to it. That is a release production ran and is running,
+  newer than anything published; `latest` still never moves backward.
 - A release whose own publish failed is published by the next Deploy run that still carries it,
-  built from that later commit, unless a newer release was published meanwhile. A run started by
-  hand writes its commit's release number if it is missing, and moves `latest` only forward.
+  built from that later commit, so that image reports the later commit, in its
+  `org.opencontainers.image.revision` label and in `/healthz/deep`.
 
 | The run                                                               | Writes                                         | Says, for example                                                                                                                                                                                     |
 | --------------------------------------------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
