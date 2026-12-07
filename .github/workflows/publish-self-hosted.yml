@@ -1,0 +1,261 @@
+name: Publish self-hosted image
+
+# Publishes each release's self-hosted image to this repository's container registry, or nothing,
+# saying why (docs/OPERATIONS.md › Publishing the image). A Deploy run that released production
+# starts it once it has succeeded; a person starts it by hand with a commit, to retry or to publish
+# a release whose publish was missed. It is no part of a release: it starts after Deploy has
+# finished, holds none of its credentials, and a red run here is not a Deploy run.
+# scripts/self-hosted-publish.mjs decides what a run writes.
+#
+# Nothing able to write packages runs code it didn't bring. `plan` reads the registry and runs only
+# this workflow's own script. `build` checks out the released commit, installs, builds and starts
+# its image, and hands the archive on; it alone runs the commit's code and its dependencies, with a
+# read-only token and no registry sign-in. `push` runs only this workflow's own script and pinned
+# crane on that archive, and only it can write packages.
+
+run-name: Publish the self-hosted image of ${{ inputs.commit || github.event.workflow_run.display_title }}
+
+on:
+  workflow_run:
+    workflows: [Deploy]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Merged commit whose release to publish, as a full sha (a retry, or a release whose publish was missed)
+        required: true
+
+permissions: {}
+
+# Under bash -eo pipefail, a command that fails fails its step even when its output is piped.
+defaults:
+  run:
+    shell: bash
+
+env:
+  CRANE_VERSION: v0.22.1
+  CRANE_SHA256: 0ab7a1d6932a213aed964ce97666c3077fe691c8606413674a8b3e0b9ec4cda0
+
+jobs:
+  plan:
+    name: Decide what to publish
+    # Only on main, and for a Deploy run only once it succeeded: a failed or cancelled one leaves
+    # this run skipped.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      commit: ${{ steps.deployed.outputs.commit }}
+      repository: ${{ steps.plan.outputs.repository }}
+      release: ${{ steps.plan.outputs.release }}
+      tags: ${{ steps.plan.outputs.tags }}
+    steps:
+      # deploy.yml names each run "Deploy <release|overlap|seal> <commit>". A rotation step deploys
+      # no new release, so its run ends here, before it could wait in the push's concurrency group.
+      - name: Read what to publish
+        id: deployed
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT: ${{ inputs.commit }}
+          TITLE: ${{ github.event.workflow_run.display_title }}
+          DEPLOY_RUN: ${{ github.event.workflow_run.html_url }}
+        run: |
+          if [[ "$EVENT" == workflow_dispatch ]]; then
+            [[ "$INPUT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit must be a full commit sha."; exit 1; }
+            echo "Started by hand for $INPUT."
+            printf 'commit=%s\ntrigger=hand\n' "$INPUT" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          named='^Deploy (release|overlap|seal) ([0-9a-f]{40})$'
+          if [[ ! "$TITLE" =~ $named ]]; then
+            echo "::error::Deploy run $DEPLOY_RUN isn't named as deploy.yml names its runs, so this run can't tell which commit it deployed and publishes nothing. If it released production, start this workflow by hand with that commit (docs/OPERATIONS.md › Publishing the image)."
+            exit 1
+          fi
+          kind=${BASH_REMATCH[1]}
+          commit=${BASH_REMATCH[2]}
+          if [[ "$kind" != release ]]; then
+            echo "Deploy run $DEPLOY_RUN was a rotation step ($kind), which deploys no new release, so this run publishes nothing." |
+              tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "Deploy run $DEPLOY_RUN released $commit."
+          printf 'commit=%s\ntrigger=deploy\n' "$commit" >> "$GITHUB_OUTPUT"
+      # This workflow's own commit, whole, so the next step can check the commit is on main.
+      - uses: actions/checkout@v7
+        if: steps.deployed.outputs.commit != ''
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish only merged commits
+        if: steps.deployed.outputs.commit != ''
+        env:
+          COMMIT: ${{ steps.deployed.outputs.commit }}
+        run: git merge-base --is-ancestor "$COMMIT" origin/main || { echo "::error::$COMMIT is not on main."; exit 1; }
+      - name: Read the image-builder Node
+        if: steps.deployed.outputs.commit != ''
+        run: bash scripts/image-builder-node.sh >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        if: steps.deployed.outputs.commit != ''
+        with:
+          node-version: ${{ env.IMAGE_NODE }}
+          package-manager-cache: false
+      - name: Install pinned crane
+        if: steps.deployed.outputs.commit != ''
+        run: &crane |
+          mkdir -p "$RUNNER_TEMP/crane-bin"
+          curl --fail --location --silent --show-error \
+            "https://github.com/google/go-containerregistry/releases/download/$CRANE_VERSION/go-containerregistry_Linux_x86_64.tar.gz" \
+            --output "$RUNNER_TEMP/crane.tar.gz"
+          echo "$CRANE_SHA256  $RUNNER_TEMP/crane.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/crane.tar.gz" -C "$RUNNER_TEMP/crane-bin" crane
+          echo "$RUNNER_TEMP/crane-bin" >> "$GITHUB_PATH"
+      # The release is the commit's patchy package version, read from git; nothing of the commit
+      # runs. This job's token can read packages and nothing more.
+      - name: Decide what to publish
+        id: plan
+        if: steps.deployed.outputs.commit != ''
+        env:
+          COMMIT: ${{ steps.deployed.outputs.commit }}
+          TRIGGER: ${{ steps.deployed.outputs.trigger }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          repository=$(node scripts/self-hosted-publish.mjs repository)
+          export DOCKER_CONFIG=$RUNNER_TEMP/registry
+          crane auth login "${repository%%/*}" --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+          node scripts/self-hosted-publish.mjs plan --repository "$repository" --commit "$COMMIT" \
+            --trigger "$TRIGGER" --json > "$RUNNER_TEMP/plan.json"
+          jq -r .why "$RUNNER_TEMP/plan.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          {
+            echo "repository=$repository"
+            jq -r '"release=\(.release)", "tags=\(.tags | join(","))"' "$RUNNER_TEMP/plan.json"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build and start the image
+    needs: plan
+    if: needs.plan.outputs.tags != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      # The image's heartbeat and Tell Patchy reach Patchy through this key; a release image
+      # without it would send nothing. It is a secret only so the public log masks it: every
+      # published image carries it.
+      - name: Require the receiver key
+        env:
+          PATCHY_RECEIVER_KEY: ${{ secrets.PATCHY_RECEIVER_KEY }}
+        run: |
+          [[ -n "$PATCHY_RECEIVER_KEY" ]] || {
+            echo "::error::The repository has no PATCHY_RECEIVER_KEY secret, so this release's self-hosted image would send Patchy nothing, and it isn't published. Add it under Settings › Secrets and variables › Actions, then re-run this run's failed jobs (docs/OPERATIONS.md › Publishing the image)."
+            exit 1
+          }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          persist-credentials: false
+      - name: Read the commit's image-builder Node
+        run: bash scripts/image-builder-node.sh >> "$GITHUB_ENV"
+      - uses: pnpm/action-setup@v6
+        with:
+          package_json_file: package.json
+      # No dependency cache: a release builds from nothing restored, as Deploy's image does.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.IMAGE_NODE }}
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      - name: Install pinned crane
+        run: *crane
+      # Labelled with its commit and its release; the build prints the receiver's origin, never
+      # its key.
+      - name: Build the self-hosted image
+        env:
+          PATCHY_RECEIVER_KEY: ${{ secrets.PATCHY_RECEIVER_KEY }}
+          PATCHY_RECEIVER_HOST: ${{ vars.PATCHY_RECEIVER_HOST }}
+        run: |
+          node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:release \
+            --output "$RUNNER_TEMP/self-hosted.tar"
+      # As CI's self-hosted job starts it: /healthz/deep must report the commit and /api/release
+      # the release its labels name, and the push requires those labels to be the plan's. Telemetry
+      # and requests are off, since the image carries Patchy's receiver key.
+      - name: Start it from the compose file
+        env:
+          PATCHY_TELEMETRY: "off"
+          PATCHY_FEEDBACK: "off"
+        run: |
+          docker load --input "$RUNNER_TEMP/self-hosted.tar"
+          node scripts/self-hosted-smoke.mjs --image patchy-self-hosted:release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: self-hosted-image
+          path: ${{ runner.temp }}/self-hosted.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+          overwrite: true
+
+  push:
+    name: Publish it
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    # One push at a time, so each writes against what the one before it left. Up to 100 wait in
+    # the order they began waiting, rather than a new one replacing the one waiting.
+    concurrency:
+      group: publish-self-hosted-image
+      cancel-in-progress: false
+      queue: max
+    steps:
+      # This workflow's own commit, as in plan: nothing of the released commit runs here.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Read the image-builder Node
+        run: bash scripts/image-builder-node.sh >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.IMAGE_NODE }}
+          package-manager-cache: false
+      - name: Install pinned crane
+        run: *crane
+      - uses: actions/download-artifact@v8
+        with:
+          name: self-hosted-image
+          path: ${{ runner.temp }}/image
+      # The sign-in exists only in this step's temporary directory, with this job's token.
+      - name: Publish it
+        env:
+          REPOSITORY: ${{ needs.plan.outputs.repository }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          RELEASE: ${{ needs.plan.outputs.release }}
+          TAGS: ${{ needs.plan.outputs.tags }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          export DOCKER_CONFIG=$RUNNER_TEMP/registry
+          crane auth login "${REPOSITORY%%/*}" --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+          node scripts/self-hosted-publish.mjs push --repository "$REPOSITORY" --commit "$COMMIT" \
+            --release "$RELEASE" --tags "$TAGS" --image "$RUNNER_TEMP/image/self-hosted.tar" |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+  failed:
+    name: Say the image wasn't published
+    needs: [plan, build, push]
+    if: failure()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          COMMIT: ${{ needs.plan.outputs.commit }}
+        run: |
+          echo "::error title=Self-hosted image not published::Production is unaffected: this workflow runs only after Deploy has finished and only publishes the self-hosted image. Fix what the failed job says, then re-run this run's failed jobs, or start this workflow by hand${COMMIT:+ with commit $COMMIT} (docs/OPERATIONS.md › Publishing the image)."
