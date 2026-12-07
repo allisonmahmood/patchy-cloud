@@ -69,7 +69,9 @@ Done when `pnpm dev status` exits 0.
   `http://127.0.0.1:<port>/callback`), an S256 challenge and a state shows the
   consent page; agent access must be on in Settings. DEVELOPMENT's
   **Connecting through consent** has the details. The page allows 10 loads
-  and answers a minute per address.
+  and answers a minute per address. Started as
+  `PATCHY_DESKTOP_CLIENT_ID=<document URL> pnpm dev`, the instance treats that
+  client as the desktop app: its exchange also returns `patchy_browser_sign_in`.
 - **The environment's agent.** `pnpm dev up` prints an `agent` launcher:
   Claude Code in the environment's workspace with the Patchy skill, publishing
   as the scenario's publisher. It ignores the shell's `PATCHY_API_TOKEN` and

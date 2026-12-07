@@ -66,21 +66,29 @@ const layer = Layer.mergeAll(backend, Users.layer).pipe(
   Layer.provideMerge(NodeCryptography.layer)
 );
 
-/** Builds the routes under `PATCHY_DEMO_LINK=<link>` against the stub Clerk, then sends one GET. */
+/**
+ * Builds the routes under `PATCHY_DEMO_LINK=<link>`, with Clerk's session against the stub Clerk,
+ * then sends one GET.
+ */
 const visit = Effect.fn(function* (path: string, link: string) {
   const server = yield* HttpServer.HttpServer;
   if (server.address._tag === "UnixPathAddress") return yield* Effect.die("Expected TCP");
-  const app = yield* HttpRouter.toHttpEffect(DemoLink.routes(notFound)).pipe(
+  const config = ConfigProvider.layer(
+    ConfigProvider.fromUnknown({ ...clerkEnv(), PATCHY_DEMO_LINK: link })
+  );
+  const session = yield* Session.make.pipe(
     Effect.provideService(Session.backendApiUrl, `http://127.0.0.1:${server.address.port}`),
-    Effect.provide(
-      ConfigProvider.layer(ConfigProvider.fromUnknown({ ...clerkEnv(), PATCHY_DEMO_LINK: link }))
-    )
+    Effect.provide(config)
+  );
+  const app = yield* HttpRouter.toHttpEffect(DemoLink.routes(notFound)).pipe(
+    Effect.provide(config)
   );
   const response = yield* app.pipe(
     Effect.provideService(
       HttpServerRequest.HttpServerRequest,
       HttpServerRequest.fromWeb(new Request(new URL(path, PUBLIC_BASE_URL)))
-    )
+    ),
+    Effect.provideService(Session.Session, session)
   );
   return HttpServerResponse.toWeb(response);
 });

@@ -322,6 +322,9 @@ export class AppStack extends Stack {
         PATCHY_ENVIRONMENT: props.environment,
         PATCHY_PUBLIC_BASE_URL: origin,
         CLERK_AUTHORIZED_PARTIES: origin,
+        // The desktop app's client document, which patchyhq.com serves: its code exchange also
+        // signs its window in through the person's browser (docs/OPERATIONS.md, Desktop app).
+        PATCHY_DESKTOP_CLIENT_ID: "https://patchyhq.com/desktop/client.json",
         PATCHY_TRUST_PROXY: vpc.vpcCidrBlock,
         // At most 24 vCPU of company boxes, three full ones warm spares: with
         // four hosts during a rolling deploy and the promote task, 29 vCPUs
