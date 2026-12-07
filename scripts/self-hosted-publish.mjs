@@ -17,7 +17,8 @@
 //         RELEASE: the release's number if the registry still lacks it, pushed by digest and
 //         tagged from that digest, and `latest` if it still points at an older release. It
 //         refuses an image whose labels name another commit or release than the plan's, or that
-//         carries no PATCHY_RECEIVER_KEY and so would send Patchy nothing.
+//         carries no PATCHY_RECEIVER_KEY and so would send Patchy nothing. The workflow runs it
+//         once for each tag, so its report can tell them apart.
 //
 // Needs git for `plan`, Docker with compose for `repository`, and crane, signed in to the
 // registry, for `plan` and `push`. Exits 1, saying why, on anything it can't do; deciding to
@@ -251,7 +252,7 @@ const push = ({ repository, commit, release, tags, image }) => {
   const now = holdings(repository);
   if (due.includes(release)) {
     if (now.published.includes(id))
-      say(`${release} was published meanwhile, so this run leaves it as it is.`);
+      say(`${release} is already published, so this run leaves it as it is.`);
     else {
       const digest = crane(["digest", "--tarball", image]);
       crane(["push", image, `${repository}@${digest}`]);

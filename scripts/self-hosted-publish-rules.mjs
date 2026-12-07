@@ -1,8 +1,8 @@
 // The publish rules of scripts/self-hosted-publish.mjs, run against a throwaway local registry and
 // never a real one. CI's `self-hosted` job runs it; it needs Docker with compose, crane and git.
-// Each run calls `plan`, then `push` with the plan's tags when it has any, as the Publish
-// self-hosted image workflow does, and checks the plan's tags and every tag the registry then
-// holds, digest by digest:
+// Each run calls `plan`, then, as the Publish self-hosted image workflow's push job does, `push`
+// once for each of the plan's tags, the number's first, stopping at the first that fails. It checks
+// the plan's tags and every tag the registry then holds, digest by digest:
 //
 // - a Deploy run before anything is published writes nothing; the first publish, by hand, writes
 //   the release's number and creates latest;
@@ -14,8 +14,9 @@
 // - a run overtaken by a newer release's still writes its number, and leaves latest at the newer;
 // - a Deploy run planned after a newer release was published writes nothing, and a run started by
 //   hand for it writes its number and leaves latest;
-// - a re-run after an attempt that wrote the number and stopped before latest moves latest, and a
-//   run by hand for an older release meanwhile leaves latest for it;
+// - a run that wrote its number and failed before latest is finished by re-running its push, and
+//   another by a run started by hand once its archive is gone, after a run by hand for an older
+//   release meanwhile left latest for it;
 // - a number published by another commit's run meanwhile is left as it is.
 //
 // Each commit is a commit of a scratch repository holding only its patchy package, and each image
@@ -181,26 +182,35 @@ try {
     same(result.tags, writes, `${title}: the plan's tags`);
     return result;
   };
-  /** A run's push of `built` with the plan's tags: it must succeed, or fail saying `refused`. */
-  const push = async (title, { commit, built }, planned, refused) => {
-    const pushed = await publish([
-      ...["push", "--repository", repository, "--commit", commit],
-      ...["--release", planned.release, "--tags", planned.tags.join(","), "--image", built.tarball]
-    ]);
-    if (refused === undefined && pushed.status !== 0)
-      throw new Error(`${title}: push failed: ${pushed.stderr}`);
-    if (refused !== undefined && (pushed.status === 0 || !pushed.stderr.includes(refused)))
-      throw new Error(
-        `${title}: push should refuse with "${refused}":\n${pushed.stdout}\n${pushed.stderr}`
-      );
-    return refused === undefined ? pushed.stdout : `Refused: ${pushed.stderr}`;
+  /**
+   * A run's push job, as the workflow runs it: a step for each of the plan's tags, and a step that
+   * fails ends the job. It must succeed, or a step must fail saying `refused`. `numberOnly` ends it
+   * after the number's step, as a latest step that failed would.
+   */
+  const push = async (title, { commit, built }, planned, { refused, numberOnly = false } = {}) => {
+    const said = [];
+    for (const tag of numberOnly ? planned.tags.filter((tag) => tag !== "latest") : planned.tags) {
+      const pushed = await publish([
+        ...["push", "--repository", repository, "--commit", commit],
+        ...["--release", planned.release, "--tags", tag, "--image", built.tarball]
+      ]);
+      if (pushed.status !== 0) {
+        if (refused !== undefined && pushed.stderr.includes(refused))
+          return [...said, `Refused: ${pushed.stderr}`].join(" ");
+        throw new Error(`${title}: push --tags ${tag} failed: ${pushed.stderr}`);
+      }
+      said.push(pushed.stdout.replaceAll("\n", " "));
+    }
+    if (refused !== undefined)
+      throw new Error(`${title}: push should refuse with "${refused}":\n${said.join("\n")}`);
+    return said.join(" ");
   };
   /** A whole run: plan, push when the plan writes anything, then the registry must hold `holds`. */
   const publishRun = async (title, inputs, { writes, holds, refused }) => {
     const planned = await plan(title, inputs, writes);
-    const pushed = writes.length === 0 ? "" : await push(title, inputs, planned, refused);
+    const pushed = writes.length === 0 ? "" : await push(title, inputs, planned, { refused });
     same(tags(repository), holds, `${title}: the registry's tags`);
-    say(`${title}: ${planned.why}${pushed === "" ? "" : ` ${pushed.replaceAll("\n", " ")}`}`);
+    say(`${title}: ${planned.why}${pushed === "" ? "" : ` ${pushed}`}`);
   };
   const at = (id, { key = true, labelled = id, of } = {}) => {
     const commit = carrying(id);
@@ -251,7 +261,7 @@ try {
   const g55Pushed = await push("a run overtaken by a newer release", g55, g55Plan);
   holds = { ...holds, "0.55.0": g55.built.digest };
   same(tags(repository), holds, "a run overtaken by a newer release: the registry's tags");
-  say(`a run overtaken by a newer release: ${g55Plan.why} ${g55Pushed.replaceAll("\n", " ")}`);
+  say(`a run overtaken by a newer release: ${g55Plan.why} ${g55Pushed}`);
 
   // 57's run is planned only after 58 was published.
   const j57 = at(57);
@@ -272,14 +282,19 @@ try {
     { writes: ["0.57.0"], holds }
   );
 
-  // An attempt that wrote 59's number and stopped before latest.
+  // 59's number step succeeds and its latest step fails, so latest stays at 58. Re-running the
+  // failed job runs both steps again with the same plan.
   const l59 = at(59);
-  run("crane", ["push", l59.built.tarball, `${repository}:0.59.0`]);
-  holds = { ...holds, "0.59.0": l59.built.digest, latest: l59.built.digest };
-  await publishRun("a re-run after an attempt that stopped before latest", l59, {
-    writes: ["latest"],
-    holds
-  });
+  const l59Title = "a run that published its number and failed before latest";
+  const l59Plan = await plan(l59Title, l59, ["0.59.0", "latest"]);
+  const l59Pushed = await push(l59Title, l59, l59Plan, { numberOnly: true });
+  holds = { ...holds, "0.59.0": l59.built.digest };
+  same(tags(repository), holds, `${l59Title}: the registry's tags`);
+  say(`${l59Title}: ${l59Plan.why} ${l59Pushed}`);
+  const l59Rerun = await push("its push re-run", l59, l59Plan);
+  holds = { ...holds, latest: l59.built.digest };
+  same(tags(repository), holds, "its push re-run: the registry's tags");
+  say(`its push re-run: ${l59Rerun}`);
 
   // Two commits carrying 60, each run started by hand: the first to push writes the number.
   const m60 = at(60);
@@ -300,13 +315,13 @@ try {
   );
   const m60Pushed = await push("a number another commit's run published meanwhile", m60, m60Plan);
   same(tags(repository), holds, "a number another commit's run published meanwhile: the tags");
-  say(
-    `a number another commit's run published meanwhile: ${m60Plan.why} ${m60Pushed.replaceAll("\n", " ")}`
-  );
+  say(`a number another commit's run published meanwhile: ${m60Plan.why} ${m60Pushed}`);
 
-  // An attempt that wrote 61's number and stopped before latest, then a run by hand for 51.
+  // 61's number step succeeds and its latest step fails; then a run by hand for 51, and, its
+  // archive gone, a run started by hand for 61 finishes it.
   const p61 = at(61);
-  run("crane", ["push", p61.built.tarball, `${repository}:0.61.0`]);
+  const p61Plan = await plan("another run that failed before latest", p61, ["0.61.0", "latest"]);
+  await push("another run that failed before latest", p61, p61Plan, { numberOnly: true });
   holds = { ...holds, "0.61.0": p61.built.digest, "0.51.0": d51.built.digest };
   await publishRun(
     "a run by hand for an old release while latest lags behind a newer one",
@@ -314,7 +329,11 @@ try {
     { writes: ["0.51.0"], holds }
   );
   holds = { ...holds, latest: p61.built.digest };
-  await publishRun("the newer release's re-run", p61, { writes: ["latest"], holds });
+  await publishRun(
+    "a run started by hand for the newer release",
+    { ...p61, trigger: "hand" },
+    { writes: ["latest"], holds }
+  );
   say("passed");
 } catch (error) {
   failure = error;

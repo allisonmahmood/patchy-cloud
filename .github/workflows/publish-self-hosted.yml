@@ -50,11 +50,14 @@ jobs:
     permissions:
       contents: read
       packages: read
+    # `number` is the release when the run writes its number, `latest` is "latest" when it moves
+    # latest; either empty when it doesn't.
     outputs:
       commit: ${{ steps.deployed.outputs.commit }}
       repository: ${{ steps.plan.outputs.repository }}
       release: ${{ steps.plan.outputs.release }}
-      tags: ${{ steps.plan.outputs.tags }}
+      number: ${{ steps.plan.outputs.number }}
+      latest: ${{ steps.plan.outputs.latest }}
     steps:
       # deploy.yml names each run "Deploy <release|overlap|seal> <commit>". A rotation step deploys
       # no new release, so its run ends here, before it could wait in the push's concurrency group.
@@ -66,17 +69,16 @@ jobs:
           TITLE: ${{ github.event.workflow_run.display_title }}
           DEPLOY_RUN: ${{ github.event.workflow_run.html_url }}
         run: |
+          stop() { echo "::error::$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           if [[ "$EVENT" == workflow_dispatch ]]; then
-            [[ "$INPUT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::commit must be a full commit sha."; exit 1; }
-            echo "Started by hand for $INPUT."
+            [[ "$INPUT" =~ ^[0-9a-f]{40}$ ]] || stop "commit must be a full commit sha, so this run publishes nothing."
+            echo "Started by hand for $INPUT." | tee -a "$GITHUB_STEP_SUMMARY"
             printf 'commit=%s\ntrigger=hand\n' "$INPUT" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           named='^Deploy (release|overlap|seal) ([0-9a-f]{40})$'
-          if [[ ! "$TITLE" =~ $named ]]; then
-            echo "::error::Deploy run $DEPLOY_RUN isn't named as deploy.yml names its runs, so this run can't tell which commit it deployed and publishes nothing. If it released production, start this workflow by hand with that commit (docs/OPERATIONS.md › Publishing the image)."
-            exit 1
-          fi
+          [[ "$TITLE" =~ $named ]] ||
+            stop "Deploy run $DEPLOY_RUN isn't named as deploy.yml names its runs, so this run can't tell which commit it deployed and publishes nothing. If it released production, start this workflow by hand with that commit (docs/OPERATIONS.md › Publishing the image)."
           kind=${BASH_REMATCH[1]}
           commit=${BASH_REMATCH[2]}
           if [[ "$kind" != release ]]; then
@@ -84,7 +86,7 @@ jobs:
               tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          echo "Deploy run $DEPLOY_RUN released $commit."
+          echo "Deploy run $DEPLOY_RUN released $commit." | tee -a "$GITHUB_STEP_SUMMARY"
           printf 'commit=%s\ntrigger=deploy\n' "$commit" >> "$GITHUB_OUTPUT"
       # This workflow's own commit, whole, so the next step can check the commit is on main.
       - uses: actions/checkout@v7
@@ -96,7 +98,12 @@ jobs:
         if: steps.deployed.outputs.commit != ''
         env:
           COMMIT: ${{ steps.deployed.outputs.commit }}
-        run: git merge-base --is-ancestor "$COMMIT" origin/main || { echo "::error::$COMMIT is not on main."; exit 1; }
+        run: |
+          git merge-base --is-ancestor "$COMMIT" origin/main || {
+            echo "::error::$COMMIT is not on main, so this run publishes nothing."
+            echo "$COMMIT is not on main, so this run publishes nothing." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
       - name: Read the image-builder Node
         if: steps.deployed.outputs.commit != ''
         run: bash scripts/image-builder-node.sh >> "$GITHUB_ENV"
@@ -129,17 +136,23 @@ jobs:
           export DOCKER_CONFIG=$RUNNER_TEMP/registry
           crane auth login "${repository%%/*}" --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
           node scripts/self-hosted-publish.mjs plan --repository "$repository" --commit "$COMMIT" \
-            --trigger "$TRIGGER" --json > "$RUNNER_TEMP/plan.json"
+            --trigger "$TRIGGER" --json > "$RUNNER_TEMP/plan.json" 2> "$RUNNER_TEMP/plan.err" || {
+            echo "::error::$(< "$RUNNER_TEMP/plan.err")"
+            cat "$RUNNER_TEMP/plan.err" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
           jq -r .why "$RUNNER_TEMP/plan.json" | tee -a "$GITHUB_STEP_SUMMARY"
           {
             echo "repository=$repository"
-            jq -r '"release=\(.release)", "tags=\(.tags | join(","))"' "$RUNNER_TEMP/plan.json"
+            jq -r '.release as $release | "release=\($release)",
+              "number=\(if any(.tags[]; . == $release) then $release else "" end)",
+              "latest=\(if any(.tags[]; . == "latest") then "latest" else "" end)"' "$RUNNER_TEMP/plan.json"
           } >> "$GITHUB_OUTPUT"
 
   build:
     name: Build and start the image
     needs: plan
-    if: needs.plan.outputs.tags != ''
+    if: needs.plan.outputs.number != '' || needs.plan.outputs.latest != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -215,6 +228,9 @@ jobs:
       group: publish-self-hosted-image
       cancel-in-progress: false
       queue: max
+    # The number's step's outcome, so the report can say whether the number is published.
+    outputs:
+      number: ${{ steps.number.outcome }}
     steps:
       # This workflow's own commit, as in plan: nothing of the released commit runs here.
       - uses: actions/checkout@v7
@@ -232,30 +248,61 @@ jobs:
         with:
           name: self-hosted-image
           path: ${{ runner.temp }}/image
-      # The sign-in exists only in this step's temporary directory, with this job's token.
-      - name: Publish it
+      # The sign-in exists only in this job's temporary directory, with this job's token.
+      - name: Sign in to the registry
+        env:
+          REPOSITORY: ${{ needs.plan.outputs.repository }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "DOCKER_CONFIG=$RUNNER_TEMP/registry" >> "$GITHUB_ENV"
+          DOCKER_CONFIG=$RUNNER_TEMP/registry crane auth login "${REPOSITORY%%/*}" --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+      - name: Publish its number
+        id: number
+        if: needs.plan.outputs.number != ''
         env:
           REPOSITORY: ${{ needs.plan.outputs.repository }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           RELEASE: ${{ needs.plan.outputs.release }}
-          TAGS: ${{ needs.plan.outputs.tags }}
-          GITHUB_TOKEN: ${{ github.token }}
         run: |
-          export DOCKER_CONFIG=$RUNNER_TEMP/registry
-          crane auth login "${REPOSITORY%%/*}" --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
           node scripts/self-hosted-publish.mjs push --repository "$REPOSITORY" --commit "$COMMIT" \
-            --release "$RELEASE" --tags "$TAGS" --image "$RUNNER_TEMP/image/self-hosted.tar" |
+            --release "$RELEASE" --tags "$RELEASE" --image "$RUNNER_TEMP/image/self-hosted.tar" 2>&1 |
+            tee -a "$GITHUB_STEP_SUMMARY"
+      # Its own step, after the number's, so a failure here leaves the number published and says so.
+      - name: Move latest
+        if: needs.plan.outputs.latest != ''
+        env:
+          REPOSITORY: ${{ needs.plan.outputs.repository }}
+          COMMIT: ${{ needs.plan.outputs.commit }}
+          RELEASE: ${{ needs.plan.outputs.release }}
+        run: |
+          node scripts/self-hosted-publish.mjs push --repository "$REPOSITORY" --commit "$COMMIT" \
+            --release "$RELEASE" --tags latest --image "$RUNNER_TEMP/image/self-hosted.tar" 2>&1 |
             tee -a "$GITHUB_STEP_SUMMARY"
 
-  failed:
-    name: Say the image wasn't published
+  # Any job that failed or was cancelled, a push cancelled while it waited among them. The number is
+  # published when the plan found it published or the number's step succeeded.
+  report:
+    name: Say what wasn't published
     needs: [plan, build, push]
-    if: failure()
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
     steps:
       - env:
           COMMIT: ${{ needs.plan.outputs.commit }}
+          RELEASE: ${{ needs.plan.outputs.release }}
+          NUMBER: ${{ needs.plan.outputs.number }}
+          LATEST: ${{ needs.plan.outputs.latest }}
+          NUMBER_STEP: ${{ needs.push.outputs.number }}
         run: |
-          echo "::error title=Self-hosted image not published::Production is unaffected: this workflow runs only after Deploy has finished and only publishes the self-hosted image. Fix what the failed job says, then re-run this run's failed jobs, or start this workflow by hand${COMMIT:+ with commit $COMMIT} (docs/OPERATIONS.md › Publishing the image)."
+          retry="Fix what the failed job says, then re-run this run's failed jobs. Publishing uses the image the run built, which is kept for three days; after that a re-run can't publish, so start this workflow by hand${COMMIT:+ with commit $COMMIT} instead (docs/OPERATIONS.md › Publishing the image)."
+          if [[ -n "$RELEASE" && -n "$LATEST" && ( -z "$NUMBER" || "$NUMBER_STEP" == success ) ]]; then
+            title="Self-hosted image published, latest not moved"
+            message="$RELEASE is published, but latest wasn't moved to it. Production is unaffected. $retry Either finishes it."
+          else
+            title="Self-hosted image not published"
+            message="Production is unaffected: this workflow runs only after Deploy has finished and only publishes the self-hosted image. $retry"
+          fi
+          echo "::error title=$title::$message"
+          echo "**$title.** $message" >> "$GITHUB_STEP_SUMMARY"

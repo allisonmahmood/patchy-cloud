@@ -2921,11 +2921,20 @@ for now, so pulling it needs `docker login ghcr.io` with a GitHub token that can
 **The workflow.** `publish-self-hosted.yml`, Publish self-hosted image, publishes it. A
 [Deploy](#deploying) run that succeeds starts it, and it reads the run's kind and commit from the
 run's name, `Deploy <release|overlap|seal> <commit>`, which `deploy.yml` builds from the inputs its
-deploy job reads. A person can start it by hand with a commit on `main`. It is no part of a
-release: it starts only once a Deploy run has finished, and holds none of its credentials or its
-concurrency group. A Deploy run that failed or was cancelled leaves its publish run skipped, and a
-rotation step's run ends at once, saying it publishes nothing. Its three jobs keep anything that
-can write packages away from code it didn't bring:
+deploy job reads. A person can start it by hand from `main` with a commit on `main`. It is no part
+of a release: it starts only once a Deploy run has finished, and holds none of its credentials or
+its concurrency group. A rotation step's run ends at once, saying it publishes nothing.
+
+Two kinds of run are skipped. A skipped run publishes nothing, and has no summary, since none of
+its steps ran:
+
+- A run for a Deploy run that failed or was cancelled. Production may not have taken that
+  release, and only a release production took is published.
+- A run started by hand from a branch other than `main`. Only the workflow as `main` holds it can
+  write packages, so a branch's copy of it never runs with that permission. Start it from `main`,
+  with any commit on `main`.
+
+Its three jobs keep anything that can write packages away from code it didn't bring:
 
 - **plan** can read packages. It runs only this workflow's own script, which reads the release
   the commit carries from git, as data, reads the registry's tags, and decides what the run may
@@ -2939,8 +2948,9 @@ can write packages away from code it didn't bring:
   nowhere else.
 - **push** can write packages, and runs only this workflow's own script and pinned crane on the
   archive. It requires the labels to name the plan's commit and release and the image to carry a
-  receiver key, then writes what is still due of the plan: the release's number, pushed by digest
-  and tagged from that digest, then `latest`, from the number. The sign-in exists only here.
+  receiver key, then writes what is still due of the plan in two steps, so a run can tell which of
+  them it wrote: the release's number, pushed by digest and tagged from that digest, then
+  `latest`, from the number. The sign-in exists only here.
 
 **The rules.** The release a commit carries is its `patchy` package's version, which its server
 reports at `/api/release` and which names its newest What's new release
@@ -2970,7 +2980,8 @@ reports at `/api/release` and which names its newest What's new release
 | The next Deploy run that still carries a release whose publish failed | `0.54.0`, built from this commit, and `latest` | 0.54.0 is newer than 0.53.0, the newest published release, so this run publishes it and moves latest to it.                                                                                           |
 | A run started by hand for a missed release                            | `0.57.0`; `latest` stays at the newer `0.58.0` | 0.57.0 isn't published, and 0.58.0 is newer, so this run publishes 0.57.0 and leaves latest where it is.                                                                                              |
 | A run a newer release overtook while it built                         | its number; `latest` stays at the newer        | Published 0.55.0 as …. 0.56.0 was published meanwhile, so latest stays where it is.                                                                                                                   |
-| A re-run after an attempt that wrote the number but not `latest`      | `latest` moves to it                           | 0.59.0 is already published, but latest points at 0.58.0, so latest moves to it.                                                                                                                      |
+| A re-run of a push that wrote the number but not `latest`             | `latest` moves to it                           | 0.59.0 is already published, so this run leaves it as it is. latest points at 0.59.0.                                                                                                                 |
+| The same, started by hand once its image has expired                  | `latest` moves to it                           | 0.59.0 is already published, but latest points at 0.58.0, so latest moves to it.                                                                                                                      |
 
 **One push at a time.** Pushes share a concurrency group with `queue: max`: one runs and up to 100
 wait their turn, oldest first, where GitHub's default would cancel the one waiting when another
@@ -2980,12 +2991,12 @@ turn comes, so a run overtaken by a newer release while it built still publishes
 overlap can still leave a release unpublished: a Deploy run whose plan reads the registry only
 after a newer release was pushed, which needs its publish run to wait longer than the whole next
 release, or the newer one published by hand. Its summary says so, and a run started by hand for its
-commit publishes it. A push that finds 100 already waiting is cancelled, and its run reads
-cancelled.
+commit publishes it. A push that finds 100 already waiting is cancelled, and its run reports it as
+it reports a failure.
 
 **Where to look.** Each run's name says which Deploy run or commit it is for, and its summary what
-it published or why nothing, under Actions › Publish self-hosted image. The package's page, under
-the repository's Packages, lists every tag.
+started it and what it published or why nothing, under Actions › Publish self-hosted image. The
+package's page, under the repository's Packages, lists every tag.
 
 **What the repository needs.** A repository secret, `PATCHY_RECEIVER_KEY`, the project key of
 Patchy's PostHog, under Settings › Secrets and variables › Actions. It is a secret only so the
@@ -2995,14 +3006,29 @@ run with something to publish fails before it builds, naming the secret, so no r
 out silent. Then the first publish, by hand, creates the package, linked to this repository;
 GitHub makes it private, and nothing here changes that.
 
-**When a run fails**, production is unaffected, and the run says so in red: "Self-hosted image
-not published". Fix what the failed job says, then re-run the run's failed jobs, which keeps its
-plan and, if its build finished, its image; or start the workflow by hand with the commit, which
-plans again. Either way nothing is written twice. Nothing unpublishes a release: its number never
-moves, and a bad release is fixed by the next.
+**When a run fails** or is cancelled, production is unaffected, and the run says in red what it
+left, in its annotations and its summary:
+
+- "Self-hosted image not published": no tag was written.
+- "Self-hosted image published, latest not moved": the release's number is published, and
+  `latest` still points at an older release.
+
+Fix what the failed job says, then re-run the run's failed jobs, which keeps its plan and, if its
+build finished, its image. That image is kept for three days: after that a re-run's push can't
+fetch it and fails, so start the workflow by hand with the commit instead, which plans and builds
+again. Either finishes the run, and nothing is written twice: a published number is left as it is,
+and `latest` moves only forward. Nothing unpublishes a release: its number never moves, and a bad
+release is fixed by the next.
+
+**Which commits can be published.** The oldest commit this can publish is the first on `main` whose
+own build labels the self-hosted image with its release (`org.opencontainers.image.version`).
+Releases from before that can't be published, and an older commit's run fails as above. One from
+before the self-hosted image stops in build, at Build the self-hosted image, with
+`TypeError [ERR_PARSE_ARGS_UNKNOWN_OPTION]: Unknown option '--target'`. One whose image predates
+its release label is refused by push, with `The image is labelled as release 0.0.0, not 0.52.0.`
 
 **The rules locally.** `node scripts/self-hosted-publish-rules.mjs` runs `plan` and `push` against
-a registry container of its own, on commits of a scratch repository and tiny images that carry only
+a registry container of its own, as the workflow runs them, on commits of a scratch repository and tiny images that carry only
 what the rules read: each row of the table above but the rotation step, which the workflow stops
 before the script, and an image without the receiver key, labelled with another commit or with
 another release, each refused. It needs Docker with compose, crane and
