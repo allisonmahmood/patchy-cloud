@@ -24,7 +24,8 @@
 // directory this run removes, a throwaway state directory and npm prefix, and CI=1: no PATCHY_, npm,
 // pnpm, Node, proxy or curl setting of the caller's reaches them, and curl finds no config. Docker
 // gets PATH, HOME and Docker's own connection settings, and compose an empty env file in place of
-// any .env; Chromium gets a throwaway home.
+// any .env; Chromium gets a throwaway home, and Playwright, which runs in this process, none of the
+// caller's debug or remote browser settings.
 //
 // The CLI can only reach this instance: it runs from a directory outside any checkout, with --api-url
 // on every call, which outranks a worktree's dev instance and saved config. Home's setup line must
@@ -51,8 +52,15 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { chromium, expect } from "@playwright/test";
 import { leftovers, takeDown } from "./self-hosted-compose.mjs";
+
+// Playwright runs in this process and reads its environment as it loads, outside the masking:
+// DEBUG=pw:protocol logs the browser's raw traffic, sign-in input and OAuth addresses included,
+// DEBUG_FILE writes that to a file, PWDEBUG overrides headless, and SELENIUM_REMOTE_URL sends the
+// launch to a remote browser. None of the caller's settings of these reach it.
+for (const name of ["DEBUG", "DEBUG_FILE", "PWDEBUG", "SELENIUM_REMOTE_URL"])
+  delete process.env[name];
+const { chromium, expect } = await import("@playwright/test");
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({
