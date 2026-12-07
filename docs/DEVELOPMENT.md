@@ -46,8 +46,10 @@ on pushes to `main` and same-repository PRs. The server those suites start runs 
 Bun, as production runs it; the CLI runs on Node, as people run it. CI's `server-image`
 job, in `server-image.yml`, builds the production image and runs it with
 `scripts/server-image-smoke.mjs`, and its `self-hosted` job builds the self-hosted
-image, starts `self-hosted/compose.yaml` with `scripts/self-hosted-smoke.mjs`, then
-runs [the self-hosted journey](#the-self-hosted-journey) on the same image.
+image, starts `self-hosted/compose.yaml` with `scripts/self-hosted-smoke.mjs`, runs
+the rules releases are published by against a throwaway registry
+([publishing the image](OPERATIONS.md#publishing-the-image)), then runs
+[the self-hosted journey](#the-self-hosted-journey) on the same image.
 Both need Docker, so `pnpm verify` leaves them out.
 It leaves out `browser-webkit` too, which isn't a required check.
 

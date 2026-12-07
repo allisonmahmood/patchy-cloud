@@ -1571,6 +1571,10 @@ records anything if it can't, then:
    five minutes for the new hosts to warm their spares;
 10. confirms the service's primary deployment is on the new task definition.
 
+A release run that succeeds starts [Publish self-hosted image](#publishing-the-image), a
+workflow of its own: a red run of it is not a Deploy run, never reads as a half-promoted
+release, and leaves production as it is.
+
 A release's deployment revision is its commit, and `/healthz/deep` names it.
 Promotion waits for ECS on purpose: promoting first would leave a staged revision
 with no hosts if the rollout failed. Until promotion the fleet still replenishes
@@ -2888,8 +2892,9 @@ server exiting against Postgres 16 with the message naming the minimum. Then it 
 `scripts/self-hosted-journey.mjs` on the same image, which does what a company does,
 from setup to an MCP client reading a row
 ([the self-hosted journey](DEVELOPMENT.md#the-self-hosted-journey)). Each run
-uses compose projects of its own and removes only those. `PATCHY_IMAGE` names the
-image the compose file runs.
+uses compose projects of its own and removes only those. The compose file runs the
+newest [published release](#publishing-the-image) unless `PATCHY_IMAGE` names
+another image, as the smoke and the journey do.
 
 Two build inputs give the image its receiver, for [the heartbeat](#the-heartbeat) and
 [requests and feedback](#requests-and-feedback), read from the build's environment: `PATCHY_RECEIVER_KEY`, the project key of Patchy's PostHog, and `PATCHY_RECEIVER_HOST`,
@@ -2904,3 +2909,101 @@ it names the setting, never its value. Built without the key, the image sends Pa
 both the build and every start say so; an address without a key stops the build. A hosted build
 never reads either. Patchy Cloud's image runs none of this, though it carries the compiled
 `Receiver` module and the recording receiver with the rest of `@patchy/analytics`, unused.
+
+### Publishing the image
+
+Every release's self-hosted image is published to `ghcr.io/allisonmahmood/patchy-self-hosted`,
+this repository's container registry, tagged with its release as `/api/release` reports it, such
+as `0.52.0`, and `latest` is the newest. It is x64 only. The compose file's default image is that
+`latest`, and the one place the name lives: publishing reads it from there. The package is private
+for now, so pulling it needs `docker login ghcr.io` with a GitHub token that can read packages.
+
+**The workflow.** `publish-self-hosted.yml`, Publish self-hosted image, publishes it. A
+[Deploy](#deploying) run that succeeds starts it, and it reads the run's kind and commit from the
+run's name, `Deploy <release|overlap|seal> <commit>`, which `deploy.yml` builds from the inputs its
+deploy job reads. A person can start it by hand with a commit on `main`. It is no part of a
+release: it starts only once a Deploy run has finished, and holds none of its credentials or its
+concurrency group. A Deploy run that failed or was cancelled leaves its publish run skipped, and a
+rotation step's run ends at once, saying it publishes nothing. Its three jobs keep anything that
+can write packages away from code it didn't bring:
+
+- **plan** can read packages. It runs only this workflow's own script, which reads the release
+  the commit carries from git, as data, reads the registry's tags, and decides what the run may
+  write, by the rules below.
+- **build** can read the repository, and has no registry sign-in. It checks out the released
+  commit, installs, builds the image with `--target self-hosted` and Patchy's receiver, and runs
+  `scripts/self-hosted-smoke.mjs` on it with telemetry and requests off, so `/healthz/deep` must
+  report the commit and `/api/release` the release the image's labels name. It hands the archive
+  on as an artifact kept three days, which anyone who can read the run can download, receiver key
+  and all ([the image](#the-image)). The released commit's code and its dependencies run here and
+  nowhere else.
+- **push** can write packages, and runs only this workflow's own script and pinned crane on the
+  archive. It requires the labels to name the plan's commit and release and the image to carry a
+  receiver key, then writes what is still due of the plan: the release's number, pushed by digest
+  and tagged from that digest, then `latest`, from the number. The sign-in exists only here.
+
+**The rules.** The release a commit carries is its `patchy` package's version, which its server
+reports at `/api/release` and which names its newest What's new release
+([ADR-0011](adr/ADR-0011-one-package-one-release.md)).
+
+- A release number is written once, and never again whatever commit asks.
+- `latest` moves only to a release newer than the one it points at, and never past a newer
+  published one, so it stays the newest. The first publish creates it.
+- The first publish is started by hand. Until then a Deploy run writes nothing, so a rollback can't
+  be the first.
+- A Deploy run writes nothing for a release older than the newest published one, which covers a
+  rollback, and nothing for a release already published and pointed at, which covers a deploy with
+  no new release. The registry can't tell a rollback from a release whose publish was missed, so
+  that one is published by hand.
+- A release whose own publish failed is published by the next Deploy run that still carries it,
+  built from that later commit, unless a newer release was published meanwhile. A run started by
+  hand writes its commit's release number if it is missing, and moves `latest` only forward.
+
+| The run                                                               | Writes                                         | Says, for example                                                                                                                                                                                     |
+| --------------------------------------------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A Deploy run before the first publish                                 | nothing                                        | Nothing is published yet, and the first publish is started by hand, so this run publishes nothing. Start one for this commit to publish 0.52.0.                                                       |
+| The first publish, started by hand                                    | `0.52.0`, and `latest` at it                   | Nothing is published yet, so this run publishes 0.52.0 and creates latest at it.                                                                                                                      |
+| A new release                                                         | `0.53.0`, then `latest` moves to it            | 0.53.0 is newer than 0.52.0, the newest published release, so this run publishes it and moves latest to it.                                                                                           |
+| The same release again, or a deploy with no new release               | nothing                                        | 0.53.0 is already published and latest points at it, so this run publishes nothing.                                                                                                                   |
+| A rollback, to a published release or to one never published          | nothing                                        | 0.51.0 is older than 0.53.0, the newest published release, so a deploy of it publishes nothing. If 0.51.0 was never published and this deploy wasn't a rollback, start a run by hand for this commit. |
+| A rotation step                                                       | nothing, and nothing is built                  | Deploy run … was a rotation step (overlap), which deploys no new release, so this run publishes nothing.                                                                                              |
+| The next Deploy run that still carries a release whose publish failed | `0.54.0`, built from this commit, and `latest` | 0.54.0 is newer than 0.53.0, the newest published release, so this run publishes it and moves latest to it.                                                                                           |
+| A run started by hand for a missed release                            | `0.57.0`; `latest` stays at the newer `0.58.0` | 0.57.0 isn't published, and 0.58.0 is newer, so this run publishes 0.57.0 and leaves latest where it is.                                                                                              |
+| A run a newer release overtook while it built                         | its number; `latest` stays at the newer        | Published 0.55.0 as …. 0.56.0 was published meanwhile, so latest stays where it is.                                                                                                                   |
+| A re-run after an attempt that wrote the number but not `latest`      | `latest` moves to it                           | 0.59.0 is already published, but latest points at 0.58.0, so latest moves to it.                                                                                                                      |
+
+**One push at a time.** Pushes share a concurrency group with `queue: max`: one runs and up to 100
+wait their turn, oldest first, where GitHub's default would cancel the one waiting when another
+arrives. Plans and builds run side by side. A run decides what it may write when it plans, before
+it builds, and its push writes what is still due of that against what the registry holds when its
+turn comes, so a run overtaken by a newer release while it built still publishes its number. One
+overlap can still leave a release unpublished: a Deploy run whose plan reads the registry only
+after a newer release was pushed, which needs its publish run to wait longer than the whole next
+release, or the newer one published by hand. Its summary says so, and a run started by hand for its
+commit publishes it. A push that finds 100 already waiting is cancelled, and its run reads
+cancelled.
+
+**Where to look.** Each run's name says which Deploy run or commit it is for, and its summary what
+it published or why nothing, under Actions › Publish self-hosted image. The package's page, under
+the repository's Packages, lists every tag.
+
+**What the repository needs.** A repository secret, `PATCHY_RECEIVER_KEY`, the project key of
+Patchy's PostHog, under Settings › Secrets and variables › Actions. It is a secret only so the
+public log masks it: every published image carries it. A repository variable,
+`PATCHY_RECEIVER_HOST`, only if the receiver isn't `https://us.i.posthog.com`. Without the key a
+run with something to publish fails before it builds, naming the secret, so no release image goes
+out silent. Then the first publish, by hand, creates the package, linked to this repository;
+GitHub makes it private, and nothing here changes that.
+
+**When a run fails**, production is unaffected, and the run says so in red: "Self-hosted image
+not published". Fix what the failed job says, then re-run the run's failed jobs, which keeps its
+plan and, if its build finished, its image; or start the workflow by hand with the commit, which
+plans again. Either way nothing is written twice. Nothing unpublishes a release: its number never
+moves, and a bad release is fixed by the next.
+
+**The rules locally.** `node scripts/self-hosted-publish-rules.mjs` runs `plan` and `push` against
+a registry container of its own, on commits of a scratch repository and tiny images that carry only
+what the rules read: each row of the table above but the rotation step, which the workflow stops
+before the script, and an image without the receiver key, labelled with another commit or with
+another release, each refused. It needs Docker with compose, crane and
+git, prints one line a case, and removes its container and volume. CI's `self-hosted` job runs it.
