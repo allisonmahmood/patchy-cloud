@@ -71,7 +71,8 @@ export const configuredKey = Config.option(key).pipe(
 /**
  * An address the receiver can be at: an http(s) URL, under a path if a proxy's has one, with no
  * credentials, query or fragment, which would be shown wherever the address is, or carry the
- * capture path inside them. `scripts/build-server-image.mjs` refuses the same.
+ * capture path inside them. `scripts/build-server-image.mjs` and `scripts/self-hosted-publish.mjs`
+ * refuse the same.
  */
 const Address = Schema.String.check(
   Schema.makeFilter(
