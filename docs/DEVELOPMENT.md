@@ -189,11 +189,16 @@ uploads.
 
 Its checks hold the product to what a person would notice. The live update must
 reach the page already open: Chromium's own records show the same patch frame
-document, no request from the page, and the row in a snapshot on the stream its
-shell already held. While the patch is narrowed to a team, the teammate outside it
-gets the 404 page and the admin on it still reads it; widened, the teammate reads it
-again. `patchy logs` must answer for the patch asked for, with the successful calls
-this run made.
+document, nothing from the page that could fetch the row another way (a runtime
+call, a subscribe or replace, or a new stream), and the row in a snapshot of the
+page's own live query, sent after the click on the stream its shell already held
+for that document. The shell sends none of those on a timer once its queries are
+answered, so a healthy page never trips this. While the patch is narrowed to a
+team, the teammate outside it gets the 404 page and the admin on it still reads it;
+widened, the teammate reads it again. `patchy logs` must answer for the patch asked
+for, with the successful calls this run made, and the agent's read must be an entry
+that wasn't in the log before it. None of this goes by time, since with Docker in a
+virtual machine the server's clock can lag yours.
 
 To run it on an image you built:
 
@@ -220,12 +225,14 @@ Every child gets a small environment of its own instead of yours: the CLI, pnpm 
 the install line a throwaway home, state directory, npm prefix and temporary
 directory, all inside one directory the run removes, and none of your `PATCHY_`,
 npm, pnpm, Node, proxy or curl settings; compose reads an empty env file in place of
-any `.env`. The compose project gets a random name and is taken down with its
-volumes, retried if a takedown times out, and the instance runs with telemetry and
-requests off, so even an image built with a receiver key sends Patchy nothing.
-Setup and login codes, invite and setup line secrets, OAuth codes and tokens and
-passwords are masked in everything it prints or saves, and a page that shows one
-gets no screenshot.
+any `.env`. Playwright runs in the journey's own process, so your `DEBUG`,
+`DEBUG_FILE`, `PWDEBUG` and `SELENIUM_REMOTE_URL` are cleared before it loads. The
+compose project gets a random name and is taken down with its volumes, tried again
+after a takedown that fails or times out even when nothing is left right after it,
+and the instance runs with telemetry and requests off, so even an image built with a
+receiver key sends Patchy nothing. Setup and login codes, invite and setup line
+secrets, OAuth codes and tokens and passwords are masked in everything it prints or
+saves, and a page that shows one gets no screenshot.
 
 Connecting an agent makes the instance fetch the client's metadata document, and
 only from a public address, so the MCP client presents its own,
