@@ -5,31 +5,32 @@
 // First, that every `run:` block of the Publish self-hosted image workflow parses as bash: a step
 // that doesn't, such as the failure report, fails only once it runs.
 //
-// Then `before`, on lists of Deploy run attempts shaped as the workflow lists them: which is the
-// deploy before the attempt a run follows, for the first Deploy run after runs were named (none), a
-// new release, a rollback by a new run and by re-running an old one, a re-run of a deploy and one
-// whose first attempt failed, rotation steps between releases, two deploys finishing close together
-// with their publish runs in either order, runs that failed, were cancelled, are running or ran off
-// main, and a publish run re-run days later, after newer deploys and re-runs; names that don't say
-// what a run deployed are never repeated, and a list that isn't one stops it. Then that a Deploy run
-// the deploy before rules out reads nothing from the registry.
+// Then `ran-before`, on lists of Deploy run attempts shaped as the workflow lists them, over
+// commits of a scratch repository: the newest release production ran before the attempt a run
+// follows, for the first Deploy run after runs were named (none), a new release, rollbacks by a new
+// run and by re-running an old one, re-runs with several attempts and ones whose earlier attempts
+// failed, rotation steps on the same, an older and a newer commit, two deploys finishing close
+// together with their publish runs in either order, runs that failed, were cancelled, are running
+// or ran off main, and a publish run re-run days later. Names that don't say what a run deployed
+// are passed over and never repeated, commits not on main or carrying no release are passed over
+// once each, none that can be read is none, and a list that isn't one stops it. Then that a Deploy
+// run ruled out by what production ran reads nothing from the registry.
 //
 // Then a sequence of runs against the registry. Each Deploy run joins a made-up history of
-// production's deploys, and its publish run asks `before` for the deploy before from that history,
-// then calls `plan`, then, as the Publish self-hosted image workflow's push job does, `push` once
-// for the number with a made-up receiver when the plan writes it, and once for latest without one
-// when the plan moves it, stopping at the first that fails. Then it checks every tag the registry
-// holds, digest by digest, and that each published number is its archive, built without a
-// receiver, with exactly the receiver's entries added as build-server-image.mjs writes them and the
-// archive's layers:
+// production's deploys, and its publish run asks `ran-before` from that history, then calls `plan`,
+// then, as the Publish self-hosted image workflow's push job does, `push` once for the number with
+// a made-up receiver when the plan writes it, and once for latest without one when the plan moves
+// it, stopping at the first that fails. Then it checks every tag the registry holds, digest by
+// digest, and that each published number is its archive, built without a receiver, with exactly
+// the receiver's entries added as build-server-image.mjs writes them and the archive's layers:
 //
 // - the first Deploy run after runs were named writes nothing; the first publish, by hand, writes
 //   the release's number and creates latest;
 // - a Deploy run re-run, and a deploy with no new release, write nothing;
-// - a new release after a rotation writes its number and moves latest to it, with only the key when
-//   no receiver address is set;
+// - after rotation steps on the commit production runs, a new release writes its number and moves
+//   latest to it, with only the key when no receiver address is set;
 // - a rollback, by a new run, to a published release or to one never published, writes nothing,
-//   and rolling forward again by re-running a release's Deploy run writes nothing already there;
+//   and rolling forward again by re-running a release's Deploy run writes nothing;
 // - a push without the receiver key is refused before it writes anything; an archive built with a
 //   receiver key or address, of another commit, or labelled with another release is refused and
 //   left untagged;
@@ -43,11 +44,19 @@
 // - two releases whose publishes failed, then a rollback to the earlier by re-running its Deploy
 //   run, write nothing; runs started by hand publish both, latest at the newer;
 // - another run that failed before latest is finished by a run started by hand once its archive is
-//   gone, after a run by hand for an older release meanwhile left latest for it.
+//   gone, after a run by hand for an older release meanwhile left latest for it;
+// - a release whose publish failed, a rollback, then its Deploy run re-run, write nothing; a run by
+//   hand publishes it;
+// - rotation steps on a newer commit, then a deploy carrying the release they brought, write
+//   nothing; a run by hand with the rotation's commit publishes it;
+// - rotation steps to a newer release, then a rollback to one between, write nothing; runs by hand
+//   publish both, latest at the newer;
+// - a deploy whose first attempt failed publishes when its re-run succeeds.
 //
-// Each commit is a commit of a scratch repository holding only its patchy package, and each archive
-// a tiny Docker archive carrying only the labels and environment the rules read. The registry
-// container gets a random name and is removed with its volume at the end, whatever happened.
+// Each commit is a commit of a scratch repository holding only its patchy package, its origin/main
+// following them as the workflow's clone does, and each archive a tiny Docker archive carrying only
+// the labels and environment the rules read. The registry container gets a random name and is
+// removed with its volume at the end, whatever happened.
 //
 // Usage: node scripts/self-hosted-publish-rules.mjs
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -91,19 +100,27 @@ const git = (...args) => exec("git", args, { cwd: source, env: gitEnv });
 mkdirSync(path.join(source, "packages/patchy"), { recursive: true });
 git("init", "--quiet");
 
-/** A new commit whose patchy package is release `id`. */
-const carrying = (id) => {
+/**
+ * A new commit whose patchy package has `version`, on main, which origin/main follows as in the
+ * workflow's clone, or, with `side`, on no branch.
+ */
+const commitWith = (version, { side = false } = {}) => {
   writeFileSync(
     path.join(source, "packages/patchy/package.json"),
-    JSON.stringify({ name: "patchy", version: `0.${id}.0` })
+    JSON.stringify({ name: "patchy", version })
   );
   git("add", "--all");
   git(
     ...["-c", "user.name=rules", "-c", "user.email=rules@example.invalid"],
-    ...["commit", "--quiet", "--allow-empty", "--message", `release ${id}`]
+    ...["commit", "--quiet", "--allow-empty", "--message", version]
   );
-  return git("rev-parse", "HEAD");
+  const commit = git("rev-parse", "HEAD");
+  if (side) git("reset", "--quiet", "--soft", "HEAD~1");
+  else git("update-ref", "refs/remotes/origin/main", commit);
+  return commit;
 };
+/** A new commit on main whose patchy package is release `id`. */
+const carrying = (id) => commitWith(`0.${id}.0`);
 
 /**
  * A Docker archive of an image built from `commit` and labelled as release `id`, without a
@@ -220,7 +237,7 @@ const same = (actual, expected, what) => {
 
 // --- Lists of Deploy runs ------------------------------------------------------------------------
 
-/** A made-up commit, `n`'s. */
+/** A made-up commit, `n`'s, which no repository holds. */
 const shaOf = (n) => createHash("sha1").update(`commit ${n}`).digest("hex");
 /** A time on a made-up day, `minutes` and `seconds` after noon, as GitHub lists one. */
 const clock = (minutes, seconds = 0) =>
@@ -237,15 +254,15 @@ const listed = (databaseId, attempt, displayTitle, minutes, differs = {}) => ({
   ...differs
 });
 /**
- * `before`'s answer for `runs` and the attempt a run follows, `{ run, attempt, finished }` as the
- * workflow's step gets them from the event, and `runs` written as given when it is a string.
+ * `ran-before`'s answer for `runs` and the attempt a run follows, `{ run, attempt, finished }` as
+ * the workflow's step gets them from the event, and `runs` written as given when it is a string.
  */
-const findBefore = (runs, { run, attempt, finished }) => {
+const findRanBefore = (runs, { run, attempt, finished }) => {
   const file = path.join(scratch, `runs-${randomBytes(4).toString("hex")}.json`);
   writeFileSync(file, typeof runs === "string" ? runs : JSON.stringify(runs));
   return publish([
-    ...["before", "--runs", file, "--run", String(run), "--attempt", String(attempt)],
-    ...["--finished", finished, "--json"]
+    ...["ran-before", "--runs", file, "--run", String(run), "--attempt", String(attempt)],
+    ...["--finished", finished, "--source", source, "--json"]
   ]);
 };
 
@@ -288,185 +305,303 @@ try {
   }
   say(`all ${blocks.length} run: blocks of the publish workflow parse as bash`);
 
-  const [A, B, C, D] = [1, 2, 3, 4].map(shaOf);
-  const release = (commit) => `Deploy release ${commit}`;
+  const [r50, r51, r52, r52b, r53] = [50, 51, 52, 52, 53].map((id) => carrying(id));
+  // Passed over: a commit on no branch, though it carries a release; one no repository holds; one
+  // on main whose version isn't a release.
+  const side = commitWith("0.99.0", { side: true });
+  const gone = shaOf("gone");
+  const unreleased = commitWith("0.0.0");
+  const titled = (kind, commit) => `Deploy ${kind} ${commit}`;
+  const release = (commit) => titled("release", commit);
   // Each: the list; the attempt a run follows, as its run id, attempt and the minute the event
-  // says it finished; the commit of the deploy before, or null; and text of a name that must not
-  // be repeated.
+  // says it finished; the newest release production ran before, or null; and what it must say,
+  // `first` the attempt and commit it names as first deploying that release, `says` other text,
+  // `hidden` text of a name it must not repeat and `once` a commit it names once.
   const cases = [
     {
       title: "the first Deploy run after runs were named",
-      runs: [listed(1, 1, "Deploy", 0), listed(2, 1, "Deploy", 10), listed(3, 1, release(C), 20)],
+      runs: [listed(1, 1, "Deploy", 0), listed(2, 1, "Deploy", 10), listed(3, 1, release(r52), 20)],
       follows: [3, 1, 20],
-      before: null
+      ran: null,
+      says: ["2 attempts whose names don't say", "None of the Deploy run attempts"]
     },
     {
       title: "no Deploy run before at all",
-      runs: [listed(1, 1, release(A), 0)],
+      runs: [listed(1, 1, release(r50), 0)],
       follows: [1, 1, 0],
-      before: null
+      ran: null,
+      says: ["No Deploy run on main succeeded before this one."]
     },
     {
       title: "a new release",
-      runs: [listed(1, 1, release(A), 0), listed(2, 1, release(B), 10)],
+      runs: [listed(1, 1, release(r50), 0), listed(2, 1, release(r51), 10)],
       follows: [2, 1, 10],
-      before: A
+      ran: 50,
+      first: `Deploy run 1 of ${r50}`
+    },
+    {
+      title: "names that don't say what they deployed among ones that do",
+      runs: [
+        listed(1, 1, "Deploy", 0),
+        listed(2, 1, release(r50), 5),
+        listed(3, 1, "Deploy", 8),
+        listed(4, 1, release(r51), 10)
+      ],
+      follows: [4, 1, 10],
+      ran: 50,
+      first: `Deploy run 2 of ${r50}`,
+      says: ["2 attempts whose names don't say"]
     },
     {
       title: "a rollback by a new run on an older commit",
       runs: [
-        listed(1, 1, release(A), 0),
-        listed(2, 1, release(B), 10),
-        listed(3, 1, release(A), 20)
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, release(r51), 10),
+        listed(3, 1, release(r50), 20)
       ],
       follows: [3, 1, 20],
-      before: B
+      ran: 51,
+      first: `Deploy run 2 of ${r51}`
     },
     {
       title: "a rollback by re-running an old run",
       runs: [
-        listed(1, 1, release(A), 0),
-        listed(2, 1, release(B), 10),
-        listed(1, 2, release(A), 20)
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, release(r51), 10),
+        listed(1, 2, release(r50), 20)
       ],
       follows: [1, 2, 20],
-      before: B
+      ran: 51
     },
     {
       title: "a re-run of the latest deploy",
       runs: [
-        listed(1, 1, release(A), 0),
-        listed(2, 1, release(B), 10),
-        listed(2, 2, release(B), 20)
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, release(r51), 10),
+        listed(2, 2, release(r51), 20)
       ],
       follows: [2, 2, 20],
-      before: B
+      ran: 51,
+      first: `Deploy run 2 of ${r51}`
     },
     {
-      title: "a re-run whose first attempt failed",
+      title: "a re-run whose earlier attempts failed and were cancelled",
       runs: [
-        listed(1, 1, release(A), 0),
-        listed(2, 1, release(B), 10, { conclusion: "failure" }),
-        listed(2, 2, release(B), 20)
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, release(r51), 10, { conclusion: "failure" }),
+        listed(2, 2, release(r51), 20, { conclusion: "cancelled" }),
+        listed(2, 3, release(r51), 30)
       ],
-      follows: [2, 2, 20],
-      before: A
+      follows: [2, 3, 30],
+      ran: 50
     },
     {
-      title: "a rotation's two steps between two releases",
+      title: "re-runs with several attempts, rolled back and forward between them",
       runs: [
-        listed(1, 1, release(A), 0),
-        listed(2, 1, `Deploy overlap ${A}`, 10),
-        listed(3, 1, `Deploy seal ${A}`, 20),
-        listed(4, 1, release(B), 30)
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, release(r51), 10),
+        listed(3, 1, release(r50), 20),
+        listed(2, 2, release(r51), 30),
+        listed(3, 2, release(r50), 40),
+        listed(2, 3, release(r51), 50)
+      ],
+      follows: [2, 3, 50],
+      ran: 51,
+      first: `Deploy run 2 of ${r51}`
+    },
+    {
+      title: "a rotation's two steps on the same commit between two releases",
+      runs: [
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, titled("overlap", r50), 10),
+        listed(3, 1, titled("seal", r50), 20),
+        listed(4, 1, release(r51), 30)
       ],
       follows: [4, 1, 30],
-      before: A
+      ran: 50,
+      first: `Deploy run 1 of ${r50}`
+    },
+    {
+      title:
+        "a rotation's steps on a newer commit, then a deploy carrying the release they brought",
+      runs: [
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, titled("overlap", r52), 10),
+        listed(3, 1, titled("seal", r52), 20),
+        listed(4, 1, release(r52b), 30)
+      ],
+      follows: [4, 1, 30],
+      ran: 52,
+      first: `Deploy run 2, a rotation step (overlap), of ${r52}`
+    },
+    {
+      title: "a rotation's steps on a newer commit, then a rollback to a release between",
+      runs: [
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, titled("overlap", r52), 10),
+        listed(3, 1, titled("seal", r52), 20),
+        listed(4, 1, release(r51), 30)
+      ],
+      follows: [4, 1, 30],
+      ran: 52
+    },
+    {
+      title: "a rotation's steps on an older commit, then a new release",
+      runs: [
+        listed(1, 1, release(r51), 0),
+        listed(2, 1, titled("overlap", r50), 10),
+        listed(3, 1, titled("seal", r50), 20),
+        listed(4, 1, release(r52), 30)
+      ],
+      follows: [4, 1, 30],
+      ran: 51,
+      first: `Deploy run 1 of ${r51}`
     },
     {
       title: "a rotation step after a run from before runs were named",
       runs: [
         listed(1, 1, "Deploy", 0),
-        listed(2, 1, `Deploy overlap ${A}`, 10),
-        listed(3, 1, release(B), 20)
+        listed(2, 1, titled("overlap", r50), 10),
+        listed(3, 1, release(r51), 20)
       ],
       follows: [3, 1, 20],
-      before: null
+      ran: 50,
+      first: `Deploy run 2, a rotation step (overlap), of ${r50}`,
+      says: ["1 attempt whose name doesn't say"]
     },
     ...[
-      ["the later one's publish run", [3, 1, 11], B, {}],
-      ["the earlier one's, starting after the later one finished", [2, 1, 10], A, {}],
+      ["the later one's publish run", [3, 1, 11], 51, {}],
+      ["the earlier one's, starting after the later one finished", [2, 1, 10], 50, {}],
       [
         "the earlier one's, starting while the later one runs",
         [2, 1, 10],
-        A,
+        50,
         { status: "in_progress", conclusion: "" }
       ]
-    ].map(([which, follows, before, later]) => ({
+    ].map(([which, follows, ran, later]) => ({
       title: `two deploys finishing close together, ${which}`,
       runs: [
-        listed(1, 1, release(A), 0),
-        listed(2, 1, release(B), 10),
-        listed(3, 1, release(C), 11, later)
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, release(r51), 10),
+        listed(3, 1, release(r52), 11, later)
       ],
       follows,
-      before
+      ran
     })),
     {
       title: "runs that failed, were cancelled, are running or ran off main",
       runs: [
-        listed(1, 1, release(A), 0),
-        listed(2, 1, release(D), 10, { conclusion: "failure" }),
-        listed(3, 1, release(D), 12, { conclusion: "cancelled" }),
-        listed(4, 1, release(D), 14, { headBranch: "feature" }),
-        listed(5, 1, release(D), 16, { status: "in_progress", conclusion: "" }),
-        listed(6, 1, release(B), 20)
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, release(r53), 10, { conclusion: "failure" }),
+        listed(3, 1, release(r53), 12, { conclusion: "cancelled" }),
+        listed(4, 1, release(r53), 14, { headBranch: "feature" }),
+        listed(5, 1, release(r53), 16, { status: "in_progress", conclusion: "" }),
+        listed(6, 1, release(r51), 20)
       ],
       follows: [6, 1, 20],
-      before: A
+      ran: 50
     },
     {
-      title: "a publish run re-run days later, after newer deploys and re-runs",
+      title: "a publish run re-run days later, after newer deploys, rotation steps and re-runs",
       runs: [
-        listed(1, 1, release(A), 0),
-        listed(2, 1, release(B), 10),
-        listed(3, 1, release(C), 1440),
-        listed(4, 1, release(D), 2880),
-        listed(1, 2, release(A), 2890),
-        listed(2, 2, release(B), 2900)
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, release(r51), 10),
+        listed(3, 1, release(r52), 1440),
+        listed(4, 1, titled("overlap", r53), 2880),
+        listed(1, 2, release(r50), 2890),
+        listed(2, 2, release(r51), 2900)
       ],
       follows: [2, 1, 10],
-      before: A
+      ran: 50
     },
     {
       title: "the attempt it follows, listed as finishing a moment before the event says",
       runs: [
-        listed(1, 1, release(A), 0),
-        { ...listed(2, 1, release(B), 10), updatedAt: clock(9, 59) }
+        listed(1, 1, release(r50), 0),
+        { ...listed(2, 1, release(r51), 10), updatedAt: clock(9, 59) }
       ],
       follows: [2, 1, 10],
-      before: A
+      ran: 50
     },
+    {
+      title: "commits not on main or carrying no release, among ones that do",
+      runs: [
+        listed(1, 1, release(r50), 0),
+        listed(2, 1, release(side), 5),
+        listed(3, 1, release(gone), 6),
+        listed(4, 1, release(unreleased), 7),
+        listed(5, 1, titled("overlap", side), 8),
+        listed(6, 1, release(r51), 10)
+      ],
+      follows: [6, 1, 10],
+      ran: 50,
+      first: `Deploy run 1 of ${r50}`,
+      says: [
+        `Deploy run 2 deployed ${side}, which isn't a commit on main, so it is passed over.`,
+        `Deploy run 3 deployed ${gone}, which isn't a commit on main, so it is passed over.`,
+        `Deploy run 4 deployed ${unreleased}, which carries no release that can be read, so it is passed over.`
+      ],
+      once: side
+    },
+    {
+      title: "none that can be read",
+      runs: [
+        listed(1, 1, "Deploy", 0),
+        listed(2, 1, release(side), 5),
+        listed(3, 1, titled("seal", unreleased), 7),
+        listed(4, 1, release(r51), 10)
+      ],
+      follows: [4, 1, 10],
+      ran: null,
+      says: ["None of the Deploy run attempts that succeeded on main before this one can be read."]
+    },
+    // Each a name that, read loosely, would deploy a newer release than the one beside it.
     ...[
-      [`Deploy release ${A.slice(0, 12)}`, A.slice(0, 12)],
-      [`Deploy release ${A.toUpperCase()}`, A.toUpperCase()],
-      [`Deploy release ${A} and more`, "and more"],
-      [`Deploy rollback ${A}`, "rollback"],
-      [`deploy release ${A}`, "deploy release"],
-      [`Deploy release ${A}\nDeploy release ${D}`, D],
+      [`Deploy release ${r52.slice(0, 12)}`, r52.slice(0, 12)],
+      [`Deploy release ${r52.toUpperCase()}`, r52.toUpperCase()],
+      [`Deploy release ${r52} and more`, "and more"],
+      [`Deploy rollback ${r52}`, "rollback"],
+      [`deploy release ${r52}`, "deploy release"],
+      [`Deploy release ${r52}\nDeploy release ${r53}`, r53],
       ["Deploy release $(touch pwned)", "touch"],
       [null, "null"]
     ].map(([name, hidden]) => ({
       title: `a name that doesn't say what it deployed: ${JSON.stringify(name)}`,
-      runs: [listed(1, 1, release(D), 0), listed(2, 1, name, 10), listed(3, 1, release(B), 20)],
+      runs: [listed(1, 1, release(r50), 0), listed(2, 1, name, 10), listed(3, 1, release(r51), 20)],
       follows: [3, 1, 20],
-      before: null,
+      ran: 50,
+      says: ["1 attempt whose name doesn't say"],
       hidden
     }))
   ];
-  for (const { title, runs, follows, before, hidden } of cases) {
+  for (const { title, runs, follows, ran, first, says = [], hidden, once } of cases) {
     const [run, attempt, minutes] = follows;
-    const found = await findBefore(runs, { run, attempt, finished: clock(minutes) });
-    if (found.status !== 0) throw new Error(`${title}: before failed: ${found.stderr}`);
-    const { commit, why } = JSON.parse(found.stdout);
-    same(commit, before, `${title}: the deploy before`);
+    const found = await findRanBefore(runs, { run, attempt, finished: clock(minutes) });
+    if (found.status !== 0) throw new Error(`${title}: ran-before failed: ${found.stderr}`);
+    const { release: newest, why } = JSON.parse(found.stdout);
+    same(newest, ran === null ? null : `0.${ran}.0`, `${title}: the newest release production ran`);
+    for (const text of [...says, ...(first === undefined ? [] : [`first deployed by ${first}.`])])
+      if (!why.includes(text))
+        throw new Error(`${title}: ran-before didn't say "${text}":\n${why}`);
     if (hidden !== undefined && why.includes(hidden))
-      throw new Error(`${title}: before repeated the name: ${why}`);
-    say(`before, ${title}: ${why}`);
+      throw new Error(`${title}: ran-before repeated the name: ${why}`);
+    if (once !== undefined && why.split(once).length !== 2)
+      throw new Error(`${title}: ran-before didn't name ${once} exactly once: ${why}`);
+    say(`ran-before, ${title}: ${why.replaceAll("\n", " ")}`);
   }
   for (const [title, runs, refused] of [
     ["a list that isn't a list", "{}", "isn't a list"],
     [
       "an entry with no run id",
-      [{ attempt: 1, displayTitle: release(A) }],
+      [{ attempt: 1, displayTitle: release(r50) }],
       "no run id and attempt"
     ],
     ["a list that isn't JSON", `[{"displayTitle": "unclosed-marker`, "isn't a readable JSON list"]
   ]) {
-    const found = await findBefore(runs, { run: 9, attempt: 1, finished: clock(30) });
+    const found = await findRanBefore(runs, { run: 9, attempt: 1, finished: clock(30) });
     if (found.status !== 1 || !found.stderr.includes(refused) || found.stderr.includes("marker"))
-      throw new Error(`${title}: before should refuse with "${refused}": ${found.stderr}`);
-    say(`before, ${title}: refused: ${found.stderr}`);
+      throw new Error(`${title}: ran-before should refuse with "${refused}": ${found.stderr}`);
+    say(`ran-before, ${title}: refused: ${found.stderr}`);
   }
 
   // The one place the repository's name lives, read as the workflow reads it.
@@ -475,25 +610,24 @@ try {
     throw new Error(`repository answered ${named.stdout} ${named.stderr}`);
   say(`the compose file's default image is the latest of ${named.stdout}`);
 
-  /** A run's plan, from the deploy before when it follows a Deploy run attempt. */
-  const planIn = (repository, { commit }, follows, before) =>
+  /** A run's plan, from the newest release production ran before when it follows a Deploy run. */
+  const planIn = (repository, { commit }, follows, ran) =>
     publish([
       ...["plan", "--repository", repository, "--source", source, "--commit", commit, "--json"],
       ...(follows === undefined
         ? ["--trigger", "hand"]
-        : ["--trigger", "deploy", "--before", before])
+        : ["--trigger", "deploy", "--ran-before", ran])
     ]);
 
   // Nothing answers at this address, so a plan that reads the registry fails.
   const nowhere = "127.0.0.1:9/patchy-self-hosted";
-  const [u50, u51, u52] = [50, 51, 52].map(carrying).map((commit) => ({ commit }));
-  for (const [title, made, before, refused] of [
-    ["the deploy before can't be read", u51, "none"],
-    ["a rollback", u50, u51.commit],
-    ["a deploy with no new release", u51, u51.commit],
-    ["a new release", u52, u51.commit, "crane ls failed"]
+  for (const [title, commit, ran, refused] of [
+    ["what production ran can't be read", r51, "none"],
+    ["a rollback", r50, "0.51.0"],
+    ["a deploy with no new release", r51, "0.51.0"],
+    ["a new release", r52, "0.51.0", "crane ls failed"]
   ]) {
-    const planned = await planIn(nowhere, made, true, before);
+    const planned = await planIn(nowhere, { commit }, true, ran);
     if (refused === undefined ? planned.status !== 0 : !planned.stderr.includes(refused))
       throw new Error(`with no registry, ${title}: ${planned.stdout} ${planned.stderr}`);
     if (refused === undefined)
@@ -523,12 +657,16 @@ try {
   // from a run from before deploy.yml named them, as every run before this workflow is.
   const history = [listed(1, 1, "Deploy", 0)];
   let minute = 0;
-  /** A Deploy run of `kind` on `made`'s commit that succeeded, or, with `again`, that run re-run. */
-  const deploy = (made, { kind = "release", again } = {}) => {
+  /**
+   * A Deploy run of `kind` on `made`'s commit that succeeded, or, with `failed`, didn't; with
+   * `again`, that run re-run.
+   */
+  const deploy = (made, { kind = "release", again, failed = false } = {}) => {
     minute += 10;
+    const differs = failed ? { conclusion: "failure" } : {};
     const attempt =
       again === undefined
-        ? listed(history.length + 1, 1, `Deploy ${kind} ${made.commit}`, minute)
+        ? listed(history.length + 1, 1, `Deploy ${kind} ${made.commit}`, minute, differs)
         : listed(
             again.databaseId,
             Math.max(
@@ -537,33 +675,35 @@ try {
                 .map((entry) => entry.attempt)
             ) + 1,
             again.displayTitle,
-            minute
+            minute,
+            differs
           );
     history.push(attempt);
     return attempt;
   };
 
   /**
-   * A run's plan: started by hand, or following the Deploy run attempt `follows`, when the deploy
-   * before it must be `before`'s commit, or none for null. Its tags must be `writes`.
+   * A run's plan: started by hand, or following the Deploy run attempt `follows`, when the newest
+   * release production ran before it must be `ran`, or none for null. Its tags must be `writes`.
    */
-  const plan = async (title, made, { follows, before, writes }) => {
-    let found = { commit: undefined, why: "" };
+  const plan = async (title, made, { follows, ran, writes }) => {
+    let found = { release: null, why: "" };
     if (follows !== undefined) {
-      const answer = await findBefore(history, {
+      const answer = await findRanBefore(history, {
         run: follows.databaseId,
         attempt: follows.attempt,
         finished: follows.updatedAt
       });
-      if (answer.status !== 0) throw new Error(`${title}: before failed: ${answer.stderr}`);
+      if (answer.status !== 0) throw new Error(`${title}: ran-before failed: ${answer.stderr}`);
       found = JSON.parse(answer.stdout);
-      same(found.commit, before === null ? null : before.commit, `${title}: the deploy before`);
+      same(found.release, ran === null ? null : `0.${ran}.0`, `${title}: the newest release ran`);
     }
-    const planned = await planIn(repository, made, follows, found.commit ?? "none");
+    const planned = await planIn(repository, made, follows, found.release ?? "none");
     if (planned.status !== 0) throw new Error(`${title}: plan failed: ${planned.stderr}`);
     const result = JSON.parse(planned.stdout);
     same(result.tags, writes, `${title}: the plan's tags`);
-    return { ...result, why: `${found.why === "" ? "" : `${found.why} `}${result.why}` };
+    const ranWhy = found.why.replaceAll("\n", " ");
+    return { ...result, why: `${ranWhy === "" ? "" : `${ranWhy} `}${result.why}` };
   };
   /**
    * A run's push job, as the workflow runs it: a step for each of the plan's tags, the number's
@@ -620,8 +760,8 @@ try {
    * A whole run: plan, push when the plan writes anything, then the registry must hold `holds`.
    * It follows `follows`, a Deploy run attempt, or was started by hand without one.
    */
-  const publishRun = async (title, made, { follows, before, writes, holds, refused }) => {
-    const planned = await plan(title, made, { follows, before, writes });
+  const publishRun = async (title, made, { follows, ran, writes, holds, refused }) => {
+    const planned = await plan(title, made, { follows, ran, writes });
     const pushed = writes.length === 0 ? "" : await push(title, made, planned, { refused });
     check(title, holds);
     say(`${title}: ${planned.why}${pushed === "" ? "" : ` ${pushed}`}`);
@@ -636,7 +776,7 @@ try {
   const a52Deploy = deploy(a52);
   await publishRun("the first Deploy run after runs were named", a52, {
     follows: a52Deploy,
-    before: null,
+    ran: null,
     writes: [],
     holds: {}
   });
@@ -647,18 +787,19 @@ try {
   });
   await publishRun("its Deploy run re-run", a52, {
     follows: deploy(a52, { again: a52Deploy }),
-    before: a52,
+    ran: 52,
     writes: [],
     holds
   });
   const b52 = at(52);
   await publishRun("a deploy with no new release", b52, {
     follows: deploy(b52),
-    before: a52,
+    ran: 52,
     writes: [],
     holds
   });
-  // A rotation's two steps, whose publish runs end before the script.
+  // A rotation's two steps on the commit production runs, whose publish runs end before the
+  // script; what production ran is the same after them.
   deploy(b52, { kind: "overlap" });
   deploy(b52, { kind: "seal" });
   const c53 = at(53, { receiver: { PATCHY_RECEIVER_KEY: KEY } });
@@ -666,26 +807,26 @@ try {
   holds = { ...holds, "0.53.0": c53, latest: c53 };
   await publishRun("a new release after a rotation, with no receiver address set", c53, {
     follows: c53Deploy,
-    before: b52,
+    ran: 52,
     writes: ["0.53.0", "latest"],
     holds
   });
   await publishRun("a rollback by a new run, to a published release", a52, {
     follows: deploy(a52),
-    before: c53,
+    ran: 53,
     writes: [],
     holds
   });
   const d51 = at(51);
   await publishRun("a rollback to a release never published", d51, {
     follows: deploy(d51),
-    before: a52,
+    ran: 53,
     writes: [],
     holds
   });
   await publishRun("rolling forward by re-running a release's Deploy run", c53, {
     follows: deploy(c53, { again: c53Deploy }),
-    before: d51,
+    ran: 53,
     writes: [],
     holds
   });
@@ -730,7 +871,7 @@ try {
   ]) {
     await publishRun(title, made, {
       follows: e54Deploy,
-      before: c53,
+      ran: 53,
       writes: ["0.54.0", "latest"],
       holds,
       refused
@@ -742,7 +883,7 @@ try {
   const f54 = at(54);
   await publishRun("a later deploy that still carries a release whose publish failed", f54, {
     follows: deploy(f54),
-    before: { commit: e54 },
+    ran: 54,
     writes: [],
     holds
   });
@@ -752,14 +893,14 @@ try {
   const g55Title = "a run overtaken by a newer release";
   const g55Plan = await plan(g55Title, g55, {
     follows: deploy(g55),
-    before: f54,
+    ran: 54,
     writes: ["0.55.0", "latest"]
   });
   const h56 = at(56);
   holds = { ...holds, "0.56.0": h56, latest: h56 };
   await publishRun("the newer release", h56, {
     follows: deploy(h56),
-    before: g55,
+    ran: 55,
     writes: ["0.56.0", "latest"],
     holds
   });
@@ -773,7 +914,7 @@ try {
   holds = { ...holds, "0.54.0": e54Rebuilt };
   await publishRun("the failed publish run re-run after newer deploys", e54Rebuilt, {
     follows: e54Deploy,
-    before: c53,
+    ran: 53,
     writes: ["0.54.0"],
     holds
   });
@@ -785,14 +926,14 @@ try {
   holds = { ...holds, "0.58.0": k58, latest: k58 };
   await publishRun("a release after one whose publish run hasn't planned yet", k58, {
     follows: deploy(k58),
-    before: j57,
+    ran: 57,
     writes: ["0.58.0", "latest"],
     holds
   });
   holds = { ...holds, "0.57.0": j57 };
   await publishRun("the earlier release's publish run, planned after the newer published", j57, {
     follows: j57Deploy,
-    before: h56,
+    ran: 56,
     writes: ["0.57.0"],
     holds
   });
@@ -803,7 +944,7 @@ try {
   const l59Title = "a run that published its number and failed before latest";
   const l59Plan = await plan(l59Title, l59, {
     follows: deploy(l59),
-    before: k58,
+    ran: 58,
     writes: ["0.59.0", "latest"]
   });
   const l59Pushed = await push(l59Title, l59, l59Plan, { numberOnly: true });
@@ -813,7 +954,7 @@ try {
   const m59 = at(59);
   await publishRun("a deploy with no new release after it", m59, {
     follows: deploy(m59),
-    before: l59,
+    ran: 59,
     writes: [],
     holds
   });
@@ -841,7 +982,7 @@ try {
     { ...p61, receiver: {} },
     {
       follows: p61Deploy,
-      before: m59,
+      ran: 59,
       writes: ["0.61.0", "latest"],
       holds,
       refused: "PATCHY_RECEIVER_KEY is unset"
@@ -853,7 +994,7 @@ try {
     { ...q62, receiver: {} },
     {
       follows: deploy(q62),
-      before: p61,
+      ran: 61,
       writes: ["0.62.0", "latest"],
       holds,
       refused: "PATCHY_RECEIVER_KEY is unset"
@@ -861,7 +1002,7 @@ try {
   );
   await publishRun("a rollback to the earlier, by re-running its Deploy run", p61, {
     follows: deploy(p61, { again: p61Deploy }),
-    before: q62,
+    ran: 62,
     writes: [],
     holds
   });
@@ -878,7 +1019,7 @@ try {
   const r63 = at(63);
   const r63Plan = await plan("another run that failed before latest", r63, {
     follows: deploy(r63),
-    before: p61,
+    ran: 62,
     writes: ["0.63.0", "latest"]
   });
   await push("another run that failed before latest", r63, r63Plan, { numberOnly: true });
@@ -890,6 +1031,90 @@ try {
   holds = { ...holds, latest: r63 };
   await publishRun("a run started by hand for the newer release", r63, {
     writes: ["latest"],
+    holds
+  });
+
+  // 64's publish fails; production rolls back to 63, then 64's Deploy run is re-run.
+  const s64 = at(64);
+  const s64Deploy = deploy(s64);
+  await publishRun(
+    "a third release whose publish failed",
+    { ...s64, receiver: {} },
+    {
+      follows: s64Deploy,
+      ran: 63,
+      writes: ["0.64.0", "latest"],
+      holds,
+      refused: "PATCHY_RECEIVER_KEY is unset"
+    }
+  );
+  await publishRun("a rollback after it", r63, {
+    follows: deploy(r63),
+    ran: 64,
+    writes: [],
+    holds
+  });
+  await publishRun("its Deploy run re-run after the rollback", s64, {
+    follows: deploy(s64, { again: s64Deploy }),
+    ran: 64,
+    writes: [],
+    holds
+  });
+  holds = { ...holds, "0.64.0": s64, latest: s64 };
+  await publishRun("that release, started by hand", s64, { writes: ["0.64.0", "latest"], holds });
+
+  // Rotation steps on a newer commit bring 65 to production; then a deploy carrying 65.
+  const t65 = at(65);
+  deploy(t65, { kind: "overlap" });
+  deploy(t65, { kind: "seal" });
+  const u65 = at(65);
+  await publishRun("a deploy carrying a release rotation steps brought first", u65, {
+    follows: deploy(u65),
+    ran: 65,
+    writes: [],
+    holds
+  });
+  holds = { ...holds, "0.65.0": t65, latest: t65 };
+  await publishRun("that release, started by hand with the rotation's commit", t65, {
+    writes: ["0.65.0", "latest"],
+    holds
+  });
+
+  // From 66, rotation steps on a newer commit take production to 68; then a rollback to 67.
+  const v66 = at(66);
+  holds = { ...holds, "0.66.0": v66, latest: v66 };
+  await publishRun("the next new release", v66, {
+    follows: deploy(v66),
+    ran: 65,
+    writes: ["0.66.0", "latest"],
+    holds
+  });
+  const w68 = at(68);
+  deploy(w68, { kind: "overlap" });
+  deploy(w68, { kind: "seal" });
+  const x67 = at(67);
+  await publishRun("a rollback to a release between, after rotation steps to a newer", x67, {
+    follows: deploy(x67),
+    ran: 68,
+    writes: [],
+    holds
+  });
+  holds = { ...holds, "0.68.0": w68, latest: w68 };
+  await publishRun("the rotation's release, started by hand", w68, {
+    writes: ["0.68.0", "latest"],
+    holds
+  });
+  holds = { ...holds, "0.67.0": x67 };
+  await publishRun("the release between, started by hand", x67, { writes: ["0.67.0"], holds });
+
+  // 69's first attempt fails, so its publish run is skipped; the re-run succeeds.
+  const y69 = at(69);
+  const y69Failed = deploy(y69, { failed: true });
+  holds = { ...holds, "0.69.0": y69, latest: y69 };
+  await publishRun("a deploy whose first attempt failed, on its re-run", y69, {
+    follows: deploy(y69, { again: y69Failed }),
+    ran: 68,
+    writes: ["0.69.0", "latest"],
     holds
   });
   say("passed");

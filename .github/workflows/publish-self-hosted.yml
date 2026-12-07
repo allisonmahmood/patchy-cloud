@@ -3,7 +3,7 @@ name: Publish self-hosted image
 # Publishes each release's self-hosted image to this repository's container registry, or nothing,
 # saying why (docs/OPERATIONS.md › Publishing the image). A Deploy run that released production
 # starts it once it has succeeded, and it publishes only when that deploy took production to a
-# newer release than the deploy before it; a person starts it by hand with a commit, to retry or
+# release newer than any it had run before; a person starts it by hand with a commit, to retry or
 # to publish a release a Deploy run didn't. It is no part of a release: it starts after Deploy has
 # finished, holds none of its credentials, and a red run here is not a Deploy run.
 # scripts/self-hosted-publish.mjs decides what a run writes.
@@ -92,7 +92,8 @@ jobs:
           fi
           echo "Deploy run $DEPLOY_RUN released $commit." | tee -a "$GITHUB_STEP_SUMMARY"
           printf 'commit=%s\ntrigger=deploy\n' "$commit" >> "$GITHUB_OUTPUT"
-      # This workflow's own commit, whole, so the next step can check the commit is on main.
+      # This workflow's own commit, whole, so the steps after can check commits are on main and
+      # read the releases they carry.
       - uses: actions/checkout@v7
         if: steps.deployed.outputs.commit != ''
         with:
@@ -116,13 +117,14 @@ jobs:
         with:
           node-version: ${{ env.IMAGE_NODE }}
           package-manager-cache: false
-      # Production's own history: every attempt of every Deploy run on main, since an attempt
-      # counts when it finished. gh lists each run's latest attempt, and a re-run's earlier ones
-      # come one by one. The script reads names and everything else in the list as untrusted text,
-      # and the attempt this run follows comes from the event, so a re-run of this run reads the
-      # deploys before that attempt, not the newest.
-      - name: Find the deploy before
-        id: before
+      # Production's own history: every attempt of the 1,000 most recent Deploy runs on main, of
+      # every kind, since an attempt counts when it finished. gh lists each run's latest attempt,
+      # and a re-run's earlier ones come one by one. The script reads names and everything else in
+      # the list as untrusted text, and each commit's release from git as data, once it is on main;
+      # the attempt this run follows comes from the event, so a re-run of this run reads what
+      # production ran before that attempt, not since.
+      - name: Find the newest release production ran before
+        id: ran
         if: steps.deployed.outputs.trigger == 'deploy'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -130,7 +132,6 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           FINISHED: ${{ github.event.workflow_run.updated_at }}
-          COMMIT: ${{ steps.deployed.outputs.commit }}
         run: |
           stop() { echo "::error::$1"; echo "$1" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
           gh run list --workflow deploy.yml --branch main --limit 1000 \
@@ -145,17 +146,14 @@ jobs:
                     conclusion, updatedAt: .updated_at, headBranch: .head_branch}'
               done
             done | jq --slurp --slurpfile latest "$RUNNER_TEMP/runs.json" '$latest[0] + .' > "$RUNNER_TEMP/attempts.json"
-          node scripts/self-hosted-publish.mjs before --runs "$RUNNER_TEMP/attempts.json" --run "$RUN_ID" \
-            --attempt "$RUN_ATTEMPT" --finished "$FINISHED" --json > "$RUNNER_TEMP/before.json" 2> "$RUNNER_TEMP/before.err" ||
-            stop "$(< "$RUNNER_TEMP/before.err")"
-          jq -r .why "$RUNNER_TEMP/before.json" | tee -a "$GITHUB_STEP_SUMMARY"
-          before=$(jq -r '.commit // "none"' "$RUNNER_TEMP/before.json")
-          [[ "$before" =~ ^([0-9a-f]{40}|none)$ ]] || stop "The deploy before this one named no commit, so this run publishes nothing."
-          if [[ "$before" != none ]]; then
-            git merge-base --is-ancestor "$before" origin/main ||
-              stop "The deploy before this one deployed $before, which is not on main, so this run can't tell which release production ran before and publishes nothing. If this deploy brought a new release, start this workflow by hand with commit $COMMIT (docs/OPERATIONS.md › Publishing the image)."
-          fi
-          echo "commit=$before" >> "$GITHUB_OUTPUT"
+          node scripts/self-hosted-publish.mjs ran-before --runs "$RUNNER_TEMP/attempts.json" --run "$RUN_ID" \
+            --attempt "$RUN_ATTEMPT" --finished "$FINISHED" --json > "$RUNNER_TEMP/ran.json" 2> "$RUNNER_TEMP/ran.err" ||
+            stop "$(< "$RUNNER_TEMP/ran.err")"
+          jq -r .why "$RUNNER_TEMP/ran.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          release=$(jq -r '.release // "none"' "$RUNNER_TEMP/ran.json")
+          [[ "$release" =~ ^(0\.[1-9][0-9]*\.0|none)$ ]] ||
+            stop "Finding the newest release production ran gave no release, so this run publishes nothing."
+          echo "release=$release" >> "$GITHUB_OUTPUT"
       - name: Install pinned crane
         if: steps.deployed.outputs.commit != ''
         run: &crane |
@@ -166,24 +164,24 @@ jobs:
           echo "$CRANE_SHA256  $RUNNER_TEMP/crane.tar.gz" | sha256sum --check
           tar -xzf "$RUNNER_TEMP/crane.tar.gz" -C "$RUNNER_TEMP/crane-bin" crane
           echo "$RUNNER_TEMP/crane-bin" >> "$GITHUB_PATH"
-      # A release is its commit's patchy package version, read from git, for this commit and the
-      # deploy before's; nothing of either commit runs. This job's token can read packages and
-      # Actions runs, and nothing more. A Deploy run that publishes nothing because of the deploy
-      # before reads nothing from the registry.
+      # A release is its commit's patchy package version, read from git; nothing of the commit
+      # runs. This job's token can read packages and Actions runs, and nothing more. A Deploy run
+      # that publishes nothing because of what production ran before reads nothing from the
+      # registry.
       - name: Decide what to publish
         id: plan
         if: steps.deployed.outputs.commit != ''
         env:
           COMMIT: ${{ steps.deployed.outputs.commit }}
           TRIGGER: ${{ steps.deployed.outputs.trigger }}
-          BEFORE: ${{ steps.before.outputs.commit }}
+          RAN_BEFORE: ${{ steps.ran.outputs.release }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           repository=$(node scripts/self-hosted-publish.mjs repository)
           export DOCKER_CONFIG=$RUNNER_TEMP/registry
           crane auth login "${repository%%/*}" --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
           planning=(--repository "$repository" --commit "$COMMIT" --trigger "$TRIGGER" --json)
-          [[ "$TRIGGER" == hand ]] || planning+=(--before "$BEFORE")
+          [[ "$TRIGGER" == hand ]] || planning+=(--ran-before "$RAN_BEFORE")
           node scripts/self-hosted-publish.mjs plan "${planning[@]}" > "$RUNNER_TEMP/plan.json" 2> "$RUNNER_TEMP/plan.err" || {
             echo "::error::$(< "$RUNNER_TEMP/plan.err")"
             cat "$RUNNER_TEMP/plan.err" >> "$GITHUB_STEP_SUMMARY"
@@ -341,6 +339,6 @@ jobs:
           [[ -z "$RELEASE" ]] || written=" The package's tags show whether $RELEASE or latest was written before it stopped."
           by_hand="start this workflow by hand"
           [[ -z "$COMMIT" ]] || by_hand+=" with commit $COMMIT"
-          message="Production is unaffected: this workflow runs only after Deploy has finished and only publishes the self-hosted image.$written Fix what the failed job says, then re-run this run's failed jobs, which writes only what is still missing; don't wait for a later deploy, since one that leaves production on the same release publishes nothing. Publishing uses the image the run built, which is kept for a day; after that a re-run can't publish, so $by_hand instead (docs/OPERATIONS.md › Publishing the image)."
+          message="Production is unaffected: this workflow runs only after Deploy has finished and only publishes the self-hosted image.$written Fix what the failed job says, then re-run this run's failed jobs, which writes only what is still missing; don't wait for a later deploy, since none publishes a release production has already run. Publishing uses the image the run built, which is kept for a day; after that a re-run can't publish, so $by_hand instead (docs/OPERATIONS.md › Publishing the image)."
           echo "::error title=$title::$message"
           echo "**$title.** $message" >> "$GITHUB_STEP_SUMMARY"
