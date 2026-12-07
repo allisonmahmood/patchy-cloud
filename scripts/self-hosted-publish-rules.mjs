@@ -1,8 +1,11 @@
 // The publish rules of scripts/self-hosted-publish.mjs, run against a throwaway local registry and
 // never a real one, and against lists of Deploy runs it makes up, never GitHub's. CI's
-// `self-hosted` job runs it; it needs Docker with compose, crane and git.
+// `self-hosted` job runs it; it needs Docker with compose, crane, git and bash.
 //
-// First `before`, on lists of Deploy run attempts shaped as the workflow lists them: which is the
+// First, that every `run:` block of the Publish self-hosted image workflow parses as bash: a step
+// that doesn't, such as the failure report, fails only once it runs.
+//
+// Then `before`, on lists of Deploy run attempts shaped as the workflow lists them: which is the
 // deploy before the attempt a run follows, for the first Deploy run after runs were named (none), a
 // new release, a rollback by a new run and by re-running an old one, a re-run of a deploy and one
 // whose first attempt failed, rotation steps between releases, two deploys finishing close together
@@ -47,9 +50,9 @@
 // container gets a random name and is removed with its volume at the end, whatever happened.
 //
 // Usage: node scripts/self-hosted-publish-rules.mjs
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -246,8 +249,45 @@ const findBefore = (runs, { run, attempt, finished }) => {
   ]);
 };
 
+/**
+ * Every `run:` block of the publish workflow, with the line it starts on. A block is the lines
+ * indented past its key; an alias (`run: *crane`) is its anchor's block, checked there.
+ */
+const runBlocks = () => {
+  const lines = readFileSync(
+    path.join(root, ".github/workflows/publish-self-hosted.yml"),
+    "utf8"
+  ).split("\n");
+  return lines.flatMap((line, index) => {
+    const [, key, inline] = /^(\s*(?:- )?)run: (?:&\S+ )?(.*)$/.exec(line) ?? [];
+    if (key === undefined || inline.startsWith("*")) return [];
+    if (!inline.startsWith("|")) return [{ line: index + 1, body: inline }];
+    const end = lines.findIndex(
+      (next, at) => at > index && next.trim() !== "" && next.search(/\S/) <= key.length
+    );
+    return [
+      { line: index + 1, body: lines.slice(index + 1, end === -1 ? undefined : end).join("\n") }
+    ];
+  });
+};
+
 let failure;
 try {
+  const blocks = runBlocks();
+  if (blocks.length === 0) throw new Error("The publish workflow has no run: block to check.");
+  for (const { line, body } of blocks) {
+    // GitHub's own expressions, which none of these use, are filled in before bash sees them.
+    const parsed = spawnSync("bash", ["-n"], {
+      input: body.replaceAll(/\$\{\{.*?\}\}/g, "x"),
+      encoding: "utf8"
+    });
+    if (parsed.status !== 0)
+      throw new Error(
+        `The publish workflow's run: block at line ${line} doesn't parse as bash: ${parsed.stderr.trim()}`
+      );
+  }
+  say(`all ${blocks.length} run: blocks of the publish workflow parse as bash`);
+
   const [A, B, C, D] = [1, 2, 3, 4].map(shaOf);
   const release = (commit) => `Deploy release ${commit}`;
   // Each: the list; the attempt a run follows, as its run id, attempt and the minute the event

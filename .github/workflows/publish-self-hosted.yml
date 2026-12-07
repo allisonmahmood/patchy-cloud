@@ -337,6 +337,10 @@ jobs:
           RELEASE: ${{ needs.plan.outputs.release }}
         run: |
           title="Self-hosted image publish did not finish"
-          message="Production is unaffected: this workflow runs only after Deploy has finished and only publishes the self-hosted image. ${RELEASE:+The package's tags show whether $RELEASE or latest was written before it stopped. }Fix what the failed job says, then re-run this run's failed jobs, which writes only what is still missing; don't wait for a later deploy, since one that leaves production on the same release publishes nothing. Publishing uses the image the run built, which is kept for a day; after that a re-run can't publish, so start this workflow by hand${COMMIT:+ with commit $COMMIT} instead (docs/OPERATIONS.md › Publishing the image)."
+          written=""
+          [[ -z "$RELEASE" ]] || written=" The package's tags show whether $RELEASE or latest was written before it stopped."
+          by_hand="start this workflow by hand"
+          [[ -z "$COMMIT" ]] || by_hand+=" with commit $COMMIT"
+          message="Production is unaffected: this workflow runs only after Deploy has finished and only publishes the self-hosted image.$written Fix what the failed job says, then re-run this run's failed jobs, which writes only what is still missing; don't wait for a later deploy, since one that leaves production on the same release publishes nothing. Publishing uses the image the run built, which is kept for a day; after that a re-run can't publish, so $by_hand instead (docs/OPERATIONS.md › Publishing the image)."
           echo "::error title=$title::$message"
           echo "**$title.** $message" >> "$GITHUB_STEP_SUMMARY"
