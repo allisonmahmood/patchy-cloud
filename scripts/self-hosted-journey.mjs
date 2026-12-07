@@ -453,14 +453,16 @@ const installLine = (instance, setup) =>
   `work=$(mktemp -d) && curl -fsS ${quoted(`${instance}/install.mjs`)} -o "$work/install.mjs" && node "$work/install.mjs" && patchy login --api-url ${quoted(instance)}${setup === undefined ? "" : ` --setup ${quoted(setup)}`} --json`;
 /**
  * Why `line` may not run, or undefined when it is exactly `installLine(instance, setup)`. It runs
- * in a shell, so any other line is refused before anything runs, however close it comes.
+ * in a shell, so any other line is refused before anything runs, however close it comes. The
+ * refusal names where the lines part but quotes no piece of the line from there: a piece cut from
+ * inside the setup value would no longer match the masking, which covers only the whole value.
  */
 const installLineRefusal = (line, instance, setup) => {
   const expected = installLine(instance, setup);
   if (line === expected) return undefined;
   let at = 0;
   while (line[at] === expected[at]) at += 1;
-  return `expected llms.txt's line for macOS and Linux to be exactly \`${expected}\`, so nothing of it ran; got \`${line}\`, which differs from character ${at + 1}: \`${line.slice(at, at + 40)}\``;
+  return `expected llms.txt's line for macOS and Linux to be exactly \`${expected}\`, so nothing of it ran; got \`${line}\`, which differs from character ${at + 1}`;
 };
 
 // --- The tier 2 patch's sources -----------------------------------------------------------------
