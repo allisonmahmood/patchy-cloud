@@ -424,6 +424,34 @@ for a place at the ordinary load above with and without 32 held model calls, at
 Bun's default and at a raised limit, to choose one; and a host's memory at
 `models.outbound.host` provider requests. Each script's header says how to run it.
 
+### Desktop app
+
+`PATCHY_DESKTOP_CLIENT_ID` names the desktop app's client: the https URL of its
+client metadata document, which Patchy fetches like any client's and never
+serves itself. Set, the desktop app's code exchange also hands its window a
+browser sign-in (`docs/product.md` › Connecting an agent), and the authorization
+server metadata says so in `patchy_browser_sign_in_client_id`. Unset or empty,
+nothing is handed out or advertised, and the app signs in as it did before. Its
+value must be an https URL written as a URL parser writes it; startup refuses
+any other. A session that can't sign a browser in offers nothing either, the
+setting notwithstanding. The app stack sets
+`https://patchyhq.com/desktop/client.json`, the document patchyhq.com serves, as
+a plain host variable, since the URL is public.
+
+Each hand-off is a one-use, minute-long sign-in from the session: on Clerk, a
+sign-in token from the Backend API, which returns to the instance's Home.
+`oauth.browserSignIn.perMinute` bounds how many each host mints, so the token
+endpoint can't spend Clerk's Backend API budget; past it the app is still
+connected and is told its window wasn't signed in. The address is a credential,
+so nothing logs it: the request's wide event records only
+`browser_sign_in_handed`, `browser_sign_in_unavailable` or
+`browser_sign_in_rate_limited` as its `code`.
+
+On a `pnpm dev` instance, start the runner with the setting
+(`PATCHY_DESKTOP_CLIENT_ID=<url> pnpm dev`) and it reaches the server; any
+document on the internet that offers a loopback redirect will do. Dev personas
+then sign the window in through `/dev/browser-sign-in`.
+
 ### Initial credentials
 
 Startup migrates but creates no credential. For normal use, sign in at `/join`,

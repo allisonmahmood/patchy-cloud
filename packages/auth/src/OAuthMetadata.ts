@@ -9,14 +9,41 @@
  * credentials, and a preflight needs no auth; a dev instance answers no CORS. A dev instance
  * advertises its token endpoint on `127.0.0.1`, because Claude Code sends credentials over
  * plain http only to `localhost` or `127.0.0.1`, not to a dev environment's `<label>.localhost`.
+ *
+ * Where the instance offers the desktop client a browser sign-in at its code exchange, the
+ * authorization server's metadata names that client in `patchy_browser_sign_in_client_id`.
  */
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
-import { isLoopback, publicUrlConfig } from "./Session.js";
+import * as Session from "./Session.js";
 
 /** The one scope: an agent connection uses its person's patches. */
 export const SCOPE = "patches";
+
+const ClientId = Schema.String.check(
+  Schema.makeFilter(
+    (value) => {
+      if (value === "") return true;
+      const url = URL.parse(value);
+      return url !== null && url.href === value && url.protocol === "https:";
+    },
+    { expected: "a client document's https URL, written as a URL parser writes it, or empty" }
+  )
+);
+
+/**
+ * `PATCHY_DESKTOP_CLIENT_ID`: the desktop app's client id, its metadata document's URL, or None
+ * when unset or empty. Only that client's code exchange is handed a browser sign-in, and only
+ * while the session offers one. The entrypoint checks it before acquiring Postgres.
+ */
+export const desktopClient = Config.schema(ClientId, "PATCHY_DESKTOP_CLIENT_ID").pipe(
+  Config.withDefault(""),
+  Config.map((value) => (value === "" ? Option.none<string>() : Option.some(value)))
+);
 
 /** The CORS answer of the OAuth machine endpoints and the door, in production. */
 export const cors = {
@@ -45,9 +72,10 @@ const tokenEndpoint = (publicUrl: URL, dev: boolean) => {
 
 export const layer = HttpRouter.use((router) =>
   Effect.gen(function* () {
-    const publicUrl = yield* publicUrlConfig;
+    const publicUrl = yield* Session.publicUrlConfig;
+    const desktop = yield* desktopClient;
     const base = publicUrl.origin;
-    const dev = isLoopback(publicUrl);
+    const dev = Session.isLoopback(publicUrl);
     const headers = { "cache-control": "public, max-age=3600", ...(dev ? {} : cors) };
     const protectedResource = HttpServerResponse.jsonUnsafe(
       {
@@ -59,27 +87,32 @@ export const layer = HttpRouter.use((router) =>
       },
       { headers }
     );
-    const authorizationServer = HttpServerResponse.jsonUnsafe(
-      {
-        issuer: base,
-        authorization_endpoint: `${base}/oauth/authorize`,
-        token_endpoint: tokenEndpoint(publicUrl, dev),
-        response_types_supported: ["code"],
-        grant_types_supported: ["authorization_code", "refresh_token"],
-        code_challenge_methods_supported: ["S256"],
-        token_endpoint_auth_methods_supported: ["none"],
-        scopes_supported: [SCOPE],
-        client_id_metadata_document_supported: true,
-        authorization_response_iss_parameter_supported: true
-      },
-      { headers }
+    const authorizationServer = Effect.map(Session.Session, (session) =>
+      HttpServerResponse.jsonUnsafe(
+        {
+          issuer: base,
+          authorization_endpoint: `${base}/oauth/authorize`,
+          token_endpoint: tokenEndpoint(publicUrl, dev),
+          response_types_supported: ["code"],
+          grant_types_supported: ["authorization_code", "refresh_token"],
+          code_challenge_methods_supported: ["S256"],
+          token_endpoint_auth_methods_supported: ["none"],
+          scopes_supported: [SCOPE],
+          client_id_metadata_document_supported: true,
+          authorization_response_iss_parameter_supported: true,
+          ...(Option.isSome(desktop) && session.browserSignIn !== undefined
+            ? { patchy_browser_sign_in_client_id: desktop.value }
+            : {})
+        },
+        { headers }
+      )
     );
     for (const [path, response] of [
-      ["/.well-known/oauth-protected-resource/mcp", protectedResource],
-      ["/.well-known/oauth-protected-resource", protectedResource],
+      ["/.well-known/oauth-protected-resource/mcp", Effect.succeed(protectedResource)],
+      ["/.well-known/oauth-protected-resource", Effect.succeed(protectedResource)],
       ["/.well-known/oauth-authorization-server", authorizationServer]
     ] as const) {
-      yield* router.add("GET", path, Effect.succeed(response));
+      yield* router.add("GET", path, response);
       if (!dev) yield* router.add("OPTIONS", path, Effect.succeed(preflight));
     }
   })

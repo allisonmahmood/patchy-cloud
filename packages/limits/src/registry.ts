@@ -2104,6 +2104,16 @@ export const registry = {
     refusal: "rate_limited",
     overridable: false
   },
+  "oauth.browserSignIn.perMinute": {
+    kind: "operating",
+    default: 30,
+    unit: "sign-ins/minute",
+    scope: "host",
+    measure:
+      "Browser sign-ins the desktop client's code exchanges mint per host replica, every person together; past it the exchange still connects and says the window wasn't signed in",
+    refusal: "rate_limited",
+    overridable: false
+  },
   "mcp.requests.perMinute": {
     kind: "operating",
     default: 600,
