@@ -731,6 +731,29 @@ try {
       "the list doesn't hold attempt 1 of Deploy run 251, which this run follows",
       { run: 251, attempt: 1 }
     ],
+    // It also says that attempt succeeded, so a list showing it otherwise is behind.
+    [
+      "the run this run follows, listed as still queued",
+      (history) => {
+        const { workflow_runs: runs } = pageOf(history, 1);
+        rewrite(history, "page-1.json", {
+          total_count: 250,
+          workflow_runs: [{ ...runs[0], status: "queued", conclusion: null }, ...runs.slice(1)]
+        });
+      },
+      "the list shows attempt 1 of Deploy run 250, which this run follows, as not finished, so the list is out of date"
+    ],
+    [
+      "the run this run follows, listed as failed",
+      (history) => {
+        const { workflow_runs: runs } = pageOf(history, 1);
+        rewrite(history, "page-1.json", {
+          total_count: 250,
+          workflow_runs: [{ ...runs[0], conclusion: "failure" }, ...runs.slice(1)]
+        });
+      },
+      "the list shows attempt 1 of Deploy run 250, which this run follows, as not succeeded, so the list is out of date"
+    ],
     [
       "the run this run follows, listed only at an earlier attempt",
       () => {},

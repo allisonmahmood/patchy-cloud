@@ -220,7 +220,7 @@ const historyIn = (directory, follows) => {
     throw incomplete(
       `the list doesn't hold attempt ${follows.attempt} of Deploy run ${follows.run}, which this run follows`
     );
-  return runs.flatMap((run) => [
+  const attempts = runs.flatMap((run) => [
     ...Array.from({ length: run.run_attempt - 1 }, (_, index) => {
       const what = `attempt ${index + 1} of Deploy run ${run.id}`;
       const earlier = historyFile(directory, `attempt-${run.id}-${index + 1}.json`, what);
@@ -231,6 +231,16 @@ const historyIn = (directory, follows) => {
     }),
     run
   ]);
+  // The event that started this run says the attempt it follows succeeded. A list that shows it
+  // any other way was read before GitHub caught up, and may be behind on other runs too.
+  const followed = attempts.find(
+    ({ id, run_attempt }) => id === follows.run && run_attempt === follows.attempt
+  );
+  if (followed?.status !== "completed" || followed.conclusion !== "success")
+    throw incomplete(
+      `the list shows attempt ${follows.attempt} of Deploy run ${follows.run}, which this run follows, as ${followed?.status === "completed" ? "not succeeded" : "not finished"}, so the list is out of date`
+    );
+  return attempts;
 };
 
 /**

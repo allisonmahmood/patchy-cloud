@@ -3018,8 +3018,9 @@ stops red, and writes nothing, when:
   pages are read does this, since it moves the runs after it from one page to the next and changes
   the count.
 - The list doesn't hold the attempt this run follows, as that attempt or a later one, a list with
-  no runs among them. The event that started this run says that attempt exists, so a list without
-  it isn't whole or isn't current.
+  no runs among them, or shows that attempt as anything but finished and succeeded. The event that
+  started this run says that attempt succeeded, so a list that says otherwise isn't whole or isn't
+  current.
 
 Each of those says `This run couldn't read the whole history of Deploy runs: <why>. It publishes
 nothing; re-run this run's failed jobs to read it again.`
