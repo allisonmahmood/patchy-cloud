@@ -2881,7 +2881,10 @@ whose file this repository doesn't carry: its titles are Geist. It sets no
 generated password, `/healthz/deep` answering `ok` with the revision, a stop and
 start keeping both secrets, the start-up line under a 1 GiB memory limit reporting
 worker limits that follow it with a `PATCHY_LIMITS_JSON` entry over them, and the
-server exiting against Postgres 16 with the message naming the minimum. Each run
+server exiting against Postgres 16 with the message naming the minimum. Then it runs
+`scripts/self-hosted-journey.mjs` on the same image, which does what a company does,
+from setup to an MCP client reading a row
+([the self-hosted journey](DEVELOPMENT.md#the-self-hosted-journey)). Each run
 uses compose projects of its own and removes only those. `PATCHY_IMAGE` names the
 image the compose file runs.
 

@@ -46,7 +46,8 @@ on pushes to `main` and same-repository PRs. The server those suites start runs 
 Bun, as production runs it; the CLI runs on Node, as people run it. CI's `server-image`
 job, in `server-image.yml`, builds the production image and runs it with
 `scripts/server-image-smoke.mjs`, and its `self-hosted` job builds the self-hosted
-image and starts `self-hosted/compose.yaml` with `scripts/self-hosted-smoke.mjs`.
+image, starts `self-hosted/compose.yaml` with `scripts/self-hosted-smoke.mjs`, then
+runs [the self-hosted journey](#the-self-hosted-journey) on the same image.
 Both need Docker, so `pnpm verify` leaves them out.
 It leaves out `browser-webkit` too, which isn't a required check.
 
@@ -170,6 +171,83 @@ sweeps a killed run. Keys come from [your `dev.env`](#clerk-keys); CI uses the
 **patchy-cloud-ci** application's keys from repository secrets only. The live
 content store suite needs Neon credentials; see
 [Operations](OPERATIONS.md#the-live-content-store-suite).
+
+### The self-hosted journey
+
+`scripts/self-hosted-journey.mjs` does what a company does with a
+[self-hosted instance](OPERATIONS.md#self-hosted-instances), on an image and new
+volumes: setup from the logged link, sign-out and sign-in, an invite link, the
+instance's own CLI installed from Home's setup line and logged in, a tier 1 page and
+a tier 2 patch opened by two people in their own Chromium contexts, a live query
+update, a file upload, sharing narrowed to a team and widened, then a restart, after
+which both sign in again and find everything, the admin reads the patch's log with
+`patchy logs`, and an MCP client connects over OAuth and reads a row. Each step
+prints one line; a failure names the step, what it expected and what came back,
+prints the server's last log lines, and saves a screenshot of every open page and
+the server's whole log in `.local/self-hosted-journey/` (`--artifacts`), which CI
+uploads.
+
+Its checks hold the product to what a person would notice. The live update must
+reach the page already open: Chromium's own records show the same patch frame
+document, nothing from the page that could fetch the row another way (a runtime
+call, a subscribe or replace, or a new stream), and the row in a snapshot of the
+page's own live query, sent after the click on the stream its shell already held
+for that document. The shell sends none of those on a timer once its queries are
+answered, so a healthy page never trips this. While the patch is narrowed to a
+team, the teammate outside it gets the 404 page and the admin on it still reads it;
+widened, the teammate reads it again. `patchy logs` must answer for the patch asked
+for, with the successful calls this run made, and the agent's read must be an entry
+that wasn't in the log before it. None of this goes by time, since with Docker in a
+virtual machine the server's clock can lag yours.
+
+To run it on an image you built:
+
+```sh
+node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:local --output .local/self-hosted.tar
+docker load --input .local/self-hosted.tar
+pnpm exec playwright install chromium
+node scripts/self-hosted-journey.mjs --image patchy-self-hosted:local
+```
+
+The image build needs Linux x64, the Node that `scripts/image-builder-node.sh`
+prints, pnpm from `packageManager`, GNU tar and crane v0.22.1, which the
+`self-hosted` job in `server-image.yml` downloads and checks against its pinned
+checksum; `node scripts/build-server-image.mjs --help` lists them. The journey needs
+Docker with compose, curl, pnpm and the npm registry, which the tier 2 repo installs
+from, and takes a little over a minute, more than half of it the tier 2 repo's first
+install.
+
+The CLI can reach only the instance the journey started. It runs outside any
+checkout with `--api-url` on every call, and Home's install line runs in a shell
+only once it is exactly the line that instance is meant to give; then `patchy
+status`, given no address, must find the instance in the state the login saved.
+Every child gets a small environment of its own instead of yours: the CLI, pnpm and
+the install line a throwaway home, state directory, npm prefix and temporary
+directory, all inside one directory the run removes, and none of your `PATCHY_`,
+npm, pnpm, Node, proxy or curl settings; compose reads an empty env file in place of
+any `.env`. Playwright runs in the journey's own process, so your `DEBUG`,
+`DEBUG_FILE`, `PWDEBUG` and `SELENIUM_REMOTE_URL` are cleared before it loads. The
+compose project gets a random name and is taken down with its volumes, tried again
+after a takedown that fails or times out even when nothing is left right after it,
+and the instance runs with telemetry and requests off, so even an image built with a
+receiver key sends Patchy nothing. Setup and login codes, invite and setup line
+secrets, OAuth codes and tokens and passwords are masked in everything it prints or
+saves, and a page that shows one gets no screenshot.
+
+Connecting an agent makes the instance fetch the client's metadata document, and
+only from a public address, so the MCP client presents its own,
+`scripts/self-hosted-journey-client.json`, from this repository's `main` branch on
+GitHub: a change to it reaches the journey once it lands there, and
+`ClientDocuments.test.ts` checks the committed one against the instance's rules.
+`--client-document <url>` presents another public document, one listing a
+`http://127.0.0.1` redirect.
+
+The steps after the restart read the company's name, people, patches and what each
+holds from the record the earlier steps return, but they can't run on their own yet:
+they use the run's own instance, browser and logged-in CLI. Running them against an
+instance an older image made, as updating's CI (#1750) needs, takes keeping that
+record and the CLI's state directory between runs and a way to start the journey at
+those steps.
 
 ## The local instance: `pnpm dev`
 

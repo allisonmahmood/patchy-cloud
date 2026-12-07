@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { assert, describe, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -98,6 +99,33 @@ describe("accepting a document", () => {
           redirectUris: ["http://127.0.0.1/callback", "http://localhost/callback"]
         }
       ]);
+    })
+  );
+
+  // CI's self-hosted journey (scripts/self-hosted-journey.mjs) presents this document as the
+  // repository's main branch serves it, so an edit reaches the journey only after it lands there.
+  it.effect("accepts the self-hosted journey's own document, served as GitHub serves it", () =>
+    Effect.gen(function* () {
+      const body = readFileSync(
+        new URL("../../../scripts/self-hosted-journey-client.json", import.meta.url),
+        "utf8"
+      );
+      // The address the journey names, written here on its own: the document must sit at it.
+      const url =
+        "https://raw.githubusercontent.com/allisonmahmood/patchy-cloud/main/scripts/self-hosted-journey-client.json";
+      assert.strictEqual(JSON.parse(body).client_id, url);
+      const host = yield* clientDocumentHost(
+        serveDocuments([
+          {
+            url,
+            body,
+            headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "max-age=300" }
+          }
+        ])
+      );
+      const document = yield* (yield* loader(host.network)).load(url);
+      assert.strictEqual(document.site, "raw.githubusercontent.com");
+      assert.isTrue(ClientDocuments.redirectAllowed(document, "http://127.0.0.1:49152/callback"));
     })
   );
 

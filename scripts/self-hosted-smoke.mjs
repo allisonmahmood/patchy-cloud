@@ -12,8 +12,7 @@
 // Each run makes its own compose projects, named from a random suffix after `--project`'s prefix,
 // so two runs never share one. It takes down only those, volumes included, at the end. Every
 // docker call has a timeout, so a hung one still reaches the cleanup, and the cleanup repeats
-// until nothing carries the project's label, since a call that outlived its timeout can still be
-// making things.
+// until nothing carries the project's label (scripts/self-hosted-compose.mjs).
 //
 // Usage: node scripts/self-hosted-smoke.mjs [--image patchy-self-hosted:ci] [--project PREFIX]
 import { execFileSync } from "node:child_process";
@@ -25,6 +24,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { leftovers, takeDown } from "./self-hosted-compose.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -217,25 +217,12 @@ const tooOld = async () => {
   );
 };
 
-/** Anything compose labels as one of this run's projects, made by an earlier run. */
-const leftovers = (project) =>
-  ["ps --all", "volume ls", "network ls"]
-    .map((list) =>
-      docker([
-        ...list.split(" "),
-        "--quiet",
-        "--filter",
-        `label=com.docker.compose.project=${project}`
-      ])
-    )
-    .join("");
-
 /** The projects this run started, each with the files it was last started from. */
 const made = new Map();
 let failure;
 try {
   for (const project of Object.values(projects))
-    if (leftovers(project) !== "")
+    if (leftovers(docker, project) !== "")
       throw new Error(`Compose project ${project} already exists; this run makes its own.`);
   made.set(projects.current, []);
   await fresh();
@@ -250,13 +237,9 @@ try {
 } finally {
   for (const [project, files] of made)
     try {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        compose(project, files, ["down", "--volumes", "--remove-orphans"], 120_000);
-        if (leftovers(project) === "") break;
-        await sleep(2_000);
-      }
-      if (leftovers(project) !== "")
-        throw new Error(`${project} still has containers, volumes or networks.`);
+      await takeDown(docker, project, () =>
+        compose(project, files, ["down", "--volumes", "--remove-orphans"], 120_000)
+      );
     } catch (error) {
       console.error(`Taking down ${project} failed: ${error}`);
       failure ??= error;
