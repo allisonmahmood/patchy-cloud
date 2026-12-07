@@ -301,13 +301,16 @@ export const guideScript = `(() => {
   const announcer = document.querySelector("[data-guide-announce]");
   const visible = (root) =>
     [...root.querySelectorAll("button, a[href], summary")].find((el) => !el.hidden && el.offsetParent !== null);
-  // Copy buttons that arrive after the copy script ran, such as the live notice's Copy link.
+  // Copy buttons that arrive after the copy script ran, such as the live notice's Copy link, as
+  // the copy script wires its own: without a clipboard, as on plain HTTP away from localhost, a
+  // button beside a line asks for the line to be selected, and one with no line stays hidden.
   const wireCopy = (root) => {
     for (const button of root.querySelectorAll("button[data-copy]")) {
+      if (!navigator.clipboard && button.closest(".copy-line") === null) continue;
       const label = button.textContent;
       button.hidden = false;
       button.addEventListener("click", () => {
-        navigator.clipboard.writeText(button.dataset.copy ?? "").then(
+        (navigator.clipboard?.writeText(button.dataset.copy ?? "") ?? Promise.reject()).then(
           () => { button.textContent = "Copied"; },
           () => { button.textContent = "Select the line to copy"; }
         ).finally(() => setTimeout(() => { button.textContent = label; }, 2000));
@@ -320,7 +323,8 @@ export const guideScript = `(() => {
   });
   for (const send of document.querySelectorAll("[data-guide-send]")) {
     const button = send.querySelector("button[data-share]");
-    if (button === null) continue;
+    // With neither sharing nor a clipboard, as on plain HTTP away from localhost, it stays hidden.
+    if (button === null || !(navigator.share || navigator.clipboard)) continue;
     send.hidden = false;
     button.addEventListener("click", () => {
       const url = button.dataset.share ?? "";

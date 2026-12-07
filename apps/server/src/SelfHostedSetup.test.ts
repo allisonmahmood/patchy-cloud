@@ -692,6 +692,30 @@ it.layer(
       assert.deepStrictEqual(yield* counts, nothing);
     })
   );
+
+  it.effect("signs the first admin in with a Secure session cookie a browser sends back", () =>
+    Effect.gen(function* () {
+      const made = yield* send("/setup", {
+        method: "POST",
+        headers: {
+          origin: "https://patchy.example",
+          "content-type": "application/x-www-form-urlencoded",
+          cookie: yield* ticket(yield* printedCode)
+        },
+        body: new URLSearchParams(filled()).toString()
+      });
+      assert.deepStrictEqual([made.status, made.location], [303, "/"]);
+      // Over HTTPS the session cookie carries `__Secure-`, which a browser keeps only when Secure.
+      const session =
+        made.setCookies.find((each) => each.startsWith("__Secure-patchy.session_token=")) ??
+        assert.fail("No session cookie");
+      const [cookie = "", ...attributes] = session.split("; ");
+      assert.includeMembers(attributes, ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"]);
+      const home = yield* load("/", cookie);
+      assert.strictEqual(home.status, 200);
+      assert.include(home.body, "Acme Tools");
+    })
+  );
 });
 
 /**

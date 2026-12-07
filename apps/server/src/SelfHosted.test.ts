@@ -290,6 +290,70 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCryptography.layer))(
     );
 
     it.effect(
+      "names its address at start, and warns once when it is plain HTTP away from this computer",
+      () =>
+        Effect.gen(function* () {
+          const data = yield* scratch;
+          /** What start-up logs and warns about the address, with `PATCHY_PUBLIC_BASE_URL` set. */
+          const said = (address?: string) =>
+            Effect.gen(function* () {
+              const logged: Array<string> = [];
+              const warned: Array<string> = [];
+              const stdout = yield* Console.Console;
+              yield* throughSettings(
+                {
+                  PATCHY_DATA_DIR: data,
+                  ...(address === undefined ? {} : { PATCHY_PUBLIC_BASE_URL: address })
+                },
+                Effect.void
+              ).pipe(
+                Effect.provideService(Console.Console, {
+                  ...stdout,
+                  log: (text: string) => {
+                    logged.push(text);
+                  },
+                  warn: (text: string) => {
+                    warned.push(text);
+                  }
+                })
+              );
+              return { address: logged.filter((text) => text.startsWith("This Patchy")), warned };
+            });
+          const at = (origin: string) => [
+            `This Patchy's address is ${origin}, as PATCHY_PUBLIC_BASE_URL says. Patchy MCP answers only there, so a proxy in front must pass the Host header through.`
+          ];
+
+          // The port is part of the address; a scheme's default one isn't written.
+          expect(yield* said("https://patchy.home.arpa:8443")).toEqual({
+            address: at("https://patchy.home.arpa:8443"),
+            warned: []
+          });
+          expect(yield* said("https://patchy.home.arpa:443")).toEqual({
+            address: at("https://patchy.home.arpa"),
+            warned: []
+          });
+          for (const loopback of [
+            "http://127.0.0.1:8470",
+            "http://localhost:8470",
+            "http://patchy.localhost",
+            "http://[::1]:8470"
+          ])
+            expect(yield* said(loopback)).toEqual({ address: at(loopback), warned: [] });
+          for (const away of ["http://patchy.home.arpa:8470", "http://192.168.1.20"])
+            expect(yield* said(away)).toEqual({
+              address: at(away),
+              warned: [
+                "PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, browsers withhold what needs HTTPS so patches don't open and nothing copies to the clipboard, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address."
+              ]
+            });
+          // Left out, the server's own check refuses the start, naming it; nothing is said here.
+          expect(yield* said()).toEqual({ address: [], warned: [] });
+          const refused = yield* Effect.flip(said("ftp://patchy.home.arpa"));
+          expect(String(refused)).toContain("PATCHY_PUBLIC_BASE_URL");
+        })
+    );
+
+    it.effect(
       "reaches Patchy's team with requests and feedback unless PATCHY_FEEDBACK=off or there is no key, whatever telemetry says",
       () =>
         Effect.gen(function* () {
