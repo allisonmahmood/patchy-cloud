@@ -5,6 +5,10 @@ name: Deploy
 # rollback is a run on an earlier merged commit. docs/OPERATIONS.md has the
 # runbooks, including rotating the management secret with the rotation input.
 
+# The run's kind and the commit it deploys, by the deploy job's own expressions, so another
+# workflow can read both from a finished run (publish-self-hosted.yml).
+run-name: Deploy ${{ inputs.rotation || 'release' }} ${{ inputs.revision || github.sha }}
+
 on:
   workflow_dispatch:
     inputs:
