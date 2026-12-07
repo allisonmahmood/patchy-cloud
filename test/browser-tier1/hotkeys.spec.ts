@@ -7,8 +7,8 @@ import type { Instance } from "./instance.js";
 // packages/patchy/src/hotkeys.test.ts and hotkeyRules.test.ts own the types and the warnings'
 // words. These pages prove what only a browser shows: real key events reaching patchy/hotkeys in
 // the published frame, in fields, controls, a scope, an input method's composition, other layouts
-// and on a Mac, a held key across a remount, a re-render's new run, a native modal dialog's own
-// Escape, the conflict warning waiting until every hook's update has landed, and the sheet
+// and on a Mac, a held key across a remount, a re-render's new run, Escape around native and ARIA
+// dialogs, the conflict warning waiting until every hook's update has landed, and the sheet
 // behaving as a dialog.
 // Pressing a key as another layout reports it, composing with an input method, dragging a touch
 // and reading the accessibility tree all go through Chromium's DevTools protocol. Playwright has
@@ -157,12 +157,15 @@ function App() {
 render(<App />, document.getElementById("app")!);
 `;
 
-// A native modal dialog in a scope that closes from its own Escape hotkey's run, which the hotkeys
-// skill offers beside closing from onCancel. O opens it from the page.
+// Escape around dialogs, the two ways the hotkeys skill closes a native modal dialog. O opens one
+// that closes from an Escape hotkey within it; P opens one that closes from its own cancel, beside
+// a page-wide Escape hotkey registered inside its scope. A panel with role="dialog" sits outside
+// any scope, under the page's own Escape.
 const nativeEscape = `import { render, useLayoutEffect, useRef, useState } from "patchy/preact";
 import { HotkeyScope, useHotkey } from "patchy/hotkeys";
 
 const fired: string[] = [];
+const log = (name: string) => () => { fired.push(name); };
 Object.assign(window, { fired });
 
 function Edit(props: { close: () => void }) {
@@ -172,14 +175,35 @@ function Edit(props: { close: () => void }) {
     element.showModal();
     return () => element.close();
   }, []);
-  useHotkey("Escape", () => { fired.push("dialog Escape"); props.close(); });
+  useHotkey("Escape", () => { fired.push("dialog Escape"); props.close(); }, { within: dialog });
   return <dialog id="edit" ref={dialog} aria-label="Edit"><button type="button">Save</button></dialog>;
 }
 
+function Plain(props: { close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  useHotkey("Escape", log("scoped Escape"));
+  return <dialog id="plain" ref={dialog} aria-label="Plain" onCancel={() => { fired.push("cancel"); props.close(); }}>
+    <button type="button">OK</button>
+  </dialog>;
+}
+
 function App() {
-  const [editing, setEditing] = useState(false);
-  useHotkey("O", () => { fired.push("page O"); setEditing(true); });
-  return <main>{editing && <HotkeyScope><Edit close={() => setEditing(false)} /></HotkeyScope>}</main>;
+  const [open, setOpen] = useState<"edit" | "plain">();
+  const close = () => setOpen(undefined);
+  useHotkey("O", () => { fired.push("page O"); setOpen("edit"); });
+  useHotkey("P", () => setOpen("plain"));
+  useHotkey("Escape", log("page Escape"));
+  return <main>
+    <p id="body" tabIndex={-1}>body</p>
+    <div id="panel" role="dialog" aria-label="Panel" tabIndex={-1}>panel</div>
+    {open === "edit" && <HotkeyScope><Edit close={close} /></HotkeyScope>}
+    {open === "plain" && <HotkeyScope><Plain close={close} /></HotkeyScope>}
+  </main>;
 }
 render(<App />, document.getElementById("app")!);
 `;
@@ -203,6 +227,8 @@ function App() {
   useHotkey("Tab A", log("Tab A"), { label: "Tab then A" });
   useHotkey("J", log("J"));
   useHotkey("Escape", log("Escape"));
+  // The sheet's own opener, which the sheet takes while it is mounted.
+  useHotkey("?", log("page ?"));
   return <main>
     <button id="search">Search</button>
     <button id="menu-shortcuts" onClick={() => openHotkeySheet()}>Shortcuts</button>
@@ -254,8 +280,8 @@ render(<App />, document.getElementById("app")!);
 `;
 
 // The same keys on the page, a list, an editor inside the list, a chart and a dialog; a raw widget
-// that handles Escape and T itself; fields beside page hotkeys that ask for their keys. The window
-// records each key that reaches it, so one a hotkey left alone shows untouched.
+// that handles Escape and T itself; fields beside page hotkeys, two of which ask for their keys. The
+// window records each key that reaches it, so one a hotkey left alone shows untouched.
 const local = `import { render, useEffect, useLayoutEffect, useRef, useState } from "patchy/preact";
 import { HotkeyScope, HotkeySheet, openHotkeySheet, useHotkey } from "patchy/hotkeys";
 
@@ -273,12 +299,8 @@ function Editor() {
   useHotkey("Enter", log("editor Enter"), { within: field });
   useHotkey("Escape", log("editor Escape"), { within: field });
   useHotkey("ArrowDown", log("editor ArrowDown"), { within: field });
-  // Keys that type or edit, which a hotkey within the field never takes.
-  useHotkey("A", log("editor A"), { within: field, whileTyping: true });
-  useHotkey("Shift+Enter", log("editor Shift+Enter"), { within: field });
-  useHotkey("Home", log("editor Home"), { within: field });
-  // Waits while typing, though it is within the field it would type in.
-  useHotkey("Mod+K", log("editor Mod+K"), { within: field, whileTyping: false });
+  // A hotkey within the field itself takes the key it names, though the field would type it.
+  useHotkey("Shift+A", log("editor Shift+A"), { within: field });
   return <input id="editor" ref={field} aria-label="Editor" />;
 }
 
@@ -287,6 +309,8 @@ function List() {
   useHotkey("Enter", log("list Enter"), { within: list, label: "Open task", group: "Tasks" });
   useHotkey("ArrowDown", log("list ArrowDown"), { within: list, label: "Next task", group: "Tasks" });
   useHotkey("H", log("list H"), { within: list });
+  // Waits while the viewer types in the editor inside the list.
+  useHotkey("Mod+K", log("list Mod+K"), { within: list, whileTyping: false });
   return <ul id="list" ref={list} tabIndex={0}><li><Editor /></li></ul>;
 }
 
@@ -342,7 +366,7 @@ function CreateTask(props: { close: () => void }) {
   const group = "Create task";
   useHotkey("Escape", () => { fired.push("dialog Escape"); props.close(); }, { label: "Close", group });
   useHotkey("P 5", () => { fired.push("dialog P 5"); setPriority(5); }, { label: "Priority 5", group });
-  useHotkey("A", () => { fired.push("dialog A"); setAssigned(true); }, { label: "Assign to me", group });
+  useHotkey("A", () => { fired.push("dialog A"); setAssigned(true); }, { label: "Assign to me", group, repeat: false });
   useHotkey("D", () => setNotesShown(false), { label: "Discard notes", group });
   useHotkey("T", () => setPicking(true), { label: "Pick a date", group });
   useHotkey("G Escape", () => { fired.push("dialog G Escape"); props.close(); }, { label: "Leave", group });
@@ -398,20 +422,24 @@ function App() {
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState(false);
   useHotkey("R", () => setRenaming(true));
-  useHotkey("Enter", log("page Enter"), { label: "Open", whileTyping: true });
+  useHotkey("Enter", log("page Enter"), { label: "Open" });
   useHotkey("Escape", log("page Escape"));
   useHotkey("G H", log("page G H"), { label: "Go home" });
   useHotkey("G T", log("page G T"));
   useHotkey("G", log("page G"));
-  // Keys that ask for text fields too, which keep them.
-  useHotkey("Mod+A", log("page Mod+A"), { label: "Select all", whileTyping: true });
-  useHotkey("Mod+Z", log("page Mod+Z"), { whileTyping: true });
-  useHotkey("Mod+Backspace", log("page Mod+Backspace"), { whileTyping: true });
-  useHotkey("Mod+ArrowLeft", log("page Mod+ArrowLeft"), { whileTyping: true });
-  useHotkey("Shift+Home", log("page Shift+Home"), { whileTyping: true });
-  useHotkey("ArrowRight", log("page ArrowRight"), { whileTyping: true });
-  useHotkey("L", log("page L"), { whileTyping: true });
+  // Chords a text field edits with, and keys it types, which wait there.
+  useHotkey("Mod+A", log("page Mod+A"), { label: "Select all" });
+  useHotkey("Mod+Z", log("page Mod+Z"));
+  useHotkey("Mod+Backspace", log("page Mod+Backspace"));
+  useHotkey("Mod+ArrowLeft", log("page Mod+ArrowLeft"));
+  useHotkey("Shift+Home", log("page Shift+Home"));
+  useHotkey("ArrowRight", log("page ArrowRight"));
+  useHotkey("L", log("page L"));
+  // The same kind of chord and key, asking for the field's.
+  useHotkey("Mod+Y", log("page Mod+Y"), { whileTyping: true });
+  useHotkey("M", log("page M"), { whileTyping: true });
   useHotkey("Mod+K", log("page Mod+K"));
+  useHotkey("Mod+K A", log("page Mod+K A"));
   useHotkey("C", () => setCreating(true));
   return <main>
     <input id="field" aria-label="Field" />
@@ -686,22 +714,44 @@ test("a component's hotkeys are live from the commit that mounts it to the one t
   });
 });
 
-test("a native modal dialog's own Escape hotkey takes the key, so its run closes it and the scope goes", async ({
+test("Escape is the open dialog's: a native one closes from its cancel or an Escape within it, and an ARIA one needs a scope", async ({
   page,
   instance
 }) => {
   const patch = await publish(instance, nativeEscape);
   expect((await page.goto(patch.address))?.status()).toBe(200);
   const frame = contentFrame(page);
-  const edit = page.frameLocator("#patch").locator("#edit");
-  await page.keyboard.press("o");
-  await expect(edit).toBeVisible();
-  await page.keyboard.press("Escape");
-  // Left to the browser, Escape would close the dialog but leave it mounted, holding the page.
-  await expect(edit).toHaveCount(0);
-  await page.keyboard.press("o");
-  await expect(edit).toBeVisible();
-  await firedNext(frame, ["page O", "dialog Escape", "page O"]);
+  const view = page.frameLocator("#patch");
+
+  await test.step("an Escape hotkey within a native modal dialog takes the key, so its run closes it and the scope goes", async () => {
+    const edit = view.locator("#edit");
+    await page.keyboard.press("o");
+    await expect(edit).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(edit).toHaveCount(0);
+    await page.keyboard.press("o");
+    await expect(edit).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(edit).toHaveCount(0);
+    await firedNext(frame, ["page O", "dialog Escape", "page O", "dialog Escape"]);
+  });
+
+  await test.step("a page-wide Escape hotkey leaves the key to a native modal dialog, which closes from its cancel", async () => {
+    const plain = view.locator("#plain");
+    await page.keyboard.press("p");
+    await expect(plain).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(plain).toHaveCount(0);
+    await firedNext(frame, ["cancel"]);
+  });
+
+  await test.step("outside a scope, the page's Escape waits while focus is in an ARIA dialog", async () => {
+    await view.locator("#panel").focus();
+    await page.keyboard.press("Escape");
+    await view.locator("#body").focus();
+    await page.keyboard.press("Escape");
+    await firedNext(frame, ["page Escape"]);
+  });
 });
 
 test("a conflict warning waits for every hook's update, so siblings swapping keys don't warn", async ({
@@ -1162,52 +1212,70 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
     await page.keyboard.press("Enter");
     await page.keyboard.press("Escape");
     await page.keyboard.press("ArrowDown");
-    // Keys that type or edit stay the field's, even for hotkeys within the field itself.
-    await page.keyboard.press("a");
-    await page.keyboard.press("Shift+Enter");
-    await page.keyboard.press("Home");
-    await expect(view.locator("#editor")).toHaveValue("a");
-    // whileTyping: false holds the editor's own Mod+K back, so the page's takes it.
+    // The editor's own Shift+A is its hotkey's; the list's H is typed, as the list isn't the field.
+    await page.keyboard.press("Shift+A");
+    await page.keyboard.press("h");
+    await expect(view.locator("#editor")).toHaveValue("h");
+    // whileTyping: false holds the list's Mod+K back in its editor, so the page's takes it.
     await page.keyboard.press("ControlOrMeta+k");
-    await firedNext(frame, ["editor Enter", "editor Escape", "editor ArrowDown", "page Mod+K"]);
+    await firedNext(frame, [
+      "editor Enter",
+      "editor Escape",
+      "editor ArrowDown",
+      "editor Shift+A",
+      "page Mod+K"
+    ]);
     await view.locator("#list").focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Escape");
+    await page.keyboard.press("h");
+    await page.keyboard.press("ControlOrMeta+k");
     await view.locator("#body").focus();
     await page.keyboard.press("Enter");
-    await firedNext(frame, ["list Enter", "list ArrowDown", "page Escape", "page Enter"]);
+    await firedNext(frame, [
+      "list Enter",
+      "list ArrowDown",
+      "page Escape",
+      "list H",
+      "list Mod+K",
+      "page Enter"
+    ]);
   });
 
-  await test.step("an element's key or sequence step beats the page's sequences, and a key it doesn't take goes on", async () => {
-    // The page's G fires on every G, wherever G H is under way.
+  await test.step("a sequence under way takes its next key, an element's own sequence completes first, and a chord fires beside a first step", async () => {
+    // The page's G fires on every G, wherever G H is under way. Once it is, H is its last step,
+    // ahead of the list's own H.
     await view.locator("#list").focus();
     await page.keyboard.press("g");
     await page.keyboard.press("h");
-    await firedNext(frame, ["page G", "list H"]);
+    await firedNext(frame, ["page G", "page G H"]);
+    // The chart's own G H completes on H there, and the key goes no further.
     await view.locator("#chart").focus();
     await page.keyboard.press("g");
     await page.keyboard.press("h");
     await firedNext(frame, ["page G", "chart G H"]);
-    // The panel's H X takes H, so the page's G H under way doesn't complete on it.
+    // The panel's H X can't start on an H that the page's G H is waiting for; on its own it runs.
     await view.locator("#panel").focus();
     await page.keyboard.press("g");
     await page.keyboard.press("h");
     await page.keyboard.press("x");
-    await firedNext(frame, ["page G", "panel H X"]);
+    await page.keyboard.press("h");
+    await page.keyboard.press("x");
+    await firedNext(frame, ["page G", "page G H", "panel H X"]);
+    // The page's G T starts on the chart's G too, and completes there.
     await view.locator("#chart").focus();
-    // The chart's G H takes G, so the page's G T can't start there.
     await page.keyboard.press("g");
     await page.keyboard.press("t");
     await page.keyboard.press("ArrowRight");
-    await firedNext(frame, ["page G", "chart ArrowRight"]);
+    await firedNext(frame, ["page G", "page G T", "chart ArrowRight"]);
     await view.locator("#body").focus();
     await page.keyboard.press("g");
     await page.keyboard.press("h");
     await firedNext(frame, ["page G", "page G H"]);
   });
 
-  await test.step("text fields keep typing and editing keys whatever a hotkey asks, Mod+K fires, and a read-only field keeps its caret keys", async () => {
+  await test.step("text fields keep typing and editing keys unless a hotkey asks for them, Mod+K fires, and a read-only field keeps its caret keys", async () => {
     await view.locator("#field").fill("abc");
     await view.locator("#field").focus();
     await frame.evaluate(() => (window as unknown as Arrived).arrived.splice(0));
@@ -1227,6 +1295,7 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
         await view.locator("#field").focus();
     }
     await page.keyboard.press("ControlOrMeta+k");
+    await page.keyboard.press("a");
     await firedNext(frame, ["page Mod+K"]);
     await arrivedNext([
       "a untouched",
@@ -1235,21 +1304,30 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
       "ArrowLeft untouched",
       "Home untouched",
       "l untouched",
-      "Enter untouched"
+      "Enter untouched",
+      "a untouched"
     ]);
+    // whileTyping: true takes a typing key and an editing chord from the field.
+    await view.locator("#field").fill("abc");
+    await page.keyboard.press("m");
+    await page.keyboard.press("ControlOrMeta+y");
+    await expect(view.locator("#field")).toHaveValue("abc");
+    await firedNext(frame, ["page M", "page Mod+Y"]);
+    await arrivedNext([]);
     // A field of lines keeps its plain Enter and arrows.
     await view.locator("#text").focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("ArrowUp");
     await expect(view.locator("#text")).toHaveValue("\n");
     await arrivedNext(["Enter untouched", "ArrowUp untouched"]);
+    // A read-only field isn't a text field: it keeps its caret keys, and Mod chords fire.
     await view.locator("#readonly").focus();
     await page.keyboard.press("l");
     await page.keyboard.press("ArrowRight");
     await page.keyboard.press("ControlOrMeta+a");
     await page.keyboard.press("ControlOrMeta+k");
-    await firedNext(frame, ["page L", "page Mod+K"]);
-    await arrivedNext(["ArrowRight untouched", "a untouched"]);
+    await firedNext(frame, ["page L", "page Mod+A", "page Mod+K"]);
+    await arrivedNext(["ArrowRight untouched"]);
     await view.locator("#body").focus();
     for (const key of [
       "ControlOrMeta+a",
@@ -1381,7 +1459,15 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
         return [String(selection), selection.anchorOffset, selection.focusOffset];
       })
     ).toEqual(["world", 11, 6]);
-    await firedNext(frame, []);
+    // Opening the sheet with Mod+/ resets any half-typed sequence on the page.
+    await view.locator("#body").focus();
+    await page.keyboard.press("g");
+    await page.keyboard.press("ControlOrMeta+/");
+    await expect(sheet).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toBeHidden();
+    await page.keyboard.press("h");
+    await firedNext(frame, ["page G"]);
   });
 
   await test.step("from a dialog's field, Mod+/ lists the dialog's commands; P 5 runs by key, and the caret and selection come back", async () => {
@@ -1455,6 +1541,21 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
     ).toEqual([6, 11]);
     await firedNext(frame, ["dialog P 5"]);
     await page.keyboard.press("ControlOrMeta+/");
+    // A repeated keydown doesn't close the sheet or announce a repeat: false command that skips it.
+    await sheet.evaluate((dialog) =>
+      dialog.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "a",
+          code: "KeyA",
+          repeat: true,
+          bubbles: true,
+          cancelable: true
+        })
+      )
+    );
+    await expect(sheet).toBeVisible();
+    await expect(announced).toHaveText("Priority 5");
+    await firedNext(frame, []);
     await sheet.locator(".hotkey-command", { hasText: "Assign to me" }).click();
     await expect(sheet).toBeHidden();
     await expect(notes).toBeFocused();
@@ -1540,7 +1641,7 @@ test("local hotkeys: the narrowest place wins, fields keep their keys, handled k
 });
 
 // Page-wide character shortcuts, Mod and named keys, a key within an element, a narrower Mod+/
-// that takes the key, sequences that Mod+/ and Escape would continue, and the sheet.
+// that would take the key, sequences that Mod+/ and Escape continue, and the sheet.
 const setting = `import { render, useRef } from "patchy/preact";
 import { HotkeySheet, useHotkey } from "patchy/hotkeys";
 
@@ -1695,19 +1796,17 @@ test("with single-key shortcuts off, character shortcuts stand down while Mod ch
     await firedNext(frame, []);
   });
 
-  await test.step("Mod+/ opens it ahead of a sequence under way, which starts over", async () => {
+  await test.step("a sequence under way that Mod+/ or Escape continues takes the key first", async () => {
     await page.keyboard.press("Escape");
     await expect(sheet).toBeHidden();
     await view.locator("#body").focus();
     // G starts both G Mod+/ and G Escape, which mix keys, so the setting doesn't stop them.
     await page.keyboard.press("g");
     await page.keyboard.press("ControlOrMeta+/");
-    await expect(sheet).toBeVisible();
-    await page.keyboard.press("ControlOrMeta+/");
-    await expect(sheet).toBeHidden();
-    // G Escape started over as the sheet opened, so Escape is the page's own.
+    await page.keyboard.press("g");
     await page.keyboard.press("Escape");
-    await firedNext(frame, ["Escape"]);
+    await firedNext(frame, ["G Mod+/", "G Escape"]);
+    await expect(sheet).toBeHidden();
     await view.locator("#panel").focus();
     await page.keyboard.press("ControlOrMeta+/");
     await expect(sheet).toBeVisible();

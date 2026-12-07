@@ -181,23 +181,24 @@ hotkeys with the same keys in one scope both fire, and the console warns once
 naming both. `within: ref` ties a hotkey to one element, any element including
 SVG: it fires only while focus is on it or inside it, as `:focus-within` reads
 it. The narrowest place wins, the element's hotkey, then the dialog's, then the
-page's, even over a sequence further out that is under way, and a key a
-narrower sequence takes as a step is no step for one further out; a key the
-narrower place doesn't take goes on to the next. While a `<HotkeyScope>` is mounted, only
+page's, and a key the narrower place doesn't take goes on to the next; a
+sequence under way takes its next key first, wherever it listens. While a `<HotkeyScope>` is mounted, only
 the hotkeys registered by components it renders fire; the component that renders
 it is outside it. A held hotkey doesn't block its keys, so the browser still
-acts on them. A text field keeps the keys that type, compose or edit text,
-whatever a hotkey's options say; Mod chords that don't edit, Escape, and a
-one-line field's own Enter and arrows for a hotkey within it leave it, and none
-does for a hotkey with `whileTyping: false`. A key the
+acts on them. A text field keeps the keys that type, compose or edit text: Mod
+chords that don't edit, Escape and function keys leave it, none does for a
+hotkey with `whileTyping: false`, and every key does for one with
+`whileTyping: true` or `within` the field itself. Escape is an open native
+`<dialog>`'s or popover's, not a page-wide hotkey's. A key the
 page already handled with `preventDefault()` fires no hotkey and steps no
 sequence.
 `formatHotkey`, `hotkeyKeys` and `useHotkeyList` show hotkeys to the viewer:
 ⌘ and ↵ ␣ ⌫ ⌦ ⇥ on a Mac, Ctrl and words such as `Ctrl+Enter` and `Tab` elsewhere. The two
 helpers check a literal like `useHotkey` does, and also take modifiers alone,
 such as `"Mod"`.
-The `patchy-hotkeys` project skill states the text-field, propagation, native
-`<dialog>`, composition, layout and repeat rules.
+The `patchy-hotkeys` project skill states the text-field, propagation, Escape,
+native `<dialog>`, composition, layout and repeat rules. These are TanStack
+Hotkeys' own behaviour, unpatched; `patchy/hotkeys` only chooses its options.
 
 `<HotkeySheet />` is a ready-made shortcuts sheet, one per page: a `?` button
 where it is mounted, and a modal dialog that it, `?` and Mod+/ open, over
@@ -208,8 +209,8 @@ is a button, and its keys run it too, unless a step of them is the sheet's own
 Escape or Tab: the sheet closes, focus and the text selection go back, then the
 command runs, and a polite live region announces it, inside a modal dialog
 where focus is in one. `title` and `hotkey` change its heading and the key that opens it in
-place of `?`, and `group` the heading its own rows list under. Mod+/ always opens it, ahead of
-the page's hotkeys, however narrow. `openHotkeySheet()` opens the
+place of `?`, and `group` the heading its own rows list under. Mod+/ opens it ahead of
+the page's hotkeys, however narrow, short of a sequence under way that Mod+/ continues. `openHotkeySheet()` opens the
 mounted one from a control of the page's own, such as a menu item or a dialog's
 button. While it is open, its `HotkeyScope` holds every other hotkey back;
 Escape, its close button or a click outside closes it alone, and focus

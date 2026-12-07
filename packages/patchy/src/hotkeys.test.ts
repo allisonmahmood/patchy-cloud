@@ -102,8 +102,8 @@ HotkeySheet({ hotkey: "Ctrl+/" });
   ]);
 });
 
-// patchy/hotkeys leaves composing keys to the input method through TanStack's matching wherever
-// `fieldKeeps` can't see the field, such as one inside a closed shadow root. Safari sends the
+// patchy/hotkeys leaves composing keys to the input method through TanStack's matching, also for
+// the keys a hotkey would take from a text field, such as Escape and Mod+Enter. Safari sends the
 // keydown that commits a composition after compositionend, marked only by keyCode 229.
 it.each<[HotkeyChord, Partial<KeyboardEvent>]>([
   ["Escape", { key: "Escape", code: "Escape", keyCode: 27 }],

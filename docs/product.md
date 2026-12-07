@@ -66,7 +66,7 @@ shell confirms in its own dialog over the patch, only on the person's own press,
 so patch code can't change it. The shell names the patch's frame with the
 setting before the page starts, and `patchy/hotkeys` stops page-wide hotkeys made
 only of typed characters, such as `A`, `G H` and the sheet's `?`, while chords,
-named keys and keys within a focused part keep working and `Mod+/` always opens
+named keys and keys within a focused part keep working and `Mod+/` still opens
 the sheet. The tab where it changes takes the new value at once; others read it
 the next time they open a patch. A public patch's shell is everyone's document,
 so its shortcuts stay on. A repo build records that its page obeys; a version from

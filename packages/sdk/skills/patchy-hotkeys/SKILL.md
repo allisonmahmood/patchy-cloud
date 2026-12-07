@@ -72,47 +72,54 @@ useHotkey("Enter", saveTitle, { within: titleField });
 - Patchy focuses the page when it opens. If the viewer clicks Patchy's own bar or a download
   card, keys go there until they click back into the page. A download card's buttons and the
   new-version bar's Not now and Hide hand focus back themselves.
-- In a text field, the field keeps its keys, whatever a hotkey's options say. A text field is
-  a text `<input>` or `<textarea>` that isn't read-only, a `<select>`, a contenteditable
-  element, or an element with `role="textbox"` or `role="searchbox"`. It keeps:
-  - every key that types a character, Shift and Alt chords included;
-  - an input method's composition and dead keys: while one composes, as for Japanese or
-    Chinese, its keys, Enter, Escape and the arrows included, are the input method's;
-  - Backspace, Delete, ← → Home and End, with any modifiers;
-  - ↑ ↓ Page Up and Page Down, with a modifier, or bare in a field of lines (a `<textarea>` or
-    contenteditable);
-  - plain Enter in a field of lines;
-  - Mod with A, C, X, V, Z or Y, Mod+Shift with Z or V, and in contenteditable Mod with B, I
-    or U.
-- So a page's `"Mod+A"` "Select all" or `"Mod+Z"` "Undo" needs no guard for fields. From a
-  text field, other Mod chords fire, `"Mod+Enter"`, `"Mod+K"` and `"Mod+S"` included,
-  and so does Escape. A hotkey `within` a one-line field takes its plain Enter, Escape, ↑ and ↓,
-  as a combobox or an inline editor needs; a field of lines keeps its plain Enter. Every other
-  key waits.
-- A read-only `<input>` or `<textarea>` isn't a text field: single keys fire there. It keeps its
-  caret and selection keys, the arrows, Home, End, Page Up and Page Down with or without Shift,
-  and Mod with A and C.
+- In a text field, the field keeps its typing. A text field is a text `<input>` or `<textarea>`
+  that isn't read-only, a `<select>`, a contenteditable element, or an element with
+  `role="textbox"` or `role="searchbox"`. From one:
+  - Single keys and Shift and Alt chords wait, named keys included: Enter, Tab, Backspace,
+    Delete and the arrows are the field's, with every key that types a character.
+  - Mod chords fire, `"Mod+Enter"`, `"Mod+K"` and `"Mod+S"` included, and so do Escape and the
+    function keys.
+  - The Mod chords a field edits with wait: Mod with A, C, X, V, Z or Y, Mod+Shift with Z or V,
+    and Mod, Shift or not, with Backspace, Delete, an arrow, Home or End. So a page's `"Mod+A"`
+    "Select all" or `"Mod+Z"` "Undo" needs no guard for fields. A sequence whose steps include
+    any typing or editing key, such as `"Mod+K A"`, waits there too.
+  - While an input method composes, as for Japanese or Chinese, no hotkey fires: its keys,
+    Enter, Escape and the arrows included, are the input method's.
+- Mod with B, I or U fires from a text field, contenteditable included, where the browser
+  would format with it. On a page with a rich text editor, give a hotkey on one of them
+  `whileTyping: false`.
+- A read-only `<input>` or `<textarea>` isn't a text field: single keys and Mod chords fire there,
+  Mod+A and Mod+C included. It keeps its caret keys, with or without Shift: ← → Home and End,
+  and in a `<textarea>` also ↑ ↓ Page Up and Page Down.
 - Checkboxes, radios and ranges aren't text fields: single keys fire there, and the control
   keeps Space and the arrow keys. A focused button keeps Enter and Space, a focused link keeps
-  Enter, and a focused `role="listbox"`, `menu`, `tree` or non-editable `combobox` keeps its
-  arrows, Home and End, and every printable key for typeahead.
-- `whileTyping: true` fires on a focused control's own keys, so a button's Enter or a
-  checkbox's Space runs the hotkey instead. In text fields it changes nothing.
-  `whileTyping: false` makes a hotkey wait in every text field, Mod chords and Escape included,
-  even one it is `within`.
+  Enter, and a focused `role="listbox"`, `menu`, `tree` or `combobox` keeps its arrows, Home,
+  End, Enter and Space, and every printable key for typeahead. Tabs, toolbars, grids, sliders
+  and the other ARIA widgets keep the navigation keys their pattern uses. A control keeps a key
+  only without Mod or Alt.
+- `whileTyping: true` fires everywhere, taking the key from what has focus: a button's Enter or
+  a checkbox's Space runs the hotkey instead, and in a text field a single key isn't typed and
+  `"Mod+A"` doesn't select. `whileTyping: false` makes a hotkey wait in every text field, Mod
+  chords, Escape and function keys included.
+- A hotkey `within` a field or control itself takes that element's keys, whatever `whileTyping`
+  says: see Keys for one element.
 - A key something on the page already handled with `preventDefault()`, such as a date picker's
   Escape or a form's own Enter, fires no hotkey and steps no sequence. A widget handles its key
   before Patchy sees it: in a listener on its element, in its own `onKeyDown`, or in the capture
   phase. Keys Patchy took don't count, so `"G"` beside `"G H"` fires on every `G H`.
+- A hotkey doesn't fire on the key press that mounted it, enabled it or opened its scope: the
+  Enter that opens a dialog doesn't also run the dialog's `"Enter"`.
 - A hotkey that fires stops the browser's own action for those keys. Keys the browser keeps,
   such as Mod+T, Mod+W, Mod+N and Mod+L, never reach the page.
 - Hotkeys listen on the document, or on their element for `within`, in the bubble phase, and
   one that fires stops the key's propagation there: bubble-phase `window` listeners never see
   it. Listeners that already ran, such as a field's own `onKeyDown` or a `window` capture
   listener, still do. A field that stops a key's propagation keeps every hotkey from seeing it.
+  The one exception is `HotkeySheet`'s `"Mod+/"`, which listens in the capture phase on the
+  document so it runs ahead of element hotkeys and a field's bubble handler.
 - Holding a chord fires it again with each key repeat; `repeat: false` fires it once per
-  press. `repeat` only matters for a chord that can be held: a sequence fires once per
-  completion.
+  press. `repeat` only matters for a chord that can be held: a held key's repeats are no steps,
+  so a sequence fires once per completion.
 
 ## Keys for one element
 
@@ -187,14 +194,23 @@ useHotkey("Escape", cancel, { within: field, label: "Cancel" });
 return <input ref={field} aria-label="Title" />;
 ```
 
+- A hotkey `within` a text field or control itself takes the key it names from it: Enter,
+  Escape, ↑ and ↓ in a one-line field, as a combobox or an inline editor needs. It takes a
+  typing key too, so name only keys the field can spare: in a `<textarea>`, `"Mod+Enter"`, since
+  `"Enter"` would take its new line. `whileTyping` doesn't change this.
+- A hotkey `within` an element around the field waits like the page's: with `"H"` within a
+  list, H is typed in an editor inside the list.
+
 - The narrowest place wins: an element's hotkey, then the dialog's, then the page's. A key the
   element doesn't take, because its hotkey is disabled or the key is the field's, goes on to the
-  next place out. An element's key also beats a sequence further out that is under way: with
-  `"H"` within a list, the page's `"G H"` doesn't take H from the list.
-- A key an element's sequence takes as a step, its first included, is no step for a sequence
-  further out. With `"H X"` within a panel, the page's `"G H"` doesn't complete on H there; with
-  `"G H"` within a chart, the page's `"G T"` can't start there. Chords further out still fire,
-  so the page's `"G"` fires on that G.
+  next place out.
+- A sequence under way comes first, wherever it listens: once the page's `"G H"` has its G, the
+  next H is its last step, even where a list has an `"H"` of its own, and no other sequence
+  starts on that key. A sequence within an element completes there, and its last key goes no
+  further.
+- A first key can start sequences in several places, and chords on it still fire: with `"G H"`
+  within a chart and `"G T"` and `"G"` on the page, a G in the chart starts both sequences and
+  fires the page's `"G"`.
 - `within` follows the DOM, not the component tree: a popup portalled to `<body>` isn't inside
   its trigger.
 - A focused `role="listbox"` keeps every printable key for typeahead, `?` included, so the
@@ -257,6 +273,21 @@ A held hotkey doesn't block its keys, so the browser acts on them: with a dialog
 Ctrl+K reaches the browser's address bar. A hotkey registered inside the scope keeps its
 keys from the browser.
 
+### Escape
+
+Escape belongs to what it closes around focus, and a hotkey further out leaves it the key:
+
+- An open native modal `<dialog>`, or an open popover that isn't `popover="manual"`: the
+  browser closes it, and no page-wide `"Escape"` fires, inside a `HotkeyScope` or not. See
+  Native `<dialog>`.
+- Focus inside `role="dialog"` or `role="alertdialog"`: an `"Escape"` registered inside a
+  `HotkeyScope` fires, as `DialogBody`'s does above. One outside every scope, such as the
+  page's own, doesn't.
+- Focus inside `role="menu"`, or on a combobox or popup button whose popup is open, with
+  `aria-expanded="true"`: no page-wide `"Escape"` fires, in a scope or not.
+
+An `"Escape"` `within` that dialog, menu, combobox or button itself fires in each case.
+
 ### A dialog's keys from its fields
 
 A dialog's single keys, such as `"P 5"` or `"A"`, wait while the viewer types in its fields.
@@ -268,13 +299,14 @@ to create, fire from the field directly; don't add chords for the dialog's other
 
 ### Native `<dialog>`
 
-A `<dialog>` opened with `showModal()` closes itself on Escape and fires `cancel`. A live
-Escape hotkey prevents that: it takes the key, the dialog gets no `cancel` and stays open.
-Wrap the dialog in a `HotkeyScope`, so the page's own Escape is held back, and close it one
-way:
+A `<dialog>` opened with `showModal()` closes itself on Escape and fires `cancel`. While it is
+open the key is its own: a page-wide `"Escape"` hotkey doesn't fire, even one registered inside
+its scope. Wrap the dialog in a `HotkeyScope`, so the page's other hotkeys are held back, and
+close it one way:
 
-- Register no Escape inside, and close from `onCancel`, as `HotkeySheet` does.
-- Or register Escape inside, and close from its `run`.
+- Close from `onCancel`, as `HotkeySheet` does, and register no Escape.
+- Or register Escape `within` the dialog, `useHotkey("Escape", close, { within: dialog })`, and
+  close from its `run`. It takes the key, so the dialog gets no `cancel`.
 
 ```tsx
 function Dialog(props: { close: () => void }) {
@@ -328,12 +360,11 @@ one by accident. They do it from the sheet's first row, which Patchy confirms in
 or from the account menu on Patchy's pages. Patch code can't change it. `patchy/hotkeys` obeys:
 
 - A page-wide hotkey whose every step types a character fires nothing and leaves its key to the
-  page: `"A"`, `"Shift+A"`, `"G H"`, `"?"`, `"Space"`, `"+"`. Shift doesn't change that. A
-  sequence under way starts over when the setting changes.
+  page: `"A"`, `"Shift+A"`, `"G H"`, `"?"`, `"Space"`, `"+"`. Shift doesn't change that.
 - Mod and Alt chords, named keys such as Escape, Enter and the arrows, a sequence with any of
   those, such as `"G Mod+K"`, and hotkeys `within` an element still fire.
 - The sheet's `?` stops too, and Mod+/ still opens it: Mod+/ is the sheet's while one is
-  mounted, so a page's own Mod+/ never fires then.
+  mounted, so a page's own `"Mod+/"` never fires then.
 - The sheet keeps every command as a button and draws a stopped command's keys as off, so a
   labelled command stays a click away. An unlabelled single-key hotkey is out of reach.
 - Patchy passes the setting into the page in `window.name`, which is Patchy's: patch code
@@ -362,12 +393,18 @@ viewer who finds it once learns Mod+/.
   announces the command's label.
 - Escape and Tab are the sheet's while it is open, at every step: Escape closes it and Tab
   moves through its buttons. A command whose keys use either, such as `"G Escape"` or
-  `"Tab A"`, runs from its button alone there.
+  `"Tab A"`, runs from its button alone there. Focused buttons in the sheet also keep Enter and
+  Space to activate themselves, so a command on Enter or Space runs from its button while one has
+  focus.
 - Other hotkeys wait while it is open. Escape, its close button or a tap outside it closes the
   sheet alone, never a dialog under it, and focus goes back to where it was.
 - `title` sets its heading and accessible name, "Keyboard shortcuts" by default. `hotkey` sets
-  the key that opens it, checked like `useHotkey`'s, in place of `?`. Mod+/ always opens it, ahead
-  of every other hotkey, so a hotkey of the page's that takes Mod+/ never fires while it is mounted.
+  the key that opens it, checked like `useHotkey`'s, in place of `?`.
+- The sheet's keys are the sheet's while it is mounted. Mod+/ opens it ahead of the page's
+  hotkeys and those `within` an element, so a `"Mod+/"` of the page's never fires; only a
+  sequence under way whose next step is Mod+/, such as `"G Mod+/"`, takes it first. A page-wide
+  hotkey on its other opener, `"?"` by default, doesn't fire either; one `within` an element
+  takes that key there.
 - A hotkey's `group` option lists it under that heading. Groups appear in the order they are
   first registered, an element's before the page's, and ungrouped hotkeys come last under
   General. With no groups at all, the

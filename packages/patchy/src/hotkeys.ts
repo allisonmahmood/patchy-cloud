@@ -2,35 +2,39 @@
 /**
  * Keyboard shortcuts for Patchy pages.
  *
- * Patchy's own API. Pages write `"Mod+K"`, `"?"` or `"G H"` and never see TanStack Hotkeys,
- * which does the matching underneath; an upstream change is absorbed here, not in patches.
+ * Patchy's own API. Pages write `"Mod+K"`, `"?"` or `"G H"` and never see TanStack Hotkeys, which
+ * does the work underneath: it matches keys, leaves fields and focused controls theirs, holds
+ * scopes back and stops character shortcuts. This file puts Patchy's words on its options and adds
+ * the reserved chord, the duplicate warning and the sheet; an upstream change is absorbed here,
+ * not in patches.
  */
-import {
-  createHotkeyBindings,
-  prepareHotkeyDefinitions,
-  type AdapterHotkeyDefinition
-} from "@tanstack/hotkeys/adapter";
 import {
   HotkeysProvider,
   detectPlatform,
   formatForDisplay,
   getHotkeyManager,
-  matchesKeyboardEvent,
-  parseHotkey,
   useDefaultHotkeysOptions,
   useHotkeyRegistrations,
+  useHotkeys as useTanStackHotkeys,
   type HotkeyChord,
-  type HotkeyRegistrationView
+  type HotkeyRegistrationView,
+  type UseHotkeyDefinition
 } from "@tanstack/preact-hotkeys";
-import { Fragment, createElement, createPortal, type ComponentChildren, type JSX } from "preact";
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import {
+  Fragment,
+  createElement,
+  createPortal,
+  type ComponentChildren,
+  type JSX,
+  type RefObject
+} from "preact";
+import { useCallback, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
   characterShortcut,
   duplicateWarnings,
-  fieldKeeps,
-  focusedField,
   permitted,
   steps,
+  waitsInFields,
   type Mounted
 } from "./hotkeyRules.js";
 import { addSheetStyles, narrowest, sections, type Placed } from "./hotkeySheet.js";
@@ -179,9 +183,11 @@ export interface HotkeyOptions {
   /** While false, the hotkey stays mounted but doesn't fire or list. Defaults to true. */
   readonly enabled?: boolean;
   /**
-   * Fire on the keys a focused control uses, such as a button's Enter or a checkbox's Space. In
-   * text fields true changes nothing: by default Mod chords and Escape fire there and other keys
-   * wait. False makes the hotkey wait in every text field, even one it is `within`.
+   * By default a hotkey leaves a text field its typing, and a focused control the keys it uses,
+   * such as a button's Enter: Mod chords, Escape and function keys fire there, except the Mod
+   * chords that edit text, such as Mod+A and Mod+Z. True fires everywhere, taking the key from the
+   * field or control. False waits in every text field. Either way, a hotkey `within` a field or
+   * control itself takes that element's keys.
    */
   readonly whileTyping?: boolean;
   /**
@@ -210,14 +216,9 @@ export interface HotkeyBinding<S extends string> extends HotkeyOptions {
 type Checked = HotkeyOptions & {
   readonly hotkey: string;
   readonly run: (event: KeyboardEvent) => void;
-  /**
-   * Whether the viewer's setting stops it, for the sheet's copy of a command, which listens on the
-   * page but keeps the place of the command it copies. Others work it out from where they listen.
-   */
-  readonly character?: boolean;
+  /** Hears the key on its way down, ahead of every element's hotkeys: the sheet's Mod+/. */
+  readonly first?: boolean;
 };
-
-type Within = NonNullable<HotkeyOptions["within"]>;
 
 // Our Chord type is the contract; TanStack parses the same names at runtime.
 const toTanStack = (hotkey: string): HotkeyChord | ReadonlyArray<HotkeyChord> => {
@@ -225,110 +226,37 @@ const toTanStack = (hotkey: string): HotkeyChord | ReadonlyArray<HotkeyChord> =>
   return split.length === 1 ? split[0]! : split;
 };
 
-// Keys a hotkey of Patchy's took. One something else already prevented stands every hotkey down;
-// one Patchy took doesn't, so `G` beside `G H` fires on every `G H`.
-const consumed = new WeakSet<Event>();
-
-/**
- * Whether a hotkey listening on `target` may take this key: not one something else already
- * handled, and not one the focused field keeps from it. Chords ask in their callback; TanStack
- * asks for each sequence step, as `allowStep`, also while it works out which sequence a key
- * continues, so this only looks.
- */
-const eligible = (
-  event: KeyboardEvent,
-  target: EventTarget | null,
-  whileTyping: boolean | undefined
-): boolean => {
-  if (event.defaultPrevented && !consumed.has(event)) return false;
-  const focused = focusedField(document);
-  return (
-    focused === undefined ||
-    !fieldKeeps(
-      event,
-      focused.field,
-      { within: target === focused.element, whileTyping },
-      detectPlatform() === "mac"
-    )
-  );
-};
-
-// A hotkey takes the key: the browser's own action for it stops, and it is marked as Patchy's. A
-// chord does this in its callback, and a sequence for each step it takes, as `onStep`.
-const consume = (event: KeyboardEvent) => {
-  consumed.add(event);
-  event.preventDefault();
-};
-
-// From the metadata TanStack keeps for a labelled registration to the binding's `run` as last
-// rendered, so the sheet can run what it lists. TanStack keeps an older metadata object while a
-// newer one is equal to it; both lead to the same `run`.
-const runs = new WeakMap<object, (event: KeyboardEvent) => void>();
-
-// What a binding registers. Its callback runs `current()`, the binding as last rendered, so a
-// render that changes only `run` or `repeat` leaves the registration as it is. `shape` names
-// every field read here besides those two and `within`, whose element is compared on its own.
-const definition = (binding: Checked, current: () => Checked): AdapterHotkeyDefinition<Within> => {
-  const sequence = steps(binding.hotkey).length > 1;
-  const meta =
-    binding.label === undefined ? undefined : { name: binding.label, group: binding.group };
-  if (meta !== undefined) runs.set(meta, (event) => current().run(event));
-  const character =
-    binding.character ?? characterShortcut(binding.hotkey, binding.within?.current ?? undefined);
-  // While the viewer has single-key shortcuts off, a character shortcut fires nothing, takes no
-  // key and steps no sequence. It is read as each key arrives and never through `enabled`, so the
-  // hotkey stays listed.
-  const stopped = () => character && !shortcutSetting().on;
-  return {
-    hotkey: toTanStack(binding.hotkey),
-    callback: (event) => {
-      // Patchy consumes a chord itself, once it knows the key is the hotkey's to take; TanStack's
-      // own consume would come too late to leave a key to a field. A sequence's steps are
-      // consumed as TanStack takes each one, and its last stops propagation there.
-      if (!sequence) {
-        if (stopped() || !eligible(event, event.currentTarget, binding.whileTyping)) return;
-        consume(event);
-        event.stopPropagation();
-      }
-      // Each repeat of a held key is kept from the page either way. Whether this keydown is one
-      // is the event's to say: TanStack's `requireReset` is per registration, and a component
-      // that remounts while the key is held registers afresh.
-      const { run, repeat } = current();
-      if (repeat === false && event.repeat) return;
-      run(event);
-    },
-    options: {
-      enabled: binding.enabled ?? true,
-      ignoreInputs: binding.whileTyping === undefined ? "auto" : !binding.whileTyping,
-      preventDefault: false,
-      ...(sequence
-        ? {
-            allowStep: (event: KeyboardEvent, target: EventTarget) =>
-              !stopped() && eligible(event, target, binding.whileTyping),
-            onStep: consume
-          }
-        : { stopPropagation: false }),
-      // TanStack's own warning names options this API doesn't have; ours follows registration.
-      conflictBehavior: "allow",
-      ...(binding.within === undefined ? {} : { target: binding.within }),
-      ...(meta === undefined ? {} : { meta })
-    }
-  };
-};
-
-// Everything `definition` registers apart from the callback and the element. While it and the
-// element hold, so does each registration.
-const shape = (bindings: ReadonlyArray<Checked>): string =>
-  JSON.stringify(
-    bindings.map(({ hotkey, label, group, enabled, whileTyping, character }) => [
-      hotkey,
-      label,
-      group,
-      enabled,
-      whileTyping,
-      character
-    ])
-  );
+// A binding as TanStack registers it. TanStack's defaults do the rest: a hotkey that fires stops
+// the browser's own action and the key's propagation, and a sequence does so as it takes steps.
+const definition = (binding: Checked): UseHotkeyDefinition => ({
+  hotkey: toTanStack(binding.hotkey),
+  callback: (event) => {
+    // Each repeat of a held key is kept from the page either way. Whether this keydown is one is
+    // the event's to say: TanStack's `requireReset` is per registration, and a component that
+    // remounts while the key is held registers afresh.
+    if (binding.repeat === false && event.repeat) return;
+    binding.run(event);
+  },
+  options: {
+    enabled: binding.enabled ?? true,
+    // TanStack's own choice fires every Mod chord in a text field and checks only a sequence's
+    // first step. Editing chords and sequences with any typing or editing step wait there instead,
+    // unless the hotkey asks for the field's keys.
+    ignoreInputs:
+      binding.whileTyping === undefined
+        ? waitsInFields(binding.hotkey) || "auto"
+        : !binding.whileTyping,
+    // A key the page already handled is no hotkey's. TanStack doesn't count its own prevention.
+    ignoreDefaultPrevented: true,
+    // TanStack warns as each hotkey registers, part-way through a commit and of disabled hotkeys
+    // too. Ours waits for every hook and names both labels.
+    conflictBehavior: "allow",
+    ...(binding.first ? { capture: true } : {}),
+    // TanStack listens on any element, SVG included; only its types ask for an HTML one.
+    ...(binding.within === undefined ? {} : { target: binding.within as RefObject<HTMLElement> }),
+    ...(binding.label === undefined ? {} : { meta: { name: binding.label, group: binding.group } })
+  }
+});
 
 type Target = HotkeyRegistrationView["target"];
 
@@ -371,49 +299,15 @@ const checkDuplicates = () => {
   });
 };
 
-// Registers a component's hotkeys from the commit that mounts it to the one that removes it, in
-// layout effects, as TanStack's `useHotkeys` also does. Unlike that hook, a commit that changes no
-// binding's shape or element, such as a whiteboard's on each collaborator's move, leaves the
-// registrations alone: TanStack parses every hotkey again on each update. One that does updates
-// the same registrations in place, so it doesn't restart a sequence. It leaves out bindings of
-// Patchy's reserved chord, reads the `within` refs at each commit, which Preact has set by then,
-// and checks for duplicates once every hook has landed. `scope` puts the hotkeys in a scope of
-// Patchy's own instead of the enclosing `HotkeyScope`'s.
+// Registers a component's hotkeys through TanStack's hook: from the commit that mounts it to the
+// one that removes it, in layout effects, each later commit updating the same registrations in
+// place, so a sequence under way carries on. A `within` ref is read at each commit, and one still
+// empty registers nothing yet. It leaves out bindings of Patchy's reserved chord and checks for
+// duplicates once every hook has landed. `scope` puts the hotkeys in a scope of Patchy's own
+// instead of the enclosing `HotkeyScope`'s.
 function useBindings(bindings: ReadonlyArray<Checked>, scope?: string): void {
-  const kept = permitted(bindings);
-  // A `HotkeyScope` above puts its scope here.
-  const enclosing = useDefaultHotkeysOptions().hotkey?.scope;
-  const placed = scope ?? enclosing;
-  const [registered] = useState(createHotkeyBindings);
-  const latest = useRef(kept);
-  const last = useRef<{ readonly shape: string; readonly elements: ReadonlyArray<unknown> }>(
-    undefined
-  );
-  useLayoutEffect(() => {
-    latest.current = kept;
-    const now = {
-      shape: JSON.stringify([placed, shape(kept)]),
-      elements: kept.map((binding) => binding.within?.current)
-    };
-    const before = last.current;
-    if (
-      before?.shape === now.shape &&
-      before.elements.every((element, index) => element === now.elements[index])
-    )
-      return;
-    last.current = now;
-    registered.update(
-      prepareHotkeyDefinitions(
-        kept.map((binding, index) => definition(binding, () => latest.current[index]!)),
-        {
-          ...(placed === undefined ? {} : { defaults: { scope: placed } }),
-          resolveTarget: (within: Within) => within.current
-        }
-      )
-    );
-    checkDuplicates();
-  });
-  useLayoutEffect(() => () => registered.destroy(), [registered]);
+  useTanStackHotkeys(permitted(bindings).map(definition), scope === undefined ? {} : { scope });
+  useLayoutEffect(checkDuplicates);
 }
 
 /**
@@ -443,24 +337,20 @@ export function useHotkeys<const T extends readonly string[]>(bindings: {
 // The shortcuts sheet's openers listen in this scope, which every `HotkeyScope` lets through, so
 // the sheet opens over a dialog and lists the dialog's commands.
 const sheetOpener = "patchy-hotkey-sheet";
+const pastScopes = { allow: [sheetOpener] };
 
 /**
  * While mounted, only the hotkeys registered inside it fire, for a dialog: the rest of the
  * page's hotkeys, sequences included, wait until it unmounts. The shortcuts sheet still opens.
  */
 export function HotkeyScope(props: { readonly children: ComponentChildren }): JSX.Element {
-  const scope = useId();
-  const parent = useDefaultHotkeysOptions().hotkey?.scope;
-  // Holds back every hotkey outside this scope except the sheet's openers, from the commit that
-  // mounts it to the one that removes it. TanStack's provider, given `scope` and `exclusive`, has
-  // done the same in a layout effect since 0.19.2; this activation predates that.
-  useLayoutEffect(
-    () => getHotkeyManager().activateScope(scope, { exclusive: { allow: [sheetOpener] }, parent }),
-    [scope, parent]
-  );
-  // Without a `scope` prop the provider activates nothing; it only puts its hotkeys in ours.
-  const defaultOptions = useMemo(() => ({ hotkey: { scope } }), [scope]);
-  return createElement(HotkeysProvider, { defaultOptions, children: props.children });
+  // TanStack's provider puts the hotkeys inside it in the scope and holds every other back, from
+  // the commit that mounts it to the one that removes it.
+  return createElement(HotkeysProvider, {
+    scope: useId(),
+    exclusive: pastScopes,
+    children: props.children
+  });
 }
 
 // Their symbols, ↵ ␣ ⌫ ⌦ ⇥, are a Mac's; elsewhere these keys read as words, as in "Ctrl+Enter".
@@ -543,9 +433,12 @@ interface Row extends ListedHotkey {
   readonly character: boolean;
 }
 
-/** A command the sheet lists: a labelled hotkey that works where focus was, and its `run`. */
+/**
+ * A command the sheet lists: a labelled hotkey that works where focus was. `run` runs it as
+ * TanStack triggers a registration: with the keydown that asked for it, or one made for its keys.
+ */
 interface Command extends Row {
-  readonly run: (event: KeyboardEvent) => void;
+  readonly run: (event?: KeyboardEvent) => void;
 }
 
 // What the text selection was in the focused element: a text field's range, or the page's.
@@ -643,19 +536,6 @@ const rescue = (from: From): void => {
   dialog.focus({ preventScroll: true });
 };
 
-// A keydown for a hotkey's last step, for a command run from its button.
-const pressed = (hotkey: string): KeyboardEvent => {
-  const { key, ctrl, shift, alt, meta } = parseHotkey(steps(hotkey).at(-1) as HotkeyChord);
-  return new KeyboardEvent("keydown", {
-    key,
-    ctrlKey: ctrl,
-    shiftKey: shift,
-    altKey: alt,
-    metaKey: meta,
-    cancelable: true
-  });
-};
-
 // How deep an element sits, for which of two around focus is the narrower.
 const depth = (element: Element): number => {
   let count = 0;
@@ -676,25 +556,22 @@ const commandsFor = (
   narrowest(
     registrations.flatMap((registration): Array<Command & Placed> => {
       const { hotkey, label, enabled, scope } = mounted(registration);
-      const meta = registration.options.meta;
-      const run = meta === undefined ? undefined : runs.get(meta);
       const { target } = registration;
       const element = target instanceof Element ? target : undefined;
       if (
         !enabled ||
         label === undefined ||
-        run === undefined ||
         scope === own ||
         scope === sheetOpener ||
         from.heldBack.has(scope) ||
         (element !== undefined && !element.contains(from.focus))
       )
         return [];
-      const group = meta?.group;
+      const group = registration.options.meta?.group;
       const placed = {
         hotkey,
         label,
-        run,
+        run: registration.trigger,
         character: characterShortcut(hotkey, element),
         depth: element === undefined ? -1 : depth(element)
       };
@@ -744,14 +621,17 @@ function Sheet(props: {
     props.from,
     useDefaultHotkeysOptions().hotkey?.scope
   );
-  // A command's keys run it here too, unless a step of them is the sheet's own Escape or Tab.
+  // A command's keys run it here too, unless a step of them is the sheet's own Escape or Tab, or
+  // the viewer's setting stops them. They listen within the sheet, where focus is, since the
+  // setting leaves an element's keys alone: whether it stops these is the command's own place.
   useBindings(
     commands
-      .filter((command) => !usesSheetKeys(command.hotkey))
+      .filter((command) => !usesSheetKeys(command.hotkey) && !(command.character && !setting.on))
       .map((command) => ({
         hotkey: command.hotkey,
         run: (event: KeyboardEvent) => props.onRun(command, event),
-        character: command.character
+        repeat: false,
+        within: dialog
       }))
   );
   useLayoutEffect(() => {
@@ -886,7 +766,7 @@ export interface HotkeySheetProps<S extends string> {
   readonly title?: string;
   /**
    * The hotkey that opens it, listed as "Show shortcuts". Defaults to `"?"`. Mod+/ opens it too,
-   * whatever this is, from a text field and ahead of every other hotkey.
+   * whatever this is, from a text field and ahead of the page's and its elements' hotkeys.
    */
   readonly hotkey?: Hotkey<S>;
   /** The heading its "Show shortcuts" rows list under, after the commands either way. */
@@ -909,7 +789,8 @@ export function openHotkeySheet(): void {
 
 /**
  * A `?` button where it is mounted, and a sheet that it, `?` and Mod+/ open over the whole page,
- * dialogs included. Mod+/ always opens it, ahead of every other hotkey. It lists the commands for
+ * dialogs included. Mod+/ opens it ahead of the page's and its elements' hotkeys; only a sequence
+ * under way that Mod+/ continues takes it first. It lists the commands for
  * the current context: the labelled hotkeys that work where focus was, under their groups. Each is
  * a button, and its keys run it too, unless a step of them is the sheet's own Escape or Tab: the
  * sheet closes, focus and the selection go back, then the command runs, and a polite live region
@@ -944,11 +825,15 @@ export function HotkeySheet<const S extends string = "?">(props: HotkeySheetProp
   // While the shell's dialog asks the viewer about the setting, the sheet steps aside; once it has
   // answered, the sheet comes back on its row.
   const [asking, setAsking] = useState<"asking" | "answered">();
-  const own = [...new Set([props.hotkey ?? "?", "Mod+/"])].map((hotkey) => ({
-    hotkey,
+  const openers = [...new Set([props.hotkey ?? "?", "Mod+/"])];
+  const listed = {
     label: "Show shortcuts",
-    character: characterShortcut(hotkey, undefined),
     ...(props.group === undefined ? {} : { group: props.group })
+  };
+  const own = openers.map((hotkey) => ({
+    ...listed,
+    hotkey,
+    character: characterShortcut(hotkey, undefined)
   }));
   const close = (command?: Command, event?: KeyboardEvent) => {
     if (from === undefined) return;
@@ -972,7 +857,9 @@ export function HotkeySheet<const S extends string = "?">(props: HotkeySheetProp
   useLayoutEffect(keepTabInModals, []);
   useLayoutEffect(() => getHotkeyManager().activateScope(sheetOpener), []);
   // Reads where the viewer is as it opens, before the sheet takes focus or holds anything back.
+  // Clear any half-typed sequence on the page so dismissing the sheet can't complete it.
   const show = useCallback(() => {
+    getHotkeyManager().resetSequenceProgress();
     const opened = where();
     setFrom((open) => open ?? opened);
     setHome(modalAround(opened.focus));
@@ -991,7 +878,7 @@ export function HotkeySheet<const S extends string = "?">(props: HotkeySheetProp
     restore(last.from);
     const { command } = last;
     if (command === undefined) return;
-    command.run(last.event ?? pressed(command.hotkey));
+    command.run(last.event);
     setSaid((before) => ({ label: command.label, count: (before?.count ?? 0) + 1 }));
     // Once the page has rendered: a command that removed the element leaves focus with its
     // dialog. Where focus settled decides where the live region is heard: a command that closed
@@ -1004,34 +891,21 @@ export function HotkeySheet<const S extends string = "?">(props: HotkeySheetProp
       setSaid((before) => before && { ...before, count: before.count + 1 });
     }, 0);
   }, [from]);
-  // Pressed again while it is open, either opener closes it.
-  const toggle = useRef(() => {});
-  toggle.current = () => (from === undefined ? show() : close());
-  // `?`, or the `hotkey` that replaces it, in the openers' scope, which every `HotkeyScope` lets
-  // through.
+  // The openers, in their own scope, which every `HotkeyScope` lets through. Pressed again while it
+  // is open, either closes it; a held key's repeats are kept from the page and toggle nothing.
+  // Mod+/ opens it from a text field too, where `?` is typed, and hears the key on its way down,
+  // so no hotkey on the page or an element takes it first.
+  const toggle = () => (from === undefined ? show() : close());
   useBindings(
-    own
-      .filter((row) => row.hotkey !== "Mod+/")
-      .map((row) => ({ ...row, run: () => toggle.current() })),
+    openers.map((hotkey) => ({
+      ...listed,
+      hotkey,
+      run: toggle,
+      repeat: false,
+      first: hotkey === "Mod+/"
+    })),
     sheetOpener
   );
-  // Mod+/ opens it from a text field too, where `?` is typed, and nothing on the page can take it
-  // first: it is caught on the window as the key goes down, outside the matching that lets a
-  // narrower hotkey or a sequence under way claim a key, and goes no further. A sequence part-way
-  // through starts over. A held key's repeats are kept from the page and toggle nothing.
-  useLayoutEffect(() => {
-    const opener = parseHotkey("Mod+/");
-    const listen = (event: KeyboardEvent) => {
-      if (!matchesKeyboardEvent(event, opener) || !eligible(event, window, undefined)) return;
-      consume(event);
-      event.stopPropagation();
-      if (event.repeat) return;
-      getHotkeyManager().resetSequenceProgress();
-      toggle.current();
-    };
-    window.addEventListener("keydown", listen, true);
-    return () => window.removeEventListener("keydown", listen, true);
-  }, []);
   return createElement(
     Fragment,
     null,
