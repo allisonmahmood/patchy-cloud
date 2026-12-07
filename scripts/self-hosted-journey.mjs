@@ -26,7 +26,7 @@
 // repository's main branch serves it on GitHub; --client-document presents another.
 //
 // The compose project is named from a random suffix after --project's prefix, and only it is taken
-// down, volumes included. Every docker call has a timeout.
+// down, volumes included (scripts/self-hosted-compose.mjs). Every docker call has a timeout.
 //
 // Usage: node scripts/self-hosted-journey.mjs [--image patchy-self-hosted:ci] [--project PREFIX]
 //          [--artifacts DIR] [--client-document URL]
@@ -41,6 +41,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { chromium, expect } from "@playwright/test";
+import { leftovers, takeDown } from "./self-hosted-compose.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const { values } = parseArgs({
@@ -167,19 +168,6 @@ const healthy = async () => {
   }
   throw new Error("expected /healthz/deep to answer 200 within 180 s; it didn't");
 };
-
-/** Anything compose labels as this run's project. */
-const leftovers = () =>
-  ["ps --all", "volume ls", "network ls"]
-    .map((list) =>
-      docker([
-        ...list.split(" "),
-        "--quiet",
-        "--filter",
-        `label=com.docker.compose.project=${project}`
-      ])
-    )
-    .join("");
 
 // --- The people's browsers ----------------------------------------------------------------------
 
@@ -939,15 +927,12 @@ const reads = async (company, { documentUrl }) => {
 let failure;
 let started = false;
 /** Ends the CLI's process groups still running and takes down this run's compose project. */
-const takeDown = async () => {
+const takeDownAll = async () => {
   await Promise.all([...running.keys()].map(stop));
   if (!started) return;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    compose(["down", "--volumes", "--remove-orphans"], 120_000);
-    if (leftovers() === "") return;
-    await sleep(2_000);
-  }
-  throw new Error(`${project} still has containers, volumes or networks.`);
+  await takeDown(docker, project, () =>
+    compose(["down", "--volumes", "--remove-orphans"], 120_000)
+  );
 };
 // Interrupted, it still takes down what it made, and reports no step's failure the interrupt caused.
 let interrupted = false;
@@ -956,7 +941,7 @@ for (const signal of ["SIGINT", "SIGTERM"])
     interrupted = true;
     console.error(`[journey] ${signal} at "${current}": taking down ${project}`);
     void Promise.allSettled([browser?.close()])
-      .then(takeDown)
+      .then(takeDownAll)
       .catch((error) => console.error(`[journey] taking down ${project} failed: ${error}`))
       .finally(() => {
         rmSync(temp, { recursive: true, force: true });
@@ -965,7 +950,7 @@ for (const signal of ["SIGINT", "SIGTERM"])
   });
 const began = Date.now();
 try {
-  if (leftovers() !== "")
+  if (leftovers(docker, project) !== "")
     throw new Error(`Compose project ${project} already exists; this run makes its own.`);
   started = true;
   // Playwright's own handlers would exit on a signal before the project is taken down.
@@ -1014,7 +999,7 @@ try {
 } finally {
   await browser?.close().catch(() => {});
   try {
-    await takeDown();
+    await takeDownAll();
   } catch (error) {
     console.error(`[journey] taking down ${project} failed: ${error}`);
     failure ??= error;
