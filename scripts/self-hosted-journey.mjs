@@ -16,10 +16,18 @@
 // the server's last log lines, and saves a screenshot of every open page and the whole server log
 // under --artifacts.
 //
-// The CLI can only reach this instance: it runs from a throwaway home and state directory, with every
-// PATCHY_, npm and pnpm setting of the caller's environment dropped, from a directory outside any
-// checkout, and with --api-url on every call, which outranks a worktree's dev instance, the
-// environment and saved config. Before its first login, `patchy status` must name this instance.
+// Every child gets a small environment of its own, never the caller's. The CLI, pnpm and the install
+// line get PATH, a throwaway home with its XDG directories and temporary directory inside the
+// directory this run removes, a throwaway state directory and npm prefix, and CI=1: no PATCHY_, npm,
+// pnpm, Node, proxy or curl setting of the caller's reaches them, and curl finds no config. Docker
+// gets PATH, HOME and Docker's own connection settings, and compose an empty env file in place of
+// any .env; Chromium gets a throwaway home.
+//
+// The CLI can only reach this instance: it runs from a directory outside any checkout, with --api-url
+// on every call, which outranks a worktree's dev instance and saved config. Home's setup line must
+// name this instance's llms.txt, and the install line llms.txt gives runs in a shell only once it is
+// exactly the line this instance is meant to give. Then `patchy status`, given no address, must find
+// this instance in the throwaway state the login saved.
 //
 // MCP clients name themselves with a client metadata document, which Patchy fetches only from a
 // public address. The journey presents its own, scripts/self-hosted-journey-client.json, as this
@@ -62,6 +70,7 @@ if (!/^[a-z0-9][a-z0-9_-]*$/.test(project))
     `--project must be lowercase letters, digits, dashes and underscores: ${project}`
   );
 const artifacts = path.resolve(values.artifacts);
+
 const say = (line) => console.log(`[journey] ${line}`);
 
 /** Fails the step unless `ok`, saying what it expected and what came back. */
@@ -90,15 +99,41 @@ const freePort = () =>
     });
   });
 
+// --- What this run owns -------------------------------------------------------------------------
+
+// Everything a child writes, its temporary directories included, is under `temp`, removed at the end.
+const temp = mkdtempSync(path.join(tmpdir(), "patchy-selfhost-journey-"));
+const home = path.join(temp, "home");
+const stateDir = path.join(temp, "state");
+const work = path.join(temp, "work");
+const childTemp = path.join(temp, "tmp");
+const browserHome = path.join(temp, "browser");
+for (const dir of [home, stateDir, work, childTemp, browserHome]) mkdirSync(dir);
+// Compose reads this in place of a .env beside the compose file, which may hold a person's settings.
+const composeEnvFile = path.join(temp, "compose.env");
+writeFileSync(composeEnvFile, "");
+/** The caller's settings of these names, where it has them; nothing else of its environment passes. */
+const passed = (...names) =>
+  Object.fromEntries(
+    names.flatMap((name) => (process.env[name] === undefined ? [] : [[name, process.env[name]]]))
+  );
+
 // --- The instance -------------------------------------------------------------------------------
 
 const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
-// The caller's PATCHY_ settings stay out, so the compose file uses its own defaults. Telemetry and
-// requests are off, so a run against an image built with a receiver key sends Patchy nothing either.
+// Docker's own connection settings, and the compose file's: telemetry and requests are off, so a run
+// against an image built with a receiver key sends Patchy nothing either.
 const composeEnv = {
-  ...Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !name.startsWith("PATCHY_"))
+  ...passed(
+    "PATH",
+    "HOME",
+    "XDG_RUNTIME_DIR",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CONFIG",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY"
   ),
   POSTGRES_PASSWORD: randomBytes(24).toString("hex"),
   PATCHY_IMAGE: values.image,
@@ -118,7 +153,16 @@ const docker = (args, timeout = 60_000) =>
   }).trim();
 const compose = (args, timeout) =>
   docker(
-    ["compose", "--project-name", project, "--file", "self-hosted/compose.yaml", ...args],
+    [
+      "compose",
+      "--project-name",
+      project,
+      "--env-file",
+      composeEnvFile,
+      "--file",
+      "self-hosted/compose.yaml",
+      ...args
+    ],
     timeout
   );
 /** The server's log, its last `tail` lines or all of it. */
@@ -142,13 +186,8 @@ const readable = (line) => {
     return line;
   }
 };
-const revision = docker([
-  "image",
-  "inspect",
-  "--format",
-  '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-  values.image
-]);
+/** The build revision the image carries, which /healthz/deep must answer with; read first thing. */
+let revision;
 
 /** Waits for `/healthz/deep` to answer ok with the image's revision, failing early if the server exits. */
 const healthy = async () => {
@@ -220,32 +259,22 @@ const openPatch = async (page, patchPath) => {
   check(response?.status() === 200, `${patchPath} to answer 200`, `${response?.status()}`);
   return page.frameLocator("#patch");
 };
-
 // --- The instance's own CLI ---------------------------------------------------------------------
 
-const temp = mkdtempSync(path.join(tmpdir(), "patchy-selfhost-journey-"));
-const home = path.join(temp, "home");
-const stateDir = path.join(temp, "state");
-const work = path.join(temp, "work");
-for (const dir of [home, stateDir, work]) mkdirSync(dir);
 const patchyBin = path.join(home, ".local", "bin", "patchy");
 const cliEnv = {
-  ...Object.fromEntries(
-    Object.entries(process.env).filter(
-      ([name]) =>
-        !/^(PATCHY_|XDG_|npm_config_|npm_package_|npm_lifecycle_|pnpm_config_)/i.test(name)
-    )
-  ),
+  // What finds node, pnpm, curl and sh, after where the installer puts patchy.
+  PATH: [path.join(home, ".local", "bin"), process.env.PATH].join(path.delimiter),
   HOME: home,
   XDG_CONFIG_HOME: path.join(home, ".config"),
   XDG_DATA_HOME: path.join(home, ".local", "share"),
   XDG_CACHE_HOME: path.join(home, ".cache"),
   XDG_STATE_HOME: path.join(home, ".local", "state"),
+  // The install line's mktemp, the installer's and pnpm's temporary directories.
+  TMPDIR: childTemp,
   // Where the installer looks for, and removes, a patchy an earlier installer left in npm's prefix.
   npm_config_prefix: path.join(temp, "npm-prefix"),
   PATCHY_STATE_DIR: stateDir,
-  PATCHY_API_URL: base,
-  PATH: [path.join(home, ".local", "bin"), process.env.PATH].join(path.delimiter),
   CI: "1"
 };
 /** Process groups still running, each with its exit, ended at the end whatever happened. */
@@ -306,6 +335,27 @@ const patchy = async (...args) =>
 /** A repo's own pinned CLI through pnpm, as its skills run it, always at this instance. */
 const repoPatchy = async (repo, ...args) =>
   document(await run("pnpm", ["patchy", ...args, "--api-url", base, "--json"], { cwd: repo }));
+
+/** A word in POSIX single quotes, as an instance quotes an address in the lines it gives. */
+const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+/**
+ * The line an instance at `instance` gives macOS and Linux in its llms.txt: its installer fetched
+ * with curl into a new temporary directory and run with node, then a login at `instance`, with
+ * `--setup` when Home's setup line carried a value.
+ */
+const installLine = (instance, setup) =>
+  `work=$(mktemp -d) && curl -fsS ${quoted(`${instance}/install.mjs`)} -o "$work/install.mjs" && node "$work/install.mjs" && patchy login --api-url ${quoted(instance)}${setup === undefined ? "" : ` --setup ${quoted(setup)}`} --json`;
+/**
+ * Why `line` may not run, or undefined when it is exactly `installLine(instance, setup)`. It runs
+ * in a shell, so any other line is refused before anything runs, however close it comes.
+ */
+const installLineRefusal = (line, instance, setup) => {
+  const expected = installLine(instance, setup);
+  if (line === expected) return undefined;
+  let at = 0;
+  while (line[at] === expected[at]) at += 1;
+  return `expected llms.txt's line for macOS and Linux to be exactly \`${expected}\`, so nothing of it ran; got \`${line}\`, which differs from character ${at + 1}: \`${line.slice(at, at + 40)}\``;
+};
 
 // --- The tier 2 patch's sources -----------------------------------------------------------------
 
@@ -445,6 +495,8 @@ const connectAgent = async (page, documentUrl) => {
     client.redirect_uris
   );
 
+  const verifier = randomBytes(32).toString("base64url");
+  const state = randomBytes(16).toString("base64url");
   const listener = createServer();
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
   const redirectUri = `http://127.0.0.1:${listener.address().port}${listed.pathname}`;
@@ -477,8 +529,6 @@ const connectAgent = async (page, documentUrl) => {
       await get(`${resource.authorization_servers[0]}/.well-known/oauth-authorization-server`)
     ).json();
 
-    const verifier = randomBytes(32).toString("base64url");
-    const state = randomBytes(16).toString("base64url");
     const authorize = new URL(server.authorization_endpoint);
     for (const [name, value] of Object.entries({
       response_type: "code",
@@ -498,13 +548,14 @@ const connectAgent = async (page, documentUrl) => {
     check(answer.get("state") === state && answer.has("code"), "a code with the state sent", [
       ...answer.keys()
     ]);
+    const code = answer.get("code");
 
     const exchanged = await get(server.token_endpoint, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "authorization_code",
-        code: answer.get("code"),
+        code,
         redirect_uri: redirectUri,
         client_id: documentUrl,
         code_verifier: verifier,
@@ -655,27 +706,28 @@ const make = async () => {
   let handoff;
   let release;
   await step("install", async () => {
-    const llmsUrl = /^Set up Patchy using (\S+)$/.exec(setupLine ?? "")?.[1];
+    // Home's line names this instance's llms.txt, with the setup line's value or none.
+    const homeLine = /^Set up Patchy using (\S+)$/.exec(setupLine ?? "")?.[1];
+    const named = URL.canParse(homeLine ?? "") ? new URL(homeLine) : undefined;
+    const setup = named?.searchParams.get("s") ?? undefined;
     check(
-      llmsUrl?.startsWith(`${base}/llms.txt`),
-      `Home's setup line to name ${base}/llms.txt`,
+      named?.origin === base &&
+        named.pathname === "/llms.txt" &&
+        [...named.searchParams.keys()].every((name) => name === "s") &&
+        (setup === undefined || /^[A-Za-z0-9_-]+$/.test(setup)) &&
+        named.hash === "",
+      `Home's setup line to name ${base}/llms.txt, with at most a setup value`,
       setupLine ?? "none"
     );
-    const llms = await (await get(llmsUrl)).text();
+    const llms = await (await get(named.href)).text();
     const line = /^macOS and Linux:\n+```sh\n(.+)\n```/m.exec(llms)?.[1];
     check(
       line !== undefined,
       "an install line for macOS and Linux in llms.txt",
       llms.slice(0, 800)
     );
-    // It runs in a shell, so it may name no address but this instance's.
-    const addresses = [...line.matchAll(/'(https?:[^']*)'/g)].map((match) => match[1]);
-    check(
-      addresses.length > 0 &&
-        addresses.every((address) => address === base || address.startsWith(`${base}/`)),
-      `the install line to name only ${base}`,
-      line
-    );
+    const refusal = installLineRefusal(line, base, setup);
+    if (refusal !== undefined) throw new Error(refusal);
     const stdout = await run("sh", ["-c", line]);
     release = (await (await get(`${base}/api/release`)).json()).release;
     check(
@@ -685,15 +737,17 @@ const make = async () => {
     );
     handoff = document(stdout);
     check(handoff.status === "awaiting_confirmation", "a login waiting for confirmation", handoff);
-    const status = document(await run(patchyBin, ["status", "--api-url", base]));
+    // Given no address, the installed CLI finds this instance where the login saved it.
+    const status = document(await run(patchyBin, ["status"]));
     check(
       status.instanceUrl === base &&
-        status.instanceSource === "flag" &&
-        status.stateDir === stateDir,
-      `patchy status to name ${base} from --api-url and the throwaway state directory`,
+        status.instanceSource === "config" &&
+        status.stateDir === stateDir &&
+        status.cliVersion === release,
+      `patchy status, given no address, to name ${base} from the throwaway state directory's saved config, on ${release}`,
       status
     );
-    return `ran the line from ${new URL(llmsUrl).pathname}: patchy ${release} installed in a throwaway home, pinned to ${base}, login handed over code ${handoff.userCode}`;
+    return `ran the line from ${named.pathname}, exactly the one this instance gives: patchy ${release} installed in a throwaway home, pinned to ${base} by its saved config, login handed over code ${handoff.userCode}`;
   });
 
   await step("log in", async () => {
@@ -950,6 +1004,13 @@ for (const signal of ["SIGINT", "SIGTERM"])
   });
 const began = Date.now();
 try {
+  revision = docker([
+    "image",
+    "inspect",
+    "--format",
+    '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+    values.image
+  ]);
   if (leftovers(docker, project) !== "")
     throw new Error(`Compose project ${project} already exists; this run makes its own.`);
   started = true;
@@ -958,7 +1019,8 @@ try {
     headless: true,
     handleSIGINT: false,
     handleSIGTERM: false,
-    handleSIGHUP: false
+    handleSIGHUP: false,
+    env: { HOME: browserHome, TMPDIR: childTemp }
   });
   const company = await make();
   await step("restart", async () => {
