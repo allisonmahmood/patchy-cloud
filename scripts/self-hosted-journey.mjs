@@ -288,6 +288,74 @@ const openPatch = async (page, patchPath) => {
   check(response?.status() === 200, `${patchPath} to answer 200`, `${response?.status()}`);
   return page.frameLocator("#patch");
 };
+/**
+ * Opens the tier 2 patch at `patchPath` as `who` and waits for its list to read `notes`; otherwise
+ * fails saying who couldn't, and `when`.
+ */
+const readNotes = async (page, patchPath, notes, who, when) => {
+  try {
+    const frame = await openPatch(page, patchPath);
+    await expect(frame.locator("#notes li")).toHaveText(notes);
+  } catch (error) {
+    throw new Error(
+      `expected ${who} to open ${patchPath} and read ${JSON.stringify(notes)} ${when}; ${String(error.message).split("\nCall log:")[0]}`
+    );
+  }
+};
+
+/** The events of a runtime stream's text: each complete `data:` frame, parsed. */
+const streamFrames = (text) =>
+  text
+    .split(/\r?\n\r?\n/)
+    .slice(0, -1)
+    .flatMap((event) => {
+      const data = event
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).replace(/^ /, ""))
+        .join("\n");
+      try {
+        return data ? [JSON.parse(data)] : [];
+      } catch {
+        return [];
+      }
+    });
+/**
+ * The runtime streams `page`'s shell opens, from Chromium's own network record: each
+ * `/api/runtime/stream` request by id and whether it is still open, and the frames that arrive on
+ * one after `listen` asks for its bytes. Attach it before the page opens a patch.
+ */
+const watchStreams = async (page) => {
+  const cdp = await page.context().newCDPSession(page);
+  const streams = new Map();
+  cdp.on("Network.requestWillBeSent", ({ requestId, request }) => {
+    if (new URL(request.url).pathname === "/api/runtime/stream" && !streams.has(requestId))
+      streams.set(requestId, { open: true, decoder: new TextDecoder(), text: "" });
+  });
+  cdp.on("Network.dataReceived", ({ requestId, data }) => {
+    const stream = streams.get(requestId);
+    if (stream !== undefined && data)
+      stream.text += stream.decoder.decode(Buffer.from(data, "base64"), { stream: true });
+  });
+  for (const event of ["Network.loadingFinished", "Network.loadingFailed"])
+    cdp.on(event, ({ requestId }) => {
+      const stream = streams.get(requestId);
+      if (stream !== undefined) stream.open = false;
+    });
+  await cdp.send("Network.enable");
+  return {
+    /** The ids of the streams still open. */
+    open: () => [...streams].filter(([, stream]) => stream.open).map(([id]) => id),
+    isOpen: (id) => streams.get(id)?.open === true,
+    /** From now on, keeps what arrives on stream `id`. */
+    listen: async (id) => {
+      await cdp.send("Network.streamResourceContent", { requestId: id });
+    },
+    /** The frames that arrived on stream `id` since `listen`. */
+    frames: (id) => streamFrames(streams.get(id)?.text ?? "")
+  };
+};
+
 // --- The instance's own CLI ---------------------------------------------------------------------
 
 const patchyBin = path.join(home, ".local", "bin", "patchy");
@@ -529,10 +597,16 @@ const connectAgent = async (page, documentUrl) => {
   const listener = createServer();
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
   const redirectUri = `http://127.0.0.1:${listener.address().port}${listed.pathname}`;
+  // Only the answer to this run's request ends the wait: one with another state, or none, is
+  // refused and waited past.
   const answered = new Promise((resolve) =>
     listener.on("request", (request, response) => {
       const url = new URL(request.url ?? "/", redirectUri);
       if (url.pathname !== listed.pathname) return response.writeHead(404).end();
+      if (url.searchParams.get("state") !== state)
+        return response
+          .writeHead(400, { "content-type": "text/plain" })
+          .end("This is not the answer to the sign-in this client started.");
       response.writeHead(200, { "content-type": "text/plain" }).end("Connected. Close this tab.");
       resolve(url.searchParams);
     })
@@ -574,10 +648,12 @@ const connectAgent = async (page, documentUrl) => {
     await titled(page, `Let ${client.client_name} use ${COMPANY}’s patches as you?`);
     await page.getByRole("button", { name: "Allow" }).click();
     const answer = await within(20_000, "the consent's answer on the loopback listener", answered);
-    check(answer.get("state") === state && answer.has("code"), "a code with the state sent", [
-      ...answer.keys()
-    ]);
-    const code = secret(answer.get("code"));
+    const code = secret(answer.get("code") ?? undefined);
+    check(
+      code !== undefined,
+      "a code in the consent's answer",
+      `${answer.get("error") ?? "no error"} ${answer.get("error_description") ?? ""}`.trim()
+    );
 
     const exchanged = await get(server.token_endpoint, {
       method: "POST",
@@ -673,9 +749,10 @@ const step = async (name, action) => {
 
 /**
  * The steps that make the company's things, from a new instance. Returns what the steps that only
- * read need: the people, the patches' paths, and what each holds.
+ * read need: the people, the patches' paths, what each holds, and when the making began.
  */
 const make = async () => {
+  const since = new Date().toISOString();
   let setupUrl;
   await step("start", async () => {
     compose(["up", "--detach", "--quiet-pull"], 300_000);
@@ -696,6 +773,8 @@ const make = async () => {
   });
 
   const adminPage = await browse(admin);
+  // Before the admin opens any patch, so the live query step sees the stream from its start.
+  const adminStreams = await watchStreams(adminPage);
   let setupLine;
   await step("setup", async () => {
     await adminPage.goto(setupUrl);
@@ -869,25 +948,83 @@ const make = async () => {
 
   await step("live query", async () => {
     const note = "Sam's note, from the other browser";
-    let navigations = 0;
-    const counted = (frame) => frame === adminPage.mainFrame() && (navigations += 1);
-    adminPage.on("framenavigated", counted);
+    // The admin's page as it is before the note, by Chromium's own records: the document in its
+    // patch frame, and the streams its shell has open.
+    const patchFrame = async () =>
+      (await adminPage.locator("#patch").elementHandle())?.contentFrame();
+    const frame = await patchFrame();
+    const streams = adminStreams.open();
+    check(
+      frame !== null && frame !== undefined && streams.length > 0,
+      "the admin's patch open in its frame, with a stream its shell holds open",
+      `${frame ? "a frame" : "no frame"} and ${streams.length} open streams`
+    );
+    for (const id of streams) await adminStreams.listen(id);
+    const changes = [];
+    const requests = [];
+    const named = (changed) =>
+      changed === adminPage.mainFrame()
+        ? "the page"
+        : changed === frame
+          ? "the patch frame"
+          : "a frame";
+    const listeners = {
+      frameattached: (changed) => changes.push(`${named(changed)} attached`),
+      framedetached: (changed) => changes.push(`${named(changed)} detached`),
+      framenavigated: (changed) => changes.push(`${named(changed)} navigated to ${changed.url()}`),
+      request: (request) => requests.push(`${request.method()} ${request.url()}`)
+    };
+    for (const [event, listener] of Object.entries(listeners)) adminPage.on(event, listener);
     const started = Date.now();
     const teammateFrame = teammatePage.frameLocator("#patch");
     await teammateFrame.getByLabel("Note").fill(note);
     await teammateFrame.getByRole("button", { name: "Add note" }).click();
-    await expect(adminPage.frameLocator("#patch").locator("#notes li")).toHaveText([note], {
-      timeout: 15_000
-    });
+    try {
+      await expect(adminPage.frameLocator("#patch").locator("#notes li")).toHaveText([note], {
+        timeout: 15_000
+      });
+    } finally {
+      for (const [event, listener] of Object.entries(listeners)) adminPage.off(event, listener);
+    }
     const ms = Date.now() - started;
-    adminPage.off("framenavigated", counted);
     check(
-      navigations === 0,
-      "the admin's page to stay as it was, without a reload",
-      `${navigations} navigations`
+      changes.length === 0 && (await patchFrame()) === frame && !frame.isDetached(),
+      "the admin's page and the document in its patch frame to stay the ones open, with no reload, navigation or new frame",
+      changes.length === 0 ? "a different frame in #patch" : changes
+    );
+    check(
+      requests.length === 0,
+      "the admin's page to send no request while the note arrived: no query, subscription or new stream",
+      requests
+    );
+    // Chromium can report a chunk a moment after the page has drawn it.
+    const carried = (id) =>
+      adminStreams
+        .frames(id)
+        .some(
+          (event) =>
+            event.type === "snapshot" &&
+            Array.isArray(event.result) &&
+            event.result.some((row) => row?.title === note)
+        );
+    let carrier;
+    for (const deadline = Date.now() + 5_000; Date.now() < deadline; await sleep(100))
+      if ((carrier = streams.find(carried)) !== undefined) break;
+    check(
+      carrier !== undefined && adminStreams.isOpen(carrier),
+      "the note in a snapshot on the stream the admin's shell had open before the click, still open",
+      streams.map(
+        (id) =>
+          `${adminStreams.isOpen(id) ? "open" : "closed"} stream: ${
+            adminStreams
+              .frames(id)
+              .map((event) => event.type)
+              .join(", ") || "nothing"
+          }`
+      )
     );
     tier2.notes.push(note);
-    return `${teammate.name} added "${note}"; ${admin.name}'s open page showed it ${ms} ms after the click, without a reload`;
+    return `${teammate.name} added "${note}"; ${ms} ms after the click it reached ${admin.name}'s open page in a snapshot on the stream its shell already held, with no request and the patch frame's document never replaced`;
   });
 
   await step("upload", async () => {
@@ -919,24 +1056,35 @@ const make = async () => {
       "the patch shared with the Leads team only",
       narrowed
     );
+    // Someone outside the audience gets the 404 a stranger gets, and no patch frame.
     const refused = await teammatePage.goto(`${base}${tier2.path}`);
     const heading = (
       await teammatePage.getByRole("heading", { level: 1 }).first().textContent()
     )?.trim();
     check(
-      refused !== null &&
-        refused.status() !== 200 &&
+      refused?.status() === 404 &&
+        heading === "This page isn't available" &&
         (await teammatePage.locator("#patch").count()) === 0,
-      `${teammate.name}, on no team, refused the patch`,
-      `${refused?.status()} "${heading}"`
+      `${teammate.name}, on no team, shown the 404 "This page isn't available" with no patch frame`,
+      `${refused?.status()} "${heading}" with ${await teammatePage.locator("#patch").count()} patch frames`
+    );
+    await readNotes(
+      adminPage,
+      tier2.path,
+      tier2.notes,
+      `${admin.name}, on the Leads team,`,
+      "while the patch is shared with Leads only"
     );
     const widened = await repoPatchy(repo, "share", "company");
     check(widened.audience?.kind === "company", "the patch shared with the company again", widened);
-    await expect((await openPatch(teammatePage, tier2.path)).locator("#notes")).toHaveAttribute(
-      "data-status",
-      "ready"
+    await readNotes(
+      teammatePage,
+      tier2.path,
+      tier2.notes,
+      teammate.name,
+      "once the patch is shared with the company again"
     );
-    return `shared with a Leads team of ${admin.name} alone, ${teammate.name} got ${refused.status()} "${heading}"; shared with the company again, they opened it`;
+    return `shared with a Leads team of ${admin.name} alone, ${teammate.name} got 404 "${heading}" while ${admin.name} still read its note; shared with the company again, ${teammate.name} read it too`;
   });
 
   await step("agent access", async () => {
@@ -947,22 +1095,22 @@ const make = async () => {
   });
 
   for (const { page } of pages.splice(0)) await page.context().close();
-  return { company: COMPANY, admin, teammate, tier1, tier2 };
+  return { company: COMPANY, since, admin, teammate, tier1, tier2 };
 };
 
 /** A log entry as `patchy logs` prints its head: handler, person and agent. */
 const entryLine = (entry) =>
-  `${entry.handler} · ${entry.viewer?.name}${entry.agent ? ` via ${entry.agent.name}` : ""}`;
+  `${entry.handler} · ${entry.viewer?.name}${entry.agent ? ` via ${entry.agent.name}` : ""} · ${entry.outcome} · ${entry.startedAt}`;
 
 /**
- * The steps that only read, against this instance holding `company` as `make` left it: new browsers
- * sign in, open both patches and find the file, the admin reads the tier 2 patch's log with the
- * installed CLI, logged in as them, and an MCP client presenting the document at `documentUrl`
- * reads a row as the teammate. The MCP step comes last, as the only one that needs more than the
- * instance.
+ * The steps that only read, against this instance holding the company `make` returned the record
+ * of: new browsers sign in, open both patches and find the file, the admin reads the tier 2 patch's
+ * log with the installed CLI, logged in as them, and an MCP client presenting the document at
+ * `documentUrl` reads a row as the teammate. The MCP step comes last, as the only one that needs
+ * more than the instance.
  */
-const reads = async (company, { documentUrl }) => {
-  const { admin, teammate, tier1, tier2 } = company;
+const reads = async (record, { documentUrl }) => {
+  const { since, admin, teammate, tier1, tier2 } = record;
   const adminPage = await browse(admin);
   const teammatePage = await browse(teammate);
   await step("sign in", async () => {
@@ -982,23 +1130,36 @@ const reads = async (company, { documentUrl }) => {
     return `${admin.name} read the tier 1 page; ${teammate.name} found the tier 2 patch's ${tier2.notes.length} note and ${name}, its text as uploaded`;
   });
 
+  /** The tier 2 patch's newest log entries, `limit` of them, read with the installed CLI as the admin. */
+  const log = async (limit) => {
+    const page = await patchy("logs", "--patch", tier2.patchId, "--limit", String(limit));
+    check(page.patchId === tier2.patchId, `the log of patch ${tier2.patchId}`, page.patchId);
+    return page.entries ?? [];
+  };
   await step("logs", async () => {
-    const entries = (await patchy("logs", "--patch", tier2.patchId)).entries ?? [];
-    const added = entries.find(
-      (entry) => entry.handler === "notes.create" && entry.viewer?.name === teammate.name
-    );
-    const attached = entries.find(
-      (entry) => entry.handler === "notes.attach" && entry.viewer?.name === admin.name
-    );
+    const entries = await log(25);
+    /** The successful page calls of `handler` by `person` since the making began. */
+    const made = (handler, person) =>
+      entries.filter(
+        (entry) =>
+          entry.handler === handler &&
+          entry.viewer?.name === person.name &&
+          entry.agent === null &&
+          entry.outcome === "success" &&
+          Date.parse(entry.startedAt) >= Date.parse(since)
+      );
+    const added = made("notes.create", teammate);
+    const attached = made("notes.attach", admin);
     check(
-      added !== undefined && attached !== undefined,
-      `entries for ${teammate.name}'s notes.create and ${admin.name}'s notes.attach`,
+      added.length === tier2.notes.length && attached.length === 1,
+      `${tier2.notes.length} successful notes.create by ${teammate.name} and one successful notes.attach by ${admin.name}, from their pages since ${since}`,
       entries.map(entryLine)
     );
-    return `patchy logs as ${admin.name} read ${entries.length} entries, among them "${entryLine(added)}" and "${entryLine(attached)}"`;
+    return `patchy logs as ${admin.name} read patch ${tier2.patchId}'s ${entries.length} newest entries, among them this run's "${entryLine(added[0])}" and "${entryLine(attached[0])}"`;
   });
 
   await step("mcp", async () => {
+    const asked = new Date().toISOString();
     const agent = await connectAgent(teammatePage, documentUrl);
     const answer = await agent.call("tools/call", {
       name: "read_patch",
@@ -1012,12 +1173,14 @@ const reads = async (company, { documentUrl }) => {
       answer
     );
     // The read ran in the patch as the teammate, through their agent.
-    const [latest] = (await patchy("logs", "--patch", tier2.patchId, "--limit", "1")).entries ?? [];
+    const [latest] = await log(1);
     check(
       latest?.handler === "agent.listNotes" &&
         latest.viewer?.name === teammate.name &&
-        latest.agent?.name === agent.name,
-      `the log's newest entry to be agent.listNotes · ${teammate.name} via ${agent.name}`,
+        latest.agent?.name === agent.name &&
+        latest.outcome === "success" &&
+        Date.parse(latest.startedAt) >= Date.parse(asked),
+      `the log's newest entry to be a successful agent.listNotes · ${teammate.name} via ${agent.name}, since ${asked}`,
       latest === undefined ? "no entry" : entryLine(latest)
     );
     return `"${agent.name}" connected over OAuth as ${teammate.name}; read_patch listNotes returned ${JSON.stringify(rows)}, logged as "${entryLine(latest)}"`;
@@ -1100,13 +1263,13 @@ try {
     handleSIGHUP: false,
     env: { HOME: browserHome, TMPDIR: childTemp }
   });
-  const company = await make();
+  const record = await make();
   await step("restart", async () => {
     compose(["restart"], 180_000);
     const ms = await healthy();
     return `both containers restarted; /healthz/deep answered ${ms} ms later`;
   });
-  await reads(company, { documentUrl: values["client-document"] });
+  await reads(record, { documentUrl: values["client-document"] });
   say(`passed in ${((Date.now() - began) / 1000).toFixed(0)} s`);
 } catch (error) {
   failure = error;
