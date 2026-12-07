@@ -763,11 +763,9 @@ const step = async (name, action) => {
 
 /**
  * The steps that make the company's things, from a new instance. Returns what the steps that only
- * read need: the company's name, the people, the patches' paths, what each holds, and when the
- * making began.
+ * read need: the company's name, the people, and the patches' paths and what each holds.
  */
 const make = async () => {
-  const since = new Date().toISOString();
   let setupUrl;
   await step("start", async () => {
     compose(["up", "--detach", "--quiet-pull"], 300_000);
@@ -1110,7 +1108,7 @@ const make = async () => {
   });
 
   for (const { page } of pages.splice(0)) await page.context().close();
-  return { company: COMPANY, since, admin, teammate, tier1, tier2 };
+  return { company: COMPANY, admin, teammate, tier1, tier2 };
 };
 
 /** A log entry as `patchy logs` prints its head: handler, person and agent. */
@@ -1125,7 +1123,7 @@ const entryLine = (entry) =>
  * more than the instance.
  */
 const reads = async (record, { documentUrl }) => {
-  const { company, since, admin, teammate, tier1, tier2 } = record;
+  const { company, admin, teammate, tier1, tier2 } = record;
   const adminPage = await browse(admin);
   const teammatePage = await browse(teammate);
   await step("sign in", async () => {
@@ -1151,30 +1149,35 @@ const reads = async (record, { documentUrl }) => {
     check(page.patchId === tier2.patchId, `the log of patch ${tier2.patchId}`, page.patchId);
     return page.entries ?? [];
   };
+  // The log's entries are told apart by what they are and by ids, never by time: with Docker in a
+  // virtual machine the server's clock can lag this one's.
   await step("logs", async () => {
     const entries = await log(25);
-    /** The successful page calls of `handler` by `person` since the making began. */
+    /**
+     * The successful page calls of `handler` by `person`. The patch is this run's, published on
+     * new volumes, so every entry in its log is too.
+     */
     const made = (handler, person) =>
       entries.filter(
         (entry) =>
           entry.handler === handler &&
           entry.viewer?.name === person.name &&
           entry.agent === null &&
-          entry.outcome === "success" &&
-          Date.parse(entry.startedAt) >= Date.parse(since)
+          entry.outcome === "success"
       );
     const added = made("notes.create", teammate);
     const attached = made("notes.attach", admin);
     check(
       added.length === tier2.notes.length && attached.length === 1,
-      `${tier2.notes.length} successful notes.create by ${teammate.name} and one successful notes.attach by ${admin.name}, from their pages since ${since}`,
+      `${tier2.notes.length} successful notes.create by ${teammate.name} and one successful notes.attach by ${admin.name}, from their pages`,
       entries.map(entryLine)
     );
     return `patchy logs as ${admin.name} read patch ${tier2.patchId}'s ${entries.length} newest entries, among them this run's "${entryLine(added[0])}" and "${entryLine(attached[0])}"`;
   });
 
   await step("mcp", async () => {
-    const asked = new Date().toISOString();
+    // The log as it is before the read, so the read's entry is the one that wasn't in it.
+    const earlier = new Set((await log(25)).map((entry) => entry.id));
     const agent = await connectAgent(teammatePage, documentUrl, company);
     const answer = await agent.call("tools/call", {
       name: "read_patch",
@@ -1188,17 +1191,20 @@ const reads = async (record, { documentUrl }) => {
       answer
     );
     // The read ran in the patch as the teammate, through their agent.
-    const [latest] = await log(1);
-    check(
-      latest?.handler === "agent.listNotes" &&
-        latest.viewer?.name === teammate.name &&
-        latest.agent?.name === agent.name &&
-        latest.outcome === "success" &&
-        Date.parse(latest.startedAt) >= Date.parse(asked),
-      `the log's newest entry to be a successful agent.listNotes · ${teammate.name} via ${agent.name}, since ${asked}`,
-      latest === undefined ? "no entry" : entryLine(latest)
+    const added = (await log(25)).filter((entry) => !earlier.has(entry.id));
+    const logged = added.find(
+      (entry) =>
+        entry.handler === "agent.listNotes" &&
+        entry.viewer?.name === teammate.name &&
+        entry.agent?.name === agent.name &&
+        entry.outcome === "success"
     );
-    return `"${agent.name}" connected over OAuth as ${teammate.name}; read_patch listNotes returned ${JSON.stringify(rows)}, logged as "${entryLine(latest)}"`;
+    check(
+      logged !== undefined,
+      `a new entry in the log, a successful agent.listNotes · ${teammate.name} via ${agent.name}`,
+      added.length === 0 ? "no new entry" : added.map(entryLine)
+    );
+    return `"${agent.name}" connected over OAuth as ${teammate.name}; read_patch listNotes returned ${JSON.stringify(rows)}, logged as the new entry "${entryLine(logged)}"`;
   });
 };
 
