@@ -3004,12 +3004,32 @@ reports at `/api/release` and which names its newest What's new release
   the step's commit, or one deployed when what production ran couldn't be read.
 
 **The newest release production ran before** comes from production's own history, not the
-registry. The plan job lists every attempt of the 1,000 most recent Deploy runs on `main`: GitHub
-lists each run's latest attempt, and the job fetches a re-run's earlier attempts one by one. Every
-attempt that succeeded and finished before the one this run follows counts, other than that one,
-whatever its kind: a rotation step puts its commit in production as a release does. Each attempt
-counts when it finished, so a re-run counts when it did and its earlier attempts when they did, and
-a publish run re-run days later decides as it first did. An attempt that is running, or a run off
+registry. The plan job reads every Deploy run GitHub holds. It pages through the Deploy workflow's
+runs unfiltered, 100 at a time, until a page isn't full, since GitHub stops a list filtered by
+branch, status, event or actor at 1,000 runs, and passes over runs off `main` itself. GitHub lists
+each run's latest attempt, and the job fetches every re-run's earlier attempts one by one. It
+decides only from the whole list: every page must give the same count of runs, the pages must hold
+exactly that many, each once, and every earlier attempt must be there. A run that starts or is
+deleted while the pages are read moves the runs after it from one page to the next, and changes
+the count. When a page or an attempt can't be fetched, or the list doesn't add up, the run stops
+red with `This run couldn't read the whole history of Deploy runs: <why>. It publishes nothing;
+re-run this run's failed jobs to read it again.`, and writes nothing.
+
+Reading it costs a run that follows a Deploy run one request for each 100 Deploy runs GitHub
+holds, plus one, and one for each earlier attempt of a re-run among them: 2 requests for 100 runs
+with no re-runs, 11 for 1,000. Runs started by hand, and those that follow a rotation step, read
+none. The job's token may make 1,000 requests an hour, shared across the repository. GitHub keeps
+a run only for the repository's retention period, at most 90 days for a public repository, so a
+release production last ran before then counts as never run: a later deploy of a release below it,
+but above every release run since, publishes that release. GitHub's changelog also says it
+reports a count above 2,500 runs as "2,500+"; if it does here, a longer history can't be shown
+whole, and every run that follows a Deploy run stops red.
+
+Every attempt that succeeded and finished before the one this run follows counts, other than that
+one, whatever its kind: a rotation step puts its commit in production as a release does. Each
+attempt counts when it finished, so a re-run counts when it did and its earlier attempts when they
+did, and a publish run re-run days later decides as it first did, while GitHub still holds the runs
+it counted. An attempt that is running, or a run off
 `main`, is no deploy. An attempt that failed or was cancelled isn't counted either, since whether
 it reached production can't be known, so a release production reached only in a failed attempt
 counts as never run, and a deploy that fails and then succeeds on a re-run still publishes. Each
@@ -3083,16 +3103,20 @@ its release label is refused at step 4 of push, with
 **The rules locally.** `node scripts/self-hosted-publish-rules.mjs` first checks that every `run:`
 block of the workflow parses as bash, so a step that doesn't, such as the failure report, fails a
 pull request rather than the run that needs it. Then it runs the script's `ran-before`, `plan` and
-`push` as the workflow runs them, on lists of Deploy runs it makes up over commits of a scratch
-repository, and against a registry container of its own, with a made-up receiver key and an
-address nothing answers at, and tiny archives that carry only what the rules read. It checks the
-newest release production ran before for each case above (none for the first run after runs were
-named, rollbacks by a new run and by a re-run, re-runs with several attempts and with earlier ones
-that failed, rotation steps on the same, an older and a newer commit, deploys finishing close
-together, attempts that didn't succeed or ran off `main`, a publish run re-run days later, names
-that don't say what was deployed, which it passes over and never repeats, and commits off `main` or
-carrying no release, each passed over once), and that a Deploy run ruled out by what production ran
-reads nothing from the registry. Then each publish run follows a Deploy run in a made-up history of
+`push` as the workflow runs them, on histories of Deploy runs it makes up, paged as GitHub pages
+them, over commits of a scratch repository, and against a registry container of its own, with a
+made-up receiver key and an address nothing answers at, and tiny archives that carry only what the
+rules read. It checks the newest release production ran before for each case above (none for the
+first run after runs were named, rollbacks by a new run and by a re-run, re-runs with several
+attempts and with earlier ones that failed, rotation steps on the same, an older and a newer
+commit, deploys finishing close together, attempts that didn't succeed or ran off `main`, a publish
+run re-run days later, names that don't say what was deployed, which it passes over and never
+repeats, commits off `main` or carrying no release, each passed over once, and 1,050 runs over 11
+pages, the newest release deployed by an earlier attempt of a run on the last), that a history that
+can't be shown whole stops it (a run started or deleted while the pages were read, a run listed
+twice, pages short of the count, an earlier attempt not fetched, a run with no id, a page that
+isn't JSON, no page), and that a Deploy run ruled out by what production ran reads nothing from the
+registry. Then each publish run follows a Deploy run in a made-up history of
 production. It covers each row of the table above but the rotation step, which the workflow stops
 before the script: among them a Deploy run re-run after a rollback, a deploy of a release a
 rotation step brought first and a rollback after a rotation step to a newer release, each writing
