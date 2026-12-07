@@ -1,17 +1,22 @@
 // Decides what a release's self-hosted image publishes, by the rules in `decide`, and publishes it
 // (docs/OPERATIONS.md › Publishing the image). The Publish self-hosted image workflow runs
-// `repository` and `plan` before anything is built, and `push` once the image is;
-// scripts/self-hosted-publish-rules.mjs runs them against a throwaway local registry. It knows
-// nothing of GitHub, runs nothing from the commit it publishes, and reaches only the registry
-// `--repository` names.
+// `repository`, `before` and `plan` before anything is built, and `push` once the image is;
+// scripts/self-hosted-publish-rules.mjs runs them against a throwaway local registry and lists of
+// Deploy runs it makes up. It calls nothing of GitHub, runs nothing from the commit it publishes,
+// and reaches only the registry `--repository` names.
 //
 //   repository
 //         The registry repository releases go to: the one whose `latest` is the compose file's
 //         default image, so a release goes where an install pulls from. Asks no registry.
-//   plan  --repository REPO --commit SHA --trigger deploy|hand [--source DIR] [--json]
-//         What a run for the commit may write, and why, from what the registry holds now. Writes
-//         nothing. `deploy` is a Deploy run that released the commit; `hand`, a run started by
-//         hand. DIR is a clone holding the commit, by default this script's.
+//   before --runs FILE --run ID --attempt N --finished TIME [--json]
+//         The commit of the deploy before the Deploy run attempt a run follows (`deployBefore`),
+//         or none, and why. FILE is every attempt of every Deploy run on main, as the workflow
+//         lists them; ID, N and TIME are the followed attempt's run id, attempt and finish time.
+//   plan  --repository REPO --commit SHA --trigger deploy|hand [--before SHA|none] [--source DIR]
+//         [--json]
+//         What a run for the commit may write, and why. Writes nothing. `deploy` is a Deploy run
+//         that released the commit, and `--before` the commit `before` found, or `none`; `hand`,
+//         a run started by hand. DIR is a clone holding both commits, by default this script's.
 //   push  --repository REPO --commit SHA --release RELEASE --tags TAGS --image TARBALL
 //         Writes what is still due of TAGS, the plan's comma-separated tags for the commit's
 //         RELEASE. The release's number, if the registry still lacks it: TARBALL, built without a
@@ -24,7 +29,7 @@
 // registry, for `plan` and `push`. Exits 1, saying why, on anything it can't do; deciding to
 // write nothing is not a failure.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -42,33 +47,56 @@ const idOf = (name) => {
 
 /**
  * What a run may write for `release`, the id its commit carries: `tags`, holding the release's
- * number, `latest`, both or neither, and `why`, a sentence. `published` is the ids the registry
- * holds, `latest` the id `latest` points at, if it exists.
+ * number, `latest`, both or neither, and `why`. For a Deploy run (`deploy`), `before` is the
+ * release of the deploy before the one it follows (`deployBefore`), or undefined when that can't
+ * be read. `registry()` reads what the registry holds now, `{ published, latest }`: the ids it
+ * holds and the one `latest` points at, if it exists. A Deploy run that writes nothing because of
+ * `before` never calls it.
  *
+ * - A Deploy run writes only when its deploy took production to a newer release than the deploy
+ *   before had: never for a rollback, nor for a deploy that leaves production on the release it
+ *   ran, even when that release's own publish failed, nor when the deploy before can't be read.
+ * - A Deploy run writes nothing until something is published: the first publish is started by
+ *   hand.
  * - A number is written once: never while the registry holds it, whatever commit asks.
  * - `latest` moves only to a release newer than the one it points at, and never past a newer
  *   published one, so it stays the newest; the first publish creates it.
- * - A Deploy run (`deploy`) writes nothing for a release older than the newest published one: the
- *   registry can't tell a rollback from a late publish, so a rollback writes nothing. A release
- *   whose own publish failed is written by the next Deploy run that still carries it.
- * - A Deploy run writes nothing until something is published: the first publish is started by
- *   hand, so a rollback can't be the first.
- * - A run started by hand (`hand`) writes its release's number if it is missing, and moves
- *   `latest` only forward.
+ * - A run started by hand (`hand`) is held only by the last two. It is how a release a Deploy run
+ *   didn't publish is published: the first, one whose publish failed, or one missed.
  */
-const decide = ({ trigger, release, published, latest }) => {
+const decide = ({ trigger, release, before, registry }) => {
+  if (trigger === "hand") return publishable({ release, ...registry() });
+  const name = named(release);
+  if (before === undefined)
+    return {
+      tags: [],
+      why: `This run can't tell which release production ran before this deploy, so it publishes nothing. If ${name} is new to production, start this workflow by hand with this commit.`
+    };
+  if (release < before)
+    return {
+      tags: [],
+      why: `Production ran ${named(before)} before this deploy, so this deploy of ${name} was a rollback, and this run publishes nothing.`
+    };
+  if (release === before)
+    return {
+      tags: [],
+      why: `Production ran ${name} before this deploy too, so it brought no new release, and this run publishes nothing. If ${name}'s own publish failed, re-run that publish run, or start this workflow by hand with the commit whose deploy released it.`
+    };
+  const reached = `Production ran ${named(before)} before this deploy, so ${name} is a new release.`;
+  const { published, latest } = registry();
+  if (published.length === 0)
+    return {
+      tags: [],
+      why: `${reached} Nothing is published yet, and the first publish is started by hand, so this run publishes nothing. Start one for this commit to publish ${name}.`
+    };
+  const { tags, why } = publishable({ release, published, latest });
+  return { tags, why: `${reached} ${why}` };
+};
+
+/** What the registry still lacks of `release`, by the number and `latest` rules of `decide`. */
+const publishable = ({ release, published, latest }) => {
   const name = named(release);
   const newest = published.length === 0 ? undefined : Math.max(...published);
-  if (trigger === "deploy" && newest === undefined)
-    return {
-      tags: [],
-      why: `Nothing is published yet, and the first publish is started by hand, so this run publishes nothing. Start one for this commit to publish ${name}.`
-    };
-  if (trigger === "deploy" && release < newest)
-    return {
-      tags: [],
-      why: `${name} is older than ${named(newest)}, the newest published release, so a deploy of it publishes nothing${published.includes(release) ? "" : `. If ${name} was never published and this deploy wasn't a rollback, start a run by hand for this commit`}.`
-    };
   const number = !published.includes(release);
   const moves = (latest === undefined || latest < release) && !(release < newest);
   const tags = [...(number ? [name] : []), ...(moves ? ["latest"] : [])];
@@ -95,6 +123,65 @@ const decide = ({ trigger, release, published, latest }) => {
     tags,
     why: `${name} is already published and ${latest === release ? "latest points at it" : `${newer} is newer`}, so this run publishes nothing.`
   };
+};
+
+/** A Deploy run's name, as deploy.yml writes it: the run's kind and the commit it deployed. */
+const deployName = /^Deploy (release|overlap|seal) ([0-9a-f]{40})$/;
+
+/**
+ * The deploy before the one a Deploy-triggered run follows. `runs` is every attempt of every
+ * Deploy run on main, each `{ databaseId, attempt, displayTitle, status, conclusion, updatedAt,
+ * headBranch }` as `gh run list` names them, and untrusted text; `trigger` is the attempt the run
+ * follows, `{ run, attempt, finished }`, `finished` in milliseconds.
+ *
+ * It is the attempt that succeeded on main and finished last before `trigger` did, other than
+ * `trigger` itself, passing over rotation steps, which deploy no new release. Each attempt counts
+ * when it finished, so a re-run counts when it did and its earlier attempts when they did, and a
+ * publish run re-run later decides as it first did. Returns its `commit`, read from its name and
+ * only as a full sha, and `why`; or only `why` when there is none, or its name doesn't say what it
+ * deployed, as names from before deploy.yml set them don't. A name is never repeated.
+ */
+const deployBefore = (runs, trigger) => {
+  if (!Array.isArray(runs)) throw new Error("The list of Deploy runs isn't a list.");
+  const earlier = runs
+    .map((entry, index) => {
+      const { databaseId: id, attempt } = entry ?? {};
+      if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(attempt) || attempt < 1)
+        throw new Error(`Entry ${index} of the list of Deploy runs has no run id and attempt.`);
+      return entry;
+    })
+    .filter(
+      (entry) =>
+        !(entry.databaseId === trigger.run && entry.attempt === trigger.attempt) &&
+        entry.status === "completed" &&
+        entry.conclusion === "success" &&
+        entry.headBranch === "main"
+    )
+    .map((entry) => {
+      const finished = typeof entry.updatedAt === "string" ? Date.parse(entry.updatedAt) : NaN;
+      if (Number.isNaN(finished))
+        throw new Error(`Deploy run ${entry.databaseId} is listed with no time it finished.`);
+      return { ...entry, finished };
+    })
+    .filter(({ finished }) => finished < trigger.finished)
+    .toSorted(
+      (a, b) => b.finished - a.finished || b.databaseId - a.databaseId || b.attempt - a.attempt
+    );
+  for (const entry of earlier) {
+    const which =
+      entry.attempt === 1
+        ? `Deploy run ${entry.databaseId}`
+        : `attempt ${entry.attempt} of Deploy run ${entry.databaseId}`;
+    const [, kind, commit] =
+      deployName.exec(typeof entry.displayTitle === "string" ? entry.displayTitle : "") ?? [];
+    if (kind === undefined)
+      return {
+        why: `The deploy before this one is ${which}, whose name doesn't say what it deployed, as runs from before deploy.yml named them don't.`
+      };
+    if (kind === "release")
+      return { commit, why: `The deploy before this one is ${which}, of ${commit}.` };
+  }
+  return { why: "No Deploy run on main succeeded before this one." };
 };
 
 // --- The commit, the image and the registry ----------------------------------------------------
@@ -324,9 +411,30 @@ const publishNumber = ({ repository, commit, release, tarball, receiver }) => {
 
 const say = (message) => console.log(message);
 
-const plan = ({ repository, commit, trigger, source, json }) => {
+const findBefore = ({ runs, run: id, attempt, finished, json }) => {
+  let listed;
+  try {
+    listed = JSON.parse(readFileSync(runs, "utf8"));
+  } catch (error) {
+    // Not the parser's message, which quotes what it read.
+    throw new Error(`${runs} isn't a readable JSON list of Deploy runs.`, { cause: error });
+  }
+  const found = deployBefore(listed, {
+    run: Number(id),
+    attempt: Number(attempt),
+    finished: Date.parse(finished)
+  });
+  say(json ? JSON.stringify({ commit: found.commit ?? null, why: found.why }) : found.why);
+};
+
+const plan = ({ repository, commit, trigger, before, source, json }) => {
   const release = releaseOf(source, commit);
-  const decision = decide({ trigger, release, ...holdings(repository) });
+  const decision = decide({
+    trigger,
+    release,
+    before: before === undefined || before === "none" ? undefined : releaseOf(source, before),
+    registry: () => holdings(repository)
+  });
   say(json ? JSON.stringify({ release: named(release), ...decision }) : decision.why);
 };
 
@@ -364,6 +472,7 @@ const push = ({ repository, commit, release, tags, image }) => {
 
 const needs = {
   repository: [],
+  before: ["runs", "run", "attempt", "finished"],
   plan: ["repository", "commit", "trigger"],
   push: ["repository", "commit", "release", "tags", "image"]
 };
@@ -373,8 +482,13 @@ try {
     allowPositionals: true,
     options: {
       repository: { type: "string" },
+      runs: { type: "string" },
+      run: { type: "string" },
+      attempt: { type: "string" },
+      finished: { type: "string" },
       commit: { type: "string" },
       trigger: { type: "string" },
+      before: { type: "string" },
       source: { type: "string", default: root },
       release: { type: "string" },
       tags: { type: "string" },
@@ -384,7 +498,7 @@ try {
   });
   const [command] = positionals;
   if (positionals.length !== 1 || !Object.hasOwn(needs, command))
-    throw new Error("Usage: node scripts/self-hosted-publish.mjs repository|plan|push ...");
+    throw new Error("Usage: node scripts/self-hosted-publish.mjs repository|before|plan|push ...");
   const missing = needs[command].filter((name) => values[name] === undefined);
   if (missing.length > 0)
     throw new Error(`${command} needs ${missing.map((name) => `--${name}`).join(", ")}.`);
@@ -397,9 +511,24 @@ try {
     throw new Error("--commit must be a full commit sha.");
   if (values.trigger !== undefined && !["deploy", "hand"].includes(values.trigger))
     throw new Error(`--trigger is deploy or hand, not ${values.trigger}.`);
+  if (command === "plan" && (values.trigger === "deploy") !== (values.before !== undefined))
+    throw new Error("plan takes --before with --trigger deploy, and only then.");
+  if (values.before !== undefined && !/^([0-9a-f]{40}|none)$/.test(values.before))
+    throw new Error("--before must be a full commit sha, or none.");
+  if (values.run !== undefined && !/^[1-9]\d*$/.test(values.run))
+    throw new Error("--run must be a run id.");
+  if (values.attempt !== undefined && !/^[1-9]\d*$/.test(values.attempt))
+    throw new Error("--attempt must be an attempt number.");
+  if (
+    values.finished !== undefined &&
+    (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(values.finished) ||
+      Number.isNaN(Date.parse(values.finished)))
+  )
+    throw new Error("--finished must be a UTC time such as 2026-12-01T19:12:25Z.");
   if (values.release !== undefined && idOf(values.release) === undefined)
     throw new Error(`--release is a release of the form 0.<id>.0, not ${values.release}.`);
   if (command === "repository") say(composeRepository());
+  else if (command === "before") findBefore(values);
   else if (command === "plan") plan(values);
   else push(values);
 } catch (error) {
