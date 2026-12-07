@@ -14,7 +14,9 @@
 //
 // Each step prints one line. A failure names the step, what was expected and what came back, prints
 // the server's last log lines, and saves a screenshot of every open page and the whole server log
-// under --artifacts.
+// under --artifacts. CI's logs and that artifact are public, so the run's credentials are masked in
+// everything printed or saved (setup and login codes, invite and setup line secrets, OAuth codes and
+// tokens, passwords), and a page that shows one is not screenshotted.
 //
 // Every child gets a small environment of its own, never the caller's. The CLI, pnpm and the install
 // line get PATH, a throwaway home with its XDG directories and temporary directory inside the
@@ -71,7 +73,34 @@ if (!/^[a-z0-9][a-z0-9_-]*$/.test(project))
   );
 const artifacts = path.resolve(values.artifacts);
 
-const say = (line) => console.log(`[journey] ${line}`);
+// --- What is printed and saved ------------------------------------------------------------------
+
+/** Every credential this run has learned, to mask wherever it shows. */
+const secrets = new Set();
+/** Learns `value` as a credential, and returns it. */
+const secret = (value) => {
+  if (typeof value === "string" && value.length >= 4) secrets.add(value);
+  return value;
+};
+/**
+ * `text` with every credential masked: those this run learned, and any carried where one goes in a
+ * query, a JSON field, a login or setup flag, or a bearer header, learned or not.
+ */
+const redact = (text) => {
+  let masked = String(text);
+  for (const value of [...secrets].sort((a, b) => b.length - a.length))
+    masked = masked.replaceAll(value, "[redacted]");
+  return masked
+    .replaceAll(/([?&](?:code|token|s|state|code_verifier)=)[^&\s"'`<>)]+/g, "$1[redacted]")
+    .replaceAll(
+      /("(?:userCode|access_token|refresh_token|id_token|code_verifier)"\s*:\s*")[^"]*/g,
+      "$1[redacted]"
+    )
+    .replaceAll(/(--(?:complete|setup)[ =]'?)[^\s']+/g, "$1[redacted]")
+    .replaceAll(/(Bearer\s+)[^\s"']+/gi, "$1[redacted]");
+};
+const say = (line) => console.log(redact(`[journey] ${line}`));
+const shout = (line) => console.error(redact(`[journey] ${line}`));
 
 /** Fails the step unless `ok`, saying what it expected and what came back. */
 const check = (ok, expected, got) => {
@@ -135,7 +164,7 @@ const composeEnv = {
     "DOCKER_CERT_PATH",
     "DOCKER_TLS_VERIFY"
   ),
-  POSTGRES_PASSWORD: randomBytes(24).toString("hex"),
+  POSTGRES_PASSWORD: secret(randomBytes(24).toString("hex")),
   PATCHY_IMAGE: values.image,
   PATCHY_PORT: String(port),
   PATCHY_TELEMETRY: "off",
@@ -165,7 +194,7 @@ const compose = (args, timeout) =>
     ],
     timeout
   );
-/** The server's log, its last `tail` lines or all of it. */
+/** The server's log, its last `tail` lines or all of it, as it is: mask it before showing it. */
 const serverLog = (tail = "all") => {
   try {
     return compose(["logs", "--no-color", "--no-log-prefix", "--tail", String(tail), "patchy"]);
@@ -211,7 +240,7 @@ const healthy = async () => {
 // --- The people's browsers ----------------------------------------------------------------------
 
 const COMPANY = "Acme Tools";
-const password = () => randomBytes(12).toString("base64url");
+const password = () => secret(randomBytes(12).toString("base64url"));
 const admin = { label: "admin", name: "Ada Admin", email: "ada@example.com", password: password() };
 const teammate = {
   label: "teammate",
@@ -495,8 +524,8 @@ const connectAgent = async (page, documentUrl) => {
     client.redirect_uris
   );
 
-  const verifier = randomBytes(32).toString("base64url");
-  const state = randomBytes(16).toString("base64url");
+  const verifier = secret(randomBytes(32).toString("base64url"));
+  const state = secret(randomBytes(16).toString("base64url"));
   const listener = createServer();
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
   const redirectUri = `http://127.0.0.1:${listener.address().port}${listed.pathname}`;
@@ -548,7 +577,7 @@ const connectAgent = async (page, documentUrl) => {
     check(answer.get("state") === state && answer.has("code"), "a code with the state sent", [
       ...answer.keys()
     ]);
-    const code = answer.get("code");
+    const code = secret(answer.get("code"));
 
     const exchanged = await get(server.token_endpoint, {
       method: "POST",
@@ -562,8 +591,23 @@ const connectAgent = async (page, documentUrl) => {
         resource: resource.resource
       })
     });
-    const token = await exchanged.json();
-    check(exchanged.status === 200 && token.token_type === "Bearer", "a bearer token", token);
+    const body = await exchanged.text();
+    let token;
+    try {
+      token = JSON.parse(body);
+    } catch {}
+    secret(token?.access_token);
+    secret(token?.refresh_token);
+    // A refusal says why in `error`; anything else is shown by its fields' names, never its values.
+    check(
+      exchanged.status === 200 &&
+        token?.token_type === "Bearer" &&
+        typeof token.access_token === "string",
+      "a bearer token",
+      token === null || typeof token !== "object"
+        ? `${exchanged.status} with a body that isn't a JSON object (${body.length} bytes)`
+        : `${exchanged.status} with ${JSON.stringify({ error: token.error, error_description: token.error_description, token_type: token.token_type, fields: Object.keys(token) })}`
+    );
 
     let session;
     let id = 0;
@@ -647,6 +691,7 @@ const make = async () => {
       `a logged setup link at ${base}/setup`,
       setupUrl ?? "no such line"
     );
+    secret(new URL(setupUrl).searchParams.get("code"));
     return `compose up on new volumes, /healthz/deep ok with revision ${revision.slice(0, 12)} after ${ms} ms, and the setup link logged`;
   });
 
@@ -664,6 +709,7 @@ const make = async () => {
     // What Home tells a new admin to give their agent, which the CLI steps follow.
     const finalStep = adminPage.getByRole("dialog", { name: "Final step" });
     setupLine = (await finalStep.getByText(/^Set up Patchy using /).textContent())?.trim();
+    secret(/[?&]s=([^&\s]+)/.exec(setupLine ?? "")?.[1]);
     await finalStep.getByRole("button", { name: "Later" }).click();
     return `${admin.email} set up ${COMPANY} from the logged link and landed on Home, whose Final step offers "${setupLine}"`;
   });
@@ -694,6 +740,7 @@ const make = async () => {
       `an invite link at ${base}/invite`,
       link ?? "none"
     );
+    secret(new URL(link).searchParams.get("token"));
     await teammatePage.goto(link);
     await titled(teammatePage, `Join ${COMPANY}`);
     await teammatePage.getByLabel("Your name").fill(teammate.name);
@@ -736,6 +783,7 @@ const make = async () => {
       stdout.slice(-800)
     );
     handoff = document(stdout);
+    secret(handoff.userCode);
     check(handoff.status === "awaiting_confirmation", "a login waiting for confirmation", handoff);
     // Given no address, the installed CLI finds this instance where the login saved it.
     const status = document(await run(patchyBin, ["status"]));
@@ -747,7 +795,7 @@ const make = async () => {
       `patchy status, given no address, to name ${base} from the throwaway state directory's saved config, on ${release}`,
       status
     );
-    return `ran the line from ${named.pathname}, exactly the one this instance gives: patchy ${release} installed in a throwaway home, pinned to ${base} by its saved config, login handed over code ${handoff.userCode}`;
+    return `ran the line from ${named.pathname}, exactly the one this instance gives: patchy ${release} installed in a throwaway home, pinned to ${base} by its saved config, and a login waiting for confirmation`;
   });
 
   await step("log in", async () => {
@@ -763,7 +811,7 @@ const make = async () => {
       `logged in at ${base} as ${admin.email}`,
       done
     );
-    return `${admin.name} confirmed code ${handoff.userCode} in the browser; patchy login finished as ${done.user.email} at ${done.company.handle}`;
+    return `${admin.name} confirmed the terminal's code in the browser; patchy login finished as ${done.user.email} at ${done.company.handle}`;
   });
 
   const tier1 = { heading: "Launch plan" };
@@ -988,15 +1036,45 @@ const takeDownAll = async () => {
     compose(["down", "--volumes", "--remove-orphans"], 120_000)
   );
 };
+/**
+ * Saves a screenshot of every page still open, as `slug`, but none of a page whose text or fields
+ * show a credential, or that can't be read to tell.
+ */
+const screenshots = async (slug) => {
+  for (const [index, { person, page }] of pages.entries()) {
+    if (page.isClosed()) continue;
+    const shown = await page
+      .evaluate(() =>
+        [
+          document.body?.innerText ?? "",
+          ...Array.from(document.querySelectorAll("input, textarea"), (field) => field.value)
+        ].join("\n")
+      )
+      .catch(() => undefined);
+    if (shown === undefined || redact(shown) !== shown) {
+      shout(
+        `no screenshot of the ${person.label}'s page: ${shown === undefined ? "its text couldn't be read to check it" : "it shows a credential"}`
+      );
+      continue;
+    }
+    await page
+      .screenshot({
+        path: path.join(artifacts, `${slug}-${index}-${person.label}.png`),
+        fullPage: true,
+        timeout: 10_000
+      })
+      .catch(() => {});
+  }
+};
 // Interrupted, it still takes down what it made, and reports no step's failure the interrupt caused.
 let interrupted = false;
 for (const signal of ["SIGINT", "SIGTERM"])
   process.once(signal, () => {
     interrupted = true;
-    console.error(`[journey] ${signal} at "${current}": taking down ${project}`);
+    shout(`${signal} at "${current}": taking down ${project}`);
     void Promise.allSettled([browser?.close()])
       .then(takeDownAll)
-      .catch((error) => console.error(`[journey] taking down ${project} failed: ${error}`))
+      .catch((error) => shout(`taking down ${project} failed: ${error}`))
       .finally(() => {
         rmSync(temp, { recursive: true, force: true });
         process.exit(130);
@@ -1037,33 +1115,20 @@ try {
   // Playwright's call log is long; its first line names what it was waiting for.
   const [message, callLog = ""] = String(error?.message ?? error).split("\nCall log:");
   const waiting = callLog.trim().split("\n")[0]?.replace(/^-\s*/, "");
-  console.error(
-    `[journey] FAILED at "${current}": ${message.trim()}${waiting ? `\n  (${waiting})` : ""}`
-  );
+  shout(`FAILED at "${current}": ${message.trim()}${waiting ? `\n  (${waiting})` : ""}`);
   mkdirSync(artifacts, { recursive: true });
-  const slug = current.replaceAll(/[^a-z0-9]+/gi, "-");
-  for (const [index, { person, page }] of pages.entries())
-    if (!page.isClosed())
-      await page
-        .screenshot({
-          path: path.join(artifacts, `${slug}-${index}-${person.label}.png`),
-          fullPage: true,
-          timeout: 10_000
-        })
-        .catch(() => {});
+  await screenshots(current.replaceAll(/[^a-z0-9]+/gi, "-"));
   if (started) {
-    writeFileSync(path.join(artifacts, "server.log"), serverLog());
-    console.error(
-      `[journey] the server's last lines:\n${serverLog(40).split("\n").map(readable).join("\n")}`
-    );
+    writeFileSync(path.join(artifacts, "server.log"), redact(serverLog()));
+    shout(`the server's last lines:\n${serverLog(40).split("\n").map(readable).join("\n")}`);
   }
-  console.error(`[journey] screenshots and the server's log are in ${artifacts}`);
+  shout(`screenshots and the server's log, credentials masked, are in ${artifacts}`);
 } finally {
   await browser?.close().catch(() => {});
   try {
     await takeDownAll();
   } catch (error) {
-    console.error(`[journey] taking down ${project} failed: ${error}`);
+    shout(`taking down ${project} failed: ${error.message ?? error}`);
     failure ??= error;
   }
   rmSync(temp, { recursive: true, force: true });
