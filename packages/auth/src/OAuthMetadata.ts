@@ -19,20 +19,17 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { isClientId } from "./ClientDocuments.js";
 import * as Session from "./Session.js";
 
 /** The one scope: an agent connection uses its person's patches. */
 export const SCOPE = "patches";
 
 const ClientId = Schema.String.check(
-  Schema.makeFilter(
-    (value) => {
-      if (value === "") return true;
-      const url = URL.parse(value);
-      return url !== null && url.href === value && url.protocol === "https:";
-    },
-    { expected: "a client document's https URL, written as a URL parser writes it, or empty" }
-  )
+  Schema.makeFilter((value) => value === "" || isClientId(value), {
+    expected:
+      "a client document's https URL with a path, written as a URL parser writes it, or empty"
+  })
 );
 
 /**

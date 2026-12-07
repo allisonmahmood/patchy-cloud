@@ -226,7 +226,6 @@ it.layer(services)("dev personas", (it) => {
     Effect.gen(function* () {
       const { browserSignIn } = yield* Session.Session;
       assert.isDefined(browserSignIn);
-      // One server: the routes remember which sign-ins were used.
       const app = yield* HttpRouter.toHttpEffect(routes).pipe(
         Effect.provide([settings, NodeCryptography.layer])
       );
@@ -254,17 +253,22 @@ it.layer(services)("dev personas", (it) => {
       const viewer = (yield* Effect.promise(() => page.json())) as { user: { email: string } };
       assert.strictEqual(viewer.user.email, DEV_SEED.email);
 
-      // Used, run out, sealed for nobody here, or a cookie passed off as one: nobody signs in.
+      // Used (within its minute), run out, made for nobody here, or a cookie passed off as one:
+      // nobody signs in. A case is named by its label, never by its address, which is a credential.
       const late = yield* browserSignIn!(DEV_SEED.clerkUserId);
+      assert.strictEqual((yield* open(address)).status, 410, "used");
       yield* TestClock.adjust("61 seconds");
-      for (const refused of [
-        address,
-        late,
-        yield* browserSignIn!("user_nobody"),
-        `${base}/dev/browser-sign-in?ticket=${encodeURIComponent(cookie.split("=")[1]!)}`
-      ]) {
+      for (const [label, refused] of [
+        ["used, after its minute", address],
+        ["run out", late],
+        ["for nobody here", yield* browserSignIn!("user_nobody")],
+        [
+          "a cookie",
+          `${base}/dev/browser-sign-in?ticket=${encodeURIComponent(cookie.split("=")[1]!)}`
+        ]
+      ] as const) {
         const page = yield* open(refused);
-        assert.strictEqual(page.status, 410, refused);
+        assert.strictEqual(page.status, 410, label);
         assert.deepStrictEqual(page.headers.getSetCookie(), []);
       }
     })

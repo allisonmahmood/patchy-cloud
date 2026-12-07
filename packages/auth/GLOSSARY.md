@@ -41,7 +41,7 @@ The browser's sign-in held by Clerk and kept fresh while a person reads a first-
 _Avoid_: token (a machine's credential, not a browser's), cookie (how, not what)
 
 **Browser sign-in**:
-A one-use address, good for a minute, that signs whichever browser opens it in as one person and lands on Home: a Clerk sign-in token on Clerk, a sealed ticket at `/dev/browser-sign-in` with dev personas. The session offers it where its sign-in can. The demo link takes one per visit, and the desktop client's code exchange hands one to its window. It is a credential, never logged.
+A one-use address, good for a minute, that signs whichever browser opens it in as one person and lands on Home: a Clerk sign-in token on Clerk, a ticket at `/dev/browser-sign-in` with dev personas, which a restart forgets. The session offers it where its sign-in can. The demo link takes one per visit, and the desktop client's code exchange hands one to its window. It is a credential, never logged.
 _Avoid_: magic link (Clerk's emailed link), hand-off token, session transfer
 
 **Desktop client**:

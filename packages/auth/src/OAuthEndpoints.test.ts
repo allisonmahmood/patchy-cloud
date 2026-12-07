@@ -7,6 +7,7 @@ import { assert, it } from "@effect/vitest";
 import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
@@ -41,6 +42,8 @@ const HOSTILE_NAME = `<img src=x onerror=alert(1)>\u202e${"a".repeat(80)}`;
 /** The instance's desktop client, which returns to this computer like LOCAL. */
 const DESKTOP = "https://desktop.example/client.json";
 const DESKTOP_CALLBACK = "http://127.0.0.1:43123/callback";
+/** A redirect the desktop client's document also lists, which doesn't return to this computer. */
+const DESKTOP_WEB_CALLBACK = "https://desktop.example/callback";
 const WINDOW_LINE = "Its own window on this computer will be signed in as you";
 const limits = {
   "oauth.token.failures.perMinute": 3,
@@ -104,7 +107,7 @@ const loads = Layer.effect(
         body: JSON.stringify({
           client_id: DESKTOP,
           client_name: "Desktop",
-          redirect_uris: ["http://127.0.0.1/callback"],
+          redirect_uris: ["http://127.0.0.1/callback", DESKTOP_WEB_CALLBACK],
           token_endpoint_auth_method: "none"
         })
       }
@@ -112,8 +115,15 @@ const loads = Layer.effect(
   )
 );
 
-/** What Clerk's sign-in token endpoint was asked for, and whether it refuses. */
-const clerk = { minted: [] as Array<unknown>, refuse: false };
+/**
+ * What Clerk's sign-in token endpoint was asked for, whether it refuses, and, to make it slow, a
+ * stall: it calls `reached` when asked and answers only once `release` resolves.
+ */
+const clerk = {
+  minted: [] as Array<unknown>,
+  refuse: false,
+  stall: undefined as { readonly reached: () => void; readonly release: Promise<void> } | undefined
+};
 
 /** Clerk's Backend API, as far as sign-in tokens go. */
 const clerkBackend = HttpRouter.serve(
@@ -122,6 +132,12 @@ const clerkBackend = HttpRouter.serve(
       "POST",
       "/v1/sign_in_tokens",
       Effect.gen(function* () {
+        const { stall } = clerk;
+        if (stall !== undefined) {
+          stall.reached();
+          yield* Effect.promise(() => stall.release);
+          return HttpServerResponse.empty({ status: 503 });
+        }
         if (clerk.refuse)
           return HttpServerResponse.jsonUnsafe(
             { errors: [{ code: "form_param_missing", message: "refused" }] },
@@ -969,6 +985,18 @@ it.layer(services)("the authorization server's endpoints", (it) => {
         // The desktop client's exchange that doesn't name the door.
         const unnamed = yield* desktopApproved;
         assert.deepStrictEqual(yield* keys(yield* token(exchangeFields(unnamed))), plain);
+        // The desktop client's code for a redirect that doesn't return to this computer.
+        const web = yield* approvedFor({ client_id: DESKTOP, redirect_uri: DESKTOP_WEB_CALLBACK });
+        assert.deepStrictEqual(
+          yield* keys(
+            yield* token({
+              ...exchangeFields(web),
+              redirect_uri: DESKTOP_WEB_CALLBACK,
+              resource: `${BASE}/mcp`
+            })
+          ),
+          plain
+        );
         // An instance without a desktop client.
         assert.deepStrictEqual(yield* keys(yield* desktopExchange({ desktop: "" })), plain);
         assert.deepStrictEqual(clerk.minted, []);
@@ -1003,6 +1031,36 @@ it.layer(services)("the authorization server's endpoints", (it) => {
       assert.notProperty(over, "patchy_browser_sign_in");
       assert.isNotNull(yield* connections.authenticate(String(over.access_token)));
       assert.lengthOf(clerk.minted, 1);
+    })
+  );
+
+  it.effect("answers the grant without the window's sign-in when the session is slow", () =>
+    Effect.gen(function* () {
+      clerk.refuse = false;
+      // A minute no other case has spent from.
+      yield* TestClock.adjust("2 minutes");
+      let release = () => {};
+      const reached = new Promise<void>((resolve) => {
+        clerk.stall = {
+          reached: resolve,
+          release: new Promise((free) => {
+            release = free;
+          })
+        };
+      });
+      const exchanging = yield* Effect.forkChild(desktopExchange());
+      // Clerk has the request, so the exchange is already waiting on its deadline.
+      yield* Effect.promise(() => reached);
+      yield* TestClock.adjust(OAuthEndpoints.BROWSER_SIGN_IN_WAIT);
+      const slow = yield* Fiber.join(exchanging);
+      clerk.stall = undefined;
+      release();
+      assert.strictEqual(slow.status, 200);
+      const answer = yield* json(slow);
+      assert.strictEqual(answer.patchy_browser_sign_in_error, "unavailable");
+      assert.notProperty(answer, "patchy_browser_sign_in");
+      const connections = yield* AgentConnections.AgentConnections;
+      assert.isNotNull(yield* connections.authenticate(String(answer.access_token)));
     })
   );
 

@@ -22,8 +22,9 @@
  * The desktop client (`OAuthMetadata.desktopClient`) is the one client whose code exchange also
  * hands its window a browser sign-in, as `patchy_browser_sign_in`, when it returns to this
  * computer for Patchy MCP's door and the session offers one. Its consent page says so every
- * time. The code is spent by then, so a sign-in that can't be made answers the grant with
- * `patchy_browser_sign_in_error` instead. A refresh never gets one.
+ * time. The code is spent by then, so a sign-in that can't be made, or isn't made within
+ * `BROWSER_SIGN_IN_WAIT`, answers the grant with `patchy_browser_sign_in_error` instead. A
+ * refresh never gets one.
  */
 import * as Clock from "effect/Clock";
 import type * as Config from "effect/Config";
@@ -100,6 +101,9 @@ class TokenRequestRefused extends Schema.TaggedError<TokenRequestRefused>()("Tok
     return this.description;
   }
 }
+
+/** How long the session may take over a browser sign-in before the grant goes back without it. */
+export const BROWSER_SIGN_IN_WAIT = Duration.seconds(5);
 
 // The account the page showed, the client name it showed and when, in epoch seconds: an answer
 // counts only as that account, for that name, and only while the page lasts.
@@ -460,9 +464,16 @@ export const layer: Layer.Layer<
       const unavailable = WideEvents.enrich({ code: "browser_sign_in_unavailable" }).pipe(
         Effect.as({ patchy_browser_sign_in_error: "unavailable" })
       );
+      const handed = (address: string) =>
+        WideEvents.enrich({ code: "browser_sign_in_handed" }).pipe(
+          Effect.as({ patchy_browser_sign_in: address })
+        );
+      // A client that gave up waiting would never learn its tokens, and a retried code ends them.
       return yield* session.browserSignIn(exchanged.clerkUserId).pipe(
-        Effect.tap(() => WideEvents.enrich({ code: "browser_sign_in_handed" })),
-        Effect.map((address) => ({ patchy_browser_sign_in: address })),
+        Effect.timeoutOption(BROWSER_SIGN_IN_WAIT),
+        Effect.flatMap((address): Effect.Effect<Record<string, string>> =>
+          Option.isSome(address) ? handed(address.value) : unavailable
+        ),
         Effect.catchTags({ SessionError: () => unavailable }),
         Effect.catchDefect(() => unavailable)
       );
