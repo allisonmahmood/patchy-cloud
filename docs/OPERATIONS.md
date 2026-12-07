@@ -16,6 +16,7 @@ it needs, not which deployment it is:
 | Question                                                                                   | Patchy Cloud (`start.ts`)                          | Self-hosted (`selfhost.ts`)                                                                                                                                                                                           | Development                                               |
 | ------------------------------------------------------------------------------------------ | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
 | May the public origin be plain HTTP?                                                       | No, refused before Postgres                        | Yes                                                                                                                                                                                                                   | Yes                                                       |
+| Do its pages work on plain HTTP away from loopback, without Fetch Metadata?                | No; it is HTTPS only                               | Yes: a page's request names its principal instead ([its address](#its-address))                                                                                                                                       | No: only `Sec-Fetch-Site: same-origin` counts             |
 | Must patch bytes go to [Neon Object Storage](#neon-object-storage)?                        | Yes, refused before Postgres without it            | No; they stay under the data directory                                                                                                                                                                                | No; without it they stay in `PATCHY_STORAGE_DIR`          |
 | May patch code run on the server's own machine (the in-process executor, local tasks)?     | No; tier 2 runs only with `EXECUTION_PROVIDER=ecs` | Yes, in the server's own container                                                                                                                                                                                    | Yes                                                       |
 | May dev personas sign people in?                                                           | No                                                 | No                                                                                                                                                                                                                    | Yes, on a loopback origin                                 |
@@ -2588,6 +2589,10 @@ address. People browse at that address too: a form sent from a page at any other
 one from another site. Connecting an agent needs the instance to reach the internet: it fetches
 the agent's client metadata document, from public addresses only.
 
+Give Patchy a host name of its own. A browser's cookies for a host go to every port of it, over
+HTTPS as over plain HTTP, so another service at the same name on another port can be sent
+Patchy's session cookie by a signed-in person's browser.
+
 The image handles no certificates. For HTTPS, put a proxy of your own in front that ends TLS and:
 
 - passes the `Host` header through as the client sent it, port included. nginx sends the
@@ -2619,21 +2624,32 @@ Each device and client then trusts that authority, whose root Caddy keeps at
 takes it from `NODE_EXTRA_CA_CERTS`, as Node does.
 
 Plain HTTP is accepted. At this computer's own addresses (`localhost`, a `.localhost` name,
-`127.0.0.1` or `[::1]`) browsers treat it as they treat HTTPS. At any other, it costs this, and
+any `127.x` address or `[::1]`) browsers treat it as they treat HTTPS. At any other, such as a home
+server's name on a private network, everything works, patches included, but it costs this, and
 start-up warns once:
 
 ```text
-PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, browsers withhold what needs HTTPS so patches don't open and nothing copies to the clipboard, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address.
+PATCHY_PUBLIC_BASE_URL is plain HTTP on an address other than this computer's. Passwords and sessions cross the network unencrypted, nothing copies to the clipboard, a patch that uses a browser feature reserved for HTTPS fails, and some MCP clients refuse to connect. Put an HTTPS proxy in front and set PATCHY_PUBLIC_BASE_URL to its https:// address.
 ```
 
 - Cookies aren't marked `Secure`, which would make a browser drop them, so sessions cross the
   network as readable as the passwords.
-- Browsers send such a page's requests no Fetch Metadata headers, which the runtime's stream and
-  reads require, so every patch shows that access changed instead of opening. Signing in, the
-  portal, `patchy login` and publishing work.
 - Browsers give such a page no clipboard, so Copy buttons can't copy; each line is also
   selectable text.
+- A patch's own code gets none of the browser features reserved for HTTPS, such as
+  `crypto.randomUUID` and `crypto.subtle`, so a patch that uses one fails there.
+  `crypto.getRandomValues` still works.
 - Some MCP clients refuse to connect over OAuth to a plain-HTTP address.
+
+Browsers send such a page's requests no Fetch Metadata headers (`Sec-Fetch-Site`), by which the
+runtime's stream and reads and the switcher's list tell a request from one of the instance's own
+pages. So at a plain-HTTP address away from loopback, and only there, a request without that header
+counts as the instance's own when it carries an `X-Patchy-Principal` header, as the requests of
+Patchy's own pages do. A page on another origin, another port of the same host included, can't
+send that header without a CORS preflight, which Patchy never grants, and a form or a link can't
+send it at all. A `Sec-Fetch-Site` that a browser does send must still say `same-origin`. Over
+HTTPS and on loopback nothing stands in for it. A proxy in front passes both headers through as
+the browser sent them, and adds neither.
 
 ### Worker limits
 

@@ -1050,6 +1050,14 @@ const runtimeFileParams = {
   store: Schema.String,
   "*": Schema.String
 };
+/**
+ * What a browser request must show of where it came from, where nothing but this origin's own
+ * pages may ask: the runtime's GETs, its stream and its subscriptions.
+ */
+const fromOwnPage =
+  "`Sec-Fetch-Site: same-origin`, or, on a self-hosted instance at a plain-HTTP address away " +
+  "from loopback, where browsers send no Fetch Metadata, no `Sec-Fetch-Site` and an " +
+  "`X-Patchy-Principal`";
 const runtimeAdmission =
   "Browser-only: no bearer middleware, and machine tokens are refused. Every request requires " +
   "`X-Patchy-Wire` (the decimal wire version) and `X-Patchy-Principal` (JSON `null` or " +
@@ -1482,7 +1490,7 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
     }).annotateMerge(
       describe(
         runtimeAdmission +
-          "GET additionally requires the exact browser header `Sec-Fetch-Site: same-origin`. " +
+          `GET additionally requires ${fromOwnPage}. ` +
           "Principal and wire travel only in their required headers; GET has no request body. " +
           runtimeFileContract +
           "The byte response carries the stored `Content-Type` and `no-store`, never a redirect " +
@@ -1510,7 +1518,7 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
           "file name, encoded once; slash-separated names are supported. Every read, URL creation " +
           "and download checks live source access and cumulative store sharing, otherwise " +
           "`access_denied`. A tier 1 consumer may read a tier 2 source. A document below its own " +
-          "patch's served tier gets `server_required`. GET requires `Sec-Fetch-Site: same-origin`, " +
+          `patch's served tier gets \`server_required\`. GET requires ${fromOwnPage}, ` +
           "the principal and wire headers, and no body. Responses are raw bytes under the same " +
           "20 MiB limit as owned files, with the stored media type, `no-store`, attachment " +
           "disposition and a sandbox CSP. There are no shared writes."
@@ -1532,7 +1540,7 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
       describe(
         runtimeAdmission +
           "Redeems a file selected by a tier 2 handler, with the signed-in viewer's normal " +
-          "principal and wire headers and `Sec-Fetch-Site: same-origin`. The 57-character handle " +
+          `principal and wire headers and ${fromOwnPage}. The 57-character handle ` +
           "binds viewer, company, consuming patch, loaded version, source store and immutable object. " +
           "The MAC is checked first, then the current name pointer (`not_found`), then live source " +
           "access (`access_denied`). Every request rechecks authority, and reads are not logged. " +
@@ -1566,7 +1574,7 @@ export class RuntimeStreamGroup extends HttpApiGroup.make("runtimeStream", { top
           '`{"userId":"..."}` matching the current admitted viewer, never null. ' +
           "GET opens one fetch-streamed SSE connection per authenticated document on tiers 1 and 2. " +
           "`patchId` and `versionId` identify the retained loaded version; `documentId` is the " +
-          "shell's 16–128 character base64url nonce. `Sec-Fetch-Site: same-origin` is required. " +
+          `shell's 16–128 character base64url nonce. The request needs ${fromOwnPage}. ` +
           "Every reconnect checks the session, company and loaded version again. Company " +
           "shells open this stream at bootstrap on tier 2 and on the frame's `ready` on tier 1; " +
           "public shells open none. An authenticated " +
@@ -1619,7 +1627,7 @@ export class RuntimeStreamGroup extends HttpApiGroup.make("runtimeStream", { top
         "Browser-cookie authentication only; bearer tokens are refused. `X-Patchy-Wire` " +
           "must be the current decimal runtime wire, `X-Patchy-Principal` must be JSON " +
           '`{"userId":"..."}` matching the admitted viewer and never null, and ' +
-          "`Sec-Fetch-Site: same-origin` is required. Reconcile a document's subscriptions " +
+          `the request needs ${fromOwnPage}. Reconcile a document's subscriptions ` +
           "using its loaded version, document nonce and current stream generation. Control " +
           "requests share `runtime.calls.perMinute` with ordinary calls for the same viewer " +
           "and patch; exhaustion is `rate_limited` (429) with `Retry-After`. Public loaded " +

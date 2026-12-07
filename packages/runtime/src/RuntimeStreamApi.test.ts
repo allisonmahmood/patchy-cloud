@@ -46,10 +46,15 @@ const query = {
   versionId: Fixtures.versionId,
   documentId: "http_stream_document"
 };
-const headers = {
+/** As a browser sends them to a plain-HTTP address away from loopback: no fetch metadata. */
+const withoutFetchMetadata = {
   ...Fixtures.headers({ userId: DEV_SEED.userId }),
-  "sec-fetch-site": "same-origin",
   cookie: signedInCookies()
+};
+const headers = { ...withoutFetchMetadata, "sec-fetch-site": "same-origin" };
+const withoutPrincipal = {
+  "x-patchy-wire": withoutFetchMetadata["x-patchy-wire"],
+  cookie: withoutFetchMetadata.cookie
 };
 
 /**
@@ -98,6 +103,14 @@ it.layer(layer)("stream HTTP admission", (it) => {
         assert.strictEqual(response.status, status);
         assert.include(yield* response.json, { ok: false, source: "patchy", code });
       }
+      // Without fetch metadata a principal doesn't stand in for it here.
+      const bare = yield* client.stream({
+        query,
+        headers: withoutFetchMetadata,
+        responseMode: "response-only"
+      });
+      assert.strictEqual(bare.status, 403);
+      assert.include(yield* bare.json, { ok: false, source: "patchy", code: "access_denied" });
     })
   );
 
@@ -150,6 +163,7 @@ it.layer(layer)("stream HTTP admission", (it) => {
           [{ ...headers, authorization: "Bearer machine-token" }, {}, 403, "access_denied"],
           [{ ...headers, "sec-fetch-site": "cross-site" }, {}, 403, "access_denied"],
           [{ ...headers, "sec-fetch-site": "same-site" }, {}, 403, "access_denied"],
+          [withoutFetchMetadata, {}, 403, "access_denied"],
           [{ ...headers, "x-patchy-wire": "99" }, {}, 409, "shell_outdated"],
           [
             { ...headers, "x-patchy-principal": '{"userId":"changed"}' },
@@ -258,6 +272,82 @@ it.layer(layer)("stream HTTP admission", (it) => {
     }).pipe(Effect.scoped)
   );
 });
+
+it.layer(layer.pipe(Layer.provide(Fixtures.plainHttpPageRequests)))(
+  "stream HTTP admission at a plain-HTTP address away from loopback",
+  (it) => {
+    it.effect(
+      "opens a document for a request that names its principal without fetch metadata",
+      () =>
+        Effect.gen(function* () {
+          const client = yield* api;
+          const opened = yield* client.stream({
+            query: { ...query, documentId: "plain_http_document" },
+            headers: withoutFetchMetadata,
+            responseMode: "response-only"
+          });
+          assert.strictEqual(opened.status, 200);
+          const pull = yield* Stream.toPull(opened.stream);
+          assert.include(new TextDecoder().decode((yield* pull)[0]), '"type":"hello"');
+          // Fetch metadata a browser did send must still say same-origin, principal or not.
+          for (const sent of [
+            withoutPrincipal,
+            { ...headers, "sec-fetch-site": "cross-site" },
+            { ...headers, "sec-fetch-site": "same-site" },
+            { ...headers, "sec-fetch-site": "none" }
+          ]) {
+            const refused = yield* client.stream({
+              query,
+              headers: sent,
+              responseMode: "response-only"
+            });
+            assert.strictEqual(refused.status, 403);
+            assert.include(yield* refused.json, { code: "access_denied" });
+          }
+        }).pipe(Effect.scoped)
+    );
+
+    it.effect("takes a document's controls that name their principal without fetch metadata", () =>
+      Effect.gen(function* () {
+        const client = yield* api;
+        const document = { ...query, documentId: "plain_http_controlled" };
+        const next = yield* openDocument(document.documentId);
+        const hello = yield* next;
+        assert(hello.type === "hello");
+        assert.strictEqual((yield* next).type, "served");
+        const control = (
+          sequence: number,
+          sent: Parameters<typeof client.subscriptions>[0]["headers"]
+        ) =>
+          client.subscriptions({
+            payload: {
+              ...document,
+              generation: hello.generation,
+              sequence,
+              type: "replace",
+              subscriptions: []
+            },
+            headers: sent,
+            responseMode: "response-only"
+          });
+        for (const [index, sent] of [
+          withoutPrincipal,
+          { ...headers, "sec-fetch-site": "cross-site" },
+          { ...headers, "sec-fetch-site": "same-site" },
+          { ...headers, "sec-fetch-site": "none" }
+        ].entries()) {
+          // Later sequences than the accepted control, so one that applied would show first.
+          const refused = yield* control(10 + index, sent);
+          assert.strictEqual(refused.status, 403, `${index}`);
+          assert.include(yield* refused.json, { code: "access_denied" });
+        }
+        const accepted = yield* control(1, withoutFetchMetadata);
+        assert.strictEqual(accepted.status, 200);
+        assert.deepStrictEqual(yield* next, { type: "admitted", sequence: 1 });
+      }).pipe(Effect.scoped)
+    );
+  }
+);
 
 /** The request events a suite's sink received, in delivery order. */
 class Requests extends Context.Service<Requests, Queue.Queue<WideEvents.RequestEvent>>()(

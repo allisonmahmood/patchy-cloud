@@ -22,6 +22,7 @@ import {
   WIRE_VERSION
 } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
+import { PageRequests } from "@patchy/auth";
 import { Cryptography } from "@patchy/core";
 import { ContractLimits, Limits } from "@patchy/limits";
 import { registry } from "@patchy/limits/registry";
@@ -176,6 +177,7 @@ export const make: Effect.Effect<RuntimeStream["Service"], never, Dependencies |
   Effect.gen(function* () {
     const cryptography = yield* Cryptography.Cryptography;
     const admission = yield* StreamAdmission.StreamAdmission;
+    const pageRequests = yield* PageRequests.PageRequests;
     const executionLifecycle = yield* Effect.serviceOption(ExecutionLifecycle.ExecutionLifecycle);
     const connectedVersions = yield* Effect.serviceOption(ConnectedVersions.ConnectedVersions);
     const versions = yield* LoadedVersions.LoadedVersions;
@@ -361,10 +363,7 @@ export const make: Effect.Effect<RuntimeStream["Service"], never, Dependencies |
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
       );
       const request = yield* HttpServerRequest.HttpServerRequest;
-      if (
-        request.headers.authorization !== undefined ||
-        request.headers["sec-fetch-site"] !== "same-origin"
-      )
+      if (request.headers.authorization !== undefined || !pageRequests.fromOwnPage(request.headers))
         return yield* new Runtime.AccessDenied({});
       const wire = yield* Runtime.decodeWire(request.headers["x-patchy-wire"]).pipe(
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
@@ -913,10 +912,7 @@ export const make: Effect.Effect<RuntimeStream["Service"], never, Dependencies |
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))
       );
       const request = yield* HttpServerRequest.HttpServerRequest;
-      if (
-        request.headers.authorization !== undefined ||
-        request.headers["sec-fetch-site"] !== "same-origin"
-      )
+      if (request.headers.authorization !== undefined || !pageRequests.fromOwnPage(request.headers))
         return yield* new Runtime.AccessDenied({});
       const wire = yield* Runtime.decodeWire(request.headers["x-patchy-wire"]).pipe(
         Effect.mapError((cause) => new Runtime.InvalidRequest({ cause }))

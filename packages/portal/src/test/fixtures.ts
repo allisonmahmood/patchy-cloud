@@ -30,7 +30,13 @@ import {
 import { Analytics } from "@patchy/analytics";
 import { Feedback } from "@patchy/feedback";
 import { Limits, OperatingLimits } from "@patchy/limits";
-import { AgentConnections, MachineTokens, RequireSession, Session } from "@patchy/auth";
+import {
+  AgentConnections,
+  MachineTokens,
+  PageRequests,
+  RequireSession,
+  Session
+} from "@patchy/auth";
 import { clerkEnv, PUBLIC_BASE_URL, signedInCookies, signSession } from "@patchy/auth/testing";
 import { Companies, Teams, Users } from "@patchy/companies";
 import { contentHash, sha256 } from "../../../../test/crypto.js";
@@ -692,3 +698,17 @@ export const publishAgentArea = Effect.fn("PortalFixtures.publishAgentArea")(fun
     ...overrides
   });
 });
+
+/**
+ * How a self-hosted instance at a plain-HTTP address away from loopback tells its own pages'
+ * requests (`PageRequests`), decided as the server decides it, for a suite that checks a route
+ * under that rule as well as the default.
+ */
+export const plainHttpPageRequests = PageRequests.layer.pipe(
+  Layer.provide([
+    Deployment.layerSelfHosted({ reachesPatchysTeam: false }),
+    ConfigProvider.layer(
+      ConfigProvider.fromUnknown({ PATCHY_PUBLIC_BASE_URL: "http://patchy.home.arpa:8080" })
+    )
+  ])
+);
