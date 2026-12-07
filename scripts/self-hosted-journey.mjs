@@ -7,10 +7,11 @@
 // Steps that make the company's things: setup from the logged link, sign-out and sign-in, an invite
 // link, installing and logging in the CLI, a tier 1 page and a tier 2 patch opened by both people, a
 // live query update, a file upload, sharing narrowed and widened, agent access on. Then the containers
-// restart, and the steps that only read run in new browsers with nothing but the record the others
-// left: both people sign in, open both patches and find the file, the admin reads the patch's log with
-// `patchy logs`, and an MCP client reads a row. Besides that record they need only the instance and a
-// CLI logged in as the admin, so they can run against an instance that already holds a company.
+// restart, and the steps that only read run in new browsers: both people sign in, open both patches
+// and find the file, the admin reads the patch's log with `patchy logs`, and an MCP client reads a
+// row. They take the company's name, people, patches and what each holds from the record the making
+// steps return, but they run inside the same run, on its instance, its browser and the CLI it logged
+// in; nothing yet keeps that record and the CLI's state for a later run to start at them.
 //
 // Each step prints one line. A failure names the step, what was expected and what came back, prints
 // the server's last log lines, and saves a screenshot of every open page and the whole server log
@@ -273,14 +274,14 @@ const titled = async (page, name) => {
     check(false, `the page "${name}"`, `${pathname}${search} showing ${JSON.stringify(shown)}`);
   }
 };
-/** Signs `person` in at /sign-in, as anyone with an account does. */
-const signIn = async (page, person) => {
+/** Signs `person` in at /sign-in, as anyone with an account at `company` does. */
+const signIn = async (page, person, company) => {
   await page.goto(`${base}/sign-in`);
-  await titled(page, `Sign in to ${COMPANY}`);
+  await titled(page, `Sign in to ${company}`);
   await page.getByLabel("Email").fill(person.email);
   await page.getByLabel("Password").fill(person.password);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await expect(page).toHaveTitle(new RegExp(` – ${COMPANY}$`));
+  await expect(page).toHaveTitle(new RegExp(` – ${company}$`));
 };
 /** Opens a patch at its path on this instance: it answers 200, and returns its content frame. */
 const openPatch = async (page, patchPath) => {
@@ -569,11 +570,12 @@ export function App() {
 
 /**
  * Connects an MCP client as the person signed in on `page`, the way an agent product does: it finds
- * Patchy's authorization server from the door's 401, sends the person to consent with its client
- * document's URL as its id and a PKCE challenge, takes the code on a loopback listener its document
- * lists, and exchanges it. Returns a JSON-RPC caller with the token, and the client's name.
+ * Patchy's authorization server from the door's 401, sends the person to consent at `company` with
+ * its client document's URL as its id and a PKCE challenge, takes the code on a loopback listener
+ * its document lists, and exchanges it. Returns a JSON-RPC caller with the token, and the client's
+ * name.
  */
-const connectAgent = async (page, documentUrl) => {
+const connectAgent = async (page, documentUrl, company) => {
   // Patchy follows no redirect, so neither does this.
   const served = await get(documentUrl, { redirect: "manual" });
   check(
@@ -645,7 +647,7 @@ const connectAgent = async (page, documentUrl) => {
     }))
       authorize.searchParams.set(name, value);
     await page.goto(authorize.href);
-    await titled(page, `Let ${client.client_name} use ${COMPANY}’s patches as you?`);
+    await titled(page, `Let ${client.client_name} use ${company}’s patches as you?`);
     await page.getByRole("button", { name: "Allow" }).click();
     const answer = await within(20_000, "the consent's answer on the loopback listener", answered);
     const code = secret(answer.get("code") ?? undefined);
@@ -749,7 +751,8 @@ const step = async (name, action) => {
 
 /**
  * The steps that make the company's things, from a new instance. Returns what the steps that only
- * read need: the people, the patches' paths, what each holds, and when the making began.
+ * read need: the company's name, the people, the patches' paths, what each holds, and when the
+ * making began.
  */
 const make = async () => {
   const since = new Date().toISOString();
@@ -1110,12 +1113,12 @@ const entryLine = (entry) =>
  * more than the instance.
  */
 const reads = async (record, { documentUrl }) => {
-  const { since, admin, teammate, tier1, tier2 } = record;
+  const { company, since, admin, teammate, tier1, tier2 } = record;
   const adminPage = await browse(admin);
   const teammatePage = await browse(teammate);
   await step("sign in", async () => {
-    await signIn(adminPage, admin);
-    await signIn(teammatePage, teammate);
+    await signIn(adminPage, admin, company);
+    await signIn(teammatePage, teammate, company);
     return `${admin.email} and ${teammate.email} signed in with their passwords in new browsers`;
   });
 
@@ -1160,7 +1163,7 @@ const reads = async (record, { documentUrl }) => {
 
   await step("mcp", async () => {
     const asked = new Date().toISOString();
-    const agent = await connectAgent(teammatePage, documentUrl);
+    const agent = await connectAgent(teammatePage, documentUrl, company);
     const answer = await agent.call("tools/call", {
       name: "read_patch",
       arguments: { patch: `${base}${tier2.path}`, tool: "listNotes", args: {} }
