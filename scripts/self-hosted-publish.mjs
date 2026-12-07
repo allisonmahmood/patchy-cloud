@@ -11,7 +11,8 @@
 //   ran-before --history HISTORY --run ID --attempt N --finished TIME [--source DIR] [--json]
 //         The newest release production ran before the Deploy run attempt a run follows
 //         (`ranBefore`), or none, and why. HISTORY is the directory the workflow fetched every
-//         Deploy run into (`historyIn`), and is refused unless it holds the whole list; ID, N and
+//         Deploy run into (`historyIn`), and is refused unless it holds the whole list, the
+//         followed attempt among it, and fewer runs than GitHub may cut a list off at; ID, N and
 //         TIME are the followed attempt's run id, attempt and finish time. DIR is a clone whose
 //         origin/main holds the commits deployed, by default this script's.
 //   plan  --repository REPO --commit SHA --trigger deploy|hand [--ran-before RELEASE|none]
@@ -133,6 +134,12 @@ const publishable = ({ release, published, latest }) => {
 /** A Deploy run's name, as deploy.yml writes it: the run's kind and the commit it deployed. */
 const deployName = /^Deploy (release|overlap|seal) ([0-9a-f]{40})$/;
 
+/**
+ * GitHub may cut a list of runs off at this many, and a list cut off there can count only the runs
+ * it holds, so it looks whole: a history of this many Deploy runs or more is refused.
+ */
+const listCap = 1000;
+
 /** Why a run decides nothing from a history of Deploy runs that may be missing some. */
 const incomplete = (reason) =>
   new Error(
@@ -164,9 +171,12 @@ const historyFile = (directory, name, what) => {
  * It is the whole list or nothing: every page must give the same count of runs, the pages must
  * hold exactly that many, each once, and every earlier attempt must be there. Paged by number, a
  * run that starts while the pages are read shifts the ones after it a place later, and one deleted
- * shifts them a place earlier, dropping one; either changes the count.
+ * shifts them a place earlier, dropping one; either changes the count. It must hold `follows`, the
+ * attempt the run follows, `{ run, attempt }`, as that attempt or a later one: the event that
+ * started the run says it exists, so a list without it, empty or not, isn't whole or isn't current.
+ * And it must count fewer than `listCap` runs.
  */
-const historyIn = (directory) => {
+const historyIn = (directory, follows) => {
   const runs = [];
   let counted;
   for (let page = 1; ; page += 1) {
@@ -193,6 +203,11 @@ const historyIn = (directory) => {
     }
   }
   if (counted === undefined) throw incomplete("no page of the list was fetched");
+  // Not worth a re-run: the list stays this long until its oldest runs expire.
+  if (counted >= listCap)
+    throw new Error(
+      `This run can't be sure it read the whole history of Deploy runs: the list counts ${counted.toLocaleString("en-US")} runs, and GitHub may cut a list off at ${listCap.toLocaleString("en-US")}. It publishes nothing. If this deploy brought a release production had never run, start this workflow by hand with this commit to publish it.`
+    );
   const ids = new Set();
   for (const { id } of runs) {
     if (ids.has(id))
@@ -201,6 +216,10 @@ const historyIn = (directory) => {
   }
   if (runs.length !== counted)
     throw incomplete(`the list's pages hold ${runs.length} runs, and GitHub counts ${counted}`);
+  if (!runs.some(({ id, run_attempt }) => id === follows.run && run_attempt >= follows.attempt))
+    throw incomplete(
+      `the list doesn't hold attempt ${follows.attempt} of Deploy run ${follows.run}, which this run follows`
+    );
   return runs.flatMap((run) => [
     ...Array.from({ length: run.run_attempt - 1 }, (_, index) => {
       const what = `attempt ${index + 1} of Deploy run ${run.id}`;
@@ -547,11 +566,8 @@ const releaseOnMain = (source) => (commit) => {
 };
 
 const findRanBefore = ({ history, run: id, attempt, finished, source, json }) => {
-  const found = ranBefore(
-    historyIn(history),
-    { run: Number(id), attempt: Number(attempt), finished: Date.parse(finished) },
-    releaseOnMain(source)
-  );
+  const follows = { run: Number(id), attempt: Number(attempt), finished: Date.parse(finished) };
+  const found = ranBefore(historyIn(history, follows), follows, releaseOnMain(source));
   const why = found.why.join("\n");
   const release = found.release === undefined ? null : named(found.release);
   say(json ? JSON.stringify({ release, why }) : why);

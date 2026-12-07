@@ -11,13 +11,15 @@
 // a new run and by re-running an old one, re-runs with several attempts and ones whose earlier
 // attempts failed, rotation steps on the same, an older and a newer commit, two deploys finishing
 // close together with their publish runs in either order, runs that failed, were cancelled, are
-// running or ran off main, a publish run re-run days later, and 1,050 runs over 11 pages, the
+// running or ran off main, a publish run re-run days later, and 999 runs over 10 pages, the
 // newest release on the last. Names that don't say what a run deployed are passed over and never
 // repeated, commits not on main or carrying no release are passed over once each, and none that
 // can be read is none. A history that can't be shown whole stops it: a run started or deleted
 // while the pages were read, a run listed twice, pages short of the count, an earlier attempt not
-// fetched, a run with no id, a page that isn't JSON, and no page. Then that a Deploy run ruled out
-// by what production ran reads nothing from the registry.
+// fetched, a run with no id, a page that isn't JSON, no page, no runs, and runs without the attempt
+// the run follows or with it only at an earlier one. So does a list of 1,000 runs, as a list cut
+// off at 1,000 would give them, or more. Then that a Deploy run ruled out by what production ran
+// reads nothing from the registry.
 //
 // Then a sequence of runs against the registry. Each Deploy run joins a made-up history of
 // production's deploys, and its publish run asks `ran-before` from that history, then calls `plan`,
@@ -64,7 +66,7 @@
 // Usage: node scripts/self-hosted-publish-rules.mjs
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -608,19 +610,18 @@ try {
       says: ["1 attempt whose name doesn't say"],
       hidden
     })),
+    // Just under the 1,000 runs at which a list is refused, below.
     {
       title:
-        "1,050 runs over 11 pages, the newest release first deployed by an earlier attempt on the last",
+        "999 runs over 10 pages, the newest release first deployed by an earlier attempt on the last",
       runs: [
         listed(1, 1, release(r52), 0),
         listed(2, 1, release(r53), 1),
         listed(2, 2, release(r53), 2, { conclusion: "failure" }),
-        ...Array.from({ length: 1047 }, (_, index) =>
-          listed(index + 3, 1, release(r50), index + 3)
-        ),
-        listed(1050, 1, release(r51), 1050)
+        ...Array.from({ length: 996 }, (_, index) => listed(index + 3, 1, release(r50), index + 3)),
+        listed(999, 1, release(r51), 999)
       ],
-      follows: [1050, 1, 1050],
+      follows: [999, 1, 999],
       ran: 53,
       first: `Deploy run 2 of ${r53}`
     }
@@ -641,7 +642,8 @@ try {
     say(`ran-before, ${title}: ${why.replaceAll("\n", " ")}`);
   }
   // Each a history of 250 runs, run 5 re-run, that can't be shown whole, changed in a file as a
-  // fetch would leave it: ran-before refuses it, saying why, rather than decide.
+  // fetch would leave it, and the attempt the run follows, by default run 250's first: ran-before
+  // refuses it, saying why, rather than decide.
   const pageOf = (history, page) =>
     JSON.parse(readFileSync(path.join(history, `page-${page}.json`), "utf8"));
   const rewrite = (history, name, value) =>
@@ -649,7 +651,7 @@ try {
       path.join(history, name),
       typeof value === "string" ? value : JSON.stringify(value)
     );
-  for (const [title, change, refused] of [
+  for (const [title, change, refused, follows = { run: 250, attempt: 1 }] of [
     [
       "a run started while the pages were read",
       (history) => {
@@ -713,6 +715,27 @@ try {
       "no page fetched",
       (history) => rmSync(path.join(history, "page-1.json")),
       "no page of the list was fetched"
+    ],
+    // The event that started the run says the attempt it follows exists.
+    [
+      "a valid page with no runs at all",
+      (history) => {
+        for (const name of readdirSync(history)) rmSync(path.join(history, name));
+        rewrite(history, "page-1.json", { total_count: 0, workflow_runs: [] });
+      },
+      "the list doesn't hold attempt 1 of Deploy run 250, which this run follows"
+    ],
+    [
+      "runs that agree with their count, but not the run this run follows",
+      () => {},
+      "the list doesn't hold attempt 1 of Deploy run 251, which this run follows",
+      { run: 251, attempt: 1 }
+    ],
+    [
+      "the run this run follows, listed only at an earlier attempt",
+      () => {},
+      "the list doesn't hold attempt 2 of Deploy run 250, which this run follows",
+      { run: 250, attempt: 2 }
     ]
   ]) {
     const history = historyOf([
@@ -720,7 +743,7 @@ try {
       listed(5, 2, release(r50), 300)
     ]);
     change(history);
-    const found = await ranBeforeIn(history, { run: 250, attempt: 1, finished: clock(400) });
+    const found = await ranBeforeIn(history, { ...follows, finished: clock(400) });
     if (
       found.status !== 1 ||
       found.stdout !== "" ||
@@ -731,6 +754,28 @@ try {
       ) ||
       found.stderr.includes("marker")
     )
+      throw new Error(`${title}: ran-before should refuse with "${refused}": ${found.stderr}`);
+    say(`ran-before, ${title}: refused: ${found.stderr}`);
+  }
+  // A list of 1,000 runs or more is refused, whole or not: GitHub may cut a list off at 1,000, and
+  // count only what it kept. Here 0.53.0, deployed by run 2, is left out of the newest 1,000.
+  const longer = [
+    listed(1, 1, release(r50), 0),
+    listed(2, 1, release(r53), 1),
+    ...Array.from({ length: 1047 }, (_, index) => listed(index + 3, 1, release(r50), index + 3)),
+    listed(1050, 1, release(r51), 1050)
+  ];
+  for (const [title, runs, count] of [
+    [
+      "the newest 1,000 of 1,050 runs, as a list cut off at 1,000 gives them",
+      longer.slice(50),
+      "1,000"
+    ],
+    ["all 1,050 runs", longer, "1,050"]
+  ]) {
+    const found = await findRanBefore(runs, { run: 1050, attempt: 1, finished: clock(1050) });
+    const refused = `This run can't be sure it read the whole history of Deploy runs: the list counts ${count} runs, and GitHub may cut a list off at 1,000. It publishes nothing. If this deploy brought a release production had never run, start this workflow by hand with this commit to publish it.`;
+    if (found.status !== 1 || found.stdout !== "" || found.stderr !== refused)
       throw new Error(`${title}: ran-before should refuse with "${refused}": ${found.stderr}`);
     say(`ran-before, ${title}: refused: ${found.stderr}`);
   }

@@ -121,10 +121,11 @@ jobs:
       # since an attempt counts when it finished. The list is read unfiltered, 100 runs a page to a
       # page that isn't full: GitHub stops a list filtered by branch, status, event or actor at
       # 1,000 runs. It lists each run's latest attempt, and a re-run's earlier ones come one by
-      # one. The script decides only from the whole list, and reads names and everything else in
-      # it as untrusted text, and each commit's release from git as data, once it is on main; the
-      # attempt this run follows comes from the event, so a re-run of this run reads what
-      # production ran before that attempt, not since.
+      # one. The script decides only from a whole list that holds the attempt this run follows,
+      # and refuses one long enough that GitHub may have cut it off. It reads names and everything
+      # else in the list as untrusted text, and each commit's release from git as data, once it is
+      # on main; the attempt this run follows comes from the event, so a re-run of this run reads
+      # what production ran before that attempt, not since.
       - name: Find the newest release production ran before
         id: ran
         if: steps.deployed.outputs.trigger == 'deploy'
