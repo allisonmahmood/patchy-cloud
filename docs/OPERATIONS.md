@@ -2906,9 +2906,11 @@ which sends events and reads none. Its value is never committed to this reposito
 address set when the container starts wins over the image's, which is how Patchy points its own
 test instances at another project; such an address follows the same rule, and a start that breaks
 it names the setting, never its value. Built without the key, the image sends Patchy nothing, and
-both the build and every start say so; an address without a key stops the build. A hosted build
-never reads either. Patchy Cloud's image runs none of this, though it carries the compiled
-`Receiver` module and the recording receiver with the rest of `@patchy/analytics`, unused.
+both the build and every start say so; an address without a key stops the build. A release's
+published image is built without either and gets both, in the same form, when it is published
+([publishing the image](#publishing-the-image)). A hosted build never reads either. Patchy Cloud's
+image runs none of this, though it carries the compiled `Receiver` module and the recording
+receiver with the rest of `@patchy/analytics`, unused.
 
 ### Publishing the image
 
@@ -2934,23 +2936,45 @@ its steps ran:
   write packages, so a branch's copy of it never runs with that permission. Start it from `main`,
   with any commit on `main`.
 
-Its three jobs keep anything that can write packages away from code it didn't bring:
+Its three jobs keep anything that can write packages, and the receiver key, away from code it
+didn't bring:
 
 - **plan** can read packages. It runs only this workflow's own script, which reads the release
   the commit carries from git, as data, reads the registry's tags, and decides what the run may
   write, by the rules below.
-- **build** can read the repository, and has no registry sign-in. It checks out the released
-  commit, installs, builds the image with `--target self-hosted` and Patchy's receiver, and runs
-  `scripts/self-hosted-smoke.mjs` on it with telemetry and requests off, so `/healthz/deep` must
-  report the commit and `/api/release` the release the image's labels name. It hands the archive
-  on as an artifact kept three days, which anyone who can read the run can download, receiver key
-  and all ([the image](#the-image)). The released commit's code and its dependencies run here and
-  nowhere else.
-- **push** can write packages, and runs only this workflow's own script and pinned crane on the
-  archive. It requires the labels to name the plan's commit and release and the image to carry a
-  receiver key, then writes what is still due of the plan in two steps, so a run can tell which of
-  them it wrote: the release's number, pushed by digest and tagged from that digest, then
-  `latest`, from the number. The sign-in exists only here.
+- **build** can read the repository, and has no registry sign-in and no secret. It checks out the
+  released commit, installs, builds the image with `--target self-hosted` and no receiver key, and
+  runs `scripts/self-hosted-smoke.mjs` on it, so `/healthz/deep` must report the commit and
+  `/api/release` the release the image's labels name. It hands the archive on as an artifact kept
+  for a day, the shortest GitHub allows. That artifact is a build of public source by a public
+  recipe, without the key, and anyone signed in to GitHub can download it for that day. The
+  released commit's code and its dependencies run here and nowhere else.
+- **push** can write packages and holds the receiver key, and runs only this workflow's own script
+  and pinned crane on the archive. The sign-in exists only here. It writes what is still due of the
+  plan in two steps, the number's, then `latest`'s, so a run can tell which of them it wrote.
+
+**Publish its number**, when the plan writes the number and the registry still lacks it:
+
+1. Push the archive by its digest, with no tag.
+2. Read it back with crane, and refuse it if it already carries `PATCHY_RECEIVER_KEY` or
+   `PATCHY_RECEIVER_HOST`.
+3. Push the same image with the receiver's two entries added to its configuration, named and
+   formed as `build-server-image.mjs` writes them when it is given the key, again with no tag. The
+   result is the image a build with the key would have made, and behaves as one.
+4. Read that final image's configuration and manifest back from the registry with crane, the tool
+   that pushed it, and refuse it unless its labels name the planned commit and release, its
+   environment is the archive's with exactly those two entries added, and its layers are the
+   archive's.
+5. Tag the number from the final image's digest.
+
+**Move latest**, when the plan moves it: from the number as the registry holds it, unless a newer
+release was published meanwhile.
+
+A refusal writes no tag, and leaves whatever it pushed by digest in the package, untagged, where
+nothing pulls it. What push establishes is which tags are written, and that the image they point
+at says in its configuration the planned commit and release and carries Patchy's receiver. What the
+image holds is whatever build produced from that commit, as with any build: push checks that its
+layers are the ones build handed over, not what is in them.
 
 **The rules.** The release a commit carries is its `patchy` package's version, which its server
 reports at `/api/release` and which names its newest What's new release
@@ -2999,12 +3023,12 @@ started it and what it published or why nothing, under Actions › Publish self-
 package's page, under the repository's Packages, lists every tag.
 
 **What the repository needs.** A repository secret, `PATCHY_RECEIVER_KEY`, the project key of
-Patchy's PostHog, under Settings › Secrets and variables › Actions. It is a secret only so the
-public log masks it: every published image carries it. A repository variable,
-`PATCHY_RECEIVER_HOST`, only if the receiver isn't `https://us.i.posthog.com`. Without the key a
-run with something to publish fails before it builds, naming the secret, so no release image goes
-out silent. Then the first publish, by hand, creates the package, linked to this repository;
-GitHub makes it private, and nothing here changes that.
+Patchy's PostHog, under Settings › Secrets and variables › Actions. Only push reads it. It is a
+secret only so the public log masks it: every published image carries it. A repository variable,
+`PATCHY_RECEIVER_HOST`, only if the receiver isn't `https://us.i.posthog.com`. Without the key, a
+run with a number to publish builds its image and then fails in push, before it writes anything,
+naming the secret, so no release image goes out silent. Then the first publish, by hand, creates
+the package, linked to this repository; GitHub makes it private, and nothing here changes that.
 
 **When a run fails** or is cancelled, production is unaffected, and the run says in red what it
 left, in its annotations and its summary:
@@ -3014,10 +3038,10 @@ left, in its annotations and its summary:
   `latest` still points at an older release.
 
 Fix what the failed job says, then re-run the run's failed jobs, which keeps its plan and, if its
-build finished, its image. That image is kept for three days: after that a re-run's push can't
-fetch it and fails, so start the workflow by hand with the commit instead, which plans and builds
-again. Either finishes the run, and nothing is written twice: a published number is left as it is,
-and `latest` moves only forward. Nothing unpublishes a release: its number never moves, and a bad
+build finished, its image. That image is kept for a day: after that a re-run's push can't fetch it
+and fails, so start the workflow by hand with the commit instead, which plans and builds again.
+Either finishes the run, and nothing is written twice: a published number is left as it is, and
+`latest` moves only forward. Nothing unpublishes a release: its number never moves, and a bad
 release is fixed by the next.
 
 **Which commits can be published.** The oldest commit this can publish is the first on `main` whose
@@ -3025,11 +3049,16 @@ own build labels the self-hosted image with its release (`org.opencontainers.ima
 Releases from before that can't be published, and an older commit's run fails as above. One from
 before the self-hosted image stops in build, at Build the self-hosted image, with
 `TypeError [ERR_PARSE_ARGS_UNKNOWN_OPTION]: Unknown option '--target'`. One whose image predates
-its release label is refused by push, with `The image is labelled as release 0.0.0, not 0.52.0.`
+its release label is refused at step 4 of push, with
+`The image pushed as <repository>@sha256:… is labelled as release 0.0.0, not 0.52.0, so no tag is written.`
 
 **The rules locally.** `node scripts/self-hosted-publish-rules.mjs` runs `plan` and `push` against
-a registry container of its own, as the workflow runs them, on commits of a scratch repository and tiny images that carry only
-what the rules read: each row of the table above but the rotation step, which the workflow stops
-before the script, and an image without the receiver key, labelled with another commit or with
-another release, each refused. It needs Docker with compose, crane and
-git, prints one line a case, and removes its container and volume. CI's `self-hosted` job runs it.
+a registry container of its own, as the workflow runs them, with a made-up receiver key and an
+address nothing answers at, on commits of a scratch repository and tiny archives that carry only
+what the rules read. It covers each row of the table above but the rotation step, which the
+workflow stops before the script, and checks every published number is its archive with exactly
+the receiver's entries added and the archive's layers. It also checks the refusals: a push without
+the key, before anything is written, and an archive built with a receiver key or address, of
+another commit or labelled with another release, each left untagged. It needs Docker with compose,
+crane and git, prints one line a case, and removes its container and volume. CI's `self-hosted`
+job runs it.

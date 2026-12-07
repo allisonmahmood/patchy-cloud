@@ -1,16 +1,22 @@
 // The publish rules of scripts/self-hosted-publish.mjs, run against a throwaway local registry and
 // never a real one. CI's `self-hosted` job runs it; it needs Docker with compose, crane and git.
 // Each run calls `plan`, then, as the Publish self-hosted image workflow's push job does, `push`
-// once for each of the plan's tags, the number's first, stopping at the first that fails. It checks
-// the plan's tags and every tag the registry then holds, digest by digest:
+// once for the number with a made-up receiver when the plan writes it, and once for latest without
+// one when the plan moves it, stopping at the first that fails. Then it checks every tag the
+// registry holds, digest by digest, and that each published number is its archive, built without
+// a receiver, with exactly the receiver's entries added as build-server-image.mjs writes them and
+// the archive's layers:
 //
 // - a Deploy run before anything is published writes nothing; the first publish, by hand, writes
 //   the release's number and creates latest;
 // - the same release again, and a commit with no new release, write nothing;
-// - a new release writes its number and moves latest to it;
+// - a new release writes its number and moves latest to it, with only the key when no receiver
+//   address is set;
 // - a rollback, to a published release or to one never published, writes nothing;
-// - an image without the receiver key, labelled with another commit or with another release is
-//   refused, and the next Deploy run that still carries that release publishes it from its commit;
+// - a push without the receiver key is refused before it writes anything; an archive built with a
+//   receiver key or address, of another commit, or labelled with another release is refused and
+//   left untagged, and the next Deploy run that still carries that release publishes it from its
+//   commit;
 // - a run overtaken by a newer release's still writes its number, and leaves latest at the newer;
 // - a Deploy run planned after a newer release was published writes nothing, and a run started by
 //   hand for it writes its number and leaves latest;
@@ -19,7 +25,7 @@
 //   release meanwhile left latest for it;
 // - a number published by another commit's run meanwhile is left as it is.
 //
-// Each commit is a commit of a scratch repository holding only its patchy package, and each image
+// Each commit is a commit of a scratch repository holding only its patchy package, and each archive
 // a tiny Docker archive carrying only the labels and environment the rules read. The registry
 // container gets a random name and is removed with its volume at the end, whatever happened.
 //
@@ -36,8 +42,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const script = path.join(root, "scripts/self-hosted-publish.mjs");
 const REGISTRY =
   "registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e";
+// Made up, and an address nothing answers at: nothing here runs an image, and nothing is sent.
+const KEY = "not-a-real-key";
+const RECEIVER = { PATCHY_RECEIVER_KEY: KEY, PATCHY_RECEIVER_HOST: "http://127.0.0.1:9" };
 const say = (message) => console.log(`[publish-rules] ${message}`);
-const run = (command, args, { cwd, env } = {}) =>
+const exec = (command, args, { cwd, env } = {}) =>
   execFileSync(command, args, {
     cwd,
     env,
@@ -58,7 +67,7 @@ const gitEnv = {
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_CONFIG_NOSYSTEM: "1"
 };
-const git = (...args) => run("git", args, { cwd: source, env: gitEnv });
+const git = (...args) => exec("git", args, { cwd: source, env: gitEnv });
 mkdirSync(path.join(source, "packages/patchy"), { recursive: true });
 git("init", "--quiet");
 
@@ -76,8 +85,11 @@ const carrying = (id) => {
   return git("rev-parse", "HEAD");
 };
 
-/** A Docker archive of an image built from `commit` and labelled as release `id`. */
-const image = (commit, id, { key = true } = {}) => {
+/**
+ * A Docker archive of an image built from `commit` and labelled as release `id`, without a
+ * receiver unless `carries` names entries of one. Its config is kept as written.
+ */
+const image = (commit, id, { carries = [] } = {}) => {
   const directory = path.join(scratch, `image-${randomBytes(4).toString("hex")}`);
   mkdirSync(directory);
   // Each image's layer differs, so each has a digest of its own.
@@ -87,7 +99,11 @@ const image = (commit, id, { key = true } = {}) => {
     architecture: "amd64",
     os: "linux",
     config: {
-      Env: key ? ["PATCHY_RECEIVER_KEY=not-a-real-key"] : [],
+      Env: [
+        "PATH=/usr/local/bin:/usr/bin:/bin",
+        `PATCHY_DEPLOYMENT_REVISION=${commit}`,
+        ...carries
+      ],
       Labels: {
         "org.opencontainers.image.revision": commit,
         "org.opencontainers.image.version": `0.${id}.0`
@@ -104,17 +120,40 @@ const image = (commit, id, { key = true } = {}) => {
     JSON.stringify([{ Config: "config.json", RepoTags: [], Layers: ["layer.tar"] }])
   );
   const tarball = `${directory}.tar`;
-  run("tar", [
+  exec("tar", [
     ...["--create", "--file", tarball, "--directory", directory],
     ...["manifest.json", "config.json", "layer.tar"]
   ]);
-  return { tarball, digest: run("crane", ["digest", "--tarball", tarball]) };
+  return { tarball, digest: exec("crane", ["digest", "--tarball", tarball]), config };
 };
 
-/** The publish script's answer to one command, as the workflow gets it. */
-const publish = (args) =>
+/** The config an archive is published with: its own, with the receiver's entries after the rest. */
+const published = ({ config }, receiver) =>
+  JSON.stringify({
+    ...config,
+    config: {
+      ...config.config,
+      Env: [
+        ...config.config.Env,
+        `PATCHY_RECEIVER_KEY=${receiver.PATCHY_RECEIVER_KEY}`,
+        ...(receiver.PATCHY_RECEIVER_HOST === undefined
+          ? []
+          : [`PATCHY_RECEIVER_HOST=${receiver.PATCHY_RECEIVER_HOST}`])
+      ]
+    }
+  });
+
+// The caller's own receiver, if it has one, never reaches the script.
+const quiet = Object.fromEntries(
+  Object.entries(process.env).filter(([name]) => !name.startsWith("PATCHY_RECEIVER_"))
+);
+/** The publish script's answer to one command, as the workflow's step gets it. */
+const publish = (args, env = {}) =>
   new Promise((resolve) => {
-    const child = spawn(process.execPath, [script, ...args], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [script, ...args], {
+      env: { ...quiet, ...env },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
@@ -128,7 +167,7 @@ const publish = (args) =>
 const tags = (repository) => {
   let listed;
   try {
-    listed = run("crane", ["ls", repository]);
+    listed = exec("crane", ["ls", repository]);
   } catch (error) {
     if (/NAME_UNKNOWN/.test(String(error.stderr))) return {};
     throw error;
@@ -137,14 +176,26 @@ const tags = (repository) => {
     listed
       .split("\n")
       .filter(Boolean)
-      .map((tag) => [tag, run("crane", ["digest", `${repository}:${tag}`])])
+      .map((tag) => [tag, exec("crane", ["digest", `${repository}:${tag}`])])
   );
 };
 
+/** Whether the registry holds the image `digest` names, tagged or not. */
+const holdsImage = (repository, digest) => {
+  try {
+    exec("crane", ["manifest", `${repository}@${digest}`]);
+    return true;
+  } catch (error) {
+    if (/MANIFEST_UNKNOWN/.test(String(error.stderr))) return false;
+    throw error;
+  }
+};
+
 const same = (actual, expected, what) => {
-  const sorted = (value) => JSON.stringify(value, Object.keys(value).toSorted());
-  if (sorted(actual) !== sorted(expected))
-    throw new Error(`${what}:\n  expected ${sorted(expected)}\n  got      ${sorted(actual)}`);
+  if (JSON.stringify(actual) !== JSON.stringify(expected))
+    throw new Error(
+      `${what}:\n  expected ${JSON.stringify(expected)}\n  got      ${JSON.stringify(actual)}`
+    );
 };
 
 let failure;
@@ -155,11 +206,11 @@ try {
     throw new Error(`repository answered ${named.stdout} ${named.stderr}`);
   say(`the compose file's default image is the latest of ${named.stdout}`);
 
-  run("docker", [
+  exec("docker", [
     ...["run", "--detach", "--name", container, "--publish", "127.0.0.1::5000"],
     REGISTRY
   ]);
-  const port = run("docker", ["port", container, "5000/tcp"]).split("\n")[0].split(":").at(-1);
+  const port = exec("docker", ["port", container, "5000/tcp"]).split("\n")[0].split(":").at(-1);
   const repository = `127.0.0.1:${port}/patchy-self-hosted`;
   for (let ready = false, tries = 0; !ready; tries += 1) {
     if (tries === 60) throw new Error(`The registry on port ${port} didn't answer within 30 s.`);
@@ -172,7 +223,7 @@ try {
   say(`a throwaway registry at ${repository}`);
 
   /** A run's plan: its tags must be `writes`. */
-  const plan = async (title, { commit, trigger = "deploy" }, writes) => {
+  const plan = async (title, { commit }, trigger, writes) => {
     const planned = await publish([
       ...["plan", "--repository", repository, "--source", source, "--commit", commit],
       ...["--trigger", trigger, "--json"]
@@ -183,17 +234,21 @@ try {
     return result;
   };
   /**
-   * A run's push job, as the workflow runs it: a step for each of the plan's tags, and a step that
-   * fails ends the job. It must succeed, or a step must fail saying `refused`. `numberOnly` ends it
-   * after the number's step, as a latest step that failed would.
+   * A run's push job, as the workflow runs it: a step for each of the plan's tags, the number's
+   * with the run's receiver and latest's with none, and a step that fails ends the job. It must
+   * succeed, or a step must fail saying `refused`. `numberOnly` ends it after the number's step,
+   * as a latest step that failed would.
    */
-  const push = async (title, { commit, built }, planned, { refused, numberOnly = false } = {}) => {
+  const push = async (title, made, planned, { refused, numberOnly = false } = {}) => {
     const said = [];
     for (const tag of numberOnly ? planned.tags.filter((tag) => tag !== "latest") : planned.tags) {
-      const pushed = await publish([
-        ...["push", "--repository", repository, "--commit", commit],
-        ...["--release", planned.release, "--tags", tag, "--image", built.tarball]
-      ]);
+      const pushed = await publish(
+        [
+          ...["push", "--repository", repository, "--commit", made.commit],
+          ...["--release", planned.release, "--tags", tag, "--image", made.built.tarball]
+        ],
+        tag === "latest" ? {} : (made.receiver ?? RECEIVER)
+      );
       if (pushed.status !== 0) {
         if (refused !== undefined && pushed.stderr.includes(refused))
           return [...said, `Refused: ${pushed.stderr}`].join(" ");
@@ -205,48 +260,107 @@ try {
       throw new Error(`${title}: push should refuse with "${refused}":\n${said.join("\n")}`);
     return said.join(" ");
   };
+  /**
+   * The registry must hold exactly the tags of `holds`, each pointing at the image its run
+   * published. A run's image is checked the first time it is held: its config is, byte for byte,
+   * its archive's with the run's receiver added, and its layers are the archive's as pushed.
+   */
+  const check = (title, holds) => {
+    const actual = tags(repository);
+    same(Object.keys(actual).toSorted(), Object.keys(holds).toSorted(), `${title}: the tags`);
+    for (const [tag, made] of Object.entries(holds)) {
+      if (made.published === undefined) {
+        const config = exec("crane", ["config", `${repository}@${actual[tag]}`]);
+        if (config !== published(made.built, made.receiver ?? RECEIVER))
+          throw new Error(`${title}: ${tag}'s config isn't its archive's with the receiver added`);
+        const layers = (digest) =>
+          JSON.parse(exec("crane", ["manifest", `${repository}@${digest}`])).layers.map(
+            ({ digest: layer, size, mediaType }) => [layer, size, mediaType]
+          );
+        same(layers(actual[tag]), layers(made.built.digest), `${title}: ${tag}'s layers`);
+        made.published = actual[tag];
+      }
+      if (actual[tag] !== made.published)
+        throw new Error(`${title}: ${tag} holds ${actual[tag]}, not ${made.published}`);
+    }
+  };
   /** A whole run: plan, push when the plan writes anything, then the registry must hold `holds`. */
-  const publishRun = async (title, inputs, { writes, holds, refused }) => {
-    const planned = await plan(title, inputs, writes);
-    const pushed = writes.length === 0 ? "" : await push(title, inputs, planned, { refused });
-    same(tags(repository), holds, `${title}: the registry's tags`);
+  const publishRun = async (title, made, { trigger = "deploy", writes, holds, refused }) => {
+    const planned = await plan(title, made, trigger, writes);
+    const pushed = writes.length === 0 ? "" : await push(title, made, planned, { refused });
+    check(title, holds);
     say(`${title}: ${planned.why}${pushed === "" ? "" : ` ${pushed}`}`);
   };
-  const at = (id, { key = true, labelled = id, of } = {}) => {
+  /** A new commit carrying release `id`, its archive, and the receiver its push is given. */
+  const at = (id, { receiver } = {}) => {
     const commit = carrying(id);
-    return { commit, built: image(of ?? commit, labelled, { key }) };
+    return { commit, built: image(commit, id), receiver };
   };
 
   const a52 = at(52);
   await publishRun("a deploy before anything is published", a52, { writes: [], holds: {} });
-  let holds = { "0.52.0": a52.built.digest, latest: a52.built.digest };
-  await publishRun(
-    "the first publish, started by hand",
-    { ...a52, trigger: "hand" },
-    { writes: ["0.52.0", "latest"], holds }
-  );
+  let holds = { "0.52.0": a52, latest: a52 };
+  await publishRun("the first publish, started by hand", a52, {
+    trigger: "hand",
+    writes: ["0.52.0", "latest"],
+    holds
+  });
   await publishRun("the same release again", a52, { writes: [], holds });
   await publishRun("a deploy with no new release", at(52), { writes: [], holds });
-  const c53 = at(53);
-  holds = { ...holds, "0.53.0": c53.built.digest, latest: c53.built.digest };
-  await publishRun("a new release", c53, { writes: ["0.53.0", "latest"], holds });
+  const c53 = at(53, { receiver: { PATCHY_RECEIVER_KEY: KEY } });
+  holds = { ...holds, "0.53.0": c53, latest: c53 };
+  await publishRun("a new release, with no receiver address set", c53, {
+    writes: ["0.53.0", "latest"],
+    holds
+  });
   await publishRun("a rollback to a published release", a52, { writes: [], holds });
   const d51 = at(51);
   await publishRun("a rollback to a release never published", d51, { writes: [], holds });
 
+  // Each is refused, and the next Deploy run that still carries 0.54.0 publishes it.
   const e54 = carrying(54);
-  for (const [title, built, refused] of [
-    ["an image without the receiver key", image(e54, 54, { key: false }), "no PATCHY_RECEIVER_KEY"],
-    ["an image of another commit", image(c53.commit, 54), `labelled with commit ${c53.commit}`],
-    ["an image labelled with another release", image(e54, 55), "labelled as release 0.55.0"]
-  ])
-    await publishRun(
-      title,
-      { commit: e54, built },
-      { writes: ["0.54.0", "latest"], holds, refused }
-    );
+  for (const [title, made, refused, pushes] of [
+    [
+      "a push without the receiver key",
+      { commit: e54, built: image(e54, 54), receiver: {} },
+      "PATCHY_RECEIVER_KEY is unset",
+      false
+    ],
+    [
+      "an archive built with a receiver key",
+      { commit: e54, built: image(e54, 54, { carries: [`PATCHY_RECEIVER_KEY=${KEY}`] }) },
+      "already carries a receiver key or address",
+      true
+    ],
+    [
+      "an archive built with a receiver address",
+      {
+        commit: e54,
+        built: image(e54, 54, { carries: ["PATCHY_RECEIVER_HOST=http://127.0.0.1:9"] })
+      },
+      "already carries a receiver key or address",
+      true
+    ],
+    [
+      "an archive of another commit",
+      { commit: e54, built: image(c53.commit, 54) },
+      `is labelled with commit ${c53.commit}, not ${e54}, so no tag is written`,
+      true
+    ],
+    [
+      "an archive labelled with another release",
+      { commit: e54, built: image(e54, 55) },
+      "is labelled as release 0.55.0, not 0.54.0, so no tag is written",
+      true
+    ]
+  ]) {
+    await publishRun(title, made, { writes: ["0.54.0", "latest"], holds, refused });
+    // Refused before anything is written, or after pushing it by digest, which leaves it untagged.
+    if (holdsImage(repository, made.built.digest) !== pushes)
+      throw new Error(`${title}: the registry ${pushes ? "lacks" : "holds"} the archive's image`);
+  }
   const f54 = at(54);
-  holds = { ...holds, "0.54.0": f54.built.digest, latest: f54.built.digest };
+  holds = { ...holds, "0.54.0": f54, latest: f54 };
   await publishRun("the next deploy that still carries a release whose publish failed", f54, {
     writes: ["0.54.0", "latest"],
     holds
@@ -254,19 +368,22 @@ try {
 
   // Planned, then a newer release is published before this run's push.
   const g55 = at(55);
-  const g55Plan = await plan("a run overtaken by a newer release", g55, ["0.55.0", "latest"]);
+  const g55Plan = await plan("a run overtaken by a newer release", g55, "deploy", [
+    "0.55.0",
+    "latest"
+  ]);
   const h56 = at(56);
-  holds = { ...holds, "0.56.0": h56.built.digest, latest: h56.built.digest };
+  holds = { ...holds, "0.56.0": h56, latest: h56 };
   await publishRun("the newer release", h56, { writes: ["0.56.0", "latest"], holds });
   const g55Pushed = await push("a run overtaken by a newer release", g55, g55Plan);
-  holds = { ...holds, "0.55.0": g55.built.digest };
-  same(tags(repository), holds, "a run overtaken by a newer release: the registry's tags");
+  holds = { ...holds, "0.55.0": g55 };
+  check("a run overtaken by a newer release", holds);
   say(`a run overtaken by a newer release: ${g55Plan.why} ${g55Pushed}`);
 
   // 57's run is planned only after 58 was published.
   const j57 = at(57);
   const k58 = at(58);
-  holds = { ...holds, "0.58.0": k58.built.digest, latest: k58.built.digest };
+  holds = { ...holds, "0.58.0": k58, latest: k58 };
   await publishRun("a release after one whose run hasn't planned yet", k58, {
     writes: ["0.58.0", "latest"],
     holds
@@ -275,71 +392,68 @@ try {
     writes: [],
     holds
   });
-  holds = { ...holds, "0.57.0": j57.built.digest };
-  await publishRun(
-    "a run started by hand for that missed release",
-    { ...j57, trigger: "hand" },
-    { writes: ["0.57.0"], holds }
-  );
+  holds = { ...holds, "0.57.0": j57 };
+  await publishRun("a run started by hand for that missed release", j57, {
+    trigger: "hand",
+    writes: ["0.57.0"],
+    holds
+  });
 
   // 59's number step succeeds and its latest step fails, so latest stays at 58. Re-running the
   // failed job runs both steps again with the same plan.
   const l59 = at(59);
   const l59Title = "a run that published its number and failed before latest";
-  const l59Plan = await plan(l59Title, l59, ["0.59.0", "latest"]);
+  const l59Plan = await plan(l59Title, l59, "deploy", ["0.59.0", "latest"]);
   const l59Pushed = await push(l59Title, l59, l59Plan, { numberOnly: true });
-  holds = { ...holds, "0.59.0": l59.built.digest };
-  same(tags(repository), holds, `${l59Title}: the registry's tags`);
+  holds = { ...holds, "0.59.0": l59 };
+  check(l59Title, holds);
   say(`${l59Title}: ${l59Plan.why} ${l59Pushed}`);
   const l59Rerun = await push("its push re-run", l59, l59Plan);
-  holds = { ...holds, latest: l59.built.digest };
-  same(tags(repository), holds, "its push re-run: the registry's tags");
+  holds = { ...holds, latest: l59 };
+  check("its push re-run", holds);
   say(`its push re-run: ${l59Rerun}`);
 
   // Two commits carrying 60, each run started by hand: the first to push writes the number.
   const m60 = at(60);
   const n60 = at(60);
-  const m60Plan = await plan(
-    "a number another commit's run published meanwhile",
-    { ...m60, trigger: "hand" },
-    ["0.60.0", "latest"]
-  );
-  holds = { ...holds, "0.60.0": n60.built.digest, latest: n60.built.digest };
-  await publishRun(
-    "the other commit's run",
-    { ...n60, trigger: "hand" },
-    {
-      writes: ["0.60.0", "latest"],
-      holds
-    }
-  );
-  const m60Pushed = await push("a number another commit's run published meanwhile", m60, m60Plan);
-  same(tags(repository), holds, "a number another commit's run published meanwhile: the tags");
-  say(`a number another commit's run published meanwhile: ${m60Plan.why} ${m60Pushed}`);
+  const m60Title = "a number another commit's run published meanwhile";
+  const m60Plan = await plan(m60Title, m60, "hand", ["0.60.0", "latest"]);
+  holds = { ...holds, "0.60.0": n60, latest: n60 };
+  await publishRun("the other commit's run", n60, {
+    trigger: "hand",
+    writes: ["0.60.0", "latest"],
+    holds
+  });
+  const m60Pushed = await push(m60Title, m60, m60Plan);
+  check(m60Title, holds);
+  say(`${m60Title}: ${m60Plan.why} ${m60Pushed}`);
 
   // 61's number step succeeds and its latest step fails; then a run by hand for 51, and, its
   // archive gone, a run started by hand for 61 finishes it.
   const p61 = at(61);
-  const p61Plan = await plan("another run that failed before latest", p61, ["0.61.0", "latest"]);
+  const p61Plan = await plan("another run that failed before latest", p61, "deploy", [
+    "0.61.0",
+    "latest"
+  ]);
   await push("another run that failed before latest", p61, p61Plan, { numberOnly: true });
-  holds = { ...holds, "0.61.0": p61.built.digest, "0.51.0": d51.built.digest };
-  await publishRun(
-    "a run by hand for an old release while latest lags behind a newer one",
-    { ...d51, trigger: "hand" },
-    { writes: ["0.51.0"], holds }
-  );
-  holds = { ...holds, latest: p61.built.digest };
-  await publishRun(
-    "a run started by hand for the newer release",
-    { ...p61, trigger: "hand" },
-    { writes: ["latest"], holds }
-  );
+  holds = { ...holds, "0.61.0": p61, "0.51.0": d51 };
+  await publishRun("a run by hand for an old release while latest lags behind a newer one", d51, {
+    trigger: "hand",
+    writes: ["0.51.0"],
+    holds
+  });
+  holds = { ...holds, latest: p61 };
+  await publishRun("a run started by hand for the newer release", p61, {
+    trigger: "hand",
+    writes: ["latest"],
+    holds
+  });
   say("passed");
 } catch (error) {
   failure = error;
 } finally {
   try {
-    run("docker", ["rm", "--force", "--volumes", container]);
+    exec("docker", ["rm", "--force", "--volumes", container]);
   } catch (error) {
     if (!/No such container/.test(String(error.stderr))) {
       console.error(`Removing ${container} failed: ${error.stderr ?? error}`);

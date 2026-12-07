@@ -1,7 +1,7 @@
 // The self-hosted image as a person starts it: `self-hosted/compose.yaml` on new volumes, with only
 // a generated Postgres password set. CI's `self-hosted` job runs this after building the image with
-// `--target self-hosted`, and publishing runs it on each release's image, with PATCHY_TELEMETRY and
-// PATCHY_FEEDBACK off, before pushing it; it needs Docker with compose. It checks that:
+// `--target self-hosted`, and publishing runs it on each release's image, built without the
+// receiver key, before pushing it; it needs Docker with compose. It checks that:
 //
 // 1. `/healthz/deep` answers `ok` with the build revision the image carries, and `/api/release`
 //    reports the release its version label names, as publishing it requires.

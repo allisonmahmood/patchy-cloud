@@ -9,9 +9,10 @@ name: Publish self-hosted image
 #
 # Nothing able to write packages runs code it didn't bring. `plan` reads the registry and runs only
 # this workflow's own script. `build` checks out the released commit, installs, builds and starts
-# its image, and hands the archive on; it alone runs the commit's code and its dependencies, with a
-# read-only token and no registry sign-in. `push` runs only this workflow's own script and pinned
-# crane on that archive, and only it can write packages.
+# its image without Patchy's receiver key, and hands the archive on; it alone runs the commit's code
+# and its dependencies, with a read-only token, no registry sign-in and no secret. `push` runs only
+# this workflow's own script and pinned crane on that archive, adds the receiver key, and only it
+# holds the key or can write packages.
 
 run-name: Publish the self-hosted image of ${{ inputs.commit || github.event.workflow_run.display_title }}
 
@@ -155,20 +156,10 @@ jobs:
     if: needs.plan.outputs.number != '' || needs.plan.outputs.latest != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    # No secret: the image is built without Patchy's receiver key, which push adds.
     permissions:
       contents: read
     steps:
-      # The image's heartbeat and Tell Patchy reach Patchy through this key; a release image
-      # without it would send nothing. It is a secret only so the public log masks it: every
-      # published image carries it.
-      - name: Require the receiver key
-        env:
-          PATCHY_RECEIVER_KEY: ${{ secrets.PATCHY_RECEIVER_KEY }}
-        run: |
-          [[ -n "$PATCHY_RECEIVER_KEY" ]] || {
-            echo "::error::The repository has no PATCHY_RECEIVER_KEY secret, so this release's self-hosted image would send Patchy nothing, and it isn't published. Add it under Settings › Secrets and variables › Actions, then re-run this run's failed jobs (docs/OPERATIONS.md › Publishing the image)."
-            exit 1
-          }
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.plan.outputs.commit }}
@@ -186,32 +177,27 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install pinned crane
         run: *crane
-      # Labelled with its commit and its release; the build prints the receiver's origin, never
-      # its key.
+      # Labelled with its commit and its release. Built without a receiver key, it says it sends
+      # Patchy nothing: push adds the key before anything is tagged.
       - name: Build the self-hosted image
-        env:
-          PATCHY_RECEIVER_KEY: ${{ secrets.PATCHY_RECEIVER_KEY }}
-          PATCHY_RECEIVER_HOST: ${{ vars.PATCHY_RECEIVER_HOST }}
         run: |
           node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:release \
             --output "$RUNNER_TEMP/self-hosted.tar"
       # As CI's self-hosted job starts it: /healthz/deep must report the commit and /api/release
-      # the release its labels name, and the push requires those labels to be the plan's. Telemetry
-      # and requests are off, since the image carries Patchy's receiver key.
+      # the release its labels name, and push requires those labels to be the plan's.
       - name: Start it from the compose file
-        env:
-          PATCHY_TELEMETRY: "off"
-          PATCHY_FEEDBACK: "off"
         run: |
           docker load --input "$RUNNER_TEMP/self-hosted.tar"
           node scripts/self-hosted-smoke.mjs --image patchy-self-hosted:release
+      # A build of public source by a public recipe, without the key, which anyone signed in to
+      # GitHub can download for the day it is kept; a re-run of push needs it within that day.
       - uses: actions/upload-artifact@v7
         with:
           name: self-hosted-image
           path: ${{ runner.temp }}/self-hosted.tar
           if-no-files-found: error
           compression-level: 0
-          retention-days: 3
+          retention-days: 1
           overwrite: true
 
   push:
@@ -256,6 +242,9 @@ jobs:
         run: |
           echo "DOCKER_CONFIG=$RUNNER_TEMP/registry" >> "$GITHUB_ENV"
           DOCKER_CONFIG=$RUNNER_TEMP/registry crane auth login "${REPOSITORY%%/*}" --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+      # The image's heartbeat and Tell Patchy reach Patchy through the receiver key; a release
+      # image without it would send nothing. It is a secret only so the public log masks it: every
+      # published image carries it.
       - name: Publish its number
         id: number
         if: needs.plan.outputs.number != ''
@@ -263,7 +252,15 @@ jobs:
           REPOSITORY: ${{ needs.plan.outputs.repository }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           RELEASE: ${{ needs.plan.outputs.release }}
+          PATCHY_RECEIVER_KEY: ${{ secrets.PATCHY_RECEIVER_KEY }}
+          PATCHY_RECEIVER_HOST: ${{ vars.PATCHY_RECEIVER_HOST }}
         run: |
+          [[ -n "$PATCHY_RECEIVER_KEY" ]] || {
+            message="The repository has no PATCHY_RECEIVER_KEY secret, so $RELEASE's self-hosted image would send Patchy nothing, and it isn't published. Add it under Settings › Secrets and variables › Actions, then re-run this run's failed jobs (docs/OPERATIONS.md › Publishing the image)."
+            echo "::error::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
           node scripts/self-hosted-publish.mjs push --repository "$REPOSITORY" --commit "$COMMIT" \
             --release "$RELEASE" --tags "$RELEASE" --image "$RUNNER_TEMP/image/self-hosted.tar" 2>&1 |
             tee -a "$GITHUB_STEP_SUMMARY"
@@ -296,7 +293,7 @@ jobs:
           LATEST: ${{ needs.plan.outputs.latest }}
           NUMBER_STEP: ${{ needs.push.outputs.number }}
         run: |
-          retry="Fix what the failed job says, then re-run this run's failed jobs. Publishing uses the image the run built, which is kept for three days; after that a re-run can't publish, so start this workflow by hand${COMMIT:+ with commit $COMMIT} instead (docs/OPERATIONS.md › Publishing the image)."
+          retry="Fix what the failed job says, then re-run this run's failed jobs. Publishing uses the image the run built, which is kept for a day; after that a re-run can't publish, so start this workflow by hand${COMMIT:+ with commit $COMMIT} instead (docs/OPERATIONS.md › Publishing the image)."
           if [[ -n "$RELEASE" && -n "$LATEST" && ( -z "$NUMBER" || "$NUMBER_STEP" == success ) ]]; then
             title="Self-hosted image published, latest not moved"
             message="$RELEASE is published, but latest wasn't moved to it. Production is unaffected. $retry Either finishes it."

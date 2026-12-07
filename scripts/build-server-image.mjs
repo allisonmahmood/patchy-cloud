@@ -374,7 +374,9 @@ try {
         ...(selfHosted
           ? [`PATCHY_DEPLOYMENT_REVISION=${revision}`]
           : ["PATCHY_STORAGE_DIR=/data/patches"]),
-        // A self-hosted image's receiver, only when it was built with one.
+        // A self-hosted image's receiver, only when it was built with one. Publishing adds the same
+        // two entries, after the rest, to a release's image built without them
+        // (scripts/self-hosted-publish.mjs): keep the two in step.
         ...(receiver.key === "" ? [] : [`PATCHY_RECEIVER_KEY=${receiver.key}`]),
         ...(receiver.host === "" ? [] : [`PATCHY_RECEIVER_HOST=${receiver.host}`])
       ],

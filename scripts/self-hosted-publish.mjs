@@ -14,11 +14,11 @@
 //         hand. DIR is a clone holding the commit, by default this script's.
 //   push  --repository REPO --commit SHA --release RELEASE --tags TAGS --image TARBALL
 //         Writes what is still due of TAGS, the plan's comma-separated tags for the commit's
-//         RELEASE: the release's number if the registry still lacks it, pushed by digest and
-//         tagged from that digest, and `latest` if it still points at an older release. It
-//         refuses an image whose labels name another commit or release than the plan's, or that
-//         carries no PATCHY_RECEIVER_KEY and so would send Patchy nothing. The workflow runs it
-//         once for each tag, so its report can tell them apart.
+//         RELEASE. The release's number, if the registry still lacks it: TARBALL, built without a
+//         receiver, pushed by digest, given the receiver in PATCHY_RECEIVER_KEY and
+//         PATCHY_RECEIVER_HOST, read back, and tagged from that digest only if it names the
+//         planned commit and release (`publishNumber`). Then `latest`, if it still points at an
+//         older release. The workflow runs it once for each tag, so its report can tell them apart.
 //
 // Needs git for `plan`, Docker with compose for `repository`, and crane, signed in to the
 // registry, for `plan` and `push`. Exits 1, saying why, on anything it can't do; deciding to
@@ -170,9 +170,13 @@ const composeRepository = () => {
   }
 };
 
-/** crane's answer, or `undefined` when the registry says what it's asked for doesn't exist. */
-const crane = (args, missing) => {
+/**
+ * crane's answer, or `undefined` when the registry says what it's asked for doesn't exist (`missing`
+ * matches its error). `input` goes to it on stdin.
+ */
+const crane = (args, { missing, input } = {}) => {
   const result = spawnSync("crane", args, {
+    input,
     encoding: "utf8",
     timeout: 300_000,
     killSignal: "SIGKILL",
@@ -187,7 +191,7 @@ const crane = (args, missing) => {
 /** The release ids `repository` holds and the one `latest` points at, read from its labels. */
 const holdings = (repository) => {
   // A repository nothing was tagged in yet doesn't exist; anything else, such as a refusal, stops.
-  const tags = crane(["ls", repository], /NAME_UNKNOWN/)?.split("\n") ?? [];
+  const tags = crane(["ls", repository], { missing: /NAME_UNKNOWN/ })?.split("\n") ?? [];
   const published = tags.map(idOf).filter((id) => id !== undefined);
   if (!tags.includes("latest")) return { published, latest: undefined };
   // The config carries the image's environment, the receiver key among it: never print it.
@@ -198,35 +202,119 @@ const holdings = (repository) => {
   return { published, latest };
 };
 
-/** The config of the one image in a Docker archive, as `docker load` reads it. */
-const archivedConfig = (tarball) => {
-  const entries = run("tar", ["--list", "--file", tarball]).split("\n");
-  const read = (name) => {
-    const entry = entries.find((candidate) => candidate === name || candidate === `./${name}`);
-    if (entry === undefined) throw new Error(`${tarball} has no ${name}.`);
-    return JSON.parse(run("tar", ["--extract", "--to-stdout", "--file", tarball, entry]));
-  };
-  const manifest = read("manifest.json");
-  if (!Array.isArray(manifest) || manifest.length !== 1)
-    throw new Error(`${tarball} should hold one image.`);
-  return read(manifest[0].Config);
+/**
+ * The receiver a release's image is published with, from this process's environment, as
+ * scripts/build-server-image.mjs reads and refuses it when it builds an image with one: the key,
+ * one word, and the address, an http or https URL with no credentials, query or fragment, or none
+ * for PostHog's US cloud. Refused without echoing either.
+ */
+const receiverOf = (env) => {
+  const key = env.PATCHY_RECEIVER_KEY ?? "";
+  const host = env.PATCHY_RECEIVER_HOST ?? "";
+  if (key === "")
+    throw new Error(
+      "PATCHY_RECEIVER_KEY is unset, so this release's image would send Patchy no heartbeat, requests or feedback, and nothing is published. Set it to the project key of Patchy's PostHog, and PATCHY_RECEIVER_HOST to its address if that isn't https://us.i.posthog.com."
+    );
+  if (!/^\S+$/.test(key)) throw new Error("PATCHY_RECEIVER_KEY must be one word, with no spaces.");
+  if (host === "") return { key, host, origin: "https://us.i.posthog.com" };
+  if (!URL.canParse(host) || !["http:", "https:"].includes(new URL(host).protocol))
+    throw new Error("PATCHY_RECEIVER_HOST must be an http or https URL.");
+  const url = new URL(host);
+  if (url.username !== "" || url.password !== "")
+    throw new Error("PATCHY_RECEIVER_HOST must carry no credentials.");
+  if (/[?#]/.test(host)) throw new Error("PATCHY_RECEIVER_HOST must carry no query or fragment.");
+  return { key, host, origin: url.origin };
 };
 
-/** Refuses an image that isn't the planned commit's release, or that would send Patchy nothing. */
-const requirePublishable = (tarball, { commit, release }) => {
-  const config = archivedConfig(tarball).config ?? {};
-  const labels = config.Labels ?? {};
+/**
+ * The receiver's entries in an image's environment, named and formed as
+ * scripts/build-server-image.mjs writes them after its own: the key, then the address only when
+ * one is set.
+ */
+const receiverEntries = ({ key, host }) => [
+  `PATCHY_RECEIVER_KEY=${key}`,
+  ...(host === "" ? [] : [`PATCHY_RECEIVER_HOST=${host}`])
+];
+
+/** An image as the registry holds it, read with crane by its digest: its config and manifest. */
+const held = (reference) => ({
+  config: JSON.parse(crane(["config", reference])),
+  manifest: JSON.parse(crane(["manifest", reference]))
+});
+
+/**
+ * Publishes `tarball` as `release`'s number. Nothing is tagged until the image is final and has
+ * been read back with crane, the tool that pushes it:
+ *
+ * 1. The archive is pushed by digest, untagged.
+ * 2. Read back, it must carry neither receiver entry: it was built without one.
+ * 3. Its config, with the receiver's entries after the rest, is pushed as a new image, untagged:
+ *    the final image, which is exactly the archive but for those entries.
+ * 4. Read back, the final image must be labelled with the planned commit and release, carry the
+ *    archive's environment and exactly those entries, and have the archive's layers.
+ * 5. The number is tagged from the final image's digest.
+ *
+ * A refusal at 2 or 4 leaves the images it pushed untagged, and writes no tag.
+ */
+const publishNumber = ({ repository, commit, release, tarball, receiver }) => {
+  const built = crane(["digest", "--tarball", tarball]);
+  crane(["push", tarball, `${repository}@${built}`]);
+  const archived = held(`${repository}@${built}`);
+  const env = archived.config.config?.Env ?? [];
+  if (env.some((entry) => /^PATCHY_RECEIVER_(KEY|HOST)=/.test(entry)))
+    throw new Error(
+      `The built image, ${repository}@${built}, already carries a receiver key or address, so no tag is written: publishing adds Patchy's receiver to an image built without one.`
+    );
+
+  // Only the environment changes, in place, so every other field keeps its value and its order.
+  const keyed = {
+    ...archived.config,
+    config: { ...archived.config.config, Env: [...env, ...receiverEntries(receiver)] }
+  };
+  // The config goes in on stdin, so the key is never on a command line.
+  const final = /@(sha256:[0-9a-f]{64})$/.exec(
+    crane(["edit", "config", `${repository}@${built}`], { input: JSON.stringify(keyed) })
+  )?.[1];
+  if (final === undefined) throw new Error("crane edit config named no digest for the image.");
+
+  const published = held(`${repository}@${final}`);
+  const at = `The image pushed as ${repository}@${final}`;
+  const labels = published.config.config?.Labels ?? {};
   const revision = labels["org.opencontainers.image.revision"];
   const version = labels["org.opencontainers.image.version"];
   if (revision !== commit)
-    throw new Error(`The image is labelled with commit ${revision}, not ${commit}.`);
-  if (version !== named(release))
-    throw new Error(`The image is labelled as release ${version}, not ${named(release)}.`);
-  // Only whether it is set: the value never leaves this function.
-  if (!(config.Env ?? []).some((entry) => /^PATCHY_RECEIVER_KEY=\S/.test(entry)))
     throw new Error(
-      "The image carries no PATCHY_RECEIVER_KEY, so it would send Patchy no heartbeat, requests or feedback: build it with PATCHY_RECEIVER_KEY set."
+      `${at} is labelled with commit ${revision}, not ${commit}, so no tag is written.`
     );
+  if (version !== release)
+    throw new Error(
+      `${at} is labelled as release ${version}, not ${release}, so no tag is written.`
+    );
+  // Compared whole and never printed: the entries carry the key.
+  if (
+    JSON.stringify(published.config.config?.Env) !==
+    JSON.stringify([...env, ...receiverEntries(receiver)])
+  )
+    throw new Error(
+      `${at} doesn't carry exactly the built image's environment and the receiver this run added, so no tag is written.`
+    );
+  // By value: crane writes the final manifest's fields in an order of its own.
+  const layers = ({ config, manifest }) =>
+    JSON.stringify([
+      config.rootfs?.diff_ids,
+      manifest.layers?.map(({ digest, size, mediaType }) => [digest, size, mediaType])
+    ]);
+  if (layers(published) !== layers(archived))
+    throw new Error(
+      `${at} doesn't have the layers of the built image, ${repository}@${built}, so no tag is written.`
+    );
+
+  crane(["tag", `${repository}@${final}`, release]);
+  const tagged = crane(["digest", `${repository}:${release}`]);
+  if (tagged !== final) throw new Error(`${release} holds ${tagged}, not this image's ${final}.`);
+  say(
+    `Published ${release} as ${repository}@${final}: the built image, ${built}, with the receiver key added, sending to ${receiver.origin}.`
+  );
 };
 
 // --- The commands ------------------------------------------------------------------------------
@@ -241,27 +329,20 @@ const plan = ({ repository, commit, trigger, source, json }) => {
 
 const push = ({ repository, commit, release, tags, image }) => {
   const id = idOf(release);
-  requirePublishable(image, { commit, release: id });
   const due = tags.split(",");
   if (!due.every((tag) => tag === release || tag === "latest"))
     throw new Error(
       `--tags names ${tags}; a run for ${release} writes only ${release} and latest.`
     );
+  // Before anything is read or written: the number is never published without the receiver.
+  const receiver = due.includes(release) ? receiverOf(process.env) : undefined;
   // Publishes run one at a time (the workflow's concurrency group), so what the registry holds
   // now is what this run writes against.
   const now = holdings(repository);
   if (due.includes(release)) {
     if (now.published.includes(id))
       say(`${release} is already published, so this run leaves it as it is.`);
-    else {
-      const digest = crane(["digest", "--tarball", image]);
-      crane(["push", image, `${repository}@${digest}`]);
-      crane(["tag", `${repository}@${digest}`, release]);
-      const tagged = crane(["digest", `${repository}:${release}`]);
-      if (tagged !== digest)
-        throw new Error(`${release} holds ${tagged}, not this image's ${digest}.`);
-      say(`Published ${release} as ${repository}@${digest}.`);
-    }
+    else publishNumber({ repository, commit, release, tarball: image, receiver });
   }
   if (due.includes("latest")) {
     const newer = Math.max(now.latest ?? 0, ...now.published);
