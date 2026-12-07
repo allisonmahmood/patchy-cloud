@@ -280,6 +280,9 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
   const apiRateLimit = yield* Config.option(
     Config.Int("PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE")
   );
+  // The desktop client, when the runner was started with one: a throwaway client document lets the
+  // desktop app's browser sign-in run against this instance.
+  const desktopClient = yield* Config.option(Config.String("PATCHY_DESKTOP_CLIENT_ID"));
   // Dev personas need no Clerk keys; only a `--clerk` instance reads them.
   const personas = signInOf(plan) === "personas";
   const devEnvFile = yield* developerEnvFile(inherited.HOME);
@@ -340,10 +343,11 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
 
   // The server: Bun running its TypeScript directly, as production runs it,
   // so the pid we record is the one signals reach. Its env is closed: the
-  // plan, what a process needs to run at all, and the sign-in settings (the
-  // personas secret, or Clerk's from the developer's `dev.env`), so
-  // nothing exported in the agent's shell (another DATABASE_URL, a storage
-  // driver, an API token) leaks in.
+  // plan, what a process needs to run at all, the sign-in settings (the
+  // personas secret, or Clerk's from the developer's `dev.env`), and the
+  // runner's own API budget and desktop client when it was started with them,
+  // so nothing else exported in the agent's shell (another DATABASE_URL, a
+  // storage driver, an API token) leaks in.
   yield* say(
     personas
       ? "sign-in: dev personas (no Clerk)"
@@ -377,6 +381,9 @@ export const supervise = Effect.fn("supervise")(function* (plan: Plan) {
             : { PATCHY_DEV_MODELS_GATEWAY: encodeGateway(models.gateway) }),
           ...(Option.isSome(apiRateLimit)
             ? { PATCHY_PROTECTED_API_RATE_LIMIT_PER_MINUTE: String(apiRateLimit.value) }
+            : {}),
+          ...(Option.isSome(desktopClient)
+            ? { PATCHY_DESKTOP_CLIENT_ID: desktopClient.value }
             : {}),
           // Bun's outbound request limit raised past its 256, which production leaves alone: the
           // local executor's invokes and callbacks share this one process with the server's own.

@@ -2,6 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -16,6 +17,7 @@ import * as DevPersonas from "./DevPersonas.js";
 import * as MachineTokens from "./MachineTokens.js";
 import * as RequireSession from "./RequireSession.js";
 import { DEV_SEED } from "./seed.js";
+import * as Session from "./Session.js";
 import { NodeCryptography } from "@patchy/core";
 
 const base = "http://brightline.localhost:20480";
@@ -217,6 +219,58 @@ it.layer(services)("dev personas", (it) => {
       const body = yield* Effect.promise(() => picker.text());
       assert.include(body, DEV_SEED.companyName);
       assert.include(body, `as=${encodeURIComponent(DEV_SEED.email)}&amp;return=%2F"`);
+    })
+  );
+
+  it.effect("a browser sign-in signs its person in once, within its minute, landing Home", () =>
+    Effect.gen(function* () {
+      const { browserSignIn } = yield* Session.Session;
+      assert.isDefined(browserSignIn);
+      const app = yield* HttpRouter.toHttpEffect(routes).pipe(
+        Effect.provide([settings, NodeCryptography.layer])
+      );
+      const open = (address: string, cookie?: string) =>
+        app.pipe(
+          Effect.provideService(
+            HttpServerRequest.HttpServerRequest,
+            HttpServerRequest.fromWeb(
+              new Request(address, cookie === undefined ? {} : { headers: { cookie } })
+            )
+          ),
+          Effect.map(HttpServerResponse.toWeb)
+        );
+      const address = yield* browserSignIn!(DEV_SEED.clerkUserId);
+      assert.isTrue(address.startsWith(`${base}/dev/browser-sign-in?ticket=`));
+      const landed = yield* open(address);
+      assert.strictEqual(landed.status, 303);
+      assert.strictEqual(landed.headers.get("location"), "/");
+      assert.strictEqual(landed.headers.get("referrer-policy"), "no-referrer");
+      const cookie = landed.headers
+        .getSetCookie()
+        .find((set) => set.startsWith(`${DevPersonas.COOKIE}=`))!
+        .split(";")[0]!;
+      const page = yield* open(`${base}/private`, cookie);
+      const viewer = (yield* Effect.promise(() => page.json())) as { user: { email: string } };
+      assert.strictEqual(viewer.user.email, DEV_SEED.email);
+
+      // Used (within its minute), run out, made for nobody here, or a cookie passed off as one:
+      // nobody signs in. A case is named by its label, never by its address, which is a credential.
+      const late = yield* browserSignIn!(DEV_SEED.clerkUserId);
+      assert.strictEqual((yield* open(address)).status, 410, "used");
+      yield* TestClock.adjust("61 seconds");
+      for (const [label, refused] of [
+        ["used, after its minute", address],
+        ["run out", late],
+        ["for nobody here", yield* browserSignIn!("user_nobody")],
+        [
+          "a cookie",
+          `${base}/dev/browser-sign-in?ticket=${encodeURIComponent(cookie.split("=")[1]!)}`
+        ]
+      ] as const) {
+        const page = yield* open(refused);
+        assert.strictEqual(page.status, 410, label);
+        assert.deepStrictEqual(page.headers.getSetCookie(), []);
+      }
     })
   );
 });

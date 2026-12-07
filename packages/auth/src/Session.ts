@@ -15,7 +15,13 @@ import * as SchemaGetter from "effect/SchemaGetter";
 import { Cryptography } from "@patchy/core";
 
 export class SessionError extends Schema.TaggedError<SessionError>()("SessionError", {
-  operation: Schema.Literals(["configuration", "authenticate", "recheck", "revoke"]),
+  operation: Schema.Literals([
+    "configuration",
+    "authenticate",
+    "recheck",
+    "revoke",
+    "browser-sign-in"
+  ]),
   setting: Schema.optional(Schema.String),
   cause: Schema.optional(Schema.Defect())
 }) {
@@ -185,6 +191,9 @@ export const config = Config.all({
   authorizedParty: Config.option(Config.schema(Origin, "CLERK_AUTHORIZED_PARTIES"))
 });
 
+/** How long a browser sign-in's address works: long enough to open it, and it works once. */
+export const BROWSER_SIGN_IN_SECONDS = 60;
+
 /** Backend transport override for offline tests; browser input never selects this URL. */
 export const backendApiUrl = Context.Reference<string>("@patchy/auth/Session/backendApiUrl", {
   defaultValue: () => "https://api.clerk.com"
@@ -208,6 +217,13 @@ export class Session extends Context.Service<
     }) => Effect.Effect<boolean, SessionError>;
     readonly revoke: (sid: string) => Effect.Effect<void, SessionError>;
     readonly signOutCookies: () => ReadonlyArray<string>;
+    /**
+     * A browser sign-in: an address that signs whichever browser opens it in as the person whose
+     * session subject is `sub`, then lands on Home. It works once, for
+     * `BROWSER_SIGN_IN_SECONDS`, and is a credential: never log it. Absent where the sign-in
+     * behind this instance doesn't offer one.
+     */
+    readonly browserSignIn?: (sub: string) => Effect.Effect<string, SessionError>;
   }
 >()("@patchy/auth/Session") {}
 
@@ -457,6 +473,21 @@ export const make = Effect.gen(function* () {
       catch: (cause) => new SessionError({ operation: "revoke", cause })
     });
   });
+
+  // A Clerk sign-in token, which Clerk accepts once; its sign-in page returns to Home.
+  const browserSignIn = Effect.fn("Session.browserSignIn")(function* (sub: string) {
+    const token = yield* Effect.tryPromise({
+      try: () =>
+        client.signInTokens.createSignInToken({
+          userId: sub,
+          expiresInSeconds: BROWSER_SIGN_IN_SECONDS
+        }),
+      catch: (cause) => new SessionError({ operation: "browser-sign-in", cause })
+    });
+    const target = new URL(token.url);
+    target.searchParams.set("redirect_url", publicUrl.href);
+    return target.href;
+  });
   // Account Portal has a different hostname in development and on a custom Clerk domain.
   const portalHost = frontendApiHost.endsWith(".clerk.accounts.dev")
     ? frontendApiHost.replace(/\.clerk\.accounts\.dev$/, ".accounts.dev")
@@ -478,7 +509,8 @@ export const make = Effect.gen(function* () {
     authenticate,
     isActive,
     revoke,
-    signOutCookies: () => clearedCookies
+    signOutCookies: () => clearedCookies,
+    browserSignIn
   });
 });
 

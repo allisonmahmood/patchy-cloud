@@ -40,8 +40,16 @@ _Avoid_: header validation
 The browser's sign-in held by Clerk and kept fresh while a person reads a first-party page or company patch. A session can exist before a company is chosen or after deactivation, so signing out remains available even when company access is refused. Tier 2 viewer callbacks trust the admission JWT until its expiry, then share one backend session check for the rest of the invocation. Database membership, role and deactivation are still checked on every callback.
 _Avoid_: token (a machine's credential, not a browser's), cookie (how, not what)
 
+**Browser sign-in**:
+A one-use address, good for a minute, that signs whichever browser opens it in as one person and lands on Home: a Clerk sign-in token on Clerk, a ticket at `/dev/browser-sign-in` with dev personas, which a restart forgets. The session offers it where its sign-in can. The demo link takes one per visit, and the desktop client's code exchange hands one to its window. It is a credential, never logged.
+_Avoid_: magic link (Clerk's emailed link), hand-off token, session transfer
+
+**Desktop client**:
+The one first-party client an instance may name, the desktop app, by its client document's URL in `PATCHY_DESKTOP_CLIENT_ID`. It connects like any client; its consent page also says its own window will be signed in, and its code exchange alone hands that window a browser sign-in. The authorization server metadata names it while the instance offers that.
+_Avoid_: trusted client (Patchy trusts no list), first-party app on its own
+
 **Demo link**:
-The address `/signin/<secret>` that signs whoever opens it in as one configured account until its end date, minting a one-use Clerk sign-in token per visit. Only the secret's digest is configured; any other secret is an unknown address. It is for reviewers nobody can invite by email, and every open is reported.
+The address `/signin/<secret>` that signs whoever opens it in as one configured account until its end date, taking a browser sign-in per visit. Only the secret's digest is configured; any other secret is an unknown address. It is for reviewers nobody can invite by email, and every open is reported.
 _Avoid_: magic link (Clerk's emailed link), guest access (a patch's guests), backdoor
 
 **Beta link**:
