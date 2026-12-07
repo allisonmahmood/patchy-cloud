@@ -2,7 +2,8 @@
 // a generated Postgres password set. CI's `self-hosted` job runs this after building the image with
 // `--target self-hosted`; it needs Docker with compose. It checks that:
 //
-// 1. `/healthz/deep` answers `ok` with the build revision the image carries.
+// 1. `/healthz/deep` answers `ok` with the build revision the image carries, and `/api/release`
+//    reports the release its version label names, as publishing it requires.
 // 2. The credential key and session secret are made private on the data volume, and a stop and
 //    start keeps both.
 // 3. Under a container memory limit, the start-up line reports worker limits that follow it, and
@@ -104,13 +105,10 @@ const logs = (project, files = []) => {
     return String(error);
   }
 };
-const revision = docker([
-  "image",
-  "inspect",
-  "--format",
-  '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
-  values.image
-]);
+const label = (name) =>
+  docker(["image", "inspect", "--format", `{{ index .Config.Labels "${name}" }}`, values.image]);
+const revision = label("org.opencontainers.image.revision");
+const release = label("org.opencontainers.image.version");
 
 /** Waits for `/healthz/deep` to answer 200, failing early if the server's container exits. */
 const healthy = async (project, files = []) => {
@@ -150,6 +148,12 @@ const fresh = async () => {
       `/healthz/deep answered ${JSON.stringify(first.body)}, not revision ${revision}`
     );
   say(`/healthz/deep answered ok with revision ${revision} ${first.ms} ms after compose up`);
+  const reported = await fetch(`http://127.0.0.1:${ports[projects.current]}/api/release`, {
+    signal: AbortSignal.timeout(5_000)
+  }).then((response) => (response.ok ? response.json() : undefined));
+  if (reported?.release !== release)
+    throw new Error(`/api/release reports release ${reported?.release}, not ${release}`);
+  say(`/api/release reports release ${release}`);
 
   const kept = secrets();
   if (!/^600 credential-keys\n600 session-secret\n/.test(kept))

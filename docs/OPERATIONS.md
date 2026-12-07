@@ -2872,13 +2872,16 @@ request matches only its company's own, and every status is the instance's own, 
 `node scripts/build-server-image.mjs --target self-hosted --tag patchy-self-hosted:local`
 builds it by the same recipe as Patchy Cloud's, then `docker load --input` the tar it
 writes. Its command is `bun dist/selfhost.js`, it carries its build revision as
-`PATCHY_DEPLOYMENT_REVISION`, and it never holds [the display font](#the-display-font),
-whose file this repository doesn't carry: its titles are Geist. It sets no
+`PATCHY_DEPLOYMENT_REVISION`, its `org.opencontainers.image.version` label names its
+release, the `patchy` package's version that `/api/release` reports, and it never
+holds [the display font](#the-display-font), whose file this repository doesn't
+carry: its titles are Geist. It sets no
 `PATCHY_STORAGE_DIR`, so patch files follow the data directory. The default target,
 `hosted`, builds Patchy Cloud's image exactly as before. CI's `self-hosted` job, in
 `server-image.yml`, builds the self-hosted image and runs
 `scripts/self-hosted-smoke.mjs`: the compose file on new volumes with only a
-generated password, `/healthz/deep` answering `ok` with the revision, a stop and
+generated password, `/healthz/deep` answering `ok` with the revision and `/api/release`
+reporting the release the label names, a stop and
 start keeping both secrets, the start-up line under a 1 GiB memory limit reporting
 worker limits that follow it with a `PATCHY_LIMITS_JSON` entry over them, and the
 server exiting against Postgres 16 with the message naming the minimum. Then it runs

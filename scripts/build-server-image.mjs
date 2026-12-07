@@ -39,7 +39,8 @@ Run pnpm install --frozen-lockfile first. Builds all server source dependencies.
 Exports a Docker-loadable image tar and FILE.json without a daemon or registry push.
 The default output is .local/server-image.tar; --stage only assembles the runtime.
 SOURCE_DATE_EPOCH and REVISION default to the current git commit's time and hash.
-VERSION defaults to the server package version. No credentials enter the image.
+VERSION defaults to the server package version, and for a self-hosted image to its release,
+the patchy package version that /api/release reports. No credentials enter the image.
 The display font goes in only when packages/core/fonts holds it with the digest
 packages/core/fonts/display-font.json pins, as a production deploy puts it there.
 The server runs on the Bun the root package.json pins ("bun": "runtime:<version>").
@@ -105,6 +106,10 @@ const rootPackage = JSON.parse(await readFile(path.join(root, "package.json"), "
 const serverPackage = JSON.parse(
   await readFile(path.join(root, "apps/server/package.json"), "utf8")
 );
+// A release is the patchy package's version, which `/api/release` reports (ADR-0011).
+const patchyPackage = JSON.parse(
+  await readFile(path.join(root, "packages/patchy/package.json"), "utf8")
+);
 const pnpmVersion = rootPackage.packageManager.slice("pnpm@".length);
 if (capture("pnpm", ["--version"]) !== pnpmVersion) {
   throw new Error(`Use pnpm ${pnpmVersion}, as pinned in packageManager.`);
@@ -135,7 +140,9 @@ const metadata = {
   platform: "linux/amd64",
   sourceDateEpoch: epoch,
   revision,
-  version: process.env.VERSION ?? serverPackage.version,
+  // A self-hosted image is labelled with its release, which publishing tags it with
+  // (docs/OPERATIONS.md › Publishing the image).
+  version: process.env.VERSION ?? (selfHosted ? patchyPackage.version : serverPackage.version),
   node: process.version,
   pnpm: pnpmVersion,
   bun,
