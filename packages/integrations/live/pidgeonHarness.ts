@@ -47,8 +47,13 @@ export const RUN = `lv${(process.env.PIDGEON_TEST_RUN_ID ?? randomBytes(3).toStr
   .toLowerCase()
   .replace(/[^a-z0-9]/g, "")
   .slice(0, 16)}`;
-/** Every inbox the tier makes is named `patchy-<run>-…`. */
+/**
+ * Every inbox the tier makes is named `patchy-<run>-…`, which Pidgeon keeps as the local part of
+ * its address on whatever domain it gives test inboxes.
+ */
 const PREFIX = `patchy-${RUN}-`;
+/** Any run's tag at the start of a local part: what marks an inbox as the tier's own. */
+const TAGGED = /^patchy-lv[a-z0-9]+-/;
 
 /** One request as the harness saw it, for counting calls. */
 export interface Sent {
@@ -174,19 +179,26 @@ const Inbox = Schema.Struct({
   created_at: Schema.String
 });
 const decodeInbox = Schema.decodeUnknownOption(Inbox);
+/** The address before its `@`, lowercased, on any domain; empty, so never run-tagged, without one. */
+const localPart = (address: string) =>
+  address.slice(0, Math.max(0, address.lastIndexOf("@"))).toLowerCase();
+const domain = (address: string) => address.slice(address.lastIndexOf("@") + 1);
 const Inboxes = Schema.Struct({
   data: Schema.Array(Schema.Unknown),
   next_cursor: Schema.NullOr(Schema.String)
 });
 const decodeInboxes = Schema.decodeUnknownOption(Inboxes);
 
-/** Every inbox the account has, as far as the harness reads one; never printed. */
-const inboxes = Effect.gen(function* () {
+/**
+ * Every inbox `token` reaches, all the account's for the admin key, as far as the harness reads
+ * one; never printed.
+ */
+const inboxes = Effect.fn("live.inboxes")(function* (token: Redacted.Redacted<string>) {
   const found: Array<typeof Inbox.Type> = [];
   let cursor: string | null = null;
   do {
     const page = decodeInboxes(
-      (yield* call(admin(), {
+      (yield* call(token, {
         method: "GET",
         path: "/email/inboxes",
         query: { limit: 100, ...(cursor === null ? {} : { cursor }) }
@@ -202,26 +214,55 @@ const inboxes = Effect.gen(function* () {
   return found;
 });
 
-/** A refusal by its name, and the status Pidgeon answered, never Pidgeon's words or a key. */
+/**
+ * A refusal by its name, and the status Pidgeon answered, never Pidgeon's words or a key. The one
+ * refusal it reads further is the account's daily limit on new inboxes, which every run shares.
+ */
 const named = (error: Source.CallError) =>
   error._tag === "PidgeonUnavailable" && error.upstreamStatus !== undefined
     ? `${error._tag} ${error.upstreamStatus}`
-    : error._tag;
+    : error._tag === "PidgeonForbidden" && /today|daily|a day/i.test(error.details.message)
+      ? `${error._tag}: the account's daily limit on new inboxes`
+      : error._tag;
 
 /**
- * Makes one of the run's own inboxes, `patchy-<run>-<name>@pidgeon.email`, with the admin key,
- * recording its id. An answer lost on the way back is found again by its name, so names are
- * fixed. Every live file shares the run's tag, as CI gives all of them one, and Pidgeon never
- * gives a deleted address out again, so each file's names carry the file: `connect-desk`,
- * `ops-desk`.
+ * Whether the Send and Read keys reach the inboxes the admin key makes, checked once a file, on its
+ * first: a connection finds its inbox among those its key reaches, and a key carried over when
+ * Pidgeon became Zurchin may reach only the inboxes it reached then.
+ */
+let reachChecked = false;
+const requireReach = Effect.fn("live.requireReach")(function* (inboxId: string) {
+  if (reachChecked) return;
+  reachChecked = true;
+  const keys = [
+    ["PIDGEON_TEST_SEND_KEY", SEND_KEY],
+    ["PIDGEON_TEST_READ_KEY", READ_KEY]
+  ] as const;
+  for (const [variable, key] of keys) {
+    if (key === undefined) continue;
+    if (!(yield* inboxes(Redacted.make(key))).some((item) => item.id === inboxId))
+      return yield* Effect.die(
+        new Error(
+          `${variable} doesn't reach the inboxes the admin key makes, so no connection finds them. Make it again in Pidgeon's dashboard, reaching the whole account.`
+        )
+      );
+  }
+});
+
+/**
+ * Makes one of the run's own inboxes, `patchy-<run>-<name>` at the domain Pidgeon gives it, with
+ * the admin key, recording its id; tests use the address Pidgeon answered, never one they build.
+ * An answer lost on the way back is found again by its local part, so names are fixed. Every live
+ * file shares the run's tag, as CI gives all of them one, and Pidgeon never gives a deleted address
+ * out again, so each file's names carry the file: `connect-desk`, `ops-desk`.
  */
 export const inbox = Effect.fn("live.inbox")(function* (name: string, displayName?: string) {
-  const address = `${PREFIX}${name}@pidgeon.email`;
+  const local = `${PREFIX}${name}`;
   const made = yield* call(admin(), {
     method: "POST",
     path: "/email/inboxes",
     body: {
-      name: `${PREFIX}${name}`,
+      name: local,
       kind: "agent",
       ...(displayName === undefined ? {} : { display_name: displayName })
     }
@@ -233,16 +274,25 @@ export const inbox = Effect.fn("live.inbox")(function* (name: string, displayNam
   const answered = made._tag === "Success" ? made.success : Option.none<typeof Inbox.Type>();
   const found = Option.isSome(answered)
     ? answered.value
-    : (yield* inboxes).find((item) => item.address === address);
-  if (found === undefined || found.address !== address)
+    : (yield* inboxes(admin())).find((item) => localPart(item.address) === local);
+  // Recorded before it's checked, so the sweep deletes it even when the test can't use it.
+  if (found !== undefined) created.add(found.id);
+  if (found === undefined || localPart(found.address) !== local)
     return yield* Effect.die(
       new Error(
         `Pidgeon didn't make the run's inbox ${name}: ${made._tag === "Failure" ? `it answered ${made.failure}` : "its answer wasn't an inbox of that name"}.`
       )
     );
-  created.add(found.id);
+  yield* requireReach(found.id);
   return found;
 });
+
+/**
+ * An address no inbox has, on the domain of one the run made: `patchy-<run>-<name>`, a name the
+ * run never makes.
+ */
+export const nowhere = (name: string, beside: { readonly address: string }) =>
+  `${PREFIX}${name}@${domain(beside.address)}`;
 
 /**
  * Delivers test mail from outside to one of the run's own inboxes, as Pidgeon's test mode lets a
@@ -300,10 +350,12 @@ export interface Swept {
 
 /**
  * Deletes inboxes the live tier left: this run's, by the ids it recorded and its tag, and, when
- * `stale`, run-tagged ones older than any run can still be using, three run limits. It only ever
- * deletes an inbox named `patchy-lv…-` on pidgeon.email: never the account's own inbox, nor any
- * other. A deletion that fails doesn't stop the rest; it's counted, and `left` says how many of
- * the run's own are still there.
+ * `stale`, run-tagged ones older than any run can still be using, three run limits. Pidgeon moved
+ * new inboxes off pidgeon.email, so it reads the tag from the local part on any domain. It
+ * only ever deletes an inbox whose local part is run-tagged, `patchy-lv…-`, which nothing but this
+ * harness names: never the account's own inbox, nor any other, whatever its id or domain. A
+ * deletion that fails doesn't stop the rest; it's counted, and `left` says how many of the run's
+ * own are still there.
  */
 export const sweep = (stale: boolean) =>
   Effect.gen(function* () {
@@ -311,16 +363,13 @@ export const sweep = (stale: boolean) =>
     let deleted = 0;
     let failed = 0;
     let left = 0;
-    for (const found of yield* inboxes) {
-      const local = found.address.endsWith("@pidgeon.email")
-        ? found.address.slice(0, -"@pidgeon.email".length)
-        : "";
+    for (const found of yield* inboxes(admin())) {
+      const local = localPart(found.address);
+      // The one guard on every deletion: not run-tagged, never touched.
+      if (!TAGGED.test(local)) continue;
       const ours = local.startsWith(PREFIX) || created.has(found.id);
-      const old =
-        stale &&
-        /^patchy-lv[a-z0-9]+-/.test(local) &&
-        Date.now() - Date.parse(found.created_at) > STALE_MS;
-      if (!(local.startsWith("patchy-lv") && (ours || old))) continue;
+      const old = stale && Date.now() - Date.parse(found.created_at) > STALE_MS;
+      if (!(ours || old)) continue;
       const gone = yield* source
         .call(
           admin(),
