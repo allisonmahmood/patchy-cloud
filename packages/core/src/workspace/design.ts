@@ -1,5 +1,5 @@
 export { readWorkspaceDesign, standardWorkspace } from "@patchy/api/workspace-design";
-export type { WorkspaceDesign } from "@patchy/api/workspace-design";
+export type { WorkspaceDesign, CatalogDesign } from "@patchy/api/workspace-design";
 
 /** Priority is never an allowlist: new destinations follow in maintained order. */
 export function workspaceOrder(

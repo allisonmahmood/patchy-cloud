@@ -9,7 +9,13 @@ const design = {
   navigation: "right",
   search: "main",
   settings: "header",
-  navigationOrder: ["tools", "home"]
+  navigationOrder: ["tools", "home"],
+  catalog: {
+    presentation: "grid",
+    priority: ["aaaaaaaaaaaa"],
+    sort: "updated",
+    direction: "ascending"
+  }
 };
 const envelope = {
   requestId: "959953a1-29fd-436c-a88b-8d4e1c7cbb44",

@@ -1,3 +1,4 @@
+import { catalog } from "./catalog.js";
 import { describe, expect, it } from "vitest";
 import * as Components from "../components.js";
 import * as CopyLine from "../copy-line.js";
@@ -90,6 +91,7 @@ const shownAt = {
   row: "Row",
   rows: "Row",
   table: "Table",
+  catalog: "Catalog",
   expandingTable: "Expanding table",
   groupedTable: "Grouped table",
   chipMenu: "Chip menu",
@@ -570,4 +572,29 @@ describe("the gallery", () => {
     );
     expect([...used].filter((name) => !drawn.has(name))).toEqual([]);
   });
+});
+
+it("arranges the same maintained cells and a later action in every catalog presentation", () => {
+  const columns = [
+    { label: "Patch" },
+    { label: "Owner" },
+    { label: "Access" },
+    { label: "Actions", hidden: true }
+  ];
+  const cells = [
+    "Revenue &lt;Q4&gt;",
+    "Ada",
+    "People at the company",
+    '<a href="/new-action">New maintained action</a>'
+  ];
+  for (const presentation of ["rows", "grid", "compact"] as const) {
+    const html = catalog({ label: 'Patches "today"', columns, rows: [cells], presentation });
+    expect(html).toContain('aria-label="Patches &quot;today&quot;"');
+    for (const cell of cells) expect(html).toContain(cell);
+    expect(html.match(/New maintained action/g)).toHaveLength(1);
+    if (presentation !== "rows") {
+      expect(html).toContain("<dt>Owner</dt><dd>Ada</dd>");
+      expect(html).toContain("<dt>Access</dt><dd>People at the company</dd>");
+    }
+  }
 });

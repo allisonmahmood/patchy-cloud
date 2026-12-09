@@ -22,7 +22,13 @@ const design = {
   navigation: "right" as const,
   search: "main" as const,
   settings: "header" as const,
-  navigationOrder: ["settings", "patches"]
+  navigationOrder: ["settings", "patches"],
+  catalog: {
+    presentation: "grid",
+    priority: ["aaaaaaaaaaaa"],
+    sort: "updated",
+    direction: "ascending"
+  }
 };
 const layer = Layer.mergeAll(WorkspaceApi.layer, HttpServer.layerServices).pipe(
   Layer.provideMerge(Authorization.layer),

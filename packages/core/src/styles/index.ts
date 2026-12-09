@@ -2,6 +2,7 @@ import { fontFaces } from "../fonts.js";
 import { appShell } from "./app-shell.js";
 import { base } from "./base.js";
 import { buttons } from "./buttons.js";
+import { catalog } from "./catalog.js";
 import { canvas } from "./canvas.js";
 import { changeBar } from "./change-bar.js";
 import { changelog } from "./changelog.js";
@@ -59,6 +60,7 @@ export const chunks = {
   rowsFlush,
   tables,
   tableCells,
+  catalog,
   wideTables,
   navigation,
   menus,
