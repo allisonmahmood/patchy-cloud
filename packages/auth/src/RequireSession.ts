@@ -23,6 +23,7 @@ export class Viewer extends Context.Service<
     readonly singleKeyShortcuts: boolean;
     /** Their pinned patches, for the sidebar; absent where no page is drawn, as under `withoutPins`. */
     readonly pins?: ReadonlyArray<PinnedPatch>;
+    readonly workspaceDev?: boolean;
     /** What their last form did, shown once on this page; see `Receipt`. */
     readonly receipt?: string | undefined;
     /** This page's local path, for a GET: the account menu's forms come back to it. */
@@ -37,6 +38,11 @@ export class Viewer extends Context.Service<
 export const Pins = Context.Reference<
   (viewer: Viewer["Service"]) => Effect.Effect<ReadonlyArray<PinnedPatch>, SqlError>
 >("@patchy/auth/RequireSession/Pins", { defaultValue: () => () => Effect.succeed([]) });
+
+/** Hosting opts app pages into the loopback-only workspace exercise surface. */
+export const WorkspaceDev = Context.Reference<boolean>("@patchy/auth/RequireSession/WorkspaceDev", {
+  defaultValue: () => false
+});
 
 export class SignedIn extends Context.Service<
   SignedIn,
@@ -264,7 +270,7 @@ const signedInPage = <E, R>(
     });
     const response = yield* Effect.provideService(app, Viewer, {
       ...viewer,
-      ...(sidebar ? { pins: yield* (yield* Pins)(viewer) } : {}),
+      ...(sidebar ? { pins: yield* (yield* Pins)(viewer), workspaceDev: yield* WorkspaceDev } : {}),
       receipt: receipt.text,
       page:
         request.method === "GET"

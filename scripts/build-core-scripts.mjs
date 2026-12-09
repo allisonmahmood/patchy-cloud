@@ -34,6 +34,11 @@ export const ${name.replace(/Script$/, "Digest")}: string = ${JSON.stringify(dig
 
 const outputs = [
   {
+    entry: "packages/core/src/workspace/main.ts",
+    file: "workspace-script.ts",
+    render: served("workspaceScript")
+  },
+  {
     entry: "packages/core/src/switcher/relay.ts",
     file: "relay-script.ts",
     render: inline("relayScript")

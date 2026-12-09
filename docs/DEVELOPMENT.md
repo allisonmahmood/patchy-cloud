@@ -229,6 +229,28 @@ its ledger disagrees with the record, and the migration error says to run
 duplicate id or a step's SQL error, stops the start: `pnpm dev` prints which
 step failed and why, and `dev.log` keeps it.
 
+### Arranging the real workspace
+
+On a dev-persona instance, signed-in app pages have **Arrange workspace · Dev**
+in a reserved footer outside the movable navigation. Choose left/right/top
+navigation, search in navigation or main, Settings in navigation or header,
+and reorder destinations with the up/down buttons. These are real company
+pages and actions. **Restore standard** clears the browser's local arrangement.
+
+The arrangement follows ordinary page navigation in that browser and is scoped
+to the signed-in person and company. Another persona starts with its own layout.
+An unreadable design uses standard. Browser storage being unavailable limits a
+change to the current page; recovery still works. These controls and their
+script are absent outside dev personas. Account storage and agent proposals
+are a later slice.
+
+For a shell change, exercise standard, right navigation with detached
+search/Settings, and top navigation; repeat at 390px and by keyboard. Keep a
+search selection or an open Settings destination focused while moving, retain
+an unfinished page form, then navigate, search, pin/unpin, open the account
+menu and restore. `test/browser-tier1/workspace.spec.ts` keeps representative
+designs and an update case using a new destination with a real existing route.
+
 ### Signing in and the CLI
 
 People sign in as **dev personas**: `/dev/sign-in` lists everyone, and

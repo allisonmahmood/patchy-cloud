@@ -188,6 +188,7 @@ it.layer(
       assert.strictEqual(script.headers["content-type"], "text/javascript");
       assert.isUndefined(script.headers["set-cookie"]);
       assert.strictEqual(yield* script.text, uiScript);
+      assert.strictEqual((yield* send(HttpClientRequest.get("/assets/workspace.js"))).status, 404);
       // A production server has no personas, so it has no gallery either: its paths are the 404.
       for (const page of galleryPages) {
         const path = page === "" ? galleryPath : `${galleryPath}/${page}`;

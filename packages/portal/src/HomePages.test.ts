@@ -73,7 +73,7 @@ it.layer(socket)("Home and the guide on a socket", (it) => {
       // Home is still Home, inert behind the dialog, which nothing closes but Later.
       assert.strictEqual(heading(html), "Home");
       assert.include(text(html), "No patches yet");
-      assert.include(html, '<div class="app" inert>');
+      assert.match(html, /<div class="app"[^>]*\binert(?:\s|>)/);
       assert.include(
         html,
         '<section class="dialog dialog-md" id="final-step" role="dialog" aria-modal="true" aria-labelledby="final-step-title" data-dialog>'
@@ -124,7 +124,7 @@ it.layer(socket)("Home and the guide on a socket", (it) => {
       // Someone with a live machine token sees Home alone, without the way to connect.
       const member = yield* (yield* request("/", workspace.member)).text;
       assert.isFalse(finalStep(member));
-      assert.notInclude(member, '<div class="app" inert>');
+      assert.notMatch(member, /<div class="app"[^>]*\binert(?:\s|>)/);
       assert.notInclude(text(member), connectLine);
     })
   );
@@ -208,7 +208,7 @@ it.layer(socket)("Home and the guide on a socket", (it) => {
       const html = yield* connected.text;
       assert.strictEqual(heading(html), "Home");
       assert.include(html, "<title>New patch – Home – Northwind</title>");
-      assert.include(html, '<div class="app" inert>');
+      assert.match(html, /<div class="app"[^>]*\binert(?:\s|>)/);
       assert.include(html, 'id="new-patch" role="dialog"');
       // Close and Escape lead back to Home.
       assert.include(html, 'data-dialog data-close="/"');
