@@ -17,6 +17,7 @@ export {
   withoutAppAssets
 } from "./html.js";
 export type { AppShell, PinnedPatch } from "./html.js";
+export { workspaceScript } from "./generated/workspace-script.js";
 export {
   ago,
   dateLabel,

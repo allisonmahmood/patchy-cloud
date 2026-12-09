@@ -12,6 +12,7 @@ import {
 import { icon } from "./ui/icons.js";
 import { changesSince, latestRelease } from "./whatsNew.js";
 import { entriesSince, permalink } from "./whatsNewLinks.js";
+import { standardWorkspace, type WorkspaceDesign } from "./workspace/design.js";
 
 describe("htmlPage app body", () => {
   const viewer = {
@@ -20,11 +21,97 @@ describe("htmlPage app body", () => {
     whatsNewSeen: latestRelease,
     singleKeyShortcuts: true
   };
+  it("moves Settings and search out of navigation while keeping their real destinations and search route", () => {
+    const app = {
+      viewer,
+      section: "people",
+      query: "Sam",
+      design: {
+        version: 1,
+        navigation: "right",
+        search: "main",
+        settings: "header",
+        navigationOrder: ["patches"]
+      }
+    } as const;
+    const html = htmlPage({ title: "People", app, body: "<h1>People</h1>" });
+    const body = html.slice(html.indexOf("<body>"));
+    expect(body).toContain('data-navigation="right"');
+    const side = body.slice(body.indexOf("<aside"), body.indexOf("</aside>"));
+    expect(side).not.toContain('role="search"');
+    expect(side).not.toContain('href="/settings/people"');
+    expect(side.indexOf('data-destination="patches"')).toBeLessThan(
+      side.indexOf('data-destination="home"')
+    );
+    expect(body.match(/role="search"/g)).toHaveLength(1);
+    expect(body).toContain('action="/patches" role="search"');
+    expect(body).toContain('value="Sam"');
+    expect(body).toContain('popovertarget="workspace-settings"');
+    expect(body).toContain('href="/settings/people" aria-current="page"');
+    for (const href of [
+      "/settings/company/teams",
+      "/settings/integrations",
+      "/settings/agent-access"
+    ])
+      expect(body).toContain(`href="${href}"`);
+    expect(body).toContain('action="/logout"');
+  });
+  it("keeps one maintained instance through all placements, and leaves unlisted destinations reachable", () => {
+    for (const navigation of ["left", "right", "top"] as const)
+      for (const search of ["navigation", "main"] as const)
+        for (const settings of ["navigation", "header"] as const) {
+          const html = htmlPage({
+            title: "People",
+            body: "",
+            app: {
+              viewer,
+              section: "people",
+              design: {
+                ...standardWorkspace,
+                navigation,
+                search,
+                settings,
+                navigationOrder: ["patches", "future"]
+              }
+            }
+          });
+          const body = html.slice(html.indexOf("<body>"));
+          expect(body.match(/role="search"/g)).toHaveLength(1);
+          expect(body.match(/data-workspace-module="settings"/g)).toHaveLength(1);
+          expect(body.match(/id="workspace-settings"/g)).toHaveLength(1);
+          expect(
+            [...body.matchAll(/data-destination="([^"]+)"/g)].map((match) => match[1])
+          ).toEqual(["patches", "home", "agents", "settings"]);
+          expect(body).not.toContain("workspace-controls");
+        }
+  });
+  it("uses standard for unreadable designs without rendering unsupported markup or scripts", () => {
+    for (const invalid of [
+      null,
+      {},
+      { ...standardWorkspace, version: 2 },
+      { ...standardWorkspace, navigation: "bottom" },
+      { ...standardWorkspace, navigationOrder: ["home", "home"] },
+      { ...standardWorkspace, script: "alert(1)" },
+      { ...standardWorkspace, settings: "none" }
+    ]) {
+      const html = htmlPage({
+        title: "Home",
+        body: "",
+        app: { viewer, section: "home", design: invalid as WorkspaceDesign }
+      });
+      const body = html.slice(html.indexOf("<body>"));
+      expect(body).toContain(
+        'data-navigation="left" data-search="navigation" data-settings="navigation"'
+      );
+      expect(body).not.toContain("alert(1)");
+    }
+  });
   const places = (html: string) =>
     [
-      ...html.matchAll(
-        /<a class="app-place[^"]*" href="([^"]+)"[^>]*>(?:<svg[\s\S]*?<\/svg>)?([^<]+)/g
-      )
+      ...html
+        .replace(/<div class="app-subnav"[^>]* hidden>[\s\S]*?<\/div>/g, "")
+        .matchAll(/<a class="app-place[^"]*" href="([^"]+)"[^>]*>(?:<svg[\s\S]*?<\/svg>)?([^<]+)/g)
     ].map(([, href, label]) => [href, label]);
 
   it("keeps the sidebar of places and sign-out outside the page's main content", () => {
@@ -48,7 +135,9 @@ describe("htmlPage app body", () => {
       ["/settings/agent-access", "Agent access"]
     ]);
     expect(body).toContain('<a class="app-place app-place-open" href="/settings/people">');
-    expect(body).toContain('<div class="app-subnav" role="group" aria-label="Settings">');
+    expect(body).toContain(
+      '<div class="app-subnav" id="workspace-settings" role="group" aria-label="Settings">'
+    );
     expect(body.match(/aria-current="page"/g)).toHaveLength(1);
     expect(body).toContain(
       '<a class="app-place" href="/settings/integrations" aria-current="page">'
@@ -70,7 +159,7 @@ describe("htmlPage app body", () => {
       ["/agents", "Your agents"],
       ["/settings/people", "Settings"]
     ]);
-    expect(body).not.toContain("app-subnav");
+    expect(body).toContain('aria-label="Settings" hidden>');
   });
 
   it("switches single-key shortcuts from the account menu without script, back to the page", () => {
@@ -173,7 +262,7 @@ describe("htmlPage app body", () => {
       body: "<h1>Your agents</h1>"
     });
     expect(html).toContain(
-      '<main class="app-page"><p class="note note-ok app-receipt" role="status">Revoked &lt;b&gt;Mac&lt;/b&gt;</p><h1>Your agents</h1>'
+      '<main class="app-page"><div class="app-workspace-header"></div><div class="app-workspace-search"></div><p class="note note-ok app-receipt" role="status">Revoked &lt;b&gt;Mac&lt;/b&gt;</p><h1>Your agents</h1>'
     );
     const none = htmlPage({ title: "Home", app: { viewer, section: "home" }, body: "" });
     expect(none).not.toContain('class="note note-ok app-receipt"');

@@ -104,7 +104,7 @@ import {
   PatchesApi,
   Audiences
 } from "@patchy/patches";
-import { Fonts, Gallery, PortalPages } from "@patchy/portal";
+import { Fonts, Gallery, PortalPages, WorkspacePreview } from "@patchy/portal";
 import { Tables, TableOperations, Files, Members, SubscriptionReads } from "@patchy/primitives";
 import { Pages, servingHeaders, TrustedProxies } from "@patchy/serving";
 import {
@@ -596,7 +596,9 @@ const app = Layer.mergeAll(
     Layer.unwrap(
       // The persona picker and the `/~ui` gallery exist only where personas sign people in.
       Effect.map(DevPersonas.enabled, (personas) =>
-        personas ? Layer.mergeAll(DevPersonas.routes, Gallery.layer) : Layer.empty
+        personas
+          ? Layer.mergeAll(DevPersonas.routes, Gallery.layer, WorkspacePreview.layer)
+          : Layer.empty
       )
     ),
     ConnectionPages.layer,
@@ -611,7 +613,13 @@ const app = Layer.mergeAll(
  */
 export const layer = Layer.mergeAll(
   HttpRouter.serve(app, { disableLogger: true, disableListenLog: true }).pipe(
-    Layer.provide([ownedPatches, companyGuests, teamReach, PortalPages.navigation])
+    Layer.provide([
+      ownedPatches,
+      companyGuests,
+      teamReach,
+      PortalPages.navigation,
+      Layer.effect(RequireSession.WorkspaceDev, DevPersonas.enabled)
+    ])
   ),
   sweeper,
   Layer.effectContext(

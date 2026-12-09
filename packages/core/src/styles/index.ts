@@ -35,6 +35,7 @@ import { type } from "./type.js";
 import { usual } from "./usual.js";
 import { visibility } from "./visibility.js";
 import { wideTables } from "./wide-tables.js";
+import { workspace } from "./workspace.js";
 
 /**
  * The app's stylesheet as named chunks, in cascade order: fonts and tokens, the document and type,
@@ -69,6 +70,7 @@ export const chunks = {
   changeBar,
   flowParts,
   appShell,
+  workspace,
   doors,
   doorParts,
   templates,

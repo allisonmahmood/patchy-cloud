@@ -4,6 +4,10 @@ Where a signed-in person finds and manages their company's patches. The patch, i
 
 ## Language
 
+**Workspace design**:
+A person's composition of Patchy's maintained interface. Its first built surface is the signed-in shell: navigation placement and destination priority, search placement, and the Settings group's home. A design changes presentation; existing routes and services retain actions and access checks. Standard and customized arrangements use the same modules. The local dev-persona controls retain the design per person/company in the browser and provide Restore standard independently of navigation. Account-backed proposals and saved designs remain the next slice.
+_Avoid_: patch, runtime tier, UI fork
+
 **Portal**:
 Where a signed-in person finds and manages their company's patches: Home at `/`, All patches at `/patches`, each patch's card and the guide. It lists only the viewer's own company, public patches included, and never another company's.
 _Avoid_: dashboard, directory

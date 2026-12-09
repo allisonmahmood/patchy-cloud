@@ -10,6 +10,14 @@ import { pagePlaces, type Place, places } from "./places.js";
 import { latestRelease } from "./whatsNew.js";
 import { entriesSince, monthHref, permalink } from "./whatsNewLinks.js";
 import { relayScript, relayScriptHash } from "./generated/relay-script.js";
+import {
+  readWorkspaceDesign,
+  standardWorkspace,
+  workspaceOrder,
+  type WorkspaceDesign
+} from "./workspace/design.js";
+import { workspaceControls } from "./workspace/controls.js";
+import { workspaceDigest } from "./generated/workspace-script.js";
 import { switcherDigest } from "./generated/switcher-script.js";
 
 export { servedStyles } from "./served-styles.js";
@@ -52,6 +60,7 @@ export interface PinnedPatch {
 }
 
 export interface AppShell {
+  readonly design?: WorkspaceDesign;
   readonly viewer: {
     readonly user: { readonly id: string; readonly name: string; readonly email: string };
     /** The viewer's own company; a guest's, too, on another company's page. */
@@ -61,6 +70,8 @@ export interface AppShell {
     /** Whether patches' single-key shortcuts fire for them; the account menu switches it. */
     readonly singleKeyShortcuts: boolean;
     readonly pins?: ReadonlyArray<PinnedPatch>;
+    /** Explicitly enabled by hosting only on the loopback dev instance. */
+    readonly workspaceDev?: boolean;
     /** One line naming what their last form did, shown once at the top of the page it lands on. */
     readonly receipt?: string | undefined;
     /** This page's local path, when opening it again shows it: the account menu's forms come back here. */
@@ -220,19 +231,33 @@ const placeIcons: Readonly<Record<(typeof places)[number]["section"], IconName>>
  * The sidebar's places, `section`'s lit. Settings opens on any of its pages, showing them under
  * it with that page lit; elsewhere it is one place that leads to People.
  */
-function nav(section: AppShell["section"]): string {
+function nav(
+  section: AppShell["section"],
+  design: WorkspaceDesign
+): ReadonlyArray<{ id: string; html: string }> {
   const lit = (place: Place) => (place.section === section ? ' aria-current="page"' : "");
-  return places
-    .map((place) => {
-      if (!("children" in place))
-        return `<a class="app-place" href="${place.href}"${lit(place)}>${icon(placeIcons[place.section])}${place.label}</a>`;
-      const open = place.children.some((child) => child.section === section);
-      const children = open
-        ? `<div class="app-subnav" role="group" aria-label="${place.label}">${place.children.map((child) => `<a class="app-place" href="${child.href}"${lit(child)}>${child.label}</a>`).join("")}</div>`
-        : "";
-      return `<a class="app-place${open ? " app-place-open" : ""}" href="${place.href}">${icon(placeIcons[place.section])}${place.label}<span class="app-place-end">${icon(open ? "chevron" : "chevronRight")}</span></a>${children}`;
-    })
-    .join("");
+  return workspaceOrder(
+    places.map((place) => place.section),
+    design.navigationOrder
+  ).map((id) => {
+    const place = places.find((place) => place.section === id)!;
+    if (!("children" in place))
+      return {
+        id,
+        html: `<div data-destination="${id}"><a class="app-place" href="${place.href}"${lit(place)}>${icon(placeIcons[place.section])}${place.label}</a></div>`
+      };
+    const open = place.children.some((child) => child.section === section);
+    const header = design.settings === "header";
+    const inner = `${icon(placeIcons[place.section])}${place.label}<span class="app-place-end">${icon(open ? "chevron" : "chevronRight")}</span>`;
+    const trigger = header
+      ? `<button type="button" class="app-place${open ? " app-place-open" : ""}" popovertarget="workspace-settings">${inner}</button>`
+      : `<a class="app-place${open ? " app-place-open" : ""}" href="${place.href}">${inner}</a>`;
+    const children = `<div class="app-subnav" id="workspace-settings" role="group" aria-label="Settings"${header ? " popover" : open ? "" : " hidden"}>${place.children.map((child) => `<a class="app-place" href="${child.href}"${lit(child)}>${child.label}</a>`).join("")}</div>`;
+    return {
+      id,
+      html: `<div data-destination="settings" data-workspace-module="settings" data-active="${open}">${trigger}${children}</div>`
+    };
+  });
 }
 
 /**
@@ -257,6 +282,7 @@ function pinnedNavigation(viewer: AppShell["viewer"]): string {
  * which goes inert behind it.
  */
 function appBody(app: AppShell, body: string): string {
+  const design = readWorkspaceDesign(app.design) ?? standardWorkspace;
   // The search is All patches', whose results show its query as a chip.
   const search = searchField({
     action: "/patches",
@@ -274,7 +300,14 @@ function appBody(app: AppShell, body: string): string {
     app.viewer.receipt === undefined
       ? ""
       : `<p class="note note-ok app-receipt" role="status">${escapeHtml(app.viewer.receipt)}</p>`;
-  return `<div class="app"${app.overlay === undefined ? "" : " inert"}><aside class="app-side"><div class="app-side-inner"><a class="brand" href="/"><span class="glyph" aria-hidden="true"></span><span class="brand-name">${escapeHtml(app.viewer.company.name)}</span></a>${search}${menuButton}<div class="app-menu" id="app-menu" popover>${newPatch}<nav class="app-nav" aria-label="Primary">${nav(app.section)}</nav>${pinnedNavigation(app.viewer)}${foot}</div>${tellPatchy()}</div></aside><main class="app-page">${receipt}${body}</main></div>${app.overlay === undefined ? "" : `<div class="modal-scrim"></div>${app.overlay}`}`;
+  const modules = nav(app.section, design);
+  const settings = modules.find((module) => module.id === "settings")!.html;
+  const primary = modules
+    .filter((module) => module.id !== "settings" || design.settings === "navigation")
+    .map((module) => module.html)
+    .join("");
+  const dev = app.viewer.workspaceDev === true;
+  return `<div class="app" data-navigation="${design.navigation}" data-search="${design.search}" data-settings="${design.settings}"${dev ? ` data-workspace-dev="${escapeAttribute(JSON.stringify([app.viewer.company.id, app.viewer.user.id]))}"` : ""}${app.overlay === undefined ? "" : " inert"}><aside class="app-side"><div class="app-side-inner"><a class="brand" href="/"><span class="glyph" aria-hidden="true"></span><span class="brand-name">${escapeHtml(app.viewer.company.name)}</span></a>${design.search === "navigation" ? search : ""}${menuButton}<div class="app-menu" id="app-menu" popover>${newPatch}<nav class="app-nav" aria-label="Primary">${primary}</nav>${pinnedNavigation(app.viewer)}${foot}</div>${tellPatchy()}</div></aside><main class="app-page"><div class="app-workspace-header">${design.settings === "header" ? settings : ""}</div><div class="app-workspace-search">${design.search === "main" ? search : ""}</div>${receipt}${body}</main></div>${dev ? `${workspaceControls(places)}<script defer src="/assets/workspace.js?v=${workspaceDigest}"></script>` : ""}${app.overlay === undefined ? "" : `<div class="modal-scrim"></div>${app.overlay}`}`;
 }
 
 /**
