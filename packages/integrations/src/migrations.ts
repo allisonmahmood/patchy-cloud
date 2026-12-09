@@ -267,5 +267,13 @@ export const migrations: Migrations = {
       PRIMARY KEY (company_id, role_id, day)
     )`,
     `SET LOCAL lock_timeout TO DEFAULT`
+  ),
+  // A bounded portal preview to resume after the existing GitHub sign-in. Older releases
+  // ignore this nullable column; non-preview flows continue to store NULL.
+  "0053_github_workspace_preview": ddl(
+    `SET LOCAL lock_timeout = '3s'`,
+    `ALTER TABLE github_flows ADD COLUMN workspace_preview_id TEXT
+      CHECK (workspace_preview_id IS NULL OR workspace_preview_id ~ '^[A-Za-z0-9_-]{1,128}$')`,
+    `SET LOCAL lock_timeout TO DEFAULT`
   )
 };

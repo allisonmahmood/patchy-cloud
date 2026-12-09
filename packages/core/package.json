@@ -39,6 +39,11 @@
       "development": "./src/whatsNew.ts",
       "types": "./dist/whatsNew.d.ts",
       "import": "./dist/whatsNew.js"
+    },
+    "./workspace-design": {
+      "development": "./src/workspace/design.ts",
+      "types": "./dist/workspace/design.d.ts",
+      "import": "./dist/workspace/design.js"
     }
   },
   "files": [
@@ -54,7 +59,8 @@
     "css-tree": "^3.2.1",
     "effect": "catalog:",
     "parse5": "catalog:",
-    "saxes": "^6.0.0"
+    "saxes": "^6.0.0",
+    "@patchy/api": "workspace:*"
   },
   "devDependencies": {
     "@tanstack/hotkeys": "0.45.0",

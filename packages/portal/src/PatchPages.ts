@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 // Owns a patch's page at `/patches/<name>`: Overview, Log, Versions and Settings, the dialogs its
 // acts ask in, and their forms. Renders with `render.ts` and `log.ts`; what other surfaces need is
 // in `shared/`.
@@ -130,7 +131,10 @@ const recentActivity = Effect.fn("PatchPages.recentActivity")(function* (
   });
   if (entries.length === 0 && card.tier < 2) return "";
   const names = yield* logNames(card, entries);
-  return renderRecentActivity({ patch: card.patch, now, names, entries });
+  return renderRecentActivity(
+    { patch: card.patch, now, names, entries },
+    viewer.workspace?.proposal?.id
+  );
 });
 
 /**
@@ -163,7 +167,7 @@ const agentAside = Effect.fn("PatchPages.agentAside")(function* (card: Patches.P
         (app) => app.clientName
       )
     : [];
-  return renderAgentAside({ tools, viewer, admins, apps });
+  return renderAgentAside({ tools, viewer, admins, apps }, viewer.workspace?.proposal?.id);
 });
 
 /** Access to the patch its owner didn't grant, on the card of its owner and of admins. */
@@ -216,16 +220,19 @@ const overview = Effect.fn("PatchPages.overview")(function* (
   const { readOnly } = options;
   const reason = options.refused ? undefined : (yield* turnedAway([selected]))?.get(card.patch.id);
   return (
-    renderOverview({
-      card,
-      viewer,
-      now,
-      here,
-      // The log is content, as the version is.
-      activity: card.access.canOpen ? yield* recentActivity(card, now) : "",
-      ...(readOnly ? { readOnly } : {}),
-      ...(reason === undefined ? {} : { turnedAway: reason })
-    }) + (yield* ownerHistory(card))
+    renderOverview(
+      {
+        card,
+        viewer,
+        now,
+        here,
+        // The log is content, as the version is.
+        activity: card.access.canOpen ? yield* recentActivity(card, now) : "",
+        ...(readOnly ? { readOnly } : {}),
+        ...(reason === undefined ? {} : { turnedAway: reason })
+      },
+      viewer.workspace?.proposal?.id
+    ) + (yield* ownerHistory(card))
   );
 });
 
@@ -324,10 +331,13 @@ export const render: (name: string, options?: CardOptions) => Page = Effect.fn("
         options.status === undefined &&
         card.offSources.length === 0
       )
-        return HttpServerResponse.redirect(cardPath(patch), {
-          status: 303,
-          headers: { "cache-control": "private, no-store" }
-        });
+        return HttpServerResponse.redirect(
+          workspaceUrl(cardPath(patch), viewer.workspace?.proposal?.id),
+          {
+            status: 303,
+            headers: { "cache-control": "private, no-store" }
+          }
+        );
       if (
         ((confirm.action === "retire" || confirm.action === "rollback") &&
           patch.state !== "live") ||
@@ -345,10 +355,13 @@ export const render: (name: string, options?: CardOptions) => Page = Effect.fn("
         )
       )
         return options.status === undefined
-          ? HttpServerResponse.redirect(cardPath(patch, "versions"), {
-              status: 303,
-              headers: { "cache-control": "private, no-store" }
-            })
+          ? HttpServerResponse.redirect(
+              workspaceUrl(cardPath(patch, "versions"), viewer.workspace?.proposal?.id),
+              {
+                status: 303,
+                headers: { "cache-control": "private, no-store" }
+              }
+            )
           : yield* render(name, {
               tab: "versions",
               status: options.status,
@@ -364,19 +377,22 @@ export const render: (name: string, options?: CardOptions) => Page = Effect.fn("
     const here = tabPath(patch, tab);
     const main =
       tab === "settings"
-        ? renderSettings({
-            card,
-            viewer,
-            here,
-            ...(options.submittedDescription === undefined
-              ? {}
-              : { submittedDescription: options.submittedDescription }),
-            ...(options.descriptionError === undefined
-              ? {}
-              : { descriptionError: options.descriptionError })
-          })
+        ? renderSettings(
+            {
+              card,
+              viewer,
+              here,
+              ...(options.submittedDescription === undefined
+                ? {}
+                : { submittedDescription: options.submittedDescription }),
+              ...(options.descriptionError === undefined
+                ? {}
+                : { descriptionError: options.descriptionError })
+            },
+            viewer.workspace?.proposal?.id
+          )
         : tab === "versions"
-          ? renderVersions({ card, viewer, now })
+          ? renderVersions({ card, viewer, now }, viewer.workspace?.proposal?.id)
           : yield* overview(card, selected, now, here, {
               readOnly: options.readOnly === true,
               refused: options.notice !== undefined
@@ -391,16 +407,22 @@ export const render: (name: string, options?: CardOptions) => Page = Effect.fn("
       confirm === undefined
         ? undefined
         : confirm.action === "reassign"
-          ? renderConfirmation({
-              ...confirm,
-              action: "reassign",
-              card,
-              viewer,
-              now,
-              close: here,
-              members: yield* reassignmentCandidates(patch.id)
-            })
-          : renderConfirmation({ ...confirm, card, viewer, now, close: here });
+          ? renderConfirmation(
+              {
+                ...confirm,
+                action: "reassign",
+                card,
+                viewer,
+                now,
+                close: here,
+                members: yield* reassignmentCandidates(patch.id)
+              },
+              viewer.workspace?.proposal?.id
+            )
+          : renderConfirmation(
+              { ...confirm, card, viewer, now, close: here },
+              viewer.workspace?.proposal?.id
+            );
     const sharing =
       confirmation === undefined
         ? (options.sharing ?? (options.readOnly ? undefined : asked(url)))
@@ -412,23 +434,26 @@ export const render: (name: string, options?: CardOptions) => Page = Effect.fn("
           confirm === undefined
             ? tabTitle(title, tab)
             : `${confirmTitles[confirm.action]} – ${title}`,
-        ...renderPatchPage({
-          card,
-          viewer,
-          now,
-          publicBaseUrl: session.publicBaseUrl,
-          tab,
-          here,
-          ...(refused
-            ? { notice: settingsForbidden }
-            : options.notice === undefined
-              ? {}
-              : { notice: options.notice }),
-          ...(options.readOnly === true ? { readOnly: true } : {}),
-          ...(failures === undefined ? {} : { failures }),
-          main,
-          aside
-        }),
+        ...renderPatchPage(
+          {
+            card,
+            viewer,
+            now,
+            publicBaseUrl: session.publicBaseUrl,
+            tab,
+            here,
+            ...(refused
+              ? { notice: settingsForbidden }
+              : options.notice === undefined
+                ? {}
+                : { notice: options.notice }),
+            ...(options.readOnly === true ? { readOnly: true } : {}),
+            ...(failures === undefined ? {} : { failures }),
+            main,
+            aside
+          },
+          viewer.workspace?.proposal?.id
+        ),
         status: refused ? 403 : (options.status ?? sharing?.status ?? 200),
         app: {
           ...(confirmation === undefined
@@ -508,35 +533,41 @@ const logPage = Effect.fn("PatchPages.logPage")(function* (name: string) {
   return pageResponse(
     {
       title: tabTitle(title, "log"),
-      ...renderPatchPage({
-        card,
-        viewer,
-        now,
-        publicBaseUrl: session.publicBaseUrl,
-        tab: "log",
-        // Share opens over Overview: the dialog's forms return only to the pages `behind` keeps.
-        here: cardPath(card.patch),
-        main: renderLog({
-          patch: card.patch,
-          title,
+      ...renderPatchPage(
+        {
+          card,
+          viewer,
           now,
-          names: {
-            ...names,
-            connections: new Map(
-              connections.map((connection) => [
-                connection.id,
-                `${connection.integration}/${connection.handle}`
-              ])
-            )
-          },
-          entries: page.entries,
-          next: page.next,
-          windowEnded: page.windowEnded,
-          before,
-          filter,
-          choices
-        })
-      }),
+          publicBaseUrl: session.publicBaseUrl,
+          tab: "log",
+          // Share opens over Overview: the dialog's forms return only to the pages `behind` keeps.
+          here: cardPath(card.patch),
+          main: renderLog(
+            {
+              patch: card.patch,
+              title,
+              now,
+              names: {
+                ...names,
+                connections: new Map(
+                  connections.map((connection) => [
+                    connection.id,
+                    `${connection.integration}/${connection.handle}`
+                  ])
+                )
+              },
+              entries: page.entries,
+              next: page.next,
+              windowEnded: page.windowEnded,
+              before,
+              filter,
+              choices
+            },
+            viewer.workspace?.proposal?.id
+          )
+        },
+        viewer.workspace?.proposal?.id
+      ),
       app: { viewer, section: "patches" }
     },
     session
@@ -596,7 +627,10 @@ const post = Effect.fn("PatchPages.post")(function* (name: string, action: Patch
   const landed = (receipt: string) =>
     Receipt.set(
       HttpServerResponse.redirect(
-        `/patches/${encodeURIComponent(name)}${tab === "overview" ? "" : `/${tab}`}`,
+        workspaceUrl(
+          `/patches/${encodeURIComponent(name)}${tab === "overview" ? "" : `/${tab}`}`,
+          viewer.workspace?.proposal?.id
+        ),
         { status: 303, headers: { "cache-control": "private, no-store" } }
       ),
       { userId: viewer.user.id, text: receipt, publicBaseUrl: session.publicBaseUrl }

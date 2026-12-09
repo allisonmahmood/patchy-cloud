@@ -104,7 +104,16 @@ import {
   PatchesApi,
   Audiences
 } from "@patchy/patches";
-import { Fonts, Gallery, PortalPages, WorkspacePreview } from "@patchy/portal";
+import {
+  Fonts,
+  Gallery,
+  PortalPages,
+  WorkspacePreview,
+  WorkspaceDesigns,
+  WorkspaceApi,
+  WorkspacePages,
+  WorkspacePresentation
+} from "@patchy/portal";
 import { Tables, TableOperations, Files, Members, SubscriptionReads } from "@patchy/primitives";
 import { Pages, servingHeaders, TrustedProxies } from "@patchy/serving";
 import {
@@ -383,6 +392,7 @@ const services = Layer.mergeAll(
   DeletionSweep.layer,
   DeviceLogins.layer,
   Feedback.layer,
+  WorkspaceDesigns.layer,
   OrphanSweep.layer,
   Layer.unwrap(
     Effect.gen(function* () {
@@ -533,6 +543,7 @@ const api = Layer.mergeAll(HttpApiBuilder.layer(PatchyApi), ApiGuard.notFound).p
   Layer.provide([
     AuthApi.layer,
     ViewerApi.layer,
+    WorkspaceApi.layer,
     PatchesApi.layer,
     ConnectionsApi.layer,
     DevReads.layer,
@@ -584,6 +595,7 @@ const app = Layer.mergeAll(
     FrontDoor.layer.pipe(Layer.provide(SetupPickup.layer)),
     Pages.layer,
     PortalPages.layer,
+    WorkspacePages.layer,
     Fonts.layer,
     landing,
     Moved.routes,
@@ -618,6 +630,7 @@ export const layer = Layer.mergeAll(
       companyGuests,
       teamReach,
       PortalPages.navigation,
+      WorkspacePresentation.layer,
       Layer.effect(RequireSession.WorkspaceDev, DevPersonas.enabled)
     ])
   ),

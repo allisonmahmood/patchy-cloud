@@ -154,3 +154,24 @@ describe("the connect frame", () => {
     expect(draw(AttioPage)).toContain('<table class="table table-compact"');
   });
 });
+
+it("keeps native connect, filter and Cancel navigation inside a preview after a refusal", () => {
+  const html = ConnectFrame.render(
+    {
+      integration: ImapPage.integration,
+      spec: ImapPage.connect,
+      submitted: { host: "mail.example.test", username: "Ada", handle: "in" },
+      notice: { message: "Try again", status: 422 },
+      back: { label: "Connect an integration", href: "/settings/integrations/connect" }
+    },
+    "wsp_connect_preview"
+  ).body;
+  expect(html).toContain(
+    'action="/settings/integrations/connect/imap?workspace-preview=wsp_connect_preview"'
+  );
+  expect(html).toContain(
+    'href="/settings/integrations/connect?workspace-preview=wsp_connect_preview"'
+  );
+  expect(html).toContain('name="workspace-preview" value="wsp_connect_preview"');
+  expect(html).toContain('value="Ada"');
+});

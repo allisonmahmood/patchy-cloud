@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 /**
  * The Teams page: the company's teams listed beside the open one, which shows what it reaches and
  * its people. Admins edit the roster as ticks, review what the change does, then save it in one
@@ -114,8 +115,8 @@ const hidden = (name: string, value: string) =>
   `<input type="hidden" name="${escapeAttribute(name)}" value="${escapeAttribute(value)}">`;
 const displayName = (user: Users.User) => user.name.trim() || user.email;
 const stateWords = { retired: "Retired", deleted: "Deleted" } as const;
-const cancel = (href: string, autofocus = false) =>
-  linkButton("Cancel", href, { kind: "quiet", autofocus });
+const cancel = (href: string, autofocus = false, proposalId?: string) =>
+  linkButton("Cancel", workspaceUrl(href, proposalId), { kind: "quiet", autofocus });
 const nameField = (name: string, error?: string) =>
   field({
     id: "team-name",
@@ -124,12 +125,21 @@ const nameField = (name: string, error?: string) =>
     control: (aria) =>
       input(aria, { name: "name", value: name, required: true, maxlength: 100, autofocus: true })
   });
-const failurePage = (title: string, message: string, status: number): Page => ({
+const failurePage = (
+  title: string,
+  message: string,
+  status: number,
+  proposalId?: string
+): Page => ({
   title,
   status,
   ...indexPage({
     title,
-    content: notice({ tone: "danger", title: message, action: linkButton("Back to Teams", path) })
+    content: notice({
+      tone: "danger",
+      title: message,
+      action: linkButton("Back to Teams", workspaceUrl(path, proposalId))
+    })
   })
 });
 
@@ -143,7 +153,8 @@ const render = Effect.fn("TeamsPage.render")(function* (
   viewer: Viewer,
   view: View,
   draft?: Draft,
-  refused?: Refusal
+  refused?: Refusal,
+  proposalId?: string
 ): Effect.fn.Return<
   Page,
   Users.RoleForbidden | Teams.TeamNotFound | SqlError,
@@ -170,20 +181,24 @@ const render = Effect.fn("TeamsPage.render")(function* (
   const count = all.length === 0 ? "No teams" : plural(all.length, "team", "teams");
   const actions = admin
     ? {
-        actions: linkButton("New team", href({ teamId: view.teamId, dialog: "create" }), {
-          kind: "primary",
-          icon: "plus"
-        })
+        actions: linkButton(
+          "New team",
+          workspaceUrl(href({ teamId: view.teamId, dialog: "create" }), proposalId),
+          {
+            kind: "primary",
+            icon: "plus"
+          }
+        )
       }
     : {};
   const createDialog = (close: string) =>
     dialog({
       id: "new-team",
       title: "New team",
-      closeHref: close,
-      form: { action: operation("create", "") },
+      closeHref: workspaceUrl(close, proposalId),
+      form: { action: workspaceUrl(operation("create", ""), proposalId) },
       body: nameField(draft?.name ?? "", draft?.error),
-      foot: cancel(close) + button("Create team", { kind: "primary" })
+      foot: cancel(close, undefined, proposalId) + button("Create team", { kind: "primary" })
     });
   if (all.length === 0) {
     if (view.teamId) return yield* new Teams.TeamNotFound({ teamId: view.teamId });
@@ -264,7 +279,7 @@ const render = Effect.fn("TeamsPage.render")(function* (
           ? opens
               .map(
                 (patch) =>
-                  `<a href="${escapeAttribute(patch.href)}">${escapeHtml(patch.title)}</a>${patch.state === "live" ? "" : ` ${badge(stateWords[patch.state])}`}`
+                  `<a href="${escapeAttribute(workspaceUrl(patch.href, proposalId))}">${escapeHtml(patch.title)}</a>${patch.state === "live" ? "" : ` ${badge(stateWords[patch.state])}`}`
               )
               .join(", ")
           : '<span class="muted">No patches yet</span>'
@@ -276,7 +291,7 @@ const render = Effect.fn("TeamsPage.render")(function* (
               .map((connection) =>
                 connection.href === null
                   ? `<span class="code">${escapeHtml(connection.label)}</span>`
-                  : `<a class="code" href="${escapeAttribute(connection.href)}">${escapeHtml(connection.label)}</a>`
+                  : `<a class="code" href="${escapeAttribute(workspaceUrl(connection.href, proposalId))}">${escapeHtml(connection.label)}</a>`
               )
               .join(", ")
           : '<span class="muted">No connections yet</span>'
@@ -339,19 +354,26 @@ const render = Effect.fn("TeamsPage.render")(function* (
         ? `<div class="box">${emptyState({
             title: query ? "No one matches your search" : "No one to add yet",
             ...(query
-              ? { action: linkButton("Clear search", href({ teamId: view.teamId, staged })) }
+              ? {
+                  action: linkButton(
+                    "Clear search",
+                    workspaceUrl(href({ teamId: view.teamId, staged }), proposalId)
+                  )
+                }
               : {})
           })}</div>`
         : ""
     ].join("");
-    roster = `<form class="stack" method="post" action="${escapeAttribute(operation("stage", selected.id))}">${carried}${searchField({ id: "find-people", inForm: true, query: view.query, placeholder: "Find people", label: "Find people" })}${lists}${changeBar(
+    roster = `<form class="stack" method="post" action="${escapeAttribute(workspaceUrl(operation("stage", selected.id), proposalId))}">${carried}${searchField({ id: "find-people", inForm: true, query: view.query, placeholder: "Find people", label: "Find people" })}${lists}${changeBar(
       {
         added: staged.add.length,
         removed: staged.remove.length,
         offPage: { added: offPage.add.length, removed: offPage.remove.length },
         actions:
-          linkButton("Discard", href({ teamId: view.teamId }), { kind: "quiet", size: "sm" }) +
-          button("Review…", { kind: "primary", size: "sm", name: "intent", value: "review" })
+          linkButton("Discard", workspaceUrl(href({ teamId: view.teamId }), proposalId), {
+            kind: "quiet",
+            size: "sm"
+          }) + button("Review…", { kind: "primary", size: "sm", name: "intent", value: "review" })
       }
     )}</form>`;
   } else
@@ -379,10 +401,10 @@ const render = Effect.fn("TeamsPage.render")(function* (
         id: "teams",
         label: "Teams",
         at: view.teamId ? "entry" : "list",
-        parent: { label: "Teams", href: path },
+        parent: { label: "Teams", href: workspaceUrl(path, proposalId) },
         entries: all.map((team) => ({
           name: team.name,
-          href: href({ teamId: team.id }),
+          href: workspaceUrl(href({ teamId: team.id }), proposalId),
           description: [
             plural(membersOf(team.id).length, "person", "people"),
             ...(gives(team.id).length ? gives(team.id) : ["Nothing yet"])
@@ -398,7 +420,10 @@ const render = Effect.fn("TeamsPage.render")(function* (
               actions:
                 linkButton(
                   "Rename…",
-                  href({ teamId: selected.id, query: view.query, staged, dialog: "rename" }),
+                  workspaceUrl(
+                    href({ teamId: selected.id, query: view.query, staged, dialog: "rename" }),
+                    proposalId
+                  ),
                   { size: "sm" }
                 ) +
                 menu({
@@ -408,12 +433,15 @@ const render = Effect.fn("TeamsPage.render")(function* (
                     {
                       kind: "link",
                       label: "Delete…",
-                      href: href({
-                        teamId: selected.id,
-                        query: view.query,
-                        staged,
-                        dialog: "delete"
-                      }),
+                      href: workspaceUrl(
+                        href({
+                          teamId: selected.id,
+                          query: view.query,
+                          staged,
+                          dialog: "delete"
+                        }),
+                        proposalId
+                      ),
                       danger: true
                     }
                   ]
@@ -436,10 +464,10 @@ const render = Effect.fn("TeamsPage.render")(function* (
         overlay: dialog({
           id: "rename-team",
           title: `Rename ${selected.name}`,
-          closeHref: here,
-          form: { action: operation("rename", selected.id) },
+          closeHref: workspaceUrl(here, proposalId),
+          form: { action: workspaceUrl(operation("rename", selected.id), proposalId) },
           body: nameField(draft?.name ?? selected.name, draft?.error),
-          foot: cancel(here) + button("Save name", { kind: "primary" })
+          foot: cancel(here, undefined, proposalId) + button("Save name", { kind: "primary" })
         })
       };
     case "delete": {
@@ -454,8 +482,8 @@ const render = Effect.fn("TeamsPage.render")(function* (
           overlay: dialog({
             id: "delete-team",
             title: `Delete ${selected.name}?`,
-            closeHref: here,
-            form: { action: operation("delete", selected.id) },
+            closeHref: workspaceUrl(here, proposalId),
+            form: { action: workspaceUrl(operation("delete", selected.id), proposalId) },
             body: `<p class="prose">${escapeHtml(
               [
                 ...(read === undefined ? [] : ["No patch or connection uses it."]),
@@ -464,7 +492,7 @@ const render = Effect.fn("TeamsPage.render")(function* (
                   : "It goes for good."
               ].join(" ")
             )}</p>`,
-            foot: cancel(here, true) + button("Delete team", { kind: "danger-solid" })
+            foot: cancel(here, true, proposalId) + button("Delete team", { kind: "danger-solid" })
           })
         };
       const ownerName = new Map(people.map((person) => [person.id, person.name]));
@@ -488,7 +516,9 @@ const render = Effect.fn("TeamsPage.render")(function* (
             end:
               patch.audienceHref === null
                 ? ""
-                : linkButton("Who can open…", patch.audienceHref, { size: "sm" })
+                : linkButton("Who can open…", workspaceUrl(patch.audienceHref, proposalId), {
+                    size: "sm"
+                  })
           })
         ),
         ...own.connections.map((connection) =>
@@ -498,7 +528,9 @@ const render = Effect.fn("TeamsPage.render")(function* (
             end:
               connection.audienceHref === null
                 ? ""
-                : linkButton("Who can build…", connection.audienceHref, { size: "sm" })
+                : linkButton("Who can build…", workspaceUrl(connection.audienceHref, proposalId), {
+                    size: "sm"
+                  })
           })
         )
       ];
@@ -508,7 +540,7 @@ const render = Effect.fn("TeamsPage.render")(function* (
         overlay: dialog({
           id: "team-in-use",
           title: `${selected.name} is in use`,
-          closeHref: here,
+          closeHref: workspaceUrl(here, proposalId),
           size: "lg",
           body: `<p class="prose">${escapeHtml(
             [
@@ -525,7 +557,7 @@ const render = Effect.fn("TeamsPage.render")(function* (
                 : [])
             ].join(" ")
           )}</p>${items.length ? rows(items, true) : ""}`,
-          foot: linkButton("Close", here)
+          foot: linkButton("Close", workspaceUrl(here, proposalId))
         })
       };
     }
@@ -534,7 +566,7 @@ const render = Effect.fn("TeamsPage.render")(function* (
         return {
           title: "Teams",
           body: "",
-          redirect: href({ teamId: selected.id, query: view.query })
+          redirect: workspaceUrl(href({ teamId: selected.id, query: view.query }), proposalId)
         };
       const byId = new Map(people.map((person) => [person.id, person]));
       const result = Roster.preview({
@@ -624,10 +656,10 @@ const render = Effect.fn("TeamsPage.render")(function* (
         overlay: dialog({
           id: "review-team",
           title: `Save changes to ${selected.name}?`,
-          closeHref: here,
+          closeHref: workspaceUrl(here, proposalId),
           size: "lg",
           form: {
-            action: operation("save", selected.id),
+            action: workspaceUrl(operation("save", selected.id), proposalId),
             fields: [
               ...staged.add.map((id) => hidden("add", id)),
               ...staged.remove.map((id) => hidden("remove", id)),
@@ -636,7 +668,7 @@ const render = Effect.fn("TeamsPage.render")(function* (
           },
           body: `${refused === undefined ? "" : refusalNotice(refused.message)}${adding}${removing}${breaking}`,
           foot:
-            linkButton("Back", here, { kind: "quiet" }) +
+            linkButton("Back", workspaceUrl(here, proposalId), { kind: "quiet" }) +
             button("Save changes", { kind: "primary" })
         })
       };
@@ -647,7 +679,11 @@ const render = Effect.fn("TeamsPage.render")(function* (
 const unique = (values: readonly string[]) => [...new Set(values)];
 
 /** Plain session forms. Every write rechecks the actor's authority and the team inside Teams. */
-export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, action: Action) {
+export const handle = Effect.fn("TeamsPage.handle")(function* (
+  viewer: Viewer,
+  action: Action,
+  proposalId?: string
+) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   const url = new URL(request.url, "http://page.local");
   const asked = url.searchParams.get("view");
@@ -659,7 +695,7 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
   };
   const ref = { companyId: viewer.company.id, actorId: viewer.user.id };
   return yield* Effect.gen(function* () {
-    if (action === "view") return yield* render(viewer, view);
+    if (action === "view") return yield* render(viewer, view, undefined, undefined, proposalId);
     if (viewer.role !== "admin") return yield* new Users.RoleForbidden(ref);
     const teams = yield* Teams.Teams;
     const form = yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES));
@@ -669,7 +705,13 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
       case "rename": {
         const { name } = yield* decodeName(Object.fromEntries(form));
         const refuse = (error: Teams.TeamNameTaken | Teams.InvalidTeamName, status: number) =>
-          render(viewer, { ...view, dialog: action }, { name, error: error.message, status });
+          render(
+            viewer,
+            { ...view, dialog: action },
+            { name, error: error.message, status },
+            undefined,
+            proposalId
+          );
         return yield* Effect.gen(function* () {
           const team =
             action === "create"
@@ -678,7 +720,7 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
           return {
             title: "Teams",
             body: "",
-            redirect: href({ teamId: team.id }),
+            redirect: workspaceUrl(href({ teamId: team.id }), proposalId),
             receipt: action === "create" ? "Team created." : "Team name saved."
           } satisfies Page;
         }).pipe(
@@ -695,16 +737,22 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
               ({
                 title: "Teams",
                 body: "",
-                redirect: path,
+                redirect: workspaceUrl(path, proposalId),
                 receipt: "Team deleted."
               }) satisfies Page
           ),
           Effect.catchTags({
             TeamInUse: (error) =>
-              render(viewer, { ...view, dialog: "delete" }, undefined, {
-                message: error.message,
-                status: 409
-              })
+              render(
+                viewer,
+                { ...view, dialog: "delete" },
+                undefined,
+                {
+                  message: error.message,
+                  status: 409
+                },
+                proposalId
+              )
           })
         );
       case "stage": {
@@ -723,12 +771,15 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
         return {
           title: "Teams",
           body: "",
-          redirect: href({
-            teamId: view.teamId,
-            query,
-            staged,
-            ...(review ? { dialog: "review" } : {})
-          })
+          redirect: workspaceUrl(
+            href({
+              teamId: view.teamId,
+              query,
+              staged,
+              ...(review ? { dialog: "review" } : {})
+            }),
+            proposalId
+          )
         } satisfies Page;
       }
       case "save": {
@@ -737,10 +788,16 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
           remove: unique(UrlParams.getAll(form, "remove"))
         };
         const again = (message: string) =>
-          render(viewer, { ...view, staged, dialog: "review" }, undefined, {
-            message,
-            status: 409
-          });
+          render(
+            viewer,
+            { ...view, staged, dialog: "review" },
+            undefined,
+            {
+              message,
+              status: 409
+            },
+            proposalId
+          );
         return yield* teams
           .setMemberships({
             ...target,
@@ -762,7 +819,7 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
                 return {
                   title: "Teams",
                   body: "",
-                  redirect: href({ teamId: view.teamId }),
+                  redirect: workspaceUrl(href({ teamId: view.teamId }), proposalId),
                   receipt:
                     changed && done.length ? `${name}: ${done.join(", ")}.` : "Nothing changed."
                 } satisfies Page;
@@ -782,19 +839,26 @@ export const handle = Effect.fn("TeamsPage.handle")(function* (viewer: Viewer, a
           failurePage(
             "Teams",
             "You no longer have permission to change this team. Nothing changed.",
-            403
+            403,
+            proposalId
           )
         ),
       TeamNotFound: () =>
         Effect.succeed(
-          failurePage("Team not found", "This team no longer exists. Nothing changed.", 404)
+          failurePage(
+            "Team not found",
+            "This team no longer exists. Nothing changed.",
+            404,
+            proposalId
+          )
         ),
       SchemaError: () =>
         Effect.succeed(
           failurePage(
             "Invalid form",
             "Check the submitted fields and try again. Nothing changed.",
-            400
+            400,
+            proposalId
           )
         )
     })

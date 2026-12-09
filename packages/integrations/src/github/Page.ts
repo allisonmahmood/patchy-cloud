@@ -7,7 +7,8 @@ import {
   escapeAttribute,
   escapeHtml,
   linkButton,
-  searchField
+  searchField,
+  workspaceUrl
 } from "@patchy/core";
 import { registry } from "@patchy/limits/registry";
 import type * as Redacted from "effect/Redacted";
@@ -60,11 +61,16 @@ export const callbackPath = "/settings/integrations/github/callback";
 export const setupPath = "/settings/integrations/github/setup";
 export const connectPath = View.connectPath(integration.key);
 
-const start = (purpose: Flows.Purpose, connectionId?: string, another = false) => {
+const start = (
+  purpose: Flows.Purpose,
+  connectionId?: string,
+  another = false,
+  proposalId?: string
+) => {
   const query = new URLSearchParams({ purpose });
   if (connectionId !== undefined) query.set("connection", connectionId);
   if (another) query.set("account", "choose");
-  return `${startPath}?${query.toString()}`;
+  return workspaceUrl(`${startPath}?${query.toString()}`, proposalId);
 };
 
 const accountWord = (type: "User" | "Organization") =>
@@ -245,10 +251,15 @@ const signInFormId = "github-sign-in";
 export const signInForm = `<form id="${signInFormId}" method="post" hidden></form>`;
 
 /** Section 1: Continue with GitHub, or who GitHub signed them in as and the way to switch. */
-const signInBody = (signIn: SignIn, purpose: Flows.Purpose, connectionId?: string) =>
+const signInBody = (
+  signIn: SignIn,
+  purpose: Flows.Purpose,
+  connectionId?: string,
+  proposalId?: string
+) =>
   signIn.kind === "signed-out"
-    ? `<p class="prose">Patchy asks GitHub which repositories you administer.</p><div class="btn-group">${button("Continue with GitHub", { form: signInFormId, formAction: start(purpose, connectionId) })}</div>`
-    : `<div class="cluster"><p class="prose">Signed in as <strong>${escapeHtml(signIn.login)}</strong>.</p>${button("Use another GitHub account", { kind: "quiet", size: "sm", form: signInFormId, formAction: start(purpose, connectionId, true) })}</div>`;
+    ? `<p class="prose">Patchy asks GitHub which repositories you administer.</p><div class="btn-group">${button("Continue with GitHub", { form: signInFormId, formAction: start(purpose, connectionId, false, proposalId) })}</div>`
+    : `<div class="cluster"><p class="prose">Signed in as <strong>${escapeHtml(signIn.login)}</strong>.</p>${button("Use another GitHub account", { kind: "quiet", size: "sm", form: signInFormId, formAction: start(purpose, connectionId, true, proposalId) })}</div>`;
 
 const describe = (item: { readonly private: boolean; readonly archived: boolean }) =>
   `${item.private ? "Private" : "Public"}${item.archived ? " · archived" : ""}`;
@@ -295,15 +306,18 @@ const showing = (query: string, chosen: ReadonlySet<string>) => {
  * The filter by name over a list longer than it shows, a GET of the form to `get` that keeps its
  * text and ticks, and how many it shows of how many.
  */
-const filterField = (input: {
-  readonly id: string;
-  readonly get: string;
-  readonly query: string;
-  readonly total: number;
-  readonly shown: number;
-}) =>
+const filterField = (
+  input: {
+    readonly id: string;
+    readonly get: string;
+    readonly query: string;
+    readonly total: number;
+    readonly shown: number;
+  },
+  proposalId?: string
+) =>
   input.total > shownMax || input.query.trim() !== ""
-    ? `${searchField({ id: input.id, inForm: true, get: input.get, query: input.query, placeholder: "Filter by name", label: "Filter repositories" })}${input.shown < input.total ? `<p class="meta">${escapeHtml(`Showing ${input.shown} of ${input.total}.${input.query.trim() === "" ? " Filter by name to find the others." : ""}`)}</p>` : ""}`
+    ? `${searchField({ id: input.id, inForm: true, get: workspaceUrl(input.get, proposalId), query: input.query, placeholder: "Filter by name", label: "Filter repositories" })}${input.shown < input.total ? `<p class="meta">${escapeHtml(`Showing ${input.shown} of ${input.total}.${input.query.trim() === "" ? " Filter by name to find the others." : ""}`)}</p>` : ""}`
     : "";
 const noMatch = `<p class="meta">Nothing matches that filter.</p>`;
 
@@ -312,7 +326,7 @@ const noMatch = `<p class="meta">Nothing matches that filter.</p>`;
  * setting back the others. At most `github.picker.shown` show at once, ticked ones always; a
  * filter by name finds the rest.
  */
-const chooseBody = (state: ConnectState) => {
+const chooseBody = (state: ConnectState, proposalId?: string) => {
   const { signIn } = state;
   if (signIn.kind === "signed-out")
     return `<p class="meta">They appear here once you've signed in.</p>`;
@@ -342,13 +356,16 @@ const chooseBody = (state: ConnectState) => {
       return { account, items };
     })
     .filter((group) => group.items.length > 0);
-  const filter = filterField({
-    id: "github-filter",
-    get: connectPath,
-    query: state.query,
-    total,
-    shown: groups.reduce((sum, group) => sum + group.items.length, 0)
-  });
+  const filter = filterField(
+    {
+      id: "github-filter",
+      get: connectPath,
+      query: state.query,
+      total,
+      shown: groups.reduce((sum, group) => sum + group.items.length, 0)
+    },
+    proposalId
+  );
   // Past the installations Patchy reads, the rest aren't listed: said, never passed off as all.
   const more = signIn.listed.complete
     ? ""
@@ -375,16 +392,19 @@ const chooseBody = (state: ConnectState) => {
 };
 
 /** The connect page in the shared frame, as the admin's sign-in leaves it. */
-export const connectSpec = (state: ConnectState): ConnectFrame.ConnectSpec => ({
+export const connectSpec = (
+  state: ConnectState,
+  proposalId?: string
+): ConnectFrame.ConnectSpec => ({
   paste: {
     title: "Sign in to GitHub",
     fields: [],
-    after: () => signInBody(state.signIn, "connect")
+    after: () => signInBody(state.signIn, "connect", undefined, proposalId)
   },
   choose: () => [
     {
       title: "Choose repositories",
-      body: chooseBody(state),
+      body: chooseBody(state, proposalId),
       locked: state.signIn.kind === "signed-out"
     }
   ],
@@ -453,12 +473,12 @@ export const credentials = (
 };
 
 /** Reconnect, over a connection's Settings: sign in, then move it to the account's new installation. */
-export const reconnectDialog = (connection: Connection, signIn: SignIn) => ({
+export const reconnectDialog = (connection: Connection, signIn: SignIn, proposalId?: string) => ({
   title: (name: string) => `Reconnect ${name}`,
   consequence: `Use this after Patchy Cloud was installed on ${connection.display.account.login} again, which GitHub counts as a new installation. Sign in as someone GitHub shows administering every repository here; Patchy checks each one on the new installation before switching.`,
   submit: "Reconnect",
   fields: () =>
-    `<input type="hidden" name="action" value="reconnect">${signInBody(signIn, "reconnect", connection.id)}`,
+    `<input type="hidden" name="action" value="reconnect">${signInBody(signIn, "reconnect", connection.id, proposalId)}`,
   outside: signInForm,
   shows: [] as ReadonlyArray<View.Field>
 });
@@ -470,7 +490,7 @@ export const reconnectDialog = (connection: Connection, signIn: SignIn) => ({
  * The filter is a GET of the dialog, and it and a refused save draw the boxes as they were
  * ticked; opened afresh, every repository it holds is kept.
  */
-export const repositoriesDialog = (connection: Connection, signIn: SignIn) => {
+export const repositoriesDialog = (connection: Connection, signIn: SignIn, proposalId?: string) => {
   const known = new Set(connection.display.repositories.map((item) => item.id));
   const here =
     signIn.kind === "signed-in"
@@ -481,7 +501,7 @@ export const repositoriesDialog = (connection: Connection, signIn: SignIn) => {
   const addable = (here?.repositories ?? []).filter((item) => !known.has(item.id));
   const add = (query: string, chosen: ReadonlySet<string>) => {
     if (signIn.kind === "signed-out")
-      return `<p class="meta">To add repositories, sign in to GitHub as someone who administers them.</p>${signInBody(signIn, "add", connection.id)}`;
+      return `<p class="meta">To add repositories, sign in to GitHub as someone who administers them.</p>${signInBody(signIn, "add", connection.id, proposalId)}`;
     const shows = showing(query, chosen);
     const items = addable.flatMap((item) => {
       const value = Connection.choiceValue(connection.display.installationId, item.id);
@@ -489,16 +509,19 @@ export const repositoriesDialog = (connection: Connection, signIn: SignIn) => {
         ? [{ value, label: item.name, description: describe(item), checked: chosen.has(value) }]
         : [];
     });
-    return `${signInBody(signIn, "add", connection.id)}${
+    return `${signInBody(signIn, "add", connection.id, proposalId)}${
       addable.length === 0
         ? `<p class="meta">${escapeHtml(`GitHub shows you administering nothing more on ${connection.display.account.login} where Patchy Cloud is installed.`)}</p>`
-        : `${filterField({
-            id: "github-add-filter",
-            get: View.connectionPath(connection.id, "access"),
-            query,
-            total: addable.length,
-            shown: items.length
-          })}${items.length === 0 ? noMatch : checklist({ id: "github-add", legend: "Add", name: "repository", items })}`
+        : `${filterField(
+            {
+              id: "github-add-filter",
+              get: View.connectionPath(connection.id, "access"),
+              query,
+              total: addable.length,
+              shown: items.length
+            },
+            proposalId
+          )}${items.length === 0 ? noMatch : checklist({ id: "github-add", legend: "Add", name: "repository", items })}`
     }${signIn.listed === null ? "" : notListed(signIn.installUrl)}`;
   };
   return {

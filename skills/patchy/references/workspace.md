@@ -1,0 +1,58 @@
+# Personal workspace
+
+The workspace is the person's own arrangement of Patchy's maintained controls,
+saved for their account within one company and available across devices. Use
+the CLI to read context and submit proposals; the person reviews and saves in
+their signed-in browser.
+
+1. Settle the instance and identity using the global skill's Publishing steps.
+   Use the instance's installed CLI and `patchy whoami --json`. Match the person
+   and company in the request before reading or proposing their workspace.
+   Finish the normal login handoff if needed. Workspace commands run anywhere
+   and use normal CLI instance and credential selection, independently of
+   `patchy.json`.
+2. Run `patchy workspace context --json`. When the handoff identifies a proposal,
+   run `patchy workspace context --proposal <id> --json` instead. Read all of
+   `saved`, the selected `proposal`, `interface` and `problems`. The saved
+   revision, interface version and Patchy release are separate values.
+3. Build a complete design using the supported `interface.schema` and
+   `interface.destinations`. A selected proposal is the starting point for its
+   requested revision; otherwise use the saved design, or the standard defaults
+   described by the interface when `saved.design` is null. Preserve unrelated
+   choices. Supported changes are navigation placement and destination order,
+   search in navigation or the main area, and Settings in navigation or the
+   header. Patchy's controls and permissions remain authoritative.
+4. Write a JSON file yourself with exactly `requestId`, `baseRevision` and
+   `design`. Mint a fresh random request id for each new proposal (a UUID works),
+   use `saved.revision` as `baseRevision`, and include the complete design. Keep
+   this file until the submit result is known. The person describes the change;
+   the agent prepares the JSON.
+5. Run `patchy workspace propose <file> --json`. Success returns
+   `{ ok: true, proposal, reviewUrl }`. Return that exact review link to the
+   person with a brief explanation of the changes. They open it signed in as
+   the same person and company, review the real portal, then Apply or Discard.
+   Submission alone has not saved a workspace. Only their browser applies,
+   discards or restores it.
+
+For another revision, read context with the reviewed proposal's id and submit
+a new file and request id. Each proposal and link names an immutable snapshot.
+If saved state advanced, reconcile the requested change with the latest saved
+design and revision before submitting a fresh proposal. Apply never silently
+rebases. Previewing does not undo real actions performed in the portal, and
+Discard only discards the proposed arrangement.
+
+On exit 3, the submit may have succeeded. Keep the original file and request id.
+After checking the instance and signed-in identity are unchanged, explicitly
+retry the identical file to recover the same proposal and review link. The CLI
+never retries a submit automatically. A changed design or base revision needs
+a new request id; reusing one with different content is refused. Exit 1 means
+repair the local input; exit 2 relays the instance's decoded refusal. Preserve
+the original envelope until an unknown outcome has been resolved.
+
+When `problems` reports an unreadable or incompatible saved design, standard
+controls stay available and the context retains the raw saved bytes and revision
+for repair. Inspect those bytes and the current interface, then propose a
+supported complete design. The independent `/workspace` page offers recovery;
+the person can explicitly Restore standard there. An incompatible proposal
+cannot Apply. A failed context read is an unavailable read, not an empty saved
+workspace: resolve it before proposing.

@@ -1,3 +1,4 @@
+import type { WorkspacePresentation } from "@patchy/core";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type { SqlError } from "effect/sql/SqlError";
@@ -24,6 +25,7 @@ export class Viewer extends Context.Service<
     /** Their pinned patches, for the sidebar; absent where no page is drawn, as under `withoutPins`. */
     readonly pins?: ReadonlyArray<PinnedPatch>;
     readonly workspaceDev?: boolean;
+    readonly workspace?: WorkspacePresentation;
     /** What their last form did, shown once on this page; see `Receipt`. */
     readonly receipt?: string | undefined;
     /** This page's local path, for a GET: the account menu's forms come back to it. */
@@ -38,6 +40,14 @@ export class Viewer extends Context.Service<
 export const Pins = Context.Reference<
   (viewer: Viewer["Service"]) => Effect.Effect<ReadonlyArray<PinnedPatch>, SqlError>
 >("@patchy/auth/RequireSession/Pins", { defaultValue: () => () => Effect.succeed([]) });
+
+/** Hosting supplies personal presentation after admission, without Auth depending on Portal. */
+export const Workspace = Context.Reference<
+  (
+    viewer: Viewer["Service"],
+    requestUrl: string
+  ) => Effect.Effect<WorkspacePresentation | HttpServerResponse.HttpServerResponse | undefined>
+>("@patchy/auth/RequireSession/Workspace", { defaultValue: () => () => Effect.succeed(undefined) });
 
 /** Hosting opts app pages into the loopback-only workspace exercise surface. */
 export const WorkspaceDev = Context.Reference<boolean>("@patchy/auth/RequireSession/WorkspaceDev", {
@@ -268,8 +278,12 @@ const signedInPage = <E, R>(
       userId: viewer.user.id,
       publicBaseUrl: session.publicBaseUrl
     });
+    const workspace = sidebar ? yield* (yield* Workspace)(viewer, request.url) : undefined;
+    if (workspace !== undefined && HttpServerResponse.isHttpServerResponse(workspace))
+      return workspace;
     const response = yield* Effect.provideService(app, Viewer, {
       ...viewer,
+      ...(workspace === undefined ? {} : { workspace }),
       ...(sidebar ? { pins: yield* (yield* Pins)(viewer), workspaceDev: yield* WorkspaceDev } : {}),
       receipt: receipt.text,
       page:

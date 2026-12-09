@@ -20,7 +20,7 @@ import {
   type Companies,
   type InviteMail
 } from "@patchy/companies";
-import { linkButton } from "@patchy/core";
+import { linkButton, workspaceUrl } from "@patchy/core";
 import type * as AgentConnections from "./AgentConnections.js";
 import * as BetaLinks from "./BetaLinks.js";
 import * as DevicePages from "./DevicePages.js";
@@ -76,12 +76,19 @@ const join = Effect.gen(function* () {
 const company = Effect.fn("AuthPages.company")(function* (action: CompanyPage.Action) {
   const viewer = yield* RequireSession.Viewer;
   const session = yield* Session.Session;
-  const page: CompanyPage.Page = yield* CompanyPage.handle(viewer, action);
+  const page: CompanyPage.Page = yield* CompanyPage.handle(
+    viewer,
+    action,
+    viewer.workspace?.proposal?.id
+  );
   if (page.redirect) {
-    const response = HttpServerResponse.redirect(page.redirect, {
-      status: 303,
-      headers: { "cache-control": "private, no-store" }
-    });
+    const response = HttpServerResponse.redirect(
+      workspaceUrl(page.redirect, viewer.workspace?.proposal?.id),
+      {
+        status: 303,
+        headers: { "cache-control": "private, no-store" }
+      }
+    );
     return page.receipt === undefined
       ? response
       : Receipt.set(response, {
@@ -345,12 +352,15 @@ export const layer: Layer.Layer<
         const show = Effect.gen(function* () {
           const viewer = yield* RequireSession.Viewer;
           const session = yield* Session.Session;
-          const page = yield* TeamsPage.handle(viewer, action);
+          const page = yield* TeamsPage.handle(viewer, action, viewer.workspace?.proposal?.id);
           if ("redirect" in page && page.redirect) {
-            const response = HttpServerResponse.redirect(page.redirect, {
-              status: 303,
-              headers: { "cache-control": "private, no-store" }
-            });
+            const response = HttpServerResponse.redirect(
+              workspaceUrl(page.redirect, viewer.workspace?.proposal?.id),
+              {
+                status: 303,
+                headers: { "cache-control": "private, no-store" }
+              }
+            );
             return "receipt" in page && page.receipt
               ? Receipt.set(response, {
                   userId: viewer.user.id,

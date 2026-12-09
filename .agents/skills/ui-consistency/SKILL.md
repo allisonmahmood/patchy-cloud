@@ -18,19 +18,26 @@ Three page kinds:
 
 ## Workspace composition
 
-The loopback dev-persona instance exposes local workspace designs through the real
-app shell. Standard remains the production default. Navigation supports left,
-right and top; search has navigation/main homes, and the complete Settings group
-has navigation/header homes. Use the same maintained modules in every position.
-Below 1024px navigation becomes Menu, preserving priority order and detached
-search/Settings homes. Unlisted/new destinations remain reachable.
+Personal workspace designs use the same maintained app shell for standard,
+saved and preview layouts. Standard is the default until a person applies a
+design. Navigation supports left, right and top; search has navigation/main
+homes, and the complete Settings group has navigation/header homes. Below
+1024px navigation becomes Menu, retaining priority order and detached controls.
+Unlisted/new destinations remain reachable.
 
-Review live movement for retained focus, search selection, open popovers, native
-accessible relationships and unfinished page fields. A moved module has one
-intentional instance and leaves its old home. Tell Patchy's panel remains usable
-from page links with Menu closed. The dev arrangement/recovery controls reserve
-their own space outside navigation; they must not obscure product controls.
-Invalid input uses standard, and restore remains usable without browser storage.
+Preview approval and recovery retain standard styling outside the movable
+composition. Workspace opens the independent `/workspace` handoff and
+`/workspace/restore` recovery page. Preview context travels explicitly through
+portal links, GET fields and POST returns, including without script. Invalid
+stored designs fall back without rewriting saved choices. Published patches
+and their address notices retain their own shell.
+
+Review focus, search selection, open popovers, accessible relationships and
+unfinished page fields when moving live controls. A module has one intentional
+instance and leaves its old home. Tell Patchy's panel remains usable from page
+links with Menu closed. The loopback dev arrangement adapter runs only before
+an account-backed choice; it never overrides a preview or saved design. Its
+local controls reserve space outside navigation and stay usable without storage.
 
 ## The system
 

@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 import type { Teams } from "@patchy/companies";
 import { type GuestReason, guestReasonText } from "@patchy/api";
 import type { RequireSession } from "@patchy/auth";
@@ -60,36 +61,39 @@ const refusalText = (refused: ShareRefusal, viewer: Viewer): string => {
  * address, only its audience changes, so a team it names can be deleted. While the patch is
  * public its guests keep their access, but inviting waits. The page behind loads the copy script.
  */
-export const renderShareDialog = (input: {
-  readonly row: Patches.ReadPatch;
-  /** Every team in the company, to choose from. */
-  readonly teams: readonly Teams.Team[];
-  readonly viewer: Viewer;
-  readonly publicBaseUrl: string;
-  /** The page behind, as a path and query: where the forms return and Close goes. */
-  readonly back: string;
-  readonly guests: readonly GuestGrants.Guest[];
-  readonly suggestions: readonly GuestGrants.Person[];
-  /** Why its guests can't open it now, while it has guests and they can't. */
-  readonly turnedAway?: GuestReason;
-  /** Who its audience reaches that its shared sources or connections don't. */
-  readonly reach: readonly string[];
-  /** What the last form here did. */
-  readonly receipt?: string;
-  /** Why General access's last change was refused. */
-  readonly notice?: string;
-  /** The email just refused, with why. */
-  readonly refused?: { readonly email: string; readonly refusal: ShareRefusal };
-  /** What General access's refused form chose. */
-  readonly submitted?: { readonly scope: string; readonly teamIds: readonly string[] };
-  /** The patches a narrowing would leave without readers; Save then acknowledges them. */
-  readonly narrowing?: {
-    readonly dependants: readonly { readonly patchId: string; readonly name: string }[];
-    readonly hiddenCount: number;
-  };
-  /** Going public was asked for (`&confirm=public`), so the dialog asks before it applies. */
-  readonly confirmPublic?: boolean;
-}): string => {
+export const renderShareDialog = (
+  input: {
+    readonly row: Patches.ReadPatch;
+    /** Every team in the company, to choose from. */
+    readonly teams: readonly Teams.Team[];
+    readonly viewer: Viewer;
+    readonly publicBaseUrl: string;
+    /** The page behind, as a path and query: where the forms return and Close goes. */
+    readonly back: string;
+    readonly guests: readonly GuestGrants.Guest[];
+    readonly suggestions: readonly GuestGrants.Person[];
+    /** Why its guests can't open it now, while it has guests and they can't. */
+    readonly turnedAway?: GuestReason;
+    /** Who its audience reaches that its shared sources or connections don't. */
+    readonly reach: readonly string[];
+    /** What the last form here did. */
+    readonly receipt?: string;
+    /** Why General access's last change was refused. */
+    readonly notice?: string;
+    /** The email just refused, with why. */
+    readonly refused?: { readonly email: string; readonly refusal: ShareRefusal };
+    /** What General access's refused form chose. */
+    readonly submitted?: { readonly scope: string; readonly teamIds: readonly string[] };
+    /** The patches a narrowing would leave without readers; Save then acknowledges them. */
+    readonly narrowing?: {
+      readonly dependants: readonly { readonly patchId: string; readonly name: string }[];
+      readonly hiddenCount: number;
+    };
+    /** Going public was asked for (`&confirm=public`), so the dialog asks before it applies. */
+    readonly confirmPublic?: boolean;
+  },
+  proposalId?: string
+): string => {
   const { viewer } = input;
   const { patch, owner, tier, audience } = input.row;
   const title = patchTitle(patch, viewer.company.name);
@@ -112,7 +116,7 @@ export const renderShareDialog = (input: {
       ? "scope"
       : "invite";
   const form = (act: "add-guest" | "remove-guest" | "scope", body: string) =>
-    `<form${act === "scope" ? ' id="share-access-form"' : ""} method="post" action="${escapeAttribute(`/patches/${encodeURIComponent(patch.name)}/${act}`)}" novalidate>${hidden("expectedPatchId", patch.id)}${hidden("back", input.back)}${body}</form>`;
+    `<form${act === "scope" ? ' id="share-access-form"' : ""} method="post" action="${escapeAttribute(workspaceUrl(`/patches/${encodeURIComponent(patch.name)}/${act}`, proposalId))}" novalidate>${hidden("expectedPatchId", patch.id)}${hidden("back", workspaceUrl(input.back, proposalId))}${body}</form>`;
 
   const known = new Set(input.guests.map((guest) => guest.userId));
   const suggestions = input.suggestions
@@ -171,7 +175,7 @@ export const renderShareDialog = (input: {
           : !input.row.access.ownerCanOpen
             ? { description: "Can’t open it" }
             : {}),
-        end: `<span class="meta">Owner</span>${canReassign(viewer) ? linkButton("Change owner…", cardPath(patch, "reassign"), { kind: "quiet", size: "sm" }) : ""}`
+        end: `<span class="meta">Owner</span>${canReassign(viewer) ? linkButton("Change owner…", workspaceUrl(cardPath(patch, "reassign"), proposalId), { kind: "quiet", size: "sm" }) : ""}`
       }),
       ...audienceRows,
       ...input.guests.map((guest) =>
@@ -218,7 +222,7 @@ export const renderShareDialog = (input: {
           tone: "warning",
           title: `Make ${title} public?`,
           body: "<p>Anyone with the link can open it without signing in.</p>",
-          action: `<div class="cluster">${button("Make public", { kind: "primary", name: "confirm", value: "public" })}${linkButton("Cancel", shareHref(input.back, patch.name), { kind: "quiet", autofocus: true })}</div>`
+          action: `<div class="cluster">${button("Make public", { kind: "primary", name: "confirm", value: "public" })}${linkButton("Cancel", workspaceUrl(shareHref(input.back, patch.name), proposalId), { kind: "quiet", autofocus: true })}</div>`
         })}`
       )
     : form(
@@ -301,9 +305,9 @@ export const renderShareDialog = (input: {
     title: `Share ${title}`,
     mark: patchMark(patch.name, tier),
     size: "lg",
-    closeHref: input.back,
+    closeHref: workspaceUrl(input.back, proposalId),
     body: `${input.receipt === undefined ? "" : receipt(input.receipt)}${warnings}${invite}${people}${access}`,
-    foot: `${live ? `<span class="dialog-foot-start">${copyButton(link, { label: "Copy link", size: "sm" })}</span>` : ""}${linkButton("Close", input.back, { kind: "quiet" })}${confirming ? "" : button("Save", { kind: "primary", form: "share-access-form" })}`
+    foot: `${live ? `<span class="dialog-foot-start">${copyButton(link, { label: "Copy link", size: "sm" })}</span>` : ""}${linkButton("Close", workspaceUrl(input.back, proposalId), { kind: "quiet" })}${confirming ? "" : button("Save", { kind: "primary", form: "share-access-form" })}`
   });
 };
 
@@ -311,14 +315,16 @@ export const renderShareDialog = (input: {
  * The page before a guest takes a patch shared with them off their Home: what that means, then
  * Remove or Cancel. Only its company can share it with them again.
  */
-export const renderLeaveConfirmation = (shared: GuestGrants.Shared) => {
+export const renderLeaveConfirmation = (shared: GuestGrants.Shared, proposalId?: string) => {
   const title = patchTitle(shared, shared.company.name);
   return flowPage({
-    parent: { label: "Home", href: "/" },
+    parent: { label: "Home", href: workspaceUrl("/", proposalId) },
     title: `Remove ${title}?`,
     sections: [],
     outcome: `<p class="prose">You won’t be able to open it until someone at ${escapeHtml(shared.company.name)} shares it with you again.</p>`,
-    submit: `${button(`Remove ${title}`, { kind: "danger-solid" })}${linkButton("Cancel", "/", { kind: "quiet" })}`,
-    form: { action: `/shared/${encodeURIComponent(shared.patchId)}/remove` }
+    submit: `${button(`Remove ${title}`, { kind: "danger-solid" })}${linkButton("Cancel", workspaceUrl("/", proposalId), { kind: "quiet" })}`,
+    form: {
+      action: workspaceUrl(`/shared/${encodeURIComponent(shared.patchId)}/remove`, proposalId)
+    }
   });
 };

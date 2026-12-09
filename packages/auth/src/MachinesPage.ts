@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 /**
  * Your agents at `/agents`: what acts as the person, records first. Use patches lists their
  * agent connections, the apps that use patches as them; Build patches lists their machine tokens,
@@ -197,7 +198,11 @@ const accessOff = (viewer: Viewer, admins: ReadonlyArray<string>) =>
     body: `<p>${admins.length === 0 ? "An admin" : sentenceList(admins)} can turn it on.</p>`,
     action:
       viewer.role === "admin"
-        ? linkButton("Turn it on", "/settings/agent-access", { size: "sm" })
+        ? linkButton(
+            "Turn it on",
+            workspaceUrl("/settings/agent-access", viewer.workspace?.proposal?.id),
+            { size: "sm" }
+          )
         : undefined
   });
 
@@ -208,12 +213,16 @@ const accessLine = ({ viewer, admins }: View) => {
   return admins === null
     ? [
         dot(`Agent access is on at ${company}`, "success"),
-        ...(admin ? ['<a href="/settings/agent-access">Change</a>'] : [])
+        ...(admin
+          ? [
+              `<a href="${escapeAttribute(workspaceUrl("/settings/agent-access", viewer.workspace?.proposal?.id))}">Change</a>`
+            ]
+          : [])
       ]
     : [
         dot(`Agent access is off at ${company}`, "warning"),
         admin
-          ? '<a href="/settings/agent-access">Turn it on</a>'
+          ? `<a href="${escapeAttribute(workspaceUrl("/settings/agent-access", viewer.workspace?.proposal?.id))}">Turn it on</a>`
           : `${admins.length === 0 ? "An admin" : sentenceList(admins)} can turn it on`
       ];
 };
@@ -222,7 +231,7 @@ const disconnectComputer = (id: string) => `/agents/computers/${encodeURICompone
 const disconnectApp = (id: string) => `/agents/apps/${encodeURIComponent(id)}/disconnect`;
 
 /** A computer's key ends at its 90 days or 30 days after its last use, whichever is first. */
-const computerRow = (machine: View["machines"][number], now: number) => {
+const computerRow = (machine: View["machines"][number], now: number, proposalId?: string) => {
   const idle = Date.parse(machine.lastUsedAt) + 30 * DAY_MS;
   const idleFirst = idle <= Date.parse(machine.expiresAt);
   const end = idleFirst ? DateTime.formatIso(DateTime.makeUnsafe(idle)) : machine.expiresAt;
@@ -234,7 +243,12 @@ const computerRow = (machine: View["machines"][number], now: number) => {
       id: idFor("computer", machine.id),
       label: machine.name,
       items: [
-        { kind: "link", label: "Disconnect…", href: disconnectComputer(machine.id), danger: true }
+        {
+          kind: "link",
+          label: "Disconnect…",
+          href: workspaceUrl(disconnectComputer(machine.id), proposalId),
+          danger: true
+        }
       ]
     })}`
   });
@@ -244,7 +258,7 @@ const computerRow = (machine: View["machines"][number], now: number) => {
  * A connection ends 30 days after its last call. One unused for a week says when, and its menu
  * names the day it connected, since a reconnect lists two of the same name.
  */
-const appRow = (connection: AgentConnections.Listed, now: number) => {
+const appRow = (connection: AgentConnections.Listed, now: number, proposalId?: string) => {
   const used = connection.lastUsedAt ?? connection.connectedAt;
   const connected = `connected ${dateLabel(connection.connectedAt)}`;
   return row({
@@ -265,7 +279,12 @@ const appRow = (connection: AgentConnections.Listed, now: number) => {
         id: idFor("app", connection.id),
         label: `${connection.clientName}, ${connected}`,
         items: [
-          { kind: "link", label: "Disconnect…", href: disconnectApp(connection.id), danger: true }
+          {
+            kind: "link",
+            label: "Disconnect…",
+            href: workspaceUrl(disconnectApp(connection.id), proposalId),
+            danger: true
+          }
         ]
       }
     )}`
@@ -276,13 +295,16 @@ const appRow = (connection: AgentConnections.Listed, now: number) => {
  * A row whose access ended on its own: when, and in its menu Reconnect, which sets it up again.
  * `id` is its record's, for the menu's.
  */
-const endedRow = (spec: {
-  readonly id: string;
-  readonly lead: string;
-  readonly name: string;
-  readonly description: ReadonlyArray<string>;
-  readonly reconnect: string;
-}) =>
+const endedRow = (
+  spec: {
+    readonly id: string;
+    readonly lead: string;
+    readonly name: string;
+    readonly description: ReadonlyArray<string>;
+    readonly reconnect: string;
+  },
+  proposalId?: string
+) =>
   row({
     lead: spec.lead,
     name: spec.name,
@@ -290,29 +312,35 @@ const endedRow = (spec: {
     end: `${badge("Access ended", "danger")}${menu({
       id: idFor("ended", spec.id),
       label: spec.name,
-      items: [{ kind: "link", label: "Reconnect", href: spec.reconnect }]
+      items: [{ kind: "link", label: "Reconnect", href: workspaceUrl(spec.reconnect, proposalId) }]
     })}`
   });
 
-const useSection = (view: View) => {
+const useSection = (view: View, proposalId?: string) => {
   const on = view.admins === null;
-  const connect = linkButton("Connect an app", "/agents/connect", { icon: "plus", size: "sm" });
+  const connect = linkButton("Connect an app", workspaceUrl("/agents/connect", proposalId), {
+    icon: "plus",
+    size: "sm"
+  });
   const listed = [
-    ...view.connections.map((connection) => appRow(connection, view.now)),
+    ...view.connections.map((connection) => appRow(connection, view.now, proposalId)),
     ...view.endedConnections.map((connection) =>
-      endedRow({
-        id: connection.id,
-        lead: appMark(connection.clientName),
-        name: connection.clientName,
-        description: [
-          connection.clientSite,
-          connection.lastUsedAt === null
-            ? `connected ${dateLabel(connection.connectedAt)}`
-            : `last call ${ago(connection.lastUsedAt, view.now)}`,
-          `ended ${dateLabel(connection.endedAt)}`
-        ],
-        reconnect: reconnectApp(connection.clientName)
-      })
+      endedRow(
+        {
+          id: connection.id,
+          lead: appMark(connection.clientName),
+          name: connection.clientName,
+          description: [
+            connection.clientSite,
+            connection.lastUsedAt === null
+              ? `connected ${dateLabel(connection.connectedAt)}`
+              : `last call ${ago(connection.lastUsedAt, view.now)}`,
+            `ended ${dateLabel(connection.endedAt)}`
+          ],
+          reconnect: reconnectApp(connection.clientName)
+        },
+        proposalId
+      )
     )
   ];
   return section({
@@ -321,7 +349,7 @@ const useSection = (view: View) => {
     // With agent access off there's no way to connect one; the section keeps the old link's id.
     ...(on
       ? {
-          action: linkButton("Connect an app", "/agents/connect", {
+          action: linkButton("Connect an app", workspaceUrl("/agents/connect", proposalId), {
             icon: "plus",
             size: "sm",
             id: "connect-an-agent"
@@ -345,27 +373,33 @@ const useSection = (view: View) => {
   });
 };
 
-const buildSection = (view: View) => {
-  const add = linkButton("Add a computer", "/agents/computer", { icon: "plus", size: "sm" });
+const buildSection = (view: View, proposalId?: string) => {
+  const add = linkButton("Add a computer", workspaceUrl("/agents/computer", proposalId), {
+    icon: "plus",
+    size: "sm"
+  });
   const listed = [
-    ...view.machines.map((machine) => computerRow(machine, view.now)),
+    ...view.machines.map((machine) => computerRow(machine, view.now, proposalId)),
     ...view.endedMachines.map((machine) =>
-      endedRow({
-        id: machine.id,
-        lead: computerMark,
-        name: machine.name,
-        description: [
-          `Used ${ago(machine.lastUsedAt, view.now)}`,
-          `ended ${dateLabel(machine.endedAt)}`
-        ],
-        reconnect: reconnectComputer
-      })
+      endedRow(
+        {
+          id: machine.id,
+          lead: computerMark,
+          name: machine.name,
+          description: [
+            `Used ${ago(machine.lastUsedAt, view.now)}`,
+            `ended ${dateLabel(machine.endedAt)}`
+          ],
+          reconnect: reconnectComputer
+        },
+        proposalId
+      )
     )
   ];
   return section({
     title: "Build patches",
     description: "Computers whose agent publishes as you",
-    action: linkButton("Add a computer", "/agents/computer", {
+    action: linkButton("Add a computer", workspaceUrl("/agents/computer", proposalId), {
       icon: "plus",
       size: "sm",
       id: "add-a-computer"
@@ -389,11 +423,11 @@ const buildSection = (view: View) => {
  * Your agents, with `refusal` above its sections when a form was refused. Disconnect everything
  * stays with nothing listed: it also cancels an approval not yet collected.
  */
-const index = (view: View, refusal = "") =>
+const index = (view: View, refusal = "", proposalId?: string) =>
   settingsPage({
     title: "Your agents",
     meta: accessLine(view),
-    cards: [refusal, useSection(view), buildSection(view)],
+    cards: [refusal, useSection(view, proposalId), buildSection(view, proposalId)],
     danger: card({
       danger: true,
       rows: [
@@ -401,10 +435,14 @@ const index = (view: View, refusal = "") =>
           title: "Disconnect everything",
           description:
             "Ends every app and computer acting as you, and any approval not yet collected. Use it if a laptop goes missing.",
-          control: linkButton("Disconnect everything…", "/agents/disconnect-all", {
-            kind: "danger",
-            size: "sm"
-          })
+          control: linkButton(
+            "Disconnect everything…",
+            workspaceUrl("/agents/disconnect-all", proposalId),
+            {
+              kind: "danger",
+              size: "sm"
+            }
+          )
         })
       ]
     })
@@ -432,7 +470,7 @@ const agents = Effect.fn("MachinesPage.agents")(function* (
       title: shown.title ?? "Your agents",
       status: shown.status,
       app: { viewer, section: "agents", overlay: shown.overlay },
-      ...index(view, shown.refusal)
+      ...index(view, shown.refusal, viewer.workspace?.proposal?.id)
     },
     session
   );
@@ -443,27 +481,31 @@ const gone = (noun: "computer" | "app") =>
   notice({ tone: "warning", title: `That ${noun} isn’t on Your agents` });
 
 /** A Disconnect dialog over Your agents: what stops, Cancel first, then the act it names. */
-const disconnectDialog = (spec: {
-  readonly id: string;
-  readonly title: string;
-  readonly action: string;
-  /** Trusted HTML. */
-  readonly consequence: string;
-  readonly confirm: string;
-  readonly fields?: string;
-  /** A notice above the consequence, when an answer was refused and the dialog is drawn again. */
-  readonly refusal?: string;
-}) =>
+const disconnectDialog = (
+  spec: {
+    readonly id: string;
+    readonly title: string;
+    readonly action: string;
+    /** Trusted HTML. */
+    readonly consequence: string;
+    readonly confirm: string;
+    readonly fields?: string;
+    /** A notice above the consequence, when an answer was refused and the dialog is drawn again. */
+    readonly refusal?: string;
+  },
+  proposalId?: string
+) =>
   dialog({
     id: spec.id,
     title: spec.title,
-    closeHref: "/agents",
-    form: { action: spec.action, fields: spec.fields },
+    closeHref: workspaceUrl("/agents", proposalId),
+    form: { action: workspaceUrl(spec.action, proposalId), fields: spec.fields },
     body: `${spec.refusal ?? ""}<p class="prose">${spec.consequence}</p>`,
-    foot: `${linkButton("Cancel", "/agents", { kind: "quiet", autofocus: true })}${button(spec.confirm, { kind: "danger-solid" })}`
+    foot: `${linkButton("Cancel", workspaceUrl("/agents", proposalId), { kind: "quiet", autofocus: true })}${button(spec.confirm, { kind: "danger-solid" })}`
   });
 
 const confirmComputer = Effect.gen(function* () {
+  const proposalId = (yield* RequireSession.Viewer).workspace?.proposal?.id;
   const id = (yield* HttpRouter.params).id ?? "";
   return yield* agents((view): Shown => {
     const machine = view.machines.find((candidate) => candidate.id === id);
@@ -471,18 +513,22 @@ const confirmComputer = Effect.gen(function* () {
       ? { refusal: gone("computer"), status: 404 }
       : {
           title: `Disconnect ${machine.name}`,
-          overlay: disconnectDialog({
-            id: "disconnect",
-            title: `Disconnect ${machine.name}?`,
-            action: disconnectComputer(machine.id),
-            consequence: `The agents on ${escapeHtml(machine.name)} stop building and publishing patches as you now. Add it again to use it.`,
-            confirm: "Disconnect"
-          })
+          overlay: disconnectDialog(
+            {
+              id: "disconnect",
+              title: `Disconnect ${machine.name}?`,
+              action: disconnectComputer(machine.id),
+              consequence: `The agents on ${escapeHtml(machine.name)} stop building and publishing patches as you now. Add it again to use it.`,
+              confirm: "Disconnect"
+            },
+            proposalId
+          )
         };
   });
 });
 
 const confirmApp = Effect.gen(function* () {
+  const proposalId = (yield* RequireSession.Viewer).workspace?.proposal?.id;
   const id = (yield* HttpRouter.params).id ?? "";
   return yield* agents((view): Shown => {
     const connection = view.connections.find((candidate) => candidate.id === id);
@@ -490,13 +536,16 @@ const confirmApp = Effect.gen(function* () {
       ? { refusal: gone("app"), status: 404 }
       : {
           title: `Disconnect ${connection.clientName}`,
-          overlay: disconnectDialog({
-            id: "disconnect",
-            title: `Disconnect ${connection.clientName}?`,
-            action: disconnectApp(connection.id),
-            consequence: `${escapeHtml(connection.clientName)}, connected ${escapeHtml(dateLabel(connection.connectedAt))}, stops using patches as you now. Connect it again to use it.`,
-            confirm: "Disconnect"
-          })
+          overlay: disconnectDialog(
+            {
+              id: "disconnect",
+              title: `Disconnect ${connection.clientName}?`,
+              action: disconnectApp(connection.id),
+              consequence: `${escapeHtml(connection.clientName)}, connected ${escapeHtml(dateLabel(connection.connectedAt))}, stops using patches as you now. Connect it again to use it.`,
+              confirm: "Disconnect"
+            },
+            proposalId
+          )
         };
   });
 });
@@ -506,29 +555,35 @@ const confirmApp = Effect.gen(function* () {
  * shown to, so an answer from a page left open across an account switch ends nothing; that answer
  * draws the dialog again for the account signed in now, with `refusal` saying so.
  */
-const disconnectAllDialog = (view: View, refusal?: string) => {
+const disconnectAllDialog = (view: View, refusal?: string, proposalId?: string) => {
   const ends = ending(view);
-  return disconnectDialog({
-    id: "disconnect-all",
-    title: "Disconnect everything?",
-    action: "/agents/disconnect-all",
-    fields: `<input type="hidden" name="user" value="${escapeAttribute(view.viewer.user.id)}">`,
-    consequence:
-      ends === ""
-        ? "No app or computer is connected, so this ends only approvals not yet collected. You stay signed in here."
-        : `This ends ${ends}, and any approval not yet collected. You stay signed in here. Set each one up again when you need it.`,
-    confirm: "Disconnect everything",
-    refusal
-  });
+  return disconnectDialog(
+    {
+      id: "disconnect-all",
+      title: "Disconnect everything?",
+      action: workspaceUrl("/agents/disconnect-all", proposalId),
+      fields: `<input type="hidden" name="user" value="${escapeAttribute(view.viewer.user.id)}">`,
+      consequence:
+        ends === ""
+          ? "No app or computer is connected, so this ends only approvals not yet collected. You stay signed in here."
+          : `This ends ${ends}, and any approval not yet collected. You stay signed in here. Set each one up again when you need it.`,
+      confirm: "Disconnect everything",
+      refusal
+    },
+    proposalId
+  );
 };
 
 const confirmAll = agents((view): Shown => ({
   title: "Disconnect everything",
-  overlay: disconnectAllDialog(view)
+  overlay: disconnectAllDialog(view, undefined, view.viewer.workspace?.proposal?.id)
 }));
 
-const parent = { label: "Your agents", href: "/agents" };
-const done = linkButton("Done", "/agents");
+const parent = (proposalId?: string) => ({
+  label: "Your agents",
+  href: workspaceUrl("/agents", proposalId)
+});
+const done = (proposalId?: string) => linkButton("Done", workspaceUrl("/agents", proposalId));
 
 const addressLine = (address: string) =>
   copyLine(address, "Patchy’s address, select to copy", "Patchy’s address");
@@ -662,7 +717,7 @@ const connectApp = Effect.gen(function* () {
       ? (() => {
           const chosen = steps(shown, new URL("/mcp", session.publicBaseUrl).href);
           return flowPage({
-            parent,
+            parent: parent(viewer.workspace?.proposal?.id),
             title: "Connect an app",
             sections: [
               {
@@ -674,7 +729,10 @@ const connectApp = Effect.gen(function* () {
                     .filter(isApp)
                     .map((key) => ({
                       label: apps[key].label,
-                      href: `/agents/connect?app=${key}`,
+                      href: workspaceUrl(
+                        `/agents/connect?app=${key}`,
+                        viewer.workspace?.proposal?.id
+                      ),
                       mark: productMark(apps[key].mark, { dashed: key === "another" }),
                       dashed: key === "another"
                     }))
@@ -683,15 +741,15 @@ const connectApp = Effect.gen(function* () {
               ...chosen.sections
             ],
             outcome: chosen.connects ? onceConnected(shown) : undefined,
-            submit: done
+            submit: done(viewer.workspace?.proposal?.id)
           });
         })()
       : flowPage({
-          parent,
+          parent: parent(viewer.workspace?.proposal?.id),
           title: "Connect an app",
           sections: [],
           outcome: section({ id: "connect-an-agent", body: accessOff(viewer, admins) }),
-          submit: done
+          submit: done(viewer.workspace?.proposal?.id)
         });
   return pageResponse(
     {
@@ -705,14 +763,15 @@ const connectApp = Effect.gen(function* () {
 });
 
 /** Get an agent, over Add a computer: the common agents and where to get them. */
-const getAnAgentDialog = dialog({
-  id: "get-an-agent",
-  title: "Get an agent",
-  closeHref: "/agents/computer",
-  size: "lg",
-  body: getAnAgent,
-  foot: linkButton("Back to setup", "/agents/computer")
-});
+const getAnAgentDialog = (proposalId?: string) =>
+  dialog({
+    id: "get-an-agent",
+    title: "Get an agent",
+    closeHref: workspaceUrl("/agents/computer", proposalId),
+    size: "lg",
+    body: getAnAgent,
+    foot: linkButton("Back to setup", workspaceUrl("/agents/computer", proposalId))
+  });
 
 /**
  * Add a computer: the setup line the person's agent runs there, then the code it asks them to
@@ -725,13 +784,13 @@ const addComputer = (noAgent: boolean) =>
     const session = yield* Session.Session;
     const setupLine = `Set up Patchy using ${new URL("/llms.txt", session.publicBaseUrl).href}`;
     const flow = flowPage({
-      parent,
+      parent: parent(viewer.workspace?.proposal?.id),
       title: "Add a computer",
       sections: [
         {
           id: "add-a-computer",
           title: "Give your agent this line",
-          body: `${copyLine(setupLine, "Setup line, select to copy", "the setup line")}<p class="meta">Works in Claude Code, Codex, Cursor or any agent that runs commands on your computer. <a href="/agents/computer/no-agent">No agent yet?</a></p>`
+          body: `${copyLine(setupLine, "Setup line, select to copy", "the setup line")}<p class="meta">Works in Claude Code, Codex, Cursor or any agent that runs commands on your computer. <a href="${escapeAttribute(workspaceUrl("/agents/computer/no-agent", viewer.workspace?.proposal?.id))}">No agent yet?</a></p>`
         },
         {
           title: "Confirm it’s you",
@@ -750,12 +809,16 @@ const addComputer = (noAgent: boolean) =>
           }
         ])
       }),
-      submit: done
+      submit: done(viewer.workspace?.proposal?.id)
     });
     return pageResponse(
       {
         title: noAgent ? "Get an agent" : "Add a computer",
-        app: { viewer, section: "agents", overlay: noAgent ? getAnAgentDialog : undefined },
+        app: {
+          viewer,
+          section: "agents",
+          overlay: noAgent ? getAnAgentDialog(viewer.workspace?.proposal?.id) : undefined
+        },
         heading: flow.heading,
         body: `${flow.body}<script defer src="${copyScriptPath}"></script>`
       },
@@ -763,17 +826,18 @@ const addComputer = (noAgent: boolean) =>
     );
   });
 
-const backToAgents = HttpServerResponse.redirect("/agents", {
-  status: 303,
-  headers: { "cache-control": "private, no-store" }
-});
+const backToAgents = (proposalId?: string) =>
+  HttpServerResponse.redirect(workspaceUrl("/agents", proposalId), {
+    status: 303,
+    headers: { "cache-control": "private, no-store" }
+  });
 
 /** Back to Your agents, with a receipt naming what changed when there is a name to give. */
 const finished = Effect.fn("MachinesPage.finished")(function* (text: string | undefined) {
-  if (text === undefined) return backToAgents;
   const viewer = yield* RequireSession.Viewer;
+  if (text === undefined) return backToAgents(viewer.workspace?.proposal?.id);
   const session = yield* Session.Session;
-  return Receipt.set(backToAgents, {
+  return Receipt.set(backToAgents(viewer.workspace?.proposal?.id), {
     userId: viewer.user.id,
     text,
     publicBaseUrl: session.publicBaseUrl
@@ -807,7 +871,8 @@ const disconnectAll = Effect.gen(function* () {
           tone: "danger",
           title: "Nothing was disconnected",
           body: "<p>You’re signed in as someone else now. This is what the account signed in now would end.</p>"
-        })
+        }),
+        viewer.workspace?.proposal?.id
       ),
       status: 409
     }));

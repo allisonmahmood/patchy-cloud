@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 import { confirmForm, getAnAgent, type RequireSession } from "@patchy/auth";
 import {
   button,
@@ -90,7 +91,12 @@ const announcements: Record<SetupState["kind"], string> = {
  * open it and pass it on: the steps' last state. One its owner can't open any more says so, with
  * the way to its card.
  */
-export const renderLiveNote = (row: Patches.ReadPatch, viewer: Viewer, publicBaseUrl: string) => {
+export const renderLiveNote = (
+  row: Patches.ReadPatch,
+  viewer: Viewer,
+  publicBaseUrl: string,
+  proposalId?: string
+) => {
   const { patch } = row;
   const title = isWelcomePage({ name: patch.name, tier: row.tier })
     ? "Your welcome page is live"
@@ -100,7 +106,10 @@ export const renderLiveNote = (row: Patches.ReadPatch, viewer: Viewer, publicBas
       tone: "info",
       title,
       body: "<p>You can’t open it. Ask an admin to add you to one of its teams or reassign it.</p>",
-      action: linkButton("View patch", cardPath(patch), { kind: "primary", size: "sm" })
+      action: linkButton("View patch", workspaceUrl(cardPath(patch), proposalId), {
+        kind: "primary",
+        size: "sm"
+      })
     });
   const address = `/${encodeURIComponent(patch.companyHandle)}/${encodeURIComponent(patch.name)}`;
   const url = `${publicBaseUrl.replace(/\/+$/u, "")}${address}`;
@@ -114,7 +123,7 @@ export const renderLiveNote = (row: Patches.ReadPatch, viewer: Viewer, publicBas
           ? `Signed-in people on ${sentenceList(row.audience.teams.map((team) => team.name))} can open it.`
           : `Signed-in people at ${escapeHtml(viewer.company.name)} can open it.`
     } To change it, tell your agent what to change.</p>`,
-    action: `<div class="btn-group">${linkButton("Open it", address, { kind: "primary", size: "sm" })}${copyButton(url, { label: "Copy link", size: "sm" })}</div>`
+    action: `<div class="btn-group">${linkButton("Open it", workspaceUrl(address, proposalId), { kind: "primary", size: "sm" })}${copyButton(url, { label: "Copy link", size: "sm" })}</div>`
   });
 };
 
@@ -123,13 +132,16 @@ export const renderLiveNote = (row: Patches.ReadPatch, viewer: Viewer, publicBas
  * phone the steps fold away, since they happen on a computer. `/guide/steps` serves this region
  * alone, and the guide script swaps it in when its state changes.
  */
-export const renderSetupSteps = (input: {
-  readonly state: SetupState;
-  readonly viewer: Viewer;
-  readonly publicBaseUrl: string;
-  /** The `?s=` of the person's setup line; without one the line is the plain one. */
-  readonly setupLink?: string;
-}): string => {
+export const renderSetupSteps = (
+  input: {
+    readonly state: SetupState;
+    readonly viewer: Viewer;
+    readonly publicBaseUrl: string;
+    /** The `?s=` of the person's setup line; without one the line is the plain one. */
+    readonly setupLink?: string;
+  },
+  proposalId?: string
+): string => {
   const base = input.publicBaseUrl.replace(/\/+$/u, "");
   const setup = `Set up Patchy using ${base}/llms.txt${input.setupLink === undefined ? "" : `?s=${input.setupLink}`}`;
   const { state, viewer } = input;
@@ -178,7 +190,8 @@ export const renderSetupSteps = (input: {
                           machineName: state.login.machineNameHint,
                           oldMachineName: state.login.oldMachineName,
                           setupLink: input.setupLink
-                        }
+                        },
+                        proposalId
                       )}<p class="meta">Or open the link your agent showed you. Both work.</p>`
                   : state.kind === "confirming"
                     ? `<p>Confirmed. Your agent is collecting its key.</p>`
@@ -186,7 +199,7 @@ export const renderSetupSteps = (input: {
                         tone: "warning",
                         title: fallbackLines[state.reason],
                         body: `<p>${fallbackNext(state.reason)}</p>`,
-                        action: `<form method="post" action="/guide/new-line">${hidden("user", viewer.user.id)}${button("Get a new line", { size: "sm" })}</form>`
+                        action: `<form method="post" action="${escapeAttribute(workspaceUrl("/guide/new-line", proposalId))}">${hidden("user", viewer.user.id)}${button("Get a new line", { size: "sm" })}</form>`
                       })
               )
             ]
@@ -198,10 +211,10 @@ export const renderSetupSteps = (input: {
           tone: "info",
           title: "You’re set",
           body: "<p>Your agent finishes setup from here. What it publishes shows up on Home.</p>",
-          action: linkButton(home, "/", { kind: "primary", size: "sm" })
+          action: linkButton(home, workspaceUrl("/", proposalId), { kind: "primary", size: "sm" })
         })
       : state.kind === "live"
-        ? `${renderLiveNote(state.row, viewer, input.publicBaseUrl)}<div class="btn-group">${linkButton(home, "/")}</div>`
+        ? `${renderLiveNote(state.row, viewer, input.publicBaseUrl, proposalId)}<div class="btn-group">${linkButton(home, workspaceUrl("/", proposalId))}</div>`
         : "";
   return `<div class="stack" data-guide-steps data-viewer="${escapeAttribute(viewer.user.id)}" data-state="${stateKey(state)}" data-announce="${escapeAttribute(announcements[state.kind])}"><div class="hide-sm">${steps(items)}</div>${after}</div>`;
 };
@@ -212,8 +225,8 @@ export const renderSetupSteps = (input: {
  * guide script follows the agent and reveals what needs script; the page they are on loads the
  * copy script.
  */
-const setupBody = (input: Parameters<typeof renderSetupSteps>[0]) =>
-  `<p class="sr-only" aria-live="polite" data-guide-announce></p>${renderSetupSteps(input)}<div class="show-sm" data-guide-unsettled><p class="prose">Connect your AI agent. It runs on your computer, so this step happens there, and it’ll be waiting when you open Patchy on your computer.</p><div data-guide-send hidden><div class="btn-group">${button("Send this to my computer", { type: "button", kind: "primary", data: { share: input.publicBaseUrl.replace(/\/+$/u, "") } })}</div></div></div><script defer src="${guideScriptPath}"></script>`;
+const setupBody = (input: Parameters<typeof renderSetupSteps>[0], proposalId?: string) =>
+  `<p class="sr-only" aria-live="polite" data-guide-announce></p>${renderSetupSteps(input, proposalId)}<div class="show-sm" data-guide-unsettled><p class="prose">Connect your AI agent. It runs on your computer, so this step happens there, and it’ll be waiting when you open Patchy on your computer.</p><div data-guide-send hidden><div class="btn-group">${button("Send this to my computer", { type: "button", kind: "primary", data: { share: input.publicBaseUrl.replace(/\/+$/u, "") } })}</div></div></div><script defer src="${guideScriptPath}"></script>`;
 
 const lede = (viewer: Viewer) =>
   `Connect your agent. It builds on your computer, and Patchy puts it online for ${escapeHtml(viewer.company.name)}.`;
@@ -223,30 +236,36 @@ const lede = (viewer: Viewer) =>
  * is a dialog whose only way out before connecting is Later, which a phone words "Look around
  * <company> first"; it has no Close and Escape doesn't close it.
  */
-export const renderFinalStep = (input: {
-  readonly state: SetupState;
-  readonly viewer: Viewer;
-  readonly publicBaseUrl: string;
-  readonly setupLink?: string;
-}): string =>
+export const renderFinalStep = (
+  input: {
+    readonly state: SetupState;
+    readonly viewer: Viewer;
+    readonly publicBaseUrl: string;
+    readonly setupLink?: string;
+  },
+  proposalId?: string
+): string =>
   dialog({
     id: "final-step",
     title: "Final step",
     mark: glyph,
     size: "lg",
-    body: `<p class="meta hide-sm">${lede(input.viewer)}</p>${setupBody(input)}`,
-    foot: `<span class="meta dialog-foot-start hide-sm" data-guide-unsettled>This updates by itself</span><form method="post" action="/guide/later" data-guide-unsettled>${hidden("user", input.viewer.user.id)}<span class="hide-sm">${button("Later", { kind: "quiet" })}</span><span class="show-sm">${button(`Look around ${input.viewer.company.name} first`, { kind: "quiet" })}</span></form>`
+    body: `<p class="meta hide-sm">${lede(input.viewer)}</p>${setupBody(input, proposalId)}`,
+    foot: `<span class="meta dialog-foot-start hide-sm" data-guide-unsettled>This updates by itself</span><form method="post" action="${escapeAttribute(workspaceUrl("/guide/later", proposalId))}" data-guide-unsettled>${hidden("user", input.viewer.user.id)}<span class="hide-sm">${button("Later", { kind: "quiet" })}</span><span class="show-sm">${button(`Look around ${input.viewer.company.name} first`, { kind: "quiet" })}</span></form>`
   });
 
 /** `/guide`: the Final step as a page, which Connect on Home leads to; the sidebar leaves it. */
-export const renderGuide = (input: Parameters<typeof renderSetupSteps>[0]): Template =>
+export const renderGuide = (
+  input: Parameters<typeof renderSetupSteps>[0],
+  proposalId?: string
+): Template =>
   flowPage({
-    parent: { label: "Home", href: "/" },
+    parent: { label: "Home", href: workspaceUrl("/", proposalId) },
     mark: glyph,
     title: "Final step",
     meta: [`<span class="hide-sm">${lede(input.viewer)}</span>`],
     sections: [],
-    outcome: `${setupBody(input)}<script defer src="${copyScriptPath}"></script>`,
+    outcome: `${setupBody(input, proposalId)}<script defer src="${copyScriptPath}"></script>`,
     submit: ""
   });
 
@@ -258,24 +277,28 @@ export const renderGuide = (input: Parameters<typeof renderSetupSteps>[0]): Temp
 export const renderNewPatch = (
   input:
     | { readonly connected: true; readonly viewer: Viewer; readonly computer: string }
-    | ({ readonly connected: false } & Parameters<typeof renderSetupSteps>[0])
+    | ({ readonly connected: false } & Parameters<typeof renderSetupSteps>[0]),
+  proposalId?: string
 ): string =>
   input.connected
     ? dialog({
         id: "new-patch",
         title: "New patch",
-        closeHref: "/",
+        closeHref: workspaceUrl("/", proposalId),
         size: "lg",
-        body: `<p class="prose">Tell your agent what to build. It builds the patch on your computer and publishes it to ${escapeHtml(input.viewer.company.name)}.</p>${copyLine(`Use Patchy to build ${input.viewer.company.name} a tool that …`, "Starter line, select to copy", "the starter line")}<p class="meta">Your agent is set up on <span class="strong">${escapeHtml(input.computer)}</span>. Building somewhere else? <a href="/agents/computer">Add a computer</a></p>`,
-        foot: linkButton("Done", "/", { kind: "primary", autofocus: true })
+        body: `<p class="prose">Tell your agent what to build. It builds the patch on your computer and publishes it to ${escapeHtml(input.viewer.company.name)}.</p>${copyLine(`Use Patchy to build ${input.viewer.company.name} a tool that …`, "Starter line, select to copy", "the starter line")}<p class="meta">Your agent is set up on <span class="strong">${escapeHtml(input.computer)}</span>. Building somewhere else? <a href="${escapeAttribute(workspaceUrl("/agents/computer", proposalId))}">Add a computer</a></p>`,
+        foot: linkButton("Done", workspaceUrl("/", proposalId), {
+          kind: "primary",
+          autofocus: true
+        })
       })
     : dialog({
         id: "new-patch",
         title: "New patch",
-        closeHref: "/",
+        closeHref: workspaceUrl("/", proposalId),
         size: "lg",
-        body: setupBody(input),
-        foot: `<span class="meta dialog-foot-start hide-sm" data-guide-unsettled>This updates by itself</span>${linkButton("Done", "/")}`
+        body: setupBody(input, proposalId),
+        foot: `<span class="meta dialog-foot-start hide-sm" data-guide-unsettled>This updates by itself</span>${linkButton("Done", workspaceUrl("/", proposalId))}`
       });
 
 /** What the guide's script offers once it stops following, drawn by the helper every button is. */
@@ -359,7 +382,11 @@ export const guideScript = `(() => {
     if (Date.now() - started > limit) return checkAgain();
     inFlight = true;
     try {
-      const response = await fetch("/guide/steps" + (watching ? "?mode=watch" : ""), { credentials: "same-origin", headers: { accept: "text/html" } });
+      const stepsUrl = new URL("/guide/steps", location.origin);
+      if (watching) stepsUrl.searchParams.set("mode", "watch");
+      const preview = new URL(location.href).searchParams.get("workspace-preview");
+      if (preview !== null) stepsUrl.searchParams.set("workspace-preview", preview);
+      const response = await fetch(stepsUrl, { credentials: "same-origin", headers: { accept: "text/html" } });
       const next = new DOMParser().parseFromString(await response.text(), "text/html").querySelector("[data-guide-steps]");
       // Another account signed in since the page loaded: its answers belong on its own page.
       if (!response.ok || next === null || next.dataset.viewer !== region.dataset.viewer) return location.reload();

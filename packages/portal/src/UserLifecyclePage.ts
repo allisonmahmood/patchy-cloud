@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 // Owns deactivating and reactivating a person at `/settings/people/users/<id>/<action>`: a Flow
 // page choosing what happens to their patches, and the confirmation when that changes any, at the
 // same address with the choice in its query. What other surfaces need is in `shared/`.
@@ -93,19 +94,22 @@ const named = (patch: Patches.Patch, company: string) => {
  * The Flow page: keep their patches as they are, act on some, or on all, with each patch and what
  * reads it. Keep finishes at once; the others go to the confirmation.
  */
-const renderPick = (input: {
-  user: Users.User;
-  /** The viewer's company, whose patches these are. */
-  company: string;
-  action: Action;
-  rows: readonly Patches.ReadPatch[];
-  selected: ReadonlySet<string>;
-  choice: Choice | undefined;
-  /** Under the list of patches, whose first box then takes the focus. */
-  problem?: string;
-  /** Above the buttons. */
-  message?: string;
-}): Template => {
+const renderPick = (
+  input: {
+    user: Users.User;
+    /** The viewer's company, whose patches these are. */
+    company: string;
+    action: Action;
+    rows: readonly Patches.ReadPatch[];
+    selected: ReadonlySet<string>;
+    choice: Choice | undefined;
+    /** Under the list of patches, whose first box then takes the focus. */
+    problem?: string;
+    /** Above the buttons. */
+    message?: string;
+  },
+  proposalId?: string
+): Template => {
   const { user, action, rows: owned, selected } = input;
   const deactivating = action === "deactivate";
   const state = deactivating ? "live" : "retired";
@@ -165,15 +169,15 @@ const renderPick = (input: {
     })
   });
   return flowPage({
-    parent: people,
+    parent: { ...people, href: workspaceUrl(people.href, proposalId) },
     mark: avatar(user.id, user.name),
     title: `${verb(action)} ${user.name}`,
     sections: [
       { title: deactivating ? "Their patches" : "Their retired patches", body: `${cards}${list}` }
     ],
     outcome: `${consequence(user, action)}${refused(input.message)}`,
-    submit: `${button(`${verb(action)} ${user.name}`, { kind: deactivating ? "danger-solid" : "primary" })}${linkButton("Cancel", people.href, { kind: "quiet" })}`,
-    form: { action: lifecyclePath(user, action) }
+    submit: `${button(`${verb(action)} ${user.name}`, { kind: deactivating ? "danger-solid" : "primary" })}${linkButton("Cancel", workspaceUrl(people.href, proposalId), { kind: "quiet" })}`,
+    form: { action: workspaceUrl(lifecyclePath(user, action), proposalId) }
   });
 };
 
@@ -183,19 +187,22 @@ type Warning = { readonly name: string; readonly sources: Patches.PortalCard["of
  * The confirmation: what changes, what breaks outside the selection, and for that, a box to tick
  * before the final button acts.
  */
-const renderConfirm = (input: {
-  user: Users.User;
-  /** The viewer's company, whose patches these are. */
-  company: string;
-  action: Action;
-  selected: readonly Patches.ReadPatch[];
-  dependants: readonly Patches.ReadPatch["dependants"][number][];
-  /** How many more of those dependants the admin can't open. */
-  hiddenDependants: number;
-  warnings: readonly Warning[];
-  /** Under the acknowledgement, whose box then takes the focus. */
-  problem?: string;
-}): Template => {
+const renderConfirm = (
+  input: {
+    user: Users.User;
+    /** The viewer's company, whose patches these are. */
+    company: string;
+    action: Action;
+    selected: readonly Patches.ReadPatch[];
+    dependants: readonly Patches.ReadPatch["dependants"][number][];
+    /** How many more of those dependants the admin can't open. */
+    hiddenDependants: number;
+    warnings: readonly Warning[];
+    /** Under the acknowledgement, whose box then takes the focus. */
+    problem?: string;
+  },
+  proposalId?: string
+): Template => {
   const { user, action, selected, dependants, hiddenDependants, warnings } = input;
   const deactivating = action === "deactivate";
   const breaks = dependants.length + hiddenDependants > 0 || warnings.length > 0;
@@ -209,7 +216,7 @@ const renderConfirm = (input: {
   const again =
     selected.length === 0
       ? ""
-      : ` <a href="${escapeAttribute(lifecyclePath(user, action))}">Choose again</a>`;
+      : ` <a href="${escapeAttribute(workspaceUrl(lifecyclePath(user, action), proposalId))}">Choose again</a>`;
   const damage = deactivating
     ? `<p class="prose">These live patches outside the selection lose access on their next read, until the sources are restored.</p>${rows(
         dependants.map((dependant) =>
@@ -250,27 +257,32 @@ const renderConfirm = (input: {
     ]
   });
   return flowPage({
-    parent: people,
+    parent: { ...people, href: workspaceUrl(people.href, proposalId) },
     mark: avatar(user.id, user.name),
     title: `${verb(action)} ${user.name}?`,
     sections: [],
     outcome: `<div class="stack"><p class="prose">${escapeHtml(change)}${again}</p>${breaks ? `${damage}${acknowledgement}` : '<p class="prose">Nothing breaks.</p>'}</div>${consequence(user, action)}`,
-    submit: `${button(`${verb(action)} ${user.name}${selected.length === 0 ? "" : deactivating ? " and retire selected" : " and restore selected"}`, { kind: deactivating ? "danger-solid" : "primary" })}${linkButton("Cancel", people.href, { kind: "quiet" })}`,
+    submit: `${button(`${verb(action)} ${user.name}${selected.length === 0 ? "" : deactivating ? " and retire selected" : " and restore selected"}`, { kind: deactivating ? "danger-solid" : "primary" })}${linkButton("Cancel", workspaceUrl(people.href, proposalId), { kind: "quiet" })}`,
     form: {
-      action: lifecyclePath(user, action),
+      action: workspaceUrl(lifecyclePath(user, action), proposalId),
       fields: `${hidden("choice", "confirm")}${selected.map((row) => hidden("patch", row.patch.id)).join("")}`
     }
   });
 };
 
 /** A refusal that ends the flow, in its frame, with the way back to People. */
-const renderRefusal = (action: Action, name: string | undefined, message: string): Template =>
+const renderRefusal = (
+  action: Action,
+  name: string | undefined,
+  message: string,
+  proposalId?: string
+): Template =>
   flowPage({
-    parent: people,
+    parent: { ...people, href: workspaceUrl(people.href, proposalId) },
     title: name === undefined ? verb(action) : `${verb(action)} ${name}`,
     sections: [],
     outcome: refused(message),
-    submit: linkButton("Back to People", people.href)
+    submit: linkButton("Back to People", workspaceUrl(people.href, proposalId))
   });
 
 /** Previews take no mutation locks; commits change patches before the user in one transaction. */
@@ -291,7 +303,7 @@ const handle = Effect.fn("UserLifecyclePage.handle")(function* (id: string, acti
   /** A refusal that ends the flow; `name` titles it once the person is known. */
   const refuse = (message: string, status: number, name?: string) =>
     respond(
-      renderRefusal(action, name, message),
+      renderRefusal(action, name, message, viewer.workspace?.proposal?.id),
       name === undefined ? verb(action) : `${verb(action)} ${name}`,
       status
     );
@@ -351,15 +363,18 @@ const handle = Effect.fn("UserLifecyclePage.handle")(function* (id: string, acti
     const title = `${verb(action)} ${user.name}`;
     const pick = (refused: { problem?: string; message?: string } = {}, status = 200) =>
       respond(
-        renderPick({
-          user,
-          company: viewer.company.name,
-          action,
-          rows,
-          selected: selectedIds,
-          choice,
-          ...refused
-        }),
+        renderPick(
+          {
+            user,
+            company: viewer.company.name,
+            action,
+            rows,
+            selected: selectedIds,
+            choice,
+            ...refused
+          },
+          viewer.workspace?.proposal?.id
+        ),
         title,
         status
       );
@@ -386,10 +401,16 @@ const handle = Effect.fn("UserLifecyclePage.handle")(function* (id: string, acti
         409
       );
     if (request.method === "POST" && (choice === "selected" || choice === "all"))
-      return HttpServerResponse.redirect(confirmationPath(user, action, choice, selected), {
-        status: 303,
-        headers: { "cache-control": "private, no-store" }
-      });
+      return HttpServerResponse.redirect(
+        workspaceUrl(
+          confirmationPath(user, action, choice, selected),
+          viewer.workspace?.proposal?.id
+        ),
+        {
+          status: 303,
+          headers: { "cache-control": "private, no-store" }
+        }
+      );
     const dependants = new Map<string, Patches.ReadPatch["dependants"][number]>();
     const hiddenDependants = new Set<string>();
     const warnings: Warning[] = [];
@@ -408,16 +429,19 @@ const handle = Effect.fn("UserLifecyclePage.handle")(function* (id: string, acti
     }
     const confirm = (problem?: string, status = 200) =>
       respond(
-        renderConfirm({
-          user,
-          company: viewer.company.name,
-          action,
-          selected,
-          dependants: [...dependants.values()],
-          hiddenDependants: hiddenDependants.size,
-          warnings,
-          ...(problem === undefined ? {} : { problem })
-        }),
+        renderConfirm(
+          {
+            user,
+            company: viewer.company.name,
+            action,
+            selected,
+            dependants: [...dependants.values()],
+            hiddenDependants: hiddenDependants.size,
+            warnings,
+            ...(problem === undefined ? {} : { problem })
+          },
+          viewer.workspace?.proposal?.id
+        ),
         title,
         status
       );
@@ -443,10 +467,13 @@ const handle = Effect.fn("UserLifecyclePage.handle")(function* (id: string, acti
       companyId: viewer.company.id,
       properties: { userId: id }
     });
-    return HttpServerResponse.redirect("/settings/people", {
-      status: 303,
-      headers: { "cache-control": "private, no-store" }
-    });
+    return HttpServerResponse.redirect(
+      workspaceUrl("/settings/people", viewer.workspace?.proposal?.id),
+      {
+        status: 303,
+        headers: { "cache-control": "private, no-store" }
+      }
+    );
   });
   return yield* (
     choice === "keep" || choice === "confirm"

@@ -53,3 +53,15 @@ export * as WhatsNew from "./whatsNew.js";
 export * as WhatsNewLinks from "./whatsNewLinks.js";
 export { DNS_NAME, isPublicAddress } from "./addresses.js";
 export * from "./ui/index.js";
+
+export {
+  workspaceUrl,
+  workspaceFields,
+  withoutWorkspacePreview,
+  workspacePreviewId,
+  workspacePreviewKey,
+  isWorkspacePath
+} from "./workspace/context.js";
+export type { WorkspacePresentation } from "./workspace/context.js";
+
+export { places } from "./places.js";

@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 import * as GithubPage from "./github/Page.js";
 import * as PidgeonPage from "./pidgeon/Page.js";
 import * as Clock from "effect/Clock";
@@ -409,17 +410,20 @@ const index = Effect.fn("ConnectionPage.index")(function* (
   const people = known?.people ?? new Map<string, string>();
   return {
     title: "Integrations",
-    ...View.renderIndex({
-      admin,
-      admins: known?.admins ?? [],
-      rows: rowsOf(connections, usage, people, now, admin),
-      lastCalls,
-      offers: yield* catalogueOffers,
-      rotate: rotateLabel,
-      filters: filters(query),
-      now,
-      notice
-    }),
+    ...View.renderIndex(
+      {
+        admin,
+        admins: known?.admins ?? [],
+        rows: rowsOf(connections, usage, people, now, admin),
+        lastCalls,
+        offers: yield* catalogueOffers,
+        rotate: rotateLabel,
+        filters: filters(query),
+        now,
+        notice
+      },
+      viewer.workspace?.proposal?.id
+    ),
     status: notice?.status
   } satisfies Page;
 });
@@ -437,15 +441,18 @@ const catalogue = Effect.fn("ConnectionPage.catalogue")(function* (
   const admins = admin ? [] : ((yield* directory(viewer))?.admins ?? []);
   return {
     title: "Connect an integration",
-    ...View.renderCatalogue({
-      admin,
-      admins,
-      // Its counts say connected, so a role stopped by its own pause or its provider's isn't one.
-      rows: rowsOf(connections, new Map(), new Map(), now, admin).filter(
-        (row) => row.integration.key !== "models" || row.status === "connected"
-      ),
-      offers: yield* catalogueOffers
-    })
+    ...View.renderCatalogue(
+      {
+        admin,
+        admins,
+        // Its counts say connected, so a role stopped by its own pause or its provider's isn't one.
+        rows: rowsOf(connections, new Map(), new Map(), now, admin).filter(
+          (row) => row.integration.key !== "models" || row.status === "connected"
+        ),
+        offers: yield* catalogueOffers
+      },
+      viewer.workspace?.proposal?.id
+    )
   } satisfies Page;
 });
 
@@ -525,23 +532,35 @@ const connectForm = Effect.fn("ConnectionPage.connectForm")(function* (
   const shown = notice ?? github?.problem;
   return {
     title: `Connect ${page.integration.label}`,
-    ...ConnectFrame.render({
-      integration: page.integration,
-      spec:
-        github === undefined
-          ? page.connect
-          : GithubPage.connectSpec({
-              signIn: github.signIn,
-              query: submitted.q ?? "",
-              chosen
-            }),
-      submitted,
-      ...(shown === undefined ? {} : { notice: shown }),
-      back:
-        connections.length === 0
-          ? { label: "Integrations", href: View.indexPath }
-          : { label: "Connect an integration", href: View.cataloguePath }
-    }),
+    ...ConnectFrame.render(
+      {
+        integration: page.integration,
+        spec:
+          github === undefined
+            ? page.connect
+            : GithubPage.connectSpec(
+                {
+                  signIn: github.signIn,
+                  query: submitted.q ?? "",
+                  chosen
+                },
+                viewer.workspace?.proposal?.id
+              ),
+        submitted,
+        ...(shown === undefined ? {} : { notice: shown }),
+        back:
+          connections.length === 0
+            ? {
+                label: "Integrations",
+                href: workspaceUrl(View.indexPath, viewer.workspace?.proposal?.id)
+              }
+            : {
+                label: "Connect an integration",
+                href: workspaceUrl(View.cataloguePath, viewer.workspace?.proposal?.id)
+              }
+      },
+      viewer.workspace?.proposal?.id
+    ),
     status: shown?.status,
     ...(integration === "github" ? { formActions: [GithubSource.WEB_URL] } : {})
   } satisfies Page;
@@ -674,19 +693,24 @@ const connectionPage = Effect.fn("ConnectionPage.connectionPage")(function* (
     admin && tab === "calls" ? yield* recentCalls(viewer, id, people, page.logged) : undefined;
   return {
     title: `${connection.integration}/${connection.handle}`,
-    ...View.renderConnection({
-      connection: view,
-      tab,
-      reads,
-      actions: page.actions,
-      calls,
-      admin,
-      admins,
-      now: yield* Clock.currentTimeMillis,
-      notice,
-      ...(extra.description === undefined ? {} : { description: extra.description }),
-      ...(extra.focusDescription === undefined ? {} : { focusDescription: extra.focusDescription })
-    }),
+    ...View.renderConnection(
+      {
+        connection: view,
+        tab,
+        reads,
+        actions: page.actions,
+        calls,
+        admin,
+        admins,
+        now: yield* Clock.currentTimeMillis,
+        notice,
+        ...(extra.description === undefined ? {} : { description: extra.description }),
+        ...(extra.focusDescription === undefined
+          ? {}
+          : { focusDescription: extra.focusDescription })
+      },
+      viewer.workspace?.proposal?.id
+    ),
     ...(extra.overlay === undefined ? {} : { overlay: extra.overlay }),
     status: extra.status ?? notice?.status
   } satisfies Page;
@@ -776,24 +800,29 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
           )
         ));
     const error = form.notice?.code === "invalid_connection_audience" ? form.notice : undefined;
-    const overlay = View.renderDialog({
-      connection: view,
-      action,
-      actions: page.actions,
-      form: {
-        title: "Who can build with it",
-        fields: `${View.audienceFields({
-          company: viewer.company.name,
-          teams,
-          chosen,
-          hideLegend: true,
-          ...(error === undefined ? {} : { error: error.message })
-        })}${form.cutOff === undefined ? "" : '<input type="hidden" name="acknowledged" value="1">'}`,
-        submit: form.cutOff === undefined ? "Save" : "Save anyway",
-        ...(form.cutOff === undefined ? {} : { warning: View.cutOffWarning(form.cutOff) })
+    const overlay = View.renderDialog(
+      {
+        connection: view,
+        action,
+        actions: page.actions,
+        form: {
+          title: "Who can build with it",
+          fields: `${View.audienceFields({
+            company: viewer.company.name,
+            teams,
+            chosen,
+            hideLegend: true,
+            ...(error === undefined ? {} : { error: error.message })
+          })}${form.cutOff === undefined ? "" : '<input type="hidden" name="acknowledged" value="1">'}`,
+          submit: form.cutOff === undefined ? "Save" : "Save anyway",
+          ...(form.cutOff === undefined
+            ? {}
+            : { warning: View.cutOffWarning(form.cutOff, viewer.workspace?.proposal?.id) })
+        },
+        ...(form.notice === undefined || error !== undefined ? {} : { notice: form.notice })
       },
-      ...(form.notice === undefined || error !== undefined ? {} : { notice: form.notice })
-    });
+      viewer.workspace?.proposal?.id
+    );
     return yield* connectionPage(viewer, id, "settings", undefined, {
       overlay,
       loaded,
@@ -805,7 +834,8 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
       ? (action === "rotate" ? GithubPage.reconnectDialog : GithubPage.repositoriesDialog)(
           connection,
           (yield* githubSignIn(viewer, action === "rotate" ? "reconnect" : "add", connection.id))
-            .signIn
+            .signIn,
+          viewer.workspace?.proposal?.id
         )
       : action === "rotate" || action === "retarget" || action === "access"
         ? page[action]
@@ -818,38 +848,41 @@ const confirmationPage = Effect.fn("ConnectionPage.confirmationPage")(function* 
   const name = `${view.integration.key}/${view.handle}`;
   const notice =
     form.notice === undefined ? undefined : atField(page, form.notice, credentials?.shows ?? []);
-  const overlay = View.renderDialog({
-    connection: view,
-    action,
-    actions: page.actions,
-    ...(form.loss !== undefined
-      ? { loss: { refused: form.loss, credential: page.credentialNoun ?? "credentials" } }
-      : credentials === undefined
+  const overlay = View.renderDialog(
+    {
+      connection: view,
+      action,
+      actions: page.actions,
+      ...(form.loss !== undefined
+        ? { loss: { refused: form.loss, credential: page.credentialNoun ?? "credentials" } }
+        : credentials === undefined
+          ? {}
+          : {
+              form: {
+                title: credentials.title(name),
+                consequence:
+                  typeof credentials.consequence === "string"
+                    ? credentials.consequence
+                    : credentials.consequence(connection),
+                fields: credentials.fields(
+                  form.submitted ?? credentials.initial?.(connection) ?? {},
+                  notice
+                ),
+                ...(credentials.submit === undefined ? {} : { submit: credentials.submit }),
+                ...(credentials.outside === undefined ? {} : { outside: credentials.outside })
+              }
+            }),
+      ...(page.consequences === undefined
         ? {}
-        : {
-            form: {
-              title: credentials.title(name),
-              consequence:
-                typeof credentials.consequence === "string"
-                  ? credentials.consequence
-                  : credentials.consequence(connection),
-              fields: credentials.fields(
-                form.submitted ?? credentials.initial?.(connection) ?? {},
-                notice
-              ),
-              ...(credentials.submit === undefined ? {} : { submit: credentials.submit }),
-              ...(credentials.outside === undefined ? {} : { outside: credentials.outside })
-            }
-          }),
-    ...(page.consequences === undefined
-      ? {}
-      : { consequences: yield* consequencesOf(page.consequences, connection, action) }),
-    ...(() => {
-      const removal = page.removal?.(connection);
-      return removal === undefined ? {} : { removal };
-    })(),
-    ...(notice === undefined ? {} : { notice })
-  });
+        : { consequences: yield* consequencesOf(page.consequences, connection, action) }),
+      ...(() => {
+        const removal = page.removal?.(connection);
+        return removal === undefined ? {} : { removal };
+      })(),
+      ...(notice === undefined ? {} : { notice })
+    },
+    viewer.workspace?.proposal?.id
+  );
   const page_ = yield* connectionPage(viewer, id, "settings", undefined, {
     overlay,
     status: notice?.status ?? form.loss?.status,
@@ -1075,7 +1108,10 @@ const connect = Effect.fn("ConnectionPage.connect")(function* (
     return {
       title: "Integrations",
       body: "",
-      redirect: `${View.connectionPath(connection.id)}?result=connect`
+      redirect: workspaceUrl(
+        `${View.connectionPath(connection.id)}?result=connect`,
+        viewer.workspace?.proposal?.id
+      )
     } satisfies Page;
   }).pipe(
     Effect.catch((error) => refused(error._tag === "SchemaError" ? incomplete : refusal(error)))
@@ -1132,7 +1168,13 @@ const act = Effect.fn("ConnectionPage.act")(function* (
             label === undefined
               ? {}
               : {
-                  next: { href: View.connectionPath(id, "rotate"), label }
+                  next: {
+                    href: workspaceUrl(
+                      View.connectionPath(id, "rotate"),
+                      viewer.workspace?.proposal?.id
+                    ),
+                    label
+                  }
                 };
           return yield* connectionPage(viewer, id, "overview", { ...notice, ...next }, { loaded });
         }
@@ -1163,7 +1205,10 @@ const act = Effect.fn("ConnectionPage.act")(function* (
         return {
           title: "Integrations",
           body: "",
-          redirect: `${View.connectionPath(id)}?result=rotate-confirmed`
+          redirect: workspaceUrl(
+            `${View.connectionPath(id)}?result=rotate-confirmed`,
+            viewer.workspace?.proposal?.id
+          )
         } satisfies Page;
       }
       // Replacing credentials keeps where they point; pointing elsewhere names it anew.
@@ -1210,7 +1255,11 @@ const act = Effect.fn("ConnectionPage.act")(function* (
         : kind === "test" || kind === "refresh" || kind === "reconnect"
           ? View.connectionPath(id)
           : View.connectionPath(id, "settings");
-    return { title: "Integrations", body: "", redirect: `${settled}${done}` } satisfies Page;
+    return {
+      title: "Integrations",
+      body: "",
+      redirect: workspaceUrl(`${settled}${done}`, viewer.workspace?.proposal?.id)
+    } satisfies Page;
   }).pipe(
     Effect.catch((error) =>
       error._tag === "ConnectionLosesReach"
@@ -1223,7 +1272,10 @@ const act = Effect.fn("ConnectionPage.act")(function* (
                   {
                     ...refusal(error),
                     next: {
-                      href: View.connectionPath(id, "retarget"),
+                      href: workspaceUrl(
+                        View.connectionPath(id, "retarget"),
+                        viewer.workspace?.proposal?.id
+                      ),
                       label: "Point it elsewhere instead"
                     }
                   }
@@ -1310,10 +1362,15 @@ export const githubStart = Effect.fn("ConnectionPage.githubStart")(function* (
       purpose,
       connectionId,
       redirectUri: yield* callbackUrl,
-      selectAccount: query.get("account") === "choose"
+      selectAccount: query.get("account") === "choose",
+      workspacePreviewId: viewer.workspace?.proposal?.id
     })
     .pipe(
-      Effect.map((url): Page => ({ title: "GitHub", body: "", redirect: url })),
+      Effect.map((url): Page => ({
+        title: "GitHub",
+        body: "",
+        redirect: workspaceUrl(url, viewer.workspace?.proposal?.id)
+      })),
       Effect.catch((error) =>
         Effect.gen(function* () {
           if (connectionId === null)
@@ -1349,7 +1406,10 @@ export const githubCallback = Effect.fn("ConnectionPage.githubCallback")(functio
       Effect.map((done): Page => ({
         title: "GitHub",
         body: "",
-        redirect: githubReturn(done.purpose, done.connectionId)
+        redirect: workspaceUrl(
+          githubReturn(done.purpose, done.connectionId),
+          done.workspacePreviewId
+        )
       })),
       Effect.catch((error) => connectForm(viewer, "github", {}, refusal(error)))
     );
@@ -1365,7 +1425,11 @@ export const githubSetup = Effect.fn("ConnectionPage.githubSetup")(function* (
   viewer: RequireSession.Viewer["Service"]
 ) {
   if (viewer.role !== "admin")
-    return { title: "Integrations", body: "", redirect: View.indexPath } satisfies Page;
+    return {
+      title: "Integrations",
+      body: "",
+      redirect: workspaceUrl(View.indexPath, viewer.workspace?.proposal?.id)
+    } satisfies Page;
   const url = yield* (yield* GithubFlows.Flows)
     .restart({
       companyId: viewer.company.id,
@@ -1376,7 +1440,10 @@ export const githubSetup = Effect.fn("ConnectionPage.githubSetup")(function* (
   return {
     title: "Integrations",
     body: "",
-    redirect: Option.getOrElse(url, () => View.indexPath)
+    redirect: workspaceUrl(
+      Option.getOrElse(url, () => View.indexPath),
+      viewer.workspace?.proposal?.id
+    )
   } satisfies Page;
 });
 

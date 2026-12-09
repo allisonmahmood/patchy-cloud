@@ -67,25 +67,28 @@ export const page: (refused?: Sharing) => Page = Effect.fn("AllPatchesPages.page
   return pageResponse(
     {
       title: "All patches",
-      ...renderAllPatches({
-        rows,
-        viewer,
-        show,
-        query,
-        sort,
-        ...(owner === undefined
-          ? {}
-          : { owner: { id: owner.id, name: owner.name.trim() || owner.email } }),
-        page: Number.parseInt(params.get("page") ?? "", 10) || 1,
-        now: yield* Clock.currentTimeMillis,
-        publicBaseUrl: session.publicBaseUrl,
-        opens,
-        names: new Map(members.map((member) => [member.id, member.name])),
-        guests,
-        connected,
-        calls: yield* callSummary(rows),
-        turnedAway: yield* turnedAway(rows)
-      }),
+      ...renderAllPatches(
+        {
+          rows,
+          viewer,
+          show,
+          query,
+          sort,
+          ...(owner === undefined
+            ? {}
+            : { owner: { id: owner.id, name: owner.name.trim() || owner.email } }),
+          page: Number.parseInt(params.get("page") ?? "", 10) || 1,
+          now: yield* Clock.currentTimeMillis,
+          publicBaseUrl: session.publicBaseUrl,
+          opens,
+          names: new Map(members.map((member) => [member.id, member.name])),
+          guests,
+          connected,
+          calls: yield* callSummary(rows),
+          turnedAway: yield* turnedAway(rows)
+        },
+        viewer.workspace?.proposal?.id
+      ),
       status: sharing?.status ?? 200,
       app: { ...withOverlay(viewer, overlay), section: "patches", query }
     },

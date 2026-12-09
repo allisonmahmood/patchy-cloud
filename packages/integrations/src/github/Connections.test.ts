@@ -484,6 +484,59 @@ it.layer(services)("GitHub connections", (it) => {
     )
   );
 
+  it.effect(
+    "resumes only the bounded preview recorded by this admin's sign-in, across setup restarts",
+    () =>
+      within(({ github: world }) =>
+        Effect.gen(function* () {
+          const flows = yield* Flows.Flows;
+          const preview = "wsp_preview_1717";
+          const started = yield* flows.start({
+            ...admin,
+            purpose: "connect",
+            connectionId: null,
+            redirectUri,
+            selectAccount: false,
+            workspacePreviewId: preview
+          });
+          assert.strictEqual(new URL(started).searchParams.get("redirect_uri"), redirectUri);
+          assert.strictEqual(
+            Option.getOrThrow(yield* flows.current(admin)).workspacePreviewId,
+            preview
+          );
+          const restarted = Option.getOrThrow(yield* flows.restart({ ...admin, redirectUri }));
+          const done = yield* flows.callback({
+            ...admin,
+            ...world.authorize("mira", restarted),
+            redirectUri
+          });
+          assert.strictEqual(done.workspacePreviewId, preview);
+          assert.strictEqual(new URL(restarted).searchParams.get("redirect_uri"), redirectUri);
+          // A fresh ordinary sign-in cannot inherit the old review, and malformed destinations are ignored.
+          for (const workspacePreviewId of [
+            undefined,
+            "https://elsewhere.example/preview",
+            "x".repeat(129)
+          ]) {
+            const next = yield* flows.start({
+              ...admin,
+              purpose: "connect",
+              connectionId: null,
+              redirectUri,
+              selectAccount: false,
+              workspacePreviewId
+            });
+            const returned = yield* flows.callback({
+              ...admin,
+              ...world.authorize("mira", next),
+              redirectUri
+            });
+            assert.isUndefined(returned.workspacePreviewId);
+          }
+        })
+      )
+  );
+
   it.effect("one company holds an organization's installation; the other is told the way out", () =>
     within(({ github: world, ids }) =>
       Effect.gen(function* () {

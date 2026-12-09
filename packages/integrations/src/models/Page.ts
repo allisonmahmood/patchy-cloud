@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 import { Analytics } from "@patchy/analytics";
 import { ArrivedAt, ModelRoleKind } from "@patchy/api";
 import type { RequireSession } from "@patchy/auth";
@@ -344,7 +345,7 @@ const callsPage = Effect.fn("ModelsPage.callsPage")(function* (
   const people = (yield* ConnectionPage.directory(viewer))?.people ?? new Map<string, string>();
   const calls = yield* ConnectionPage.recentCalls(viewer, role.id, people, logged);
   return yield* page(viewer, undefined, {
-    html: ModelsView.callsDialog(role, records, calls),
+    html: ModelsView.callsDialog(role, records, calls, viewer.workspace?.proposal?.id),
     records
   });
 });
@@ -362,7 +363,10 @@ const page = Effect.fn("ModelsPage.page")(function* (
   const records = overlay?.records ?? (yield* load(viewer));
   return {
     title: "Models",
-    ...ModelsView.renderPage({ records, ...(notice === undefined ? {} : { notice }) }),
+    ...ModelsView.renderPage(
+      { records, ...(notice === undefined ? {} : { notice }) },
+      viewer.workspace?.proposal?.id
+    ),
     ...(overlay === undefined ? {} : { overlay: overlay.html }),
     status: overlay?.status ?? notice?.status
   } satisfies ConnectionPage.Page;
@@ -420,43 +424,49 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
     if (provider !== undefined)
       switch (action) {
         case "add-role":
-          return ModelsView.addRole({
-            provider,
-            company: viewer.company.name,
-            teams: yield* teams(),
-            form,
-            ...(form.suggest === true
-              ? {
-                  models: yield* suggestions(
-                    viewer,
-                    provider,
-                    ProviderPage.kindsOf(provider.integration)
-                  )
-                }
-              : {})
-          });
+          return ModelsView.addRole(
+            {
+              provider,
+              company: viewer.company.name,
+              teams: yield* teams(),
+              form,
+              ...(form.suggest === true
+                ? {
+                    models: yield* suggestions(
+                      viewer,
+                      provider,
+                      ProviderPage.kindsOf(provider.integration)
+                    )
+                  }
+                : {})
+            },
+            viewer.workspace?.proposal?.id
+          );
         case "rotate":
           return ModelsView.replaceKey(
             provider,
             yield* store.providerDestination(viewer.company.id, provider.id),
-            form
+            form,
+            viewer.workspace?.proposal?.id
           );
         case "readdress":
           return provider.integration === "openai-compatible"
             ? ModelsView.changeAddress(
                 provider,
                 yield* store.providerDestination(viewer.company.id, provider.id),
-                form
+                form,
+                viewer.workspace?.proposal?.id
               )
             : undefined;
         case "disconnect":
           return ModelsView.pauseProvider(
             provider,
             yield* store.pauseReaches(viewer.company.id, provider.id),
-            form
+            form,
+            viewer.workspace?.proposal?.id
           );
         case "delete":
-          return ModelsView.deleteProvider(records, provider, form);
+          return ModelsView.deleteProvider(records, provider, form, viewer.workspace?.proposal?.id);
         case "edit":
         case "test":
           return undefined;
@@ -477,64 +487,71 @@ const dialogPage = Effect.fn("ModelsPage.dialogPage")(function* (
               item.id === current.role.providerId &&
               Models.serves(item.integration, current.role.kind)
           );
-          return ModelsView.editRole({
-            role: current,
-            records,
-            company: viewer.company.name,
-            teams: yield* teams(),
-            ...(naming === undefined || form.suggest !== true
-              ? {}
-              : {
-                  models: yield* suggestions(viewer, naming, [current.role.kind])
-                }),
-            form: {
-              ...(form.notice === undefined ? {} : { notice: form.notice }),
-              ...(form.cutOff === undefined ? {} : { cutOff: form.cutOff }),
-              audience:
-                form.audience ??
-                (drawn.audience.kind === "company"
-                  ? { kind: "company", teamIds: [] }
-                  : { kind: "teams", teamIds: drawn.audience.teamIds }),
-              submitted: form.submitted ?? {
-                providerId: mapped ? current.role.providerId : "",
-                model: mapped ? current.role.model : "",
-                description: current.description,
-                blockGuests: current.blockGuests ? "1" : ""
-              },
-              // A refused save keeps the revision it was drawn from, so it stays refused if stale.
-              revision: form.submitted?.revision ?? drawn.revision,
-              // A confirmation holds only while the form still asks what it confirmed: the
-              // audience a warning was about, the provider and unchanged model a question was.
-              ...(form.acknowledged !== undefined &&
-              form.audience !== undefined &&
-              Option.exists(decodeAcknowledged(form.acknowledged), (given) =>
-                sameAudience(given.audience, audienceOf(form.audience!))
-              )
-                ? { acknowledged: form.acknowledged }
-                : {}),
-              ...(form.modelFor !== undefined &&
-              form.submitted?.providerId === form.modelFor &&
-              (form.submitted.model ?? "").trim() === current.role.model
-                ? { modelFor: form.modelFor }
-                : {})
-            }
-          });
+          return ModelsView.editRole(
+            {
+              role: current,
+              records,
+              company: viewer.company.name,
+              teams: yield* teams(),
+              ...(naming === undefined || form.suggest !== true
+                ? {}
+                : {
+                    models: yield* suggestions(viewer, naming, [current.role.kind])
+                  }),
+              form: {
+                ...(form.notice === undefined ? {} : { notice: form.notice }),
+                ...(form.cutOff === undefined ? {} : { cutOff: form.cutOff }),
+                audience:
+                  form.audience ??
+                  (drawn.audience.kind === "company"
+                    ? { kind: "company", teamIds: [] }
+                    : { kind: "teams", teamIds: drawn.audience.teamIds }),
+                submitted: form.submitted ?? {
+                  providerId: mapped ? current.role.providerId : "",
+                  model: mapped ? current.role.model : "",
+                  description: current.description,
+                  blockGuests: current.blockGuests ? "1" : ""
+                },
+                // A refused save keeps the revision it was drawn from, so it stays refused if stale.
+                revision: form.submitted?.revision ?? drawn.revision,
+                // A confirmation holds only while the form still asks what it confirmed: the
+                // audience a warning was about, the provider and unchanged model a question was.
+                ...(form.acknowledged !== undefined &&
+                form.audience !== undefined &&
+                Option.exists(decodeAcknowledged(form.acknowledged), (given) =>
+                  sameAudience(given.audience, audienceOf(form.audience!))
+                )
+                  ? { acknowledged: form.acknowledged }
+                  : {}),
+                ...(form.modelFor !== undefined &&
+                form.submitted?.providerId === form.modelFor &&
+                (form.submitted.model ?? "").trim() === current.role.model
+                  ? { modelFor: form.modelFor }
+                  : {})
+              }
+            },
+            viewer.workspace?.proposal?.id
+          );
         }
         case "disconnect":
           return ModelsView.pauseRole(
             role,
             yield* store.pauseReaches(viewer.company.id, role.id),
-            form
+            form,
+            viewer.workspace?.proposal?.id
           );
         case "delete":
-          return ModelsView.deleteRole(role, records, form);
+          return ModelsView.deleteRole(role, records, form, viewer.workspace?.proposal?.id);
         case "test":
-          return ModelsView.testCall({
-            records,
-            role,
-            request: TestCall.requests[role.role.kind],
-            notice: form.notice
-          });
+          return ModelsView.testCall(
+            {
+              records,
+              role,
+              request: TestCall.requests[role.role.kind],
+              notice: form.notice
+            },
+            viewer.workspace?.proposal?.id
+          );
         case "add-role":
         case "rotate":
         case "readdress":
@@ -569,17 +586,26 @@ const connectForm = Effect.fn("ModelsPage.connectForm")(function* (
       : notice;
   return {
     title: `Connect ${words.integration.label}`,
-    ...ConnectFrame.render({
-      integration: words.integration,
-      spec,
-      submitted,
-      ...(placed === undefined ? {} : { notice: placed }),
-      // Cancel goes back to where the provider was chosen.
-      back:
-        providers.length === 0
-          ? { label: "Models", href: ModelsView.path }
-          : { label: "Connect a provider", href: ModelsView.providersPath }
-    }),
+    ...ConnectFrame.render(
+      {
+        integration: words.integration,
+        spec,
+        submitted,
+        ...(placed === undefined ? {} : { notice: placed }),
+        // Cancel goes back to where the provider was chosen.
+        back:
+          providers.length === 0
+            ? {
+                label: "Models",
+                href: workspaceUrl(ModelsView.path, viewer.workspace?.proposal?.id)
+              }
+            : {
+                label: "Connect a provider",
+                href: workspaceUrl(ModelsView.providersPath, viewer.workspace?.proposal?.id)
+              }
+      },
+      viewer.workspace?.proposal?.id
+    ),
     status: notice?.status
   } satisfies ConnectionPage.Page;
 });
@@ -627,7 +653,10 @@ export const read = Effect.fn("ModelsPage.read")(function* (
     return yield* target.kind === "connect" ? unshipped(viewer, target.provider) : absent(viewer);
   if (target.kind === "connect") return yield* connectForm(viewer, target.provider, {});
   if (query.has("connect"))
-    return { title: "Connect a provider", ...ModelsView.renderProviders(yield* load(viewer)) };
+    return {
+      title: "Connect a provider",
+      ...ModelsView.renderProviders(yield* load(viewer), viewer.workspace?.proposal?.id)
+    };
   const calls = query.get("calls");
   if (calls !== null) return yield* callsPage(viewer, calls);
   const action = dialogs.find((name) => query.has(name));
@@ -652,7 +681,10 @@ export const read = Effect.fn("ModelsPage.read")(function* (
     const notice = testReceipt(records, row);
     return {
       title: "Models",
-      ...ModelsView.renderPage({ records, ...(notice === undefined ? {} : { notice }) })
+      ...ModelsView.renderPage(
+        { records, ...(notice === undefined ? {} : { notice }) },
+        viewer.workspace?.proposal?.id
+      )
     } satisfies ConnectionPage.Page;
   }
   return yield* page(viewer, key !== null && isResult(key) ? { message: results[key] } : undefined);
@@ -702,10 +734,17 @@ const testReceipt = (
 };
 
 /** Where a test call that answered lands: the page at its role, naming only the call's row. */
-const testLanded = (id: string, correlationId: string): ConnectionPage.Page => ({
+const testLanded = (
+  id: string,
+  correlationId: string,
+  proposalId?: string
+): ConnectionPage.Page => ({
   title: "Models",
   body: "",
-  redirect: `${ModelsView.path}?${new URLSearchParams({ result: "test", call: correlationId }).toString()}#${idFor("role", id)}`
+  redirect: workspaceUrl(
+    `${ModelsView.path}?${new URLSearchParams({ result: "test", call: correlationId }).toString()}#${idFor("role", id)}`,
+    proposalId
+  )
 });
 
 /** What a test call a draining host turned away says, whenever the host saw it draining. */
@@ -715,7 +754,7 @@ const drainingWords = "This server is shutting down, so nothing was sent. Try ag
  * A test call a draining host turns away, drawn from nothing of the company's, in the template
  * the route's other static answers use, its refusal taking the focus.
  */
-const drainingTest: ConnectionPage.Page = {
+const drainingTest = (proposalId?: string): ConnectionPage.Page => ({
   title: "Models",
   ...indexPage({
     title: "Models",
@@ -725,12 +764,12 @@ const drainingTest: ConnectionPage.Page = {
         message: drainingWords,
         code: new Runtime.Draining().code,
         status: 503,
-        next: { href: ModelsView.path, label: "Back to Models" }
+        next: { href: workspaceUrl(ModelsView.path, proposalId), label: "Back to Models" }
       })
     )
   }),
   status: 503
-};
+});
 
 /** A test call that answered, whose row in recent calls, and so its receipt, couldn't be saved. */
 const unrecorded: View.Notice = {
@@ -797,18 +836,28 @@ const showsNow = (
  * refused or that isn't one Patchy keeps: the address's to change, as its row says. Check key and
  * Resume both answer it, under their own titles.
  */
-const undialled = (refused: Check.KeyCheckRefused, id: string): View.Notice => ({
+const undialled = (
+  refused: Check.KeyCheckRefused,
+  id: string,
+  proposalId?: string
+): View.Notice => ({
   ...refusal(refused),
   message:
     "Its address doesn't resolve, resolves to an address that isn't public, or isn't one Patchy keeps, so its key wasn't sent. Change address gives it one, with a key for it.",
-  next: { href: View.modelsDialogPath(id, "readdress"), label: "Change address" }
+  next: {
+    href: workspaceUrl(View.modelsDialogPath(id, "readdress"), proposalId),
+    label: "Change address"
+  }
 });
 /** Whether a refused key check is about an OpenAI-compatible provider's address, not its key. */
 const isUndialled = (refused: Check.KeyCheckRefused, provider: Models.Provider) =>
   refused.reason === "address" && provider === "openai-compatible";
 
 /** A refusal's way out to Edit the role. */
-const editRole = (id: string) => ({ href: View.modelsDialogPath(id, "edit"), label: "Edit role" });
+const editRole = (id: string, proposalId?: string) => ({
+  href: workspaceUrl(View.modelsDialogPath(id, "edit"), proposalId),
+  label: "Edit role"
+});
 
 /**
  * A test call's refusal in its own words, for the admin looking at the role: what happened, then,
@@ -825,7 +874,8 @@ const testRefusal = (
   records: ModelsView.Records,
   id: string,
   confirmed: NonNullable<ReturnType<typeof confirmationOf>>,
-  attempt: ModelsSource.Attempt
+  attempt: ModelsSource.Attempt,
+  proposalId?: string
 ): View.Notice => {
   const role = records.roles.find((item) => item.id === id);
   const provider = records.providers.find((item) => item.id === confirmed.providerId);
@@ -840,11 +890,18 @@ const testRefusal = (
   const gone = {
     then: "The role was deleted while the call ran, so there is nothing more to test."
   };
-  const editing = (then: string) => (role === undefined ? gone : { then, next: editRole(id) });
+  const editing = (then: string) =>
+    role === undefined ? gone : { then, next: editRole(id, proposalId) };
   const again = (then: string) =>
     role === undefined
       ? gone
-      : { then, next: { href: View.modelsDialogPath(id, "test"), label: "Test call again" } };
+      : {
+          then,
+          next: {
+            href: workspaceUrl(View.modelsDialogPath(id, "test"), proposalId),
+            label: "Test call again"
+          }
+        };
   const words = ((): {
     readonly message: string;
     readonly then?: string;
@@ -861,14 +918,20 @@ const testRefusal = (
             ? {
                 message: "The role was paused while the call waited, so nothing was sent.",
                 then: "Resume it to test it.",
-                next: { href: `${ModelsView.path}#${idFor("role", id)}`, label: "Go to the role" }
+                next: {
+                  href: workspaceUrl(`${ModelsView.path}#${idFor("role", id)}`, proposalId),
+                  label: "Go to the role"
+                }
               }
             : provider !== undefined && provider.status !== "connected"
               ? {
                   message: `Its provider, ${named}, was paused while the call waited, so nothing was sent.`,
                   then: "Resume the provider to test it.",
                   next: {
-                    href: `${ModelsView.path}#${idFor("provider", provider.id)}`,
+                    href: workspaceUrl(
+                      `${ModelsView.path}#${idFor("provider", provider.id)}`,
+                      proposalId
+                    ),
                     label: "Go to the provider"
                   }
                 }
@@ -896,7 +959,10 @@ const testRefusal = (
                   ? {}
                   : {
                       next: {
-                        href: View.modelsDialogPath(provider.id, "readdress"),
+                        href: workspaceUrl(
+                          View.modelsDialogPath(provider.id, "readdress"),
+                          proposalId
+                        ),
                         label: "Change address"
                       }
                     })
@@ -932,7 +998,7 @@ const testRefusal = (
                         then: "Replace key fixes it."
                       }),
                   next: {
-                    href: View.modelsDialogPath(provider.id, "rotate"),
+                    href: workspaceUrl(View.modelsDialogPath(provider.id, "rotate"), proposalId),
                     label: "Replace key"
                   }
                 }
@@ -1065,10 +1131,13 @@ const changed = (error: Runtime.RuntimeError) =>
   "reason" in error && error.reason === "connection_changed";
 
 /** Where a change lands: the page, at the record it changed, with its receipt. */
-const landed = (result: Result, anchor?: string): ConnectionPage.Page => ({
+const landed = (result: Result, anchor?: string, proposalId?: string): ConnectionPage.Page => ({
   title: "Models",
   body: "",
-  redirect: `${ModelsView.path}?result=${result}${anchor === undefined ? "" : `#${anchor}`}`
+  redirect: workspaceUrl(
+    `${ModelsView.path}?result=${result}${anchor === undefined ? "" : `#${anchor}`}`,
+    proposalId
+  )
 });
 
 const connect = Effect.fn("ModelsPage.connect")(function* (
@@ -1105,7 +1174,7 @@ const connect = Effect.fn("ModelsPage.connect")(function* (
       },
       yield* reporter(viewer)
     );
-    return landed("connect", idFor("provider", connected.id));
+    return landed("connect", idFor("provider", connected.id), viewer.workspace?.proposal?.id);
   }).pipe(
     // A value the store refused reads under its field, a name under Name. One refused because
     // its admin stopped being one while it waited draws nothing more: `submit` answers it.
@@ -1126,7 +1195,8 @@ const act = Effect.fn("ModelsPage.act")(function* (
   // A draining host takes no new test call, before its form or anything of the company's is read.
   if (kind === "test") {
     const runtime = yield* Effect.serviceOption(Runtime.Runtime);
-    if (Option.isSome(runtime) && (yield* runtime.value.draining)) return drainingTest;
+    if (Option.isSome(runtime) && (yield* runtime.value.draining))
+      return drainingTest(viewer.workspace?.proposal?.id);
   }
   const form = yield* ConnectionPage.formBody;
   const submitted = ConnectionPage.submittedOf(form);
@@ -1170,7 +1240,11 @@ const act = Effect.fn("ModelsPage.act")(function* (
       case "disconnect": {
         // Committed, it lands at what it changed, which its answer names: nothing more is read.
         const changed = yield* store.changeModels({ ...input, change: { kind: "pause" } }, report);
-        return landed(kind, idFor(changed.integration === "models" ? "role" : "provider", id));
+        return landed(
+          kind,
+          idFor(changed.integration === "models" ? "role" : "provider", id),
+          viewer.workspace?.proposal?.id
+        );
       }
       case "reconnect": {
         // A paused provider resumes on its key's check: a key that fails it stays paused, the
@@ -1203,7 +1277,10 @@ const act = Effect.fn("ModelsPage.act")(function* (
               return yield* new ConnectionStore.ConnectionChanged({});
             return yield* refused(
               error._tag === "ModelsKeyCheckRefused" && isUndialled(error, key.integration)
-                ? { ...undialled(error, id), title: "It stays paused" }
+                ? {
+                    ...undialled(error, id, viewer.workspace?.proposal?.id),
+                    title: "It stays paused"
+                  }
                 : { ...refusal(error), title: "It stays paused" }
             );
           }
@@ -1225,7 +1302,8 @@ const act = Effect.fn("ModelsPage.act")(function* (
               : changed.stopped === "unknown"
                 ? "reconnect-unplaced"
                 : "reconnect",
-          idFor(changed.integration === "models" ? "role" : "provider", id)
+          idFor(changed.integration === "models" ? "role" : "provider", id),
+          viewer.workspace?.proposal?.id
         );
       }
       case "check": {
@@ -1254,14 +1332,17 @@ const act = Effect.fn("ModelsPage.act")(function* (
         if (failed !== undefined)
           return yield* refused(
             isUndialled(failed, key.integration)
-              ? { ...undialled(failed, id), title: "Patchy can't dial its address" }
+              ? {
+                  ...undialled(failed, id, viewer.workspace?.proposal?.id),
+                  title: "Patchy can't dial its address"
+                }
               : { ...refusal(failed), title: "Its key was refused" }
           );
-        return landed("check", idFor("provider", id));
+        return landed("check", idFor("provider", id), viewer.workspace?.proposal?.id);
       }
       case "delete":
         yield* store.changeModels({ ...input, change: { kind: "delete" } }, report);
-        return landed("delete");
+        return landed("delete", undefined, viewer.workspace?.proposal?.id);
       case "test": {
         // Its time runs from when the request arrived, as the dev door's does, never a client's.
         const arrived = Option.getOrUndefined(yield* Effect.serviceOption(ArrivedAt));
@@ -1272,7 +1353,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
         const role = records.roles.find((item) => item.id === id);
         if (role === undefined) return yield* absent(viewer, id);
         // A role that can't run says why, with its way out, spending nothing.
-        const blocked = ModelsView.untestable(records, role);
+        const blocked = ModelsView.untestable(records, role, viewer.workspace?.proposal?.id);
         if (blocked !== undefined)
           return yield* refused({
             title: "It can't take a test call",
@@ -1339,10 +1420,19 @@ const act = Effect.fn("ModelsPage.act")(function* (
         );
         // An answer whose row couldn't be finished has no receipt to land on: what is known.
         if (Result.isSuccess(outcome))
-          return row.unsaved ? yield* refused(unrecorded) : testLanded(id, correlationId);
+          return row.unsaved
+            ? yield* refused(unrecorded)
+            : testLanded(id, correlationId, viewer.workspace?.proposal?.id);
         if (changed(outcome.failure)) return yield* redraw;
         return yield* refused(
-          testRefusal(outcome.failure, yield* load(viewer), id, confirmed, attempt)
+          testRefusal(
+            outcome.failure,
+            yield* load(viewer),
+            id,
+            confirmed,
+            attempt,
+            viewer.workspace?.proposal?.id
+          )
         );
       }
       case "rotate": {
@@ -1381,7 +1471,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
           },
           report
         );
-        return landed("rotate", idFor("provider", id));
+        return landed("rotate", idFor("provider", id), viewer.workspace?.proposal?.id);
       }
       case "readdress": {
         const provider = (yield* store.providers(viewer.company.id)).find((item) => item.id === id);
@@ -1407,7 +1497,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
           },
           report
         );
-        return landed("readdress", idFor("provider", id));
+        return landed("readdress", idFor("provider", id), viewer.workspace?.proposal?.id);
       }
       case "add-role": {
         const fields = yield* decodeRole(form);
@@ -1434,7 +1524,7 @@ const act = Effect.fn("ModelsPage.act")(function* (
           },
           report
         );
-        return landed("add-role", idFor("role", role.id));
+        return landed("add-role", idFor("role", role.id), viewer.workspace?.proposal?.id);
       }
       case "edit": {
         const saved = yield* edit(viewer, id, form, audience, report);
@@ -1570,7 +1660,7 @@ const edit = Effect.fn("ModelsPage.edit")(function* (
       report
     )
     .pipe(
-      Effect.as(landed("edit", idFor("role", id))),
+      Effect.as(landed("edit", idFor("role", id), viewer.workspace?.proposal?.id)),
       Effect.catchTags({
         // Warned, nothing saved: the form again with the patches it would stop, and what Save
         // anyway must send back to confirm exactly this.

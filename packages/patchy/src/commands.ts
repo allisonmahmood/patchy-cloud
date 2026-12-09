@@ -74,7 +74,11 @@ import {
   SubmissionId,
   type SubmissionKind,
   Submissions,
-  Withdrawn
+  Withdrawn,
+  readWorkspaceDesign,
+  WorkspaceContext,
+  WorkspaceProposeRequest,
+  WorkspaceProposed
 } from "@patchy/api";
 import { Cryptography, documentTitle } from "@patchy/core";
 import { checkLook, type LookFiles } from "@patchy/core/look";
@@ -86,7 +90,8 @@ import {
   type CliError,
   LocalError,
   RejectedError,
-  UnreachableError
+  UnreachableError,
+  unreachableReason
 } from "./CliError.js";
 import * as Discovery from "./Discovery.js";
 import { previewPage } from "./lookPreview.js";
@@ -2108,6 +2113,132 @@ const look = Command.make("look", {}, () =>
   Command.withSubcommands([lookPublish, lookRestore, lookPreview])
 );
 
+// --- personal workspace ----------------------------------------------------
+
+const encodeWorkspaceContext = Schema.encodeSync(WorkspaceContext);
+const encodeWorkspaceProposed = Schema.encodeSync(WorkspaceProposed);
+const decodeWorkspaceJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeWorkspaceRequest = Schema.decodeUnknownEffect(WorkspaceProposeRequest, {
+  onExcessProperty: "error"
+});
+
+const workspaceReadFailure = (cause: Cause.Cause<Api.ClientFailure>) =>
+  Effect.gen(function* () {
+    const found = Cause.findError(cause);
+    if (Result.isFailure(found)) return yield* Effect.failCause(found.failure);
+    if (Api.isUnreadableRefusal(cause)) {
+      const { apiUrl } = yield* Instance.Instance;
+      return yield* new UnreachableError({
+        instanceUrl: apiUrl,
+        reason: "decode",
+        message: `${apiUrl} answered with a body the CLI could not read.`,
+        cause
+      });
+    }
+    return yield* refused(found.success, "Reading your workspace failed.");
+  });
+
+const workspaceContext = Command.make(
+  "context",
+  {
+    proposal: Flag.String("proposal").pipe(
+      Flag.withDescription("Include the exact proposal being reviewed"),
+      Flag.optional
+    )
+  },
+  ({ proposal }) =>
+    run(
+      Effect.gen(function* () {
+        const client = yield* Api.client(yield* requiredToken());
+        const context = yield* client
+          .workspaceContext({ query: Option.isSome(proposal) ? { proposal: proposal.value } : {} })
+          .pipe(Effect.catchCause(workspaceReadFailure));
+        yield* Output.report(encodeWorkspaceContext(context), [
+          `Saved workspace revision: ${context.saved.revision}`,
+          ...(context.proposal === null
+            ? []
+            : [`Proposal: ${context.proposal.id} (${context.proposal.status})`]),
+          ...context.problems.map(({ source, message }) => `${source}: ${message}`),
+          "Use --json for the complete design and supported interface."
+        ]);
+      })
+    )
+).pipe(
+  Command.withDescription("Read your saved workspace, an optional proposal and supported controls.")
+);
+
+/** A lost submit reply can be retried only with its original envelope and identity. */
+const workspaceSubmitFailure = (requestId: string) => (cause: Cause.Cause<Api.ClientFailure>) =>
+  Effect.gen(function* () {
+    const found = Cause.findError(cause);
+    if (Result.isFailure(found)) return yield* Effect.failCause(found.failure);
+    const error = found.success;
+    if (Api.isRefusal(error)) return yield* refused(error, "Proposing your workspace failed.");
+    if (
+      error._tag === "HttpClientError" &&
+      (error.reason._tag === "InvalidUrlError" || error.reason._tag === "EncodeError")
+    )
+      return yield* refused(error, "Proposing your workspace failed.");
+    const { apiUrl } = yield* Instance.Instance;
+    return yield* new UnreachableError({
+      instanceUrl: apiUrl,
+      reason: unreachableReason(error),
+      message:
+        `The proposal may have been stored at ${apiUrl}; no usable answer arrived.\n` +
+        `Keep requestId ${requestId} and the original file unchanged. Retry the identical file with the same instance and signed-in person to recover its review link.`,
+      cause: error
+    });
+  });
+
+const workspacePropose = Command.make(
+  "propose",
+  {
+    file: Argument.String("file").pipe(
+      Argument.withDescription("JSON containing requestId, baseRevision and the complete design")
+    )
+  },
+  ({ file }) =>
+    run(
+      Effect.gen(function* () {
+        const { resolved, html: text } = yield* readHtml(file);
+        const document = yield* decodeWorkspaceJson(text).pipe(
+          Effect.mapError(
+            (cause) =>
+              new LocalError({ message: `${resolved} is not valid JSON. Nothing was sent.`, cause })
+          )
+        );
+        const payload = yield* decodeWorkspaceRequest(document).pipe(
+          Effect.mapError(
+            (cause) =>
+              new LocalError({
+                message:
+                  "A workspace proposal must contain only requestId (8–128 letters, digits, underscores or hyphens, starting with a letter or digit), baseRevision (a nonnegative safe integer) and design. Nothing was sent.",
+                cause
+              })
+          )
+        );
+        if (readWorkspaceDesign(payload.design) === undefined)
+          return yield* new LocalError({
+            message:
+              "The workspace design is not supported by this CLI. Read patchy workspace context --json and use its supported interface. Nothing was sent."
+          });
+        const client = yield* Api.client(yield* requiredToken());
+        const proposed = yield* client
+          .proposeWorkspace({ payload })
+          .pipe(Effect.catchCause(workspaceSubmitFailure(payload.requestId)));
+        yield* Output.report(encodeWorkspaceProposed(proposed), [
+          `Review workspace proposal ${proposed.proposal.id}: ${proposed.reviewUrl}`,
+          "Open this link signed in as the same person. Apply or Discard there; submission does not apply the design."
+        ]);
+      })
+    )
+).pipe(Command.withDescription("Submit an immutable workspace proposal for browser review."));
+
+const workspace = Command.make("workspace").pipe(
+  Command.withDescription("Read and propose changes to your personal company workspace."),
+  Command.withSubcommands([workspaceContext, workspacePropose])
+);
+
 // --- patch repos ------------------------------------------------------------
 
 const init = Command.make(
@@ -2414,6 +2545,7 @@ export const root = Command.make("patchy").pipe(
     withCommandHeader(refresh),
     withCommandHeader(list),
     withCommandHeader(look),
+    withCommandHeader(workspace),
     withCommandHeader(add),
     withCommandHeader(remove),
     withCommandHeader(request),

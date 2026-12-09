@@ -30,7 +30,8 @@
     "@patchy/limits": "workspace:*",
     "@patchy/patches": "workspace:*",
     "@patchy/runtime": "workspace:*",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "@patchy/sql": "workspace:*"
   },
   "devDependencies": {
     "@effect/platform-node": "catalog:",

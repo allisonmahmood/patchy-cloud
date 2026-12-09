@@ -17,11 +17,13 @@ const answer = (
   viewer: { readonly companyId: string; readonly userId: string; readonly role: Users.Role },
   action: TeamsPage.Action,
   path: string,
-  form?: ReadonlyArray<readonly [string, string]>
+  form?: ReadonlyArray<readonly [string, string]>,
+  proposalId?: string
 ) =>
   TeamsPage.handle(
     { company: { id: viewer.companyId }, user: { id: viewer.userId }, role: viewer.role },
-    action
+    action,
+    proposalId
   ).pipe(
     Effect.provideService(
       HttpServerRequest.HttpServerRequest,
@@ -62,6 +64,42 @@ const services = Layer.mergeAll(Companies.layer, Users.layer, Teams.layer).pipe(
   Layer.provideMerge(NodeCryptography.layer)
 );
 it.layer(services)("Teams page", (it) => {
+  it.effect("keeps preview context through create, roster staging and a refused rename", () =>
+    Effect.gen(function* () {
+      const { admin } = yield* setup("teams-page-preview");
+      const preview = "wsp_teams_preview";
+      const created = yield* answer(
+        admin,
+        "create",
+        TeamsPage.path + "/create",
+        [["name", "Design"]],
+        preview
+      );
+      assert.include(created.redirect ?? "", "workspace-preview=" + preview);
+      const team = new URL(created.redirect!, "https://patchy.example").searchParams.get("team")!;
+      const shown = yield* answer(admin, "view", created.redirect!, undefined, preview);
+      assert.include(
+        shown.body,
+        `action="${TeamsPage.path}/stage?team=${team}&amp;workspace-preview=${preview}"`
+      );
+      assert.include(shown.body, "workspace-preview=" + preview);
+      const refused = yield* answer(
+        admin,
+        "rename",
+        `${TeamsPage.path}/rename?team=${team}`,
+        [["name", ""]],
+        preview
+      );
+      if (!("status" in refused)) return yield* Effect.die("Expected refused rename page");
+      assert.strictEqual(refused.status, 400);
+      assert.include(
+        refused.overlay ?? "",
+        `action="${TeamsPage.path}/rename?team=${team}&amp;workspace-preview=${preview}"`
+      );
+      assert.include(refused.overlay ?? "", "workspace-preview=" + preview);
+    })
+  );
+
   it.effect("draws the admins' names a member is told to ask as text", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

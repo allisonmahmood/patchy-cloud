@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 // Personal pin forms and the adapter that supplies every app page's sidebar.
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -28,7 +29,7 @@ export const navigation = Layer.effect(
         name: patch.name,
         title: patchTitle(patch, viewer.company.name),
         tier,
-        href: patchAddress(patch)
+        href: workspaceUrl(patchAddress(patch), viewer.workspace?.proposal?.id)
       }));
     });
   })
@@ -49,7 +50,10 @@ const setPinned = Effect.fn("PinPages.setPinned")(function* (pinned: boolean) {
   const patchId = params.patchId ?? "";
   yield* patches.setPinned(access, patchId, pinned);
   const response = HttpServerResponse.redirect(
-    returnPath(form.get("return"), session.publicBaseUrl) ?? "/",
+    workspaceUrl(
+      returnPath(form.get("return"), session.publicBaseUrl) ?? "/",
+      viewer.workspace?.proposal?.id
+    ),
     { status: 303, headers: { "cache-control": "private, no-store" } }
   );
   // The receipt names the patch only while they can open it: a pin outlives their access, and

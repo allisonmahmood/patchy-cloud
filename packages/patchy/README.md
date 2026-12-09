@@ -1707,6 +1707,40 @@ A refusal whose body can't be read is exit 3. A send whose answer is lost or
 unreadable is exit 3 and may have been stored: the CLI never sends it again, and
 its message says to check `list` first.
 
+### Personal workspace
+
+Workspace commands use the normal instance and saved login anywhere, without
+reading `patchy.json`. They customize the signed-in person's maintained portal
+controls within their company, across devices.
+
+| Command                                      | Behaviour                                                                                                        | `--json` success                                                                                                                        |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `patchy workspace context [--proposal <id>]` | Reads the saved workspace and revision, an optional owned proposal, the supported interface and repair guidance. | Wire body `{ saved: { revision, design }, proposal, interface: { version, schema, destinations }, problems }`, without an `ok` wrapper. |
+| `patchy workspace propose <file>`            | Submits the complete JSON envelope `{ requestId, baseRevision, design }` as an immutable proposal.               | Wire body `{ ok: true, proposal, reviewUrl }`.                                                                                          |
+
+Read context first, preserve choices outside the requested change, and write a
+complete supported design using its interface. `saved.design: null` means the
+standard workspace. The file must have exactly the three envelope fields;
+`requestId` is 8–128 letters, digits, underscores or hyphens, starting with a
+letter or digit (a random UUID works), and `baseRevision` is the nonnegative
+safe integer from `saved.revision`. Unsupported designs and extra fields fail
+locally with exit 1 before submission. Only navigation placement and order,
+search's home and Settings' home are supported.
+
+Return the exact `reviewUrl` to the person. They open it signed in as the same
+person and company, then Apply or Discard in the real portal. Submission does
+not change the saved workspace. Each requested revision uses a new proposal
+and request id. Apply checks the base revision; reconcile with fresh context if
+the saved workspace changed.
+
+Submits never retry automatically. After exit 3, keep the file unchanged and
+explicitly retry the identical envelope under the same instance and identity:
+the request id recovers the original proposal. Different content under the same
+id is refused. Decoded refusals retain exit 2 and their wire code. Context keeps
+incompatible raw designs and their revision for agent repair; `problems` explains
+when standard controls are being used. The independent `/workspace` page offers
+browser recovery and Restore standard. A failed read never means empty state.
+
 ### The company look
 
 A company has numbered look revisions and a pointer to the current one. Having
@@ -1890,7 +1924,7 @@ warning after the local logout succeeds, never exit 3.
 Every command takes these, before or after the subcommand:
 
 - `--api-url <url>` — the highest-precedence instance override; for repo commands it must match the authoritative stored instance. See [precedence](#environment-variables).
-- `--json` prints one result document on stdout. Command success shapes are documented above; `auth set` prints `{ "ok": true, "instanceUrl" }`, `validate` prints `{ "ok": true, "warnings" }`, and `whoami`, `publish`, `share`, `retire`, `delete`, `restore`, `rollback`, `describe`, `logs`, `look`, `look publish`, `look restore`, `request link`, `request unlink`, `feedback`, `withdraw` and both `list`s of requests and feedback print the API shapes in [`docs/API.md`](../../docs/API.md); `request` adds `link` and `next`. Publish and share include `scope`. `status` prints JSON either way.
+- `--json` prints one result document on stdout. Command success shapes are documented above; `auth set` prints `{ "ok": true, "instanceUrl" }`, `validate` prints `{ "ok": true, "warnings" }`, and `whoami`, `publish`, `share`, `retire`, `delete`, `restore`, `rollback`, `describe`, `logs`, `look`, `look publish`, `look restore`, `workspace context`, `workspace propose`, `request link`, `request unlink`, `feedback`, `withdraw` and both `list`s of requests and feedback print the API shapes in [`docs/API.md`](../../docs/API.md); `request` adds `link` and `next`. Publish and share include `scope`. `status` prints JSON either way.
 
 A failure is `{ ok: false, error, kind, code?, state?, owner?, dependants?, sources?, purgeAt?, versionNumber?, baseVersion?, latestVersion?, publishedBy?, publishedAt?, admins?, feedbackHint?, warnings? }`
 on stderr, ordinarily with empty stdout and the exit code for `kind`. Lifecycle
@@ -1936,6 +1970,7 @@ without `--json`, it is one line on stderr, and usage may precede it on stdout.
 - `--foreground` — on `dev`, wait and stream logs after readiness; interruption stops only a session this invocation started.
 - `--note <text>` — on `look publish`, required: why this revision exists, such as `darker green`.
 - `--compare` — on `look preview`: the folder's look beside the company's, or the Patchy look when it has none.
+- `--proposal <id>` — on `workspace context`, include the exact owned proposal being reviewed.
 - `--why <text>` — on `request`, the need behind it and its constraints; on `request link`, why the match meets the need. `-` reads it from stdin.
 - `--cursor <cursor>` — on `request list` and `feedback list`, continue from a page's `nextCursor`.
 
@@ -1947,7 +1982,7 @@ without `--json`, it is one line on stderr, and usage may precede it on stdout.
 
 Setting any of these to the empty string means the same thing as leaving it unset.
 
-For `list`, `init` and file-oriented commands, the instance is resolved once per command,
+For `list`, `init`, `workspace` and file-oriented commands, the instance is resolved once per command,
 in this order: `--api-url`, then the nearest upward `.local/dev/env` that `pnpm dev`
 writes in a worktree, then `PATCHY_API_URL`, then saved `config.json`, then the
 default.
@@ -1961,7 +1996,7 @@ request. Only the effective override is compared: ignored lower-precedence
 settings cannot cause a mismatch. With no override, the repo instance has source
 `project` and wins over saved config and the default. A matching override keeps
 its usual URL source and credential behavior; publishing never rewrites the
-stored instance. `list`, `init` and file mode do not read this repo binding.
+stored instance. `list`, `init`, `workspace` and file mode do not read this repo binding.
 
 The dev seed is available only when the URL source is `dev-env`. An explicit
 `--api-url` selects `flag` even for the same URL: use a stored credential or
@@ -1974,8 +2009,8 @@ Every request a command sends to the instance names the CLI in one header,
 `Patchy-Cli: 0.0.1 publish codex`. The instance records it in its usage records,
 and the agent and release on each request or feedback sent; nothing else depends on it. The command is the one you ran (`auth set`,
 `status`, `setup` and `validate` send no requests; `look publish`,
-`look restore` and `look preview` send `look`, and `request`'s and `feedback`'s subcommands send
-`request` and `feedback`). The agent is the first of
+`look restore` and `look preview` send `look`; `workspace`, `request` and `feedback` subcommands send
+`workspace`, `request` and `feedback`). The agent is the first of
 these whose variable is set in the CLI's environment (`GROK_AGENT` only at
 `1`), or `unknown`:
 
