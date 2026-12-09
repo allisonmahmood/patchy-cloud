@@ -26,3 +26,21 @@ export const workspaceDesigns: ReadonlyArray<WorkspaceDesign> = [
     navigationOrder: ["agents", "patches"]
   }
 ];
+
+/** Representative catalog designs, frozen before exercising new maintained action markup.
+ * Kept separate so the original shell compatibility cases remain unchanged. */
+export const catalogDesigns: ReadonlyArray<WorkspaceDesign> = [
+  {
+    ...standardDesign,
+    catalog: { presentation: "rows", priority: [], sort: "opened", direction: "ascending" }
+  },
+  {
+    ...workspaceDesigns[1]!,
+    catalog: { presentation: "grid", priority: [], sort: "visits", direction: "descending" }
+  },
+  {
+    ...workspaceDesigns[2]!,
+    search: "main",
+    catalog: { presentation: "compact", priority: [], sort: "patch", direction: "descending" }
+  }
+];

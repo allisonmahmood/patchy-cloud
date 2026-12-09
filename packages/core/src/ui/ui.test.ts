@@ -1,3 +1,4 @@
+import { catalogDesigns } from "../../../../test/workspace-designs.js";
 import { catalog } from "./catalog.js";
 import { describe, expect, it } from "vitest";
 import * as Components from "../components.js";
@@ -587,7 +588,8 @@ it("arranges the same maintained cells and a later action in every catalog prese
     "People at the company",
     '<a href="/new-action">New maintained action</a>'
   ];
-  for (const presentation of ["rows", "grid", "compact"] as const) {
+  for (const design of catalogDesigns) {
+    const presentation = design.catalog!.presentation;
     const html = catalog({ label: 'Patches "today"', columns, rows: [cells], presentation });
     expect(html).toContain('aria-label="Patches &quot;today&quot;"');
     for (const cell of cells) expect(html).toContain(cell);
