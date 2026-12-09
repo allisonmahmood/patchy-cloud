@@ -505,7 +505,7 @@ it.layer(services)("Your agents", (it) => {
         assert.strictEqual(shown.headers.get("cache-control"), "private, no-store");
         const html = yield* Effect.promise(() => shown.text());
         // A dialog over Your agents, which goes inert behind it.
-        assert.include(html, '<div class="app" inert>');
+        assert.match(html, /<div class="app"[^>]*\binert(?:\s|>)/);
         assert.include(mainOf(html), "Claude Code");
         const confirm = dialogOf(html);
         assert.include(confirm, '<h2 id="disconnect-all-title">Disconnect everything?</h2>');
