@@ -1,3 +1,4 @@
+import { catalog } from "./catalog.js";
 import {
   agentMark,
   avatar,
@@ -460,6 +461,37 @@ const lists = demo(
     [
       "Header hidden on a phone",
       "where it sorts by columns a phone leaves out: out of sight but read by screen readers, and shown while focus is in it"
+    ]
+  ])}${stateTable("Catalog", [
+    [
+      "Rows",
+      catalog({
+        presentation: "rows",
+        label: "Catalog rows",
+        columns: [{ label: "Patch" }, { label: "Owner" }],
+        rows: [["Revenue", "You"]]
+      })
+    ],
+    [
+      "Grid",
+      catalog({
+        presentation: "grid",
+        label: "Catalog grid",
+        columns: [{ label: "Patch" }, { label: "Owner" }],
+        rows: [
+          ["Revenue", "You"],
+          ["Notes", "Ada"]
+        ]
+      })
+    ],
+    [
+      "Compact",
+      catalog({
+        presentation: "compact",
+        label: "Catalog compact",
+        columns: [{ label: "Patch" }, { label: "Owner" }],
+        rows: [["Revenue", "You"]]
+      })
     ]
   ])}${stateTable("Menu", [
     ["Closed", "a quiet ⋯ button named for its row"],

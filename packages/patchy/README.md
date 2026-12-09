@@ -1724,8 +1724,18 @@ standard workspace. The file must have exactly the three envelope fields;
 `requestId` is 8–128 letters, digits, underscores or hyphens, starting with a
 letter or digit (a random UUID works), and `baseRevision` is the nonnegative
 safe integer from `saved.revision`. Unsupported designs and extra fields fail
-locally with exit 1 before submission. Only navigation placement and order,
-search's home and Settings' home are supported.
+locally with exit 1 before submission. The design supports navigation placement
+and order, search's home, Settings' home, and optional All patches `catalog`:
+`{ presentation: "rows" | "grid" | "compact", priority: PatchId[],
+sort: "patch" | "opened" | "updated" | "visits", direction: "ascending" | "descending" }`.
+Priority IDs (at most 100, unique) come from `patchy list --json`; they remain
+separate from pins. All presentations retain the same data and actions.
+Older designs without `catalog` retain the standard table. Explicit URL sorts
+override the saved order without saving it, and `sort=personal` restores it
+within search results. New searches start A–Z. Opened uses the person's opens,
+Updated the served version publication and Visits everyone's served requests.
+Never-opened patches follow opened ones in either direction; ties use title
+then unique patch name. Needs attention and Retired and deleted remain A–Z.
 
 Return the exact `reviewUrl` to the person. They open it signed in as the same
 person and company, then Apply or Discard in the real portal. Submission does

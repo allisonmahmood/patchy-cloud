@@ -1,3 +1,4 @@
+export { catalog } from "./catalog.js";
 export {
   button,
   checkbox,

@@ -6,7 +6,11 @@ import type {
 } from "../../packages/api/src/workspace.js";
 import { test, expect, prepare } from "./fixtures.js";
 import type { Instance } from "./instance.js";
-import { standardDesign as standard, workspaceDesigns as designs } from "../workspace-designs.js";
+import {
+  standardDesign as standard,
+  workspaceDesigns as designs,
+  catalogDesigns
+} from "../workspace-designs.js";
 
 const machineHeaders = {
   authorization: "Bearer patchy-dev-token",
@@ -367,4 +371,83 @@ test("phone keyboard and no-JavaScript forms retain preview context and approval
   } finally {
     await phone.close();
   }
+});
+
+test("catalog combinations retain real controls on desktop and phone by keyboard", async ({
+  page,
+  instance
+}) => {
+  await instance.publish(
+    "company",
+    "<!doctype html><title>Catalog guide</title><h1>Catalog guide</h1>",
+    undefined,
+    { tier: 1, tables: {}, files: {} }
+  );
+  await instance.publish(
+    "company",
+    "<!doctype html><title>Catalog notes</title><h1>Catalog notes</h1>",
+    undefined,
+    { tier: 1, tables: {}, files: {} }
+  );
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    for (const design of catalogDesigns) {
+      const selected = await propose(instance, design);
+      const url = `${instance.origin}/patches?workspace-preview=${selected.proposal.id}`;
+      await page.goto(url);
+      const records = page.locator(
+        design.catalog!.presentation === "rows" ? 'table[aria-label="Patches"]' : ".catalog"
+      );
+      await expect(records.getByRole("link", { name: "Catalog guide", exact: true })).toBeVisible();
+      await expect(records.getByRole("link", { name: "Catalog notes", exact: true })).toBeVisible();
+      const title = records.getByRole("link", { name: "Catalog guide", exact: true });
+      await title.focus();
+      await expect(title).toBeFocused();
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+        .toBe(true);
+      const menu = records.getByRole("button", { name: "Actions for Catalog guide" });
+      await menu.focus();
+      await menu.press("Enter");
+      await page
+        .getByRole("button", { name: "Pin patch, Catalog guide", exact: true })
+        .press("Enter");
+      await preview(page, selected.proposal.id);
+      await expect(page.locator(".app-pins")).toContainText("Catalog guide");
+      await records.getByRole("button", { name: "Actions for Catalog guide" }).click();
+      await records
+        .getByRole("button", { name: "Unpin patch, Catalog guide", exact: true })
+        .click();
+      await records.getByRole("button", { name: "Actions for Catalog guide" }).click();
+      await records
+        .getByRole("link", { name: "Share…, Catalog guide", exact: true })
+        .press("Enter");
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await page
+        .getByRole("dialog")
+        .getByRole("link", { name: "Close", exact: true })
+        .last()
+        .click();
+      await preview(page, selected.proposal.id);
+      const ordering = page.locator("summary").filter({ hasText: "Order patches" });
+      await ordering.focus();
+      await ordering.press("Enter");
+      await page
+        .getByRole("navigation", { name: "Catalog order" })
+        .getByRole("link", { name: "Updated", exact: true })
+        .press("Enter");
+      expect(new URL(page.url()).searchParams.get("sort")).toBe("updated");
+      expect((await context(instance)).saved).toEqual({ revision: 0, design: null });
+      expect(
+        await page.locator("[id]").evaluateAll((nodes) => {
+          const ids = nodes.map((node) => node.id);
+          return ids.filter((id, index) => ids.indexOf(id) !== index);
+        })
+      ).toEqual([]);
+      await page.getByRole("button", { name: "Discard", exact: true }).click();
+    }
+  }
+  expect(errors).toEqual([]);
 });

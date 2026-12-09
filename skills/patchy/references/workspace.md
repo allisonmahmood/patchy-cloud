@@ -21,7 +21,13 @@ their signed-in browser.
    described by the interface when `saved.design` is null. Preserve unrelated
    choices. Supported changes are navigation placement and destination order,
    search in navigation or the main area, and Settings in navigation or the
-   header. Patchy's controls and permissions remain authoritative.
+   header. All patches also supports `catalog`: `presentation` (`rows`, `grid`,
+   `compact`), `priority` (up to 100 stable patch IDs), `sort` (`patch`, `opened`,
+   `updated`, `visits`) and `direction` (`ascending`, `descending`). Read
+   `patchy list --json` to resolve titles to IDs; ask for clarification when
+   several patches fit rather than guessing. Preserve IDs from the current
+   design even when they are temporarily unavailable. Patchy's controls and
+   permissions remain authoritative.
 4. Write a JSON file yourself with exactly `requestId`, `baseRevision` and
    `design`. Mint a fresh random request id for each new proposal (a UUID works),
    use `saved.revision` as `baseRevision`, and include the complete design. Keep
@@ -56,3 +62,14 @@ supported complete design. The independent `/workspace` page offers recovery;
 the person can explicitly Restore standard there. An incompatible proposal
 cannot Apply. A failed context read is an unavailable read, not an empty saved
 workspace: resolve it before proposing.
+
+Catalog priorities order matching authorized records first; unlisted and newly
+available patches follow in the selected order. Ordering is separate from pins.
+Opened means this person's last open (never-opened patches follow in either
+direction); Updated means the served version's publication; Visits counts
+served requests across everyone. Ties use title then unique patch name.
+Explicit interactive sorts temporarily replace personal ordering without
+saving. New searches start A–Z; My order reapplies personal ordering to matching
+results. Needs attention and Retired and deleted keep their existing A–Z order
+and actions in every presentation. Mixed sections/groups and personal styling
+remain unsupported: explain that limit while preserving unrelated choices.

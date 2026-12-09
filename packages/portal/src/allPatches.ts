@@ -25,9 +25,11 @@ import {
   patchTitle,
   rowMenu,
   segmented,
-  table,
+  catalog,
+  disclosure,
   unopenedName
 } from "@patchy/core";
+import type { CatalogDesign } from "@patchy/core/workspace-design";
 import type { Patches } from "@patchy/patches";
 import type { InvocationLog } from "@patchy/runtime";
 import {
@@ -209,28 +211,41 @@ export interface Listing {
   /** Only the patches this person owns, by user id; `""` for everyone's. */
   readonly owner: string;
   readonly sort: Sort;
+  readonly personal?: boolean;
+  readonly explicit?: boolean;
+  readonly direction?: "ascending" | "descending";
 }
 
 /**
  * All patches at a listing and page; All, no search, everyone's, Patch and the first page leave
  * their parameter out.
  */
-export const listPath = ({ show, query, owner, sort }: Listing, page = 1) => {
+export const listPath = (
+  { show, query, owner, sort, personal, explicit, direction }: Listing,
+  page = 1
+) => {
   const params = new URLSearchParams();
   if (show !== "all") params.set("show", show);
   if (owner) params.set("owner", owner);
   if (query) params.set("q", query);
-  if (sort !== "patch") params.set("sort", sort);
+  if (personal && query) params.set("sort", "personal");
+  if (!personal && (sort !== "patch" || explicit)) params.set("sort", sort);
+  if (!personal && direction !== undefined) params.set("direction", direction);
   if (page > 1) params.set("page", String(page));
   const search = params.toString();
   return search ? `/patches?${search}` : "/patches";
 };
 
 /** Rows in `sort`'s order, from `opens`, the viewer's own, for Opened; ties go A–Z. */
-const ordered = (sort: Sort, company: string, opens: ReadonlyMap<string, Patches.Open>) => {
+const ordered = (
+  sort: Sort,
+  company: string,
+  opens: ReadonlyMap<string, Patches.Open>,
+  direction?: "ascending" | "descending",
+  priority: ReadonlyArray<string> = []
+) => {
   const key: Record<Sort, (row: Patches.ReadPatch) => number> = {
     patch: () => 0,
-    // A patch never opened has no time, so it follows every one that was.
     opened: (row) => {
       const open = opens.get(row.patch.id);
       return open === undefined ? 0 : epoch(open.lastOpenedAt);
@@ -239,7 +254,21 @@ const ordered = (sort: Sort, company: string, opens: ReadonlyMap<string, Patches
     visits: (row) => row.visits
   };
   const atoz = byTitle(company);
-  return (a: Patches.ReadPatch, b: Patches.ReadPatch) => key[sort](b) - key[sort](a) || atoz(a, b);
+  const sign =
+    (direction ?? (sort === "patch" ? "ascending" : "descending")) === "ascending" ? 1 : -1;
+  const positions = new Map(priority.map((id, index) => [id, index]));
+  return (a: Patches.ReadPatch, b: Patches.ReadPatch) => {
+    const ranked =
+      (positions.get(a.patch.id) ?? priority.length) -
+      (positions.get(b.patch.id) ?? priority.length);
+    if (ranked !== 0) return ranked;
+    if (sort === "opened") {
+      const missing = Number(!opens.has(a.patch.id)) - Number(!opens.has(b.patch.id));
+      if (missing !== 0) return missing;
+    }
+    const tie = atoz(a, b) || a.patch.id.localeCompare(b.patch.id);
+    return sort === "patch" ? sign * tie : sign * (key[sort](a) - key[sort](b)) || tie;
+  };
 };
 
 /**
@@ -258,6 +287,10 @@ export const renderAllPatches = (
     readonly show: Show;
     readonly query: string;
     readonly sort: Sort;
+    readonly sortExplicit?: boolean;
+    readonly personalOrder?: boolean;
+    readonly direction?: "ascending" | "descending" | undefined;
+    readonly catalog?: CatalogDesign | undefined;
     /** Only this member's patches, from `?owner=`; absent for everyone's. */
     readonly owner?: { readonly id: string; readonly name: string };
     /** The page asked for, from 1; past the last it is the last. */
@@ -281,8 +314,35 @@ export const renderAllPatches = (
   },
   proposalId?: string
 ) => {
-  const { viewer, now, show, query, names, owner, sort } = input;
-  const listing: Listing = { show, query, owner: owner?.id ?? "", sort };
+  const { viewer, now, show, query, names, owner } = input;
+  const personalCatalog =
+    input.personalOrder || (!input.sortExplicit && query === "") ? input.catalog : undefined;
+  const personal = personalCatalog !== undefined;
+  const sort = personalCatalog?.sort ?? input.sort;
+  const direction = personalCatalog?.direction ?? input.direction;
+  const presentation = input.catalog?.presentation ?? "rows";
+  const listing: Listing = {
+    show,
+    query,
+    owner: owner?.id ?? "",
+    sort,
+    personal,
+    explicit: input.catalog !== undefined && !personal,
+    ...(direction === undefined ? {} : { direction })
+  };
+
+  const sortHref = (key: Sort) =>
+    workspaceUrl(
+      listPath({
+        ...listing,
+        sort: key,
+        personal: false,
+        explicit: input.catalog !== undefined,
+        direction: undefined
+      }),
+      proposalId
+    );
+
   const live = input.rows.filter((row) => row.patch.state === "live");
   const attention = new Map(
     input.rows.flatMap((row) => {
@@ -306,7 +366,7 @@ export const renderAllPatches = (
   const entries = found(show).sort(
     show === "attention" || show === "off"
       ? byTitle(viewer.company.name)
-      : ordered(sort, viewer.company.name, input.opens)
+      : ordered(sort, viewer.company.name, input.opens, direction, personalCatalog?.priority ?? [])
   );
 
   const pages = Math.max(1, Math.ceil(entries.length / PAGE_SIZE));
@@ -380,7 +440,8 @@ export const renderAllPatches = (
 
   const content = (() => {
     if (show === "attention")
-      return table({
+      return catalog({
+        presentation,
         label: "Patches that need attention",
         columns: [
           patchColumn,
@@ -401,7 +462,8 @@ export const renderAllPatches = (
         })
       });
     if (show === "off")
-      return table({
+      return catalog({
+        presentation,
         label: "Retired and deleted patches",
         columns: [patchColumn, ownerColumn, { label: "State", readable: true }, actionsColumn],
         rows: shown.map((row) => {
@@ -432,13 +494,16 @@ export const renderAllPatches = (
     };
     // Patch runs A–Z and the others newest or most first; each heading links to the first page.
     const sorting = (key: Sort): NonNullable<Column["sort"]> => ({
-      href: workspaceUrl(listPath({ ...listing, sort: key }), proposalId),
-      ...(key === sort ? { current: key === "patch" ? "ascending" : "descending" } : {})
+      href: sortHref(key),
+      ...(!personal && key === sort
+        ? { current: direction ?? (key === "patch" ? "ascending" : "descending") }
+        : {})
     });
     const when = (iso: string) =>
       `<time class="muted" datetime="${escapeAttribute(iso)}">${escapeHtml(ago(iso, now))}</time>`;
     // A phone leaves out every column but Patch, so it shows no headings to sort by.
-    return table({
+    return catalog({
+      presentation,
       label: "Patches",
       hideHeaderOnPhone: true,
       columns: [
@@ -468,6 +533,14 @@ export const renderAllPatches = (
       })
     });
   })();
+
+  const diagnostic = show === "attention" || show === "off";
+  const orderChoices = diagnostic
+    ? ""
+    : disclosure(
+        "Order patches",
+        `<nav class="cluster" aria-label="Catalog order">${input.catalog === undefined ? "" : linkButton("My order", workspaceUrl(listPath({ ...listing, personal: true, explicit: false, query }), proposalId), { size: "sm" })}${sorts.map((key) => linkButton({ patch: "Patch A–Z", opened: "Last opened", updated: "Updated", visits: "Visits" }[key], sortHref(key), { size: "sm" })).join("")}</nav>`
+      );
 
   const newPatch = linkButton("New patch", workspaceUrl("/?new", proposalId), {
     kind: "primary",
@@ -501,7 +574,7 @@ export const renderAllPatches = (
   const from = (current - 1) * PAGE_SIZE + 1;
   return indexPage({
     title: "All patches",
-    toolbar: `${filter}${searched}`,
+    toolbar: `${filter}${searched}${orderChoices}`,
     content: `${entries.length ? content : `<div class="box">${missing}</div>`}<script defer src="${copyScriptPath}"></script>`,
     ...(pages > 1
       ? {

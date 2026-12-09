@@ -74,6 +74,15 @@ export const page: (refused?: Sharing) => Page = Effect.fn("AllPatchesPages.page
           show,
           query,
           sort,
+          sortExplicit: params.has("sort"),
+          personalOrder: params.get("sort") === "personal",
+          direction:
+            params.get("direction") === "ascending"
+              ? "ascending"
+              : params.get("direction") === "descending"
+                ? "descending"
+                : undefined,
+          catalog: viewer.workspace?.design.catalog,
           ...(owner === undefined
             ? {}
             : { owner: { id: owner.id, name: owner.name.trim() || owner.email } }),

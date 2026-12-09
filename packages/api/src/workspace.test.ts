@@ -43,3 +43,33 @@ it("uses one strict canonical design validator and safe wire revisions", () => {
     Schema.is(WorkspaceProposeRequest)({ requestId: "short", baseRevision: 0, design: valid })
   );
 });
+
+it("accepts personal catalog choices without changing older shell designs", () => {
+  const shell = {
+    version: 1,
+    navigation: "right",
+    search: "main",
+    settings: "header",
+    navigationOrder: ["patches"]
+  } as const;
+  const catalog = {
+    presentation: "grid",
+    priority: ["cccccccccccc", "aaaaaaaaaaaa"],
+    sort: "opened",
+    direction: "ascending"
+  } as const;
+  assert.deepStrictEqual(readWorkspaceDesign({ ...shell, catalog }), { ...shell, catalog });
+  assert.deepStrictEqual(readWorkspaceDesign(shell), shell);
+  for (const invalid of [
+    { ...catalog, priority: ["aaaaaaaaaaaa", "aaaaaaaaaaaa"] },
+    { ...catalog, priority: ["<script>"] },
+    { ...catalog, priority: Array.from({ length: 101 }, (_, i) => String(i).padStart(12, "0")) },
+    { ...catalog, presentation: "html" },
+    { ...catalog, direction: "sideways" },
+    { ...catalog, sort: "owner" },
+    { ...catalog, script: "alert(1)" },
+    { presentation: "grid" },
+    null
+  ])
+    assert.isUndefined(readWorkspaceDesign({ ...shell, catalog: invalid }));
+});
