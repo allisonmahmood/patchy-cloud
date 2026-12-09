@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import { decodeRecent, integrations } from "@patchy/api";
@@ -235,12 +236,15 @@ const entryId = (entry: InvocationLog.Invocation) => `entry-${entry.id}`;
  * The log's filters as chips over menus of links, so each filter is a URL and works without
  * script. Choosing one starts again from the newest entries.
  */
-const filterChips = (input: {
-  readonly patch: Patches.Patch;
-  readonly filters: Record<"outcome" | "person" | "handler", string | undefined>;
-  readonly people: ReadonlyArray<readonly [string, string]>;
-  readonly handlers: ReadonlyArray<string>;
-}) => {
+const filterChips = (
+  input: {
+    readonly patch: Patches.Patch;
+    readonly filters: Record<"outcome" | "person" | "handler", string | undefined>;
+    readonly people: ReadonlyArray<readonly [string, string]>;
+    readonly handlers: ReadonlyArray<string>;
+  },
+  proposalId?: string
+) => {
   const { patch, filters } = input;
   const chip = (
     key: "outcome" | "person" | "handler",
@@ -262,12 +266,12 @@ const filterChips = (input: {
       choices: [
         {
           label: any,
-          href: logPath(patch, { ...filters, [key]: undefined }),
+          href: workspaceUrl(logPath(patch, { ...filters, [key]: undefined }), proposalId),
           current: selected === undefined
         },
         ...shown.map(([value, text]) => ({
           label: text,
-          href: logPath(patch, { ...filters, [key]: value }),
+          href: workspaceUrl(logPath(patch, { ...filters, [key]: value }), proposalId),
           current: value === selected
         }))
       ]
@@ -279,31 +283,34 @@ const filterChips = (input: {
     "Handler",
     "Any",
     input.handlers.map((handler) => [handler, handler] as const)
-  )}${filtered ? linkButton("Clear filters", logPath(patch), { kind: "quiet", size: "sm" }) : ""}</div>`;
+  )}${filtered ? linkButton("Clear filters", workspaceUrl(logPath(patch), proposalId), { kind: "quiet", size: "sm" }) : ""}</div>`;
 };
 
 /**
  * The log for its owner and admins: filter chips, then the page's entries grouped by UTC day,
  * newest first, each opening in place to its calls and log lines, then the way to older ones.
  */
-export const renderLog = (input: {
-  readonly patch: Patches.Patch;
-  /** What its page calls the patch. */
-  readonly title: string;
-  readonly now: number;
-  readonly names: LogNames;
-  readonly entries: ReadonlyArray<InvocationLog.Entry>;
-  /** The cursor for Older entries, or null at the start of the log. */
-  readonly next: string | null;
-  /** A filtered page stopped at the edge of the entries it searched. */
-  readonly windowEnded: boolean;
-  readonly before: string | undefined;
-  readonly filter: InvocationLog.PageFilter;
-  readonly choices: {
-    readonly handlers: ReadonlyArray<string>;
-    readonly viewerIds: ReadonlyArray<string>;
-  };
-}): string => {
+export const renderLog = (
+  input: {
+    readonly patch: Patches.Patch;
+    /** What its page calls the patch. */
+    readonly title: string;
+    readonly now: number;
+    readonly names: LogNames;
+    readonly entries: ReadonlyArray<InvocationLog.Entry>;
+    /** The cursor for Older entries, or null at the start of the log. */
+    readonly next: string | null;
+    /** A filtered page stopped at the edge of the entries it searched. */
+    readonly windowEnded: boolean;
+    readonly before: string | undefined;
+    readonly filter: InvocationLog.PageFilter;
+    readonly choices: {
+      readonly handlers: ReadonlyArray<string>;
+      readonly viewerIds: ReadonlyArray<string>;
+    };
+  },
+  proposalId?: string
+): string => {
   const { patch, filter, names, now } = input;
   const filters = {
     outcome: filter.outcome,
@@ -320,15 +327,23 @@ export const renderLog = (input: {
   const people = input.choices.viewerIds
     .map((id) => [id, personName(names, id)] as const)
     .sort((a, b) => a[1].localeCompare(b[1]));
-  const toolbar = filterChips({ patch, filters, people, handlers: input.choices.handlers });
+  const toolbar = filterChips(
+    { patch, filters, people, handlers: input.choices.handlers },
+    proposalId
+  );
   const newest =
     input.before === undefined
       ? ""
-      : linkButton("Newest entries", logPath(patch, filters), { kind: "quiet" });
+      : linkButton("Newest entries", workspaceUrl(logPath(patch, filters), proposalId), {
+          kind: "quiet"
+        });
   const older =
     input.next === null
       ? ""
-      : linkButton("Older entries", logPath(patch, { ...filters, before: input.next }));
+      : linkButton(
+          "Older entries",
+          workspaceUrl(logPath(patch, { ...filters, before: input.next }), proposalId)
+        );
   const paging = older || newest ? `<div class="btn-group">${older}${newest}</div>` : "";
   const searched = `${InvocationLog.FILTER_WINDOW.toLocaleString("en-US")} entries`;
   // Filters search a bounded run of entries; say so when older ones were left unsearched.
@@ -341,7 +356,9 @@ export const renderLog = (input: {
         ? emptyState({
             title: "No entries match these filters",
             ...(input.windowEnded ? { body: `In the ${searched} searched.` } : {}),
-            action: linkButton("Clear filters", logPath(patch), { size: "sm" })
+            action: linkButton("Clear filters", workspaceUrl(logPath(patch), proposalId), {
+              size: "sm"
+            })
           })
         : emptyState({ title: "No older entries" })
     }${window}${paging}`;
@@ -382,17 +399,20 @@ export const renderLog = (input: {
 };
 
 /** Overview's last three entries for the owner and admins, each opening its place in the log. */
-export const renderRecentActivity = (input: {
-  readonly patch: Patches.Patch;
-  readonly now: number;
-  readonly names: LogNames;
-  readonly entries: ReadonlyArray<InvocationLog.Entry>;
-}): string => {
+export const renderRecentActivity = (
+  input: {
+    readonly patch: Patches.Patch;
+    readonly now: number;
+    readonly names: LogNames;
+    readonly entries: ReadonlyArray<InvocationLog.Entry>;
+  },
+  proposalId?: string
+): string => {
   const path = logPath(input.patch);
   return section({
     id: "recent-activity",
     title: "Recent activity",
-    action: linkButton("View log", path, { kind: "quiet", size: "sm" }),
+    action: linkButton("View log", workspaceUrl(path, proposalId), { kind: "quiet", size: "sm" }),
     body:
       input.entries.length === 0
         ? rows([emptyState({ title: "Nothing logged yet" })], true)
@@ -400,7 +420,7 @@ export const renderRecentActivity = (input: {
             input.entries.map(({ invocation }) =>
               row({
                 name: `${who(input.names, invocation)} · ${invocation.handler}`,
-                href: `${path}#${entryId(invocation)}`,
+                href: workspaceUrl(`${path}#${entryId(invocation)}`, proposalId),
                 description: `${when(invocation.startedAt, input.now)} UTC · ${version(input.names, invocation.versionId)} ${invocation.kind} · ${timing(invocation)}`,
                 end: outcome(invocation.outcome, invocation.outcomeCode)
               })

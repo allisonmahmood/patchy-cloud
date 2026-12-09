@@ -18,6 +18,8 @@ import {
 } from "./workspace/design.js";
 import { workspaceControls } from "./workspace/controls.js";
 import { workspaceDigest } from "./generated/workspace-script.js";
+import { workspaceUrl, type WorkspacePresentation } from "./workspace/context.js";
+import { workspaceStatus } from "./workspace/status.js";
 import { switcherDigest } from "./generated/switcher-script.js";
 
 export { servedStyles } from "./served-styles.js";
@@ -72,6 +74,7 @@ export interface AppShell {
     readonly pins?: ReadonlyArray<PinnedPatch>;
     /** Explicitly enabled by hosting only on the loopback dev instance. */
     readonly workspaceDev?: boolean;
+    readonly workspace?: WorkspacePresentation;
     /** One line naming what their last form did, shown once at the top of the page it lands on. */
     readonly receipt?: string | undefined;
     /** This page's local path, when opening it again shows it: the account menu's forms come back here. */
@@ -117,7 +120,7 @@ const HEADLINES = 5;
  * while there is a dot to clear. Until then its links carry the marker it was drawn with, so the
  * page they open still marks what is new.
  */
-function whatsNew(seen: number, current: boolean): string {
+function whatsNew(seen: number, current: boolean, proposalId?: string): string {
   const unseen = entriesSince(seen);
   const shown = (unseen.length > 0 ? unseen : entriesSince(0)).slice(0, HEADLINES);
   const since = unseen.length > 0 ? seen : undefined;
@@ -126,9 +129,9 @@ function whatsNew(seen: number, current: boolean): string {
   const summary =
     unseen.length > 0 ? `${plural(unseen.length)} since your last visit` : "You’re all caught up";
   const list = shown.length
-    ? `<ul class="app-headlines">${shown.map(({ release, n, change }) => `<li><a class="app-headline" href="${escapeAttribute(permalink(release, n, since))}"><span class="app-headline-kind">${change.kind}</span><span>${escapeHtml(change.title)}</span></a></li>`).join("")}</ul>`
+    ? `<ul class="app-headlines">${shown.map(({ release, n, change }) => `<li><a class="app-headline" href="${escapeAttribute(workspaceUrl(permalink(release, n, since), proposalId))}"><span class="app-headline-kind">${change.kind}</span><span>${escapeHtml(change.title)}</span></a></li>`).join("")}</ul>`
     : "";
-  return `<button type="button" class="app-place whats-new-bell" popovertarget="whats-new" aria-label="${label}"${current ? ' aria-current="page"' : ""}>${icon("bell")}What’s new${unseen.length > 0 ? '<span class="whats-new-dot"></span>' : ""}</button><div id="whats-new" class="menu app-foot-menu app-whats-new" popover role="dialog" aria-labelledby="whats-new-heading" data-through="${latestRelease}"><p class="menu-head"><strong id="whats-new-heading">What’s new</strong>${summary}</p>${list}<hr class="menu-rule"><a class="menu-item" href="${escapeAttribute(monthHref(undefined, since))}">See all changes${icon("chevronRight")}</a></div>${unseen.length > 0 ? '<script defer src="/whats-new/bell.js"></script>' : ""}`;
+  return `<button type="button" class="app-place whats-new-bell" popovertarget="whats-new" aria-label="${label}"${current ? ' aria-current="page"' : ""}>${icon("bell")}What’s new${unseen.length > 0 ? '<span class="whats-new-dot"></span>' : ""}</button><div id="whats-new" class="menu app-foot-menu app-whats-new" popover role="dialog" aria-labelledby="whats-new-heading" data-through="${latestRelease}"><p class="menu-head"><strong id="whats-new-heading">What’s new</strong>${summary}</p>${list}<hr class="menu-rule"><a class="menu-item" href="${escapeAttribute(workspaceUrl(monthHref(undefined, since), proposalId))}">See all changes${icon("chevronRight")}</a></div>${unseen.length > 0 ? '<script defer src="/whats-new/bell.js"></script>' : ""}`;
 }
 
 /** Where Tell Patchy's panel script is served; every app page loads it. */
@@ -184,9 +187,13 @@ export const tellPatchyFields = (
 
 /** The panel's form: its fields and Send, posting to `/feedback`. */
 export const tellPatchyForm = (
-  spec: { readonly kind?: "request" | "feedback"; readonly error?: string } = {}
+  spec: {
+    readonly kind?: "request" | "feedback";
+    readonly error?: string;
+    readonly proposalId?: string;
+  } = {}
 ) =>
-  `<form class="app-tell-form" method="post" action="/feedback" novalidate data-tell="compose">${tellPatchyFields(spec)}${button("Send", { kind: "primary", block: true })}</form>`;
+  `<form class="app-tell-form" method="post" action="${escapeAttribute(workspaceUrl("/feedback", spec.proposalId))}" novalidate data-tell="compose">${tellPatchyFields(spec)}${button("Send", { kind: "primary", block: true })}</form>`;
 
 /**
  * Tell Patchy, at the foot of the sidebar between What's new and the account, opens a panel in
@@ -200,8 +207,8 @@ export const tellPatchyForm = (
  * Without the script the form posts and lands on What you sent.
  */
 const tellPatchyButton = `<button type="button" class="app-place tell-patchy-button" popovertarget="${tellPatchyPanel}">${icon("message")}Tell Patchy</button>`;
-const tellPatchy = () =>
-  `<div id="${tellPatchyPanel}" class="menu app-foot-menu app-tell-patchy" popover role="dialog" aria-labelledby="tell-patchy-heading"><p class="menu-head"><strong id="tell-patchy-heading">Tell Patchy</strong></p><div class="app-tell-body">${tellPatchyForm()}<div class="app-tell-answer" data-tell="answer" tabindex="-1" hidden></div><div data-tell="unsure" aria-live="assertive"></div><template data-tell="unsure-note">${notice({ tone: "warning", title: "Patchy couldn’t confirm that", body: '<p>It may have gone through. Check <a href="/feedback">What you sent</a> before you try again.</p>' })}</template></div><hr class="menu-rule"><a class="menu-item" href="/feedback">What you sent${icon("chevronRight")}</a></div><script defer src="${tellPatchyScriptPath}"></script>`;
+const tellPatchy = (proposalId?: string) =>
+  `<div id="${tellPatchyPanel}" class="menu app-foot-menu app-tell-patchy" popover role="dialog" aria-labelledby="tell-patchy-heading"><p class="menu-head"><strong id="tell-patchy-heading">Tell Patchy</strong></p><div class="app-tell-body">${tellPatchyForm({ proposalId })}<div class="app-tell-answer" data-tell="answer" tabindex="-1" hidden></div><div data-tell="unsure" aria-live="assertive"></div><template data-tell="unsure-note">${notice({ tone: "warning", title: "Patchy couldn’t confirm that", body: `<p>It may have gone through. Check <a href="${escapeAttribute(workspaceUrl("/feedback", proposalId))}">What you sent</a> before you try again.</p>` })}</template></div><hr class="menu-rule"><a class="menu-item" href="${escapeAttribute(workspaceUrl("/feedback", proposalId))}">What you sent${icon("chevronRight")}</a></div><script defer src="${tellPatchyScriptPath}"></script>`;
 
 /**
  * The signed-in person: their name opens a menu with who they are, Your agents, the single-key
@@ -210,13 +217,14 @@ const tellPatchy = () =>
  * receipt.
  */
 function account(viewer: AppShell["viewer"]): string {
+  const proposalId = viewer.workspace?.proposal?.id;
   const { user, singleKeyShortcuts: on } = viewer;
   const back =
     viewer.page === undefined
       ? ""
       : `<input type="hidden" name="return" value="${escapeAttribute(viewer.page)}">`;
   const shortcuts = `<form method="post" action="/api/me/shortcuts"><input type="hidden" name="value" value="${on ? "off" : "on"}">${back}<button class="menu-item" type="submit" role="switch" aria-checked="${on}">${icon("keyboard")}Single-key shortcuts<span class="switch" aria-hidden="true"></span></button></form>`;
-  return `<button type="button" class="app-place app-account" popovertarget="account-menu">${avatar(user.email, user.name)}<span class="app-account-name">${escapeHtml(user.name)}</span>${icon("chevronUpDown")}</button><div class="menu app-foot-menu app-account-menu" id="account-menu" popover aria-label="Account"><p class="menu-head"><strong>${escapeHtml(user.name)}</strong>${escapeHtml(user.email)}</p><hr class="menu-rule"><a class="menu-item" href="/agents">${icon("bot")}Your agents</a>${shortcuts}<hr class="menu-rule"><form method="post" action="/logout"><button class="menu-item" type="submit">${icon("logout")}Sign out</button></form></div>`;
+  return `<button type="button" class="app-place app-account" popovertarget="account-menu">${avatar(user.email, user.name)}<span class="app-account-name">${escapeHtml(user.name)}</span>${icon("chevronUpDown")}</button><div class="menu app-foot-menu app-account-menu" id="account-menu" popover aria-label="Account"><p class="menu-head"><strong>${escapeHtml(user.name)}</strong>${escapeHtml(user.email)}</p><hr class="menu-rule"><a class="menu-item" href="${escapeAttribute(workspaceUrl("/agents", proposalId))}">${icon("bot")}Your agents</a>${shortcuts}${viewer.workspace === undefined ? "" : `<a class="menu-item" href="/workspace${proposalId === undefined ? "" : `?proposal=${encodeURIComponent(proposalId)}`}">${icon("gear")}Customize Patchy with your agent</a>`}<hr class="menu-rule"><form method="post" action="/logout"><button class="menu-item" type="submit">${icon("logout")}Sign out</button></form></div>`;
 }
 
 /** The icon each of the sidebar's places wears. */
@@ -233,7 +241,8 @@ const placeIcons: Readonly<Record<(typeof places)[number]["section"], IconName>>
  */
 function nav(
   section: AppShell["section"],
-  design: WorkspaceDesign
+  design: WorkspaceDesign,
+  proposalId?: string
 ): ReadonlyArray<{ id: string; html: string }> {
   const lit = (place: Place) => (place.section === section ? ' aria-current="page"' : "");
   return workspaceOrder(
@@ -244,15 +253,15 @@ function nav(
     if (!("children" in place))
       return {
         id,
-        html: `<div data-destination="${id}"><a class="app-place" href="${place.href}"${lit(place)}>${icon(placeIcons[place.section])}${place.label}</a></div>`
+        html: `<div data-destination="${id}"><a class="app-place" href="${escapeAttribute(workspaceUrl(place.href, proposalId))}"${lit(place)}>${icon(placeIcons[place.section])}${place.label}</a></div>`
       };
     const open = place.children.some((child) => child.section === section);
     const header = design.settings === "header";
     const inner = `${icon(placeIcons[place.section])}${place.label}<span class="app-place-end">${icon(open ? "chevron" : "chevronRight")}</span>`;
     const trigger = header
       ? `<button type="button" class="app-place${open ? " app-place-open" : ""}" popovertarget="workspace-settings">${inner}</button>`
-      : `<a class="app-place${open ? " app-place-open" : ""}" href="${place.href}">${inner}</a>`;
-    const children = `<div class="app-subnav" id="workspace-settings" role="group" aria-label="Settings"${header ? " popover" : open ? "" : " hidden"}>${place.children.map((child) => `<a class="app-place" href="${child.href}"${lit(child)}>${child.label}</a>`).join("")}</div>`;
+      : `<a class="app-place${open ? " app-place-open" : ""}" href="${escapeAttribute(workspaceUrl(place.href, proposalId))}">${inner}</a>`;
+    const children = `<div class="app-subnav" id="workspace-settings" role="group" aria-label="Settings"${header ? " popover" : open ? "" : " hidden"}>${place.children.map((child) => `<a class="app-place" href="${escapeAttribute(workspaceUrl(child.href, proposalId))}"${lit(child)}>${child.label}</a>`).join("")}</div>`;
     return {
       id,
       html: `<div data-destination="settings" data-workspace-module="settings" data-entry-href="${escapeAttribute(place.href)}" data-active="${open}">${trigger}${children}</div>`
@@ -269,7 +278,7 @@ function pinnedNavigation(viewer: AppShell["viewer"]): string {
   const fields = `<input type="hidden" name="user" value="${escapeAttribute(viewer.user.id)}"><input type="hidden" name="return" value="${escapeAttribute(viewer.page ?? "/")}">`;
   const items = viewer.pins.map(
     (patch) =>
-      `<li class="app-pin"><a class="app-pin-link" href="${escapeAttribute(patch.href)}">${patchMark(patch.name, patch.tier)}<span class="app-pin-name">${escapeHtml(patch.title)}</span></a>${rowMenu(`pin-${patch.id}`, patch.title, [menuPost(`/patches/${encodeURIComponent(patch.id)}/unpin`, "Unpin patch", fields, false, patch.title)])}</li>`
+      `<li class="app-pin"><a class="app-pin-link" href="${escapeAttribute(patch.href)}">${patchMark(patch.name, patch.tier)}<span class="app-pin-name">${escapeHtml(patch.title)}</span></a>${rowMenu(`pin-${patch.id}`, patch.title, [menuPost(workspaceUrl(`/patches/${encodeURIComponent(patch.id)}/unpin`, viewer.workspace?.proposal?.id), "Unpin patch", fields, false, patch.title)])}</li>`
   );
   return `<nav class="app-pins" aria-labelledby="app-pins-label"><p class="app-pins-label" id="app-pins-label">Pinned</p><ul class="app-pin-list">${items.join("")}</ul></nav>`;
 }
@@ -282,7 +291,9 @@ function pinnedNavigation(viewer: AppShell["viewer"]): string {
  * which goes inert behind it.
  */
 function appBody(app: AppShell, body: string): string {
-  const design = readWorkspaceDesign(app.design) ?? standardWorkspace;
+  const design =
+    app.viewer.workspace?.design ?? readWorkspaceDesign(app.design) ?? standardWorkspace;
+  const proposalId = app.viewer.workspace?.proposal?.id;
   // The search is All patches', whose results show its query as a chip.
   const search = searchField({
     action: "/patches",
@@ -290,24 +301,34 @@ function appBody(app: AppShell, body: string): string {
     query: app.query ?? "",
     placeholder: "Search patches",
     label: "Search patches",
-    className: "app-search"
+    className: "app-search",
+    keep: proposalId === undefined ? {} : { "workspace-preview": proposalId }
   });
   // New patch's dialog is Home's, at `/?new`.
-  const newPatch = linkButton("New patch", "/?new", { icon: "plus", size: "sm", block: true });
+  const newPatch = linkButton("New patch", workspaceUrl("/?new", proposalId), {
+    icon: "plus",
+    size: "sm",
+    block: true
+  });
   const menuButton = `<button type="button" class="btn btn-quiet btn-sm app-menu-button" popovertarget="app-menu"><span class="app-menu-closed">${icon("menu")}Menu</span><span class="app-menu-opened">${icon("close")}Close</span></button>`;
-  const foot = `<div class="app-foot">${whatsNew(app.viewer.whatsNewSeen, app.section === "whats-new")}${tellPatchyButton}${account(app.viewer)}</div>`;
+  const foot = `<div class="app-foot">${whatsNew(app.viewer.whatsNewSeen, app.section === "whats-new", proposalId)}${tellPatchyButton}${account(app.viewer)}</div>`;
   const receipt =
     app.viewer.receipt === undefined
       ? ""
       : `<p class="note note-ok app-receipt" role="status">${escapeHtml(app.viewer.receipt)}</p>`;
-  const modules = nav(app.section, design);
+  const modules = nav(app.section, design, proposalId);
   const settings = modules.find((module) => module.id === "settings")!.html;
   const primary = modules
     .filter((module) => module.id !== "settings" || design.settings === "navigation")
     .map((module) => module.html)
     .join("");
-  const dev = app.viewer.workspaceDev === true;
-  return `<div class="app" data-navigation="${design.navigation}" data-search="${design.search}" data-settings="${design.settings}"${dev ? ` data-workspace-dev="${escapeAttribute(JSON.stringify([app.viewer.company.id, app.viewer.user.id]))}"` : ""}${app.overlay === undefined ? "" : " inert"}><aside class="app-side"><div class="app-side-inner"><a class="brand" href="/"><span class="glyph" aria-hidden="true"></span><span class="brand-name">${escapeHtml(app.viewer.company.name)}</span></a>${design.search === "navigation" ? search : ""}${menuButton}<div class="app-menu" id="app-menu" popover>${newPatch}<nav class="app-nav" aria-label="Primary">${primary}</nav>${pinnedNavigation(app.viewer)}${foot}</div>${tellPatchy()}</div></aside><main class="app-page"><div class="app-workspace-header">${design.settings === "header" ? settings : ""}</div><div class="app-workspace-search">${design.search === "main" ? search : ""}</div>${receipt}${body}</main></div>${dev ? `${workspaceControls(places)}<script defer src="/assets/workspace.js?v=${workspaceDigest}"></script>` : ""}${app.overlay === undefined ? "" : `<div class="modal-scrim"></div>${app.overlay}`}`;
+  const dev =
+    app.viewer.workspaceDev === true &&
+    (app.viewer.workspace === undefined ||
+      (app.viewer.workspace.kind === "saved" && app.viewer.workspace.revision === 0));
+  const status = workspaceStatus(app.viewer);
+  const review = app.overlay === undefined || status === "" ? status : `<div inert>${status}</div>`;
+  return `${review}<div class="app" data-navigation="${design.navigation}" data-search="${design.search}" data-settings="${design.settings}"${proposalId === undefined ? "" : ` data-workspace-preview="${escapeAttribute(proposalId)}"`}${dev ? ` data-workspace-dev="${escapeAttribute(JSON.stringify([app.viewer.company.id, app.viewer.user.id]))}"` : ""}${app.overlay === undefined ? "" : " inert"}><aside class="app-side"><div class="app-side-inner"><a class="brand" href="${escapeAttribute(workspaceUrl("/", proposalId))}"><span class="glyph" aria-hidden="true"></span><span class="brand-name">${escapeHtml(app.viewer.company.name)}</span></a>${design.search === "navigation" ? search : ""}${menuButton}<div class="app-menu" id="app-menu" popover>${newPatch}<nav class="app-nav" aria-label="Primary">${primary}</nav>${pinnedNavigation(app.viewer)}${foot}</div>${tellPatchy(proposalId)}</div></aside><main class="app-page"><div class="app-workspace-header">${design.settings === "header" ? settings : ""}</div><div class="app-workspace-search">${design.search === "main" ? search : ""}</div>${receipt}${body}</main></div>${dev ? `${workspaceControls(places)}<script defer src="/assets/workspace.js?v=${workspaceDigest}"></script>` : ""}${app.overlay === undefined ? "" : `<div class="modal-scrim"></div>${app.overlay}`}`;
 }
 
 /**

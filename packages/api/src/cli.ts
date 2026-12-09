@@ -33,6 +33,7 @@ export const CliCommand = Schema.Literals([
   "refresh",
   "list",
   "look",
+  "workspace",
   "add",
   "remove",
   "request",

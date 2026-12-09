@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 // How more than one portal surface presents a patch: its paths, menus and search, its failures
 // cell and the hidden fields its forms carry. Surfaces share only through `shared/`.
 import type { RequireSession } from "@patchy/auth";
@@ -105,11 +106,12 @@ export const failuresColumn: Column = { label: "Failures (24 h)", hideOnPhone: t
 /** How many calls failed, linked to the log filtered to them; nothing when none did. */
 export const failedBadge = (
   patch: Patches.Patch,
-  summary: InvocationLog.CallSummary | undefined
+  summary: InvocationLog.CallSummary | undefined,
+  proposalId?: string
 ) =>
   summary === undefined || summary.failures === 0
     ? ""
-    : `<a href="${escapeAttribute(failedLog(patch))}">${badge(`${summary.failures} failed`, "danger")}</a>`;
+    : `<a href="${escapeAttribute(workspaceUrl(failedLog(patch), proposalId))}">${badge(`${summary.failures} failed`, "danger")}</a>`;
 
 /**
  * A `failuresColumn` cell: None, No calls yet, or how many failed, never that a tool is healthy;
@@ -117,12 +119,13 @@ export const failedBadge = (
  */
 export const failuresCell = (
   patch: Patches.Patch,
-  summary: InvocationLog.CallSummary | undefined
+  summary: InvocationLog.CallSummary | undefined,
+  proposalId?: string
 ) =>
   summary === undefined
     ? '<span class="muted">—</span>'
     : summary.failures > 0
-      ? failedBadge(patch, summary)
+      ? failedBadge(patch, summary, proposalId)
       : `<span class="muted">${summary.calls === 0 ? "No calls yet" : "None"}</span>`;
 
 /** A live patch's address, relative to the instance. */
@@ -137,12 +140,20 @@ export const shareHref = (here: string, name: string) => {
 };
 
 /** A personal pin action shared by row and patch-header menus. */
-export const pinItem = (patch: Patches.Patch, viewer: Viewer, here: string) => {
+export const pinItem = (
+  patch: Patches.Patch,
+  viewer: Viewer,
+  here: string,
+  proposalId?: string
+) => {
   const pinned = viewer.pins?.some((pin) => pin.id === patch.id);
   return menuPost(
-    `/patches/${encodeURIComponent(patch.id)}/${pinned ? "unpin" : "pin"}`,
+    workspaceUrl(
+      `/patches/${encodeURIComponent(patch.id)}/${pinned ? "unpin" : "pin"}`,
+      proposalId
+    ),
     pinned ? "Unpin patch" : "Pin patch",
-    hidden("user", viewer.user.id) + hidden("return", here),
+    hidden("user", viewer.user.id) + hidden("return", workspaceUrl(here, proposalId)),
     false,
     patchTitle(patch, viewer.company.name)
   );
@@ -159,7 +170,8 @@ export const openItems = (
   viewer: Viewer,
   publicBaseUrl: string,
   here: string,
-  about = true
+  about = true,
+  proposalId?: string
 ) => {
   const { patch } = row;
   const title = patchTitle(patch, viewer.company.name);
@@ -167,8 +179,8 @@ export const openItems = (
   return [
     ...(live && row.access.canOpen
       ? [
-          pinItem(patch, viewer, here),
-          menuNewTab(patchAddress(patch), title),
+          pinItem(patch, viewer, here, proposalId),
+          menuNewTab(workspaceUrl(patchAddress(patch), proposalId), title),
           menuCopy(
             `${publicBaseUrl.replace(/\/+$/u, "")}${patchAddress(patch)}`,
             "Copy link",
@@ -177,8 +189,10 @@ export const openItems = (
         ]
       : []),
     ...(live && manages(row)
-      ? [menuLink(shareHref(here, patch.name), "Share…", false, title)]
+      ? [menuLink(workspaceUrl(shareHref(here, patch.name), proposalId), "Share…", false, title)]
       : []),
-    ...(about ? [menuLink(cardPath(patch), "About this patch", false, title)] : [])
+    ...(about
+      ? [menuLink(workspaceUrl(cardPath(patch), proposalId), "About this patch", false, title)]
+      : [])
   ];
 };

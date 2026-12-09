@@ -112,20 +112,24 @@ const NOW = Date.UTC(2026, 9, 13, 12);
 
 const index = (
   rows: ReadonlyArray<View.Row>,
-  options: { readonly admin?: boolean; readonly filters?: Partial<View.Filters> } = {}
+  options: { readonly admin?: boolean; readonly filters?: Partial<View.Filters> } = {},
+  proposalId?: string
 ) =>
-  View.renderIndex({
-    admin: options.admin ?? true,
-    admins: ["Dana", "Jordan"],
-    rows,
-    ...(options.admin === false
-      ? {}
-      : { lastCalls: new Map([["conn_10", "2026-10-13T11:59:00.000Z"]]) }),
-    offers,
-    rotate: () => "Replace key",
-    filters: { ...View.noFilters, ...options.filters },
-    now: NOW
-  }).body;
+  View.renderIndex(
+    {
+      admin: options.admin ?? true,
+      admins: ["Dana", "Jordan"],
+      rows,
+      ...(options.admin === false
+        ? {}
+        : { lastCalls: new Map([["conn_10", "2026-10-13T11:59:00.000Z"]]) }),
+      offers,
+      rotate: () => "Replace key",
+      filters: { ...View.noFilters, ...options.filters },
+      now: NOW
+    },
+    proposalId
+  ).body;
 /** The connection names the table lists, in order. */
 const listed = (html: string) =>
   [
@@ -337,25 +341,33 @@ const connection = (extra: Partial<View.Connection> = {}): View.Connection => ({
 });
 const actions: View.Actions = { refresh: "Refresh workspace", rotate: "Replace key" };
 const page = (
-  input: Partial<Parameters<typeof View.renderConnection>[0]> & { readonly tab?: View.Tab } = {}
+  input: Partial<Parameters<typeof View.renderConnection>[0]> & { readonly tab?: View.Tab } = {},
+  proposalId?: string
 ) =>
-  View.renderConnection({
-    connection: connection(),
-    tab: "overview",
-    reads: {
-      summary: "2 objects and 1 list, 9 attributes.",
-      items: ["companies", "deals"],
-      more: 0,
-      revision: 3,
-      foundAt: "2026-10-13T10:00:00.000Z"
+  View.renderConnection(
+    {
+      connection: connection(),
+      tab: "overview",
+      reads: {
+        summary: "2 objects and 1 list, 9 attributes.",
+        items: ["companies", "deals"],
+        more: 0,
+        revision: 3,
+        foundAt: "2026-10-13T10:00:00.000Z"
+      },
+      actions,
+      calls: {
+        list: [],
+        names: { people: new Map(), versions: new Map() },
+        logged: "Never values."
+      },
+      admin: true,
+      admins: ["Dana"],
+      now: NOW,
+      ...input
     },
-    actions,
-    calls: { list: [], names: { people: new Map(), versions: new Map() }, logged: "Never values." },
-    admin: true,
-    admins: ["Dana"],
-    now: NOW,
-    ...input
-  }).body;
+    proposalId
+  ).body;
 
 describe("a connection's page", () => {
   it("gives admins Test, a menu and the Overview, Calls and Settings tabs", () => {
@@ -718,5 +730,57 @@ describe("Recent calls stored text", () => {
     expect(html).toContain("<code>messages.send &lt;Order &amp; receipt&gt;</code>");
     expect(html).not.toContain("&amp;lt;");
     expect(html).not.toContain("@patchy/recent/1:");
+  });
+});
+
+describe("integration preview navigation", () => {
+  const preview = "wsp_integration_preview";
+  it("keeps filters in native search submissions, and carries review through row actions", () => {
+    const html = index(
+      thirty,
+      { filters: { q: "pay", view: "attention", source: "stripe" } },
+      preview
+    );
+    expect(html).toContain('name="workspace-preview" value="wsp_integration_preview"');
+    expect(html).toContain('name="view" value="attention"');
+    expect(html).toContain('name="source" value="stripe"');
+    const all = index(thirty, {}, preview);
+    expect(all).toContain("/test?workspace-preview=wsp_integration_preview");
+    expect(all).toContain("/rotate?workspace-preview=wsp_integration_preview");
+  });
+  it("keeps tabs, patch dependencies, settings writes, refusals and dialog exits in the review", () => {
+    const overview = page({}, preview);
+    expect(overview).toContain(
+      'href="/patches/deal-desk?workspace-preview=wsp_integration_preview"'
+    );
+    expect(overview).toContain("/calls?workspace-preview=wsp_integration_preview");
+    const settings = page(
+      {
+        tab: "settings",
+        description: "A preserved draft",
+        notice: { message: "Check it", field: "description", status: 422 }
+      },
+      preview
+    );
+    expect(settings).toContain('value="A preserved draft"');
+    expect(settings).toContain("/description?workspace-preview=wsp_integration_preview");
+    expect(settings).toContain("/block-guests?workspace-preview=wsp_integration_preview");
+    const dialog = View.renderDialog(
+      {
+        connection: connection(),
+        action: "rotate",
+        actions,
+        form: { title: "Replace key", fields: "", outside: "" },
+        notice: { message: "Try again", status: 422 }
+      },
+      preview
+    );
+    expect(dialog).toContain(
+      'action="/settings/integrations/conn_x/rotate?workspace-preview=wsp_integration_preview"'
+    );
+    expect(dialog).toContain(
+      'href="/settings/integrations/conn_x/settings?workspace-preview=wsp_integration_preview"'
+    );
+    expect(dialog).toContain('name="workspace-preview" value="wsp_integration_preview"');
   });
 });

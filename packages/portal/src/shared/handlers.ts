@@ -1,3 +1,4 @@
+import { workspaceUrl, escapeAttribute } from "@patchy/core";
 // What more than one portal surface's handlers need: the request context, error wiring, patch-name
 // guards, the Share dialog over a page and the way back to it, and the reads several pages make.
 import * as Clock from "effect/Clock";
@@ -100,7 +101,7 @@ export const errorPage = Effect.fn("Portal.errorPage")(function* (
     {
       title,
       status,
-      body: `<p>${escapeHtml(message)}</p><p><a href="/">Back to Home</a></p>`,
+      body: `<p>${escapeHtml(message)}</p><p><a href="${escapeAttribute(workspaceUrl("/", viewer.workspace?.proposal?.id))}">Back to Home</a></p>`,
       app: { viewer, section: "patches" }
     },
     session
@@ -228,7 +229,7 @@ export const behind = (back: string | undefined, name: string, base: string): UR
   )
     return fallback;
   const kept = new URL(url.pathname, base);
-  for (const key of ["q", "show", "owner", "sort", "page"]) {
+  for (const key of ["q", "show", "owner", "sort", "page", "workspace-preview"]) {
     const value = url.searchParams.get(key);
     if (value) kept.searchParams.set(key, value);
   }
@@ -295,26 +296,29 @@ export const shareOverlay = Effect.fn("Portal.shareOverlay")(function* (
       : (yield* grants
           .unavailableToGuests(viewer.company.id)
           .pipe(Effect.catchTags({ ConnectionStorageFailed: Effect.die }))).get(row.patch.id);
-  return renderShareDialog({
-    row,
-    teams: teams.value,
-    viewer,
-    publicBaseUrl: session.publicBaseUrl,
-    back: pagePath(sharing.at),
-    guests,
-    suggestions: yield* grants.sharedBefore(viewer.company.id),
-    reach: yield* (yield* Patches.Patches).reach(row.patch.id, {
-      companyId: viewer.company.id,
-      userId: viewer.user.id
-    }),
-    ...(blocked === undefined ? {} : { turnedAway: blocked }),
-    ...(viewer.receipt === undefined ? {} : { receipt: viewer.receipt }),
-    ...(sharing.notice === undefined ? {} : { notice: sharing.notice }),
-    ...(sharing.refused === undefined ? {} : { refused: sharing.refused }),
-    ...(sharing.submitted === undefined ? {} : { submitted: sharing.submitted }),
-    ...(sharing.narrowing === undefined ? {} : { narrowing: sharing.narrowing }),
-    ...(sharing.confirmPublic === true ? { confirmPublic: true } : {})
-  });
+  return renderShareDialog(
+    {
+      row,
+      teams: teams.value,
+      viewer,
+      publicBaseUrl: session.publicBaseUrl,
+      back: pagePath(sharing.at),
+      guests,
+      suggestions: yield* grants.sharedBefore(viewer.company.id),
+      reach: yield* (yield* Patches.Patches).reach(row.patch.id, {
+        companyId: viewer.company.id,
+        userId: viewer.user.id
+      }),
+      ...(blocked === undefined ? {} : { turnedAway: blocked }),
+      ...(viewer.receipt === undefined ? {} : { receipt: viewer.receipt }),
+      ...(sharing.notice === undefined ? {} : { notice: sharing.notice }),
+      ...(sharing.refused === undefined ? {} : { refused: sharing.refused }),
+      ...(sharing.submitted === undefined ? {} : { submitted: sharing.submitted }),
+      ...(sharing.narrowing === undefined ? {} : { narrowing: sharing.narrowing }),
+      ...(sharing.confirmPublic === true ? { confirmPublic: true } : {})
+    },
+    viewer.workspace?.proposal?.id
+  );
 });
 
 /** The app shell's options for a page with or without the Share dialog over it. */

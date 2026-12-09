@@ -133,6 +133,14 @@ import {
   DevRead
 } from "./devRead.js";
 
+import {
+  WorkspaceContext,
+  WorkspaceProposeRequest,
+  WorkspaceProposed,
+  WorkspaceConflict,
+  WorkspaceInvalid
+} from "./workspace.js";
+
 /** The identity a valid bearer token resolves to, provided to every protected handler. */
 export class CurrentIdentity extends Context.Service<CurrentIdentity, Identity>()(
   "@patchy/api/api/CurrentIdentity"
@@ -280,6 +288,31 @@ export class ViewerGroup extends HttpApiGroup.make("viewer", { topLevel: true })
       )
     )
   )
+  .prefix("/api") {}
+
+/** A person's company-scoped workspace; approvals stay in the signed-in browser. */
+export class WorkspaceGroup extends HttpApiGroup.make("workspace", { topLevel: true })
+  .add(
+    HttpApiEndpoint.get("workspaceContext", "/workspace/context", {
+      query: { proposal: Schema.optionalKey(Schema.String) },
+      success: WorkspaceContext,
+      error: protectedErrors
+    }).annotateMerge(
+      describe(
+        "Read the saved revision and raw design, an optional owned proposal, the supported interface and compatibility guidance. Missing state is revision zero with a null design. Responses are private, no-store."
+      )
+    ),
+    HttpApiEndpoint.post("proposeWorkspace", "/workspace/proposals", {
+      payload: WorkspaceProposeRequest,
+      success: WorkspaceProposed,
+      error: [WorkspaceInvalid, ...protectedErrors, WorkspaceConflict, PayloadTooLarge]
+    }).annotateMerge(
+      describe(
+        "Submit an immutable compatible composition against the saved base revision. Identical owner-scoped requestId retries return the same proposal; changed content is refused with 409. Return the reviewUrl to the person, whose signed-in browser alone can Apply, Discard or Restore. Submission never changes the saved workspace. No automatic retry."
+      )
+    )
+  )
+  .middleware(Authorization)
   .prefix("/api") {}
 
 export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true })
@@ -1619,6 +1652,7 @@ export class PatchyApi extends HttpApi.make("patchy")
   .add(
     AuthGroup,
     ViewerGroup,
+    WorkspaceGroup,
     PatchesGroup,
     ConnectionsGroup,
     DevReadsGroup,

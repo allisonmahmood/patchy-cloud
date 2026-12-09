@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 // Owns What's new: a page per month at `/whats-new/YYYY-MM`, the newest at `/whats-new`, the bell's
 // seen marker and script, and the public feed at `/whats-new.json`. What other surfaces need is in
 // `shared/`.
@@ -69,7 +70,7 @@ const byDay = (releases: ReadonlyArray<WhatsNew.Release>) =>
   }, []);
 
 /** One day: its changes, newest first, then the work nobody would notice. */
-const day = (releases: ReadonlyArray<WhatsNew.Release>, seen: number) => {
+const day = (releases: ReadonlyArray<WhatsNew.Release>, seen: number, proposalId?: string) => {
   const changes = releases.flatMap((release) => release.changes);
   const behind = releases.flatMap((release) => release.behindTheScenes);
   const tally = WhatsNew.tally(changes);
@@ -81,7 +82,7 @@ const day = (releases: ReadonlyArray<WhatsNew.Release>, seen: number) => {
         release.changes.map((change, n) =>
           changeEntry({
             id: WhatsNewLinks.changeId(release, n),
-            href: WhatsNewLinks.permalink(release, n),
+            href: workspaceUrl(WhatsNewLinks.permalink(release, n), proposalId),
             kind: change.kind,
             title: change.title,
             detail: change.detail,
@@ -99,7 +100,12 @@ const day = (releases: ReadonlyArray<WhatsNew.Release>, seen: number) => {
  * months either side. While anything is newer than `seen`, those links carry it, so the month
  * they open marks what is new to the viewer after this page has raised their marker.
  */
-export const render = (releases: ReadonlyArray<WhatsNew.Release>, month: string, seen: number) => {
+export const render = (
+  releases: ReadonlyArray<WhatsNew.Release>,
+  month: string,
+  seen: number,
+  proposalId?: string
+) => {
   const months = [...new Set(releases.map(WhatsNewLinks.monthOf))];
   const at = months.indexOf(month);
   if (at === -1) return undefined;
@@ -111,17 +117,21 @@ export const render = (releases: ReadonlyArray<WhatsNew.Release>, month: string,
   const neighbour = (other: string | undefined, earlier: boolean) =>
     other === undefined
       ? ""
-      : linkButton(monthLabel(other), WhatsNewLinks.monthHref(other, since), {
-          size: "sm",
-          ...(earlier ? { icon: "back" as const } : {})
-        });
+      : linkButton(
+          monthLabel(other),
+          workspaceUrl(WhatsNewLinks.monthHref(other, since), proposalId),
+          {
+            size: "sm",
+            ...(earlier ? { icon: "back" as const } : {})
+          }
+        );
   const nav = `${neighbour(months[at + 1], true)}${neighbour(months[at - 1], false)}`;
   return indexPage({
     title: "What’s new",
     meta: [monthLabel(month), ...(unseen > 0 ? [`${unseen} new to you`] : [])],
     ...(nav === "" ? {} : { actions: nav, pagination: nav }),
     content: byDay(shown)
-      .map((releases) => day(releases, seen))
+      .map((releases) => day(releases, seen, proposalId))
       .join("")
   });
 };
@@ -189,7 +199,12 @@ const page = (month: string | undefined) =>
     ).pipe(Option.getOrElse(() => viewer.whatsNewSeen));
     const shown = month ?? newestMonth;
     // `since` can only mark more, never hide what the viewer hasn't seen.
-    const content = render(WhatsNew.releases, shown, Math.min(since, viewer.whatsNewSeen));
+    const content = render(
+      WhatsNew.releases,
+      shown,
+      Math.min(since, viewer.whatsNewSeen),
+      viewer.workspace?.proposal?.id
+    );
     if (content === undefined)
       return pageResponse(
         {
@@ -199,7 +214,10 @@ const page = (month: string | undefined) =>
             title: "What’s new",
             content: emptyState({
               title: "Nothing shipped that month",
-              action: linkButton("See what’s new", WhatsNewLinks.monthHref())
+              action: linkButton(
+                "See what’s new",
+                workspaceUrl(WhatsNewLinks.monthHref(), viewer.workspace?.proposal?.id)
+              )
             })
           }),
           app: { viewer, section: "whats-new" }

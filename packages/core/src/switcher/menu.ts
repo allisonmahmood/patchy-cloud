@@ -1,3 +1,4 @@
+import { workspaceUrl } from "../workspace/context.js";
 /// <reference lib="dom" />
 // @effect-diagnostics globalTimers:off globalDate:off
 // This browser module owns the menu's DOM, its frozen clock and one deferred close.
@@ -103,7 +104,11 @@ export const switcherMenu = (
           .map((row) =>
             commandRow({
               id: `${SWITCHER_ID}-row-${index++}`,
-              href: row.href,
+              href: workspaceUrl(
+                row.href,
+                document.querySelector<HTMLElement>("[data-workspace-preview]")?.dataset
+                  .workspacePreview
+              ),
               mark: markOf(row),
               title: row.title,
               detail: row.detail,
@@ -198,8 +203,12 @@ export const switcherMenu = (
 
   const go = (row: Row | undefined, newTab: boolean) => {
     if (row === undefined) return;
-    if (!newTab) return location.assign(row.href);
-    window.open(row.href, "_blank", "noopener");
+    const href = workspaceUrl(
+      row.href,
+      document.querySelector<HTMLElement>("[data-workspace-preview]")?.dataset.workspacePreview
+    );
+    if (!newTab) return location.assign(href);
+    window.open(href, "_blank", "noopener");
     close();
   };
 

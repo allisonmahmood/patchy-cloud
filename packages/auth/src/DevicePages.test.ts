@@ -14,6 +14,7 @@ import * as Testing from "@patchy/sql/testing";
 import * as AgentConnections from "./AgentConnections.js";
 import * as AuthPages from "./AuthPages.js";
 import * as DeviceLogins from "./DeviceLogins.js";
+import { confirmForm } from "./DevicePages.js";
 import * as MachineTokens from "./MachineTokens.js";
 import * as Session from "./Session.js";
 import * as SetupLinks from "./SetupLinks.js";
@@ -125,6 +126,50 @@ it.layer(services)("device login pages in memory with keypair sessions", (it) =>
         assert.strictEqual(confirmed.status, 303);
         assert.strictEqual(confirmed.headers.get("location"), "/");
         assert.strictEqual((yield* logins.poll(login.deviceCode)).status, "complete");
+      })
+  );
+
+  it.effect(
+    "returns an inline confirmation to its bounded preview, without replaying or changing device authority",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.UTC(2026, 0, 1));
+        const owner = yield* account("inline-preview");
+        const other = yield* account("inline-preview-other");
+        const logins = yield* DeviceLogins.DeviceLogins;
+        const line = yield* SetupLinks.current(owner.user.id);
+        const login = yield* logins.start({ machineNameHint: "Laptop", setupLink: line.value });
+        const html = confirmForm(
+          {
+            userCode: login.userCode,
+            userId: owner.user.id,
+            machineName: "Laptop",
+            oldMachineName: null,
+            setupLink: line.value
+          },
+          "wsp_inline_preview"
+        );
+        const fields: Record<string, string> = {
+          ...hiddenFields(html),
+          action: "confirm",
+          machineName: "Laptop"
+        };
+        assert.strictEqual(fields.workspacePreviewId, "wsp_inline_preview");
+        // Switching accounts still grants nothing and cannot send the new account to the old review.
+        const changed = yield* send("/login/device", post(other.cookie, fields));
+        assert.strictEqual(changed.headers.get("location"), "/");
+        assert.strictEqual(
+          (yield* logins.lookup(login.userCode, owner.user.id)).userCode,
+          login.userCode
+        );
+        const done = yield* send("/login/device", post(owner.cookie, fields));
+        assert.strictEqual(done.headers.get("location"), "/?workspace-preview=wsp_inline_preview");
+        assert.strictEqual((yield* logins.poll(login.deviceCode)).status, "complete");
+        const malformed = yield* send(
+          "/login/device",
+          post(owner.cookie, { ...fields, workspacePreviewId: "https://elsewhere.example" })
+        );
+        assert.strictEqual(malformed.status, 400);
       })
   );
 

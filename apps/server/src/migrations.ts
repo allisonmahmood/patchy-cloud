@@ -1,3 +1,4 @@
+import { migrations as portal } from "@patchy/portal";
 import { migrations as auth } from "@patchy/auth";
 import { migrations as companies } from "@patchy/companies";
 import { migrations as companyDatabase } from "@patchy/company-database";
@@ -25,7 +26,8 @@ export const capabilityMigrations: ReadonlyArray<Migrations> = [
   limits,
   execution,
   mcp,
-  feedback
+  feedback,
+  portal
 ];
 
 /**

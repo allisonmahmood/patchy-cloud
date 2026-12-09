@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 // Owns Home at `/` with its New patch dialog, and the guide: `/guide`, its steps, Later, a new
 // setup line and its script. Renders with `home.ts` and `guide.ts`; anything another surface needs
 // comes from `shared/`.
@@ -171,7 +172,10 @@ export const page: (refused?: Sharing) => Page = Effect.fn("HomePages.page")(fun
 ) {
   const { viewer, session, access, url } = yield* context;
   if (refused === undefined && url.searchParams.has("q"))
-    return HttpServerResponse.redirect(`/patches${url.search}`, { status: 308 });
+    return HttpServerResponse.redirect(
+      workspaceUrl(`/patches${url.search}`, viewer.workspace?.proposal?.id),
+      { status: 308 }
+    );
   const signedIn = yield* RequireSession.SignedIn;
   const at = refused?.at ?? url;
   const patches = yield* Patches.Patches;
@@ -198,49 +202,68 @@ export const page: (refused?: Sharing) => Page = Effect.fn("HomePages.page")(fun
   const newPatch =
     share === undefined && at.searchParams.has("new")
       ? machine === null
-        ? renderNewPatch({
-            connected: false,
+        ? renderNewPatch(
+            {
+              connected: false,
+              state: (yield* setupState()).state,
+              setupLink: yield* setupLine(),
+              viewer,
+              publicBaseUrl: session.publicBaseUrl
+            },
+            viewer.workspace?.proposal?.id
+          )
+        : renderNewPatch(
+            { connected: true, viewer, computer: machine.name },
+            viewer.workspace?.proposal?.id
+          )
+      : undefined;
+  const finalStep =
+    share === undefined && newPatch === undefined && machine === null && prompt.show
+      ? renderFinalStep(
+          {
             state: (yield* setupState()).state,
             setupLink: yield* setupLine(),
             viewer,
             publicBaseUrl: session.publicBaseUrl
-          })
-        : renderNewPatch({ connected: true, viewer, computer: machine.name })
-      : undefined;
-  const finalStep =
-    share === undefined && newPatch === undefined && machine === null && prompt.show
-      ? renderFinalStep({
-          state: (yield* setupState()).state,
-          setupLink: yield* setupLine(),
-          viewer,
-          publicBaseUrl: session.publicBaseUrl
-        })
+          },
+          viewer.workspace?.proposal?.id
+        )
       : undefined;
   const shared = yield* (yield* GuestGrants.GuestGrants)
     .sharedWith(viewer.user.id)
     .pipe(Effect.catchTags({ ConnectionStorageFailed: Effect.die }));
   const calls = yield* callSummary(rows);
   const ended = yield* endedAccess(viewer.user.id);
-  const home = renderHome({
-    rows,
-    viewer,
-    opens,
-    now,
-    publicBaseUrl: session.publicBaseUrl,
-    // A computer whose access ended offers its own Reconnect in Needs attention instead.
-    connect:
-      machine === null &&
-      finalStep === undefined &&
-      !ended.some((access) => access.kind === "computer"),
-    ...(first === undefined
-      ? {}
-      : { note: renderPublishedNote(first, viewer.company.name, session.publicBaseUrl) }),
-    ...(calls === undefined ? {} : { calls }),
-    connections: yield* connectionsNeedingAttention(),
-    ended,
-    pageCount: managed.filter((row) => row.patch.state === "live" && isPage(row)).length,
-    shared
-  });
+  const home = renderHome(
+    {
+      rows,
+      viewer,
+      opens,
+      now,
+      publicBaseUrl: session.publicBaseUrl,
+      // A computer whose access ended offers its own Reconnect in Needs attention instead.
+      connect:
+        machine === null &&
+        finalStep === undefined &&
+        !ended.some((access) => access.kind === "computer"),
+      ...(first === undefined
+        ? {}
+        : {
+            note: renderPublishedNote(
+              first,
+              viewer.company.name,
+              session.publicBaseUrl,
+              viewer.workspace?.proposal?.id
+            )
+          }),
+      ...(calls === undefined ? {} : { calls }),
+      connections: yield* connectionsNeedingAttention(),
+      ended,
+      pageCount: managed.filter((row) => row.patch.state === "live" && isPage(row)).length,
+      shared
+    },
+    viewer.workspace?.proposal?.id
+  );
   const overlay = newPatch ?? finalStep;
   return pageResponse(
     {
@@ -266,19 +289,22 @@ const guidePage = Effect.fn("HomePages.guidePage")(function* () {
   const { viewer, session } = yield* context;
   const { connected, state } = yield* setupState();
   if (connected)
-    return HttpServerResponse.redirect("/", {
+    return HttpServerResponse.redirect(workspaceUrl("/", viewer.workspace?.proposal?.id), {
       status: 303,
       headers: { "cache-control": "private, no-store" }
     });
   return pageResponse(
     {
       title: "Final step",
-      ...renderGuide({
-        state,
-        setupLink: yield* setupLine(),
-        viewer,
-        publicBaseUrl: session.publicBaseUrl
-      }),
+      ...renderGuide(
+        {
+          state,
+          setupLink: yield* setupLine(),
+          viewer,
+          publicBaseUrl: session.publicBaseUrl
+        },
+        viewer.workspace?.proposal?.id
+      ),
       app: { viewer, section: "home" }
     },
     session
@@ -295,13 +321,16 @@ const guideSteps = Effect.fn("HomePages.guideSteps")(function* () {
   const watching = new URL(request.url, session.publicBaseUrl).searchParams.get("mode") === "watch";
   const { state, setupLink } = yield* setupState();
   const html = watching
-    ? `<div data-guide-steps data-viewer="${escapeAttribute(viewer.user.id)}" data-state="${state.kind}">${state.kind === "live" ? renderPublishedNote(state.row, viewer.company.name, session.publicBaseUrl) : ""}</div>`
-    : renderSetupSteps({
-        state,
-        viewer,
-        publicBaseUrl: session.publicBaseUrl,
-        ...(setupLink === undefined ? {} : { setupLink })
-      });
+    ? `<div data-guide-steps data-viewer="${escapeAttribute(viewer.user.id)}" data-state="${state.kind}">${state.kind === "live" ? renderPublishedNote(state.row, viewer.company.name, session.publicBaseUrl, viewer.workspace?.proposal?.id) : ""}</div>`
+    : renderSetupSteps(
+        {
+          state,
+          viewer,
+          publicBaseUrl: session.publicBaseUrl,
+          ...(setupLink === undefined ? {} : { setupLink })
+        },
+        viewer.workspace?.proposal?.id
+      );
   return HttpServerResponse.text(html, {
     contentType: "text/html",
     headers: {
@@ -327,7 +356,7 @@ const guideLater = Effect.fn("HomePages.guideLater")(function* () {
       "This page was open for another account. Nothing changed."
     );
   yield* SetupPrompts.later(viewer.user.id, signedIn.sid);
-  return HttpServerResponse.redirect("/", {
+  return HttpServerResponse.redirect(workspaceUrl("/", viewer.workspace?.proposal?.id), {
     status: 303,
     headers: { "cache-control": "private, no-store" }
   });
@@ -352,7 +381,7 @@ const guideNewLine = Effect.fn("HomePages.guideNewLine")(function* () {
   if (!limit.allowed)
     return yield* errorPage(429, "Too many new lines", "Wait a minute, then get a new line.");
   yield* SetupLinks.retire(viewer.user.id);
-  return HttpServerResponse.redirect("/guide", {
+  return HttpServerResponse.redirect(workspaceUrl("/guide", viewer.workspace?.proposal?.id), {
     status: 303,
     headers: { "cache-control": "private, no-store" }
   });
@@ -377,7 +406,7 @@ export const layer: Routes = HttpRouter.use((router) =>
     yield* router.add(
       "GET",
       "/guide/steps",
-      errors(RequireSession.withoutPins(guideSteps().pipe(pageErrors)))
+      errors(RequireSession.withViewer(guideSteps().pipe(pageErrors)))
     );
     yield* router.add(
       "POST",

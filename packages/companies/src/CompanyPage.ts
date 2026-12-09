@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -254,7 +255,7 @@ const offBadge = ({ state }: GuestPatch) => (state === "live" ? "" : badge(offLa
  * A patch's title, opening the patch, or its card once it's off, as everywhere patches are listed.
  * A disabled patch opens for no one, so its title is no link.
  */
-const patchLink = (viewer: Viewer, patch: GuestPatch) => {
+const patchLink = (viewer: Viewer, patch: GuestPatch, proposalId?: string) => {
   const title = escapeHtml(patchTitle(patch, viewer.company.name));
   const name = encodeURIComponent(patch.name);
   if (patch.state === "disabled") return title;
@@ -262,7 +263,7 @@ const patchLink = (viewer: Viewer, patch: GuestPatch) => {
     patch.state === "live"
       ? `/${encodeURIComponent(viewer.company.handle)}/${name}`
       : `/patches/${name}`;
-  return `<a href="${escapeAttribute(href)}">${title}</a>`;
+  return `<a href="${escapeAttribute(workspaceUrl(href, proposalId))}">${title}</a>`;
 };
 
 /** People narrowed to `show` and `query`; `invite` opens Invite people over it. */
@@ -288,7 +289,8 @@ const filterOf = (show: string | null | undefined, query: string | null | undefi
  */
 const renderAgentAccess = Effect.fn("CompanyPage.renderAgentAccess")(function* (
   viewer: Viewer,
-  refused?: Notice
+  refused?: Notice,
+  proposalId?: string
 ): Effect.fn.Return<Page, SqlError, Users.Users | Companies.Companies> {
   // The viewer's own company: it exists for as long as they can open this page.
   const access = yield* (yield* Companies.Companies)
@@ -302,7 +304,9 @@ const renderAgentAccess = Effect.fn("CompanyPage.renderAgentAccess")(function* (
     : "";
   // What a member can do while it's on: connect their own app.
   const connect =
-    !admin && access.on ? linkButton("Connect your app", "/agents/connect", { size: "sm" }) : "";
+    !admin && access.on
+      ? linkButton("Connect your app", workspaceUrl("/agents/connect", proposalId), { size: "sm" })
+      : "";
   const page = settingsPage({
     title: "Agent access",
     ...(admin ? {} : { meta: [`Only admins can change this. Admins: ${sentenceList(admins)}.`] }),
@@ -316,7 +320,7 @@ const renderAgentAccess = Effect.fn("CompanyPage.renderAgentAccess")(function* (
               "People’s own agents (Claude, ChatGPT, Codex…) can use the agent tools in patches they can open, as themselves. Turning it off refuses every agent until it’s back on; nobody’s connection ends.",
             control: admin
               ? switchForm({
-                  action: "/settings/agent-access",
+                  action: workspaceUrl("/settings/agent-access", proposalId),
                   label: title,
                   checked: access.on,
                   fields: `<input type="hidden" name="state" value="${access.on ? "off" : "on"}">`
@@ -337,14 +341,14 @@ const renderAgentAccess = Effect.fn("CompanyPage.renderAgentAccess")(function* (
  * was typed, its problem under the field, which takes the focus, or its outcome above the
  * buttons, which does.
  */
-const inviteDialog = (draft: Draft | undefined, filter: Filter) =>
+const inviteDialog = (draft: Draft | undefined, filter: Filter, proposalId?: string) =>
   dialog({
     id: "invite",
     title: "Invite people",
     size: "lg",
-    closeHref: peopleHref(filter.show, filter.query),
+    closeHref: workspaceUrl(peopleHref(filter.show, filter.query), proposalId),
     form: {
-      action: "/settings/people/invites",
+      action: workspaceUrl("/settings/people/invites", proposalId),
       fields: `<input type="hidden" name="show" value="${filter.show}"><input type="hidden" name="q" value="${escapeAttribute(filter.query)}">`
     },
     body: `${field({
@@ -377,17 +381,22 @@ const inviteDialog = (draft: Draft | undefined, filter: Filter) =>
           )
           .join("")
     })}${noticeHtml(draft?.outcome)}`,
-    foot: `<span class="meta dialog-foot-start">Invites expire after ${lifetimeDays} days</span>${linkButton("Cancel", peopleHref(filter.show, filter.query), { kind: "quiet" })}${button("Send invites", { kind: "primary" })}`
+    foot: `<span class="meta dialog-foot-start">Invites expire after ${lifetimeDays} days</span>${linkButton("Cancel", workspaceUrl(peopleHref(filter.show, filter.query), proposalId), { kind: "quiet" })}${button("Send invites", { kind: "primary" })}`
   });
 
 /** Removing a guest from every patch here, confirmed over Guests, naming each patch they lose. */
-const guestRemoval = (viewer: Viewer, guest: Guest) => {
+const guestRemoval = (viewer: Viewer, guest: Guest, proposalId?: string) => {
   const close = peopleHref("guests", "");
   return dialog({
     id: "remove-guest",
     title: `Remove ${guest.name} from all ${viewer.company.name} patches?`,
-    closeHref: close,
-    form: { action: `/settings/people/guests/${encodeURIComponent(guest.userId)}/remove` },
+    closeHref: workspaceUrl(close, proposalId),
+    form: {
+      action: workspaceUrl(
+        `/settings/people/guests/${encodeURIComponent(guest.userId)}/remove`,
+        proposalId
+      )
+    },
     body: `<p class="prose">${escapeHtml(guest.name)}’s guest access to these ends. Public ones stay open to anyone with the link. Their ${escapeHtml(guest.companyName)} account stays as it is.</p>${rows(
       guest.patches.map((patch) =>
         row({
@@ -398,7 +407,7 @@ const guestRemoval = (viewer: Viewer, guest: Guest) => {
       ),
       true
     )}`,
-    foot: `${linkButton("Cancel", close, { kind: "quiet", autofocus: true })}${button(`Remove from ${plural(guest.patches.length, "patch", "patches")}`, { kind: "danger-solid" })}`
+    foot: `${linkButton("Cancel", workspaceUrl(close, proposalId), { kind: "quiet", autofocus: true })}${button(`Remove from ${plural(guest.patches.length, "patch", "patches")}`, { kind: "danger-solid" })}`
   });
 };
 
@@ -409,7 +418,8 @@ const guestRemoval = (viewer: Viewer, guest: Guest) => {
  */
 const render = Effect.fn("CompanyPage.render")(function* (
   viewer: Viewer,
-  view: View = {}
+  view: View = {},
+  proposalId?: string
 ): Effect.fn.Return<Page, SqlError, Users.Users | Companies.Companies> {
   const companies = yield* Companies.Companies;
   const users = yield* (yield* Users.Users).list(viewer.company.id);
@@ -497,11 +507,15 @@ const render = Effect.fn("CompanyPage.render")(function* (
     const self = user.id === viewer.user.id;
     const off = user.deactivatedAt !== null;
     const theirs: MenuItem = self
-      ? { kind: "link", label: "See your patches", href: "/patches?show=yours" }
+      ? {
+          kind: "link",
+          label: "See your patches",
+          href: workspaceUrl("/patches?show=yours", proposalId)
+        }
       : {
           kind: "link",
           label: "See their patches",
-          href: `/patches?owner=${encodeURIComponent(user.id)}`
+          href: workspaceUrl(`/patches?owner=${encodeURIComponent(user.id)}`, proposalId)
         };
     const next = user.role === "admin" ? "member" : "admin";
     // The last active admin stays one: their menu offers no way to demote them.
@@ -512,7 +526,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
             {
               kind: "post",
               label: next === "admin" ? "Make admin" : "Make member",
-              action: `${path}/role`,
+              action: workspaceUrl(`${path}/role`, proposalId),
               fields: `<input type="hidden" name="role" value="${next}">`
             }
           ];
@@ -520,7 +534,11 @@ const render = Effect.fn("CompanyPage.render")(function* (
       ? [
           theirs,
           { kind: "rule" },
-          { kind: "link", label: "Reactivate…", href: `${path}/reactivate` }
+          {
+            kind: "link",
+            label: "Reactivate…",
+            href: workspaceUrl(`${path}/reactivate`, proposalId)
+          }
         ]
       : [
           ...role,
@@ -529,7 +547,12 @@ const render = Effect.fn("CompanyPage.render")(function* (
             ? []
             : ([
                 { kind: "rule" },
-                { kind: "link", label: "Deactivate…", href: `${path}/deactivate`, danger: true }
+                {
+                  kind: "link",
+                  label: "Deactivate…",
+                  href: workspaceUrl(`${path}/deactivate`, proposalId),
+                  danger: true
+                }
               ] satisfies MenuItem[]))
         ];
     return [
@@ -580,9 +603,19 @@ const render = Effect.fn("CompanyPage.render")(function* (
               id: idFor("invite", invite.id),
               label: invite.email,
               items: [
-                { kind: "post", label: "Resend", action: `${path}/resend`, fields: shown },
+                {
+                  kind: "post",
+                  label: "Resend",
+                  action: workspaceUrl(`${path}/resend`, proposalId),
+                  fields: shown
+                },
                 { kind: "rule" },
-                { kind: "post", label: "Revoke", action: `${path}/revoke`, danger: true }
+                {
+                  kind: "post",
+                  label: "Revoke",
+                  action: workspaceUrl(`${path}/revoke`, proposalId),
+                  danger: true
+                }
               ]
             })
           ]
@@ -602,7 +635,7 @@ const render = Effect.fn("CompanyPage.render")(function* (
           guest.patches
             .map(
               (patch) =>
-                `<div class="cell-name">${patchMark(patch.name, patch.tier)}<div class="row-main"><span>${patchLink(viewer, patch)} ${offBadge(patch)}</span><span class="row-desc">Shared by ${escapeHtml(patch.sharedBy)} · ${time(patch.sharedAt)}</span></div></div>`
+                `<div class="cell-name">${patchMark(patch.name, patch.tier)}<div class="row-main"><span>${patchLink(viewer, patch, proposalId)} ${offBadge(patch)}</span><span class="row-desc">Shared by ${escapeHtml(patch.sharedBy)} · ${time(patch.sharedAt)}</span></div></div>`
             )
             .join("")
         ]
@@ -616,7 +649,10 @@ const render = Effect.fn("CompanyPage.render")(function* (
               {
                 kind: "link",
                 label: "Remove from all patches…",
-                href: `/settings/people/guests/${encodeURIComponent(guest.userId)}/remove`,
+                href: workspaceUrl(
+                  `/settings/people/guests/${encodeURIComponent(guest.userId)}/remove`,
+                  proposalId
+                ),
                 danger: true
               }
             ]
@@ -654,14 +690,20 @@ const render = Effect.fn("CompanyPage.render")(function* (
     query
       ? {
           title: `No one matches “${query}”`,
-          action: linkButton("Clear filter", peopleHref(show, ""), { size: "sm" })
+          action: linkButton("Clear filter", workspaceUrl(peopleHref(show, ""), proposalId), {
+            size: "sm"
+          })
         }
       : show === "invited"
         ? {
             title: "No open invitations",
             ...(admin
               ? {
-                  action: linkButton("Invite people…", peopleHref(show, "", true), { size: "sm" })
+                  action: linkButton(
+                    "Invite people…",
+                    workspaceUrl(peopleHref(show, "", true), proposalId),
+                    { size: "sm" }
+                  )
                 }
               : {})
           }
@@ -678,26 +720,29 @@ const render = Effect.fn("CompanyPage.render")(function* (
       .filter((tab) => tab !== "deactivated" || deactivated.length > 0 || tab === show)
       .map((tab) => ({
         label: showLabels[tab],
-        href: peopleHref(tab, query),
+        href: workspaceUrl(peopleHref(tab, query), proposalId),
         count: found(tab).length
       }))
   });
   const search = searchField({
-    action: "/settings/people",
+    action: workspaceUrl("/settings/people", proposalId),
     id: "people-filter",
     query,
     placeholder: "Filter people",
     label: "Filter people",
-    keep: show === "all" ? {} : { show },
+    keep: {
+      ...(show === "all" ? {} : { show }),
+      ...(proposalId === undefined ? {} : { "workspace-preview": proposalId })
+    },
     className: "grow"
   });
 
   const draft = view.draft;
   const overlay =
     view.removing !== undefined
-      ? guestRemoval(viewer, view.removing)
+      ? guestRemoval(viewer, view.removing, proposalId)
       : admin && (view.inviting === true || draft !== undefined)
-        ? inviteDialog(draft, { show, query })
+        ? inviteDialog(draft, { show, query }, proposalId)
         : undefined;
   const status =
     view.notice?.status ?? draft?.outcome?.status ?? (draft?.problem ? 422 : undefined);
@@ -714,10 +759,14 @@ const render = Effect.fn("CompanyPage.render")(function* (
       ],
       ...(admin
         ? {
-            actions: linkButton("Invite people…", peopleHref(show, query, true), {
-              kind: "primary",
-              icon: "plus"
-            })
+            actions: linkButton(
+              "Invite people…",
+              workspaceUrl(peopleHref(show, query, true), proposalId),
+              {
+                kind: "primary",
+                icon: "plus"
+              }
+            )
           }
         : {}),
       toolbar: `${filter}${search}`,
@@ -729,21 +778,24 @@ const render = Effect.fn("CompanyPage.render")(function* (
 });
 
 /** Re-renders People with a refusal above its list. */
-const refuse = (viewer: Viewer, message: string, status: number) =>
-  render(viewer, { notice: { message, status } });
+const refuse = (viewer: Viewer, message: string, status: number, proposalId?: string) =>
+  render(viewer, { notice: { message, status } }, proposalId);
 
 /** People again after a change, with the receipt naming it. */
-const done = (receipt: string, redirect = "/settings/people"): Page => ({
+const done = (receipt: string, redirect = "/settings/people", proposalId?: string): Page => ({
   title: "People",
   body: "",
-  redirect,
+  redirect: workspaceUrl(redirect, proposalId),
   receipt
 });
 
 /** Turns agent access on or off; a refusal re-renders Agent access, which the form sat on. */
-const setAgentAccess = Effect.fn("CompanyPage.setAgentAccess")(function* (viewer: Viewer) {
+const setAgentAccess = Effect.fn("CompanyPage.setAgentAccess")(function* (
+  viewer: Viewer,
+  proposalId?: string
+) {
   const refused = (message: string, status: number) =>
-    renderAgentAccess(viewer, { message, status });
+    renderAgentAccess(viewer, { message, status }, proposalId);
   if (viewer.role !== "admin")
     return yield* refused("Only an admin can turn agent access on or off.", 403);
   const request = yield* HttpServerRequest.HttpServerRequest;
@@ -772,26 +824,35 @@ const setAgentAccess = Effect.fn("CompanyPage.setAgentAccess")(function* (viewer
   return {
     title: "Agent access",
     body: "",
-    redirect: "/settings/agent-access",
+    redirect: workspaceUrl("/settings/agent-access", proposalId),
     receipt: `Agent access is ${access.on ? "on" : "off"}`
   } satisfies Page;
 });
 
 /** Auth supplies the viewer; Companies owns the forms and their company-scoped actions. */
-export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer, action: Action) {
+export const handle = Effect.fn("CompanyPage.handle")(function* (
+  viewer: Viewer,
+  action: Action,
+  proposalId?: string
+) {
   const request = yield* HttpServerRequest.HttpServerRequest;
   if (action.kind === "view") {
     // Only the query matters here; the base never reaches a link.
     const params = new URL(request.url, "http://company.invalid").searchParams;
-    return yield* render(viewer, {
-      filter: filterOf(params.get("show"), params.get("q")),
-      inviting: params.get("invite") === "1"
-    });
+    return yield* render(
+      viewer,
+      {
+        filter: filterOf(params.get("show"), params.get("q")),
+        inviting: params.get("invite") === "1"
+      },
+      proposalId
+    );
   }
-  if (action.kind === "view-agent-access") return yield* renderAgentAccess(viewer);
-  if (action.kind === "agent-access") return yield* setAgentAccess(viewer);
+  if (action.kind === "view-agent-access")
+    return yield* renderAgentAccess(viewer, undefined, proposalId);
+  if (action.kind === "agent-access") return yield* setAgentAccess(viewer, proposalId);
   if (viewer.role !== "admin")
-    return yield* refuse(viewer, "Only an admin can manage this company.", 403);
+    return yield* refuse(viewer, "Only an admin can manage this company.", 403, proposalId);
   // Narrowed here, so the effect below keeps the forms that remain.
   const act = action;
   return yield* Effect.gen(function* () {
@@ -812,14 +873,18 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
         Effect.catchTags({ SchemaError: () => Effect.succeed(null) })
       );
       if (role === null)
-        return yield* render(viewer, {
-          filter,
-          draft: {
-            text,
-            role: "member",
-            outcome: { message: "Choose Member or Admin.", status: 422 }
-          }
-        });
+        return yield* render(
+          viewer,
+          {
+            filter,
+            draft: {
+              text,
+              role: "member",
+              outcome: { message: "Choose Member or Admin.", status: 422 }
+            }
+          },
+          proposalId
+        );
       const list = addresses(text);
       const invalid = list.filter((entry) => !isEmail(entry));
       const problem =
@@ -830,7 +895,8 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
             : list.length > inviteBatch
               ? `That is ${list.length} addresses. Send up to ${inviteBatch} at a time.`
               : undefined;
-      if (problem) return yield* render(viewer, { filter, draft: { text, role, problem } });
+      if (problem)
+        return yield* render(viewer, { filter, draft: { text, role, problem } }, proposalId);
       // Each address is its own invitation: a refusal or a failed save stops that address only.
       // A repeat of the same list sends nothing twice: a live invitation refuses its address.
       const outcomes = yield* Effect.forEach(list, (email) =>
@@ -869,7 +935,8 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
       if (sent.length === outcomes.length)
         return done(
           sent.length === 1 ? `Invited ${sent[0]}` : `Invited ${sent.length} people`,
-          peopleHref(filter.show, filter.query)
+          peopleHref(filter.show, filter.query),
+          proposalId
         );
       // Anything short of every address sent is explained per address, not receipted.
       const lines = [
@@ -888,19 +955,23 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
           : ""
       ];
       // The dialog stays open with the chosen role; only addresses that can be sent again stay in it.
-      return yield* render(viewer, {
-        filter,
-        draft: {
-          text: failed.join("\n"),
-          role,
-          outcome: {
-            message: lines.filter(Boolean).join(" "),
-            status: failed.length ? 503 : unsent.length ? 502 : 409,
-            // Some sent and the rest only skipped is a warning; anything lost or none sent, danger.
-            tone: sent.length > 0 && !failed.length && !unsent.length ? "warning" : "danger"
+      return yield* render(
+        viewer,
+        {
+          filter,
+          draft: {
+            text: failed.join("\n"),
+            role,
+            outcome: {
+              message: lines.filter(Boolean).join(" "),
+              status: failed.length ? 503 : unsent.length ? 502 : 409,
+              // Some sent and the rest only skipped is a warning; anything lost or none sent, danger.
+              tone: sent.length > 0 && !failed.length && !unsent.length ? "warning" : "danger"
+            }
           }
-        }
-      });
+        },
+        proposalId
+      );
     }
     if (act.kind === "revoke") {
       const result = yield* Invitations.revoke({
@@ -917,9 +988,10 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
         return yield* refuse(
           viewer,
           "Invitation revoked in Patchy, but Clerk could not revoke the emailed link. It can no longer be used to join this company.",
-          502
+          502,
+          proposalId
         );
-      return done(`Revoked the invite to ${result.invite.email}`);
+      return done(`Revoked the invite to ${result.invite.email}`, undefined, proposalId);
     }
     if (act.kind === "resend") {
       const form = yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES));
@@ -943,14 +1015,16 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
         ),
         Effect.uninterruptible
       );
-      if (result.repeated) return done(`A new invite already went to ${result.invite.email}`);
+      if (result.repeated)
+        return done(`A new invite already went to ${result.invite.email}`, undefined, proposalId);
       if (result.mailFailed)
         return yield* refuse(
           viewer,
           "Invitation saved, but the email did not go out. Resend it to try again.",
-          502
+          502,
+          proposalId
         );
-      return done(`Sent a new invite to ${result.invite.email}`);
+      return done(`Sent a new invite to ${result.invite.email}`, undefined, proposalId);
     }
     if (act.kind === "view-guest-removal" || act.kind === "remove-guest") {
       const guests = yield* Guests;
@@ -961,19 +1035,27 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
               ({ userId }) => userId === act.id
             );
       if (guests === undefined || guest === undefined)
-        return yield* render(viewer, {
-          filter: { show: "guests", query: "" },
-          notice: { message: "No patch here is shared with them now.", status: 404 }
-        });
+        return yield* render(
+          viewer,
+          {
+            filter: { show: "guests", query: "" },
+            notice: { message: "No patch here is shared with them now.", status: 404 }
+          },
+          proposalId
+        );
       if (act.kind === "view-guest-removal")
-        return yield* render(viewer, { filter: { show: "guests", query: "" }, removing: guest });
+        return yield* render(
+          viewer,
+          { filter: { show: "guests", query: "" }, removing: guest },
+          proposalId
+        );
       // Ends whatever they hold now, so a patch shared since the confirmation goes too.
       yield* guests.removeAll({
         companyId: viewer.company.id,
         userId: guest.userId,
         actorId: viewer.user.id
       });
-      return done(`Removed ${guest.name} from all patches`, peopleHref("guests", ""));
+      return done(`Removed ${guest.name} from all patches`, peopleHref("guests", ""), proposalId);
     }
     const { role } = yield* decodeRole(
       Object.fromEntries(yield* request.urlParamsBody.pipe(capBody(MAX_FORM_BYTES)))
@@ -988,14 +1070,18 @@ export const handle = Effect.fn("CompanyPage.handle")(function* (viewer: Viewer,
           })
         : Effect.void
     );
-    return done(`${displayName(user)} is now ${user.role === "admin" ? "an admin" : "a member"}`);
+    return done(
+      `${displayName(user)} is now ${user.role === "admin" ? "an admin" : "a member"}`,
+      undefined,
+      proposalId
+    );
   }).pipe(
     Effect.catchTags({
-      SchemaError: () => refuse(viewer, "Choose Member or Admin.", 422),
-      InviteUnavailable: (error) => refuse(viewer, error.message, 404),
-      CompanyNotFound: (error) => refuse(viewer, error.message, 404),
-      UserNotFound: (error) => refuse(viewer, error.message, 404),
-      LastAdmin: (error) => refuse(viewer, error.message, 409)
+      SchemaError: () => refuse(viewer, "Choose Member or Admin.", 422, proposalId),
+      InviteUnavailable: (error) => refuse(viewer, error.message, 404, proposalId),
+      CompanyNotFound: (error) => refuse(viewer, error.message, 404, proposalId),
+      UserNotFound: (error) => refuse(viewer, error.message, 404, proposalId),
+      LastAdmin: (error) => refuse(viewer, error.message, 409, proposalId)
     })
   );
 });

@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 import { type GuestReason, guestReasonText } from "@patchy/api";
 import type { RequireSession } from "@patchy/auth";
 import {
@@ -100,7 +101,8 @@ const attentionOf = (
   names: ReadonlyMap<string, string>,
   now: number,
   calls: ReadonlyMap<string, InvocationLog.CallSummary> | undefined,
-  turnedAway: ReadonlyMap<string, GuestReason> | undefined
+  turnedAway: ReadonlyMap<string, GuestReason> | undefined,
+  proposalId?: string
 ): Attention | undefined => {
   const { patch } = row;
   const title = patchTitle(patch, viewer.company.name);
@@ -109,7 +111,10 @@ const attentionOf = (
     return {
       title: "You can’t open it",
       detail: "Ask an admin to add you to one of its teams or reassign it.",
-      act: linkButton("View patch", cardPath(patch), { size: "sm", ariaLabel: `View ${title}` })
+      act: linkButton("View patch", workspaceUrl(cardPath(patch), proposalId), {
+        size: "sm",
+        ariaLabel: `View ${title}`
+      })
     };
   if (!manages(row)) return undefined;
   // A deletion about to be reclaimed is the more urgent of the two.
@@ -119,14 +124,14 @@ const attentionOf = (
       return {
         title: `Gone for good in ${daysLeft(deadline, now)} days`,
         detail: `Deleted${actor(patch.deletedBy, names)}${patch.deletedAt === null ? "" : ` on ${dateLabel(patch.deletedAt)}`}`,
-        act: `<form method="post" action="${escapeAttribute(cardPath(patch, "restore"))}">${restoreForm(patch)}${button("Restore", { size: "sm", ariaLabel: `Restore ${title}` })}</form>`
+        act: `<form method="post" action="${escapeAttribute(workspaceUrl(cardPath(patch, "restore"), proposalId))}">${restoreForm(patch)}${button("Restore", { size: "sm", ariaLabel: `Restore ${title}` })}</form>`
       };
   }
   if ((row.owner.deactivated || !row.access.ownerCanOpen) && canReassign(viewer))
     return {
       title: row.owner.deactivated ? "Its owner is deactivated" : "Its owner can’t open it",
       detail: "Nobody can publish to it until someone who can open it owns it.",
-      act: linkButton("Reassign…", cardPath(patch, "reassign"), {
+      act: linkButton("Reassign…", workspaceUrl(cardPath(patch, "reassign"), proposalId), {
         size: "sm",
         ariaLabel: `Reassign ${title}`
       })
@@ -136,14 +141,20 @@ const attentionOf = (
     return {
       title: `${plural(failed, "call", "calls")} failed in the last day`,
       detail: "Its log says which, and why.",
-      act: linkButton("View log", failedLog(patch), { size: "sm", ariaLabel: `View log, ${title}` })
+      act: linkButton("View log", workspaceUrl(failedLog(patch), proposalId), {
+        size: "sm",
+        ariaLabel: `View log, ${title}`
+      })
     };
   const reason = turnedAway?.get(patch.id);
   if (patch.state === "live" && reason !== undefined)
     return {
       title: turnedAwayTitle,
       detail: guestReasonText(reason),
-      act: linkButton("View patch", cardPath(patch), { size: "sm", ariaLabel: `View ${title}` })
+      act: linkButton("View patch", workspaceUrl(cardPath(patch), proposalId), {
+        size: "sm",
+        ariaLabel: `View ${title}`
+      })
     };
   return undefined;
 };
@@ -157,26 +168,35 @@ const actor = (id: string | null, names: ReadonlyMap<string, string>) => {
 const actions = (
   row: Patches.ReadPatch,
   viewer: Viewer,
-  input: { readonly publicBaseUrl: string; readonly now: number; readonly here: string }
+  input: { readonly publicBaseUrl: string; readonly now: number; readonly here: string },
+  proposalId?: string
 ) => {
   const { patch } = row;
   const { now } = input;
   const title = patchTitle(patch, viewer.company.name);
-  const items = openItems(row, viewer, input.publicBaseUrl, input.here);
+  const items = openItems(row, viewer, input.publicBaseUrl, input.here, undefined, proposalId);
   if (!manages(row)) return rowMenu(patch.id, title, items);
   const manage = [
-    menuLink(cardPath(patch, "settings"), "Settings", false, title),
+    menuLink(workspaceUrl(cardPath(patch, "settings"), proposalId), "Settings", false, title),
     ...(canReassign(viewer)
-      ? [menuLink(cardPath(patch, "reassign"), "Reassign…", false, title)]
+      ? [menuLink(workspaceUrl(cardPath(patch, "reassign"), proposalId), "Reassign…", false, title)]
       : []),
     ...(patch.state === "live"
-      ? [menuLink(cardPath(patch, "retire"), "Retire…", true, title)]
+      ? [menuLink(workspaceUrl(cardPath(patch, "retire"), proposalId), "Retire…", true, title)]
       : []),
     ...(patch.state !== "live" && recoverable(patch, now)
-      ? [menuPost(cardPath(patch, "restore"), "Restore", restoreForm(patch), false, title)]
+      ? [
+          menuPost(
+            workspaceUrl(cardPath(patch, "restore"), proposalId),
+            "Restore",
+            restoreForm(patch),
+            false,
+            title
+          )
+        ]
       : []),
     ...(patch.state !== "deleted"
-      ? [menuLink(cardPath(patch, "delete"), "Delete…", true, title)]
+      ? [menuLink(workspaceUrl(cardPath(patch, "delete"), proposalId), "Delete…", true, title)]
       : [])
   ];
   return rowMenu(patch.id, title, [...items, menuRule, ...manage]);
@@ -230,40 +250,43 @@ const ordered = (sort: Sort, company: string, opens: ReadonlyMap<string, Patches
  * the sort for the way back. Its title opens a live patch; each row keeps its available actions
  * in its menu.
  */
-export const renderAllPatches = (input: {
-  /** With the patches the viewer manages or owns but can't open, their content left out. */
-  readonly rows: readonly Patches.ReadPatch[];
-  readonly viewer: Viewer;
-  readonly show: Show;
-  readonly query: string;
-  readonly sort: Sort;
-  /** Only this member's patches, from `?owner=`; absent for everyone's. */
-  readonly owner?: { readonly id: string; readonly name: string };
-  /** The page asked for, from 1; past the last it is the last. */
-  readonly page: number;
-  readonly now: number;
-  readonly publicBaseUrl: string;
-  /**
-   * What the viewer has opened, for Opened and the dot after a colleague's patch they never have.
-   */
-  readonly opens: ReadonlyMap<string, Patches.Open>;
-  /** Company members' names by id, for who retired or deleted a patch. */
-  readonly names: ReadonlyMap<string, string>;
-  /** How many guests each patch with any has, by name. */
-  readonly guests: ReadonlyMap<string, number>;
-  /** Whether the viewer has connected an agent, for what a search that finds nothing offers. */
-  readonly connected: boolean;
-  /** The call summary of each live tier 2 patch the viewer manages; absent when they manage none. */
-  readonly calls?: ReadonlyMap<string, InvocationLog.CallSummary>;
-  /** Why guests can't open each patch with guests that turns them away; absent for a member. */
-  readonly turnedAway?: ReadonlyMap<string, GuestReason>;
-}) => {
+export const renderAllPatches = (
+  input: {
+    /** With the patches the viewer manages or owns but can't open, their content left out. */
+    readonly rows: readonly Patches.ReadPatch[];
+    readonly viewer: Viewer;
+    readonly show: Show;
+    readonly query: string;
+    readonly sort: Sort;
+    /** Only this member's patches, from `?owner=`; absent for everyone's. */
+    readonly owner?: { readonly id: string; readonly name: string };
+    /** The page asked for, from 1; past the last it is the last. */
+    readonly page: number;
+    readonly now: number;
+    readonly publicBaseUrl: string;
+    /**
+     * What the viewer has opened, for Opened and the dot after a colleague's patch they never have.
+     */
+    readonly opens: ReadonlyMap<string, Patches.Open>;
+    /** Company members' names by id, for who retired or deleted a patch. */
+    readonly names: ReadonlyMap<string, string>;
+    /** How many guests each patch with any has, by name. */
+    readonly guests: ReadonlyMap<string, number>;
+    /** Whether the viewer has connected an agent, for what a search that finds nothing offers. */
+    readonly connected: boolean;
+    /** The call summary of each live tier 2 patch the viewer manages; absent when they manage none. */
+    readonly calls?: ReadonlyMap<string, InvocationLog.CallSummary>;
+    /** Why guests can't open each patch with guests that turns them away; absent for a member. */
+    readonly turnedAway?: ReadonlyMap<string, GuestReason>;
+  },
+  proposalId?: string
+) => {
   const { viewer, now, show, query, names, owner, sort } = input;
   const listing: Listing = { show, query, owner: owner?.id ?? "", sort };
   const live = input.rows.filter((row) => row.patch.state === "live");
   const attention = new Map(
     input.rows.flatMap((row) => {
-      const found = attentionOf(row, viewer, names, now, input.calls, input.turnedAway);
+      const found = attentionOf(row, viewer, names, now, input.calls, input.turnedAway, proposalId);
       return found === undefined ? [] : [[row.patch.id, found] as const];
     })
   );
@@ -301,7 +324,7 @@ export const renderAllPatches = (input: {
       )
       .map((tab) => ({
         label: showLabels[tab],
-        href: listPath({ ...listing, show: tab }),
+        href: workspaceUrl(listPath({ ...listing, show: tab }), proposalId),
         count: found(tab).length
       }))
   });
@@ -312,7 +335,7 @@ export const renderAllPatches = (input: {
           chip({
             key: "Owner",
             value: owner.name,
-            href: listPath({ ...listing, owner: "" }),
+            href: workspaceUrl(listPath({ ...listing, owner: "" }), proposalId),
             on: true
           })
         ]),
@@ -321,7 +344,7 @@ export const renderAllPatches = (input: {
           chip({
             key: "Matching",
             value: query,
-            href: listPath({ ...listing, query: "" }),
+            href: workspaceUrl(listPath({ ...listing, query: "" }), proposalId),
             on: true
           })
         ]
@@ -330,7 +353,8 @@ export const renderAllPatches = (input: {
   const searched = chips.length > 0 ? `<span class="grow cluster">${chips.join("")}</span>` : "";
 
   // On a phone, where Failures is gone, a failing tool says so under its name.
-  const failed = (patch: Patches.Patch) => failedBadge(patch, input.calls?.get(patch.id));
+  const failed = (patch: Patches.Patch) =>
+    failedBadge(patch, input.calls?.get(patch.id), proposalId);
   const patchCell = (row: Patches.ReadPatch, phone = "") => {
     const { patch } = row;
     // A live patch's title opens it, as on Home; an off one's, or one the viewer can't open, leads
@@ -340,7 +364,7 @@ export const renderAllPatches = (input: {
       patch.state === "live" && row.access.canOpen ? patchAddress(patch) : cardPath(patch);
     const title = patchTitle(patch, viewer.company.name);
     const line = firstClause(patch.description);
-    return `<div class="cell-name">${patchMark(patch.name, row.tier)}<div class="row-main"><span class="row-name"><a class="row-link" href="${escapeAttribute(href)}">${unopened(row, viewer, input.opens) ? unopenedName(title) : escapeHtml(title)}</a></span>${line ? `<span class="row-desc">${escapeHtml(line)}</span>` : ""}${phone ? `<span class="show-sm">${phone}</span>` : ""}</div></div>`;
+    return `<div class="cell-name">${patchMark(patch.name, row.tier)}<div class="row-main"><span class="row-name"><a class="row-link" href="${escapeAttribute(workspaceUrl(href, proposalId))}">${unopened(row, viewer, input.opens) ? unopenedName(title) : escapeHtml(title)}</a></span>${line ? `<span class="row-desc">${escapeHtml(line)}</span>` : ""}${phone ? `<span class="show-sm">${phone}</span>` : ""}</div></div>`;
   };
   // The owner by first name, as the avatar beside it narrows them down, or You; a deactivated one
   // says so under it.
@@ -349,7 +373,7 @@ export const renderAllPatches = (input: {
     return `<div class="cell-name">${avatar(owner.id, owner.name, owner.deactivated ? "off" : undefined)}<span title="${escapeAttribute(owner.name)}">${escapeHtml(name)}${owner.deactivated ? '<br><span class="meta">Deactivated</span>' : ""}</span></div>`;
   };
   const menuCell = (row: Patches.ReadPatch) =>
-    actions(row, viewer, { publicBaseUrl: input.publicBaseUrl, now, here });
+    actions(row, viewer, { publicBaseUrl: input.publicBaseUrl, now, here }, proposalId);
   const actionsColumn: Column = { label: "Actions", hidden: true, align: "end", nowrap: true };
   const ownerColumn: Column = { label: "Owner", hideOnPhone: true, nowrap: true };
   const patchColumn: Column = { label: "Patch", grow: true };
@@ -408,7 +432,7 @@ export const renderAllPatches = (input: {
     };
     // Patch runs A–Z and the others newest or most first; each heading links to the first page.
     const sorting = (key: Sort): NonNullable<Column["sort"]> => ({
-      href: listPath({ ...listing, sort: key }),
+      href: workspaceUrl(listPath({ ...listing, sort: key }), proposalId),
       ...(key === sort ? { current: key === "patch" ? "ascending" : "descending" } : {})
     });
     const when = (iso: string) =>
@@ -436,14 +460,19 @@ export const renderAllPatches = (input: {
           when(row.publishedAt),
           escapeHtml(row.visits),
           access(row),
-          ...(failures ? [failuresCell(row.patch, input.calls?.get(row.patch.id))] : []),
+          ...(failures
+            ? [failuresCell(row.patch, input.calls?.get(row.patch.id), proposalId)]
+            : []),
           menuCell(row)
         ];
       })
     });
   })();
 
-  const newPatch = linkButton("New patch", "/?new", { kind: "primary", icon: "plus" });
+  const newPatch = linkButton("New patch", workspaceUrl("/?new", proposalId), {
+    kind: "primary",
+    icon: "plus"
+  });
   const empty: Record<Show, Parameters<typeof emptyState>[0]> = {
     all: lists.off.length
       ? { title: "No live patches" }
@@ -460,7 +489,7 @@ export const renderAllPatches = (input: {
       ? {
           title: `No patches match “${query}”`,
           body: "Hand this to your agent and it can build one.",
-          action: `<div class="stack">${copyLine(`Build us a Patchy tool for ${query}`, "Request for your agent, select to copy", "the request for your agent")}${input.connected ? "" : '<p class="meta">No agent connected yet? <a href="/guide">Connect your agent</a></p>'}</div>`
+          action: `<div class="stack">${copyLine(`Build us a Patchy tool for ${query}`, "Request for your agent, select to copy", "the request for your agent")}${input.connected ? "" : `<p class="meta">No agent connected yet? <a href="${escapeAttribute(workspaceUrl("/guide", proposalId))}">Connect your agent</a></p>`}</div>`
         }
       : query
         ? { title: `No patches match “${query}”` }
@@ -476,7 +505,7 @@ export const renderAllPatches = (input: {
     content: `${entries.length ? content : `<div class="box">${missing}</div>`}<script defer src="${copyScriptPath}"></script>`,
     ...(pages > 1
       ? {
-          pagination: `<span>${from}–${from + shown.length - 1} of ${entries.length}</span><span class="cluster">${current > 1 ? linkButton("Previous", listPath(listing, current - 1), { size: "sm" }) : ""}${current < pages ? linkButton("Next", listPath(listing, current + 1), { size: "sm" }) : ""}</span>`
+          pagination: `<span>${from}–${from + shown.length - 1} of ${entries.length}</span><span class="cluster">${current > 1 ? linkButton("Previous", workspaceUrl(listPath(listing, current - 1), proposalId), { size: "sm" }) : ""}${current < pages ? linkButton("Next", workspaceUrl(listPath(listing, current + 1), proposalId), { size: "sm" }) : ""}</span>`
         }
       : {})
   });

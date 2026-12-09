@@ -79,7 +79,7 @@ it is created; exit 3 covers all three.
   it on stdout. Built-ins such as help and the bare `--version` retain their own
   output, not success envelopes.
 
-`whoami`, `publish`, `share` (with `--add`, `--remove` and `--list` too), `retire`, `delete`, `restore`, `rollback`, `describe`, `logs`, `look publish`, `look restore` and [requests and feedback](#requests-and-feedback) other than `request` itself expose their API success shapes;
+`whoami`, `publish`, `share` (with `--add`, `--remove` and `--list` too), `retire`, `delete`, `restore`, `rollback`, `describe`, `logs`, `look publish`, `look restore`, `workspace context`, `workspace propose` and [requests and feedback](#requests-and-feedback) other than `request` itself expose their API success shapes;
 [API reference](../API.md) owns those fields. `publicUrl` on publish/share is an
 address, not a promise of anonymous access: `scope` decides who can open it.
 
@@ -819,6 +819,34 @@ Tier 2 adds `artifacts.server: { sha256, bytes }` and
 bytes is the UTF-8 artifact size. The recovery slot retains both artifact bodies.
 The manifest records descriptors and SDK entry points; server code is one closed
 module without dynamic imports, separate from the HTML.
+
+### Personal workspace
+
+`patchy workspace context [--proposal <id>] --json` prints the API body
+`{ saved: { revision, design }, proposal, interface: { version, schema, destinations }, problems }`
+without an `ok` wrapper. Raw saved and proposal designs are retained, including
+incompatible JSON, so agents can repair them using the current interface and
+reported problems. Missing saved state is revision zero with a null design;
+a failed read never invents that state.
+
+`patchy workspace propose <file> --json` accepts a complete JSON envelope with
+exactly `{ requestId, baseRevision, design }`. The request id is 8–128 letters,
+digits, underscores or hyphens starting with a letter or digit; `baseRevision`
+is a nonnegative safe integer. Local JSON, envelope and shared strict design
+validation fail with exit 1 before sending. Success prints the wire body
+`{ ok: true, proposal, reviewUrl }`. Proposal submission never applies a design;
+the signed-in browser owns Apply, Discard and Restore standard. A revised design
+uses a new immutable proposal and request id.
+
+Both commands run anywhere using normal instance and credential selection and
+never read `patchy.json`; their `Patchy-Cli` command is `workspace`. Decoded
+refusals use `rejected`, exit 2, preserving any wire code. An unknown submit
+outcome uses `unreachable`, exit 3, names the request id and explains that the
+proposal may have been stored. Keep the file unchanged and explicitly retry
+the identical envelope for the same instance and person to recover its original
+proposal and review link. No automatic mutation retry, generated replacement
+key or local design rewrite occurs. Reusing a request id with different content
+is refused. Saved revision, interface version and platform release are separate.
 
 ### The company look
 

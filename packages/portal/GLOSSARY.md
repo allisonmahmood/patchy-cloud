@@ -115,3 +115,12 @@ _Avoid_: feedback form, contact, support
 **What you sent**:
 The table at `/feedback` of everything the person and their agents sent Patchy, newest first and paged: when, what, from whom through which surface, and a request's status, with Unlink and Withdraw… in each row's menu. It is how a person sees and takes back what an agent sent, and where Patchy MCP's answers point. It lights no place: Tell Patchy opens its panel, not this page.
 _Avoid_: inbox, history, my requests, submissions (the store's word)
+
+**Personal workspace design**:
+One person's supported arrangement of Patchy's maintained portal controls within their company. It is stored in the platform database and follows their account across devices. It does not change permissions, company look or published patch contents.
+
+**Workspace proposal**:
+An immutable personal design snapshot against a saved workspace revision, authored by the person's own agent and opened through a signed-in review link. Revision creates a new proposal. Opening previews; only browser Apply saves it. Discard closes that proposal without undoing real actions taken while reviewing.
+
+**Saved workspace revision**:
+The monotonically increasing revision protecting a person's saved design from stale previews, tabs and devices. Apply and Restore advance it; proposing and discarding do not. A conflicting proposal is reconciled by the agent and reviewed again, never automatically rebased.

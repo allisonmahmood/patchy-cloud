@@ -1,14 +1,20 @@
 ---
 name: patchy
-description: Publish an HTML page on Patchy Cloud, start a patch repo for a tool (frontend only, or with server code and tools for agents), find company tools or data sources, manage a patch's lifecycle or description, read a Patchy link, change the company look, run onboarding, or tell Patchy's team what it lacks or got wrong.
+description: Publish an HTML page on Patchy Cloud, start a patch repo for a tool (frontend only, or with server code and tools for agents), find company tools or data sources, manage a patch's lifecycle or description, read a Patchy link, customize a personal workspace, change the company look, run onboarding, or tell Patchy's team what it lacks or got wrong.
 ---
 
 # Patchy
 
 Use this global skill to publish a page, start a tool's patch repo, discover
-company tools and data sources, manage a patch, read one, change the company look,
+company tools and data sources, manage a patch, read one, customize a personal workspace, change the company look,
 tell Patchy's team what it lacks or got wrong, or sign the machine in.
 Inside a patch repo, its project skills govern building.
+
+## Personal workspace
+
+When the person asks to customize their Patchy workspace or revise a workspace
+proposal, read `references/workspace.md`. It owns the context → proposal →
+signed-in browser review flow, including safe retries and recovery.
 
 ## Onboarding
 

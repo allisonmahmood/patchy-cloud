@@ -363,6 +363,9 @@ importers:
 
   packages/core:
     dependencies:
+      '@patchy/api':
+        specifier: workspace:*
+        version: link:../api
       '@patchy/limits':
         specifier: workspace:*
         version: link:../limits
@@ -803,6 +806,9 @@ importers:
       '@patchy/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@patchy/sql':
+        specifier: workspace:*
+        version: link:../sql
       effect:
         specifier: 4.1.7
         version: 4.1.7

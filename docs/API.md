@@ -74,6 +74,36 @@ Responses:
 - `403` HTML page (`text/html`)
 - `413` { ok: false, error: string }
 
+## workspace
+
+### `GET /api/workspace/context`
+
+Read the saved revision and raw design, an optional owned proposal, the supported interface and compatibility guidance. Missing state is revision zero with a null design. Responses are private, no-store.
+
+Responses:
+
+- `200` { saved: { revision: integer, design: unknown }, proposal: { id: string, baseRevision: integer, design: unknown, status: "open" | "applied" | "discarded", appliedRevision: integer | null } | null, interface: { version: 1, schema: unknown, destinations: { id: string, label: string }[] }, problems: { source: "saved" | "proposal", message: string }[] }
+- `400` { ok: false, error: string }
+- `401` { ok: false, error: "Missing or invalid API token." }
+- `404` { ok: false, error: string }
+- `429` { ok: false, error: string, code: "rate_limited", retryAfterSeconds: integer }
+
+### `POST /api/workspace/proposals`
+
+Submit an immutable compatible composition against the saved base revision. Identical owner-scoped requestId retries return the same proposal; changed content is refused with 409. Return the reviewUrl to the person, whose signed-in browser alone can Apply, Discard or Restore. Submission never changes the saved workspace. No automatic retry.
+
+Request body: { requestId: string, baseRevision: integer, design: unknown }
+
+Responses:
+
+- `200` { ok: true, proposal: { id: string, baseRevision: integer, design: unknown, status: "open" | "applied" | "discarded", appliedRevision: integer | null }, reviewUrl: string }
+- `400` { ok: false, error: string, code: "workspace_invalid_design" } | { ok: false, error: string }
+- `401` { ok: false, error: "Missing or invalid API token." }
+- `404` { ok: false, error: string }
+- `409` { ok: false, error: string, code: "workspace_request_conflict" | "workspace_stale_revision", expectedRevision?: integer, actualRevision?: integer }
+- `413` { ok: false, error: string }
+- `429` { ok: false, error: string, code: "rate_limited", retryAfterSeconds: integer }
+
 ## patches
 
 ### `GET /api/patches/audiences`

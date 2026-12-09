@@ -18,7 +18,8 @@ import {
   linkButton,
   notice,
   refusal,
-  verificationCode
+  verificationCode,
+  workspaceUrl
 } from "@patchy/core";
 import * as DeviceLogins from "./DeviceLogins.js";
 import * as MachineTokens from "./MachineTokens.js";
@@ -51,7 +52,10 @@ const decodeForm = Schema.decodeUnknownEffect(
     action: Schema.Literals(["confirm", "deny"]),
     machineName: Schema.optional(Schema.String),
     /** The Final step panel's setup link, when the form was answered there. */
-    setup: Schema.optional(Schema.String.check(Schema.isMaxLength(64)))
+    setup: Schema.optional(Schema.String.check(Schema.isMaxLength(64))),
+    workspacePreviewId: Schema.optional(
+      Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/))
+    )
   })
 );
 
@@ -98,15 +102,18 @@ const nameField = (input_: {
  * and carries the account the panel was rendered for and the panel's setup link, so the server
  * rechecks the line before answering and sends the person back Home. Deny is Not me there.
  */
-export const confirmForm = (input_: {
-  readonly userCode: string;
-  readonly userId: string;
-  readonly machineName: string;
-  readonly oldMachineName: string | null;
-  readonly invalid?: boolean;
-  readonly setupLink: string;
-}): string =>
-  `<form method="post" action="/login/device" novalidate data-inline-confirm>${answerFields(input_)}${nameField({ ...input_, id: "inline-machine-name" })}<div class="actions">${button("Confirm", { kind: "primary", name: "action", value: "confirm" })}${button("Not me", { name: "action", value: "deny" })}</div></form>`;
+export const confirmForm = (
+  input_: {
+    readonly userCode: string;
+    readonly userId: string;
+    readonly machineName: string;
+    readonly oldMachineName: string | null;
+    readonly invalid?: boolean;
+    readonly setupLink: string;
+  },
+  proposalId?: string
+): string =>
+  `<form method="post" action="/login/device" novalidate data-inline-confirm>${answerFields(input_)}${proposalId === undefined ? "" : `<input type="hidden" name="workspacePreviewId" value="${escapeAttribute(proposalId)}">`}${nameField({ ...input_, id: "inline-machine-name" })}<div class="actions">${button("Confirm", { kind: "primary", name: "action", value: "confirm" })}${button("Not me", { name: "action", value: "deny" })}</div></form>`;
 
 /** Why a POST came back to the confirmation page instead of answering. */
 type Refusal =
@@ -191,10 +198,11 @@ const getDevice = Effect.gen(function* () {
   return yield* renderConfirm(login);
 });
 
-const home = HttpServerResponse.redirect("/", {
-  status: 303,
-  headers: { "cache-control": "private, no-store" }
-});
+const home = (proposalId?: string) =>
+  HttpServerResponse.redirect(workspaceUrl("/", proposalId), {
+    status: 303,
+    headers: { "cache-control": "private, no-store" }
+  });
 
 /**
  * An answer from the Final step panel. The server, not the page, decides: the line must still be
@@ -207,13 +215,14 @@ const postInline = Effect.fn("DevicePages.postInline")(function* (form: {
   readonly action: "confirm" | "deny";
   readonly machineName?: string;
   readonly setup: string;
+  readonly workspacePreviewId?: string;
 }) {
   return yield* RequireSession.withoutPins(
     Effect.gen(function* () {
       const viewer = yield* RequireSession.Viewer;
       const session = yield* Session.Session;
       const logins = yield* DeviceLogins.DeviceLogins;
-      if (form.userId !== viewer.user.id) return home;
+      if (form.userId !== viewer.user.id) return home();
       if (form.action === "confirm") {
         yield* logins.confirmInline({
           userCode: form.code,
@@ -221,7 +230,7 @@ const postInline = Effect.fn("DevicePages.postInline")(function* (form: {
           machineName: form.machineName ?? "",
           setupLink: form.setup
         });
-        return home;
+        return home(form.workspacePreviewId);
       }
       const ended = yield* logins.denyInline({
         userCode: form.code,
@@ -234,21 +243,23 @@ const postInline = Effect.fn("DevicePages.postInline")(function* (form: {
               "That computer is already connected",
               "<p>It finished logging in before you pressed Not me. Disconnect it on Your agents.</p>",
               409,
-              yourAgents
+              linkButton("Open Your agents", workspaceUrl("/agents", form.workspacePreviewId), {
+                block: true
+              })
             ),
             session
           )
-        : home;
+        : home(form.workspacePreviewId);
     }).pipe(
       Effect.catchTags({
-        DeviceLoginExpired: () => Effect.succeed(home),
-        DeviceLoginAnswered: () => Effect.succeed(home),
-        DeviceLoginUnknown: () => Effect.succeed(home),
-        SetupLineChanged: () => Effect.succeed(home),
-        InvalidMachineName: () => Effect.succeed(home)
+        DeviceLoginExpired: () => Effect.succeed(home(form.workspacePreviewId)),
+        DeviceLoginAnswered: () => Effect.succeed(home(form.workspacePreviewId)),
+        DeviceLoginUnknown: () => Effect.succeed(home(form.workspacePreviewId)),
+        SetupLineChanged: () => Effect.succeed(home(form.workspacePreviewId)),
+        InvalidMachineName: () => Effect.succeed(home(form.workspacePreviewId))
       })
     ),
-    "/"
+    workspaceUrl("/", form.workspacePreviewId)
   );
 });
 

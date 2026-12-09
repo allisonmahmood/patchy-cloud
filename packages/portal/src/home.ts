@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { guestReasonText } from "@patchy/api";
@@ -90,14 +91,22 @@ const newest = (byTitle: (a: Row, b: Row) => number) => (a: Row, b: Row) =>
  * puts it in Home's notices when the publication lands while Home is open. One its owner can't
  * open any more says so, with the way to its card.
  */
-export const renderPublishedNote = (row: Row, company: string, publicBaseUrl: string): string => {
+export const renderPublishedNote = (
+  row: Row,
+  company: string,
+  publicBaseUrl: string,
+  proposalId?: string
+): string => {
   const { patch } = row;
   const title = patchTitle(patch, company);
   if (!row.access.canOpen)
     return notice({
       tone: "info",
       title: `You can’t open ${title}`,
-      action: linkButton("View patch", cardPath(patch), { size: "sm", ariaLabel: `View ${title}` })
+      action: linkButton("View patch", workspaceUrl(cardPath(patch), proposalId), {
+        size: "sm",
+        ariaLabel: `View ${title}`
+      })
     });
   const url = `${publicBaseUrl.replace(/\/+$/u, "")}${patchAddress(patch)}`;
   return notice({
@@ -105,7 +114,7 @@ export const renderPublishedNote = (row: Row, company: string, publicBaseUrl: st
     title: isWelcomePage({ name: patch.name, tier: row.tier })
       ? "Your welcome page is live"
       : `${title} is live`,
-    action: `<div class="btn-group">${linkButton("Open", patchAddress(patch), { size: "sm", ariaLabel: `Open ${title}` })}${copyButton(url, { label: "Copy link", ariaLabel: `Copy link to ${title}`, size: "sm" })}</div>`
+    action: `<div class="btn-group">${linkButton("Open", workspaceUrl(patchAddress(patch), proposalId), { size: "sm", ariaLabel: `Open ${title}` })}${copyButton(url, { label: "Copy link", ariaLabel: `Copy link to ${title}`, size: "sm" })}</div>`
   });
 };
 
@@ -142,7 +151,8 @@ export interface HomeInput {
  */
 const sharedSection = (
   shared: readonly GuestGrants.Shared[],
-  opens: ReadonlyMap<string, Patches.Open>
+  opens: ReadonlyMap<string, Patches.Open>,
+  proposalId?: string
 ) => {
   if (shared.length === 0) return "";
   const entry = (item: GuestGrants.Shared) => {
@@ -152,12 +162,17 @@ const sharedSection = (
     return row({
       lead: patchMark(item.name, item.tier),
       name: title,
-      ...(open ? { href: address } : {}),
+      ...(open ? { href: workspaceUrl(address, proposalId) } : {}),
       unopened: open && item.scope !== "public" && !opens.has(item.patchId),
       description: `${item.company.name} · shared by ${item.sharedBy}${Option.match(item.unavailable, { onNone: () => "", onSome: (reason) => ` · Can’t open it now. ${guestReasonText(reason)}` })}`,
       end: rowMenu(`shared-${item.patchId}`, title, [
-        ...(open ? [menuNewTab(address, title)] : []),
-        menuLink(`/shared/${encodeURIComponent(item.patchId)}/remove`, "Remove…", true, title)
+        ...(open ? [menuNewTab(workspaceUrl(address, proposalId), title)] : []),
+        menuLink(
+          workspaceUrl(`/shared/${encodeURIComponent(item.patchId)}/remove`, proposalId),
+          "Remove…",
+          true,
+          title
+        )
       ])
     });
   };
@@ -171,7 +186,7 @@ const sharedSection = (
  * without Your usual. Until the viewer connects an agent its notices offer Connect, unless the
  * Final step is up.
  */
-export const renderHome = (input: HomeInput): Template => {
+export const renderHome = (input: HomeInput, proposalId?: string): Template => {
   const { viewer, opens, now, calls } = input;
   const company = viewer.company.name;
   const title = (entry: Row) => patchTitle(entry.patch, company);
@@ -182,9 +197,16 @@ export const renderHome = (input: HomeInput): Template => {
   const dotted = (entry: Row) => unopened(entry, viewer, opens);
   const menu = (entry: Row, list: string) =>
     rowMenu(`${list}-${entry.patch.id}`, title(entry), [
-      ...openItems(entry, viewer, input.publicBaseUrl, "/"),
+      ...openItems(entry, viewer, input.publicBaseUrl, "/", undefined, proposalId),
       ...(manages(entry)
-        ? [menuLink(cardPath(entry.patch, "settings"), "Settings", false, title(entry))]
+        ? [
+            menuLink(
+              workspaceUrl(cardPath(entry.patch, "settings"), proposalId),
+              "Settings",
+              false,
+              title(entry)
+            )
+          ]
         : [])
     ]);
   const failed = (entry: Row) => calls?.get(entry.patch.id)?.failures ?? 0;
@@ -198,9 +220,9 @@ export const renderHome = (input: HomeInput): Template => {
       attentionRow({
         lead: patchMark(entry.patch.name, entry.tier),
         name: title(entry),
-        href: patchAddress(entry.patch),
+        href: workspaceUrl(patchAddress(entry.patch), proposalId),
         problem: `${plural(failed(entry), "call", "calls")} failed in the last 24 hours`,
-        fix: linkButton("View log", failedLog(entry.patch), {
+        fix: linkButton("View log", workspaceUrl(failedLog(entry.patch), proposalId), {
           size: "sm",
           ariaLabel: `View the failed calls of ${title(entry)}`
         })
@@ -210,10 +232,10 @@ export const renderHome = (input: HomeInput): Template => {
       attentionRow({
         lead: productMark(connection.mark),
         name: connection.name,
-        href: connection.fix.href,
+        href: workspaceUrl(connection.fix.href, proposalId),
         problem: connection.problem,
         detail: connection.detail,
-        fix: linkButton(connection.fix.label, connection.fix.href, {
+        fix: linkButton(connection.fix.label, workspaceUrl(connection.fix.href, proposalId), {
           size: "sm",
           ariaLabel: `${connection.fix.label.replace(/…$/u, "")} ${connection.name}`
         })
@@ -223,9 +245,9 @@ export const renderHome = (input: HomeInput): Template => {
       attentionRow({
         lead: access.mark,
         name: access.name,
-        href: "/agents",
+        href: workspaceUrl("/agents", proposalId),
         problem: `Access ended ${dateLabel(access.endedAt)}`,
-        fix: linkButton("Reconnect", access.reconnect, {
+        fix: linkButton("Reconnect", workspaceUrl(access.reconnect, proposalId), {
           size: "sm",
           ariaLabel: `Reconnect ${access.name}`
         })
@@ -241,14 +263,14 @@ export const renderHome = (input: HomeInput): Template => {
       ? notice({
           tone: "info",
           title: "Connect your agent to build patches",
-          action: linkButton("Connect", "/guide", { size: "sm" })
+          action: linkButton("Connect", workspaceUrl("/guide", proposalId), { size: "sm" })
         })
       : ""
   }${input.note ?? ""}</div>`;
   const page = (content: string) =>
     indexPage({
       title: "Home",
-      content: `${notes}${needs}${content}${sharedSection(input.shared, opens)}<script defer src="${copyScriptPath}"></script>`
+      content: `${notes}${needs}${content}${sharedSection(input.shared, opens, proposalId)}<script defer src="${copyScriptPath}"></script>`
     });
 
   if (live.length === 0)
@@ -263,13 +285,23 @@ export const renderHome = (input: HomeInput): Template => {
                   title: "No patches yet",
                   body: `What ${company} builds shows up here.`,
                   ...(viewer.role !== "member"
-                    ? { action: linkButton("Invite people", "/settings/people", { size: "sm" }) }
+                    ? {
+                        action: linkButton(
+                          "Invite people",
+                          workspaceUrl("/settings/people", proposalId),
+                          { size: "sm" }
+                        )
+                      }
                     : {})
                 })
               : emptyState({
                   title: "Nothing is live",
                   body: `None of ${company}’s patches is live right now.`,
-                  action: linkButton("See retired and deleted", "/patches?show=off", { size: "sm" })
+                  action: linkButton(
+                    "See retired and deleted",
+                    workspaceUrl("/patches?show=off", proposalId),
+                    { size: "sm" }
+                  )
                 })
           ],
           true
@@ -299,7 +331,7 @@ export const renderHome = (input: HomeInput): Template => {
               mark: patchMark(entry.patch.name, entry.tier),
               name: title(entry),
               meta: `${kind(entry)} · ${owner(entry)}`,
-              href: patchAddress(entry.patch)
+              href: workspaceUrl(patchAddress(entry.patch), proposalId)
             }))
           )
         })
@@ -314,11 +346,13 @@ export const renderHome = (input: HomeInput): Template => {
   const share = (entry: Row) => {
     const href = shareHref("/", entry.patch.name);
     const label = `Share ${title(entry)}`;
-    return `<span class="hide-narrow">${linkButton("Share", href, { kind: "quiet", size: "sm", icon: "share", ariaLabel: label })}</span><span class="show-narrow">${iconButton(label, "share", { href })}</span>`;
+    return `<span class="hide-narrow">${linkButton("Share", workspaceUrl(href, proposalId), { kind: "quiet", size: "sm", icon: "share", ariaLabel: label })}</span><span class="show-narrow">${iconButton(label, "share", { href: workspaceUrl(href, proposalId) })}</span>`;
   };
   const toolCell = (entry: Row) => {
-    const count = manages(entry) ? failedBadge(entry.patch, calls?.get(entry.patch.id)) : "";
-    return `<div class="cell-name">${patchMark(entry.patch.name, entry.tier)}<div class="row-main"><span class="row-name"><a class="row-link" href="${escapeAttribute(patchAddress(entry.patch))}">${dotted(entry) ? unopenedName(title(entry)) : escapeHtml(title(entry))}</a></span><span class="row-desc">${escapeHtml(firstClause(entry.patch.description) || "No description")}</span>${count === "" ? "" : `<span class="show-narrow">${count}</span>`}</div></div>`;
+    const count = manages(entry)
+      ? failedBadge(entry.patch, calls?.get(entry.patch.id), proposalId)
+      : "";
+    return `<div class="cell-name">${patchMark(entry.patch.name, entry.tier)}<div class="row-main"><span class="row-name"><a class="row-link" href="${escapeAttribute(workspaceUrl(patchAddress(entry.patch), proposalId))}">${dotted(entry) ? unopenedName(title(entry)) : escapeHtml(title(entry))}</a></span><span class="row-desc">${escapeHtml(firstClause(entry.patch.description) || "No description")}</span>${count === "" ? "" : `<span class="show-narrow">${count}</span>`}</div></div>`;
   };
   const toolsSection = region({
     id: "tools",
@@ -336,7 +370,11 @@ export const renderHome = (input: HomeInput): Template => {
         toolCell(entry),
         `<div class="cell-name">${avatar(entry.owner.id, entry.owner.name, entry.owner.deactivated ? "off" : undefined)}<span>${escapeHtml(owner(entry))}</span></div>`,
         ...(failures
-          ? [manages(entry) ? failuresCell(entry.patch, calls?.get(entry.patch.id)) : ""]
+          ? [
+              manages(entry)
+                ? failuresCell(entry.patch, calls?.get(entry.patch.id), proposalId)
+                : ""
+            ]
           : []),
         mine(entry) ? share(entry) : "",
         menu(entry, "tools")
@@ -352,14 +390,17 @@ export const renderHome = (input: HomeInput): Template => {
     row({
       lead: patchMark(entry.patch.name, entry.tier),
       name: title(entry),
-      href: patchAddress(entry.patch),
+      href: workspaceUrl(patchAddress(entry.patch), proposalId),
       unopened: dotted(entry),
       description: `${owner(entry)} · ${when(entry.publishedAt, now)}`,
       ...(others > 0
         ? {
             descriptionLink: {
               label: `+${others} more`,
-              href: `/patches?${new URLSearchParams({ show: "pages", owner: entry.owner.id })}`,
+              href: workspaceUrl(
+                `/patches?${new URLSearchParams({ show: "pages", owner: entry.owner.id })}`,
+                proposalId
+              ),
               ariaLabel: mine(entry)
                 ? `${others} more of your pages`
                 : `${plural(others, "more page", "more pages")} by ${entry.owner.name}`
@@ -368,7 +409,7 @@ export const renderHome = (input: HomeInput): Template => {
         : {}),
       end: menu(entry, "pages")
     });
-  const allPages = `<div class="meta"><a href="/patches?show=pages">All ${plural(input.pageCount, "page", "pages")}</a></div>`;
+  const allPages = `<div class="meta"><a href="${escapeAttribute(workspaceUrl("/patches?show=pages", proposalId))}">All ${plural(input.pageCount, "page", "pages")}</a></div>`;
   const pagesSection = (items: readonly string[]) =>
     region({
       id: "pages",

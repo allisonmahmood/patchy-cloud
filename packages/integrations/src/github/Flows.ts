@@ -36,6 +36,8 @@ export interface Flow {
   readonly purpose: Purpose;
   /** The connection an Add or Reconnect is for; none when connecting a new one. */
   readonly connectionId: string | null;
+  /** A portal preview to resume after sign-in; never an authorization grant. */
+  readonly workspacePreviewId?: string;
   readonly signedIn: Option.Option<{
     readonly id: number;
     readonly login: string;
@@ -74,10 +76,14 @@ export interface Held {
   readonly keyId: string | null;
 }
 
+const WorkspacePreviewId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,128}$/));
+const isWorkspacePreviewId = Schema.is(WorkspacePreviewId);
+
 const FlowRow = Schema.Struct({
   id: Schema.String,
   purpose: Schema.Literals(["connect", "add", "reconnect"]),
   connectionId: Schema.NullOr(Schema.String),
+  workspacePreviewId: Schema.NullOr(WorkspacePreviewId),
   githubUserId: Schema.NullOr(Schema.Number),
   githubLogin: Schema.NullOr(Schema.String),
   token: Schema.NullOr(Schema.String),
@@ -98,6 +104,7 @@ export class Flows extends Context.Service<
       readonly connectionId: string | null;
       readonly redirectUri: string;
       readonly selectAccount: boolean;
+      readonly workspacePreviewId?: string;
     }) => Effect.Effect<
       string,
       Source.NotOffered | Access.StorageFailed | CredentialKeys.CredentialError
@@ -122,7 +129,11 @@ export class Flows extends Context.Service<
       readonly state: string;
       readonly redirectUri: string;
     }) => Effect.Effect<
-      { readonly purpose: Purpose; readonly connectionId: string | null },
+      {
+        readonly purpose: Purpose;
+        readonly connectionId: string | null;
+        readonly workspacePreviewId?: string;
+      },
       | Connection.SignInRequired
       | Source.SignInFailed
       | Source.SignInEnded
@@ -230,9 +241,13 @@ export const make = Effect.gen(function* () {
     readonly connectionId: string | null;
     readonly redirectUri: string;
     readonly selectAccount: boolean;
+    readonly workspacePreviewId?: string;
   }) {
     // Offered or not is known before anything is written.
     yield* source.installUrl;
+    const workspacePreviewId = isWorkspacePreviewId(input.workspacePreviewId)
+      ? input.workspacePreviewId
+      : null;
     const id = yield* cryptography.internalId("ghf");
     const fresh = yield* request;
     const replaced = yield* sql
@@ -242,9 +257,9 @@ export const make = Effect.gen(function* () {
             yield* sql<Held>`DELETE FROM github_flows WHERE company_id = ${input.companyId} AND user_id = ${input.userId}
             RETURNING id, token, key_id AS "keyId"`;
           yield* sql`INSERT INTO github_flows
-            (id, company_id, user_id, purpose, connection_id, nonce_hash, verifier, expires_at)
+            (id, company_id, user_id, purpose, connection_id, workspace_preview_id, nonce_hash, verifier, expires_at)
             VALUES (${id}, ${input.companyId}, ${input.userId}, ${input.purpose},
-              ${input.connectionId}, ${fresh.nonceHash}, ${fresh.verifier},
+              ${input.connectionId}, ${workspacePreviewId}, ${fresh.nonceHash}, ${fresh.verifier},
               now() + ${`${ttl} milliseconds`}::interval)`;
           return old;
         })
@@ -293,6 +308,7 @@ export const make = Effect.gen(function* () {
       id: Schema.String,
       purpose: FlowRow.fields.purpose,
       connectionId: Schema.NullOr(Schema.String),
+      workspacePreviewId: Schema.NullOr(WorkspacePreviewId),
       verifier: Schema.String
     }),
     // Atomic: of two returns with one nonce, on any hosts, one finds the row and the other nothing.
@@ -300,7 +316,7 @@ export const make = Effect.gen(function* () {
       SET nonce_consumed_at = now()
       WHERE nonce_hash = ${nonceHash} AND nonce_consumed_at IS NULL AND expires_at > now()
         AND company_id = ${companyId} AND user_id = ${userId}
-      RETURNING id, purpose, connection_id AS "connectionId", verifier`
+      RETURNING id, purpose, connection_id AS "connectionId", workspace_preview_id AS "workspacePreviewId", verifier`
   });
 
   /**
@@ -375,13 +391,20 @@ export const make = Effect.gen(function* () {
           )
       )
     );
-    return { purpose: flow.purpose, connectionId: flow.connectionId };
+    return {
+      purpose: flow.purpose,
+      connectionId: flow.connectionId,
+      ...(flow.workspacePreviewId === null ? {} : { workspacePreviewId: flow.workspacePreviewId })
+    };
   });
 
   const currentRow = SqlSchema.findOneOption({
     Request: Schema.Struct({ companyId: Schema.String, userId: Schema.String }),
     Result: FlowRow,
-    execute: ({ companyId, userId }) => sql`SELECT id, purpose, connection_id AS "connectionId",
+    execute: ({
+      companyId,
+      userId
+    }) => sql`SELECT id, purpose, connection_id AS "connectionId", workspace_preview_id AS "workspacePreviewId",
       github_user_id::float8 AS "githubUserId", github_login AS "githubLogin", token, key_id AS "keyId"
       FROM github_flows WHERE company_id = ${companyId} AND user_id = ${userId} AND expires_at > now()`
   });
@@ -397,6 +420,7 @@ export const make = Effect.gen(function* () {
       id: row.id,
       purpose: row.purpose,
       connectionId: row.connectionId,
+      ...(row.workspacePreviewId === null ? {} : { workspacePreviewId: row.workspacePreviewId }),
       signedIn:
         Option.isSome(token) && row.githubUserId !== null && row.githubLogin !== null
           ? Option.some({ id: row.githubUserId, login: row.githubLogin, token: token.value })

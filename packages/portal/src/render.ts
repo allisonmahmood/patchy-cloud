@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 // How a patch's page is drawn: one header over its tabs (Overview, Log, Versions, Settings), what
 // each tab holds, and the dialogs its acts ask in. `PatchPages.ts` reads the patch and hands it here.
 import * as DateTime from "effect/DateTime";
@@ -98,21 +99,29 @@ const standing = (card: Patches.PortalCard, now: number) =>
       });
 
 /** Restore, the header's one primary while it can come back: a dialog first when it reads sources that are off. */
-const restoreAction = (card: Patches.PortalCard) =>
+const restoreAction = (card: Patches.PortalCard, proposalId?: string) =>
   card.offSources.length > 0
-    ? linkButton("Restore…", cardPath(card.patch, "restore"), { kind: "primary" })
-    : `<form method="post" action="${escapeAttribute(cardPath(card.patch, "restore"))}">${hidden("expectedPatchId", card.patch.id)}${hidden("expectedState", card.patch.state)}${button("Restore", { kind: "primary" })}</form>`;
+    ? linkButton("Restore…", workspaceUrl(cardPath(card.patch, "restore"), proposalId), {
+        kind: "primary"
+      })
+    : `<form method="post" action="${escapeAttribute(workspaceUrl(cardPath(card.patch, "restore"), proposalId))}">${hidden("expectedPatchId", card.patch.id)}${hidden("expectedState", card.patch.state)}${button("Restore", { kind: "primary" })}</form>`;
 
 /** The header's ⋯: opening it elsewhere and copying its link while live, then taking it down. */
-const headerMenu = (card: Patches.PortalCard, viewer: Viewer, url: string, title: string) => {
+const headerMenu = (
+  card: Patches.PortalCard,
+  viewer: Viewer,
+  url: string,
+  title: string,
+  proposalId?: string
+) => {
   const { patch } = card;
   const live = patch.state === "live";
   const manage = canManage(card);
   const everyday =
     live && card.access.canOpen
       ? [
-          pinItem(patch, viewer, viewer.page ?? cardPath(patch)),
-          menuNewTab(patchAddress(patch), title),
+          pinItem(patch, viewer, viewer.page ?? cardPath(patch), proposalId),
+          menuNewTab(workspaceUrl(patchAddress(patch), proposalId), title),
           menuCopy(url, "Copy link", title)
         ]
       : [];
@@ -120,11 +129,11 @@ const headerMenu = (card: Patches.PortalCard, viewer: Viewer, url: string, title
     ? []
     : live
       ? [
-          menuLink(cardPath(patch, "retire"), "Retire…", false, title),
-          menuLink(cardPath(patch, "delete"), "Delete…", true, title)
+          menuLink(workspaceUrl(cardPath(patch, "retire"), proposalId), "Retire…", false, title),
+          menuLink(workspaceUrl(cardPath(patch, "delete"), proposalId), "Delete…", true, title)
         ]
       : patch.state === "retired"
-        ? [menuLink(cardPath(patch, "delete"), "Delete…", true, title)]
+        ? [menuLink(workspaceUrl(cardPath(patch, "delete"), proposalId), "Delete…", true, title)]
         : [];
   const items = [
     ...everyday,
@@ -160,7 +169,7 @@ export interface PatchFrame {
  * the viewer may use, a refusal, then the tab. Members see Overview and Versions; the owner and
  * admins see Log and Settings too.
  */
-export const renderPatchPage = (frame: PatchFrame): Template => {
+export const renderPatchPage = (frame: PatchFrame, proposalId?: string): Template => {
   const { card, viewer, now } = frame;
   const { patch } = card;
   const live = patch.state === "live";
@@ -176,7 +185,7 @@ export const renderPatchPage = (frame: PatchFrame): Template => {
       ? ""
       : `${badge(off.state === "retired" ? "Retired" : "Deleted", off.state === "deleted" ? "danger" : undefined)}<span>${recoveryLine(off)}</span>`,
     live && frame.tab === "overview" && (frame.failures ?? 0) > 0
-      ? `${dot(`${frame.failures} failed ${frame.failures === 1 ? "call" : "calls"} in the last 24 hours`, "danger")}<a href="${escapeAttribute(failedLog(patch))}">View log</a>`
+      ? `${dot(`${frame.failures} failed ${frame.failures === 1 ? "call" : "calls"} in the last 24 hours`, "danger")}<a href="${escapeAttribute(workspaceUrl(failedLog(patch), proposalId))}">View log</a>`
       : "",
     !open
       ? dot(
@@ -187,30 +196,40 @@ export const renderPatchPage = (frame: PatchFrame): Template => {
         )
       : "",
     canReassign(viewer) && (card.owner.deactivated || !card.access.ownerCanOpen)
-      ? `${dot(card.owner.deactivated ? "Nobody can publish to this patch. Its owner is deactivated." : "Its owner can’t open it, so nobody can publish to it.", "warning")}${live && !frame.readOnly ? `<a href="${escapeAttribute(cardPath(patch, "reassign"))}">Reassign…</a>` : ""}`
+      ? `${dot(card.owner.deactivated ? "Nobody can publish to this patch. Its owner is deactivated." : "Its owner can’t open it, so nobody can publish to it.", "warning")}${live && !frame.readOnly ? `<a href="${escapeAttribute(workspaceUrl(cardPath(patch, "reassign"), proposalId))}">Reassign…</a>` : ""}`
       : ""
   ].filter((part) => part !== "");
 
   const actions = frame.readOnly
     ? ""
-    : `${live && manage ? linkButton("Share", shareHref(frame.here, patch.name), { icon: "share", ariaLabel: `Share ${title}` }) : ""}${live && open ? linkButton("Open", patchAddress(patch), { kind: "primary", icon: "external" }) : !live && manage && off?.restorable ? restoreAction(card) : ""}${headerMenu(card, viewer, url, title)}`;
+    : `${live && manage ? linkButton("Share", workspaceUrl(shareHref(frame.here, patch.name), proposalId), { icon: "share", ariaLabel: `Share ${title}` }) : ""}${live && open ? linkButton("Open", workspaceUrl(patchAddress(patch), proposalId), { kind: "primary", icon: "external" }) : !live && manage && off?.restorable ? restoreAction(card, proposalId) : ""}${headerMenu(card, viewer, url, title, proposalId)}`;
 
   const tabStrip = tabs({
     label: title,
     current: tabLabels[frame.tab],
     // The log and versions are content: someone who can't open it manages it from Settings.
     items: [
-      { label: "Overview", href: cardPath(patch) },
-      ...(manage && open ? [{ label: "Log", href: cardPath(patch, "log") }] : []),
-      ...(open
-        ? [{ label: "Versions", href: cardPath(patch, "versions"), count: card.versions.length }]
+      { label: "Overview", href: workspaceUrl(cardPath(patch), proposalId) },
+      ...(manage && open
+        ? [{ label: "Log", href: workspaceUrl(cardPath(patch, "log"), proposalId) }]
         : []),
-      ...(manage ? [{ label: "Settings", href: cardPath(patch, "settings") }] : [])
+      ...(open
+        ? [
+            {
+              label: "Versions",
+              href: workspaceUrl(cardPath(patch, "versions"), proposalId),
+              count: card.versions.length
+            }
+          ]
+        : []),
+      ...(manage
+        ? [{ label: "Settings", href: workspaceUrl(cardPath(patch, "settings"), proposalId) }]
+        : [])
     ]
   });
 
   const page = detailPage({
-    parent: { label: "All patches", href: "/patches" },
+    parent: { label: "All patches", href: workspaceUrl("/patches", proposalId) },
     mark: patchMark(patch.name, card.tier, true),
     title,
     meta: [
@@ -239,13 +258,13 @@ const audience = (card: Patches.PortalCard, viewer: Viewer) => {
 };
 
 /** The other patches reading this one's tables or stores, once each, as links. */
-const usedBy = (card: Patches.PortalCard) => {
+const usedBy = (card: Patches.PortalCard, proposalId?: string) => {
   const names = [...new Set(card.dependants.map((dependant) => dependant.name))];
   const linked = names
     .slice(0, 3)
     .map(
       (name) =>
-        `<a href="${escapeAttribute(`/patches/${encodeURIComponent(name)}`)}">${escapeHtml(name)}</a>`
+        `<a href="${escapeAttribute(workspaceUrl(`/patches/${encodeURIComponent(name)}`, proposalId))}">${escapeHtml(name)}</a>`
     );
   const more = names.length > 3 ? [`${names.length - 3} more`] : [];
   const parts = [...linked, ...more];
@@ -259,17 +278,20 @@ const ownerName = (card: Pick<Patches.ReadPatch, "owner">, viewer: Viewer) =>
  * Overview: why its guests can't open it, the description, its facts and, for the owner and
  * admins, the recent log. A member sees an off patch's description and status alone.
  */
-export const renderOverview = (input: {
-  readonly card: Patches.PortalCard;
-  readonly viewer: Viewer;
-  readonly now: number;
-  readonly here: string;
-  /** Recent activity, rendered only for the owner and admins. */
-  readonly activity: string;
-  /** Why the patch's guests can't open it, for the owner and admins; absent while they can. */
-  readonly turnedAway?: GuestReason;
-  readonly readOnly?: boolean;
-}): string => {
+export const renderOverview = (
+  input: {
+    readonly card: Patches.PortalCard;
+    readonly viewer: Viewer;
+    readonly now: number;
+    readonly here: string;
+    /** Recent activity, rendered only for the owner and admins. */
+    readonly activity: string;
+    /** Why the patch's guests can't open it, for the owner and admins; absent while they can. */
+    readonly turnedAway?: GuestReason;
+    readonly readOnly?: boolean;
+  },
+  proposalId?: string
+): string => {
   const { card, viewer, now } = input;
   const { patch } = card;
   const live = patch.state === "live";
@@ -286,13 +308,13 @@ export const renderOverview = (input: {
     patch.description !== ""
       ? `<div class="prose"><p>${escapeHtml(patch.description)}</p></div>`
       : manage && patch.state !== "deleted"
-        ? `<p class="meta">No description yet. <a href="${escapeAttribute(cardPath(patch, "settings"))}">Add one</a></p>`
+        ? `<p class="meta">No description yet. <a href="${escapeAttribute(workspaceUrl(cardPath(patch, "settings"), proposalId))}">Add one</a></p>`
         : "";
   if (!live && !manage) return description;
   const publisher = card.versions.find((version) => version.id === patch.currentVersionId);
   const change =
     live && manage && !input.readOnly
-      ? ` · <a href="${escapeAttribute(shareHref(input.here, patch.name))}">Change</a>`
+      ? ` · <a href="${escapeAttribute(workspaceUrl(shareHref(input.here, patch.name), proposalId))}">Change</a>`
       : "";
   // Its version and opens say what it serves; someone who can't open it sees who can, and who reads it.
   const pairs: Array<readonly [string, string]> = [
@@ -309,7 +331,7 @@ export const renderOverview = (input: {
           ["Opens", escapeHtml(card.visits)] as const
         ]
       : []),
-    ...(card.dependants.length === 0 ? [] : [["Used by", usedBy(card)] as const])
+    ...(card.dependants.length === 0 ? [] : [["Used by", usedBy(card, proposalId)] as const])
   ];
   return `${turnedAway}${card.access.canOpen ? description : ""}${facts(pairs)}${input.activity}`;
 };
@@ -362,23 +384,28 @@ const plainList = (names: readonly string[]) =>
  * one. With agent access off, it names the admins in place of that, and gives an admin the way to
  * turn it on.
  */
-export const renderAgentAside = (input: {
-  readonly tools: readonly Pick<AgentTool, "name" | "kind" | "description">[];
-  readonly viewer: Viewer;
-  /** The company's active admins while agent access is off, or null while it is on. */
-  readonly admins: readonly Admin[] | null;
-  /** The apps the viewer has connected, by name; none until they connect one. */
-  readonly apps: readonly string[];
-}): string => {
+export const renderAgentAside = (
+  input: {
+    readonly tools: readonly Pick<AgentTool, "name" | "kind" | "description">[];
+    readonly viewer: Viewer;
+    /** The company's active admins while agent access is off, or null while it is on. */
+    readonly admins: readonly Admin[] | null;
+    /** The apps the viewer has connected, by name; none until they connect one. */
+    readonly apps: readonly string[];
+  },
+  proposalId?: string
+): string => {
   const { viewer, admins } = input;
   const company = escapeHtml(viewer.company.name);
   const apps = [...new Set(input.apps)];
   const foot =
     admins !== null
-      ? `<span class="meta">Agent access is off at ${company}, so no agent can use these yet. Only admins can turn it on: ${adminNames(admins, viewer.user.id)}.</span>${viewer.role === "admin" ? linkButton("Turn it on", "/settings/agent-access", { size: "sm" }) : ""}`
+      ? `<span class="meta">Agent access is off at ${company}, so no agent can use these yet. Only admins can turn it on: ${adminNames(admins, viewer.user.id)}.</span>${viewer.role === "admin" ? linkButton("Turn it on", workspaceUrl("/settings/agent-access", proposalId), { size: "sm" }) : ""}`
       : apps.length === 0
-        ? linkButton("Use with your agent", "/agents/connect", { size: "sm" })
-        : `<span class="meta">${dot(`${plainList(apps)} ${apps.length === 1 ? "is" : "are"} connected`, "success")} · <a href="/agents">Your agents</a></span>`;
+        ? linkButton("Use with your agent", workspaceUrl("/agents/connect", proposalId), {
+            size: "sm"
+          })
+        : `<span class="meta">${dot(`${plainList(apps)} ${apps.length === 1 ? "is" : "are"} connected`, "success")} · <a href="${escapeAttribute(workspaceUrl("/agents", proposalId))}">Your agents</a></span>`;
   return uiCard({
     title: "Your agent can, as you",
     rows: input.tools.map((tool) =>
@@ -394,13 +421,16 @@ export const renderAgentAside = (input: {
 };
 
 /** Settings, for the owner and admins: the description, who owns it and who can open it, then taking it down. */
-export const renderSettings = (input: {
-  readonly card: Patches.PortalCard;
-  readonly viewer: Viewer;
-  readonly here: string;
-  readonly submittedDescription?: string;
-  readonly descriptionError?: string;
-}): string => {
+export const renderSettings = (
+  input: {
+    readonly card: Patches.PortalCard;
+    readonly viewer: Viewer;
+    readonly here: string;
+    readonly submittedDescription?: string;
+    readonly descriptionError?: string;
+  },
+  proposalId?: string
+): string => {
   const { card: patchCard, viewer } = input;
   const { patch } = patchCard;
   const edited =
@@ -413,7 +443,7 @@ export const renderSettings = (input: {
     : patch.state !== "deleted"
       ? uiCard({
           form: {
-            action: cardPath(patch, "description"),
+            action: workspaceUrl(cardPath(patch, "description"), proposalId),
             fields: `${hidden("expectedPatchId", patch.id)}${hidden("expectedDescriptionUpdatedAt", patch.descriptionUpdatedAt)}`
           },
           body: field({
@@ -441,13 +471,17 @@ export const renderSettings = (input: {
       settingRow({
         title: "Owner",
         description: "Only they can publish it. Admins can change it and take it down too.",
-        control: `<span>${ownerName(patchCard, viewer)}</span>${canReassign(viewer) ? linkButton("Reassign…", cardPath(patch, "reassign"), { size: "sm" }) : ""}`
+        control: `<span>${ownerName(patchCard, viewer)}</span>${canReassign(viewer) ? linkButton("Reassign…", workspaceUrl(cardPath(patch, "reassign"), proposalId), { size: "sm" }) : ""}`
       }),
       // An off patch's audience can still change, so it stops naming a team before it's deleted.
       settingRow({
         title: "Who can open it",
         description: audience(patchCard, viewer),
-        control: linkButton("Change…", shareHref(input.here, patch.name), { size: "sm" })
+        control: linkButton(
+          "Change…",
+          workspaceUrl(shareHref(input.here, patch.name), proposalId),
+          { size: "sm" }
+        )
       })
     ]
   });
@@ -460,12 +494,14 @@ export const renderSettings = (input: {
             settingRow({
               title: "Retire",
               description: "Off its address until you restore it. Everything is kept.",
-              control: linkButton("Retire…", cardPath(patch, "retire"), { size: "sm" })
+              control: linkButton("Retire…", workspaceUrl(cardPath(patch, "retire"), proposalId), {
+                size: "sm"
+              })
             }),
             settingRow({
               title: "Delete",
               description: "Off now and gone for good 30 days later, unless restored.",
-              control: linkButton("Delete…", cardPath(patch, "delete"), {
+              control: linkButton("Delete…", workspaceUrl(cardPath(patch, "delete"), proposalId), {
                 size: "sm",
                 kind: "danger"
               })
@@ -480,10 +516,14 @@ export const renderSettings = (input: {
               settingRow({
                 title: "Delete",
                 description: "Gone for good 30 days later, unless restored.",
-                control: linkButton("Delete…", cardPath(patch, "delete"), {
-                  size: "sm",
-                  kind: "danger"
-                })
+                control: linkButton(
+                  "Delete…",
+                  workspaceUrl(cardPath(patch, "delete"), proposalId),
+                  {
+                    size: "sm",
+                    kind: "danger"
+                  }
+                )
               })
             ]
           })
@@ -499,11 +539,14 @@ export const servePath = (patch: Pick<Patches.Patch, "name">, versionNumber: num
   `${cardPath(patch, "rollback")}?version=${versionNumber}`;
 
 /** Versions: every retained version, the one at the address marked Serving, with Serve this version… for the owner and admins. */
-export const renderVersions = (input: {
-  readonly card: Patches.PortalCard;
-  readonly viewer: Viewer;
-  readonly now: number;
-}): string => {
+export const renderVersions = (
+  input: {
+    readonly card: Patches.PortalCard;
+    readonly viewer: Viewer;
+    readonly now: number;
+  },
+  proposalId?: string
+): string => {
   const { card: patchCard, now } = input;
   const { patch } = patchCard;
   const serve = canManage(patchCard) && patchCard.access.canOpen && patch.state === "live";
@@ -535,7 +578,7 @@ export const renderVersions = (input: {
                       {
                         kind: "link",
                         label: "Serve this version…",
-                        href: servePath(patch, version.versionNumber)
+                        href: workspaceUrl(servePath(patch, version.versionNumber), proposalId)
                       }
                     ]
                   })
@@ -622,7 +665,8 @@ export const renderConfirmation = (
       | { readonly action: "retire" | "delete" | "restore" }
       | { readonly action: "reassign"; readonly members: readonly Users.User[] }
       | { readonly action: "rollback"; readonly versionNumber: number }
-    )
+    ),
+  proposalId?: string
 ): string => {
   const { card: patchCard, viewer, close } = input;
   const { patch } = patchCard;
@@ -631,12 +675,12 @@ export const renderConfirmation = (
   // something or change what people get, on the typed name for Delete, on the owner for Reassign.
   const refused = input.notice !== undefined;
   const cancel = (label = "Cancel") =>
-    linkButton(label, close, {
+    linkButton(label, workspaceUrl(close, proposalId), {
       kind: "quiet",
       autofocus: !refused && input.action !== "delete" && input.action !== "reassign"
     });
   const form = (fields: string) => ({
-    action: cardPath(patch, input.action),
+    action: workspaceUrl(cardPath(patch, input.action), proposalId),
     fields: `${hidden("expectedPatchId", patch.id)}${hidden("expectedOwnerUserId", patch.ownerUserId)}${fields}`
   });
   switch (input.action) {
@@ -647,7 +691,7 @@ export const renderConfirmation = (
       return dialog({
         id: "patch-retire",
         title: `Retire ${title}?`,
-        closeHref: close,
+        closeHref: workspaceUrl(close, proposalId),
         form: form(`${hidden("expectedState", "live")}${breaks ? hidden("ack", "1") : ""}`),
         body: `<p class="prose">Nobody can open it until you or an admin restores it. Its versions, tables and files are kept.</p>${dependantsLine(groups, hiddenCount)}${refusal(input.notice)}`,
         foot: `${cancel()}${button(`Retire ${title}`, { kind: "danger-solid" })}`
@@ -668,7 +712,7 @@ export const renderConfirmation = (
       return dialog({
         id: "patch-delete",
         title: `Delete ${title}`,
-        closeHref: close,
+        closeHref: workspaceUrl(close, proposalId),
         form: form(
           `${hidden("expectedState", "not-deleted")}${groups.length + hiddenCount > 0 ? hidden("ack", "1") : ""}`
         ),
@@ -695,7 +739,7 @@ export const renderConfirmation = (
       return dialog({
         id: "patch-restore",
         title: `Restore ${title}?`,
-        closeHref: close,
+        closeHref: workspaceUrl(close, proposalId),
         form: form(`${hidden("expectedState", patch.state)}${hidden("ack", "1")}`),
         body: `<p class="prose">It comes back at its address, but it errors when it reads these until their sources are restored too. A source that is gone can’t come back.</p>${rows(
           patchCard.offSources.map((source) =>
@@ -718,7 +762,7 @@ export const renderConfirmation = (
       return dialog({
         id: "patch-reassign",
         title: `Reassign ${title}`,
-        closeHref: close,
+        closeHref: workspaceUrl(close, proposalId),
         form: form(""),
         body: `<p class="prose">The new owner can publish to it, change it and take it down. Its versions keep who published them.</p>${field(
           {
@@ -748,7 +792,7 @@ export const renderConfirmation = (
       return dialog({
         id: "patch-serve",
         title: `Serve ${chosen} instead of ${current}?`,
-        closeHref: close,
+        closeHref: workspaceUrl(close, proposalId),
         form: form(
           `${hidden("expectedCurrentVersionId", patch.currentVersionId)}${hidden("versionNumber", input.versionNumber)}`
         ),

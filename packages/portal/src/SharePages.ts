@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 // Owns the Share dialog's forms, posted to `/patches/<name>/<act>`, and Remove… on a patch shared
 // with the viewer. Renders with `share.ts`; what other surfaces need is in `shared/`.
 import * as Effect from "effect/Effect";
@@ -57,14 +58,14 @@ const leave = Effect.fn("SharePages.leave")(function* (patchId: string, method: 
     return pageResponse(
       {
         title: `Remove ${patchTitle(shared, shared.company.name)}?`,
-        ...renderLeaveConfirmation(shared),
+        ...renderLeaveConfirmation(shared, viewer.workspace?.proposal?.id),
         app: { viewer, section: "home" }
       },
       session
     );
   yield* grants.revoke({ patchId, userId: viewer.user.id });
   return Receipt.set(
-    HttpServerResponse.redirect("/", {
+    HttpServerResponse.redirect(workspaceUrl("/", viewer.workspace?.proposal?.id), {
       status: 303,
       headers: { "cache-control": "private, no-store" }
     }),
@@ -120,8 +121,11 @@ export const layer = (pages: PagesBehind): Routes => {
      */
     const reopened = (receipt?: string, confirm = false) => {
       const response = HttpServerResponse.redirect(
-        pagePath(at) +
-          `${at.search ? "&" : "?"}share=${encodeURIComponent(name)}${confirm ? "&confirm=public" : ""}`,
+        workspaceUrl(
+          pagePath(at) +
+            `${at.search ? "&" : "?"}share=${encodeURIComponent(name)}${confirm ? "&confirm=public" : ""}`,
+          viewer.workspace?.proposal?.id
+        ),
         { status: 303, headers: { "cache-control": "private, no-store" } }
       );
       return receipt === undefined

@@ -25,6 +25,7 @@ const nodeOnly = [
   "packages/patchy/src/cli.test.ts",
   "packages/patchy/src/cliLifecycle.test.ts",
   "packages/patchy/src/cliLook.test.ts",
+  "packages/patchy/src/cliWorkspace.test.ts",
   "packages/patchy/src/cliPublish.test.ts",
   "packages/patchy/src/cliRepo.test.ts",
   "packages/patchy/src/cliRepoBuild.test.ts",

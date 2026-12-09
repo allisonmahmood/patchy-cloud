@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 /**
  * Requests and feedback from the dashboard: the shell's Tell Patchy panel sends here, and What you
  * sent at `/feedback` lists what the person and their agents sent, with Unlink and Withdraw… in
@@ -237,7 +238,7 @@ const sentPath = (id: string) => `/feedback/${encodeURIComponent(id)}/sent`;
  * request's own address. The panel's script finds each part by its `data-tell`, and a match's
  * controls and its receipt by `data-match`.
  */
-const sentRequest = (sent: SentRequestView) => {
+const sentRequest = (sent: SentRequestView, proposalId?: string) => {
   const link = sent.link ?? null;
   const shown =
     link === null || sent.similar.some((match) => match.id === link.id)
@@ -248,7 +249,7 @@ const sentRequest = (sent: SentRequestView) => {
     row({
       name: match.title,
       ...(match.note === undefined ? {} : { description: match.note }),
-      end: `${status[match.status]}<form method="post" action="${escapeAttribute(path(sent.id, "link"))}" data-tell="link" data-match="${index}"${link === null ? "" : " hidden"}><input type="hidden" name="to" value="${escapeAttribute(match.id)}">${button("Same need", { size: "sm", ariaLabel: `Same need as ${match.title}` })}</form><form method="post" action="${escapeAttribute(path(sent.id, "unlink"))}" data-tell="unlink" data-match="${index}"${ours(match) ? "" : " hidden"}><input type="hidden" name="from" value="sent">${button("Unlink", { kind: "quiet", size: "sm", ariaLabel: `Unlink from ${match.title}` })}</form>`
+      end: `${status[match.status]}<form method="post" action="${escapeAttribute(workspaceUrl(path(sent.id, "link"), proposalId))}" data-tell="link" data-match="${index}"${link === null ? "" : " hidden"}><input type="hidden" name="to" value="${escapeAttribute(match.id)}">${button("Same need", { size: "sm", ariaLabel: `Same need as ${match.title}` })}</form><form method="post" action="${escapeAttribute(workspaceUrl(path(sent.id, "unlink"), proposalId))}" data-tell="unlink" data-match="${index}"${ours(match) ? "" : " hidden"}><input type="hidden" name="from" value="sent">${button("Unlink", { kind: "quiet", size: "sm", ariaLabel: `Unlink from ${match.title}` })}</form>`
     })
   );
   const linked = shown
@@ -269,7 +270,8 @@ const sentRequest = (sent: SentRequestView) => {
  * feedback's receipt alone, then Done, which closes the panel.
  */
 export const renderSent = (
-  sent: ({ readonly kind: "request" } & SentRequestView) | { readonly kind: "feedback" }
+  sent: ({ readonly kind: "request" } & SentRequestView) | { readonly kind: "feedback" },
+  proposalId?: string
 ): string => {
   const done = button("Done", {
     kind: "primary",
@@ -281,7 +283,7 @@ export const renderSent = (
   });
   return sent.kind === "feedback"
     ? `${receipt("Feedback sent")}${done}`
-    : `${sentRequest(sent)}${done}`;
+    : `${sentRequest(sent, proposalId)}${done}`;
 };
 
 /**
@@ -289,13 +291,13 @@ export const renderSent = (
  * panel's answer for a person without its script, where Same need and Unlink post and come back.
  * Done and Close go to What you sent.
  */
-export const renderSentDialog = (sent: SentRequestView) =>
+export const renderSentDialog = (sent: SentRequestView, proposalId?: string) =>
   dialog({
     id: "sent",
     title: "Tell Patchy",
-    closeHref: "/feedback",
-    body: sentRequest(sent),
-    foot: linkButton("Done", "/feedback", { kind: "primary" })
+    closeHref: workspaceUrl("/feedback", proposalId),
+    body: sentRequest(sent, proposalId),
+    foot: linkButton("Done", workspaceUrl("/feedback", proposalId), { kind: "primary" })
   });
 
 /**
@@ -305,19 +307,25 @@ export const renderSentDialog = (sent: SentRequestView) =>
  * opens in place instead. A refused send from it draws it again with the field's error, never the
  * text.
  */
-export const renderNewDialog = (spec: { readonly kind: SubmissionKind; readonly error?: string }) =>
+export const renderNewDialog = (
+  spec: { readonly kind: SubmissionKind; readonly error?: string },
+  proposalId?: string
+) =>
   dialog({
     id: "tell-patchy-new",
     title: "Tell Patchy",
-    closeHref: "/feedback",
-    form: { action: "/feedback", fields: '<input type="hidden" name="from" value="new">' },
+    closeHref: workspaceUrl("/feedback", proposalId),
+    form: {
+      action: workspaceUrl("/feedback", proposalId),
+      fields: '<input type="hidden" name="from" value="new">'
+    },
     body: tellPatchyFields({
       id: "tell-patchy-new",
       kind: spec.kind,
       autofocus: true,
       ...(spec.error === undefined ? {} : { error: spec.error })
     }),
-    foot: `${linkButton("Cancel", "/feedback", { kind: "quiet" })}${button("Send", { kind: "primary" })}`
+    foot: `${linkButton("Cancel", workspaceUrl("/feedback", proposalId), { kind: "quiet" })}${button("Send", { kind: "primary" })}`
   });
 
 /** Who sent it and through what: "You · Dashboard", or the agent and "CLI" or "Patchy MCP". */
@@ -341,13 +349,16 @@ const labelOf = (sent: Sent, now: number) =>
  * What you sent: one page of the person's and their agents' submissions, newest first, in the
  * index template, with a refusal from a form sent without the panel's script above the table.
  */
-export const renderList = (input: {
-  readonly viewer: RequireSession.Viewer["Service"];
-  readonly page: Feedback.Page;
-  readonly now: number;
-  readonly first: boolean;
-  readonly refused?: Refusal | undefined;
-}) => {
+export const renderList = (
+  input: {
+    readonly viewer: RequireSession.Viewer["Service"];
+    readonly page: Feedback.Page;
+    readonly now: number;
+    readonly first: boolean;
+    readonly refused?: Refusal | undefined;
+  },
+  proposalId?: string
+) => {
   const refused = input.refused === undefined ? "" : refusal(refusalNotice(input.refused));
   if (input.page.submissions.length === 0 && input.first)
     return indexPage({
@@ -372,12 +383,17 @@ export const renderList = (input: {
               {
                 kind: "post" as const,
                 label: `Unlink from ${sent.link.title}`,
-                action: path(sent.id, "unlink")
+                action: workspaceUrl(path(sent.id, "unlink"), proposalId)
               },
               { kind: "rule" as const }
             ]
           : []),
-        { kind: "link" as const, label: "Withdraw…", href: path(sent.id, "withdraw"), danger: true }
+        {
+          kind: "link" as const,
+          label: "Withdraw…",
+          href: workspaceUrl(path(sent.id, "withdraw"), proposalId),
+          danger: true
+        }
       ]
     });
     return [
@@ -406,7 +422,10 @@ export const renderList = (input: {
       : {
           pagination: linkButton(
             "Older",
-            `/feedback?cursor=${encodeURIComponent(input.page.nextCursor)}`
+            workspaceUrl(
+              `/feedback?cursor=${encodeURIComponent(input.page.nextCursor)}`,
+              proposalId
+            )
           )
         })
   });
@@ -416,7 +435,7 @@ export const renderList = (input: {
  * Withdraw's dialog over What you sent: what goes, with what its sender sent alongside it, Cancel
  * first, then the act.
  */
-export const renderWithdraw = (sent: Sent, now: number) => {
+export const renderWithdraw = (sent: Sent, now: number, proposalId?: string) => {
   const what =
     sent.kind === "request"
       ? `“${sent.title}”`
@@ -425,10 +444,10 @@ export const renderWithdraw = (sent: Sent, now: number) => {
   return dialog({
     id: "withdraw",
     title: `Withdraw ${what}?`,
-    closeHref: "/feedback",
-    form: { action: path(sent.id, "withdraw") },
+    closeHref: workspaceUrl("/feedback", proposalId),
+    form: { action: workspaceUrl(path(sent.id, "withdraw"), proposalId) },
     body: `<p class="prose">Patchy deletes it and everything ${escapeHtml(by)} sent with it. You can’t undo this.</p>`,
-    foot: `${linkButton("Cancel", "/feedback", { kind: "quiet", autofocus: true })}${button(`Withdraw ${sent.kind}`, { kind: "danger-solid" })}`
+    foot: `${linkButton("Cancel", workspaceUrl("/feedback", proposalId), { kind: "quiet", autofocus: true })}${button(`Withdraw ${sent.kind}`, { kind: "danger-solid" })}`
   });
 };
 
@@ -694,7 +713,10 @@ const listPage = Effect.fn("FeedbackPages.listPage")(function* (
   return pageResponse(
     {
       title: shown.title ?? "What you sent",
-      ...renderList({ viewer, now: yield* Clock.currentTimeMillis, ...listed }),
+      ...renderList(
+        { viewer, now: yield* Clock.currentTimeMillis, ...listed },
+        viewer.workspace?.proposal?.id
+      ),
       status: shown.status ?? listed.refused?.status ?? 200,
       app: { viewer, section: "feedback", overlay: shown.overlay }
     },
@@ -711,14 +733,15 @@ const refuseSend = Effect.fn("FeedbackPages.refuseSend")(function* (
   kind: SubmissionKind,
   fromNew = false
 ) {
+  const proposalId = (yield* RequireSession.Viewer).workspace?.proposal?.id;
   const { panel } = yield* context;
   const error = `${refused.title}. ${refused.body}`;
-  if (panel) return panelAnswer(tellPatchyForm({ kind, error }), refused.status);
+  if (panel) return panelAnswer(tellPatchyForm({ kind, error, proposalId }), refused.status);
   // The composer's own address is drawn again with the field's error, as a refused dialog is.
   return fromNew
     ? yield* listPage({
         title: "Tell Patchy",
-        overlay: renderNewDialog({ kind, error }),
+        overlay: renderNewDialog({ kind, error }, proposalId),
         status: refused.status
       })
     : yield* listPage({ refused });
@@ -733,8 +756,8 @@ const refuse = Effect.fn("FeedbackPages.refuse")(function* (refused: Refusal) {
 });
 
 /** Without the panel's script, back to a sent request's own address, which shows what changed. */
-const backTo = (to: string) =>
-  HttpServerResponse.redirect(to, {
+const backTo = (to: string, proposalId?: string) =>
+  HttpServerResponse.redirect(workspaceUrl(to, proposalId), {
     status: 303,
     headers: { "cache-control": "private, no-store" }
   });
@@ -744,7 +767,7 @@ const done = Effect.fn("FeedbackPages.done")(function* (receiptText: string, htm
   const { viewer, session, panel } = yield* context;
   if (panel) return panelAnswer(html);
   return Receipt.set(
-    HttpServerResponse.redirect("/feedback", {
+    HttpServerResponse.redirect(workspaceUrl("/feedback", viewer.workspace?.proposal?.id), {
       status: 303,
       headers: { "cache-control": "private, no-store" }
     }),
@@ -753,7 +776,7 @@ const done = Effect.fn("FeedbackPages.done")(function* (receiptText: string, htm
 });
 
 const send = Effect.gen(function* () {
-  const { person } = yield* context;
+  const { person, viewer } = yield* context;
   const fields = yield* form;
   const { kind, text, from } = yield* decodeSend(fields);
   const fromNew = from === "new";
@@ -771,13 +794,16 @@ const send = Effect.gen(function* () {
             panel
               ? Effect.succeed(
                   panelAnswer(
-                    renderSent({ kind, id: filed.id, title: request.title, similar: filed.similar })
+                    renderSent(
+                      { kind, id: filed.id, title: request.title, similar: filed.similar },
+                      viewer.workspace?.proposal?.id
+                    )
                   )
                 )
-              : Effect.succeed(backTo(sentPath(filed.id)))
+              : Effect.succeed(backTo(sentPath(filed.id), viewer.workspace?.proposal?.id))
         )
       : Effect.flatMap(feedback.sendFeedback({ sender, text }), () =>
-          done("Feedback sent", renderSent({ kind }))
+          done("Feedback sent", renderSent({ kind }, viewer.workspace?.proposal?.id))
         );
   return yield* sent.pipe(
     Effect.catchTags({
@@ -795,11 +821,12 @@ const send = Effect.gen(function* () {
 
 const link = Effect.fn("FeedbackPages.link")(
   function* (id: string) {
+    const proposalId = (yield* RequireSession.Viewer).workspace?.proposal?.id;
     const { person, panel } = yield* context;
     const { to } = yield* decodeLink(yield* form);
     yield* (yield* Feedback.Feedback).link({ sender: { ...person, surface: "dashboard" }, id, to });
     // Same need is pressed only beside a sent request's matches, whose address shows it linked.
-    return panel ? panelAnswer("") : backTo(sentPath(id));
+    return panel ? panelAnswer("") : backTo(sentPath(id), proposalId);
   },
   Effect.catchTags({
     SubmissionNotFound: () => refuse(withdrawn),
@@ -813,12 +840,13 @@ const link = Effect.fn("FeedbackPages.link")(
 
 const unlink = Effect.fn("FeedbackPages.unlink")(
   function* (id: string) {
+    const proposalId = (yield* RequireSession.Viewer).workspace?.proposal?.id;
     const { person, panel } = yield* context;
     const { from } = yield* decodeUnlink(yield* form);
     const feedback = yield* Feedback.Feedback;
     const sent = yield* feedback.get({ person, id });
     yield* feedback.unlink({ person, id });
-    if (!panel && from === "sent") return backTo(sentPath(id));
+    if (!panel && from === "sent") return backTo(sentPath(id), proposalId);
     return yield* done(
       sent.kind === "request" && sent.link !== null
         ? `Unlinked from ${sent.link.title}`
@@ -834,11 +862,12 @@ const unlink = Effect.fn("FeedbackPages.unlink")(
 
 /** The composer at its own address, Request picked unless `kind` names feedback. */
 const newPage = Effect.gen(function* () {
+  const proposalId = (yield* RequireSession.Viewer).workspace?.proposal?.id;
   const { request, session } = yield* context;
   const kind = new URL(request.url, session.publicBaseUrl).searchParams.get("kind");
   return yield* listPage({
     title: "Tell Patchy",
-    overlay: renderNewDialog({ kind: kind === "feedback" ? "feedback" : "request" })
+    overlay: renderNewDialog({ kind: kind === "feedback" ? "feedback" : "request" }, proposalId)
   });
 });
 
@@ -849,6 +878,7 @@ const newPage = Effect.gen(function* () {
  */
 const sentPage = Effect.fn("FeedbackPages.sentPage")(
   function* (id: string) {
+    const proposalId = (yield* RequireSession.Viewer).workspace?.proposal?.id;
     const { person } = yield* context;
     const feedback = yield* Feedback.Feedback;
     const sent = yield* feedback.get({ person, id });
@@ -856,7 +886,7 @@ const sentPage = Effect.fn("FeedbackPages.sentPage")(
     const similar = yield* feedback.similarTo({ person, id });
     return yield* listPage({
       title: `Sent ${sent.title}`,
-      overlay: renderSentDialog({ id, title: sent.title, similar, link: sent.link })
+      overlay: renderSentDialog({ id, title: sent.title, similar, link: sent.link }, proposalId)
     });
   },
   Effect.catchTags({ SubmissionNotFound: () => refuse(notYours) })
@@ -865,6 +895,7 @@ const sentPage = Effect.fn("FeedbackPages.sentPage")(
 /** GET draws What you sent with the Withdraw dialog over it; POST withdraws and lands back on it. */
 const withdraw = Effect.fn("FeedbackPages.withdraw")(
   function* (id: string, method: "GET" | "POST") {
+    const proposalId = (yield* RequireSession.Viewer).workspace?.proposal?.id;
     const { person } = yield* context;
     const feedback = yield* Feedback.Feedback;
     const sent = yield* feedback.get({ person, id });
@@ -875,7 +906,7 @@ const withdraw = Effect.fn("FeedbackPages.withdraw")(
     const now = yield* Clock.currentTimeMillis;
     return yield* listPage({
       title: `Withdraw ${labelOf(sent, now)}`,
-      overlay: renderWithdraw(sent, now)
+      overlay: renderWithdraw(sent, now, proposalId)
     });
   },
   Effect.catchTags({ SubmissionNotFound: () => refuse(withdrawn) })

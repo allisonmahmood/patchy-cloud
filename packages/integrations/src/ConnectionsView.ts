@@ -1,3 +1,4 @@
+import { workspaceUrl, workspaceFields } from "@patchy/core";
 import { decodeRecent } from "@patchy/api";
 import {
   ago,
@@ -214,8 +215,9 @@ const filterPath = (filters: Filters) => {
  */
 const ask = (
   label: string,
-  look: { readonly kind?: "quiet"; readonly size?: "sm"; readonly ariaLabel?: string } = {}
-) => linkButton(label, tellPatchyHref("request"), look);
+  look: { readonly kind?: "quiet"; readonly size?: "sm"; readonly ariaLabel?: string } = {},
+  proposalId?: string
+) => linkButton(label, workspaceUrl(tellPatchyHref("request"), proposalId), look);
 
 const name = (connection: { readonly integration: Integration; readonly handle: string }) =>
   `${connection.integration.key}/${connection.handle}`;
@@ -239,7 +241,7 @@ const code = (text: string) => `<code>${escapeHtml(text)}</code>`;
  * receipt; a refusal is a notice, with its code and where to go instead. A refusal about a field
  * reads under that field instead.
  */
-export const feedback = (value: Notice | undefined) => {
+export const feedback = (value: Notice | undefined, proposalId?: string) => {
   if (value === undefined || value.field !== undefined) return "";
   if (value.status === undefined) return receipt(value.message);
   return noticeBox({
@@ -248,7 +250,11 @@ export const feedback = (value: Notice | undefined) => {
     body: `${value.title === undefined ? "" : `<p>${escapeHtml(value.message)}</p>`}${value.code === undefined ? "" : `<p>${code(value.code)}</p>`}`,
     ...(value.next === undefined
       ? {}
-      : { action: linkButton(value.next.label, value.next.href, { size: "sm" }) })
+      : {
+          action: linkButton(value.next.label, workspaceUrl(value.next.href, proposalId), {
+            size: "sm"
+          })
+        })
   });
 };
 
@@ -310,18 +316,38 @@ const line = (row: Row) =>
   [row.description || row.source, row.tag].filter((part) => part !== undefined).join(" · ");
 
 /** What an admin does to one connection from its row: test it, replace its key, pause or resume it. */
-const rowMenu = (row: Row, rotate: string) =>
+const rowMenu = (row: Row, rotate: string, proposalId?: string) =>
   menu({
     id: idFor("connection", row.id),
     label: name(row),
     items: [
-      { kind: "post", label: "Test", action: connectionPath(row.id, "test") },
-      { kind: "link", label: `${rotate}…`, href: connectionPath(row.id, "rotate") },
-      { kind: "link", label: "Settings", href: connectionPath(row.id, "settings") },
+      {
+        kind: "post",
+        label: "Test",
+        action: workspaceUrl(connectionPath(row.id, "test"), proposalId)
+      },
+      {
+        kind: "link",
+        label: `${rotate}…`,
+        href: workspaceUrl(connectionPath(row.id, "rotate"), proposalId)
+      },
+      {
+        kind: "link",
+        label: "Settings",
+        href: workspaceUrl(connectionPath(row.id, "settings"), proposalId)
+      },
       { kind: "rule" },
       row.status === "connected"
-        ? { kind: "link", label: "Pause…", href: connectionPath(row.id, "disconnect") }
-        : { kind: "post", label: "Resume", action: connectionPath(row.id, "reconnect") }
+        ? {
+            kind: "link",
+            label: "Pause…",
+            href: workspaceUrl(connectionPath(row.id, "disconnect"), proposalId)
+          }
+        : {
+            kind: "post",
+            label: "Resume",
+            action: workspaceUrl(connectionPath(row.id, "reconnect"), proposalId)
+          }
     ]
   });
 
@@ -332,7 +358,8 @@ const connectionsTable = (
     readonly lastCalls: LastCalls | undefined;
     readonly rotate: (integration: string) => string;
     readonly now: number;
-  }
+  },
+  proposalId?: string
 ) =>
   table({
     label: "Connections",
@@ -346,14 +373,18 @@ const connectionsTable = (
     rows: shown.map((item) => {
       const href = item.elsewhere === undefined ? connectionPath(item.id) : item.elsewhere;
       return [
-        `<div class="cell-name">${productMark(item.integration.mark)}<div class="row-main">${href === null ? `<span class="strong">${escapeHtml(name(item))}</span>` : `<a class="row-link" href="${escapeAttribute(href)}">${escapeHtml(name(item))}</a>`}<span class="row-desc">${escapeHtml(line(item))}</span></div></div>`,
+        `<div class="cell-name">${productMark(item.integration.mark)}<div class="row-main">${href === null ? `<span class="strong">${escapeHtml(name(item))}</span>` : `<a class="row-link" href="${escapeAttribute(workspaceUrl(href, proposalId))}">${escapeHtml(name(item))}</a>`}<span class="row-desc">${escapeHtml(line(item))}</span></div></div>`,
         status(item),
         usedByCell(item),
         ...(input.lastCalls === undefined
           ? []
           : [lastCallCell(input.lastCalls, item.id, input.now)]),
         ...(input.admin
-          ? [item.elsewhere === undefined ? rowMenu(item, input.rotate(item.integration.key)) : ""]
+          ? [
+              item.elsewhere === undefined
+                ? rowMenu(item, input.rotate(item.integration.key), proposalId)
+                : ""
+            ]
           : [])
       ];
     })
@@ -367,7 +398,8 @@ const connectionsTable = (
 export const catalogue = (
   offers: ReadonlyArray<Offer>,
   rows_: ReadonlyArray<Pick<Row, "integration">>,
-  admin: boolean
+  admin: boolean,
+  proposalId?: string
 ) =>
   rows(
     [
@@ -380,8 +412,8 @@ export const catalogue = (
           description: count === 0 ? offer.line : `${offer.line} · ${count} connected`,
           ...(admin
             ? {
-                href,
-                end: linkButton("Connect", href, {
+                href: workspaceUrl(href, proposalId),
+                end: linkButton("Connect", workspaceUrl(href, proposalId), {
                   size: "sm",
                   ariaLabel: `Connect ${offer.integration.label}`
                 })
@@ -393,7 +425,11 @@ export const catalogue = (
         lead: productMark("+", { dashed: true }),
         name: "Something else",
         description: "Tell us what you'd connect",
-        end: ask("Ask", { kind: "quiet", size: "sm", ariaLabel: "Ask for an integration" })
+        end: ask(
+          "Ask",
+          { kind: "quiet", size: "sm", ariaLabel: "Ask for an integration" },
+          proposalId
+        )
       })
     ],
     true
@@ -417,7 +453,12 @@ const matches = (row: Row, filters: Filters) =>
  * are; the integrations its connections come from, each a link; and search. All are URLs, and each
  * keeps the others.
  */
-const toolbar = (rows_: ReadonlyArray<Row>, filters: Filters, admin: boolean) => {
+const toolbar = (
+  rows_: ReadonlyArray<Row>,
+  filters: Filters,
+  admin: boolean,
+  proposalId?: string
+) => {
   const attention = rows_.filter(needsAttention).length;
   const paused = rows_.filter(isPaused).length;
   const views: ReadonlyArray<readonly [View, string, number]> = [
@@ -437,7 +478,7 @@ const toolbar = (rows_: ReadonlyArray<Row>, filters: Filters, admin: boolean) =>
     current: views.find(([key]) => key === filters.view)?.[1] ?? "All",
     items: views.map(([view, text, count]) => ({
       label: text,
-      href: filterPath({ ...filters, view }),
+      href: workspaceUrl(filterPath({ ...filters, view }), proposalId),
       count
     }))
   })}${
@@ -447,10 +488,13 @@ const toolbar = (rows_: ReadonlyArray<Row>, filters: Filters, admin: boolean) =>
           label: "Integration",
           current: chosen?.label ?? "Every integration",
           items: [
-            { label: "Every integration", href: filterPath({ ...filters, source: undefined }) },
+            {
+              label: "Every integration",
+              href: workspaceUrl(filterPath({ ...filters, source: undefined }), proposalId)
+            },
             ...sources.map((integration) => ({
               label: integration.label,
-              href: filterPath({ ...filters, source: integration.key }),
+              href: workspaceUrl(filterPath({ ...filters, source: integration.key }), proposalId),
               count: rows_.filter((row) => row.integration.key === integration.key).length
             }))
           ]
@@ -462,8 +506,11 @@ const toolbar = (rows_: ReadonlyArray<Row>, filters: Filters, admin: boolean) =>
     placeholder: "Name or description",
     label: "Search connections",
     keep: {
-      ...(filters.view === "all" ? {} : { view: filters.view }),
-      ...(filters.source === undefined ? {} : { source: filters.source })
+      ...{
+        ...(filters.view === "all" ? {} : { view: filters.view }),
+        ...(filters.source === undefined ? {} : { source: filters.source })
+      },
+      ...(proposalId === undefined ? {} : { "workspace-preview": proposalId })
     },
     className: "grow"
   })}`;
@@ -474,27 +521,30 @@ const toolbar = (rows_: ReadonlyArray<Row>, filters: Filters, admin: boolean) =>
  * nothing connected, the catalogue in its place. Its controls appear once it outgrows a screen;
  * filters in a link still apply below that, so a saved view keeps its meaning.
  */
-export const renderIndex = (input: {
-  readonly admin: boolean;
-  /** Active admins' names, for the line that tells members whom to ask. */
-  readonly admins: ReadonlyArray<string>;
-  readonly rows: ReadonlyArray<Row>;
-  /** Admins only; members never read the call log. */
-  readonly lastCalls?: LastCalls;
-  readonly offers: ReadonlyArray<Offer>;
-  /** The word for replacing an integration's credentials, by its key: "Replace key". */
-  readonly rotate: (integration: string) => string;
-  readonly filters: Filters;
-  readonly now: number;
-  readonly notice?: Notice;
-}): Template => {
+export const renderIndex = (
+  input: {
+    readonly admin: boolean;
+    /** Active admins' names, for the line that tells members whom to ask. */
+    readonly admins: ReadonlyArray<string>;
+    readonly rows: ReadonlyArray<Row>;
+    /** Admins only; members never read the call log. */
+    readonly lastCalls?: LastCalls;
+    readonly offers: ReadonlyArray<Offer>;
+    /** The word for replacing an integration's credentials, by its key: "Replace key". */
+    readonly rotate: (integration: string) => string;
+    readonly filters: Filters;
+    readonly now: number;
+    readonly notice?: Notice;
+  },
+  proposalId?: string
+): Template => {
   const { admin, rows: given } = input;
   const all = [...given].sort((a, b) => name(a).localeCompare(name(b)));
   if (all.length === 0)
     return indexPage({
       title: "Integrations",
       meta: [escapeHtml(admin ? "Nothing is connected yet" : onlyAdmins(input.admins))],
-      content: `${feedback(input.notice)}<div class="page-flow">${catalogue(input.offers, all, admin)}</div>`
+      content: `${feedback(input.notice, proposalId)}<div class="page-flow">${catalogue(input.offers, all, admin, proposalId)}</div>`
     });
   // A member's link to Unused shows everything rather than a view they cannot choose.
   const filters =
@@ -503,7 +553,7 @@ export const renderIndex = (input: {
       : input.filters;
   const shown = all.filter((row) => matches(row, filters));
   const filtered = filters.q !== "" || filters.source !== undefined || filters.view !== "all";
-  const count = `<p class="meta">${escapeHtml(`Showing ${shown.length} of ${all.length}.`)} <a href="${indexPath}">Clear filters</a></p>`;
+  const count = `<p class="meta">${escapeHtml(`Showing ${shown.length} of ${all.length}.`)} <a href="${escapeAttribute(workspaceUrl(indexPath, proposalId))}">Clear filters</a></p>`;
   return indexPage({
     title: "Integrations",
     meta: [
@@ -511,35 +561,47 @@ export const renderIndex = (input: {
       ...(admin ? [] : [escapeHtml(onlyAdmins(input.admins))])
     ],
     actions: admin
-      ? linkButton("Connect an integration", cataloguePath, { kind: "primary", icon: "plus" })
-      : ask("Ask for an integration"),
-    ...(all.length >= CONTROLS_AT ? { toolbar: toolbar(all, filters, admin) } : {}),
-    content: `${feedback(input.notice)}${
+      ? linkButton("Connect an integration", workspaceUrl(cataloguePath, proposalId), {
+          kind: "primary",
+          icon: "plus"
+        })
+      : ask("Ask for an integration", undefined, proposalId),
+    ...(all.length >= CONTROLS_AT ? { toolbar: toolbar(all, filters, admin, proposalId) } : {}),
+    content: `${feedback(input.notice, proposalId)}${
       shown.length === 0
         ? `<div class="box">${emptyState({ title: "No connections match these filters" })}</div>${count}`
-        : `${connectionsTable(shown, {
-            admin,
-            lastCalls: admin ? input.lastCalls : undefined,
-            rotate: input.rotate,
-            now: input.now
-          })}${filtered ? count : ""}`
+        : `${connectionsTable(
+            shown,
+            {
+              admin,
+              lastCalls: admin ? input.lastCalls : undefined,
+              rotate: input.rotate,
+              now: input.now
+            },
+            proposalId
+          )}${filtered ? count : ""}`
     }`
   });
 };
 
 /** `/settings/integrations/connect`: every integration Patchy offers, behind Connect an integration. */
-export const renderCatalogue = (input: {
-  readonly admin: boolean;
-  readonly admins: ReadonlyArray<string>;
-  readonly rows: ReadonlyArray<Row>;
-  readonly offers: ReadonlyArray<Offer>;
-}): Template =>
+export const renderCatalogue = (
+  input: {
+    readonly admin: boolean;
+    readonly admins: ReadonlyArray<string>;
+    readonly rows: ReadonlyArray<Row>;
+    readonly offers: ReadonlyArray<Offer>;
+  },
+  proposalId?: string
+): Template =>
   settingsPage({
-    parent: { label: "Integrations", href: indexPath },
+    parent: { label: "Integrations", href: workspaceUrl(indexPath, proposalId) },
     title: "Connect an integration",
     ...(input.admin ? {} : { meta: [escapeHtml(onlyAdmins(input.admins))] }),
     // The catalogue's one width, here and on an empty Integrations page.
-    cards: [`<div class="page-flow">${catalogue(input.offers, input.rows, input.admin)}</div>`]
+    cards: [
+      `<div class="page-flow">${catalogue(input.offers, input.rows, input.admin, proposalId)}</div>`
+    ]
   });
 
 // ---------- one connection ----------
@@ -783,13 +845,13 @@ export const callsTable = (
   })}<p class="meta">${escapeHtml(`${latest}, newest first. Only admins see this. ${logged}`)}</p>`;
 };
 
-const patchLink = (patch: string) =>
-  `<a href="/patches/${encodeURIComponent(patch)}">${escapeHtml(patch)}</a>`;
+const patchLink = (patch: string, proposalId?: string) =>
+  `<a href="${escapeAttribute(workspaceUrl(`/patches/${encodeURIComponent(patch)}`, proposalId))}">${escapeHtml(patch)}</a>`;
 /** The first five live patches, then the rest behind a disclosure. */
-const usedByFact = (usage: Usage) => {
+const usedByFact = (usage: Usage, proposalId?: string) => {
   if (usage.usedBy.length === 0) return unusedNow(usage);
-  const first = usage.usedBy.slice(0, 5).map(patchLink);
-  const rest = usage.usedBy.slice(5).map(patchLink);
+  const first = usage.usedBy.slice(0, 5).map((patch) => patchLink(patch, proposalId));
+  const rest = usage.usedBy.slice(5).map((patch) => patchLink(patch, proposalId));
   return rest.length === 0
     ? listed(first)
     : `${first.join(", ")}<details><summary>${escapeHtml(`and ${rest.length} more`)}</summary>${listed(rest)}</details>`;
@@ -810,11 +872,16 @@ export const declaredBy = (usage: Usage) => {
     : `Stored versions of ${listed(stored)} still declare it, so it can be disconnected only once none does. Pause it instead.`;
 };
 
-export const postForm = (path: string, label: string, look: Parameters<typeof button>[1] = {}) =>
-  `<form method="post" action="${escapeAttribute(path)}">${button(label, look)}</form>`;
+export const postForm = (
+  path: string,
+  label: string,
+  look: Parameters<typeof button>[1] = {},
+  proposalId?: string
+) =>
+  `<form method="post" action="${escapeAttribute(workspaceUrl(path, proposalId))}">${button(label, look)}</form>`;
 
 /** The fixes a reason offers, under its words, for admins: under them, so a phone keeps the words wide. */
-const fixButtons = (fixes: ReadonlyArray<Fix>) =>
+const fixButtons = (fixes: ReadonlyArray<Fix>, proposalId?: string) =>
   `<div class="actions">${fixes
     .map((fix) => {
       const look = {
@@ -822,8 +889,8 @@ const fixButtons = (fixes: ReadonlyArray<Fix>) =>
         ...(fix.primary === true ? { kind: "primary" as const } : {})
       };
       return fix.post === true
-        ? postForm(fix.href, fix.label, look)
-        : linkButton(fix.label, fix.href, look);
+        ? postForm(fix.href, fix.label, look, proposalId)
+        : linkButton(fix.label, workspaceUrl(fix.href, proposalId), look);
     })
     .join("")}</div>`;
 
@@ -831,23 +898,28 @@ const fixButtons = (fixes: ReadonlyArray<Fix>) =>
  * The one notice a connection's page holds: a refusal from the last action, else why it needs an
  * admin with its fixes, else that it's paused with Resume; a completed action is a receipt.
  */
-const connectionNotice = (connection: Connection, admin: boolean, notice: Notice | undefined) => {
+const connectionNotice = (
+  connection: Connection,
+  admin: boolean,
+  notice: Notice | undefined,
+  proposalId?: string
+) => {
   // A refusal takes the notice's place; a completed action's receipt is no notice, so what still
   // holds, such as an old key the action couldn't revoke, keeps saying so beside it.
   if (notice !== undefined && notice.field === undefined && notice.status !== undefined)
-    return feedback(notice);
+    return feedback(notice, proposalId);
   const done = notice !== undefined && notice.status === undefined ? receipt(notice.message) : "";
-  return `${done}${standing(connection, admin)}`;
+  return `${done}${standing(connection, admin, proposalId)}`;
 };
 
 /** Why the connection needs an admin with its fixes, else that it's paused with Resume. */
-const standing = (connection: Connection, admin: boolean) => {
+const standing = (connection: Connection, admin: boolean, proposalId?: string) => {
   const reason = connection.attention;
   if (reason !== undefined)
     return noticeBox({
       tone: reason.tone,
       title: reason.title,
-      body: `<p>${escapeHtml(reason.text)}</p>${admin && reason.fixes !== undefined && reason.fixes.length > 0 ? fixButtons(reason.fixes) : ""}`
+      body: `<p>${escapeHtml(reason.text)}</p>${admin && reason.fixes !== undefined && reason.fixes.length > 0 ? fixButtons(reason.fixes, proposalId) : ""}`
     });
   if (connection.status === "disconnected")
     return noticeBox({
@@ -856,10 +928,15 @@ const standing = (connection: Connection, admin: boolean) => {
       body: `<p>${escapeHtml(`Patches that use it can't read it until ${admin ? "you resume" : "an admin resumes"} it. Nothing is lost.`)}</p>`,
       ...(admin
         ? {
-            action: postForm(connectionPath(connection.id, "reconnect"), "Resume", {
-              size: "sm",
-              kind: "primary"
-            })
+            action: postForm(
+              connectionPath(connection.id, "reconnect"),
+              "Resume",
+              {
+                size: "sm",
+                kind: "primary"
+              },
+              proposalId
+            )
           }
         : {})
     });
@@ -867,33 +944,52 @@ const standing = (connection: Connection, admin: boolean) => {
 };
 
 /** What an admin does from a connection's header: Test, then the rest behind ⋯. */
-const headerActions = (connection: Connection, actions: Actions) => {
+const headerActions = (connection: Connection, actions: Actions, proposalId?: string) => {
   const path = (action: string) => connectionPath(connection.id, action);
   const connected = connection.status === "connected";
   const items: ReadonlyArray<MenuItem> = [
     ...(connected
-      ? [{ kind: "post" as const, label: actions.refresh, action: path("refresh") }]
+      ? [
+          {
+            kind: "post" as const,
+            label: actions.refresh,
+            action: workspaceUrl(path("refresh"), proposalId)
+          }
+        ]
       : []),
-    { kind: "link", label: `${actions.rotate}…`, href: path("rotate") },
+    { kind: "link", label: `${actions.rotate}…`, href: workspaceUrl(path("rotate"), proposalId) },
     ...(actions.retarget === undefined
       ? []
-      : [{ kind: "link" as const, label: `${actions.retarget}…`, href: path("retarget") }]),
+      : [
+          {
+            kind: "link" as const,
+            label: `${actions.retarget}…`,
+            href: workspaceUrl(path("retarget"), proposalId)
+          }
+        ]),
     ...(actions.access === undefined
       ? []
-      : [{ kind: "link" as const, label: `${actions.access}…`, href: path("access") }]),
+      : [
+          {
+            kind: "link" as const,
+            label: `${actions.access}…`,
+            href: workspaceUrl(path("access"), proposalId)
+          }
+        ]),
     { kind: "copy", label: "Copy name", text: name(connection) },
     { kind: "rule" },
     connected
-      ? { kind: "link", label: "Pause…", href: path("disconnect") }
-      : { kind: "post", label: "Resume", action: path("reconnect") }
+      ? { kind: "link", label: "Pause…", href: workspaceUrl(path("disconnect"), proposalId) }
+      : { kind: "post", label: "Resume", action: workspaceUrl(path("reconnect"), proposalId) }
   ];
-  return `${postForm(path("test"), "Test")}${menu({ id: idFor("connection", connection.id), label: name(connection), items })}`;
+  return `${postForm(path("test"), "Test", undefined, proposalId)}${menu({ id: idFor("connection", connection.id), label: name(connection), items })}`;
 };
 
 const overview = (
   connection: Connection,
   reads: Reads | null,
-  input: { readonly admin: boolean; readonly admins: ReadonlyArray<string>; readonly now: number }
+  input: { readonly admin: boolean; readonly admins: ReadonlyArray<string>; readonly now: number },
+  proposalId?: string
 ) => {
   const description = `<p class="prose">${escapeHtml(connection.description || "No description.")}</p>`;
   const found =
@@ -939,7 +1035,7 @@ const overview = (
     title: "About",
     body: `${facts([
       ...connection.facts.map(([label, value]) => [label, escapeHtml(value)] as const),
-      ["Used by", usedByFact(connection)],
+      ["Used by", usedByFact(connection, proposalId)],
       ["Who can build", escapeHtml(connection.builders)],
       ["Guests", connection.blockGuests ? "Blocked" : "Allowed"],
       ["Added by", escapeHtml(connection.addedBy)]
@@ -979,7 +1075,8 @@ const readsGroup = (group: ReadsGroup) =>
 /** The description, as Settings edits it, keeping what a refused save typed. */
 const descriptionCard = (
   connection: Connection,
-  form: { readonly description?: string; readonly notice?: Notice; readonly focus?: boolean }
+  form: { readonly description?: string; readonly notice?: Notice; readonly focus?: boolean },
+  proposalId?: string
 ) => {
   const error = Fields.errorAt("description", form.notice);
   return card({
@@ -997,14 +1094,15 @@ const descriptionCard = (
         })
     }),
     foot: `<span class="meta">One line, up to 500 characters</span>${button("Save", { kind: "primary", size: "sm" })}`,
-    form: { action: connectionPath(connection.id, "description") }
+    form: { action: workspaceUrl(connectionPath(connection.id, "description"), proposalId) }
   });
 };
 
 const settings = (
   connection: Connection,
   actions: Actions,
-  form: { readonly description?: string; readonly notice?: Notice; readonly focus?: boolean }
+  form: { readonly description?: string; readonly notice?: Notice; readonly focus?: boolean },
+  proposalId?: string
 ) => {
   const path = (action: string) => connectionPath(connection.id, action);
   const connected = connection.status === "connected";
@@ -1013,7 +1111,9 @@ const settings = (
       settingRow({
         title: connection.credential.label,
         description: connection.credential.detail,
-        control: linkButton(`${actions.rotate}…`, path("rotate"), { size: "sm" })
+        control: linkButton(`${actions.rotate}…`, workspaceUrl(path("rotate"), proposalId), {
+          size: "sm"
+        })
       }),
       ...(actions.retarget === undefined || connection.target === undefined
         ? []
@@ -1021,7 +1121,11 @@ const settings = (
             settingRow({
               title: connection.target.label,
               description: connection.target.value,
-              control: linkButton(`${actions.retarget}…`, path("retarget"), { size: "sm" })
+              control: linkButton(
+                `${actions.retarget}…`,
+                workspaceUrl(path("retarget"), proposalId),
+                { size: "sm" }
+              )
             })
           ]),
       ...(actions.access === undefined || connection.access === undefined
@@ -1030,13 +1134,15 @@ const settings = (
             settingRow({
               title: "Patches may",
               description: connection.access,
-              control: linkButton(`${actions.access}…`, path("access"), { size: "sm" })
+              control: linkButton(`${actions.access}…`, workspaceUrl(path("access"), proposalId), {
+                size: "sm"
+              })
             })
           ]),
       settingRow({
         title: "Who can build with it",
         description: connection.builders,
-        control: linkButton("Change…", path("audience"), { size: "sm" })
+        control: linkButton("Change…", workspaceUrl(path("audience"), proposalId), { size: "sm" })
       }),
       settingRow({
         title: "Guests",
@@ -1044,7 +1150,10 @@ const settings = (
           ? "Patches that use it turn their guests away."
           : "Guests of patches that use it read it too.",
         control: switchForm({
-          action: path(connection.blockGuests ? "allow-guests" : "block-guests"),
+          action: workspaceUrl(
+            path(connection.blockGuests ? "allow-guests" : "block-guests"),
+            proposalId
+          ),
           label: "Guests can use it",
           checked: !connection.blockGuests
         })
@@ -1059,12 +1168,14 @@ const settings = (
         ? settingRow({
             title: "Pause",
             description: "Patches can't read it until you resume it. Nothing is lost.",
-            control: linkButton("Pause…", path("disconnect"), { size: "sm" })
+            control: linkButton("Pause…", workspaceUrl(path("disconnect"), proposalId), {
+              size: "sm"
+            })
           })
         : settingRow({
             title: "Resume",
             description: "Patchy tests what it stored first, then patches can read it again.",
-            control: postForm(path("reconnect"), "Resume", { size: "sm" })
+            control: postForm(path("reconnect"), "Resume", { size: "sm" }, proposalId)
           }),
       settingRow({
         title: "Disconnect",
@@ -1073,11 +1184,14 @@ const settings = (
           : "Patchy forgets its credentials and frees its name. What patches were published against is kept.",
         control: connection.declared
           ? ""
-          : linkButton("Disconnect…", path("delete"), { size: "sm", kind: "danger" })
+          : linkButton("Disconnect…", workspaceUrl(path("delete"), proposalId), {
+              size: "sm",
+              kind: "danger"
+            })
       })
     ]
   });
-  return `<div class="page-settings">${descriptionCard(connection, form)}${access}<div class="card-gap">${danger}</div></div>`;
+  return `<div class="page-settings">${descriptionCard(connection, form, proposalId)}${access}<div class="card-gap">${danger}</div></div>`;
 };
 
 /**
@@ -1086,28 +1200,31 @@ const settings = (
  * Calls (admins) lists the latest calls; Settings (admins) holds the description, credentials,
  * guests and, last, pausing and disconnecting.
  */
-export const renderConnection = (input: {
-  readonly connection: Connection;
-  readonly tab: Tab;
-  readonly reads: Reads | null;
-  readonly actions: Actions;
-  /** Admins only; members never read the call log. */
-  readonly calls?: {
-    readonly list: ReadonlyArray<RuntimeLog.Call> | "unavailable";
-    readonly names: CallNames;
-    /** What the integration's calls keep and never keep, in its own words. */
-    readonly logged: string;
-  };
-  readonly admin: boolean;
-  /** Active admins' names, for the line that tells members whom to ask. */
-  readonly admins: ReadonlyArray<string>;
-  readonly now: number;
-  readonly notice?: Notice;
-  /** A description a refused save typed, kept for Settings. */
-  readonly description?: string;
-  /** Settings opens with the description in focus, as Edit description's old address asks. */
-  readonly focusDescription?: boolean;
-}): Template => {
+export const renderConnection = (
+  input: {
+    readonly connection: Connection;
+    readonly tab: Tab;
+    readonly reads: Reads | null;
+    readonly actions: Actions;
+    /** Admins only; members never read the call log. */
+    readonly calls?: {
+      readonly list: ReadonlyArray<RuntimeLog.Call> | "unavailable";
+      readonly names: CallNames;
+      /** What the integration's calls keep and never keep, in its own words. */
+      readonly logged: string;
+    };
+    readonly admin: boolean;
+    /** Active admins' names, for the line that tells members whom to ask. */
+    readonly admins: ReadonlyArray<string>;
+    readonly now: number;
+    readonly notice?: Notice;
+    /** A description a refused save typed, kept for Settings. */
+    readonly description?: string;
+    /** Settings opens with the description in focus, as Edit description's old address asks. */
+    readonly focusDescription?: boolean;
+  },
+  proposalId?: string
+): Template => {
   const { connection, admin } = input;
   // A member reads Overview only; Calls and Settings refuse them before here.
   const tab = admin ? input.tab : "overview";
@@ -1119,7 +1236,7 @@ export const renderConnection = (input: {
         current: tab === "overview" ? "Overview" : tab === "calls" ? "Calls" : "Settings",
         items: (["overview", "calls", "settings"] as const).map((item) => ({
           label: item === "overview" ? "Overview" : item === "calls" ? "Calls" : "Settings",
-          href: tabPath(connection.id, item)
+          href: workspaceUrl(tabPath(connection.id, item), proposalId)
         }))
       })
     : "";
@@ -1128,15 +1245,20 @@ export const renderConnection = (input: {
       ? { main: callsTable(input.calls.list, input.calls.names, input.calls.logged) }
       : tab === "settings"
         ? {
-            main: settings(connection, input.actions, {
-              ...(input.description === undefined ? {} : { description: input.description }),
-              ...(input.notice === undefined ? {} : { notice: input.notice }),
-              ...(input.focusDescription === undefined ? {} : { focus: input.focusDescription })
-            })
+            main: settings(
+              connection,
+              input.actions,
+              {
+                ...(input.description === undefined ? {} : { description: input.description }),
+                ...(input.notice === undefined ? {} : { notice: input.notice }),
+                ...(input.focusDescription === undefined ? {} : { focus: input.focusDescription })
+              },
+              proposalId
+            )
           }
-        : overview(connection, input.reads, input);
+        : overview(connection, input.reads, input, proposalId);
   return detailPage({
-    parent: { label: "Integrations", href: indexPath },
+    parent: { label: "Integrations", href: workspaceUrl(indexPath, proposalId) },
     mark: productMark(connection.integration.mark, { large: true }),
     title: name(connection),
     meta: [
@@ -1146,9 +1268,9 @@ export const renderConnection = (input: {
       escapeHtml(tested),
       escapeHtml(`added by ${connection.addedBy}`)
     ],
-    ...(admin ? { actions: headerActions(connection, input.actions) } : {}),
+    ...(admin ? { actions: headerActions(connection, input.actions, proposalId) } : {}),
     // The page's one notice or receipt sits under its header, above the tabs.
-    tabs: `${connectionNotice(connection, admin, input.notice)}${navigation}`,
+    tabs: `${connectionNotice(connection, admin, input.notice, proposalId)}${navigation}`,
     main: `${content.main}<script defer src="${copyScriptPath}"></script>`,
     ...("aside" in content ? { aside: content.aside } : {})
   });
@@ -1195,12 +1317,17 @@ export const audienceFields = (input: {
   }`;
 
 /** The live patches a narrower audience cuts off, as the warning its save asks past. */
-export const cutOffWarning = (patches: ReadonlyArray<string>) =>
+export const cutOffWarning = (patches: ReadonlyArray<string>, proposalId?: string) =>
   noticeBox({
     tone: "warning",
     title: "These patches stop reaching it on their next call",
     body: rows(
-      patches.map((patch) => row({ name: patch, href: `/patches/${encodeURIComponent(patch)}` })),
+      patches.map((patch) =>
+        row({
+          name: patch,
+          href: workspaceUrl(`/patches/${encodeURIComponent(patch)}`, proposalId)
+        })
+      ),
       true
     )
   });
@@ -1216,33 +1343,36 @@ export type Confirmation =
  * and fields. A replacement that would lose access draws Replace key's second look, Replace
  * anyway, from its refusal.
  */
-export const renderDialog = (input: {
-  readonly connection: Connection;
-  readonly action: Exclude<Confirmation, "description">;
-  readonly actions: Actions;
-  readonly form?: {
-    readonly title: string;
-    readonly consequence?: string;
-    readonly fields: string;
-    /** The submit button's label, where testing first isn't what it does. */
-    readonly submit?: string;
-    /** Trusted HTML: a warning the form must be submitted again past, in a refusal's place. */
-    readonly warning?: string;
-    /** Trusted HTML after the form: forms of their own its buttons may join, as `dialog` says. */
-    readonly outside?: string;
-  };
-  /** The integration's own words for what pausing or disconnecting does, where they differ. */
-  readonly consequences?: Partial<Record<"delete" | "disconnect", string>>;
-  /** Where to remove what Disconnect leaves in the other system, such as a GitHub App's installation. */
-  readonly removal?: { readonly href: string; readonly label: string };
-  /**
-   * Replace anyway, in Replace key's place: what the new credentials can't read and the patches
-   * that may rely on it, with the sealed confirmation that submits them again. `credential` is
-   * what the integration calls them: "key", "token".
-   */
-  readonly loss?: { readonly refused: ConnectionLosesReach; readonly credential: string };
-  readonly notice?: Notice;
-}): string => {
+export const renderDialog = (
+  input: {
+    readonly connection: Connection;
+    readonly action: Exclude<Confirmation, "description">;
+    readonly actions: Actions;
+    readonly form?: {
+      readonly title: string;
+      readonly consequence?: string;
+      readonly fields: string;
+      /** The submit button's label, where testing first isn't what it does. */
+      readonly submit?: string;
+      /** Trusted HTML: a warning the form must be submitted again past, in a refusal's place. */
+      readonly warning?: string;
+      /** Trusted HTML after the form: forms of their own its buttons may join, as `dialog` says. */
+      readonly outside?: string;
+    };
+    /** The integration's own words for what pausing or disconnecting does, where they differ. */
+    readonly consequences?: Partial<Record<"delete" | "disconnect", string>>;
+    /** Where to remove what Disconnect leaves in the other system, such as a GitHub App's installation. */
+    readonly removal?: { readonly href: string; readonly label: string };
+    /**
+     * Replace anyway, in Replace key's place: what the new credentials can't read and the patches
+     * that may rely on it, with the sealed confirmation that submits them again. `credential` is
+     * what the integration calls them: "key", "token".
+     */
+    readonly loss?: { readonly refused: ConnectionLosesReach; readonly credential: string };
+    readonly notice?: Notice;
+  },
+  proposalId?: string
+): string => {
   const { connection, action } = input;
   const label = name(connection);
   const back = connectionPath(connection.id, "settings");
@@ -1251,9 +1381,12 @@ export const renderDialog = (input: {
   const refusal =
     input.notice === undefined || input.notice.field !== undefined
       ? ""
-      : `<div tabindex="-1" autofocus>${feedback(input.notice)}</div>`;
+      : `<div tabindex="-1" autofocus>${feedback(input.notice, proposalId)}</div>`;
   const cancel = (autofocus: boolean) =>
-    linkButton("Cancel", back, { kind: "quiet", autofocus: autofocus && refusal === "" });
+    linkButton("Cancel", workspaceUrl(back, proposalId), {
+      kind: "quiet",
+      autofocus: autofocus && refusal === ""
+    });
   const credentials = (submit: string) => ({
     title: input.form?.title ?? label,
     body: `${input.form?.consequence === undefined ? "" : `<p class="prose">${escapeHtml(input.form.consequence)}</p>`}${input.form?.fields ?? ""}${input.form?.warning ?? refusal}`,
@@ -1263,7 +1396,12 @@ export const renderDialog = (input: {
     names.length === 0
       ? `<p class="meta">No live patch declares it now.</p>`
       : `<p>${lead}</p>${rows(
-          names.map((patch) => row({ name: patch, href: `/patches/${encodeURIComponent(patch)}` })),
+          names.map((patch) =>
+            row({
+              name: patch,
+              href: workspaceUrl(`/patches/${encodeURIComponent(patch)}`, proposalId)
+            })
+          ),
           true
         )}`;
   const affected = patches("These patches lose access on their next call:", connection.usedBy);
@@ -1298,16 +1436,17 @@ export const renderDialog = (input: {
                 body: `<p class="prose">${escapeHtml(
                   input.consequences?.delete ??
                     "No stored patch version declares it. Patchy forgets its credentials and frees the name; the metadata patches were published against is kept. This can't be undone."
-                )}</p>${input.removal === undefined ? "" : `<p class="meta"><a href="${escapeAttribute(input.removal.href)}">${escapeHtml(input.removal.label)}</a></p>`}${refusal}`,
+                )}</p>${input.removal === undefined ? "" : `<p class="meta"><a href="${escapeAttribute(workspaceUrl(input.removal.href, proposalId))}">${escapeHtml(input.removal.label)}</a></p>`}${refusal}`,
                 foot: `${cancel(true)}${button(`Disconnect ${label}`, { kind: "danger-solid" })}`
               };
   return dialog({
     id: "connection-dialog",
     title: page.title,
-    closeHref: back,
+    closeHref: workspaceUrl(back, proposalId),
     size: "lg",
     form: {
-      action: connectionPath(connection.id, action),
+      action: workspaceUrl(connectionPath(connection.id, action), proposalId),
+      fields: workspaceFields(proposalId),
       ...(input.form?.outside === undefined ? {} : { outside: input.form.outside })
     },
     body: page.body,

@@ -1,0 +1,370 @@
+import type { BrowserContext, Page } from "@playwright/test";
+import type {
+  WorkspaceContext,
+  WorkspaceDesign,
+  WorkspaceProposal
+} from "../../packages/api/src/workspace.js";
+import { test, expect, prepare } from "./fixtures.js";
+import type { Instance } from "./instance.js";
+import { standardDesign as standard, workspaceDesigns as designs } from "../workspace-designs.js";
+
+const machineHeaders = {
+  authorization: "Bearer patchy-dev-token",
+  "content-type": "application/json"
+};
+const owner = { user: "usr_dev", company: "cmp_dev" };
+const preview = (page: Page, id: string) =>
+  expect.poll(() => new URL(page.url()).searchParams.get("workspace-preview")).toBe(id);
+
+async function context(instance: Instance, proposal?: string): Promise<WorkspaceContext> {
+  const response = await fetch(
+    `${instance.origin}/api/workspace/context${proposal ? `?proposal=${encodeURIComponent(proposal)}` : ""}`,
+    { headers: machineHeaders }
+  );
+  expect(response.status, await response.clone().text()).toBe(200);
+  return response.json();
+}
+
+async function propose(
+  instance: Instance,
+  design: WorkspaceDesign,
+  baseRevision = 0,
+  requestId = crypto.randomUUID()
+): Promise<{ proposal: WorkspaceProposal; reviewUrl: string }> {
+  const response = await fetch(`${instance.origin}/api/workspace/proposals`, {
+    method: "POST",
+    headers: machineHeaders,
+    body: JSON.stringify({ requestId, baseRevision, design })
+  });
+  expect(response.status, await response.clone().text()).toBe(200);
+  const result = await response.json();
+  expect(new URL(result.reviewUrl).origin).toBe(instance.origin);
+  return result;
+}
+
+async function post(
+  browser: BrowserContext,
+  instance: Instance,
+  path: string,
+  form: Record<string, string> = owner
+) {
+  return browser.request.post(`${instance.origin}${path}`, {
+    headers: { origin: instance.origin },
+    form,
+    maxRedirects: 0
+  });
+}
+
+test("agent revisions preserve immutable snapshots and preview navigation; Discard keeps real actions", async ({
+  page,
+  instance
+}) => {
+  await instance.publish(
+    "company",
+    "<!doctype html><title>Desk guide</title><h1>Desk guide</h1>",
+    undefined,
+    {
+      tier: 1,
+      tables: {},
+      files: {}
+    }
+  );
+  const initial = await context(instance);
+  expect(initial.saved).toEqual({ revision: 0, design: null });
+  expect(initial.interface.destinations.map((entry) => entry.id)).toContain("patches");
+  const requestId = crypto.randomUUID();
+  const first = await propose(instance, designs[1]!, 0, requestId);
+  expect((await propose(instance, designs[1]!, 0, requestId)).proposal).toEqual(first.proposal);
+  await page.goto(first.reviewUrl);
+  await preview(page, first.proposal.id);
+  await expect(page.locator(".app")).toHaveAttribute("data-navigation", "right");
+  await page.getByRole("link", { name: "Request revision", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/workspace\\?proposal=${first.proposal.id}$`));
+  await expect(page.locator('code[aria-label="Workspace request"]')).toContainText(
+    new RegExp(`workspace context --proposal ${first.proposal.id} --json`)
+  );
+  const revised = { ...designs[1]!, navigation: "top" as const };
+  const second = await propose(instance, revised);
+  expect(second.proposal.id).not.toBe(first.proposal.id);
+  expect((await context(instance, first.proposal.id)).proposal?.design).toEqual(designs[1]);
+  expect((await context(instance, second.proposal.id)).proposal?.design).toEqual(revised);
+  await page.goto(second.reviewUrl);
+  await page.getByRole("link", { name: "All patches", exact: true }).click();
+  await preview(page, second.proposal.id);
+  const search = page.getByRole("searchbox", { name: "Search patches" });
+  await search.fill("Desk guide");
+  await search.press("Enter");
+  await preview(page, second.proposal.id);
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("Desk guide");
+  await page.getByRole("button", { name: "Actions for Desk guide" }).click();
+  await page.getByRole("button", { name: "Pin patch, Desk guide", exact: true }).click();
+  await preview(page, second.proposal.id);
+  await expect(page.locator(".app-pins").getByRole("link", { name: "Desk guide" })).toBeVisible();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await page.locator("#workspace-settings").getByRole("link", { name: "Agent access" }).click();
+  await preview(page, second.proposal.id);
+  await page.locator(".app-account").click();
+  await expect(page.getByRole("switch", { name: "Single-key shortcuts" })).toBeVisible();
+  await page
+    .locator("#account-menu")
+    .getByRole("link", { name: "Your agents", exact: true })
+    .click();
+  await preview(page, second.proposal.id);
+  await page.goto(
+    `${instance.origin}/patches?q=Desk+guide&workspace-preview=${second.proposal.id}`
+  );
+  await page.getByRole("button", { name: "Actions for Desk guide" }).last().click();
+  await page.getByRole("link", { name: "Share…, Desk guide", exact: true }).click();
+  await preview(page, second.proposal.id);
+  await page.getByRole("textbox", { name: "Invite a guest" }).fill("dev@patchy.local");
+  await page.getByRole("button", { name: "Invite", exact: true }).click();
+  await preview(page, second.proposal.id);
+  await expect(page.getByRole("textbox", { name: "Invite a guest" })).toHaveValue(
+    "dev@patchy.local"
+  );
+  await expect(page.getByRole("dialog")).toContainText("already at");
+  await page.getByRole("dialog").getByRole("link", { name: "Close", exact: true }).last().click();
+  await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("Desk guide");
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(page).not.toHaveURL(/workspace-preview=/);
+  await expect(page.locator(".app")).toHaveAttribute("data-navigation", "left");
+  await expect(page.locator(".app-pins").getByRole("link", { name: "Desk guide" })).toBeVisible();
+  expect((await context(instance, second.proposal.id)).proposal?.status).toBe("discarded");
+  expect((await context(instance)).saved).toEqual(initial.saved);
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await expect(page.locator(".app")).toHaveAttribute("data-navigation", "left");
+});
+
+test("Apply persists the exact proposal across fresh browser contexts and stays personal", async ({
+  page,
+  browser,
+  instance
+}) => {
+  const selected = await propose(instance, designs[1]!);
+  await page.goto(selected.reviewUrl);
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await expect(page).not.toHaveURL(/workspace-preview=/);
+  expect((await context(instance)).saved).toEqual({ revision: 1, design: designs[1] });
+  expect((await context(instance, selected.proposal.id)).proposal).toEqual({
+    ...selected.proposal,
+    status: "applied",
+    appliedRevision: 1
+  });
+  await page.goBack();
+  await expect(page.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await expect(page.locator(".app")).toHaveAttribute("data-navigation", "right");
+  const anotherDevice = await browser.newContext();
+  try {
+    await prepare(anotherDevice, instance);
+    await anotherDevice.addInitScript((design) => {
+      localStorage.setItem('patchy:workspace:1:["cmp_dev","usr_dev"]', JSON.stringify(design));
+    }, designs[2]);
+    const other = await anotherDevice.newPage();
+    await other.goto(`${instance.origin}/patches`);
+    await expect(other.locator(".app")).toHaveAttribute("data-navigation", "right");
+    await expect(other.locator('.app-workspace-search [role="search"]')).toHaveCount(1);
+    await instance.session(anotherDevice, "colleague");
+    await other.reload();
+    await expect(other.locator(".app")).toHaveAttribute("data-navigation", "left");
+    expect((await other.goto(selected.reviewUrl))?.status()).toBe(404);
+    await instance.session(anotherDevice, "guest");
+    expect((await other.goto(selected.reviewUrl))?.status()).toBe(404);
+    await instance.session(anotherDevice, "owner");
+    await other.goto(`${instance.origin}/settings/people`);
+    await expect(other.locator(".app")).toHaveAttribute("data-navigation", "right");
+    await other.goto(selected.reviewUrl);
+    await expect(other.getByRole("heading", { name: "Preview closed" })).toBeVisible();
+    await expect(other.locator("body")).toContainText("was applied");
+  } finally {
+    await anotherDevice.close();
+  }
+});
+
+test("competing approval, stale restore, changed accounts and bearer-only requests cannot overwrite a newer save", async ({
+  page,
+  context: browserContext,
+  instance
+}) => {
+  await page.goto(`${instance.origin}/workspace/restore`);
+  await expect(page.locator('input[name="revision"]')).toHaveValue("0");
+  const first = await propose(instance, designs[1]!);
+  const second = await propose(instance, designs[2]!);
+  const results = await Promise.all(
+    [first, second].map((entry) =>
+      post(browserContext, instance, `/workspace/proposals/${entry.proposal.id}/apply`)
+    )
+  );
+  expect(results.map((result) => result.status()).sort()).toEqual([303, 409]);
+  const winner = results[0]!.status() === 303 ? first : second;
+  const loser = winner === first ? second : first;
+  const saved = (await context(instance)).saved;
+  expect(saved).toEqual({ revision: 1, design: winner.proposal.design });
+  await page.getByRole("button", { name: "Restore standard", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Your saved workspace changed" })).toBeVisible();
+  expect((await context(instance)).saved).toEqual(saved);
+  await page.goto(loser.reviewUrl);
+  await expect(page.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("complementary", { name: "Workspace preview" })).toContainText(
+    "saved workspace changed"
+  );
+  await instance.session(browserContext, "colleague");
+  const switched = await post(
+    browserContext,
+    instance,
+    `/workspace/proposals/${loser.proposal.id}/discard`
+  );
+  expect(switched.status()).toBe(409);
+  expect(await switched.text()).toContain("Signed in as someone else");
+  const foreign = await post(
+    browserContext,
+    instance,
+    `/workspace/proposals/${loser.proposal.id}/apply`,
+    {
+      user: "usr_colleague",
+      company: "cmp_dev"
+    }
+  );
+  expect(foreign.status()).toBe(404);
+  const bearer = await fetch(`${instance.origin}/workspace/proposals/${loser.proposal.id}/apply`, {
+    method: "POST",
+    headers: { ...machineHeaders, origin: instance.origin },
+    body: new URLSearchParams(owner),
+    redirect: "manual"
+  });
+  expect(bearer.status).not.toBe(200);
+  expect(bearer.status).not.toBe(303);
+  await instance.session(browserContext, "owner");
+  const crossSite = await browserContext.request.post(`${instance.origin}/workspace/restore`, {
+    headers: { origin: "https://other.example" },
+    form: { ...owner, revision: "1" },
+    maxRedirects: 0
+  });
+  expect(crossSite.status()).toBe(403);
+  expect((await context(instance)).saved).toEqual(saved);
+  await page.goto(`${instance.origin}/workspace/restore`);
+  await page.getByRole("button", { name: "Restore standard", exact: true }).click();
+  expect((await context(instance)).saved).toEqual({ revision: 2, design: null });
+  expect(
+    (
+      await post(browserContext, instance, `/workspace/proposals/${winner.proposal.id}/apply`)
+    ).status()
+  ).toBe(303);
+  expect(
+    (
+      await post(browserContext, instance, `/workspace/proposals/${loser.proposal.id}/apply`)
+    ).status()
+  ).toBe(409);
+  expect((await context(instance)).saved).toEqual({ revision: 2, design: null });
+});
+
+test("incompatible stored designs preserve repair context and independent Restore standard", async ({
+  page,
+  context: browserContext,
+  instance
+}) => {
+  const selected = await propose(instance, designs[1]!);
+  const closed = await propose(instance, designs[2]!);
+  expect(
+    (
+      await post(browserContext, instance, `/workspace/proposals/${closed.proposal.id}/discard`)
+    ).status()
+  ).toBe(303);
+  const unreadable = { version: 999, future: { keep: "original bytes" } };
+  await instance.platform.query(
+    "UPDATE workspace_designs SET revision = 7, design = $1::jsonb WHERE company_id = 'cmp_dev' AND user_id = 'usr_dev'",
+    [JSON.stringify(unreadable)]
+  );
+  await page.goto(`${instance.origin}/patches`);
+  await expect(page.locator(".app")).toHaveAttribute("data-navigation", "left");
+  await expect(page.getByRole("complementary", { name: "Workspace recovery" })).toContainText(
+    "could not be read"
+  );
+  expect((await context(instance)).saved).toEqual({ revision: 7, design: unreadable });
+  await page.goto(`${instance.origin}/patches?workspace-preview=${closed.proposal.id}`);
+  await expect(page.locator(".app")).toHaveAttribute("data-navigation", "left");
+  await expect(page.getByRole("complementary", { name: "Workspace recovery" })).toContainText(
+    "could not be read"
+  );
+  expect((await context(instance)).saved).toEqual({ revision: 7, design: unreadable });
+  await page.getByRole("link", { name: "Repair or restore your workspace" }).click();
+  await expect(page.locator("body")).toContainText("revision 7");
+  const repaired = await propose(instance, { ...designs[1]!, search: "navigation" }, 7);
+  await page.goto(repaired.reviewUrl);
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  expect((await context(instance)).saved).toEqual({
+    revision: 8,
+    design: repaired.proposal.design
+  });
+  await instance.platform.query("UPDATE workspace_proposals SET design = $1::jsonb WHERE id = $2", [
+    JSON.stringify(unreadable),
+    selected.proposal.id
+  ]);
+  await page.goto(selected.reviewUrl);
+  await expect(page.getByRole("complementary", { name: "Workspace recovery" })).toContainText(
+    "incompatible"
+  );
+  await expect(page.getByRole("button", { name: "Apply", exact: true })).toHaveCount(0);
+  await page.goto(`${instance.origin}/workspace/restore`);
+  await page.getByRole("button", { name: "Restore standard", exact: true }).click();
+  expect((await context(instance)).saved).toEqual({ revision: 9, design: null });
+  await expect(page.locator(".app")).toHaveAttribute("data-navigation", "left");
+});
+
+test("phone keyboard and no-JavaScript forms retain preview context and approval controls", async ({
+  browser,
+  instance
+}) => {
+  const selected = await propose(instance, {
+    ...standard,
+    navigation: "top",
+    search: "main",
+    settings: "header"
+  });
+  const phone = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    javaScriptEnabled: false
+  });
+  try {
+    await prepare(phone, instance);
+    const page = await phone.newPage();
+    await page.goto(selected.reviewUrl);
+    await preview(page, selected.proposal.id);
+    await expect(page.getByRole("button", { name: "Apply", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Menu", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("link", { name: "All patches", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/patches\?/);
+    await preview(page, selected.proposal.id);
+    await expect(page.locator(".app")).toHaveAttribute("data-navigation", "top");
+    const search = page.getByRole("searchbox", { name: "Search patches" });
+    await search.fill("no script query");
+    await search.press("Enter");
+    await preview(page, selected.proposal.id);
+    await expect.poll(() => new URL(page.url()).searchParams.get("q")).toBe("no script query");
+    await expect(search).toHaveValue("no script query");
+    await page.getByRole("button", { name: "Settings", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await page.locator("#workspace-settings").getByRole("link", { name: "People" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/settings\/people\?/);
+    await preview(page, selected.proposal.id);
+    await page.getByRole("button", { name: "Apply", exact: true }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page).not.toHaveURL(/workspace-preview=/);
+    expect((await context(instance)).saved).toEqual({
+      revision: 1,
+      design: selected.proposal.design
+    });
+    await page.goto(`${instance.origin}/workspace/restore`);
+    await page.getByRole("button", { name: "Restore standard", exact: true }).click();
+    expect((await context(instance)).saved).toEqual({ revision: 2, design: null });
+  } finally {
+    await phone.close();
+  }
+});

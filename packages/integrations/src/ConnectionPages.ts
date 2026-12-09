@@ -13,12 +13,19 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import { pageResponse, RequireSession, Session, signOutForm } from "@patchy/auth";
-import { Cryptography, escapeHtml, indexPage, linkButton, notice } from "@patchy/core";
+import {
+  workspaceUrl,
+  Cryptography,
+  escapeHtml,
+  indexPage,
+  linkButton,
+  notice
+} from "@patchy/core";
 import type { RuntimeLog } from "@patchy/runtime";
 import type { SqlError } from "effect/sql/SqlError";
 import * as ConnectionPage from "./ConnectionPage.js";
 import * as ConnectionsView from "./ConnectionsView.js";
-import type * as GithubFlows from "./github/Flows.js";
+import * as GithubFlows from "./github/Flows.js";
 import * as GithubPage from "./github/Page.js";
 import type * as GithubSource from "./github/Source.js";
 import type * as ModelsAdmission from "./models/Admission.js";
@@ -49,7 +56,11 @@ const unavailable = (
           tone: "danger",
           title: failure.title,
           body: `<p><code>${escapeHtml(failure.code)}</code></p>`,
-          action: linkButton("All integrations", ConnectionsView.indexPath, { size: "sm" })
+          action: linkButton(
+            "All integrations",
+            workspaceUrl(ConnectionsView.indexPath, viewer.workspace?.proposal?.id),
+            { size: "sm" }
+          )
         })
       }),
       status: failure.status,
@@ -80,10 +91,13 @@ const serve = <R>(
     return yield* page(viewer, yield* HttpRouter.params, query).pipe(
       Effect.map((content) =>
         content.redirect
-          ? HttpServerResponse.redirect(content.redirect, {
-              status: 303,
-              headers: { "cache-control": "private, no-store" }
-            })
+          ? HttpServerResponse.redirect(
+              workspaceUrl(content.redirect, viewer.workspace?.proposal?.id),
+              {
+                status: 303,
+                headers: { "cache-control": "private, no-store" }
+              }
+            )
           : pageResponse(
               {
                 title: content.title,
@@ -158,6 +172,43 @@ const errors = <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, 
             )
           )
       })
+    );
+  });
+
+/** Resume only the preview recorded by this viewer's live GitHub flow, reauthorizing it through Auth. */
+const githubReturn = <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
+  Effect.gen(function* () {
+    const viewer = yield* RequireSession.Viewer;
+    const session = yield* Session.Session;
+    const flow = yield* (yield* GithubFlows.Flows)
+      .current({
+        companyId: viewer.company.id,
+        userId: viewer.user.id
+      })
+      .pipe(
+        Effect.catchTags({
+          GithubStorageFailed: () =>
+            Effect.succeed(
+              unavailable(viewer, session, {
+                title: "The GitHub sign-in is unavailable. Try again.",
+                code: "github_flow_unavailable",
+                status: 503
+              })
+            )
+        })
+      );
+    if (HttpServerResponse.isHttpServerResponse(flow)) return flow;
+    const proposalId = flow._tag === "Some" ? flow.value.workspacePreviewId : undefined;
+    if (proposalId === undefined) return yield* app;
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const presentation = yield* (yield* RequireSession.Workspace)(
+      viewer,
+      workspaceUrl(request.url, proposalId)
+    );
+    if (presentation === undefined) return yield* app;
+    if (HttpServerResponse.isHttpServerResponse(presentation)) return presentation;
+    return yield* app.pipe(
+      Effect.provideService(RequireSession.Viewer, { ...viewer, workspace: presentation })
     );
   });
 
@@ -238,14 +289,18 @@ export const layer: Layer.Layer<
       GithubPage.callbackPath,
       errors(
         RequireSession.withViewer(
-          serve((viewer, _, query) => ConnectionPage.githubCallback(viewer, query))
+          githubReturn(serve((viewer, _, query) => ConnectionPage.githubCallback(viewer, query)))
         )
       )
     );
     yield* router.add(
       "GET",
       GithubPage.setupPath,
-      errors(RequireSession.withViewer(serve((viewer) => ConnectionPage.githubSetup(viewer))))
+      errors(
+        RequireSession.withViewer(
+          githubReturn(serve((viewer) => ConnectionPage.githubSetup(viewer)))
+        )
+      )
     );
     yield* get(indexPath, () => ({ kind: "index" }));
     yield* get(cataloguePath, () => ({ kind: "catalogue" }));

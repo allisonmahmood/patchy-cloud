@@ -1,5 +1,11 @@
 /** Composition uses the maintained shell modules and the same anatomy at every placement. */
 export const workspace = `
+  .workspace-review { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: var(--surface); border-bottom: 1px solid var(--ink); }
+  .workspace-review p { margin: 0; }
+  .workspace-review-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .workspace-review-actions form { margin: 0; }
+  .workspace-recovery { display: block; padding: var(--space-1) var(--space-4); text-align: right; background: var(--surface); border-bottom: 1px solid var(--border); font: var(--text-meta); }
+
   .app-nav [data-workspace-module="settings"] { display: grid; gap: 2px; }
   .app-subnav[hidden] { display: none; }
   .app-workspace-header { display: flex; justify-content: flex-end; }

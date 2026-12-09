@@ -1,3 +1,4 @@
+import { workspaceUrl } from "@patchy/core";
 import {
   ago,
   badge,
@@ -168,35 +169,59 @@ const weekWords = (week: ConnectionStore.RoleWeek) => ({
  * reached in them says so, and counts that couldn't be read say that instead, still opening the
  * calls, which are read apart from them.
  */
-const weekCell = (records: Records, role: ConnectionStore.ModelsConnection) => {
+const weekCell = (
+  records: Records,
+  role: ConnectionStore.ModelsConnection,
+  proposalId?: string
+) => {
   const href = escapeAttribute(callsPath(role.id));
-  if (records.week === "unavailable") return `<a href="${href}">Couldn't be read</a>`;
+  if (records.week === "unavailable")
+    return `<a href="${escapeAttribute(workspaceUrl(href, proposalId))}">Couldn't be read</a>`;
   const week = records.week.get(role.id);
-  if (week === undefined) return `<a href="${href}">No calls in 7 days</a>`;
+  if (week === undefined)
+    return `<a href="${escapeAttribute(workspaceUrl(href, proposalId))}">No calls in 7 days</a>`;
   const words = weekWords(week);
-  return `<div class="row-main"><a href="${href}">${escapeHtml(words.calls)}</a><span class="row-desc">${escapeHtml(words.tokens)}</span></div>`;
+  return `<div class="row-main"><a href="${escapeAttribute(workspaceUrl(href, proposalId))}">${escapeHtml(words.calls)}</a><span class="row-desc">${escapeHtml(words.tokens)}</span></div>`;
 };
 
-const roleMenu = (role: ConnectionStore.ModelsConnection) =>
+const roleMenu = (role: ConnectionStore.ModelsConnection, proposalId?: string) =>
   menu({
     id: idFor("role-menu", role.id),
     label: roleName(role),
     items: [
-      { kind: "link", label: "Edit…", href: dialogPath(role.id, "edit") },
-      { kind: "link", label: "Test call…", href: dialogPath(role.id, "test") },
-      { kind: "link", label: "Calls", href: callsPath(role.id) },
+      { kind: "link", label: "Edit…", href: workspaceUrl(dialogPath(role.id, "edit"), proposalId) },
+      {
+        kind: "link",
+        label: "Test call…",
+        href: workspaceUrl(dialogPath(role.id, "test"), proposalId)
+      },
+      { kind: "link", label: "Calls", href: workspaceUrl(callsPath(role.id), proposalId) },
       role.status === "connected"
-        ? { kind: "link", label: "Pause…", href: dialogPath(role.id, "disconnect") }
-        : { kind: "post", label: "Resume", action: recordPath(role.id, "reconnect") },
+        ? {
+            kind: "link",
+            label: "Pause…",
+            href: workspaceUrl(dialogPath(role.id, "disconnect"), proposalId)
+          }
+        : {
+            kind: "post",
+            label: "Resume",
+            action: workspaceUrl(recordPath(role.id, "reconnect"), proposalId)
+          },
       { kind: "rule" },
-      { kind: "link", label: "Delete…", href: dialogPath(role.id, "delete"), danger: true }
+      {
+        kind: "link",
+        label: "Delete…",
+        href: workspaceUrl(dialogPath(role.id, "delete"), proposalId),
+        danger: true
+      }
     ]
   });
 
 const rolesTable = (
   records: Records,
   roles: ReadonlyArray<ConnectionStore.ModelsConnection>,
-  label: string
+  label: string,
+  proposalId?: string
 ) =>
   roles.length === 0
     ? `<div class="box">${emptyState({ title: "No roles yet" })}</div>`
@@ -215,9 +240,9 @@ const rolesTable = (
           `<div class="cell-name" id="${idFor("role", role.id)}"><div class="row-main"><span class="strong">${escapeHtml(roleName(role))}</span>${role.description === "" ? "" : `<span class="row-desc">${escapeHtml(role.description)}</span>`}</div></div>`,
           escapeHtml(ProviderPage.kindLabel(role.role.kind)),
           code(role.role.model),
-          weekCell(records, role),
+          weekCell(records, role, proposalId),
           roleStatus(role),
-          roleMenu(role)
+          roleMenu(role, proposalId)
         ])
       });
 
@@ -256,19 +281,28 @@ const checked = (
  * One provider: a row with its mark, its type, its state and its key's last check, Add role or
  * Resume and its menu, then its roles.
  */
-const providerSection = (records: Records, provider: ConnectionStore.ModelProvider) => {
+const providerSection = (
+  records: Records,
+  provider: ConnectionStore.ModelProvider,
+  proposalId?: string
+) => {
   const name = providerName(provider);
   const connected = provider.status === "connected";
   const actions = `${
     connected
-      ? linkButton("Add role", dialogPath(provider.id, "add-role"), {
+      ? linkButton("Add role", workspaceUrl(dialogPath(provider.id, "add-role"), proposalId), {
           size: "sm",
           ariaLabel: `Add a role on ${name}`
         })
-      : View.postForm(recordPath(provider.id, "reconnect"), "Resume", {
-          size: "sm",
-          pendingLabel: "Checking key…"
-        })
+      : View.postForm(
+          recordPath(provider.id, "reconnect"),
+          "Resume",
+          {
+            size: "sm",
+            pendingLabel: "Checking key…"
+          },
+          proposalId
+        )
   }${menu({
     id: idFor("provider-menu", provider.id),
     label: name,
@@ -276,10 +310,14 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
       {
         kind: "post",
         label: "Check key",
-        action: recordPath(provider.id, "check"),
+        action: workspaceUrl(recordPath(provider.id, "check"), proposalId),
         pendingLabel: "Checking key…"
       },
-      { kind: "link", label: "Replace key…", href: dialogPath(provider.id, "rotate") },
+      {
+        kind: "link",
+        label: "Replace key…",
+        href: workspaceUrl(dialogPath(provider.id, "rotate"), proposalId)
+      },
       // A key is bound to its address, so moving it is its own change, for the one provider an
       // admin typed an address for.
       ...(provider.integration === "openai-compatible"
@@ -287,15 +325,26 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
             {
               kind: "link" as const,
               label: "Change address…",
-              href: dialogPath(provider.id, "readdress")
+              href: workspaceUrl(dialogPath(provider.id, "readdress"), proposalId)
             }
           ]
         : []),
       ...(connected
-        ? [{ kind: "link" as const, label: "Pause…", href: dialogPath(provider.id, "disconnect") }]
+        ? [
+            {
+              kind: "link" as const,
+              label: "Pause…",
+              href: workspaceUrl(dialogPath(provider.id, "disconnect"), proposalId)
+            }
+          ]
         : []),
       { kind: "rule" },
-      { kind: "link", label: "Delete…", href: dialogPath(provider.id, "delete"), danger: true }
+      {
+        kind: "link",
+        label: "Delete…",
+        href: workspaceUrl(dialogPath(provider.id, "delete"), proposalId),
+        danger: true
+      }
     ]
   })}`;
   return section({
@@ -312,7 +361,7 @@ const providerSection = (records: Records, provider: ConnectionStore.ModelProvid
         )}`,
         end: actions
       })
-    ])}</div>${rolesTable(records, rolesOn(records, provider.id), `Roles on ${name}`)}`
+    ])}</div>${rolesTable(records, rolesOn(records, provider.id), `Roles on ${name}`, proposalId)}`
   });
 };
 
@@ -335,7 +384,8 @@ export const callsDialog = (
     readonly list: ReadonlyArray<RuntimeLog.Call> | "unavailable";
     readonly names: View.CallNames;
     readonly logged: string;
-  }
+  },
+  proposalId?: string
 ) => {
   const week = records.week === "unavailable" ? undefined : records.week.get(role.id);
   const summary =
@@ -350,7 +400,7 @@ export const callsDialog = (
   return dialog({
     id: "models-dialog",
     title: `Calls to ${roleName(role)}`,
-    closeHref: path,
+    closeHref: workspaceUrl(path, proposalId),
     size: "wide",
     body: `<p class="prose">${escapeHtml(summary)}</p><h3 class="section-title">Latest calls</h3>${View.callsTable(
       calls.list,
@@ -368,7 +418,7 @@ export const callsDialog = (
       }
     )}`,
     // Nothing here to fill in: focus starts at the top, with the latest calls in sight.
-    foot: linkButton("Close", path)
+    foot: linkButton("Close", workspaceUrl(path, proposalId))
   });
 };
 
@@ -378,15 +428,18 @@ export const callsDialog = (
  * their place, as Integrations lists the integrations. A role whose provider this release doesn't
  * know is listed last, so it can still be moved or deleted.
  */
-export const renderPage = (input: {
-  readonly records: Records;
-  readonly notice?: View.Notice;
-}): Template => {
+export const renderPage = (
+  input: {
+    readonly records: Records;
+    readonly notice?: View.Notice;
+  },
+  proposalId?: string
+): Template => {
   const { records } = input;
   const unplaced = records.roles.filter((role) => providerOf(records, role) === undefined);
   const empty = records.providers.length === 0 && unplaced.length === 0;
   return detailPage({
-    parent: { label: "Integrations", href: View.indexPath },
+    parent: { label: "Integrations", href: workspaceUrl(View.indexPath, proposalId) },
     mark: productMark(ProviderPage.offer.integration.mark, { large: true }),
     title: "Models",
     meta: empty
@@ -401,7 +454,7 @@ export const renderPage = (input: {
     ...(empty
       ? {}
       : {
-          actions: linkButton("Connect a provider", providersPath, {
+          actions: linkButton("Connect a provider", workspaceUrl(providersPath, proposalId), {
             kind: "primary",
             icon: "plus"
           })
@@ -409,18 +462,18 @@ export const renderPage = (input: {
     // A refusal takes the focus, so it is read first; a receipt stays where it is.
     tabs:
       input.notice?.status !== undefined && input.notice.status >= 400
-        ? refusal(View.feedback(input.notice))
-        : View.feedback(input.notice),
+        ? refusal(View.feedback(input.notice, proposalId))
+        : View.feedback(input.notice, proposalId),
     main: empty
-      ? `<div class="page-flow">${View.catalogue(providerOffers(), [], true)}</div>`
+      ? `<div class="page-flow">${View.catalogue(providerOffers(), [], true, proposalId)}</div>`
       : [
-          ...records.providers.map((provider) => providerSection(records, provider)),
+          ...records.providers.map((provider) => providerSection(records, provider, proposalId)),
           ...(unplaced.length === 0
             ? []
             : [
                 section({
                   title: "On a provider this server doesn't know",
-                  body: rolesTable(records, unplaced, "Roles on an unknown provider")
+                  body: rolesTable(records, unplaced, "Roles on an unknown provider", proposalId)
                 })
               ])
         ].join("")
@@ -428,9 +481,9 @@ export const renderPage = (input: {
 };
 
 /** `/settings/integrations/models?connect`: every provider Patchy keeps a key for, with Connect. */
-export const renderProviders = (records: Records): Template =>
+export const renderProviders = (records: Records, proposalId?: string): Template =>
   settingsPage({
-    parent: { label: "Models", href: path },
+    parent: { label: "Models", href: workspaceUrl(path, proposalId) },
     title: "Connect a provider",
     cards: [
       `<div class="page-flow">${View.catalogue(
@@ -438,7 +491,8 @@ export const renderProviders = (records: Records): Template =>
         records.providers.map((provider) => ({
           integration: ProviderPage.pages[provider.integration].integration
         })),
-        true
+        true,
+        proposalId
       )}</div>`
     ]
   });
@@ -450,58 +504,72 @@ const placed = (notice: View.Notice | undefined, shown: ReadonlyArray<View.Field
   notice?.field !== undefined && !shown.includes(notice.field)
     ? { ...notice, field: undefined }
     : notice;
-const refusalBlock = (notice: View.Notice | undefined) =>
-  notice === undefined || notice.field !== undefined ? "" : refusal(View.feedback(notice));
-const cancel = (autofocus: boolean) => linkButton("Cancel", path, { kind: "quiet", autofocus });
+const refusalBlock = (notice: View.Notice | undefined, proposalId?: string) =>
+  notice === undefined || notice.field !== undefined
+    ? ""
+    : refusal(View.feedback(notice, proposalId));
+const cancel = (autofocus: boolean, proposalId?: string) =>
+  linkButton("Cancel", workspaceUrl(path, proposalId), { kind: "quiet", autofocus });
 /** A protocol field the form sends back as drawn, such as the revision an Edit was drawn from. */
 const hiddenField = (name: string, value: string) =>
   `<input type="hidden" name="${escapeAttribute(name)}" value="${escapeAttribute(value)}">`;
 /** At most this many patches by name in a dialog; the rest are counted. */
 const LISTED = 10;
-const patchRows = (patches: ReadonlyArray<string>) =>
+const patchRows = (patches: ReadonlyArray<string>, proposalId?: string) =>
   `${rows(
-    patches
-      .slice(0, LISTED)
-      .map((patch) => row({ name: patch, href: `/patches/${encodeURIComponent(patch)}` })),
+    patches.slice(0, LISTED).map((patch) =>
+      row({
+        name: patch,
+        href: workspaceUrl(`/patches/${encodeURIComponent(patch)}`, proposalId)
+      })
+    ),
     true
   )}${patches.length > LISTED ? `<p class="meta">${escapeHtml(`And ${patches.length - LISTED} more.`)}</p>` : ""}`;
 /**
  * The live patches a Pause reaches, by the rule its event reports: those whose current version
  * declares the record while it serves them, whatever their owners may still build with.
  */
-const reaches = (patches: ReadonlyArray<string>) =>
+const reaches = (patches: ReadonlyArray<string>, proposalId?: string) =>
   patches.length === 0
     ? `<p class="meta">No live patch declares it now.</p>`
-    : `<p>${escapeHtml(patches.length === 1 ? "This live patch declares it:" : `These ${patches.length} live patches declare it:`)}</p>${patchRows(patches)}`;
+    : `<p>${escapeHtml(patches.length === 1 ? "This live patch declares it:" : `These ${patches.length} live patches declare it:`)}</p>${patchRows(patches, proposalId)}`;
 
-const shell = (spec: {
-  readonly action: Action;
-  readonly id: string;
-  readonly title: string;
-  readonly body: string;
-  readonly foot: string;
-  readonly form?: boolean;
-}) =>
+const shell = (
+  spec: {
+    readonly action: Action;
+    readonly id: string;
+    readonly title: string;
+    readonly body: string;
+    readonly foot: string;
+    readonly form?: boolean;
+  },
+  proposalId?: string
+) =>
   dialog({
     id: "models-dialog",
     title: spec.title,
-    closeHref: path,
+    closeHref: workspaceUrl(path, proposalId),
     size: "lg",
-    ...(spec.form === false ? {} : { form: { action: recordPath(spec.id, spec.action) } }),
+    ...(spec.form === false
+      ? {}
+      : { form: { action: workspaceUrl(recordPath(spec.id, spec.action), proposalId) } }),
     body: spec.body,
     foot: spec.foot
   });
 
 /** A record already paused: nothing for Pause to stop, and the way back. */
-const alreadyPaused = (id: string, name: string) =>
-  shell({
-    action: "disconnect",
-    id,
-    title: `${name} is paused`,
-    form: false,
-    body: `<p class="prose">It's paused already, so Pause would change nothing.</p>`,
-    foot: linkButton("Close", path, { autofocus: true })
-  });
+const alreadyPaused = (id: string, name: string, proposalId?: string) =>
+  shell(
+    {
+      action: "disconnect",
+      id,
+      title: `${name} is paused`,
+      form: false,
+      body: `<p class="prose">It's paused already, so Pause would change nothing.</p>`,
+      foot: linkButton("Close", workspaceUrl(path, proposalId), { autofocus: true })
+    },
+    proposalId
+  );
 
 /**
  * Pause a provider: its roles' next calls are refused and everything is kept, naming the live
@@ -510,18 +578,22 @@ const alreadyPaused = (id: string, name: string) =>
 export const pauseProvider = (
   provider: ConnectionStore.ModelProvider,
   reached: ReadonlyArray<string>,
-  form: Form
+  form: Form,
+  proposalId?: string
 ) => {
   const name = providerName(provider);
-  if (provider.status === "disconnected") return alreadyPaused(provider.id, name);
+  if (provider.status === "disconnected") return alreadyPaused(provider.id, name, proposalId);
   const notice = form.notice;
-  return shell({
-    action: "disconnect",
-    id: provider.id,
-    title: `Pause ${name}?`,
-    body: `<p class="prose">Its roles stop from their next call. Its key and every setting are kept. Resume starts again those of its roles not paused on their own.</p>${reaches(reached)}${refusalBlock(notice)}`,
-    foot: `${cancel(notice === undefined)}${button(`Pause ${name}`, { kind: "danger", pendingLabel: "Pausing…" })}`
-  });
+  return shell(
+    {
+      action: "disconnect",
+      id: provider.id,
+      title: `Pause ${name}?`,
+      body: `<p class="prose">Its roles stop from their next call. Its key and every setting are kept. Resume starts again those of its roles not paused on their own.</p>${reaches(reached, proposalId)}${refusalBlock(notice, proposalId)}`,
+      foot: `${cancel(notice === undefined, proposalId)}${button(`Pause ${name}`, { kind: "danger", pendingLabel: "Pausing…" })}`
+    },
+    proposalId
+  );
 };
 
 /**
@@ -532,23 +604,27 @@ export const pauseProvider = (
 export const pauseRole = (
   role: ConnectionStore.ModelsConnection,
   reached: ReadonlyArray<string>,
-  form: Form
+  form: Form,
+  proposalId?: string
 ) => {
-  if (role.status === "disconnected") return alreadyPaused(role.id, roleName(role));
+  if (role.status === "disconnected") return alreadyPaused(role.id, roleName(role), proposalId);
   const notice = form.notice;
-  return shell({
-    action: "disconnect",
-    id: role.id,
-    title: `Pause ${roleName(role)}?`,
-    body: `${
-      role.role.provider === null
-        ? `<p class="prose">Its settings are kept. This server doesn't know its provider, so it calls nothing now. Resumed, it stays stopped until Edit moves it to a provider this server knows.</p>`
-        : role.role.provider.status !== "connected"
-          ? `<p class="prose">Its settings are kept. Its provider is paused already, so pausing it stops nothing now. Resumed, it stays stopped until its provider resumes.</p>`
-          : `<p class="prose">Its settings are kept, and Resume starts it again.</p>${reaches(reached)}`
-    }${refusalBlock(notice)}`,
-    foot: `${cancel(notice === undefined)}${button(`Pause ${roleName(role)}`, { kind: "danger", pendingLabel: "Pausing…" })}`
-  });
+  return shell(
+    {
+      action: "disconnect",
+      id: role.id,
+      title: `Pause ${roleName(role)}?`,
+      body: `${
+        role.role.provider === null
+          ? `<p class="prose">Its settings are kept. This server doesn't know its provider, so it calls nothing now. Resumed, it stays stopped until Edit moves it to a provider this server knows.</p>`
+          : role.role.provider.status !== "connected"
+            ? `<p class="prose">Its settings are kept. Its provider is paused already, so pausing it stops nothing now. Resumed, it stays stopped until its provider resumes.</p>`
+            : `<p class="prose">Its settings are kept, and Resume starts it again.</p>${reaches(reached, proposalId)}`
+      }${refusalBlock(notice, proposalId)}`,
+      foot: `${cancel(notice === undefined, proposalId)}${button(`Pause ${roleName(role)}`, { kind: "danger", pendingLabel: "Pausing…" })}`
+    },
+    proposalId
+  );
 };
 
 /**
@@ -558,30 +634,40 @@ export const pauseRole = (
 export const deleteProvider = (
   records: Records,
   provider: ConnectionStore.ModelProvider,
-  form: Form
+  form: Form,
+  proposalId?: string
 ) => {
   const name = providerName(provider);
   const roles = rolesOn(records, provider.id);
   if (roles.length > 0)
-    return shell({
+    return shell(
+      {
+        action: "delete",
+        id: provider.id,
+        title: `${name} is in use`,
+        form: false,
+        body: `<p class="prose">${escapeHtml(new ConnectionStore.ProviderInUse({ roles: roles.map((role) => role.handle) }).message)}</p>`,
+        foot: `${linkButton("Close", workspaceUrl(path, proposalId), { autofocus: true })}${
+          provider.status === "connected"
+            ? linkButton(
+                `Pause ${name}…`,
+                workspaceUrl(dialogPath(provider.id, "disconnect"), proposalId)
+              )
+            : ""
+        }`
+      },
+      proposalId
+    );
+  return shell(
+    {
       action: "delete",
       id: provider.id,
-      title: `${name} is in use`,
-      form: false,
-      body: `<p class="prose">${escapeHtml(new ConnectionStore.ProviderInUse({ roles: roles.map((role) => role.handle) }).message)}</p>`,
-      foot: `${linkButton("Close", path, { autofocus: true })}${
-        provider.status === "connected"
-          ? linkButton(`Pause ${name}…`, dialogPath(provider.id, "disconnect"))
-          : ""
-      }`
-    });
-  return shell({
-    action: "delete",
-    id: provider.id,
-    title: `Delete ${name}?`,
-    body: `<p class="prose">No role uses it. Patchy forgets its key. This can't be undone.</p>${refusalBlock(form.notice)}`,
-    foot: `${cancel(form.notice === undefined)}${button(`Delete ${name}`, { kind: "danger-solid", pendingLabel: "Deleting…" })}`
-  });
+      title: `Delete ${name}?`,
+      body: `<p class="prose">No role uses it. Patchy forgets its key. This can't be undone.</p>${refusalBlock(form.notice, proposalId)}`,
+      foot: `${cancel(form.notice === undefined, proposalId)}${button(`Delete ${name}`, { kind: "danger-solid", pendingLabel: "Deleting…" })}`
+    },
+    proposalId
+  );
 };
 
 /** Why a role a stored version declares can't be deleted, naming every patch that keeps it. */
@@ -603,7 +689,8 @@ const asSent = (input: unknown) => (typeof input === "string" ? input : JSON.str
  */
 export const untestable = (
   records: Records,
-  role: ConnectionStore.ModelsConnection
+  role: ConnectionStore.ModelsConnection,
+  proposalId?: string
 ):
   | {
       readonly message: string;
@@ -615,15 +702,23 @@ export const untestable = (
     }
   | undefined => {
   const edit = {
-    next: { href: dialogPath(role.id, "edit"), label: "Edit role" },
-    action: linkButton("Edit role…", dialogPath(role.id, "edit"), { kind: "primary" })
+    next: { href: workspaceUrl(dialogPath(role.id, "edit"), proposalId), label: "Edit role" },
+    action: linkButton("Edit role…", workspaceUrl(dialogPath(role.id, "edit"), proposalId), {
+      kind: "primary"
+    })
   };
   if (role.status !== "connected")
     return {
       message: "It's paused. Resume it to test it.",
       code: "access_denied",
-      next: { href: `${path}#${idFor("role", role.id)}`, label: "Go to the role" },
-      action: View.postForm(recordPath(role.id, "reconnect"), "Resume", { kind: "primary" })
+      next: {
+        href: workspaceUrl(`${path}#${idFor("role", role.id)}`, proposalId),
+        label: "Go to the role"
+      },
+      action: workspaceUrl(
+        View.postForm(recordPath(role.id, "reconnect"), "Resume", { kind: "primary" }, proposalId),
+        proposalId
+      )
     };
   const provider = providerOf(records, role);
   if (role.role.provider === null || provider === undefined)
@@ -636,14 +731,21 @@ export const untestable = (
     return {
       message: `Its provider, ${providerName(provider)}, is paused. Resume the provider to test it.`,
       code: "access_denied",
-      next: { href: `${path}#${idFor("provider", provider.id)}`, label: "Go to the provider" },
-      action: View.postForm(
-        recordPath(provider.id, "reconnect"),
-        `Resume ${providerName(provider)}`,
-        {
-          kind: "primary",
-          pendingLabel: "Checking key…"
-        }
+      next: {
+        href: workspaceUrl(`${path}#${idFor("provider", provider.id)}`, proposalId),
+        label: "Go to the provider"
+      },
+      action: workspaceUrl(
+        View.postForm(
+          recordPath(provider.id, "reconnect"),
+          `Resume ${providerName(provider)}`,
+          {
+            kind: "primary",
+            pendingLabel: "Checking key…"
+          },
+          proposalId
+        ),
+        proposalId
       )
     };
   if (!Models.serves(provider.integration, role.role.kind))
@@ -661,25 +763,31 @@ export const untestable = (
  * sends nothing; or why it can't run, with the way out. A refusal it was drawn again for, such as
  * a change since it was shown, reads above its actions.
  */
-export const testCall = (input: {
-  readonly records: Records;
-  readonly role: ConnectionStore.ModelsConnection;
-  readonly request: Operations.TestRequest;
-  readonly notice?: View.Notice | undefined;
-}) => {
+export const testCall = (
+  input: {
+    readonly records: Records;
+    readonly role: ConnectionStore.ModelsConnection;
+    readonly request: Operations.TestRequest;
+    readonly notice?: View.Notice | undefined;
+  },
+  proposalId?: string
+) => {
   const { records, role, request } = input;
   const title = `Test call on ${roleName(role)}`;
-  const blocked = untestable(records, role);
+  const blocked = untestable(records, role, proposalId);
   const provider = providerOf(records, role);
   if (blocked !== undefined || provider === undefined)
-    return shell({
-      action: "test",
-      id: role.id,
-      title,
-      form: false,
-      body: `<p class="prose">${escapeHtml(blocked?.message ?? "")}</p>`,
-      foot: `${linkButton("Close", path, { kind: "quiet", autofocus: true })}${blocked?.action ?? ""}`
-    });
+    return shell(
+      {
+        action: "test",
+        id: role.id,
+        title,
+        form: false,
+        body: `<p class="prose">${escapeHtml(blocked?.message ?? "")}</p>`,
+        foot: `${linkButton("Close", workspaceUrl(path, proposalId), { kind: "quiet", autofocus: true })}${blocked?.action ?? ""}`
+      },
+      proposalId
+    );
   const sends: ReadonlyArray<readonly [string, string]> =
     request.op === "models.decide"
       ? [
@@ -693,45 +801,62 @@ export const testCall = (input: {
           ["Input", escapeHtml(asSent(request.args.input))],
           ["Answer", `At most ${request.args.maxOutputTokens} tokens`]
         ];
-  return shell({
-    action: "test",
-    id: role.id,
-    title,
-    body: `${hiddenField("providerId", provider.id)}${hiddenField("model", role.role.model)}${hiddenField("credentialRevision", String(provider.credentialRevision))}<p class="prose">A real call to its model, which spends a little on the company's ${escapeHtml(providerName(provider))} key. Check key is the free one.</p>${facts(
-      [["Model", code(role.role.model)], ["Provider", escapeHtml(providerName(provider))], ...sends]
-    )}${refusalBlock(input.notice)}`,
-    // A refusal over the form takes the focus, so Enter can't send what changed unread.
-    foot: `${cancel(false)}${button("Run test call", { kind: "primary", pendingLabel: "Calling…", autofocus: input.notice === undefined })}`
-  });
+  return shell(
+    {
+      action: "test",
+      id: role.id,
+      title,
+      body: `${hiddenField("providerId", provider.id)}${hiddenField("model", role.role.model)}${hiddenField("credentialRevision", String(provider.credentialRevision))}<p class="prose">A real call to its model, which spends a little on the company's ${escapeHtml(providerName(provider))} key. Check key is the free one.</p>${facts(
+        [
+          ["Model", code(role.role.model)],
+          ["Provider", escapeHtml(providerName(provider))],
+          ...sends
+        ]
+      )}${refusalBlock(input.notice, proposalId)}`,
+      // A refusal over the form takes the focus, so Enter can't send what changed unread.
+      foot: `${cancel(false, proposalId)}${button("Run test call", { kind: "primary", pendingLabel: "Calling…", autofocus: input.notice === undefined })}`
+    },
+    proposalId
+  );
 };
 
 /** Delete a role, or why it can't be: the patches that declare it, with Pause instead. */
 export const deleteRole = (
   role: ConnectionStore.ModelsConnection,
   records: Records,
-  form: Form
+  form: Form,
+  proposalId?: string
 ) => {
   const usage = usageOf(records, role.id);
   if (usage.declared)
-    return shell({
+    return shell(
+      {
+        action: "delete",
+        id: role.id,
+        title: `${roleName(role)} is in use`,
+        form: false,
+        body: `<p class="prose">${escapeHtml(declaredBy(usage))}</p>`,
+        foot: `${linkButton("Close", workspaceUrl(path, proposalId), { autofocus: true })}${
+          role.status === "connected"
+            ? linkButton(
+                `Pause ${roleName(role)}…`,
+                workspaceUrl(dialogPath(role.id, "disconnect"), proposalId)
+              )
+            : ""
+        }`
+      },
+      proposalId
+    );
+  return shell(
+    {
       action: "delete",
       id: role.id,
-      title: `${roleName(role)} is in use`,
-      form: false,
-      body: `<p class="prose">${escapeHtml(declaredBy(usage))}</p>`,
-      foot: `${linkButton("Close", path, { autofocus: true })}${
-        role.status === "connected"
-          ? linkButton(`Pause ${roleName(role)}…`, dialogPath(role.id, "disconnect"))
-          : ""
-      }`
-    });
-  return shell({
-    action: "delete",
-    id: role.id,
-    title: `Delete ${roleName(role)}?`,
-    body: `<p class="prose">No stored patch version declares it. Patchy forgets the role and frees its name. This can't be undone.</p>${refusalBlock(form.notice)}`,
-    foot: `${cancel(form.notice === undefined)}${button(`Delete ${roleName(role)}`, { kind: "danger-solid", pendingLabel: "Deleting…" })}`
-  });
+      title: `Delete ${roleName(role)}?`,
+      body: `<p class="prose">No stored patch version declares it. Patchy forgets the role and frees its name. This can't be undone.</p>${refusalBlock(form.notice, proposalId)}`,
+      foot: `${cancel(form.notice === undefined, proposalId)}${button(`Delete ${roleName(role)}`, { kind: "danger-solid", pendingLabel: "Deleting…" })}`
+    },
+    proposalId
+  );
 };
 
 /**
@@ -752,24 +877,33 @@ const shown = (at: ConnectionStore.ProviderDestination) =>
 export const replaceKey = (
   provider: ConnectionStore.ModelProvider,
   at: ConnectionStore.ProviderDestination,
-  form: Form
+  form: Form,
+  proposalId?: string
 ) => {
   const destination = at.destination;
   const unkept = ConnectionStore.keptDestination(destination);
   if (unkept !== undefined) {
-    return shell({
-      action: "rotate",
-      id: provider.id,
-      title: `Replace the key for ${providerName(provider)}`,
-      form: false,
-      body: refusal(View.feedback({ message: unkept.message, code: unkept.code, status: 409 })),
-      // The refusal takes the focus, as a refused dialog's does.
-      foot: `${linkButton("Close", path, { kind: "quiet" })}${
-        provider.integration === "openai-compatible"
-          ? linkButton("Change address", dialogPath(provider.id, "readdress"))
-          : ""
-      }`
-    });
+    return shell(
+      {
+        action: "rotate",
+        id: provider.id,
+        title: `Replace the key for ${providerName(provider)}`,
+        form: false,
+        body: refusal(
+          View.feedback({ message: unkept.message, code: unkept.code, status: 409 }, proposalId)
+        ),
+        // The refusal takes the focus, as a refused dialog's does.
+        foot: `${linkButton("Close", workspaceUrl(path, proposalId), { kind: "quiet" })}${
+          provider.integration === "openai-compatible"
+            ? linkButton(
+                "Change address",
+                workspaceUrl(dialogPath(provider.id, "readdress"), proposalId)
+              )
+            : ""
+        }`
+      },
+      proposalId
+    );
   }
   const page = ProviderPage.pages[provider.integration];
   const all = Fields.flat(page.connect.paste.fields);
@@ -779,18 +913,21 @@ export const replaceKey = (
     form.notice,
     fields.map((spec) => spec.field)
   );
-  const refused = refusalBlock(notice);
+  const refused = refusalBlock(notice, proposalId);
   const said =
     page.replaceKey === undefined || refused !== ""
       ? ""
       : noticeBox({ tone: "info", title: page.replaceKey.notice });
-  return shell({
-    action: "rotate",
-    id: provider.id,
-    title: `Replace the key for ${providerName(provider)}`,
-    body: `${shown(at)}<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${said}${kept === undefined || destination?.name === undefined ? "" : facts([[kept.label, `<code>${escapeHtml(destination.name)}</code>`]])}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refused}`,
-    foot: `${cancel(false)}${button("Replace key", { kind: "primary", pendingLabel: "Replacing…" })}`
-  });
+  return shell(
+    {
+      action: "rotate",
+      id: provider.id,
+      title: `Replace the key for ${providerName(provider)}`,
+      body: `${shown(at)}<p class="prose">${provider.status === "connected" ? "Its roles call with the new key from their next call." : "It stays paused until you resume it."}</p>${said}${kept === undefined || destination?.name === undefined ? "" : facts([[kept.label, `<code>${escapeHtml(destination.name)}</code>`]])}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refused}`,
+      foot: `${cancel(false, proposalId)}${button("Replace key", { kind: "primary", pendingLabel: "Replacing…" })}`
+    },
+    proposalId
+  );
 };
 
 /**
@@ -802,7 +939,8 @@ export const replaceKey = (
 export const changeAddress = (
   provider: ConnectionStore.ModelProvider,
   at: ConnectionStore.ProviderDestination,
-  form: Form
+  form: Form,
+  proposalId?: string
 ) => {
   const destination = at.destination;
   const fields = Fields.flat(ProviderPage.pages[provider.integration].connect.paste.fields).map(
@@ -812,22 +950,25 @@ export const changeAddress = (
     form.notice,
     fields.map((spec) => spec.field)
   );
-  return shell({
-    action: "readdress",
-    id: provider.id,
-    title: `Change the address of ${providerName(provider)}`,
-    body: `${shown(at)}<p class="prose">Its key goes only to the address it was checked at, so give the new address's key too. Patchy checks it there before anything changes${provider.status === "connected" ? ", and its roles call the new address from their next call" : "; it stays paused until you resume it"}.</p>${facts(
-      [
+  return shell(
+    {
+      action: "readdress",
+      id: provider.id,
+      title: `Change the address of ${providerName(provider)}`,
+      body: `${shown(at)}<p class="prose">Its key goes only to the address it was checked at, so give the new address's key too. Patchy checks it there before anything changes${provider.status === "connected" ? ", and its roles call the new address from their next call" : "; it stays paused until you resume it"}.</p>${facts(
         [
-          "Address now",
-          destination?.name === undefined
-            ? "Unreadable"
-            : `<code>${escapeHtml(destination.name)}</code>`
+          [
+            "Address now",
+            destination?.name === undefined
+              ? "Unreadable"
+              : `<code>${escapeHtml(destination.name)}</code>`
+          ]
         ]
-      ]
-    )}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice)}`,
-    foot: `${cancel(false)}${button("Change address", { kind: "primary", pendingLabel: "Checking…" })}`
-  });
+      )}${Fields.renderAll(fields, form.submitted ?? {}, notice, true)}${refusalBlock(notice, proposalId)}`,
+      foot: `${cancel(false, proposalId)}${button("Change address", { kind: "primary", pendingLabel: "Checking…" })}`
+    },
+    proposalId
+  );
 };
 
 /**
@@ -944,14 +1085,17 @@ const access = (input: {
  * model there, who can build with it and its guest block. Only the kinds the provider serves, with
  * what its page says of a decision role under Kind where one is among them.
  */
-export const addRole = (input: {
-  readonly provider: ConnectionStore.ModelProvider;
-  readonly company: string;
-  readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-  readonly form: Form;
-  /** What its provider lists for the kinds it serves. */
-  readonly models?: Suggestions;
-}) => {
+export const addRole = (
+  input: {
+    readonly provider: ConnectionStore.ModelProvider;
+    readonly company: string;
+    readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    readonly form: Form;
+    /** What its provider lists for the kinds it serves. */
+    readonly models?: Suggestions;
+  },
+  proposalId?: string
+) => {
   const { provider, form } = input;
   const submitted = form.submitted ?? {};
   const notice = placed(form.notice, ["handle", "kind", "description", "model", "audience"]);
@@ -981,46 +1125,49 @@ export const addRole = (input: {
         )
         .join("")
   });
-  return shell({
-    action: "add-role",
-    id: provider.id,
-    title: `Add a role on ${providerName(provider)}`,
-    body: `${field({
-      id: "role-handle",
-      label: "Name",
-      hint: "Its name and kind can't change later.",
-      ...(handleError === undefined ? {} : { error: handleError }),
-      control: (aria) =>
-        prefixInput(aria, {
-          name: "handle",
-          prefix: "models/",
-          value: submitted.handle ?? "",
-          required: true,
-          maxlength: 32,
-          pattern: "[a-z0-9][a-z0-9\\-]{1,30}[a-z0-9]",
-          autocomplete: "off",
-          exact: true,
-          width: "md",
-          autofocus: handleError !== undefined || notice === undefined
-        })
-    })}${kindError === undefined ? kind : Fields.focused(kind)}${descriptionField(submitted, notice)}${modelField(
-      {
-        provider: provider.integration,
-        decision: kinds.includes("decision"),
-        submitted,
-        notice,
-        models: input.models,
-        kinds: kinds.length
-      }
-    )}${access({
-      company: input.company,
-      teams: input.teams,
-      audience: form.audience ?? { kind: "company", teamIds: [] },
-      blockGuests: submitted.blockGuests === "1",
-      notice
-    })}${refusalBlock(notice)}`,
-    foot: `${cancel(false)}${button("Add role", { kind: "primary", pendingLabel: "Adding…" })}`
-  });
+  return shell(
+    {
+      action: "add-role",
+      id: provider.id,
+      title: `Add a role on ${providerName(provider)}`,
+      body: `${field({
+        id: "role-handle",
+        label: "Name",
+        hint: "Its name and kind can't change later.",
+        ...(handleError === undefined ? {} : { error: handleError }),
+        control: (aria) =>
+          prefixInput(aria, {
+            name: "handle",
+            prefix: "models/",
+            value: submitted.handle ?? "",
+            required: true,
+            maxlength: 32,
+            pattern: "[a-z0-9][a-z0-9\\-]{1,30}[a-z0-9]",
+            autocomplete: "off",
+            exact: true,
+            width: "md",
+            autofocus: handleError !== undefined || notice === undefined
+          })
+      })}${kindError === undefined ? kind : Fields.focused(kind)}${descriptionField(submitted, notice)}${modelField(
+        {
+          provider: provider.integration,
+          decision: kinds.includes("decision"),
+          submitted,
+          notice,
+          models: input.models,
+          kinds: kinds.length
+        }
+      )}${access({
+        company: input.company,
+        teams: input.teams,
+        audience: form.audience ?? { kind: "company", teamIds: [] },
+        blockGuests: submitted.blockGuests === "1",
+        notice
+      })}${refusalBlock(notice, proposalId)}`,
+      foot: `${cancel(false, proposalId)}${button("Add role", { kind: "primary", pendingLabel: "Adding…" })}`
+    },
+    proposalId
+  );
 };
 
 /**
@@ -1031,26 +1178,29 @@ export const addRole = (input: {
  * provider until one is chosen. A narrower audience that cuts patches off says which, to save
  * again past; the form carries the revision it was drawn from and what its warning showed.
  */
-export const editRole = (input: {
-  readonly role: ConnectionStore.ModelsConnection;
-  readonly records: Records;
-  readonly company: string;
-  readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-  /** What the chosen provider lists for the role's kind. */
-  readonly models?: Suggestions;
-  /** What the form holds: the role as it stands, or what a refused save sent. */
-  readonly form: Form & {
-    readonly submitted: Fields.Submitted;
-    readonly revision: string;
-    /**
-     * The audience and patches a cut-off warning showed, as Save anyway sends them back; kept
-     * through a later question, such as the model's, so it isn't asked for again.
-     */
-    readonly acknowledged?: string;
-    /** The provider a redraw asked the model on, so the same answer sent back stands. */
-    readonly modelFor?: string;
-  };
-}) => {
+export const editRole = (
+  input: {
+    readonly role: ConnectionStore.ModelsConnection;
+    readonly records: Records;
+    readonly company: string;
+    readonly teams: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+    /** What the chosen provider lists for the role's kind. */
+    readonly models?: Suggestions;
+    /** What the form holds: the role as it stands, or what a refused save sent. */
+    readonly form: Form & {
+      readonly submitted: Fields.Submitted;
+      readonly revision: string;
+      /**
+       * The audience and patches a cut-off warning showed, as Save anyway sends them back; kept
+       * through a later question, such as the model's, so it isn't asked for again.
+       */
+      readonly acknowledged?: string;
+      /** The provider a redraw asked the model on, so the same answer sent back stands. */
+      readonly modelFor?: string;
+    };
+  },
+  proposalId?: string
+) => {
   const { role, records, form } = input;
   const submitted = form.submitted;
   const notice = placed(form.notice, ["provider", "model", "description", "audience"]);
@@ -1093,36 +1243,39 @@ export const editRole = (input: {
       })
   });
   const following = usageOf(records, role.id).usedBy;
-  return shell({
-    action: "edit",
-    id: role.id,
-    title: `Edit ${roleName(role)}`,
-    body: `${hiddenField("revision", form.revision)}${form.modelFor === undefined ? "" : hiddenField("modelFor", form.modelFor)}${facts(
-      [
-        ["Name", code(roleName(role))],
-        ["Kind", escapeHtml(ProviderPage.kindLabel(role.role.kind))]
-      ]
-    )}${provider}${modelField({
-      provider: chosen?.integration,
-      decision: role.role.kind === "decision",
-      submitted,
-      notice,
-      models: input.models
-    })}${descriptionField(submitted, notice)}${access({
-      company: input.company,
-      teams: input.teams,
-      audience: form.audience ?? { kind: "company", teamIds: [] },
-      blockGuests: submitted.blockGuests === "1",
-      notice
-    })}${
-      following.length === 0
-        ? `<p class="meta">No live patch uses it now.</p>`
-        : `<p>These patches follow the change from their next call:</p>${patchRows(following)}`
-    }${
-      form.cutOff === undefined || form.acknowledged === undefined
-        ? refusalBlock(notice)
-        : refusal(View.cutOffWarning(form.cutOff))
-    }${form.acknowledged === undefined ? "" : hiddenField("acknowledged", form.acknowledged)}`,
-    foot: `${cancel(false)}${button(form.cutOff === undefined ? "Save" : "Save anyway", { kind: "primary", pendingLabel: "Saving…" })}`
-  });
+  return shell(
+    {
+      action: "edit",
+      id: role.id,
+      title: `Edit ${roleName(role)}`,
+      body: `${hiddenField("revision", form.revision)}${form.modelFor === undefined ? "" : hiddenField("modelFor", form.modelFor)}${facts(
+        [
+          ["Name", code(roleName(role))],
+          ["Kind", escapeHtml(ProviderPage.kindLabel(role.role.kind))]
+        ]
+      )}${provider}${modelField({
+        provider: chosen?.integration,
+        decision: role.role.kind === "decision",
+        submitted,
+        notice,
+        models: input.models
+      })}${descriptionField(submitted, notice)}${access({
+        company: input.company,
+        teams: input.teams,
+        audience: form.audience ?? { kind: "company", teamIds: [] },
+        blockGuests: submitted.blockGuests === "1",
+        notice
+      })}${
+        following.length === 0
+          ? `<p class="meta">No live patch uses it now.</p>`
+          : `<p>These patches follow the change from their next call:</p>${patchRows(following, proposalId)}`
+      }${
+        form.cutOff === undefined || form.acknowledged === undefined
+          ? refusalBlock(notice, proposalId)
+          : refusal(View.cutOffWarning(form.cutOff, proposalId))
+      }${form.acknowledged === undefined ? "" : hiddenField("acknowledged", form.acknowledged)}`,
+      foot: `${cancel(false, proposalId)}${button(form.cutOff === undefined ? "Save" : "Save anyway", { kind: "primary", pendingLabel: "Saving…" })}`
+    },
+    proposalId
+  );
 };

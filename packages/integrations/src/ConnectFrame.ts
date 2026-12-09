@@ -1,3 +1,4 @@
+import { workspaceUrl, workspaceFields } from "@patchy/core";
 import {
   button,
   canList,
@@ -184,13 +185,16 @@ const nameIt = (
  * under it, any other right above Test and connect, in focus. Cancel goes `back` to where the
  * integration was chosen, the page the parent link names.
  */
-export const render = (input: {
-  readonly integration: View.Integration;
-  readonly spec: ConnectSpec;
-  readonly submitted: Fields.Submitted;
-  readonly notice?: View.Notice;
-  readonly back: { readonly label: string; readonly href: string };
-}): Template => {
+export const render = (
+  input: {
+    readonly integration: View.Integration;
+    readonly spec: ConnectSpec;
+    readonly submitted: Fields.Submitted;
+    readonly notice?: View.Notice;
+    readonly back: { readonly label: string; readonly href: string };
+  },
+  proposalId?: string
+): Template => {
   const { integration, spec, submitted, notice } = input;
   const refusal =
     notice === undefined || notice.field !== undefined ? "" : Fields.focused(View.feedback(notice));
@@ -211,11 +215,12 @@ export const render = (input: {
   const waiting = spec.ready === false;
   const submit = spec.checks === false ? connectOnly : testAndConnect;
   return flowPage({
-    parent: input.back,
+    parent: { ...input.back, href: workspaceUrl(input.back.href, proposalId) },
     mark: productMark(integration.mark, { large: true }),
     title: `Connect ${integration.label}`,
     form: {
-      action: View.connectPath(integration.key),
+      action: workspaceUrl(View.connectPath(integration.key), proposalId),
+      fields: workspaceFields(proposalId),
       ...(spec.outside === undefined ? {} : { outside: spec.outside })
     },
     sections: [
@@ -239,6 +244,6 @@ export const render = (input: {
     // Test and connect opens once there's something to submit.
     submit: `${
       waiting ? `<fieldset class="fieldset" disabled>${submit}</fieldset>` : submit
-    }${linkButton("Cancel", input.back.href, { kind: "quiet" })}`
+    }${linkButton("Cancel", workspaceUrl(input.back.href, proposalId), { kind: "quiet" })}`
   });
 };

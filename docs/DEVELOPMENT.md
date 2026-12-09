@@ -229,6 +229,26 @@ its ledger disagrees with the record, and the migration error says to run
 duplicate id or a step's SQL error, stops the start: `pnpm dev` prints which
 step failed and why, and `dev.log` keeps it.
 
+### Reviewing account-backed workspace designs
+
+The real #1717 workflow is available through the signed-in account menu's
+**Customize Patchy with your agent**, or `/workspace`. Use the environment's
+logged-in CLI with `patchy workspace context --json`; an agent submits a JSON
+request containing `requestId`, `baseRevision` and the supported complete design
+with `patchy workspace propose <file> --json`, then returns its review link.
+The person never needs to author that file. To revise, copy the handoff from the
+preview; it names the exact proposal to read with `--proposal <id>`.
+
+Exercise real navigation, search, Settings, dialogs and action return paths while
+reviewing; Apply/Discard return to saved state. Open another browser context as
+the same person to check account persistence, and as a colleague to check personal
+isolation. `/workspace/restore` remains standard independently of stored design
+JSON. Restore increments the revision, so an older preview cannot undo recovery.
+Do not use localStorage as evidence for this workflow. The local Arrange workspace
+experiment below is suppressed for proposals and after an account-backed choice.
+The browser proposal suite covers this flow using fresh isolated instances;
+store and real-Postgres suites cover competing updates and deactivation.
+
 ### Arranging the real workspace
 
 On a dev-persona instance, signed-in app pages have **Arrange workspace · Dev**
