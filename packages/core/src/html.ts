@@ -255,7 +255,7 @@ function nav(
     const children = `<div class="app-subnav" id="workspace-settings" role="group" aria-label="Settings"${header ? " popover" : open ? "" : " hidden"}>${place.children.map((child) => `<a class="app-place" href="${child.href}"${lit(child)}>${child.label}</a>`).join("")}</div>`;
     return {
       id,
-      html: `<div data-destination="settings" data-workspace-module="settings" data-active="${open}">${trigger}${children}</div>`
+      html: `<div data-destination="settings" data-workspace-module="settings" data-entry-href="${escapeAttribute(place.href)}" data-active="${open}">${trigger}${children}</div>`
     };
   });
 }

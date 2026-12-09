@@ -13,6 +13,8 @@ import { icon } from "./ui/icons.js";
 import { changesSince, latestRelease } from "./whatsNew.js";
 import { entriesSince, permalink } from "./whatsNewLinks.js";
 import { standardWorkspace, type WorkspaceDesign } from "./workspace/design.js";
+import { places as maintainedPlaces } from "./places.js";
+import { workspaceDesigns } from "../../../test/workspace-designs.js";
 
 describe("htmlPage app body", () => {
   const viewer = {
@@ -105,6 +107,34 @@ describe("htmlPage app body", () => {
         'data-navigation="left" data-search="navigation" data-settings="navigation"'
       );
       expect(body).not.toContain("alert(1)");
+    }
+  });
+  it("delivers a maintained Settings update through the real renderer to unchanged frozen designs", () => {
+    const teams = maintainedPlaces.find((place) => place.section === "settings")!.children[0];
+    const original = teams.label;
+    const render = (design: WorkspaceDesign) => {
+      const html = htmlPage({
+        title: "People",
+        body: "",
+        app: { viewer, section: "people", design }
+      });
+      return html.slice(html.indexOf("<body>"));
+    };
+    for (const design of workspaceDesigns)
+      expect(render(design)).toContain('href="/settings/company/teams">Teams</a>');
+    try {
+      // Evolve the maintained destination once, rather than editing any layout or rendered DOM.
+      Object.assign(teams, { label: "Teams and memberships" });
+      for (const design of workspaceDesigns) {
+        const body = render(design);
+        expect(
+          body.match(/href="\/settings\/company\/teams">Teams and memberships<\/a>/g)
+        ).toHaveLength(1);
+        expect(body.match(/data-workspace-module="settings"/g)).toHaveLength(1);
+        expect(body).toContain('href="/settings/people" aria-current="page"');
+      }
+    } finally {
+      Object.assign(teams, { label: original });
     }
   });
   const places = (html: string) =>

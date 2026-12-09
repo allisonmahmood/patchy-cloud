@@ -1,29 +1,9 @@
 import type { Page } from "@playwright/test";
 import { test, expect } from "./fixtures.js";
-import type { WorkspaceDesign } from "../../packages/core/src/workspace/design.js";
+import { standardDesign as standard, workspaceDesigns as designs } from "../workspace-designs.js";
 
 test.use({ serverEnvironment: { PATCHY_DEV_PERSONAS_SECRET: "workspace-preview" } });
 
-const standard: WorkspaceDesign = {
-  version: 1,
-  navigation: "left",
-  search: "navigation",
-  settings: "navigation",
-  navigationOrder: []
-};
-// Frozen before the maintained-control evolution exercised below. These are input data,
-// independent of the renderer, and remain release compatibility cases.
-const designs: ReadonlyArray<WorkspaceDesign> = [
-  standard,
-  {
-    ...standard,
-    navigation: "right",
-    search: "main",
-    settings: "header",
-    navigationOrder: ["patches"]
-  },
-  { ...standard, navigation: "top", settings: "header", navigationOrder: ["agents", "patches"] }
-];
 const arrange = (page: Page, design: unknown) =>
   page.evaluate((detail) => {
     document.dispatchEvent(new CustomEvent("patchy:workspace-design", { detail }));
@@ -72,6 +52,10 @@ test("real modules move live with focus, selection, open Settings and unfinished
   await arrange(page, { ...standard, navigation: "top" });
   await expect(people).toBeVisible();
   await expect(people).toBeFocused();
+  await search.focus();
+  await arrange(page, { ...standard, settings: "header" });
+  await expect(page.locator("#workspace-settings")).toBeVisible();
+  await expect(search).toBeFocused();
   await page.goto(`${instance.origin}/settings/people?invite=1`);
   const emails = page.getByRole("textbox", { name: "Emails" });
   await emails.fill("unfinished@patchy.local");
@@ -108,6 +92,7 @@ test("arrangements survive real search, pin/unpin, Settings and account routes, 
   await page.locator("#workspace-settings").getByRole("link", { name: "Agent access" }).click();
   await expect(page).toHaveURL(/\/settings\/agent-access$/);
   await expect(page.locator(".app")).toHaveAttribute("data-navigation", "right");
+  await expect(page.locator("#workspace-settings")).toBeHidden();
   await page.locator(".app-account").click();
   await expect(page.getByRole("switch", { name: "Single-key shortcuts" })).toBeVisible();
   await page.keyboard.press("Escape");

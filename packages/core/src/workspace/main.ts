@@ -38,14 +38,14 @@ function start(app: HTMLElement) {
     else parent.insertBefore(node, before);
   }
 
-  function apply(design: WorkspaceDesign) {
+  function apply(design: WorkspaceDesign, preserveInteraction = true) {
     let focused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const input = search.querySelector<HTMLInputElement>("input")!;
     const selection = [input.selectionStart, input.selectionEnd, input.selectionDirection] as const;
     const open = [...app.querySelectorAll<HTMLElement>("[popover]:popover-open")];
     const wasHeader = current.settings === "header";
     const settingsOpen = pages.matches(":popover-open");
-    const settingsExpanded = settingsOpen || (!wasHeader && !pages.hidden);
+    const settingsExpanded = preserveInteraction && (settingsOpen || (!wasHeader && !pages.hidden));
     current = design;
     app.dataset.navigation = design.navigation;
     app.dataset.search = design.search;
@@ -64,7 +64,7 @@ function start(app: HTMLElement) {
       if (trigger instanceof HTMLButtonElement) {
         trigger.type = "button";
         trigger.setAttribute("popovertarget", pages.id);
-      } else trigger.setAttribute("href", "/settings/people");
+      } else trigger.setAttribute("href", settings.dataset.entryHref!);
       previous.replaceWith(trigger);
       if (focused === previous) focused = trigger;
     }
@@ -72,6 +72,7 @@ function start(app: HTMLElement) {
       pages.hidden = false;
       pages.setAttribute("popover", "auto");
       move(settings, header);
+      if (settingsExpanded && !pages.matches(":popover-open")) pages.showPopover();
     } else {
       if (settingsOpen) pages.hidePopover();
       pages.removeAttribute("popover");
@@ -209,5 +210,5 @@ function start(app: HTMLElement) {
       focused.focus({ preventScroll: true });
     }
   });
-  apply(stored());
+  apply(stored(), false);
 }
