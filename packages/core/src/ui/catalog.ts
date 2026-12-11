@@ -41,7 +41,7 @@ export function catalogLayout(
           .map((section) =>
             region({
               ...section,
-              id: `catalog-section-${section.id}`
+              id: `catalog-section-${section.id}--region`
             })
           )
           .join("")}</div>`

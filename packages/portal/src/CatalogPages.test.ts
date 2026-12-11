@@ -38,6 +38,54 @@ const socket = HttpRouter.serve(Layer.mergeAll(routes, WorkspacePages.layer), {
 );
 
 it.layer(socket)("personal catalog", (it) => {
+  it.effect("keeps Pin return forms usable at the maximum supported section composition", () =>
+    Effect.gen(function* () {
+      const people = yield* company();
+      const patch = yield* publish(people.owner, "many-sections");
+      const view = { presentation: "compact", priority: [], sort: "patch", direction: "ascending" };
+      const sections = Array.from({ length: 24 }, (_, i) => ({
+        id: "s" + String(i).padStart(63, "0"),
+        title: "Section " + i,
+        membership: { patchIds: [], rules: [{ kind: "all" }] },
+        view
+      }));
+      const layout = Array.from({ length: 12 }, (_, i) => ({
+        sections: sections.slice(i * 2, i * 2 + 2),
+        widths: "equal"
+      }));
+      const store = yield* WorkspaceDesigns.WorkspaceDesigns;
+      const actor = { companyId: people.owner.companyId, userId: people.owner.id };
+      const proposed = yield* store.propose(actor, {
+        requestId: "maximum-sections-1",
+        baseRevision: 0,
+        design: {
+          version: 1,
+          navigation: "left",
+          search: "main",
+          settings: "header",
+          navigationOrder: [],
+          catalog: { ...view, layout }
+        }
+      });
+      const params = new URLSearchParams({ "workspace-preview": proposed.id });
+      for (const section of sections) {
+        params.set("section." + section.id + ".page", "2");
+        params.set("section." + section.id + ".sort", "updated");
+        params.set("section." + section.id + ".direction", "descending");
+      }
+      const html = yield* (yield* request("/patches?" + params, people.owner)).text;
+      const back = html.match(/name="return" value="([^"]+)"/)![1]!.replaceAll("&amp;", "&");
+      const form = { user: people.owner.id, return: back };
+      assert.isAbove(new URLSearchParams(form).toString().length, 4096);
+      const pinned = yield* post("/patches/" + patch.patchId + "/pin", people.owner, form);
+      assert.strictEqual(pinned.status, 303);
+      assert.strictEqual(pinned.headers.location, back);
+      const unpinned = yield* post("/patches/" + patch.patchId + "/unpin", people.owner, form);
+      assert.strictEqual(unpinned.status, 303);
+      assert.strictEqual(unpinned.headers.location, back);
+    })
+  );
+
   it.effect(
     "pages complete group matches independently and preserves section state through Share",
     () =>
@@ -104,7 +152,7 @@ it.layer(socket)("personal catalog", (it) => {
         });
         const base = "/patches?workspace-preview=" + proposed.id;
         const slice = (html: string, id: string) =>
-          html.split('id="catalog-section-' + id + '"')[1]!.split("</section>")[0]!;
+          html.split('id="catalog-section-' + id + '--region"')[1]!.split("</section>")[0]!;
         const names = (html: string) =>
           [...html.matchAll(/class="row-link" href="([^"]+)"/g)].map((m) =>
             m[1]!.split("?")[0]!.split("/").at(-1)
@@ -132,7 +180,7 @@ it.layer(socket)("personal catalog", (it) => {
         assert.include(off, "/patches/" + unavailable.name + "/restore");
         const ownerContext = yield* store.context(actor);
         assert.deepStrictEqual(ownerContext.saved, { revision: 0, design: null });
-        // The same viewer-relative rule follows the current person, including after ownership changes.
+        // The same viewer-relative rule follows the current person, across their separate previews.
         const memberPatch = yield* publish(people.member, "member-group");
         const memberActor = { companyId: people.member.companyId, userId: people.member.id };
         const memberProposal = yield* store.propose(memberActor, {

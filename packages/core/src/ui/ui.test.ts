@@ -1,5 +1,5 @@
 import { catalogDesigns } from "../../../../test/workspace-designs.js";
-import { catalog } from "./catalog.js";
+import { catalog, catalogLayout } from "./catalog.js";
 import { describe, expect, it } from "vitest";
 import * as Components from "../components.js";
 import * as CopyLine from "../copy-line.js";
@@ -600,4 +600,23 @@ it("arranges the same maintained cells and a later action in every catalog prese
       expect(html).toContain("<dt>Access</dt><dd>People at the company</dd>");
     }
   }
+});
+
+it("keeps section and heading IDs distinct for overlapping authored names", () => {
+  const html = catalogLayout([
+    {
+      widths: "equal",
+      sections: ["daily-title", "daily"].map((id) => ({
+        id,
+        title: id,
+        action: "",
+        body: "<p>Patch</p>"
+      }))
+    }
+  ]);
+  const ids = [...html.matchAll(/\sid="([^"]+)"/g)].map((match) => match[1]);
+  expect(ids).toHaveLength(4);
+  expect(new Set(ids).size).toBe(4);
+  expect(html).toContain('aria-labelledby="catalog-section-daily--region-title"');
+  expect(html).toContain('id="catalog-section-daily--region-title"');
 });

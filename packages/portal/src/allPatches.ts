@@ -388,7 +388,15 @@ export const renderAllPatches = (
   const sectionParams = new URLSearchParams();
   for (const [key, value] of new URLSearchParams(input.catalogQuery)) {
     const match = /^section\.([a-z][a-z0-9-]{0,63})\.(page|sort|direction)$/.exec(key);
-    if (match && sectionIds.has(match[1]!)) sectionParams.set(key, value);
+    if (!match || !sectionIds.has(match[1]!)) continue;
+    const field = match[2];
+    const page = Number(value);
+    if (
+      (field === "page" && Number.isSafeInteger(page) && page > 1) ||
+      (field === "sort" && (value === "personal" || sorts.some((sort) => sort === value))) ||
+      (field === "direction" && (value === "ascending" || value === "descending"))
+    )
+      sectionParams.set(key, field === "page" ? String(page) : value);
   }
   const compositionPath = (change?: { key: string; value?: string }, full = false) => {
     const url = new URL(listPath({ ...listing, show: "all", owner: "" }), "http://catalog.invalid");

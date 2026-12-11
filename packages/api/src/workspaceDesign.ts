@@ -150,7 +150,7 @@ const ruleSchema = {
           type: "object",
           additionalProperties: false,
           required: ["userId"],
-          properties: { userId: { type: "string", minLength: 1, maxLength: 128 } }
+          properties: { userId: { type: "string", minLength: 1, maxLength: 128, pattern: "\\S" } }
         }
       ]
     }
@@ -162,7 +162,7 @@ const sectionSchema = {
   required: ["id", "title", "membership", "view"],
   properties: {
     id: { type: "string", pattern: sectionIdPattern },
-    title: { type: "string", minLength: 1, maxLength: 100 },
+    title: { type: "string", minLength: 1, maxLength: 100, pattern: "\\S" },
     membership: {
       description:
         "Union of selected patch IDs and matching rules, deduplicated within each section. Kind and owner within a rule both match. Rules filter current authorized live catalog data.",

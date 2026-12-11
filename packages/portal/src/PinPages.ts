@@ -38,7 +38,7 @@ export const navigation = Layer.effect(
 const setPinned = Effect.fn("PinPages.setPinned")(function* (pinned: boolean) {
   const { viewer, session, access } = yield* context;
   const request = yield* HttpServerRequest.HttpServerRequest;
-  const form = new URLSearchParams(yield* request.text.pipe(capBody(4096)));
+  const form = new URLSearchParams(yield* request.text.pipe(capBody(16_384)));
   if (form.get("user") !== viewer.user.id)
     return yield* errorPage(
       409,
