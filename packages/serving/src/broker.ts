@@ -974,5 +974,13 @@ function mount(frame: HTMLIFrameElement): void {
 addEventListener("pageshow", (event) => {
   if (event.persisted) location.reload();
 });
+const back = document.getElementById("patch-back");
+if (back instanceof HTMLAnchorElement && back.lastChild instanceof Text && document.referrer) {
+  const from = new URL(document.referrer);
+  if (from.origin === location.origin && (from.pathname === "/" || from.pathname === "/patches")) {
+    back.href = from.pathname + from.search;
+    back.lastChild.textContent = "Back";
+  }
+}
 const frame = document.getElementById("patch");
 if (frame instanceof HTMLIFrameElement) mount(frame);
