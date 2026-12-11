@@ -1,4 +1,4 @@
-import { workspaceContrast, type WorkspaceStyle } from "@patchy/api/workspace-design";
+import { workspaceDanger, type WorkspaceStyle } from "@patchy/api/workspace-design";
 import { colorTokens } from "../styles/tokens.js";
 
 /** Only validated values and maintained property/selector names cross this CSS boundary. */
@@ -30,11 +30,7 @@ export function workspaceStyleSheet(style: WorkspaceStyle): string {
     "--highlight": c.selection,
     "--workspace-selection-text": c.selectionText,
     "--workspace-focus": c.focus,
-    "--workspace-danger": [c.background, c.surface, c.recessed, c.selection].every(
-      (background) => workspaceContrast("#9a1d0c", background) >= 4.5
-    )
-      ? "#9a1d0c"
-      : "#ffb3a7",
+    "--workspace-danger": workspaceDanger(c).color,
 
     "--text-title": `${t.headingWeight} ${t.headingSize}px/${line(t.headingSize)} var(--font-display)`,
     "--text-title-sm": `${t.headingWeight} ${Math.min(t.headingSize, 28)}px/${line(Math.min(t.headingSize, 28))} var(--font-display)`,
@@ -65,20 +61,21 @@ export function workspaceStyleSheet(style: WorkspaceStyle): string {
   const values = Object.entries(declarations)
     .map(([key, value]) => `${key}:${value};`)
     .join("");
+  const scope = ":is([data-workspace-style],.app[data-workspace-overlay]~.dialog)";
   return `
-    [data-workspace-style] { ${values}${spacing} color:var(--text); font:var(--text-body); background:var(--paper); }
-    [data-workspace-overlay] { display:contents; }
-    [data-workspace-style] :is(.notice,.note,.receipt,.badge,.tag,.mono,.mark,.patch-mark,.avatar,.product-mark,.glyph,.switch) { ${colorTokens} --workspace-focus:var(--ink); --workspace-danger:var(--danger); --workspace-selection-text:var(--ink); }
-    [data-workspace-style] :is(.notice,.note,.receipt) { color:var(--text); font:var(--text-body); }
-    [data-workspace-style] :is(.btn-danger,.danger-text,.field-error,.menu-item-danger,.menu-item-danger svg) { color:var(--workspace-danger); }
-    [data-workspace-style] .btn-danger { border-color:var(--workspace-danger); }
-    [data-workspace-style] .btn-danger-solid { color:var(--on-danger); }
-    [data-workspace-style] .btn-danger:not(.btn-quiet):hover { color:var(--danger); }
-    [data-workspace-style] :is(.field[aria-invalid="true"],.field-group:has(>[aria-invalid="true"])) { border-color:var(--workspace-danger); box-shadow:inset 0 0 0 1px var(--workspace-danger); }
-    [data-workspace-style] :is(.app-place[aria-current="page"],.chip[aria-current],.chip-on,.whats-new-bell:has(+.app-whats-new:popover-open),.tell-patchy-button:has(~.app-tell-patchy:popover-open)) { color:var(--workspace-selection-text); }
-    [data-workspace-style] ::selection { background:var(--selected); color:var(--workspace-selection-text); }
-    [data-workspace-style] :focus-visible { outline:2px solid var(--workspace-focus); outline-offset:2px; box-shadow:0 0 0 2px var(--paper); }
-    [data-workspace-style] :is(.field-group:has(>input:focus-visible),.refusal:focus-visible>.notice) { outline:2px solid var(--workspace-focus); outline-offset:2px; }
-    @media (pointer:coarse) { [data-workspace-style] { --h-control:${Math.max(44, control)}px; --h-sm:${Math.max(44, control)}px; --h-row:${Math.max(52, row)}px; --h-row-2:${Math.max(64, row + 12)}px; --field-text:${Math.max(16, t.bodySize)}px; --field-text-mono:${Math.max(16, meta)}px; --h-tab:44px; --h-seg:44px; --h-chip:44px; } }
+    ${scope} { ${values}${spacing} color:var(--text); font:var(--text-body); background:var(--paper); }
+    .app[data-workspace-overlay]~.dialog { background:var(--surface); }
+    ${scope} :is(.notice,.note,.receipt,.badge,.tag,.mono,.mark,.patch-mark,.avatar,.product-mark,.glyph,.switch) { ${colorTokens} --workspace-focus:var(--ink); --workspace-danger:var(--danger); --workspace-selection-text:var(--ink); }
+    ${scope} :is(.notice,.note,.receipt) { color:var(--text); font:var(--text-body); }
+    ${scope} :is(.btn-danger,.danger-text,.field-error,.menu-item-danger,.menu-item-danger svg) { color:var(--workspace-danger); }
+    ${scope} .btn-danger { border-color:var(--workspace-danger); }
+    ${scope} .btn-danger-solid { color:var(--on-danger); }
+    ${scope} .btn-danger:not(.btn-quiet):hover { color:var(--danger); }
+    ${scope} :is(.field[aria-invalid="true"],.field-group:has(>[aria-invalid="true"])) { border-color:var(--workspace-danger); box-shadow:inset 0 0 0 1px var(--workspace-danger); }
+    ${scope} :is(.app-place[aria-current="page"],.chip[aria-current],.chip-on,.whats-new-bell:has(+.app-whats-new:popover-open),.tell-patchy-button:has(~.app-tell-patchy:popover-open)) { color:var(--workspace-selection-text); }
+    ${scope} ::selection { background:var(--selected); color:var(--workspace-selection-text); }
+    ${scope} :focus-visible { outline:2px solid var(--workspace-focus); outline-offset:2px; box-shadow:0 0 0 2px var(--paper); }
+    ${scope} :is(.field-group:has(>input:focus-visible),.refusal:focus-visible>.notice) { outline:2px solid var(--workspace-focus); outline-offset:2px; }
+    @media (pointer:coarse) { ${scope} { --h-control:${Math.max(44, control)}px; --h-sm:${Math.max(44, control)}px; --h-row:${Math.max(52, row)}px; --h-row-2:${Math.max(64, row + 12)}px; --field-text:${Math.max(16, t.bodySize)}px; --field-text-mono:${Math.max(16, meta)}px; --h-tab:44px; --h-seg:44px; --h-chip:44px; } }
   `;
 }

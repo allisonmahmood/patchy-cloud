@@ -4,7 +4,12 @@ import {
   type WorkspaceStyle,
   type WorkspaceDesignIssue
 } from "./workspaceStyle.js";
-export { validateWorkspaceStyle, workspaceContrast, workspaceHover } from "./workspaceStyle.js";
+export {
+  validateWorkspaceStyle,
+  workspaceContrast,
+  workspaceHover,
+  workspaceDanger
+} from "./workspaceStyle.js";
 export type { WorkspaceStyle, WorkspacePalette, WorkspaceDesignIssue } from "./workspaceStyle.js";
 export interface CatalogChoices {
   readonly presentation: "rows" | "grid" | "compact";

@@ -100,6 +100,25 @@ export function workspaceHover(colors: WorkspacePalette, background: string): st
     .join("")}`;
 }
 
+/** Keep semantic danger labels readable at rest and on every maintained hover surface. */
+export function workspaceDanger(colors: WorkspacePalette): {
+  readonly color: string;
+  readonly readable: boolean;
+} {
+  const backgrounds = [
+    colors.background,
+    colors.surface,
+    colors.recessed,
+    colors.selection
+  ].flatMap((background) => [background, workspaceHover(colors, background)]);
+  const candidates = ["#9a1d0c", "#ffb3a7"].map((color) => ({
+    color,
+    minimum: Math.min(...backgrounds.map((background) => workspaceContrast(color, background)))
+  }));
+  const best = candidates.reduce((a, b) => (a.minimum >= b.minimum ? a : b));
+  return { color: best.color, readable: best.minimum >= 4.5 };
+}
+
 export function validateWorkspaceStyle(
   input: unknown
 ):
@@ -171,13 +190,7 @@ export function validateWorkspaceStyle(
     contrast("controlBorder", background, 3);
     contrast("focus", background, 3);
   }
-  if (
-    !["#9a1d0c", "#ffb3a7"].some((foreground) =>
-      [palette.background, palette.surface, palette.recessed, palette.selection].every(
-        (background) => workspaceContrast(foreground, background) >= 4.5
-      )
-    )
-  )
+  if (!workspaceDanger(palette).readable)
     issues.push({
       path: "style.colors",
       code: "contrast",

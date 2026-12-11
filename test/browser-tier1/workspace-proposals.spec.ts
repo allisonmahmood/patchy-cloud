@@ -615,3 +615,44 @@ for (const [direction, style] of [
     expect(errors).toEqual([]);
   });
 }
+
+test("styled Share remains operable without JavaScript on a touch phone", async ({
+  browser,
+  instance
+}) => {
+  await instance.publish(
+    "company",
+    "<!doctype html><title>Touch guide</title><h1>Touch guide</h1>",
+    undefined,
+    { tier: 1, tables: {}, files: {} }
+  );
+  const selected = await propose(instance, { ...sectionDesign, style: midnightStyle });
+  const phone = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    javaScriptEnabled: false
+  });
+  try {
+    await prepare(phone, instance);
+    const page = await phone.newPage();
+    await page.goto(`${instance.origin}/patches?workspace-preview=${selected.proposal.id}`);
+    const search = page.getByRole("searchbox", { name: "Search patches" });
+    await expect(search).toHaveCSS("font-size", "16px");
+    expect(
+      await page
+        .locator(".app-workspace-search .field-group")
+        .evaluate((node) => node.getBoundingClientRect().height)
+    ).toBeGreaterThanOrEqual(44);
+    const daily = page.getByRole("region", { name: "Daily work", exact: true });
+    await daily.getByRole("button", { name: "Actions for Touch guide" }).click();
+    await daily.getByRole("link", { name: "Share…, Touch guide", exact: true }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page.locator(".modal-scrim")).not.toBeVisible();
+    await page.getByRole("dialog").getByRole("link", { name: "Close", exact: true }).last().click();
+    await expect(daily).toBeVisible();
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    expect((await context(instance)).saved).toEqual({ revision: 0, design: null });
+  } finally {
+    await phone.close();
+  }
+});

@@ -187,3 +187,26 @@ it("reports actionable visual bounds and rejects CSS payloads without changing c
   assert.notStrictEqual(read.style, midnightStyle);
   assert.deepStrictEqual(good, before);
 });
+
+it("refuses a palette whose maintained danger labels lose contrast on hover", () => {
+  const colors = {
+    background: "#c2c2c2",
+    surface: "#c2c2c2",
+    recessed: "#c2c2c2",
+    heading: "#000000",
+    text: "#000000",
+    muted: "#000000",
+    border: "#000000",
+    controlBorder: "#000000",
+    accent: "#000000",
+    accentText: "#ffffff",
+    link: "#000000",
+    selection: "#c2c2c2",
+    selectionText: "#000000",
+    focus: "#000000"
+  };
+  const result = validateWorkspaceDesign({ ...sectionDesign, style: { ...midnightStyle, colors } });
+  assert.strictEqual(result.kind, "invalid");
+  if (result.kind === "invalid")
+    assert.isTrue(result.issues.some((issue) => issue.message.includes("danger")));
+});
