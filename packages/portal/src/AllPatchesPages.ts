@@ -83,6 +83,8 @@ export const page: (refused?: Sharing) => Page = Effect.fn("AllPatchesPages.page
                 ? "descending"
                 : undefined,
           catalog: viewer.workspace?.design.catalog,
+          fullCatalog: params.get("catalog") === "all",
+          catalogQuery: params.toString(),
           ...(owner === undefined
             ? {}
             : { owner: { id: owner.id, name: owner.name.trim() || owner.email } }),

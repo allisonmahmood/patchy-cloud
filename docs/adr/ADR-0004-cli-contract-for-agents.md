@@ -847,6 +847,9 @@ the identical envelope for the same instance and person to recover its original
 proposal and review link. No automatic mutation retry, generated replacement
 key or local design rewrite occurs. Reusing a request id with different content
 is refused. Saved revision, interface version and platform release are separate.
+The supported design schema includes personal catalog sections with selected and
+rule-based membership and per-section presentation and ordering; the existing
+complete snapshot envelope carries those choices through review and Apply.
 
 ### The company look
 

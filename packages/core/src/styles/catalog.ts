@@ -13,4 +13,11 @@ export const catalog = `
     .catalog-compact .facts { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); margin-top: var(--space-2); font: var(--text-meta); }
     .catalog-compact .facts dd { margin: 0 var(--space-3) 0 0; }
     @media (hover: hover) { .catalog-item:has(.row-link):hover { background: linear-gradient(var(--hover), var(--hover)) var(--surface); } }
+    .catalog-layout-row { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-5); margin-bottom: var(--space-5); }
+    .catalog-layout-row > .section { min-width: 0; }
+    @media (min-width: 1280px) {
+      .catalog-layout-equal { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .catalog-layout-wide-left { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+      .catalog-layout-wide-right { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
+    }
 `;

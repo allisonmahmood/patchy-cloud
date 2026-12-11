@@ -14,7 +14,9 @@ Inside a patch repo, its project skills govern building.
 
 When the person asks to customize their Patchy workspace or revise a workspace
 proposal, read `references/workspace.md`. It owns the context → proposal →
-signed-in browser review flow, including safe retries and recovery.
+signed-in browser review flow, including safe retries and recovery. All patches
+can combine personal sections, selected patches and viewer-relative groups using
+rows, grids and compact lists.
 
 ## Onboarding
 

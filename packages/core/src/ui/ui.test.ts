@@ -93,6 +93,7 @@ const shownAt = {
   rows: "Row",
   table: "Table",
   catalog: "Catalog",
+  catalogLayout: "Catalog",
   expandingTable: "Expanding table",
   groupedTable: "Grouped table",
   chipMenu: "Chip menu",

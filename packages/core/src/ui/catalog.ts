@@ -1,4 +1,5 @@
 import { escapeAttribute } from "../escape.js";
+import { region } from "./region.js";
 import { facts, table } from "./structure.js";
 
 /**
@@ -19,4 +20,31 @@ export function catalog(
         `<li class="catalog-item"><div class="catalog-head">${cells[0] ?? ""}<div class="catalog-actions">${cells[actions] ?? ""}</div></div>${facts(spec.columns.flatMap((column, index) => (index === 0 || index === actions ? [] : [[column.label, cells[index] ?? ""] as const])))}</li>`
     )
     .join("")}</ul>`;
+}
+
+/** Responsive catalog composition. Section bodies and actions are maintained trusted HTML. */
+export function catalogLayout(
+  rows: ReadonlyArray<{
+    readonly widths?: "equal" | "wide-left" | "wide-right";
+    readonly sections: ReadonlyArray<{
+      readonly id: string;
+      readonly title: string;
+      readonly action: string;
+      readonly body: string;
+    }>;
+  }>
+): string {
+  return rows
+    .map(
+      (row) =>
+        `<div class="catalog-layout-row catalog-layout-${row.widths ?? "single"}">${row.sections
+          .map((section) =>
+            region({
+              ...section,
+              id: `catalog-section-${section.id}`
+            })
+          )
+          .join("")}</div>`
+    )
+    .join("");
 }
