@@ -263,7 +263,7 @@ describe("patch pages", () => {
     expect(ended).toContain('href="/patches/render-fixture"');
   });
 
-  it("frames a public page's content URL, with no chrome and no script but the relay and broker", () => {
+  it("frames a public page's content URL with a Home link and the existing scripts", () => {
     const html = renderPatchWrapper({
       patch,
       version,
@@ -279,9 +279,8 @@ describe("patch pages", () => {
     );
     expect(html).not.toContain("srcdoc");
 
-    // No chrome around it: no footer, no link out, no form.
+    expect(html).toContain('id="patch-back" href="/"');
     expect(html).not.toContain("<footer");
-    expect(html).not.toContain("<a ");
     expect(html).not.toContain("<form");
     expect(
       [...html.matchAll(/<script\b[^>]*src="([^"]+)"[^>]*><\/script>/g)].map((match) => match[1])

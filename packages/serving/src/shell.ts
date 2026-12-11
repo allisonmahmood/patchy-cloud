@@ -116,7 +116,12 @@ export function renderPatchWrapper(options: PatchPage): string {
     ${servedStyles}
     html, body { height: 100%; margin: 0; background: #ffffff; }
     body { overflow: hidden; }
+    body:has(> .patch-nav) { display: grid; grid-template-rows: auto minmax(0, 1fr); }
     .patch-frame { display: block; width: 100%; height: 100%; border: 0; background: #ffffff; }
+    .patch-nav { padding: 5px 16px; border-bottom: 1px solid var(--line); background: var(--white); font-family: var(--font-sans); }
+    .patch-nav .btn { gap: 8px; min-height: 32px; box-sizing: border-box; padding: 0 10px; border-width: 1px; border-radius: var(--field-radius); }
+    .patch-nav svg { width: 16px; height: 16px; }
+    @media (pointer: coarse) { .patch-nav .btn { min-height: 44px; } }
     /* Until its document can claim Mod+Shift+K, the frame takes no click or Tab: its empty first
        document would hand the key to the browser. The relay at the top of this page shows it
        once the frame's relay says hello, or a document without one loads. */
@@ -124,6 +129,7 @@ export function renderPatchWrapper(options: PatchPage): string {
   </style>
 </head>
 <body>
+  ${options.scope === "local" ? "" : `<nav class="patch-nav" aria-label="Patchy">${linkButton("Home", "/", { id: "patch-back", icon: "back" })}</nav>`}
   <iframe id="patch" class="patch-frame" title="${title}" data-waiting${shortcuts}
     sandbox="allow-scripts allow-modals" referrerpolicy="no-referrer"
     allow="clipboard-write *"
