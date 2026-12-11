@@ -1,4 +1,4 @@
-import { catalog } from "./catalog.js";
+import { catalog, catalogLayout } from "./catalog.js";
 import {
   agentMark,
   avatar,
@@ -492,6 +492,38 @@ const lists = demo(
         columns: [{ label: "Patch" }, { label: "Owner" }],
         rows: [["Revenue", "You"]]
       })
+    ],
+    [
+      "Composition",
+      catalogLayout([
+        {
+          widths: "wide-left",
+          sections: [
+            {
+              id: "gallery-daily",
+              title: "Daily work",
+              action: "",
+              body: catalog({
+                presentation: "grid",
+                label: "Daily work",
+                columns: [{ label: "Patch" }],
+                rows: [["Revenue"], ["Handbook"]]
+              })
+            },
+            {
+              id: "gallery-pages",
+              title: "Pages",
+              action: "",
+              body: catalog({
+                presentation: "compact",
+                label: "Pages",
+                columns: [{ label: "Patch" }],
+                rows: [["Handbook"]]
+              })
+            }
+          ]
+        }
+      ])
     ]
   ])}${stateTable("Menu", [
     ["Closed", "a quiet ⋯ button named for its row"],

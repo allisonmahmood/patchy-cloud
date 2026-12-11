@@ -9,7 +9,8 @@ import type { Instance } from "./instance.js";
 import {
   standardDesign as standard,
   workspaceDesigns as designs,
-  catalogDesigns
+  catalogDesigns,
+  sectionDesign
 } from "../workspace-designs.js";
 
 const machineHeaders = {
@@ -449,5 +450,77 @@ test("catalog combinations retain real controls on desktop and phone by keyboard
       await page.getByRole("button", { name: "Discard", exact: true }).click();
     }
   }
+  expect(errors).toEqual([]);
+});
+
+test("personal mixed sections preserve shared actions, preview approval and phone keyboard use", async ({
+  page,
+  instance
+}) => {
+  await instance.publish(
+    "company",
+    "<!doctype html><title>Section guide</title><h1>Section guide</h1>",
+    undefined,
+    { tier: 1, tables: {}, files: {} }
+  );
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const selected = await propose(instance, sectionDesign);
+  const url = `${instance.origin}/patches?workspace-preview=${selected.proposal.id}`;
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(url);
+    const daily = page.getByRole("region", { name: "Daily work", exact: true });
+    const pages = page.getByRole("region", { name: "Pages", exact: true });
+    await expect(daily.getByRole("link", { name: "Section guide", exact: true })).toBeVisible();
+    await expect(pages.getByRole("link", { name: "Section guide", exact: true })).toBeVisible();
+    expect(
+      await page.locator("[id]").evaluateAll((nodes) => {
+        const ids = nodes.map((node) => node.id);
+        return ids.filter((id, index) => ids.indexOf(id) !== index);
+      })
+    ).toEqual([]);
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+      .toBe(true);
+    const menu = daily.getByRole("button", { name: "Actions for Section guide" });
+    await menu.focus();
+    await menu.press("Enter");
+    await daily
+      .getByRole("button", { name: "Pin patch, Section guide", exact: true })
+      .press("Enter");
+    await preview(page, selected.proposal.id);
+    await pages.getByRole("button", { name: "Actions for Section guide" }).click();
+    await expect(
+      pages.getByRole("button", { name: "Unpin patch, Section guide", exact: true })
+    ).toBeVisible();
+    await pages.getByRole("link", { name: "Share…, Section guide", exact: true }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await page.getByRole("dialog").getByRole("link", { name: "Close", exact: true }).last().click();
+    await expect(daily).toBeVisible();
+    await daily.getByRole("button", { name: "Actions for Section guide" }).click();
+    await daily.getByRole("button", { name: "Unpin patch, Section guide", exact: true }).click();
+    await daily.locator("summary").filter({ hasText: "Order patches" }).click();
+    await daily.getByRole("link", { name: "Updated", exact: true }).click();
+    expect(new URL(page.url()).searchParams.get("section.daily.sort")).toBe("updated");
+    await page.getByRole("link", { name: "View full catalog", exact: true }).click();
+    await expect(page.getByRole("link", { name: "Section guide", exact: true })).toBeVisible();
+    await page.getByRole("link", { name: "Your arrangement", exact: true }).click();
+    await expect(daily).toBeVisible();
+    expect(new URL(page.url()).searchParams.get("section.daily.sort")).toBe("updated");
+    expect((await context(instance)).saved).toEqual({ revision: 0, design: null });
+    await page.screenshot({
+      path: test.info().outputPath(`sections-${width}.png`),
+      fullPage: true
+    });
+  }
+  await page.getByRole("button", { name: "Apply", exact: true }).click();
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Daily work", exact: true })).toBeVisible();
+  expect((await context(instance)).saved.design).toEqual(sectionDesign);
+  await page.goto(`${instance.origin}/workspace/restore`);
+  await page.getByRole("button", { name: "Restore standard", exact: true }).click();
+  await page.goto(`${instance.origin}/patches`);
+  await expect(page.getByRole("region", { name: "Daily work", exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
 });

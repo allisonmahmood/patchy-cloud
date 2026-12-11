@@ -5,12 +5,20 @@ Where a signed-in person finds and manages their company's patches. The patch, i
 ## Language
 
 **Workspace design**:
-A person's composition of Patchy's maintained interface. Its built surfaces are the signed-in shell (navigation placement and destination priority, search placement and the Settings group's home) and All patches (rows, grid or compact presentation, explicit patch priorities and supported ordering). A design changes presentation; existing routes and services retain actions and access checks. Standard and customized arrangements use the same modules. Approved designs are saved per person/company in the platform database through the proposal/review flow. Restore standard is independent of customized navigation; the browser-local dev controls remain an exercise before any account-backed choice.
+A person's composition of Patchy's maintained interface. Its built surfaces are the signed-in shell (navigation placement and destination priority, search placement and the Settings group's home) and All patches (rows, grid or compact presentation, explicit patch priorities, supported ordering and mixed sections). A design changes presentation; existing routes and services retain actions and access checks. Standard and customized arrangements use the same modules. Approved designs are saved per person/company in the platform database through the proposal/review flow. Restore standard is independent of customized navigation; the browser-local dev controls remain an exercise before any account-backed choice.
 _Avoid_: patch, runtime tier, UI fork
 
 **Portal**:
 Where a signed-in person finds and manages their company's patches: Home at `/`, All patches at `/patches`, each patch's card and the guide. It lists only the viewer's own company, public patches included, and never another company's.
 _Avoid_: dashboard, directory
+
+**Catalog section**:
+A named part of a person's All patches arrangement, with its own membership, presentation and order. Sections can sit above, below or beside one another. A patch can appear in several sections while keeping the same state and actions.
+_Avoid_: separate catalog, shared workspace group
+
+**Personal group**:
+The patches included in a catalog section, selected individually or matched by kind and ownership rules, or both. Membership follows the current viewer's access. Current-viewer ownership means the person using the workspace.
+_Avoid_: team, audience, access group
 
 **Home**:
 The signed-in landing at `/`, in the order people come for: **Needs attention**, **Your usual**, **Tools** with **Pages** beside it, and **Shared with you**. Each patch is called by its title, less a trailing company name as everywhere Patchy names a patch, and opened by it, and its menu holds Pin patch and About this patch. A person's own patches are All patches' Yours. Below eight live patches Home reads whole, without Your usual. Its one or two notices come first: for a day after someone's first publication, "<title> is live" with Open and Copy link, and, until the viewer connects an agent and while the Final step isn't over it, Connect your agent, leading to `/guide`. Search lives on All patches, so `/?q=` goes to `/patches?q=`. `/?new` opens **New patch** over it. A company with nothing live says so in Home's place, with Shared with you after it.

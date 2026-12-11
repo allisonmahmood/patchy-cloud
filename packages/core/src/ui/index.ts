@@ -1,4 +1,4 @@
-export { catalog } from "./catalog.js";
+export { catalog, catalogLayout } from "./catalog.js";
 export {
   button,
   checkbox,

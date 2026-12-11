@@ -73,3 +73,48 @@ it("accepts personal catalog choices without changing older shell designs", () =
   ])
     assert.isUndefined(readWorkspaceDesign({ ...shell, catalog: invalid }));
 });
+
+it("accepts mixed catalog sections and rejects ambiguous or nested compositions", () => {
+  const view = {
+    presentation: "grid",
+    priority: [],
+    sort: "opened",
+    direction: "descending"
+  } as const;
+  const section = {
+    id: "daily",
+    title: "Daily work",
+    membership: {
+      patchIds: ["aaaaaaaaaaaa"],
+      rules: [{ kind: "tools" as const, owner: "viewer" as const }]
+    },
+    view
+  };
+  const design = {
+    version: 1 as const,
+    navigation: "left" as const,
+    search: "main" as const,
+    settings: "header" as const,
+    navigationOrder: [],
+    catalog: { ...view, layout: [{ sections: [section] as const }] }
+  };
+  assert.deepStrictEqual(readWorkspaceDesign(design), design);
+  for (const layout of [
+    [{ sections: [section, section], widths: "equal" }],
+    [{ sections: [{ ...section, view: { ...view, layout: [] } }] }],
+    [
+      {
+        sections: [
+          {
+            ...section,
+            membership: { patchIds: [], rules: [{ kind: "tools", owner: { userId: "" } }] }
+          }
+        ]
+      }
+    ],
+    [{ sections: [section, { ...section, id: "pages" }] }],
+    [{ sections: [section], script: "x" }],
+    []
+  ])
+    assert.isUndefined(readWorkspaceDesign({ ...design, catalog: { ...view, layout } }));
+});

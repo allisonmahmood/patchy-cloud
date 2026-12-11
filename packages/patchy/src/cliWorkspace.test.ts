@@ -14,7 +14,19 @@ const design = {
     presentation: "grid",
     priority: ["aaaaaaaaaaaa"],
     sort: "updated",
-    direction: "ascending"
+    direction: "ascending",
+    layout: [
+      {
+        sections: [
+          {
+            id: "daily",
+            title: "Daily work",
+            membership: { patchIds: ["aaaaaaaaaaaa"], rules: [{ kind: "tools", owner: "viewer" }] },
+            view: { presentation: "compact", priority: [], sort: "opened", direction: "descending" }
+          }
+        ]
+      }
+    ]
   }
 };
 const envelope = {

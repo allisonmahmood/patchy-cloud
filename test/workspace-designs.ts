@@ -44,3 +44,43 @@ export const catalogDesigns: ReadonlyArray<WorkspaceDesign> = [
     catalog: { presentation: "compact", priority: [], sort: "patch", direction: "descending" }
   }
 ];
+
+/** Mixed composition frozen before the section action and compatibility checks. */
+export const sectionDesign: WorkspaceDesign = {
+  ...workspaceDesigns[1]!,
+  catalog: {
+    presentation: "rows",
+    priority: [],
+    sort: "patch",
+    direction: "ascending",
+    layout: [
+      {
+        sections: [
+          {
+            id: "daily",
+            title: "Daily work",
+            membership: { patchIds: ["aaaaaaaaaaaa"], rules: [{ kind: "all", owner: "viewer" }] },
+            view: { presentation: "grid", priority: [], sort: "opened", direction: "descending" }
+          }
+        ]
+      },
+      {
+        widths: "wide-left",
+        sections: [
+          {
+            id: "tools",
+            title: "My tools",
+            membership: { patchIds: [], rules: [{ kind: "tools", owner: "viewer" }] },
+            view: { presentation: "rows", priority: [], sort: "opened", direction: "descending" }
+          },
+          {
+            id: "pages",
+            title: "Pages",
+            membership: { patchIds: [], rules: [{ kind: "pages" }] },
+            view: { presentation: "compact", priority: [], sort: "patch", direction: "ascending" }
+          }
+        ]
+      }
+    ]
+  }
+};

@@ -71,5 +71,33 @@ served requests across everyone. Ties use title then unique patch name.
 Explicit interactive sorts temporarily replace personal ordering without
 saving. New searches start A–Z; My order reapplies personal ordering to matching
 results. Needs attention and Retired and deleted keep their existing A–Z order
-and actions in every presentation. Mixed sections/groups and personal styling
-remain unsupported: explain that limit while preserving unrelated choices.
+and actions in every presentation. Personal styling remains unsupported: explain that limit while preserving unrelated choices.
+
+Catalog `layout` optionally composes up to 12 ordered rows. Each row has
+`sections` containing one full-width section, or two sections with
+`widths: "equal" | "wide-left" | "wide-right"`. Phone order follows row order,
+then left to right. Section IDs are stable and unique across the composition.
+Keep those IDs when moving or revising a section.
+
+Each section has `id`, `title`, `membership: { patchIds, rules }` and
+`view: { presentation, priority, sort, direction }`. Resolve patch IDs with
+`patchy list --json`. Each rule has `kind: "all" | "tools" | "pages"` and
+optional `owner: "viewer" | { userId }`. Resolve a specific owner's identity
+from discovery data. Within one rule kind and owner both match. Selected IDs
+and different rules add their matches together, once per section. Rules always
+use current authorized live data. For example, all your Tools plus a selected
+colleague's Page can form Daily work. `viewer` means the signed-in person.
+
+Section membership accepts up to 100 unique patch IDs and 20 rules. A section
+title is 1–100 characters containing visible text. Its ID matches
+`^[a-z][a-z0-9-]{0,63}$`. Keep unavailable IDs for their possible return.
+A section's view uses the same presentation and ordering choices as the catalog.
+Its view cannot contain another layout.
+
+Search matches across the complete catalog and narrows each section. View full
+catalog exposes patches outside selected sections. Section sort and paging are
+temporary URL state and preserve other sections and action returns. New searches
+start A–Z; each section's My order restores its authored order. Full-catalog
+filters retain Needs attention and Retired and deleted with existing actions.
+Repeated appearances share real patch state. All choices remain personal within
+the company and use the same preview, Apply, revision protection and recovery.

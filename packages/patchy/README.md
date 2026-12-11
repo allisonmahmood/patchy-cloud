@@ -1737,6 +1737,20 @@ Updated the served version publication and Visits everyone's served requests.
 Never-opened patches follow opened ones in either direction; ties use title
 then unique patch name. Needs attention and Retired and deleted remain A–Z.
 
+The catalog may also carry `layout`, up to 12 ordered rows of `sections`.
+A row contains one section, or two with `widths` equal to `equal`, `wide-left`
+or `wide-right`; phone order follows the row and section order.
+A section has a stable unique `id` (lowercase letter followed by up to 63
+lowercase letters, digits or hyphens), a visible `title` of up to 100 characters,
+`membership: { patchIds, rules }` and `view` with the four catalog choices
+above. Membership unions up to 100 unique selected patch IDs and up to 20 rules,
+deduplicating within the section. A rule combines `kind: "all" | "tools" | "pages"`
+with optional `owner: "viewer" | { userId }`; rules use the viewer's current
+authorized live inventory. Sections may repeat a patch with shared real state.
+Section views contain no nested layout. Full catalog remains reachable, including
+search matches outside selected sections and existing diagnostic filters.
+Section sort and paging are temporary URL state, preserved through action returns.
+
 Return the exact `reviewUrl` to the person. They open it signed in as the same
 person and company, then Apply or Discard in the real portal. Submission does
 not change the saved workspace. Each requested revision uses a new proposal

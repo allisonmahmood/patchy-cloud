@@ -26,10 +26,12 @@ import {
   rowMenu,
   segmented,
   catalog,
+  catalogLayout,
   disclosure,
   unopenedName
 } from "@patchy/core";
-import type { CatalogDesign } from "@patchy/core/workspace-design";
+import { sectionRows } from "./catalogSections.js";
+import type { CatalogChoices, CatalogDesign } from "@patchy/core/workspace-design";
 import type { Patches } from "@patchy/patches";
 import type { InvocationLog } from "@patchy/runtime";
 import {
@@ -170,14 +172,19 @@ const actor = (id: string | null, names: ReadonlyMap<string, string>) => {
 const actions = (
   row: Patches.ReadPatch,
   viewer: Viewer,
-  input: { readonly publicBaseUrl: string; readonly now: number; readonly here: string },
+  input: {
+    readonly publicBaseUrl: string;
+    readonly now: number;
+    readonly here: string;
+    readonly instance?: string;
+  },
   proposalId?: string
 ) => {
   const { patch } = row;
   const { now } = input;
   const title = patchTitle(patch, viewer.company.name);
   const items = openItems(row, viewer, input.publicBaseUrl, input.here, undefined, proposalId);
-  if (!manages(row)) return rowMenu(patch.id, title, items);
+  if (!manages(row)) return rowMenu(input.instance ?? patch.id, title, items);
   const manage = [
     menuLink(workspaceUrl(cardPath(patch, "settings"), proposalId), "Settings", false, title),
     ...(canReassign(viewer)
@@ -201,7 +208,7 @@ const actions = (
       ? [menuLink(workspaceUrl(cardPath(patch, "delete"), proposalId), "Delete…", true, title)]
       : [])
   ];
-  return rowMenu(patch.id, title, [...items, menuRule, ...manage]);
+  return rowMenu(input.instance ?? patch.id, title, [...items, menuRule, ...manage]);
 };
 
 /** What All patches lists: a filter, the sidebar's search, one person's patches and the order. */
@@ -291,6 +298,8 @@ export const renderAllPatches = (
     readonly personalOrder?: boolean;
     readonly direction?: "ascending" | "descending" | undefined;
     readonly catalog?: CatalogDesign | undefined;
+    readonly fullCatalog?: boolean;
+    readonly catalogQuery?: string;
     /** Only this member's patches, from `?owner=`; absent for everyone's. */
     readonly owner?: { readonly id: string; readonly name: string };
     /** The page asked for, from 1; past the last it is the last. */
@@ -333,7 +342,7 @@ export const renderAllPatches = (
 
   const sortHref = (key: Sort) =>
     workspaceUrl(
-      listPath({
+      catalogPath({
         ...listing,
         sort: key,
         personal: false,
@@ -372,7 +381,38 @@ export const renderAllPatches = (
   const pages = Math.max(1, Math.ceil(entries.length / PAGE_SIZE));
   const current = Math.min(Math.max(1, input.page), pages);
   const shown = entries.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
-  const here = listPath(listing, current);
+  const layout = input.catalog?.layout;
+  const composed =
+    layout !== undefined && !input.fullCatalog && show === "all" && owner === undefined;
+  const sectionIds = new Set(layout?.flatMap((row) => row.sections.map((section) => section.id)));
+  const sectionParams = new URLSearchParams();
+  for (const [key, value] of new URLSearchParams(input.catalogQuery)) {
+    const match = /^section\.([a-z][a-z0-9-]{0,63})\.(page|sort|direction)$/.exec(key);
+    if (!match || !sectionIds.has(match[1]!)) continue;
+    const field = match[2];
+    const page = Number(value);
+    if (
+      (field === "page" && Number.isSafeInteger(page) && page > 1) ||
+      (field === "sort" && (value === "personal" || sorts.some((sort) => sort === value))) ||
+      (field === "direction" && (value === "ascending" || value === "descending"))
+    )
+      sectionParams.set(key, field === "page" ? String(page) : value);
+  }
+  const compositionPath = (change?: { key: string; value?: string }, full = false) => {
+    const url = new URL(listPath({ ...listing, show: "all", owner: "" }), "http://catalog.invalid");
+    for (const [key, value] of sectionParams) url.searchParams.set(key, value);
+    if (change?.value === undefined && change) url.searchParams.delete(change.key);
+    else if (change) url.searchParams.set(change.key, change.value!);
+    if (full) url.searchParams.set("catalog", "all");
+    return url.pathname + url.search;
+  };
+  const catalogPath = (state: Listing, page = 1) => {
+    const url = new URL(listPath(state, page), "http://catalog.invalid");
+    if (layout) url.searchParams.set("catalog", "all");
+    for (const [key, value] of sectionParams) url.searchParams.set(key, value);
+    return url.pathname + url.search;
+  };
+  const here = composed ? compositionPath() : catalogPath(listing, current);
 
   // Needs attention and Retired and deleted show only when they hold something, or are open.
   const filter = segmented({
@@ -384,7 +424,7 @@ export const renderAllPatches = (
       )
       .map((tab) => ({
         label: showLabels[tab],
-        href: workspaceUrl(listPath({ ...listing, show: tab }), proposalId),
+        href: workspaceUrl(catalogPath({ ...listing, show: tab }), proposalId),
         count: found(tab).length
       }))
   });
@@ -395,7 +435,7 @@ export const renderAllPatches = (
           chip({
             key: "Owner",
             value: owner.name,
-            href: workspaceUrl(listPath({ ...listing, owner: "" }), proposalId),
+            href: workspaceUrl(catalogPath({ ...listing, owner: "" }), proposalId),
             on: true
           })
         ]),
@@ -404,7 +444,10 @@ export const renderAllPatches = (
           chip({
             key: "Matching",
             value: query,
-            href: workspaceUrl(listPath({ ...listing, query: "" }), proposalId),
+            href: workspaceUrl(
+              composed ? compositionPath({ key: "q" }) : catalogPath({ ...listing, query: "" }),
+              proposalId
+            ),
             on: true
           })
         ]
@@ -437,6 +480,89 @@ export const renderAllPatches = (
   const actionsColumn: Column = { label: "Actions", hidden: true, align: "end", nowrap: true };
   const ownerColumn: Column = { label: "Owner", hideOnPhone: true, nowrap: true };
   const patchColumn: Column = { label: "Patch", grow: true };
+
+  const renderRecords = ({
+    records,
+    choices,
+    recordPath,
+    recordSortHref,
+    label,
+    instance,
+    personal,
+    sort,
+    direction
+  }: {
+    records: readonly Patches.ReadPatch[];
+    choices: CatalogChoices;
+    recordPath: string;
+    recordSortHref: (key: Sort) => string;
+    label: string;
+    instance?: string;
+    personal: boolean;
+    sort: Sort;
+    direction?: "ascending" | "descending" | undefined;
+  }) => {
+    const presentation = choices.presentation;
+    // Failures show beside the tier 2 patches the viewer manages, never on Pages.
+    const failures = input.calls !== undefined && show !== "pages";
+    const access = (row: Patches.ReadPatch) => {
+      const audience = accessLabel(row.audience);
+      const count = row.audience.kind === "public" ? 0 : (input.guests.get(row.patch.name) ?? 0);
+      return escapeHtml(
+        count === 0 ? audience : `${audience} + ${plural(count, "guest", "guests")}`
+      );
+    };
+    // Patch runs A–Z and the others newest or most first; each heading links to the first page.
+    const sorting = (key: Sort): NonNullable<Column["sort"]> => ({
+      href: recordSortHref(key),
+      ...(!personal && key === sort
+        ? { current: direction ?? (key === "patch" ? "ascending" : "descending") }
+        : {})
+    });
+    const when = (iso: string) =>
+      `<time class="muted" datetime="${escapeAttribute(iso)}">${escapeHtml(ago(iso, now))}</time>`;
+    // A phone leaves out every column but Patch, so it shows no headings to sort by.
+    return catalog({
+      presentation,
+      label,
+      hideHeaderOnPhone: true,
+      columns: [
+        { ...patchColumn, sort: sorting("patch") },
+        ownerColumn,
+        { label: "Opened", hideOnPhone: true, nowrap: true, sort: sorting("opened") },
+        { label: "Updated", hideOnPhone: true, nowrap: true, sort: sorting("updated") },
+        { label: "Visits", align: "end", hideOnPhone: true, nowrap: true, sort: sorting("visits") },
+        { label: "Access", hideOnPhone: true, nowrap: true },
+        ...(failures ? [failuresColumn] : []),
+        actionsColumn
+      ],
+      rows: records.map((row) => {
+        const opened = input.opens.get(row.patch.id);
+        return [
+          patchCell(row, failures ? failed(row.patch) : ""),
+          ownerCell(row),
+          opened === undefined ? '<span class="muted">—</span>' : when(opened.lastOpenedAt),
+          when(row.publishedAt),
+          escapeHtml(row.visits),
+          access(row),
+          ...(failures
+            ? [failuresCell(row.patch, input.calls?.get(row.patch.id), proposalId)]
+            : []),
+          actions(
+            row,
+            viewer,
+            {
+              publicBaseUrl: input.publicBaseUrl,
+              now,
+              here: recordPath,
+              instance: instance === undefined ? undefined : `section-${instance}-${row.patch.id}`
+            },
+            proposalId
+          )
+        ];
+      })
+    });
+  };
 
   const content = (() => {
     if (show === "attention")
@@ -483,54 +609,20 @@ export const renderAllPatches = (
           ];
         })
       });
-    // Failures show beside the tier 2 patches the viewer manages, never on Pages.
-    const failures = input.calls !== undefined && show !== "pages";
-    const access = (row: Patches.ReadPatch) => {
-      const audience = accessLabel(row.audience);
-      const count = row.audience.kind === "public" ? 0 : (input.guests.get(row.patch.name) ?? 0);
-      return escapeHtml(
-        count === 0 ? audience : `${audience} + ${plural(count, "guest", "guests")}`
-      );
-    };
-    // Patch runs A–Z and the others newest or most first; each heading links to the first page.
-    const sorting = (key: Sort): NonNullable<Column["sort"]> => ({
-      href: sortHref(key),
-      ...(!personal && key === sort
-        ? { current: direction ?? (key === "patch" ? "ascending" : "descending") }
-        : {})
-    });
-    const when = (iso: string) =>
-      `<time class="muted" datetime="${escapeAttribute(iso)}">${escapeHtml(ago(iso, now))}</time>`;
-    // A phone leaves out every column but Patch, so it shows no headings to sort by.
-    return catalog({
-      presentation,
+    return renderRecords({
+      records: shown,
+      choices: input.catalog ?? {
+        presentation,
+        priority: [],
+        sort,
+        direction: direction ?? "ascending"
+      },
+      recordPath: here,
+      recordSortHref: sortHref,
       label: "Patches",
-      hideHeaderOnPhone: true,
-      columns: [
-        { ...patchColumn, sort: sorting("patch") },
-        ownerColumn,
-        { label: "Opened", hideOnPhone: true, nowrap: true, sort: sorting("opened") },
-        { label: "Updated", hideOnPhone: true, nowrap: true, sort: sorting("updated") },
-        { label: "Visits", align: "end", hideOnPhone: true, nowrap: true, sort: sorting("visits") },
-        { label: "Access", hideOnPhone: true, nowrap: true },
-        ...(failures ? [failuresColumn] : []),
-        actionsColumn
-      ],
-      rows: shown.map((row) => {
-        const opened = input.opens.get(row.patch.id);
-        return [
-          patchCell(row, failures ? failed(row.patch) : ""),
-          ownerCell(row),
-          opened === undefined ? '<span class="muted">—</span>' : when(opened.lastOpenedAt),
-          when(row.publishedAt),
-          escapeHtml(row.visits),
-          access(row),
-          ...(failures
-            ? [failuresCell(row.patch, input.calls?.get(row.patch.id), proposalId)]
-            : []),
-          menuCell(row)
-        ];
-      })
+      personal,
+      sort,
+      direction
     });
   })();
 
@@ -539,7 +631,7 @@ export const renderAllPatches = (
     ? ""
     : disclosure(
         "Order patches",
-        `<nav class="cluster" aria-label="Catalog order">${input.catalog === undefined ? "" : linkButton("My order", workspaceUrl(listPath({ ...listing, personal: true, explicit: false, query }), proposalId), { size: "sm" })}${sorts.map((key) => linkButton({ patch: "Patch A–Z", opened: "Last opened", updated: "Updated", visits: "Visits" }[key], sortHref(key), { size: "sm" })).join("")}</nav>`
+        `<nav class="cluster" aria-label="Catalog order">${input.catalog === undefined ? "" : linkButton("My order", workspaceUrl(catalogPath({ ...listing, personal: true, explicit: false, query }), proposalId), { size: "sm" })}${sorts.map((key) => linkButton({ patch: "Patch A–Z", opened: "Last opened", updated: "Updated", visits: "Visits" }[key], sortHref(key), { size: "sm" })).join("")}</nav>`
       );
 
   const newPatch = linkButton("New patch", workspaceUrl("/?new", proposalId), {
@@ -571,14 +663,91 @@ export const renderAllPatches = (
           : empty[show]
   );
 
+  const sectionContent = composed
+    ? catalogLayout(
+        layout.map((row) => {
+          const sections = row.sections.map((section) => {
+            const key = (field: string) => `section.${section.id}.${field}`;
+            const selectedSort = sectionParams.get(key("sort"));
+            const explicit = sorts.find((value) => value === selectedSort);
+            const usePersonal =
+              selectedSort === "personal" || (explicit === undefined && query === "");
+            const sort = usePersonal ? section.view.sort : (explicit ?? "patch");
+            const askedDirection = sectionParams.get(key("direction"));
+            const direction = usePersonal
+              ? section.view.direction
+              : askedDirection === "ascending" || askedDirection === "descending"
+                ? askedDirection
+                : undefined;
+            const rows = sectionRows(found("all"), section, viewer.user.id).sort(
+              ordered(
+                sort,
+                viewer.company.name,
+                input.opens,
+                direction,
+                usePersonal ? section.view.priority : []
+              )
+            );
+            const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+            const askedPage = Number(sectionParams.get(key("page")));
+            const page = Number.isSafeInteger(askedPage)
+              ? Math.min(pages, Math.max(1, askedPage))
+              : 1;
+            const shown = rows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+            const sectionSortHref = (sort: Sort | "personal") => {
+              const url = new URL(
+                compositionPath({ key: key("sort"), value: sort }),
+                "http://catalog.invalid"
+              );
+              url.searchParams.delete(key("page"));
+              url.searchParams.delete(key("direction"));
+              return workspaceUrl(url.pathname + url.search, proposalId);
+            };
+            const content = rows.length
+              ? renderRecords({
+                  records: shown,
+                  choices: section.view,
+                  recordPath: here,
+                  recordSortHref: sectionSortHref,
+                  label: section.title,
+                  instance: section.id,
+                  personal: usePersonal,
+                  sort,
+                  direction
+                })
+              : emptyState({
+                  title: query
+                    ? "No matching patches in this section"
+                    : "No patches in this section"
+                });
+            const order = disclosure(
+              "Order patches",
+              `<nav class="cluster" aria-label="${escapeAttribute(section.title)} order">${linkButton("My order", sectionSortHref("personal"), { size: "sm" })}${sorts.map((sort) => linkButton({ patch: "Patch A–Z", opened: "Last opened", updated: "Updated", visits: "Visits" }[sort], sectionSortHref(sort), { size: "sm" })).join("")}</nav>`
+            );
+            const pagination =
+              pages > 1
+                ? `<nav class="pagination" aria-label="${escapeAttribute(section.title)} pages"><span>${(page - 1) * PAGE_SIZE + 1}–${(page - 1) * PAGE_SIZE + shown.length} of ${rows.length}</span><span class="cluster">${page > 1 ? linkButton("Previous", workspaceUrl(compositionPath({ key: key("page"), value: String(page - 1) }), proposalId), { size: "sm" }) : ""}${page < pages ? linkButton("Next", workspaceUrl(compositionPath({ key: key("page"), value: String(page + 1) }), proposalId), { size: "sm" }) : ""}</span></nav>`
+                : "";
+            return {
+              id: section.id,
+              title: section.title,
+              action: `<div class="cluster"><span class="meta">${rows.length}</span>${order}</div>`,
+              body: content + pagination
+            };
+          });
+          return { ...("widths" in row ? { widths: row.widths } : {}), sections };
+        })
+      )
+    : "";
+
   const from = (current - 1) * PAGE_SIZE + 1;
   return indexPage({
     title: "All patches",
-    toolbar: `${filter}${searched}${orderChoices}`,
-    content: `${entries.length ? content : `<div class="box">${missing}</div>`}<script defer src="${copyScriptPath}"></script>`,
-    ...(pages > 1
+    toolbar: `${filter}${searched}${composed ? linkButton(query ? `View all ${found("all").length} matching patches` : "View full catalog", workspaceUrl(compositionPath(undefined, true), proposalId)) : layout ? linkButton("Your arrangement", workspaceUrl(compositionPath(), proposalId)) : ""}${composed ? "" : orderChoices}`,
+    content: `${composed ? sectionContent : entries.length ? content : `<div class="box">${missing}</div>`}<script defer src="${copyScriptPath}"></script>`,
+    ...(!composed && pages > 1
       ? {
-          pagination: `<span>${from}–${from + shown.length - 1} of ${entries.length}</span><span class="cluster">${current > 1 ? linkButton("Previous", workspaceUrl(listPath(listing, current - 1), proposalId), { size: "sm" }) : ""}${current < pages ? linkButton("Next", workspaceUrl(listPath(listing, current + 1), proposalId), { size: "sm" }) : ""}</span>`
+          pagination: `<span>${from}–${from + shown.length - 1} of ${entries.length}</span><span class="cluster">${current > 1 ? linkButton("Previous", workspaceUrl(catalogPath(listing, current - 1), proposalId), { size: "sm" }) : ""}${current < pages ? linkButton("Next", workspaceUrl(catalogPath(listing, current + 1), proposalId), { size: "sm" }) : ""}</span>`
         }
       : {})
   });
