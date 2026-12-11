@@ -97,7 +97,7 @@ Request body: { requestId: string, baseRevision: integer, design: unknown }
 Responses:
 
 - `200` { ok: true, proposal: { id: string, baseRevision: integer, design: unknown, status: "open" | "applied" | "discarded", appliedRevision: integer | null }, reviewUrl: string }
-- `400` { ok: false, error: string, code: "workspace_invalid_design" } | { ok: false, error: string }
+- `400` { ok: false, error: string, issues?: { path: string, code: "value" | "contrast" | "design", message: string }[], code: "workspace_invalid_design" } | { ok: false, error: string }
 - `401` { ok: false, error: "Missing or invalid API token." }
 - `404` { ok: false, error: string }
 - `409` { ok: false, error: string, code: "workspace_request_conflict" | "workspace_stale_revision", expectedRevision?: integer, actualRevision?: integer }

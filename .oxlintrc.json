@@ -113,6 +113,11 @@
       }
     },
     {
+      // Personal style is validated data in the canonical contract, never an element's CSSStyleDeclaration.
+      "files": ["packages/api/src/workspaceDesign.ts"],
+      "rules": { "patchy/no-page-styles": "off" }
+    },
+    {
       // The served wrapper's shell carries servedStyles in its own <style>, byte for byte.
       "files": ["packages/serving/src/shell.ts"],
       "rules": { "patchy/no-page-styles": "off" }

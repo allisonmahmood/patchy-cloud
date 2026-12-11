@@ -70,6 +70,18 @@ Every first-party page composes `htmlPage`, through `pageResponse`, and one of f
 - **The enhancer**, `/assets/ui.js`, which `pageResponse` loads on every page from the portal's session-free route: a dialog's focus starts on its `autofocus` control; reached by a link on this site, Escape and Close go back in history to that page, past any submission the dialog was drawn again for, refused or taken, as does Back from one, and loaded any other way they go to its own page; focus returns to the link that opened it, or its menu's button; Show toggles a secret's mask; a hint's `HintEcho` follows its field; a pressed submit with a `pendingLabel` goes pending, unless a page's own script prevented the submit, and a page restored from the back-forward cache comes back at rest; a fragment naming something inside a `<details>` opens it. Everything works without it.
 - **The gallery**, `/~ui`, development only: every helper in its states with a state table per component, and one page per template plus a dialog at `/~ui/<template>`. A helper core exports arrives with its gallery entry and state table, or the build fails. The server mounts it with the persona picker, so production answers its 404. `pnpm dev shot <person> /~ui` captures it. Check a system change there first.
 
+## Personal workspace styles
+
+The supported personal design maps semantic visual choices to Core-owned tokens
+on explicit shell, All patches and associated overlay roots. It uses the same
+maintained components. Only Core emits these validated declarations. Page code
+supplies content/overlay style ownership, never CSS. Unsupported bodies, workspace
+review and recovery retain standard styling. Additional fonts and per-section
+styles are outside this contract. Semantic notices and brand marks keep maintained
+colors; personal styling must preserve their readability. Check inherited font and
+color as well as custom properties, menus/dialogs, hover/selected/focus states and
+touch minimums. The shared API validator owns supported values and contrast rules.
+
 ## Checks
 
 `pnpm check` fails a page that styles itself. Each check names its own exceptions, and an exception added without its reason is a finding.

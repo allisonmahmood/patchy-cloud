@@ -1,3 +1,4 @@
+import { workspaceStyleSheet } from "./workspace/style.js";
 import { avatar, menuPost, patchMark, rowMenu, searchField } from "./components.js";
 import { fontFaces, fontPreload } from "./fonts.js";
 import { appStyles } from "./styles/index.js";
@@ -92,6 +93,8 @@ export interface AppShell {
    * and blurs, and the panel carries its own role, label and ways out.
    */
   readonly overlay?: string;
+  readonly overlayStyle?: "standard" | "workspace";
+  readonly contentStyle?: "standard" | "workspace";
   /** The sidebar search's query, when the page shows its results, so the field keeps it. */
   readonly query?: string;
 }
@@ -294,6 +297,7 @@ function appBody(app: AppShell, body: string): string {
   const design =
     app.viewer.workspace?.design ?? readWorkspaceDesign(app.design) ?? standardWorkspace;
   const proposalId = app.viewer.workspace?.proposal?.id;
+  const styleRoot = design.style === undefined ? "" : " data-workspace-style";
   // The search is All patches', whose results show its query as a chip.
   const search = searchField({
     action: "/patches",
@@ -328,7 +332,7 @@ function appBody(app: AppShell, body: string): string {
       (app.viewer.workspace.kind === "saved" && app.viewer.workspace.revision === 0));
   const status = workspaceStatus(app.viewer);
   const review = app.overlay === undefined || status === "" ? status : `<div inert>${status}</div>`;
-  return `${review}<div class="app" data-navigation="${design.navigation}" data-search="${design.search}" data-settings="${design.settings}"${proposalId === undefined ? "" : ` data-workspace-preview="${escapeAttribute(proposalId)}"`}${dev ? ` data-workspace-dev="${escapeAttribute(JSON.stringify([app.viewer.company.id, app.viewer.user.id]))}"` : ""}${app.overlay === undefined ? "" : " inert"}><aside class="app-side"><div class="app-side-inner"><a class="brand" href="${escapeAttribute(workspaceUrl("/", proposalId))}"><span class="glyph" aria-hidden="true"></span><span class="brand-name">${escapeHtml(app.viewer.company.name)}</span></a>${design.search === "navigation" ? search : ""}${menuButton}<div class="app-menu" id="app-menu" popover>${newPatch}<nav class="app-nav" aria-label="Primary">${primary}</nav>${pinnedNavigation(app.viewer)}${foot}</div>${tellPatchy(proposalId)}</div></aside><main class="app-page"><div class="app-workspace-header">${design.settings === "header" ? settings : ""}</div><div class="app-workspace-search">${design.search === "main" ? search : ""}</div>${receipt}${body}</main></div>${dev ? `${workspaceControls(places)}<script defer src="/assets/workspace.js?v=${workspaceDigest}"></script>` : ""}${app.overlay === undefined ? "" : `<div class="modal-scrim"></div>${app.overlay}`}`;
+  return `${review}<div class="app" data-navigation="${design.navigation}" data-search="${design.search}" data-settings="${design.settings}"${proposalId === undefined ? "" : ` data-workspace-preview="${escapeAttribute(proposalId)}"`}${dev ? ` data-workspace-dev="${escapeAttribute(JSON.stringify([app.viewer.company.id, app.viewer.user.id]))}"` : ""}${app.overlay === undefined ? "" : " inert"}><aside class="app-side"${styleRoot}><div class="app-side-inner"><a class="brand" href="${escapeAttribute(workspaceUrl("/", proposalId))}"><span class="glyph" aria-hidden="true"></span><span class="brand-name">${escapeHtml(app.viewer.company.name)}</span></a>${design.search === "navigation" ? search : ""}${menuButton}<div class="app-menu" id="app-menu" popover>${newPatch}<nav class="app-nav" aria-label="Primary">${primary}</nav>${pinnedNavigation(app.viewer)}${foot}</div>${tellPatchy(proposalId)}</div></aside><main class="app-page"${app.contentStyle === "workspace" ? styleRoot : ""}><div class="app-workspace-header"${styleRoot}>${design.settings === "header" ? settings : ""}</div><div class="app-workspace-search"${styleRoot}>${design.search === "main" ? search : ""}</div>${receipt}${body}</main></div>${dev ? `${workspaceControls(places)}<script defer src="/assets/workspace.js?v=${workspaceDigest}"></script>` : ""}${app.overlay === undefined ? "" : `<div class="modal-scrim"></div>${app.overlayStyle === "workspace" && styleRoot !== "" ? `<div${styleRoot} data-workspace-overlay>${app.overlay}</div>` : app.overlay}`}`;
 }
 
 /**
@@ -372,6 +376,7 @@ export function htmlPage(options: {
   head?: string;
   app?: AppShell;
 }): string {
+  const design = options.app?.viewer.workspace?.design ?? readWorkspaceDesign(options.app?.design);
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -385,6 +390,7 @@ export function htmlPage(options: {
   ${options.head ?? ""}
   <style>
     ${appStyles}
+    ${design?.style === undefined ? "" : workspaceStyleSheet(design.style)}
   </style>
 </head>
 <body>${options.app ? appBody(options.app, options.body) : options.body}</body>

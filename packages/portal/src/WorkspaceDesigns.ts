@@ -9,12 +9,13 @@ import type { SqlError } from "effect/sql/SqlError";
 import * as SqlSchema from "effect/sql/SqlSchema";
 import {
   WorkspaceProposeRequest,
+  WorkspaceDesignIssue,
   WorkspaceProposal,
   WorkspaceRevision,
   readWorkspaceDesign,
   type WorkspaceContext
 } from "@patchy/api/workspace";
-import { workspaceDesignSchema } from "@patchy/api/workspace-design";
+import { validateWorkspaceDesign, workspaceDesignSchema } from "@patchy/api/workspace-design";
 import { canonicalArgs } from "@patchy/api/canonical-args";
 import { Cryptography, places } from "@patchy/core";
 
@@ -36,10 +37,10 @@ export class WorkspaceProposalNotFound extends Schema.TaggedError<WorkspacePropo
 }
 export class WorkspaceInvalidDesign extends Schema.TaggedError<WorkspaceInvalidDesign>()(
   "WorkspaceInvalidDesign",
-  {}
+  { issues: Schema.optionalKey(Schema.Array(WorkspaceDesignIssue)) }
 ) {
   override get message() {
-    return "The design is incompatible. Read workspace context for the supported interface, then submit a complete revised proposal.";
+    return `${this.issues?.map((issue) => `${issue.path}: ${issue.message}`).join(" ") ?? "The design is incompatible."} Read workspace context for the supported interface, then submit a complete revised proposal.`;
   }
 }
 export class WorkspaceInvalidRequest extends Schema.TaggedError<WorkspaceInvalidRequest>()(
@@ -312,8 +313,10 @@ export const make = Effect.gen(function* () {
             return yield* new WorkspaceRequestConflict();
           return existing.value;
         }
-        const design = readWorkspaceDesign(input.design);
-        if (design === undefined) return yield* new WorkspaceInvalidDesign();
+        const checked = validateWorkspaceDesign(input.design);
+        if (checked.kind === "invalid")
+          return yield* new WorkspaceInvalidDesign({ issues: checked.issues });
+        const design = checked.design;
         if (saved.revision !== input.baseRevision)
           return yield* new WorkspaceStaleRevision({
             expectedRevision: input.baseRevision,
@@ -341,8 +344,9 @@ export const make = Effect.gen(function* () {
           return { revision: selected.appliedRevision };
         if (selected.status === "discarded")
           return yield* new WorkspaceProposalClosed({ proposalId, status: selected.status });
-        if (readWorkspaceDesign(selected.design) === undefined)
-          return yield* new WorkspaceInvalidDesign();
+        const checked = validateWorkspaceDesign(selected.design);
+        if (checked.kind === "invalid")
+          return yield* new WorkspaceInvalidDesign({ issues: checked.issues });
         if (selected.baseRevision !== saved.revision)
           return yield* new WorkspaceStaleRevision({
             expectedRevision: selected.baseRevision,

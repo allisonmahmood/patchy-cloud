@@ -1,3 +1,4 @@
+import { midnightStyle } from "../../../test/workspace-styles.js";
 import { assert, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -23,6 +24,7 @@ const design = {
   search: "main" as const,
   settings: "header" as const,
   navigationOrder: ["settings", "patches"],
+  style: midnightStyle,
   catalog: {
     presentation: "grid",
     priority: ["aaaaaaaaaaaa"],
@@ -50,6 +52,28 @@ it.layer(layer)("workspace bearer API", (it) => {
         const sql = yield* SqlClient.SqlClient;
         const context = yield* api.workspaceContext({ query: {} });
         assert.deepStrictEqual(context.saved, { revision: 0, design: null });
+        const invalidStyle = yield* api
+          .proposeWorkspace({
+            payload: {
+              requestId: "bad-style-request",
+              baseRevision: 0,
+              design: {
+                ...design,
+                style: {
+                  ...midnightStyle,
+                  colors: { ...midnightStyle.colors, text: midnightStyle.colors.surface }
+                }
+              }
+            }
+          })
+          .pipe(Effect.flip);
+        assert.deepInclude(invalidStyle, { code: "workspace_invalid_design", ok: false });
+        assert.isTrue(
+          "issues" in invalidStyle &&
+            Array.isArray(invalidStyle.issues) &&
+            invalidStyle.issues.some((issue) => issue.path === "style.colors.text")
+        );
+        assert.deepStrictEqual((yield* api.workspaceContext({ query: {} })).saved, context.saved);
         const input = { requestId: "api-request-1", baseRevision: 0, design };
         const proposed = yield* api.proposeWorkspace({ payload: input });
         assert.strictEqual(

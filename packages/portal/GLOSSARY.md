@@ -5,7 +5,7 @@ Where a signed-in person finds and manages their company's patches. The patch, i
 ## Language
 
 **Workspace design**:
-A person's composition of Patchy's maintained interface. Its built surfaces are the signed-in shell (navigation placement and destination priority, search placement and the Settings group's home) and All patches (rows, grid or compact presentation, explicit patch priorities, supported ordering and mixed sections). A design changes presentation; existing routes and services retain actions and access checks. Standard and customized arrangements use the same modules. Approved designs are saved per person/company in the platform database through the proposal/review flow. Restore standard is independent of customized navigation; the browser-local dev controls remain an exercise before any account-backed choice.
+A person's composition and supported visual choices for Patchy's maintained interface. Its built surfaces are the signed-in shell (navigation placement and destination priority, search placement and the Settings group's home) and All patches (rows, grid or compact presentation, explicit patch priorities, supported ordering and mixed sections), with one personal style across those supported surfaces. A design changes presentation; existing routes and services retain actions and access checks. Standard and customized arrangements use the same modules. Approved designs are saved per person/company in the platform database through the proposal/review flow. Restore standard is independent of customized navigation; the browser-local dev controls remain an exercise before any account-backed choice.
 _Avoid_: patch, runtime tier, UI fork
 
 **Portal**:
@@ -110,7 +110,7 @@ _Avoid_: layout, template, theme
 
 **Component set**:
 The one set of parts every first-party page composes, in core: the tokens, typed helpers (buttons, fields, notices, badges, rows, tables, menus, dialogs, steps, marks and the rest) and five page templates, Index, Detail, Settings, Flow and Door. A page fills a template's slots and carries no styles of its own; `pnpm check` holds the stylesheet to its tokens and pages to the helpers, and the development-only gallery at `/~ui` draws every part in its states. Patches are exempt.
-_Avoid_: design system (there is one theme and no library), component library, utility classes
+_Avoid_: design system, theme library, component library, utility classes
 
 **What's new**:
 Patchy's changelog for the people using it, a page per month at `/whats-new/YYYY-MM` with the newest at `/whats-new`, and behind What's new at the foot of the sidebar: one **release** per deploy, written before it from the PRs merged since the last, each holding **changes** tagged New, Improved or Fixed and a few behind-the-scenes lines. A person's **seen marker** is the newest release they have looked at; opening its panel or the newest month raises it, and a new member starts at the newest. A change's **permalink** is its month's page opened at it, named by its release and its place there. The list ships with the server in `@patchy/core`, so a rollback shows the older one. Its New and Improved changes are public at `/whats-new.json`, which patchyhq.com reads; Fixed changes and behind-the-scenes lines stay in the app. A release's **patch changes**, written for agents, say how it can make a patch built before it build or behave differently; refresh lists them to the agent moving a patch repo across it, and they appear nowhere else.

@@ -35,7 +35,8 @@ const failures = {
         {
           ok: false,
           code: "workspace_invalid_design",
-          error: error.message
+          error: error.message,
+          ...(error.issues === undefined ? {} : { issues: error.issues })
         },
         noStore.headers
       )
