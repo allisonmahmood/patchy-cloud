@@ -1,0 +1,13 @@
+{
+  "id": "right-navigation",
+  "revision": 1,
+  "contractVersion": 1,
+  "baseRevision": 0,
+  "design": {
+    "navigation": "right",
+    "search": "main",
+    "catalog": "combined",
+    "settings": { "placement": "header", "menu": "standard" },
+    "groups": []
+  }
+}
