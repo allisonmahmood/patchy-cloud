@@ -2,7 +2,7 @@
 import * as Schema from "effect/Schema";
 import * as HttpApiSchema from "effect/http-api/HttpApiSchema";
 import { readWorkspaceDesign, type WorkspaceDesign as Design } from "./workspaceDesign.js";
-export { readWorkspaceDesign } from "./workspaceDesign.js";
+export { validateWorkspaceDesign, readWorkspaceDesign } from "./workspaceDesign.js";
 export type WorkspaceDesign = Design;
 export const WorkspaceDesign = Schema.declare<Design>(
   (input): input is Design => readWorkspaceDesign(input) !== undefined
@@ -53,8 +53,14 @@ export const WorkspaceConflict = Schema.Struct({
   expectedRevision: Schema.optionalKey(WorkspaceRevision),
   actualRevision: Schema.optionalKey(WorkspaceRevision)
 }).pipe(HttpApiSchema.status(409));
+export const WorkspaceDesignIssue = Schema.Struct({
+  path: Schema.String,
+  code: Schema.Literals(["value", "contrast", "design"]),
+  message: Schema.String
+});
 export const WorkspaceInvalid = Schema.Struct({
   ok: Schema.Literal(false),
   error: Schema.String,
+  issues: Schema.optionalKey(Schema.Array(WorkspaceDesignIssue)),
   code: Schema.Literal("workspace_invalid_design")
 }).pipe(HttpApiSchema.status(400));

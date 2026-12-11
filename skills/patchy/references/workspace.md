@@ -71,7 +71,7 @@ served requests across everyone. Ties use title then unique patch name.
 Explicit interactive sorts temporarily replace personal ordering without
 saving. New searches start A–Z; My order reapplies personal ordering to matching
 results. Needs attention and Retired and deleted keep their existing A–Z order
-and actions in every presentation. Personal styling remains unsupported: explain that limit while preserving unrelated choices.
+and actions in every presentation. Personal styling is optional through `style`; read the advertised schema and the visual choices below.
 
 Catalog `layout` optionally composes up to 12 ordered rows. Each row has
 `sections` containing one full-width section, or two sections with
@@ -101,3 +101,32 @@ start A–Z; each section's My order restores its authored order. Full-catalog
 filters retain Needs attention and Retired and deleted with existing actions.
 Repeated appearances share real patch state. All choices remain personal within
 the company and use the same preview, Apply, revision protection and recovery.
+
+## Personal visual choices
+
+The optional `style` belongs to the same complete design as navigation and catalog.
+A style-only revision preserves composition; a composition revision preserves style.
+Use the selected proposal when revising a preview. Omit `style` only when the person
+asks for standard styling. Additional font families, arbitrary CSS and per-section
+styles are unsupported.
+
+A present style contains `colors`, `typography`, `spacing` and `density`:
+
+- `colors` supplies every semantic role advertised in context, as opaque six-digit
+  hex colors. Design the palette together, including text, controls, selections,
+  focus and accent labels. Light and dark palettes are supported when the complete
+  combination remains readable. Standard semantic notices and brand marks retain
+  maintained colors.
+- `typography` supplies `bodySize` (14–18), `headingSize` (22–36), `headingWeight`
+  (600 or 800) and `lineHeight` (1.4–1.7), using existing fonts.
+- `spacing` is a 0.75–1.5 multiplier. `density` is `compact`, `standard` or
+  `comfortable`, independent of rows/grid/compact catalog presentation. Touch
+  controls and field text retain their maintained minimum sizes.
+
+Styling follows supported shell modules across portal navigation and applies to
+All patches, its sections and associated menus/dialogs. Other page bodies,
+published patch contents, teammates and the company look remain unchanged.
+Review and recovery retain standard appearance. Invalid combinations are refused
+with field and contrast guidance; revise the proposal rather than bypassing the
+validator or editing product source. Preview real actions, narrow layouts and
+keyboard focus before asking the person to approve a design.

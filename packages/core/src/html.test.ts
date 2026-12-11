@@ -1,3 +1,4 @@
+import { midnightStyle } from "../../../test/workspace-styles.js";
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import {
@@ -14,7 +15,7 @@ import { changesSince, latestRelease } from "./whatsNew.js";
 import { entriesSince, permalink } from "./whatsNewLinks.js";
 import { standardWorkspace, type WorkspaceDesign } from "./workspace/design.js";
 import { places as maintainedPlaces } from "./places.js";
-import { workspaceDesigns } from "../../../test/workspace-designs.js";
+import { workspaceDesigns, styledDesigns } from "../../../test/workspace-designs.js";
 
 describe("htmlPage app body", () => {
   const viewer = {
@@ -23,6 +24,27 @@ describe("htmlPage app body", () => {
     whatsNewSeen: latestRelease,
     singleKeyShortcuts: true
   };
+  it("scopes personal styles to maintained shell, catalog and associated overlays", () => {
+    const app: AppShell = {
+      viewer,
+      section: "people",
+      design: { ...standardWorkspace, style: midnightStyle },
+      overlay: '<section class="dialog">Settings</section>'
+    };
+    const settings = htmlPage({ title: "People", body: "<h1>People</h1>", app });
+    expect(settings).toContain('<aside class="app-side" data-workspace-style');
+    expect(settings).toContain('<main class="app-page">');
+    expect(settings.slice(settings.indexOf("<body>"))).not.toContain("data-workspace-overlay");
+    const catalog = htmlPage({
+      title: "All patches",
+      body: "Catalog",
+      app: { ...app, section: "patches", contentStyle: "workspace", overlayStyle: "workspace" }
+    });
+    expect(catalog).toContain('<main class="app-page" data-workspace-style');
+    expect(catalog).toContain("data-workspace-overlay");
+    expect(catalog).toContain("--paper:#101820");
+    expect(settings).not.toContain(":root {--paper:#101820");
+  });
   it("moves Settings and search out of navigation while keeping their real destinations and search route", () => {
     const app = {
       viewer,
@@ -120,12 +142,12 @@ describe("htmlPage app body", () => {
       });
       return html.slice(html.indexOf("<body>"));
     };
-    for (const design of workspaceDesigns)
+    for (const design of [...workspaceDesigns, ...styledDesigns])
       expect(render(design)).toContain('href="/settings/company/teams">Teams</a>');
     try {
       // Evolve the maintained destination once, rather than editing any layout or rendered DOM.
       Object.assign(teams, { label: "Teams and memberships" });
-      for (const design of workspaceDesigns) {
+      for (const design of [...workspaceDesigns, ...styledDesigns]) {
         const body = render(design);
         expect(
           body.match(/href="\/settings\/company\/teams">Teams and memberships<\/a>/g)

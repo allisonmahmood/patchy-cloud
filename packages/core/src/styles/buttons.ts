@@ -20,7 +20,7 @@ export const buttons = `
     .btn-primary { background: var(--blue); color: var(--on-blue); box-shadow: var(--lift); }
     .btn-quiet { padding-inline: 10px; border-color: transparent; background: transparent; }
     .btn-danger { border-color: var(--danger); color: var(--danger); }
-    .btn-danger-solid { border-color: var(--ink); background: var(--danger-solid); color: var(--on-blue); box-shadow: var(--lift); }
+    .btn-danger-solid { border-color: var(--ink); background: var(--danger-solid); color: var(--on-danger); box-shadow: var(--lift); }
     .btn-quiet.btn-danger { border-color: transparent; background: transparent; }
     .btn-sm { min-height: var(--h-sm); padding: 5px 10px; font: var(--text-meta); font-weight: var(--weight-medium); }
     .btn-icon { width: var(--h-sm); min-height: var(--h-sm); padding: 0; border-color: transparent; background: transparent; color: var(--text); }

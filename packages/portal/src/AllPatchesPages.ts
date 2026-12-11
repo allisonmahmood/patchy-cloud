@@ -101,7 +101,13 @@ export const page: (refused?: Sharing) => Page = Effect.fn("AllPatchesPages.page
         viewer.workspace?.proposal?.id
       ),
       status: sharing?.status ?? 200,
-      app: { ...withOverlay(viewer, overlay), section: "patches", query }
+      app: {
+        ...withOverlay(viewer, overlay),
+        section: "patches",
+        query,
+        contentStyle: "workspace",
+        overlayStyle: "workspace"
+      }
     },
     session
   );

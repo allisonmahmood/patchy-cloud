@@ -1751,6 +1751,18 @@ Section views contain no nested layout. Full catalog remains reachable, includin
 search matches outside selected sections and existing diagnostic filters.
 Section sort and paging are temporary URL state, preserved through action returns.
 
+Optional `style` contains a complete semantic `colors` palette, `typography`
+(`bodySize` 14–18px, `headingSize` 22–36px, `headingWeight` 600 or 800,
+`lineHeight` 1.4–1.7), a `spacing` multiplier from 0.75 to 1.5 and `density`
+(`compact`, `standard` or `comfortable`). Read context's schema for palette roles;
+colors are opaque six-digit hex values. Existing fonts remain in use. The same
+style covers the supported shell and All patches, including associated overlays.
+Other page bodies and independent review/recovery retain standard appearance.
+Omitting style retains standard defaults. Preserve style when changing composition
+and composition when changing style. Unreadable combinations fail locally with
+field guidance; server refusals retain `workspace_invalid_design` and may include
+structured `issues` with `path`, `code` and `message`.
+
 Return the exact `reviewUrl` to the person. They open it signed in as the same
 person and company, then Apply or Discard in the real portal. Submission does
 not change the saved workspace. Each requested revision uses a new proposal

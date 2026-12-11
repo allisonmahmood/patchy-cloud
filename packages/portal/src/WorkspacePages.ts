@@ -1,3 +1,4 @@
+import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
@@ -18,6 +19,7 @@ import type * as Layer from "effect/Layer";
 import type { PortalServices } from "./shared/handlers.js";
 import * as WorkspaceDesigns from "./WorkspaceDesigns.js";
 
+const isInvalidDesign = Schema.is(WorkspaceDesigns.WorkspaceInvalidDesign);
 const headers = { "cache-control": "private, no-store" };
 const message = (title: string, body: string, status = 200) =>
   pageResponse({
@@ -65,11 +67,11 @@ const errors = <E, R>(app: Effect.Effect<HttpServerResponse.HttpServerResponse, 
             409
           )
         ),
-      WorkspaceInvalidDesign: () =>
+      WorkspaceInvalidDesign: (error: unknown) =>
         Effect.succeed(
           message(
             "Design unsupported",
-            "<p>This design cannot be applied. Ask your agent to read the current supported interface and return a new preview.</p>",
+            `<p>${escapeHtml(isInvalidDesign(error) ? error.message : "Read current workspace context and submit a revised proposal.")}</p>`,
             422
           )
         ),

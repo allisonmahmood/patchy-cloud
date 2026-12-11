@@ -6,8 +6,7 @@ import { displayStack } from "../fonts.js";
  * particular things) is not. `--font-display`, the titles' stack, comes from `fonts.ts`: Cabinet
  * Grotesk over Geist where the release carries it, and Geist's stack otherwise.
  */
-export const tokens = `
-    :root {
+export const colorTokens = `
       --paper: #fffdf4;
       --surface: #fffefa;
       --sunken: #f6f4eb;
@@ -27,6 +26,7 @@ export const tokens = `
       --yellow: #ffbf35;
       --green: #64c83f;
       --on-blue: #ffffff;
+      --on-danger: #ffffff;
       --success: #2f6a17;
       --success-bg: #eff9e8;
       --success-line: #c7e3b5;
@@ -50,6 +50,11 @@ export const tokens = `
       --highlight: rgba(255, 191, 53, .6);
       --canvas-grid: rgba(18, 17, 15, .035);
 
+`;
+
+export const tokens = `
+    :root {
+${colorTokens}
       --font-ui: "Geist", "Geist Fallback", system-ui, -apple-system, "Segoe UI", "Helvetica Neue", Arial, sans-serif;
       --font-display: ${displayStack};
       --font-mono: "Geist Mono", ui-monospace, "SF Mono", "Cascadia Code", "Roboto Mono", Menlo, Consolas, "Liberation Mono", monospace;

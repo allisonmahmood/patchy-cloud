@@ -75,7 +75,7 @@ import {
   type SubmissionKind,
   Submissions,
   Withdrawn,
-  readWorkspaceDesign,
+  validateWorkspaceDesign,
   WorkspaceContext,
   WorkspaceProposeRequest,
   WorkspaceProposed
@@ -2217,10 +2217,10 @@ const workspacePropose = Command.make(
               })
           )
         );
-        if (readWorkspaceDesign(payload.design) === undefined)
+        const checked = validateWorkspaceDesign(payload.design);
+        if (checked.kind === "invalid")
           return yield* new LocalError({
-            message:
-              "The workspace design is not supported by this CLI. Read patchy workspace context --json and use its supported interface. Nothing was sent."
+            message: `The workspace design is not supported by this CLI. ${checked.issues.map((issue) => `${issue.path}: ${issue.message}`).join(" ")} Read patchy workspace context --json and use its supported interface. Nothing was sent.`
           });
         const client = yield* Api.client(yield* requiredToken());
         const proposed = yield* client

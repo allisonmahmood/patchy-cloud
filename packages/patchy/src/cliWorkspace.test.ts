@@ -1,3 +1,4 @@
+import { midnightStyle } from "../../../test/workspace-styles.js";
 // The bundled CLI over a real HTTP socket: exact workspace envelopes and proposal recovery.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -6,6 +7,7 @@ import { cutInstance, runCli, stubInstance, tempDir } from "./test/cli.js";
 
 const design = {
   version: 1,
+  style: midnightStyle,
   navigation: "right",
   search: "main",
   settings: "header",

@@ -1,3 +1,4 @@
+import { editorialStyle, midnightStyle } from "../workspace-styles.js";
 import type { BrowserContext, Page } from "@playwright/test";
 import type {
   WorkspaceContext,
@@ -148,11 +149,12 @@ test("Apply persists the exact proposal across fresh browser contexts and stays 
   browser,
   instance
 }) => {
-  const selected = await propose(instance, designs[1]!);
+  const styled = { ...designs[1]!, style: midnightStyle };
+  const selected = await propose(instance, styled);
   await page.goto(selected.reviewUrl);
   await page.getByRole("button", { name: "Apply", exact: true }).click();
   await expect(page).not.toHaveURL(/workspace-preview=/);
-  expect((await context(instance)).saved).toEqual({ revision: 1, design: designs[1] });
+  expect((await context(instance)).saved).toEqual({ revision: 1, design: styled });
   expect((await context(instance, selected.proposal.id)).proposal).toEqual({
     ...selected.proposal,
     status: "applied",
@@ -172,10 +174,12 @@ test("Apply persists the exact proposal across fresh browser contexts and stays 
     const other = await anotherDevice.newPage();
     await other.goto(`${instance.origin}/patches`);
     await expect(other.locator(".app")).toHaveAttribute("data-navigation", "right");
+    await expect(other.locator(".app-side")).toHaveCSS("color", "rgb(237, 244, 250)");
     await expect(other.locator('.app-workspace-search [role="search"]')).toHaveCount(1);
     await instance.session(anotherDevice, "colleague");
     await other.reload();
     await expect(other.locator(".app")).toHaveAttribute("data-navigation", "left");
+    await expect(other.locator("[data-workspace-style]")).toHaveCount(0);
     expect((await other.goto(selected.reviewUrl))?.status()).toBe(404);
     await instance.session(anotherDevice, "guest");
     expect((await other.goto(selected.reviewUrl))?.status()).toBe(404);
@@ -523,4 +527,132 @@ test("personal mixed sections preserve shared actions, preview approval and phon
   await page.goto(`${instance.origin}/patches`);
   await expect(page.getByRole("region", { name: "Daily work", exact: true })).toHaveCount(0);
   expect(errors).toEqual([]);
+});
+
+for (const [direction, style] of [
+  ["editorial", editorialStyle],
+  ["midnight", midnightStyle]
+] as const) {
+  test(`personal ${direction} styling scopes real controls and survives composition revisions`, async ({
+    page,
+    instance
+  }) => {
+    await instance.publish(
+      "company",
+      "<!doctype html><title>Styled guide</title><h1>Styled guide</h1>",
+      undefined,
+      { tier: 1, tables: {}, files: {} }
+    );
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    const design = { ...sectionDesign, style };
+    const selected = await propose(instance, design);
+    const url = `${instance.origin}/patches?workspace-preview=${selected.proposal.id}`;
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(url);
+      const main = page.locator("main.app-page");
+      await expect(main).toHaveCSS(
+        "background-color",
+        direction === "midnight" ? "rgb(16, 24, 32)" : "rgb(255, 253, 244)"
+      );
+      await expect(main).toHaveCSS("font-size", `${style.typography.bodySize}px`);
+      const review = page.getByRole("complementary", { name: "Workspace preview" });
+      await expect(review).toHaveCSS("font-size", "14px");
+      const daily = page.getByRole("region", { name: "Daily work", exact: true });
+      const menu = daily.getByRole("button", { name: "Actions for Styled guide" });
+      await menu.focus();
+      await menu.press("Enter");
+      await expect(
+        daily.getByRole("button", { name: "Pin patch, Styled guide", exact: true })
+      ).toBeVisible();
+      await daily
+        .getByRole("button", { name: "Pin patch, Styled guide", exact: true })
+        .press("Enter");
+      await daily.getByRole("button", { name: "Actions for Styled guide" }).click();
+      await daily.getByRole("link", { name: "Share…, Styled guide", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog).toBeVisible();
+      await expect(dialog).toHaveCSS(
+        "background-color",
+        direction === "midnight" ? "rgb(23, 35, 47)" : "rgb(255, 254, 250)"
+      );
+      await dialog.getByRole("link", { name: "Close", exact: true }).last().click();
+      await daily.getByRole("button", { name: "Actions for Styled guide" }).click();
+      await daily.getByRole("button", { name: "Unpin patch, Styled guide", exact: true }).click();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
+        true
+      );
+      await page.screenshot({
+        path: test.info().outputPath(`style-${direction}-${width}.png`),
+        fullPage: true
+      });
+    }
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    expect((await context(instance)).saved.design).toEqual(design);
+    const moved = { ...design, navigation: "top" as const, search: "navigation" as const };
+    const revision = await propose(instance, moved, 1);
+    await page.goto(`${instance.origin}/patches?workspace-preview=${revision.proposal.id}`);
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    await page.reload();
+    expect((await context(instance)).saved.design).toEqual(moved);
+    await page.goto(`${instance.origin}/settings/people`);
+    await expect(page.locator("main.app-page")).not.toHaveAttribute("data-workspace-style");
+    await expect(page.locator("main.app-page")).toHaveCSS("font-size", "14px");
+    await expect(page.locator(".app-side")).toHaveAttribute("data-workspace-style", "");
+    const onlyStyle = {
+      ...moved,
+      style: direction === "midnight" ? editorialStyle : midnightStyle
+    };
+    const restyled = await propose(instance, onlyStyle, 2);
+    await page.goto(`${instance.origin}/patches?workspace-preview=${restyled.proposal.id}`);
+    await page.getByRole("button", { name: "Apply", exact: true }).click();
+    expect((await context(instance)).saved.design).toEqual(onlyStyle);
+    await page.goto(`${instance.origin}/workspace/restore`);
+    await page.getByRole("button", { name: "Restore standard", exact: true }).click();
+    await page.goto(`${instance.origin}/patches`);
+    await expect(page.locator("[data-workspace-style]")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+test("styled Share remains operable without JavaScript on a touch phone", async ({
+  browser,
+  instance
+}) => {
+  await instance.publish(
+    "company",
+    "<!doctype html><title>Touch guide</title><h1>Touch guide</h1>",
+    undefined,
+    { tier: 1, tables: {}, files: {} }
+  );
+  const selected = await propose(instance, { ...sectionDesign, style: midnightStyle });
+  const phone = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    javaScriptEnabled: false
+  });
+  try {
+    await prepare(phone, instance);
+    const page = await phone.newPage();
+    await page.goto(`${instance.origin}/patches?workspace-preview=${selected.proposal.id}`);
+    const search = page.getByRole("searchbox", { name: "Search patches" });
+    await expect(search).toHaveCSS("font-size", "16px");
+    expect(
+      await page
+        .locator(".app-workspace-search .field-group")
+        .evaluate((node) => node.getBoundingClientRect().height)
+    ).toBeGreaterThanOrEqual(44);
+    const daily = page.getByRole("region", { name: "Daily work", exact: true });
+    await daily.getByRole("button", { name: "Actions for Touch guide" }).click();
+    await daily.getByRole("link", { name: "Share…, Touch guide", exact: true }).click();
+    await expect(page.getByRole("dialog")).toBeVisible();
+    await expect(page.locator(".modal-scrim")).not.toBeVisible();
+    await page.getByRole("dialog").getByRole("link", { name: "Close", exact: true }).last().click();
+    await expect(daily).toBeVisible();
+    await page.getByRole("button", { name: "Discard", exact: true }).click();
+    expect((await context(instance)).saved).toEqual({ revision: 0, design: null });
+  } finally {
+    await phone.close();
+  }
 });

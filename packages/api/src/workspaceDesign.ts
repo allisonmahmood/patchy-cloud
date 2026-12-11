@@ -1,3 +1,16 @@
+import {
+  validateWorkspaceStyle,
+  workspaceStyleSchema,
+  type WorkspaceStyle,
+  type WorkspaceDesignIssue
+} from "./workspaceStyle.js";
+export {
+  validateWorkspaceStyle,
+  workspaceContrast,
+  workspaceHover,
+  workspaceDanger
+} from "./workspaceStyle.js";
+export type { WorkspaceStyle, WorkspacePalette, WorkspaceDesignIssue } from "./workspaceStyle.js";
 export interface CatalogChoices {
   readonly presentation: "rows" | "grid" | "compact";
   readonly priority: ReadonlyArray<string>;
@@ -31,7 +44,7 @@ export interface CatalogDesign extends CatalogChoices {
   readonly layout?: ReadonlyArray<CatalogLayoutRow>;
 }
 
-/** Composition only. Destinations, actions and access checks remain product-owned. */
+/** Supported composition and visuals. Destinations, actions and access checks remain product-owned. */
 export interface WorkspaceDesign {
   readonly version: 1;
   readonly navigation: "left" | "right" | "top";
@@ -39,6 +52,7 @@ export interface WorkspaceDesign {
   readonly settings: "navigation" | "header";
   readonly navigationOrder: ReadonlyArray<string>;
   readonly catalog?: CatalogDesign;
+  readonly style?: WorkspaceStyle;
 }
 
 export const standardWorkspace: WorkspaceDesign = {
@@ -65,7 +79,8 @@ export function readWorkspaceDesign(input: unknown): WorkspaceDesign | undefined
       (id) => typeof id === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(id)
     ) ||
     new Set(value.navigationOrder).size !== value.navigationOrder.length ||
-    (Object.hasOwn(value, "catalog") && !validCatalog(value.catalog))
+    (Object.hasOwn(value, "catalog") && !validCatalog(value.catalog)) ||
+    (Object.hasOwn(value, "style") && validateWorkspaceStyle(value.style).kind === "invalid")
   )
     return;
   return {
@@ -74,6 +89,7 @@ export function readWorkspaceDesign(input: unknown): WorkspaceDesign | undefined
     search: value.search,
     settings: value.settings,
     navigationOrder: [...value.navigationOrder],
+    ...(value.style === undefined ? {} : { style: structuredClone(value.style as WorkspaceStyle) }),
     ...(value.catalog === undefined
       ? {}
       : {
@@ -295,6 +311,7 @@ export const workspaceDesignSchema = {
   required: ["version", "navigation", "search", "settings", "navigationOrder"],
   properties: {
     catalog: catalogSchema,
+    style: workspaceStyleSchema,
     version: { const: 1 },
     navigation: { enum: ["left", "right", "top"] },
     search: { enum: ["navigation", "main"] },
@@ -307,3 +324,26 @@ export const workspaceDesignSchema = {
     }
   }
 } as const;
+
+export function validateWorkspaceDesign(
+  input: unknown
+):
+  | { readonly kind: "valid"; readonly design: WorkspaceDesign }
+  | { readonly kind: "invalid"; readonly issues: ReadonlyArray<WorkspaceDesignIssue> } {
+  const design = readWorkspaceDesign(input);
+  if (design !== undefined) return { kind: "valid", design };
+  if (record(input) && Object.hasOwn(input, "style")) {
+    const result = validateWorkspaceStyle(input.style);
+    if (result.kind === "invalid") return result;
+  }
+  return {
+    kind: "invalid",
+    issues: [
+      {
+        path: "design",
+        code: "design",
+        message: "Provide a complete design matching workspace context's supported schema."
+      }
+    ]
+  };
+}

@@ -1,3 +1,4 @@
+import { editorialStyle, midnightStyle } from "./workspace-styles.js";
 import type { WorkspaceDesign } from "../packages/core/src/workspace/design.js";
 
 export const standardDesign: WorkspaceDesign = {
@@ -84,3 +85,9 @@ export const sectionDesign: WorkspaceDesign = {
     ]
   }
 };
+
+/** Styled compositions frozen before the shared Settings update is exercised. */
+export const styledDesigns: ReadonlyArray<WorkspaceDesign> = [
+  { ...sectionDesign, style: editorialStyle },
+  { ...sectionDesign, navigation: "top", style: midnightStyle }
+];
