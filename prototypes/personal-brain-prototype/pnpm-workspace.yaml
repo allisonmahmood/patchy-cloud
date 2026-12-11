@@ -1,0 +1,3 @@
+# Patchy runs workerd's binary itself; its install script is not needed.
+allowBuilds:
+  workerd: false
