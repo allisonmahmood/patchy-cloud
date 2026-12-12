@@ -104,6 +104,7 @@ const cloud = Effect.gen(function* () {
   let malformReply = false;
   let reusedAddress: string | undefined;
   let describes = 0;
+  let described = 0;
   const ecs = Ecs.Ecs.of({
     describeTaskDefinition: (input) =>
       Effect.succeed({
@@ -126,6 +127,7 @@ const cloud = Effect.gen(function* () {
     describeTasks: (input) =>
       Effect.sync(() => {
         describes++;
+        described += input.tasks?.length ?? 0;
         return {
           $metadata: {},
           tasks: (input.tasks ?? []).flatMap((arn) => {
@@ -341,6 +343,7 @@ const cloud = Effect.gen(function* () {
     stopped,
     definitions,
     describes: () => describes,
+    described: () => described,
     launches,
     loseRunReply: () => {
       loseRunReply = true;
@@ -564,6 +567,45 @@ it.effect("refuses unsafe revision, callback and secret options before launching
   })
 );
 
+it.effect("a replica discovering a task does not rescan retired tasks", () =>
+  Effect.gen(function* () {
+    const aws = yield* cloud;
+    const host = EcsTaskProvider.make(options).pipe(
+      Effect.provide([aws.layer, NodeCryptography.layer])
+    );
+    const owner = yield* host;
+    const replica = yield* host;
+    const launch = (taskId: string) =>
+      owner.start({ taskId, deploymentRevision: "current", size: TaskProvider.small });
+    const bind = { companyId: "company", bindingEpoch: 1 };
+    // This replica never runs housekeeping. ECS eventually forgets each stopped task.
+    for (let i = 0; i < 100; i++) {
+      const taskId = `task-${i}`;
+      yield* launch(taskId);
+      yield* replica.bind(taskId, bind);
+      aws.reuse(yield* aws.crash(taskId));
+      const arn = [...aws.tasks.keys()].at(-1)!;
+      aws.omitted.add(arn);
+      aws.missing.add(arn);
+    }
+    yield* launch("new");
+    const before = aws.described();
+    yield* replica.bind("new", bind);
+    assert.strictEqual(aws.described() - before, 1);
+    // Launch discovery has the same bound, plus the new task's readiness check.
+    yield* replica.start({
+      taskId: "spare",
+      deploymentRevision: "current",
+      size: TaskProvider.small
+    });
+    assert.strictEqual(aws.described() - before, 3);
+    const listed = aws.described();
+    yield* replica.list;
+    // At one vCPU, even a new lease holder has at most two small boxes to remember.
+    assert.strictEqual(aws.described() - listed, 2);
+  }).pipe(Effect.provide(budget(1)))
+);
+
 it.effect("retains known ARNs through omitted listings and treats MISSING as uncertainty", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(1_000_000);
@@ -579,6 +621,15 @@ it.effect("retains known ARNs through omitted listings and treats MISSING as unc
     const arn = [...aws.tasks.keys()][0]!;
     aws.omitted.add(arn);
     assert.deepEqual(yield* provider.list, [task]);
+    assert.deepEqual(
+      yield* provider.start({
+        taskId: task.taskId,
+        deploymentRevision: "current",
+        size: TaskProvider.full
+      }),
+      task
+    );
+    assert.strictEqual(aws.launches.length, 1);
     aws.missing.add(arn);
     assert.deepEqual(yield* provider.list, []);
     assert.include(yield* provider.stop(task.taskId).pipe(Effect.flip), { reason: "transport" });

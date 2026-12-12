@@ -155,7 +155,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
   const startupTimeout = limits.get("execution.pool.wait");
   const endpointLifetime = limits.get("execution.endpoint.lifetime");
   // The most live tasks the fleet's vCPU budget allows, were every one a small box.
-  const endpointCapacity = Math.ceil(
+  const taskCapacity = Math.ceil(
     (limits.get("execution.fleet.budget") * TaskProvider.full.cpu) / TaskProvider.small.cpu
   );
   const managementTimeout = registry["tier2.settlement.cleanup"].default + 5_000;
@@ -190,8 +190,9 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
   const startedBy = (yield* cryptography.sha256(options.fleetId)).slice(0, 36);
   const group = `patchy-exec:${startedBy}`;
   const family = familyOf(options.current.taskDefinition);
-  const addresses = new Map<string, string>();
-  const readiness = new Map<string, number>();
+  // Discovery hints, never evidence of exit. A host without the housekeeping lease may never
+  // observe a task's stop. Bound even the ARNs ECS now reports MISSING, along with readiness.
+  const known = new Map<string, { arn: string; readyAt?: number }>();
   // Resolved tasks reused by calls, so a call need not ask ECS where its task is. A running task
   // keeps its address, but a stopped task's address can go to a fresh task holding the same fleet
   // secret. Only supervisors that check the task id each request names are kept, and any failure
@@ -210,7 +211,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
     for (const [taskId, entry] of endpoints) if (entry.expiresAt <= now) endpoints.delete(taskId);
     endpoints.delete(task.taskId);
     // Live tasks stay within the fleet budget; evicting the oldest only guards against a leak.
-    if (endpoints.size >= endpointCapacity) endpoints.delete(endpoints.keys().next().value!);
+    if (endpoints.size >= taskCapacity) endpoints.delete(endpoints.keys().next().value!);
     endpoints.set(task.taskId, { task, expiresAt: now + endpointLifetime });
   };
   // Bounds a call in time; a provider error or a launch refused outright passes through as it is.
@@ -299,10 +300,16 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
       familyOf(value.taskDefinitionArn) !== family
     )
       return undefined;
-    addresses.set(taskId, value.taskArn);
     if (value.lastStatus === "STOPPED") {
       endpoints.delete(taskId);
       otherReleases.delete(taskId);
+      // Don't learn the stopped history from every listing. Keep a known ARN until list or
+      // stop can report its stop time, even if a later listing omits it.
+    } else {
+      const prior = known.get(taskId);
+      known.delete(taskId);
+      if (known.size >= taskCapacity) known.delete(known.keys().next().value!);
+      known.set(taskId, prior?.arn === value.taskArn ? prior : { arn: value.taskArn });
     }
     return { value, taskId, deploymentRevision };
   };
@@ -339,8 +346,15 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
     operation: Operation,
     taskId?: string
   ) {
-    // ListTasks is eventually consistent. Never discard a known ARN merely because it is omitted.
-    const arns = new Set(addresses.values());
+    // Only reconciliation needs every known ARN. A single-task lookup still includes its
+    // own ARN through an omitted listing, without describing other replicas' retired tasks.
+    const arns = new Set<string>();
+    if (taskId === undefined) {
+      for (const task of known.values()) arns.add(task.arn);
+    } else {
+      const task = known.get(taskId);
+      if (task !== undefined) arns.add(task.arn);
+    }
     // PENDING tasks have desiredStatus RUNNING. ECS retains stopped tasks for at least one hour.
     for (const desiredStatus of ["RUNNING", "STOPPED"] as const) {
       let nextToken: string | undefined;
@@ -372,7 +386,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
     taskId: string,
     operation: Operation
   ) {
-    const arn = addresses.get(taskId);
+    const arn = known.get(taskId)?.arn;
     const tasks =
       arn === undefined
         ? yield* inventory(operation, taskId)
@@ -399,11 +413,8 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
         taskId: task.taskId,
         reason: "provider"
       });
-    const readyAt = readiness.get(task.taskId) ?? 0;
-    if (stopped) {
-      addresses.delete(task.taskId);
-      readiness.delete(task.taskId);
-    }
+    const readyAt = known.get(task.taskId)?.readyAt ?? 0;
+    if (stopped) known.delete(task.taskId);
     // ECS reports the size Fargate runs the task at, as strings of CPU units and MiB.
     const cpu = Number(task.value.cpu);
     const memory = Number(task.value.memory);
@@ -548,7 +559,8 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
           reason: "stopped"
         });
       if (yield* ready(task)) {
-        if (!readiness.has(taskId)) readiness.set(taskId, yield* Clock.currentTimeMillis);
+        const entry = known.get(taskId);
+        if (entry !== undefined) entry.readyAt ??= yield* Clock.currentTimeMillis;
         return yield* observation(task, "start");
       }
       yield* Effect.sleep(500);
@@ -619,6 +631,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
               taskId: input.taskId,
               reason: "provider"
             });
+          const remembered = known.has(input.taskId);
           const existing = (yield* inventory("start", input.taskId)).filter(
             (task) => task.taskId === input.taskId
           );
@@ -632,7 +645,13 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
               taskId: input.taskId,
               reason: "binding_conflict"
             });
-          if (existing.length === 0 && !addresses.has(input.taskId)) {
+          if (existing[0]?.value.lastStatus === "STOPPED")
+            return yield* new TaskProvider.TaskProviderError({
+              operation: "start",
+              taskId: input.taskId,
+              reason: "stopped"
+            });
+          if (existing.length === 0 && !remembered && !known.has(input.taskId)) {
             // A full box is the definition's own size, so a full launch sends no size at all.
             const resized =
               input.size.cpu === TaskProvider.full.cpu &&
@@ -829,7 +848,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
                   if (sameRelease(task))
                     return exchange(task, "touch", "touch", request, decodeTouch);
                   // Live tasks stay within the fleet budget; evicting the oldest only guards a leak.
-                  if (otherReleases.size >= endpointCapacity)
+                  if (otherReleases.size >= taskCapacity)
                     otherReleases.delete(otherReleases.values().next().value!);
                   otherReleases.add(task.taskId);
                   return Effect.succeed({ outcome: "unsupported" as const });

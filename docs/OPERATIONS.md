@@ -1319,6 +1319,13 @@ and all three previous-revision settings removed; promote it and drain the
 overlap revision before declaring the old secret retired.
 The fleet id stays constant across releases; task ids and binding epochs do not.
 
+A host that knows a task's ARN asks ECS about that task directly. Discovery and
+launch checks describe the current listings and any known ARN for the requested
+task. Only fleet reconciliation adds other remembered ARNs to cover omissions.
+Each host keeps at most as many as the fleet could run in small boxes, even if it
+never holds the housekeeping lease. Evicting a hint leaves the task's reservation
+and budget in place.
+
 A host asks ECS where a task is (`DescribeTasks`) once, then reuses its address
 for `execution.endpoint.lifetime`, one minute by default. A stopped task's
 address can go to a fresh task holding the same management secret, so the host
