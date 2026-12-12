@@ -56,6 +56,7 @@ export const recordFailure = Effect.fnUntraced(function* (
         : error.code === "source_unavailable" ||
             error.code === "timeout" ||
             error.code === "handler_failed" ||
+            ("limitId" in error && error.limitId === "tier2.prepare.deadline") ||
             error.code === "handler_timeout"
           ? "failure"
           : "refused",

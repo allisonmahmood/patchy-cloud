@@ -35,6 +35,7 @@ export interface Options {
 const journals = Layer.mergeAll(
   Layer.succeed(InvocationLog.InvocationLog, {
     begin: (input) => Effect.succeed(input.id),
+    ready: () => Effect.void,
     finish: () => Effect.void,
     reconcileMutation: () => Effect.void,
     find: () => Effect.succeed(null),

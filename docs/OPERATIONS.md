@@ -624,11 +624,27 @@ version a prewarm loaded is a first call that found its process ready.
 
 #### Timing process starts
 
-A call that loads its version waits for the process to start inside its handler's
-deadline, three seconds for a query. Each `type: "process"` event, emitted when the
-process ends, records `startMs`, from its bind until the process was ready for its
-first call (a standby's earlier start is not counted), and `firstOnTask`, true for the first process its company task started
-since being bound: the start a call on a released company waits for after its bind.
+Company task binding has its own wait (`execution.pool.wait`, 40 seconds by
+default). A stream's `start_failed` concerns that wait. From admission, a
+top-level call has 10 seconds for preparation (`tier2.prepare.deadline`),
+including the bundle read and the first ready version process. Expiry returns
+`busy` (503) with `limitId: tier2.prepare.deadline` and zero attempts.
+The supervisor's separate `execution.process.load` still limits the life
+of a loading process.
+
+Once ready, the call has one execution deadline of 3, 5 or 60 seconds for a
+query, mutation or action. Retries, backoff and a rebind spend the remainder.
+On request events the two deadline peaks measure preparation and execution
+separately. Invocation duration includes both, from admission to settlement.
+The fleet protects admitted work for up to 75 seconds if a host dies, including
+5 seconds for cleanup. The browser allows 120 seconds by default, including
+the company wait and 5 seconds for delivery.
+
+Each `type: "process"` event, emitted when the process ends, records `startMs`,
+from the version load request until the process was ready for its first call
+(a standby's earlier start is excluded), and `firstOnTask`, true for the first
+process its company task started since being bound. A process can start loading
+before a call arrives, and `startMs` excludes the bundle read.
 A process that never became ready has no `startMs`; its `cause` says why. The fleet
 emits process events on ECS and the local fleet, and the default no-pool dev executor
 emits them within a second of the process ending, so `pnpm dev logs` shows them. A
@@ -1318,6 +1334,13 @@ After old hosts drain, deploy a sealing revision with the same current secret
 and all three previous-revision settings removed; promote it and drain the
 overlap revision before declaring the old secret retired.
 The fleet id stays constant across releases; task ids and binding epochs do not.
+
+A host that knows a task's ARN asks ECS about that task directly. Discovery and
+launch checks describe the current listings and any known ARN for the requested
+task. Only fleet reconciliation adds other remembered ARNs to cover omissions.
+Each host keeps at most as many as the fleet could run in small boxes, even if it
+never holds the housekeeping lease. Evicting a hint leaves the task's reservation
+and budget in place.
 
 A host asks ECS where a task is (`DescribeTasks`) once, then reuses its address
 for `execution.endpoint.lifetime`, one minute by default. A stopped task's

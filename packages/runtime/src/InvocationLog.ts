@@ -142,6 +142,8 @@ export class InvocationLog extends Context.Service<
   InvocationLog,
   {
     readonly begin: (input: Begin) => Effect.Effect<string, SqlError>;
+    /** Replace the preparation deadline before the first attempt can run. */
+    readonly ready: (id: string, deadline: number) => Effect.Effect<void, SqlError>;
     readonly finish: (input: Finish) => Effect.Effect<void, SqlError>;
     /** Apply stored mutation commit proof without replacing the original settlement facts. */
     readonly reconcileMutation: (input: {
@@ -374,6 +376,11 @@ export const make = Effect.gen(function* () {
     return input.id;
   });
 
+  const ready = Effect.fn("InvocationLog.ready")(function* (id: string, deadline: number) {
+    yield* sql`UPDATE runtime_invocations SET deadline = to_timestamp(${deadline / 1_000})
+      WHERE id = ${id} AND outcome = 'pending'`;
+  });
+
   const finish = Effect.fn("InvocationLog.finish")(function* (input: Finish) {
     yield* sql`
       UPDATE runtime_invocations
@@ -531,7 +538,7 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  return InvocationLog.of({ begin, finish, reconcileMutation, find, page, calls, choices });
+  return InvocationLog.of({ begin, ready, finish, reconcileMutation, find, page, calls, choices });
 });
 
 export const layer = Layer.effect(InvocationLog, make);

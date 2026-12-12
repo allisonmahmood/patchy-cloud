@@ -32,6 +32,10 @@ _Avoid_: revoked, permission lost
 The decision that a live viewer the patch's current audience admits, or their worker agent while agent access is on, may start a handler on an eligible loaded version of a live company patch, within its admission limits. An agent's call starts only an agent tool, and a page's never does; an agent tool's own nested calls run ordinary sibling handlers as usual. Dispatched work retains that admission until settlement.
 _Avoid_: callback authorisation, presence lease
 
+**Invocation preparation**:
+The time after a top-level call is admitted until its patch version's process is ready. It includes the bundle read. The execution deadline starts at readiness, and a nested call uses its parent's process without another preparation budget.
+_Avoid_: company task binding (before admission), process start time (a measure of the process's own lifetime)
+
 **Callback authorisation**:
 The decision about one operation requested by an invocation. Owned resources inherit invocation admission; company resources require the initiating viewer's current authority, against the patch's current audience.
 _Avoid_: invocation admission, guest permission

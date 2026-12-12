@@ -7,6 +7,7 @@ import { ContractLimits, Limits, OperatingLimits } from "@patchy/limits";
 import { newInternalId } from "../../../test/crypto.js";
 import * as Testing from "@patchy/sql/testing";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -119,13 +120,14 @@ const services = Layer.mergeAll(
   );
 const makeInvocation = (
   invoke: Executor.Executor["Service"]["invoke"],
-  bind: Executor.Executor["Service"]["bind"] = () => Effect.succeed(bound)
+  bind: Executor.Executor["Service"]["bind"] = () => Effect.succeed(bound),
+  load: ServerBundles.ServerBundles["Service"]["load"] = () => Effect.succeed(bundle)
 ) =>
   Invocation.make({ callbackUrl: "http://127.0.0.1:1/callback" }).pipe(
     Effect.provideService(QuerySnapshot.QuerySnapshot, { open: () => Effect.succeed(snapshot) }),
     Effect.provideService(MutationTransaction.MutationTransaction, mutations),
     Effect.provideService(Executor.Executor, { bind, invoke }),
-    Effect.provideService(ServerBundles.ServerBundles, { load: () => Effect.succeed(bundle) })
+    Effect.provideService(ServerBundles.ServerBundles, { load })
   );
 
 // Collects the wide events calls emit, for assertions on their fields.
@@ -550,7 +552,8 @@ it.layer(services)("Invocation", (it) => {
                     guestMs: 1
                   });
             }),
-          () => Effect.sync(() => ({ ...bound, processGeneration: ++binds }))
+          () =>
+            TestClock.adjust(500).pipe(Effect.map(() => ({ ...bound, processGeneration: ++binds })))
         );
         const { events, next } = yield* recorder;
         assert.deepStrictEqual(
@@ -569,6 +572,7 @@ it.layer(services)("Invocation", (it) => {
           [1, 2],
           reason
         );
+        assert.strictEqual(sent[0]!.deadline, sent[1]!.deadline, reason);
         assert.notStrictEqual(sent[0]!.attemptId, sent[1]!.attemptId, reason);
         // The refused invoke ran no handler, so it is not one of the call's attempts.
         assert.include(yield* next, { attempts: 1, processGeneration: 2, rebound: true }, reason);
@@ -652,52 +656,121 @@ it.layer(services)("Invocation", (it) => {
     })
   );
 
-  it.effect(
-    "waits for the company's server outside the call's deadline, and its process start inside it",
-    () =>
-      Effect.gen(function* () {
-        // A bind wait of 30 s, then a process start just within the query's 3 s, then just past.
-        for (const [startMs, expected] of [
-          [2_900, "success"],
-          [3_100, "handler_timeout"]
-        ] as const) {
-          const invocations = yield* makeInvocation(
-            () =>
-              Effect.succeed({
-                outcome: "returned" as const,
-                reply: { ok: true as const, value: 1 },
-                guestMs: 1
-              }),
-            () => Effect.sleep(startMs).pipe(Effect.as(bound))
-          ).pipe(
-            Effect.provideService(ExecutionLifecycle.ExecutionLifecycle, {
-              prewarm: () => Effect.die("Nothing here prewarms."),
-              touch: () => Effect.succeed({ outcome: "absent" as const }),
-              connect: () => Effect.void,
-              acquire: () =>
-                Effect.sleep("30 seconds").pipe(
-                  Effect.as({
-                    binding: { taskId: "cold-task", bindingEpoch: 1 },
-                    release: Effect.void
-                  })
-                )
+  it.effect("gives a cold query its whole deadline after the company and version are ready", () =>
+    Effect.gen(function* () {
+      const { events, next } = yield* recorder;
+      let deadline = 0;
+      const invocations = yield* makeInvocation(
+        (request) => {
+          deadline = request.deadline;
+          return Effect.sleep(2_500).pipe(
+            Effect.as({
+              outcome: "returned" as const,
+              reply: { ok: true as const, value: 1 },
+              guestMs: 2_500
             })
           );
-          const call = yield* invocations
-            .call(
-              { handler: "demo.query", args: { id: 1 } },
-              { ...binding, correlationId: `cold-${startMs}` }
+        },
+        () => Effect.sleep(2_500).pipe(Effect.as(bound))
+      ).pipe(
+        Effect.provideService(ExecutionLifecycle.ExecutionLifecycle, {
+          prewarm: () => Effect.die("Nothing here prewarms."),
+          touch: () => Effect.succeed({ outcome: "absent" as const }),
+          connect: () => Effect.void,
+          acquire: () =>
+            Effect.sleep("30 seconds").pipe(
+              Effect.as({
+                binding: { taskId: "cold-task", bindingEpoch: 1 },
+                release: Effect.void
+              })
             )
-            .pipe(
-              Effect.map(() => "success"),
-              Effect.catch((error) => Effect.succeed(error.code)),
-              Effect.forkChild
-            );
-          yield* TestClock.adjust("30 seconds");
-          yield* TestClock.adjust(startMs);
-          assert.strictEqual(yield* Fiber.join(call), expected, `${startMs} ms`);
-        }
-      })
+        })
+      );
+      const start = yield* Clock.currentTimeMillis;
+      const call = yield* events
+        .withEvent(
+          { type: "request" },
+          invocations.call({ handler: "demo.query", args: { id: 1 } }, binding)
+        )
+        .pipe(Effect.result, Effect.forkChild);
+      yield* TestClock.adjust(35_000);
+      const result = yield* Fiber.join(call);
+      assert.strictEqual(result._tag === "Success" ? result.success.ok : result.failure.code, true);
+      assert.strictEqual(deadline - start, 35_500);
+      const event = yield* next;
+      if (event.type !== "request") return assert.fail("Expected request event");
+      for (const id of ["tier2.prepare.deadline", "tier2.query.deadline"])
+        assert.strictEqual(event.limits?.find((entry) => entry.limitId === id)?.peak, 2_500, id);
+    })
+  );
+
+  it.effect("bounds the bundle read and process load together before any attempt", () =>
+    Effect.gen(function* () {
+      const log = yield* InvocationLog.InvocationLog;
+      const { events, next } = yield* recorder;
+      let invoked = false;
+      const reading = yield* Deferred.make<void>();
+      const loading = yield* Deferred.make<void>();
+      const invocations = yield* makeInvocation(
+        () => {
+          invoked = true;
+          return Effect.die("The handler must not run");
+        },
+        () => Deferred.succeed(loading, undefined).pipe(Effect.andThen(Effect.never)),
+        () =>
+          Deferred.succeed(reading, undefined).pipe(
+            Effect.andThen(Effect.sleep(6_000)),
+            Effect.as(bundle)
+          )
+      );
+      const start = yield* Clock.currentTimeMillis;
+      const call = yield* events
+        .withEvent(
+          { type: "request" },
+          invocations.call(
+            { handler: "demo.mutation", args: {}, mutationKey: yield* MutationTransaction.mint },
+            { ...binding, correlationId: "slow-prepare" }
+          )
+        )
+        .pipe(Effect.flip, Effect.forkChild);
+      yield* Deferred.await(reading);
+      yield* TestClock.adjust(6_000);
+      const row = Effect.map(
+        log.page({ companyId: binding.companyId, patchId: binding.patchId, limit: 50 }),
+        (page) =>
+          page.entries.find(({ invocation }) => invocation.correlationId === "slow-prepare")
+            ?.invocation
+      );
+      assert.strictEqual((yield* row)?.outcome, "pending");
+      yield* Deferred.await(loading);
+      yield* TestClock.adjust(4_000);
+      const failure = yield* Fiber.join(call);
+      assert.include(Runtime.toFailure(failure), {
+        code: "busy",
+        retryAfter: 1,
+        limitId: "tier2.prepare.deadline",
+        scope: "viewer",
+        value: 10_000
+      });
+      assert.strictEqual(RuntimeApi.failure(failure).status, 503);
+      assert.isFalse(invoked);
+      assert.strictEqual((yield* Clock.currentTimeMillis) - start, 10_000);
+      assert.include(yield* row, {
+        outcome: "failure",
+        outcomeCode: "busy",
+        durationMs: 10_000,
+        attempts: 0,
+        guestMs: 0,
+        callbacks: 0
+      });
+      const event = yield* next;
+      if (event.type !== "request") return assert.fail("Expected request event");
+      assert.strictEqual(event.limitId, "tier2.prepare.deadline");
+      assert.strictEqual(
+        event.limits?.find((entry) => entry.limitId === "tier2.mutation.deadline")?.peak,
+        0
+      );
+    })
   );
 
   it.effect("admits an agent's call as the agent's, and its nested calls ride on it", () =>
@@ -1158,10 +1231,13 @@ it.layer(services)("Invocation", (it) => {
       let acquisitions = 0;
       let released = false;
       const releasedSignal = yield* Deferred.make<void>();
-      const invocations = yield* makeInvocation((request, selected) => {
-        assert.deepStrictEqual(selected, route);
-        return Queue.offer(seen, request).pipe(Effect.andThen(Effect.never));
-      }).pipe(
+      const invocations = yield* makeInvocation(
+        (request, selected) => {
+          assert.deepStrictEqual(selected, route);
+          return Queue.offer(seen, request).pipe(Effect.andThen(Effect.never));
+        },
+        () => TestClock.adjust(2_500).pipe(Effect.as(bound))
+      ).pipe(
         Effect.provideService(ExecutionLifecycle.ExecutionLifecycle, {
           prewarm: () => Effect.die("Nothing here prewarms."),
           touch: () => Effect.succeed({ outcome: "absent" as const }),
@@ -1178,6 +1254,7 @@ it.layer(services)("Invocation", (it) => {
             })
         })
       );
+      const start = yield* Clock.currentTimeMillis;
       const parent = yield* invocations
         .call({ handler: "demo.action", args: {} }, { ...binding, correlationId: "nested-action" })
         .pipe(Effect.exit, Effect.forkChild);
@@ -1191,6 +1268,14 @@ it.layer(services)("Invocation", (it) => {
       yield* Fiber.interrupt(parent);
       assert.isFalse(released);
       yield* TestClock.adjust("59 seconds");
+      const log = yield* InvocationLog.InvocationLog;
+      const running = yield* log.find({
+        companyId: binding.companyId,
+        invocationId: request.invocationId
+      });
+      assert.strictEqual(running?.outcome, "pending");
+      assert.strictEqual(running?.deadline.getTime(), request.deadline);
+      assert.strictEqual(request.deadline - start, 62_500);
       const child = yield* capability.run!({ handler: "demo.query", args: { id: 1 } }).pipe(
         Effect.exit,
         Effect.forkChild
@@ -1207,7 +1292,6 @@ it.layer(services)("Invocation", (it) => {
       assert.isTrue(Exit.isFailure(result));
       yield* Deferred.await(releasedSignal);
       assert.isTrue(released);
-      const log = yield* InvocationLog.InvocationLog;
       const row = yield* log.find({
         companyId: binding.companyId,
         invocationId: nested.invocationId

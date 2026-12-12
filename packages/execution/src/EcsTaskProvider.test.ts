@@ -104,6 +104,7 @@ const cloud = Effect.gen(function* () {
   let malformReply = false;
   let reusedAddress: string | undefined;
   let describes = 0;
+  let described = 0;
   const ecs = Ecs.Ecs.of({
     describeTaskDefinition: (input) =>
       Effect.succeed({
@@ -126,6 +127,7 @@ const cloud = Effect.gen(function* () {
     describeTasks: (input) =>
       Effect.sync(() => {
         describes++;
+        described += input.tasks?.length ?? 0;
         return {
           $metadata: {},
           tasks: (input.tasks ?? []).flatMap((arn) => {
@@ -341,6 +343,7 @@ const cloud = Effect.gen(function* () {
     stopped,
     definitions,
     describes: () => describes,
+    described: () => described,
     launches,
     loseRunReply: () => {
       loseRunReply = true;
@@ -564,6 +567,109 @@ it.effect("refuses unsafe revision, callback and secret options before launching
   })
 );
 
+it.effect("a replica discovering a task does not rescan retired tasks", () =>
+  Effect.gen(function* () {
+    const aws = yield* cloud;
+    const host = EcsTaskProvider.make(options).pipe(
+      Effect.provide([aws.layer, NodeCryptography.layer])
+    );
+    const owner = yield* host;
+    const replica = yield* host;
+    const launch = (taskId: string) =>
+      owner.start({ taskId, deploymentRevision: "current", size: TaskProvider.small });
+    const bind = { companyId: "company", bindingEpoch: 1 };
+    // This replica never runs housekeeping. ECS eventually forgets each stopped task.
+    for (let i = 0; i < 100; i++) {
+      const taskId = `task-${i}`;
+      yield* launch(taskId);
+      yield* replica.bind(taskId, bind);
+      aws.reuse(yield* aws.crash(taskId));
+      const arn = [...aws.tasks.keys()].at(-1)!;
+      aws.omitted.add(arn);
+      aws.missing.add(arn);
+    }
+    yield* launch("new");
+    const before = aws.described();
+    yield* replica.bind("new", bind);
+    assert.strictEqual(aws.described() - before, 1);
+    // Launch discovery has the same bound, plus the new task's readiness check.
+    yield* replica.start({
+      taskId: "spare",
+      deploymentRevision: "current",
+      size: TaskProvider.small
+    });
+    assert.strictEqual(aws.described() - before, 3);
+    const listed = aws.described();
+    yield* replica.list;
+    // At one vCPU, even a new lease holder has at most two small boxes to remember.
+    assert.strictEqual(aws.described() - listed, 2);
+  }).pipe(Effect.provide(budget(1)))
+);
+
+it.effect("reports the readiness time even if discovery evicts the ARN during the probe", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(1_000_000);
+    const aws = yield* cloud;
+    const layers = Layer.merge(aws.layer, NodeCryptography.layer);
+    const owner = yield* EcsTaskProvider.make(options).pipe(Effect.provide(layers));
+    const input = (taskId: string) => ({
+      taskId,
+      deploymentRevision: "current",
+      size: TaskProvider.small
+    });
+    for (const id of ["old-a", "old-b"]) {
+      yield* owner.start(input(id));
+      yield* aws.crash(id);
+    }
+    const replica = yield* EcsTaskProvider.make(options).pipe(
+      Effect.updateService(HttpClient.HttpClient, (client) =>
+        HttpClient.transformResponse(client, (reply) => Effect.delay(reply, 500))
+      ),
+      Effect.provide(layers)
+    );
+    const starting = yield* replica.start(input("new")).pipe(Effect.forkChild);
+    yield* TestClock.adjust(1);
+    // Omit the new task while two stopped lookups fill the one-vCPU host's two hints.
+    aws.omitted.add([...aws.tasks.keys()].at(-1)!);
+    for (const id of ["old-a", "old-b"])
+      assert.include(yield* replica.stats(id, { bindingEpoch: 1 }).pipe(Effect.flip), {
+        reason: "stopped"
+      });
+    yield* TestClock.adjust(499);
+    const started = yield* Fiber.join(starting);
+    assert.strictEqual(started.readyAt, 1_000_500);
+    assert.deepEqual(
+      (yield* replica.list).find((task) => task.taskId === "new"),
+      started
+    );
+  }).pipe(Effect.provide(budget(1)))
+);
+
+it.effect("a stopped task discovered at start survives an omitted listing on retry or stop", () =>
+  Effect.gen(function* () {
+    const aws = yield* cloud;
+    const host = EcsTaskProvider.make(options).pipe(
+      Effect.provide([aws.layer, NodeCryptography.layer])
+    );
+    const input = { taskId: "retired", deploymentRevision: "current", size: TaskProvider.small };
+    const owner = yield* host;
+    yield* owner.start(input);
+    yield* aws.crash(input.taskId);
+    const retrying = yield* host;
+    const draining = yield* host;
+    for (const replica of [retrying, draining])
+      assert.include(yield* replica.start(input).pipe(Effect.flip), { reason: "stopped" });
+    aws.omitted.add([...aws.tasks.keys()][0]!);
+    assert.include(yield* retrying.start(input).pipe(Effect.flip), { reason: "stopped" });
+    assert.strictEqual(aws.launches.length, 1);
+    assert.include(yield* draining.stop(input.taskId), { taskId: input.taskId, state: "stopped" });
+    // A brand new host only learns the ARN from the idempotent RunTask reply.
+    const fresh = yield* host;
+    assert.include(yield* fresh.start(input).pipe(Effect.flip), { reason: "stopped" });
+    assert.strictEqual(aws.launches.length, 2);
+  })
+);
+
 it.effect("retains known ARNs through omitted listings and treats MISSING as uncertainty", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(1_000_000);
@@ -579,6 +685,15 @@ it.effect("retains known ARNs through omitted listings and treats MISSING as unc
     const arn = [...aws.tasks.keys()][0]!;
     aws.omitted.add(arn);
     assert.deepEqual(yield* provider.list, [task]);
+    assert.deepEqual(
+      yield* provider.start({
+        taskId: task.taskId,
+        deploymentRevision: "current",
+        size: TaskProvider.full
+      }),
+      task
+    );
+    assert.strictEqual(aws.launches.length, 1);
     aws.missing.add(arn);
     assert.deepEqual(yield* provider.list, []);
     assert.include(yield* provider.stop(task.taskId).pipe(Effect.flip), { reason: "transport" });
@@ -894,6 +1009,9 @@ it.effect("forgets a task's address once ECS reports it stopped", () =>
     assert.include(yield* provider.stats("listed", { bindingEpoch: 1 }).pipe(Effect.flip), {
       reason: "stopped"
     });
+    // Keep the requested task's ARN, never its endpoint, through another omitted listing.
+    aws.omitted.add([...aws.tasks.keys()][0]!);
+    assert.include(yield* provider.stop("listed"), { taskId: "listed", state: "stopped" });
   })
 );
 

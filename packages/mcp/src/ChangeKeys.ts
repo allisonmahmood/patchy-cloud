@@ -28,9 +28,8 @@ import { ContractLimits } from "@patchy/limits";
 import { MutationTransaction } from "@patchy/runtime";
 
 /**
- * How long past its deadline and cleanup a try may still hold its key, which only matters when
- * its host died: a live host settles the key when the try ends. It covers the wait for the
- * company's server to start and the request around the call.
+ * Allow the default 40 s for a company task and another 20 s for request overhead. Preparation,
+ * execution and cleanup each get their own time in the lease. A live host settles it sooner.
  */
 const START_ALLOWANCE_MS = 60_000;
 
@@ -107,12 +106,11 @@ export const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   const lifetime = (yield* ContractLimits.get("tier2.mutation.keyLifetime")) / 1000;
   const cleanup = yield* ContractLimits.get("tier2.settlement.cleanup");
+  const overhead =
+    START_ALLOWANCE_MS + (yield* ContractLimits.get("tier2.prepare.deadline")) + cleanup;
   const leases = {
-    mutation:
-      ((yield* ContractLimits.get("tier2.mutation.deadline")) + cleanup + START_ALLOWANCE_MS) /
-      1000,
-    action:
-      ((yield* ContractLimits.get("tier2.action.deadline")) + cleanup + START_ALLOWANCE_MS) / 1000
+    mutation: ((yield* ContractLimits.get("tier2.mutation.deadline")) + overhead) / 1000,
+    action: ((yield* ContractLimits.get("tier2.action.deadline")) + overhead) / 1000
   };
   // A retry under the first try's mutation key must finish while Runtime still keeps that key's
   // outcome. Runtime ages the key from the time in it, on hosts' clocks that may run ahead of the
