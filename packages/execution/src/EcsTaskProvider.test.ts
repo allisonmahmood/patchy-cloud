@@ -945,6 +945,9 @@ it.effect("forgets a task's address once ECS reports it stopped", () =>
     assert.include(yield* provider.stats("listed", { bindingEpoch: 1 }).pipe(Effect.flip), {
       reason: "stopped"
     });
+    // Keep the requested task's ARN, never its endpoint, through another omitted listing.
+    aws.omitted.add([...aws.tasks.keys()][0]!);
+    assert.include(yield* provider.stop("listed"), { taskId: "listed", state: "stopped" });
   })
 );
 

@@ -193,6 +193,12 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
   // Discovery hints, never evidence of exit. A host without the housekeeping lease may never
   // observe a task's stop. Bound even the ARNs ECS now reports MISSING, along with readiness.
   const known = new Map<string, { arn: string; readyAt?: number }>();
+  const rememberArn = (taskId: string, arn: string) => {
+    const prior = known.get(taskId);
+    known.delete(taskId);
+    if (known.size >= taskCapacity) known.delete(known.keys().next().value!);
+    known.set(taskId, prior?.arn === arn ? prior : { arn });
+  };
   // Resolved tasks reused by calls, so a call need not ask ECS where its task is. A running task
   // keeps its address, but a stopped task's address can go to a fresh task holding the same fleet
   // secret. Only supervisors that check the task id each request names are kept, and any failure
@@ -303,14 +309,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
     if (value.lastStatus === "STOPPED") {
       endpoints.delete(taskId);
       otherReleases.delete(taskId);
-      // Don't learn the stopped history from every listing. Keep a known ARN until list or
-      // stop can report its stop time, even if a later listing omits it.
-    } else {
-      const prior = known.get(taskId);
-      known.delete(taskId);
-      if (known.size >= taskCapacity) known.delete(known.keys().next().value!);
-      known.set(taskId, prior?.arn === value.taskArn ? prior : { arn: value.taskArn });
-    }
+    } else rememberArn(taskId, value.taskArn);
     return { value, taskId, deploymentRevision };
   };
   const describe = Effect.fn("EcsTaskProvider.describe")(function* (
@@ -398,7 +397,11 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
         taskId,
         reason: matches.length === 0 ? "transport" : "provider"
       });
-    return matches[0]!;
+    // Keep a requested stop discoverable until list or stop reports it, without learning
+    // the whole stopped history from every listing.
+    const task = matches[0]!;
+    if (task.value.lastStatus === "STOPPED") rememberArn(taskId, task.value.taskArn!);
+    return task;
   });
   const observation = Effect.fn("EcsTaskProvider.observation")(function* (
     task: ManagedTask,
