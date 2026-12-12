@@ -606,6 +606,31 @@ it.effect("a replica discovering a task does not rescan retired tasks", () =>
   }).pipe(Effect.provide(budget(1)))
 );
 
+it.effect("a stopped task discovered at start survives an omitted listing on retry or stop", () =>
+  Effect.gen(function* () {
+    const aws = yield* cloud;
+    const host = EcsTaskProvider.make(options).pipe(
+      Effect.provide([aws.layer, NodeCryptography.layer])
+    );
+    const input = { taskId: "retired", deploymentRevision: "current", size: TaskProvider.small };
+    const owner = yield* host;
+    yield* owner.start(input);
+    yield* aws.crash(input.taskId);
+    const retrying = yield* host;
+    const draining = yield* host;
+    for (const replica of [retrying, draining])
+      assert.include(yield* replica.start(input).pipe(Effect.flip), { reason: "stopped" });
+    aws.omitted.add([...aws.tasks.keys()][0]!);
+    assert.include(yield* retrying.start(input).pipe(Effect.flip), { reason: "stopped" });
+    assert.strictEqual(aws.launches.length, 1);
+    assert.include(yield* draining.stop(input.taskId), { taskId: input.taskId, state: "stopped" });
+    // A brand new host only learns the ARN from the idempotent RunTask reply.
+    const fresh = yield* host;
+    assert.include(yield* fresh.start(input).pipe(Effect.flip), { reason: "stopped" });
+    assert.strictEqual(aws.launches.length, 2);
+  })
+);
+
 it.effect("retains known ARNs through omitted listings and treats MISSING as uncertainty", () =>
   Effect.gen(function* () {
     yield* TestClock.setTime(1_000_000);

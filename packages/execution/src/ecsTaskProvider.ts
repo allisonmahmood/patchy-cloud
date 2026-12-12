@@ -62,6 +62,7 @@ type Operation = TaskProvider.TaskProviderError["operation"];
 type ManagedTask = {
   readonly value: Task;
   readonly taskId: string;
+  readonly arn: string;
   readonly deploymentRevision: string;
 };
 type Endpoint = { readonly task: ManagedTask; readonly expiresAt: number };
@@ -193,7 +194,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
   // Discovery hints, never evidence of exit. A host without the housekeeping lease may never
   // observe a task's stop. Bound even the ARNs ECS now reports MISSING, along with readiness.
   const known = new Map<string, { arn: string; readyAt?: number }>();
-  const rememberArn = (taskId: string, arn: string) => {
+  const rememberArn = ({ taskId, arn }: ManagedTask) => {
     const prior = known.get(taskId);
     known.delete(taskId);
     if (known.size >= taskCapacity) known.delete(known.keys().next().value!);
@@ -309,8 +310,8 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
     if (value.lastStatus === "STOPPED") {
       endpoints.delete(taskId);
       otherReleases.delete(taskId);
-    } else rememberArn(taskId, value.taskArn);
-    return { value, taskId, deploymentRevision };
+    }
+    return { value, taskId, arn: value.taskArn, deploymentRevision };
   };
   const describe = Effect.fn("EcsTaskProvider.describe")(function* (
     arns: readonly string[],
@@ -336,9 +337,14 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
         });
       for (const task of response.tasks ?? []) {
         const managed = owned(task);
-        if (managed !== undefined) tasks.push(managed);
+        if (managed === undefined) continue;
+        if (managed.taskId !== taskId && task.lastStatus !== "STOPPED") rememberArn(managed);
+        if (taskId === undefined || managed.taskId === taskId) tasks.push(managed);
       }
     }
+    // Both start and resolve need the requested ARN through omitted listings, even after
+    // a stop. Keep only a unique match, never the listing's unrelated stopped history.
+    if (taskId !== undefined && tasks.length === 1) rememberArn(tasks[0]!);
     return tasks;
   });
   const inventory = Effect.fn("EcsTaskProvider.inventory")(function* (
@@ -390,18 +396,13 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
       arn === undefined
         ? yield* inventory(operation, taskId)
         : yield* describe([arn], operation, taskId);
-    const matches = tasks.filter((task) => task.taskId === taskId);
-    if (matches.length !== 1)
+    if (tasks.length !== 1)
       return yield* new TaskProvider.TaskProviderError({
         operation,
         taskId,
-        reason: matches.length === 0 ? "transport" : "provider"
+        reason: tasks.length === 0 ? "transport" : "provider"
       });
-    // Keep a requested stop discoverable until list or stop reports it, without learning
-    // the whole stopped history from every listing.
-    const task = matches[0]!;
-    if (task.value.lastStatus === "STOPPED") rememberArn(taskId, task.value.taskArn!);
-    return task;
+    return tasks[0]!;
   });
   const observation = Effect.fn("EcsTaskProvider.observation")(function* (
     task: ManagedTask,
@@ -635,9 +636,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
               reason: "provider"
             });
           const remembered = known.has(input.taskId);
-          const existing = (yield* inventory("start", input.taskId)).filter(
-            (task) => task.taskId === input.taskId
-          );
+          const existing = yield* inventory("start", input.taskId);
           if (
             existing.length > 1 ||
             (existing[0] !== undefined &&
@@ -744,16 +743,14 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
               isOneAttempt(response.$metadata)
             )
               return yield* new TaskProvider.LaunchRefused({ taskId: input.taskId });
-            if (
-              response.failures?.length ||
-              response.tasks?.length !== 1 ||
-              owned(response.tasks[0]!)?.taskId !== input.taskId
-            )
+            const launched = response.tasks?.length === 1 ? owned(response.tasks[0]!) : undefined;
+            if (response.failures?.length || launched?.taskId !== input.taskId)
               return yield* new TaskProvider.TaskProviderError({
                 operation: "start",
                 taskId: input.taskId,
                 reason: "provider"
               });
+            rememberArn(launched);
           }
           return yield* waitReady(input.taskId);
         }),
@@ -787,7 +784,7 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
               taskId,
               client.stopTask({
                 cluster: options.cluster,
-                task: task.value.taskArn!,
+                task: task.arn,
                 reason: "Patchy execution controller released task"
               })
             );
