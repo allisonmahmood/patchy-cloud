@@ -606,6 +606,45 @@ it.effect("a replica discovering a task does not rescan retired tasks", () =>
   }).pipe(Effect.provide(budget(1)))
 );
 
+it.effect("reports the readiness time even if discovery evicts the ARN during the probe", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(1_000_000);
+    const aws = yield* cloud;
+    const layers = Layer.merge(aws.layer, NodeCryptography.layer);
+    const owner = yield* EcsTaskProvider.make(options).pipe(Effect.provide(layers));
+    const input = (taskId: string) => ({
+      taskId,
+      deploymentRevision: "current",
+      size: TaskProvider.small
+    });
+    for (const id of ["old-a", "old-b"]) {
+      yield* owner.start(input(id));
+      yield* aws.crash(id);
+    }
+    const replica = yield* EcsTaskProvider.make(options).pipe(
+      Effect.updateService(HttpClient.HttpClient, (client) =>
+        HttpClient.transformResponse(client, (reply) => Effect.delay(reply, 500))
+      ),
+      Effect.provide(layers)
+    );
+    const starting = yield* replica.start(input("new")).pipe(Effect.forkChild);
+    yield* TestClock.adjust(1);
+    // Omit the new task while two stopped lookups fill the one-vCPU host's two hints.
+    aws.omitted.add([...aws.tasks.keys()].at(-1)!);
+    for (const id of ["old-a", "old-b"])
+      assert.include(yield* replica.stats(id, { bindingEpoch: 1 }).pipe(Effect.flip), {
+        reason: "stopped"
+      });
+    yield* TestClock.adjust(499);
+    const started = yield* Fiber.join(starting);
+    assert.strictEqual(started.readyAt, 1_000_500);
+    assert.deepEqual(
+      (yield* replica.list).find((task) => task.taskId === "new"),
+      started
+    );
+  }).pipe(Effect.provide(budget(1)))
+);
+
 it.effect("a stopped task discovered at start survives an omitted listing on retry or stop", () =>
   Effect.gen(function* () {
     const aws = yield* cloud;

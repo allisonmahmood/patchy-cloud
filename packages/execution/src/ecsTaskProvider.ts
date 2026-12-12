@@ -65,6 +65,7 @@ type ManagedTask = {
   readonly arn: string;
   readonly deploymentRevision: string;
 };
+type TaskHint = { readonly arn: string; readyAt?: number };
 type Endpoint = { readonly task: ManagedTask; readonly expiresAt: number };
 // Refused before the receiver acts: authentication, decoding (an older supervisor refuses `taskId`
 // as an unknown key) and the identity check. Only these prove any request had no effect. A bind by
@@ -193,12 +194,14 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
   const family = familyOf(options.current.taskDefinition);
   // Discovery hints, never evidence of exit. A host without the housekeeping lease may never
   // observe a task's stop. Bound even the ARNs ECS now reports MISSING, along with readiness.
-  const known = new Map<string, { arn: string; readyAt?: number }>();
+  const known = new Map<string, TaskHint>();
   const rememberArn = ({ taskId, arn }: ManagedTask) => {
     const prior = known.get(taskId);
+    const hint: TaskHint = prior?.arn === arn ? prior : { arn };
     known.delete(taskId);
     if (known.size >= taskCapacity) known.delete(known.keys().next().value!);
-    known.set(taskId, prior?.arn === arn ? prior : { arn });
+    known.set(taskId, hint);
+    return hint;
   };
   // Resolved tasks reused by calls, so a call need not ask ECS where its task is. A running task
   // keeps its address, but a stopped task's address can go to a fresh task holding the same fleet
@@ -406,7 +409,8 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
   });
   const observation = Effect.fn("EcsTaskProvider.observation")(function* (
     task: ManagedTask,
-    operation: Operation
+    operation: Operation,
+    readyAt = known.get(task.taskId)?.readyAt ?? 0
   ) {
     const stopped = task.value.lastStatus === "STOPPED";
     const startedAt = (task.value.startedAt ?? task.value.createdAt)?.getTime();
@@ -417,7 +421,6 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
         taskId: task.taskId,
         reason: "provider"
       });
-    const readyAt = known.get(task.taskId)?.readyAt ?? 0;
     if (stopped) known.delete(task.taskId);
     // ECS reports the size Fargate runs the task at, as strings of CPU units and MiB.
     const cpu = Number(task.value.cpu);
@@ -563,9 +566,10 @@ export const make = Effect.fn("EcsTaskProvider.make")(function* (options: Option
           reason: "stopped"
         });
       if (yield* ready(task)) {
-        const entry = known.get(taskId);
-        if (entry !== undefined) entry.readyAt ??= yield* Clock.currentTimeMillis;
-        return yield* observation(task, "start");
+        // Other lookups may have evicted this ARN while the supervisor was answering.
+        const hint = rememberArn(task);
+        hint.readyAt ??= yield* Clock.currentTimeMillis;
+        return yield* observation(task, "start", hint.readyAt);
       }
       yield* Effect.sleep(500);
     }
