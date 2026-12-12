@@ -746,7 +746,8 @@ it.layer(services)("Invocation", (it) => {
       yield* TestClock.adjust(4_000);
       const failure = yield* Fiber.join(call);
       assert.include(Runtime.toFailure(failure), {
-        code: "prepare_timeout",
+        code: "busy",
+        retryAfter: 1,
         limitId: "tier2.prepare.deadline",
         scope: "viewer",
         value: 10_000
@@ -756,7 +757,7 @@ it.layer(services)("Invocation", (it) => {
       assert.strictEqual((yield* Clock.currentTimeMillis) - start, 10_000);
       assert.include(yield* row, {
         outcome: "failure",
-        outcomeCode: "prepare_timeout",
+        outcomeCode: "busy",
         durationMs: 10_000,
         attempts: 0,
         guestMs: 0,

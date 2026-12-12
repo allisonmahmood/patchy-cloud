@@ -5,7 +5,6 @@ export type LimitRefusalCode =
   | "too_many_requests"
   | "too_large"
   | "timeout"
-  | "prepare_timeout"
   | "handler_timeout"
   | "handler_failed"
   | "unknown_outcome"
@@ -963,7 +962,7 @@ export const registry = {
     scope: "viewer",
     measure:
       "Top-level preparation after company task admission, including the bundle read and first ready version process",
-    refusal: "prepare_timeout",
+    refusal: "busy",
     overridable: false
   },
   "tier2.query.deadline": {

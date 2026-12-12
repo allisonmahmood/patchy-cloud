@@ -237,7 +237,6 @@ const recoverable: Readonly<Record<string, true>> = {
   busy: true,
   rate_limited: true,
   source_unavailable: true,
-  prepare_timeout: true,
   handler_timeout: true,
   unknown_outcome: true,
   timeout: true,

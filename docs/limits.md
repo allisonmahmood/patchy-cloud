@@ -116,7 +116,7 @@ Host-wide limits cannot have company overrides. Per-company admission counters r
 | `imap.text.flag` | contract | 64 | characters | viewer | One message flag; a longer one is left out | None | No | release |
 | `imap.text.folder` | contract | 1024 | characters | viewer | One folder path in a call, a ref or a listed folder | None | No | release |
 | `imap.text.search` | contract | 256 | characters | viewer | One IMAP search value: from, to, subject or text | None | No | release |
-| `tier2.prepare.deadline` | contract | 10000 | milliseconds | viewer | Top-level preparation after company task admission, including the bundle read and first ready version process | `prepare_timeout` | No | release |
+| `tier2.prepare.deadline` | contract | 10000 | milliseconds | viewer | Top-level preparation after company task admission, including the bundle read and first ready version process | `busy` | No | release |
 | `tier2.query.deadline` | contract | 3000 | milliseconds | viewer | Query execution deadline; read transaction cancellation starts at this deadline | `handler_timeout` | No | release |
 | `tier2.mutation.deadline` | contract | 5000 | milliseconds | viewer | Mutation execution deadline including queue wait, retries and backoff; cancellation starts here | `handler_timeout` | No | release |
 | `tier2.action.deadline` | contract | 60000 | milliseconds | viewer | Action execution deadline; children use the lesser of their deadline and the remaining parent budget | `handler_timeout` | No | release |
@@ -263,7 +263,7 @@ Host-wide limits cannot have company overrides. Per-company admission counters r
 
 All byte limits, including process RSS and Fargate memory, are recorded in bytes. Defaults use binary multiples where the decision names KiB, MiB or GiB; Fargate memory defaults are converted from MiB. Deadlines, idle windows and retention periods are milliseconds; retry delays on the wire are seconds. A scope of viewer may be further bound to a patch or document as the measure column states.
 
-After company task admission, a top-level call gets 10 seconds (`tier2.prepare.deadline`) to read the bundle and get a ready version process. Expiry returns `prepare_timeout` before the handler runs. The execution deadline starts once the process is ready. Mutation retries, backoff and one rebind after a pre-dispatch refusal use the time left. Nested calls reuse the parent's process and take the earlier of their own and the parent's deadlines.
+After company task admission, a top-level call gets 10 seconds (`tier2.prepare.deadline`) to read the bundle and get a ready version process. Expiry returns `busy` under that limit before the handler runs. Wait one second before trying again. The execution deadline starts once the process is ready. Mutation retries, backoff and one rebind after a pre-dispatch refusal use the time left. Nested calls reuse the parent's process and take the earlier of their own and the parent's deadlines.
 
 At a caller deadline, effects are fenced and cancellation begins. It does not promise rollback by that instant. An unresolved mutation commit is `unknown_outcome`, not `handler_timeout`; settlement destroys an unresolved connection after its cleanup bound. Query and mutation cancellation use their caller deadlines. No per-invocation CPU or memory guarantee is claimed.
 

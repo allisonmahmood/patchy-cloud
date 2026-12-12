@@ -54,7 +54,9 @@ export class PrepareTimeout extends Schema.TaggedError<PrepareTimeout>()("Prepar
   correlationId: Schema.String,
   value: Schema.Number
 }) {
-  readonly code = "prepare_timeout" as const;
+  // Published pages and already open shells only decode the existing wire codes.
+  readonly code = "busy" as const;
+  readonly retryAfterSeconds = 1;
   readonly status = 503;
   readonly limitId = "tier2.prepare.deadline" as const;
   readonly scope = "viewer" as const;

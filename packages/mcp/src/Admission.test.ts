@@ -414,7 +414,8 @@ it.layer(harness)("admission", (it) => {
       assert.include(refusal(full), { code: "busy", retryAfterSeconds: 2 });
       assert.include(full.event, { limitId: "execution.residency.processes" });
       const cold = yield* digest;
-      assert.include(refusal(cold), { code: "prepare_timeout" });
+      assert.include(refusal(cold), { code: "busy", retryAfterSeconds: 1 });
+      assert.include(cold.text, "The handler did not start.");
       assert.include(cold.event, { limitId: "tier2.prepare.deadline" });
       // None started, so the same key runs now, once.
       const ran = yield* digest;

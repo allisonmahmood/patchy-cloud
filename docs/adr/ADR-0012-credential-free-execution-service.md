@@ -789,7 +789,8 @@ missing logging layer cannot silently disable attribution.
 The invocation owner runs in the host service scope, independently of its HTTP
 waiter. After company task admission, top-level preparation has ten seconds
 for the initial journal write, mutation key lookup, bundle read and version
-process load. Expiry is `prepare_timeout` before any capability is issued.
+process load. Expiry returns `busy` with `tier2.prepare.deadline`
+before any capability is issued.
 At readiness the owner sets one absolute execution deadline, records it on
 any pending row and issues the capability. That deadline fences every attempt,
 including backoff and a single rebind on `bundle_required` or `stale_generation`

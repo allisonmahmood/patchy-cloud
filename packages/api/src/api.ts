@@ -1331,7 +1331,7 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
           "While tier 2 is served, an older tier 1 document may call only `me`. " +
           "Action concurrency defaults to eight per company and two per viewer per patch (`busy`). " +
           "After company task admission, a top-level call has 10 s to read the bundle and get a ready version process. " +
-          "Expiry returns `prepare_timeout` (503, `tier2.prepare.deadline`) before any handler attempt. " +
+          "Expiry returns `busy` (503, `tier2.prepare.deadline`, retry after 1 s) before any handler attempt. " +
           "The host then allows 3 s for queries, 5 s for mutations and 60 s for actions, plus at most 5 s for cleanup, independently of the HTTP caller. " +
           "Retries, backoff and a single rebind share that execution deadline. Nested calls reuse the process and take the earlier of their own and their parent's deadlines. " +
           "Unresolved effects remain `unknown_outcome`, never `handler_timeout`; a late guest reply cannot restore authority. " +

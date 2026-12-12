@@ -240,8 +240,7 @@ it.each([
 
 // Retry depends only on transport loss, never on what a delivered refusal says.
 it.each([
-  { source: "patchy", code: "busy" },
-  { source: "patchy", code: "prepare_timeout" },
+  { source: "patchy", code: "busy", limitId: "tier2.prepare.deadline", retryAfter: 1 },
   { source: "patchy", code: "unknown_outcome" },
   { source: "handler", code: "unknown_outcome" }
 ])("does not retry a delivered $source $code refusal", async (error) => {

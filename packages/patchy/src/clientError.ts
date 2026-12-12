@@ -35,7 +35,6 @@ export const errorCodes = {
   too_many_requests: true,
   busy: true,
   handler_failed: true,
-  prepare_timeout: true,
   handler_timeout: true,
   write_conflict: true,
   patch_paused: true,

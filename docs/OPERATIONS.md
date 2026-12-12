@@ -628,8 +628,9 @@ Company task binding has its own wait (`execution.pool.wait`, 40 seconds by
 default). A stream's `start_failed` concerns that wait. From admission, a
 top-level call has 10 seconds for preparation (`tier2.prepare.deadline`),
 including the bundle read and the first ready version process. Expiry returns
-`prepare_timeout` with zero attempts. The supervisor's separate
-`execution.process.load` still limits the life of a loading process.
+`busy` (503) with `limitId: tier2.prepare.deadline` and zero attempts.
+The supervisor's separate `execution.process.load` still limits the life
+of a loading process.
 
 Once ready, the call has one execution deadline of 3, 5 or 60 seconds for a
 query, mutation or action. Retries, backoff and a rebind spend the remainder.

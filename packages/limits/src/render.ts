@@ -70,7 +70,7 @@ export function renderModelsSkillLimits(): string {
   ].join("\n");
 }
 
-const preparation = `After company task admission, a top-level call gets ${seconds("tier2.prepare.deadline")} seconds (\`tier2.prepare.deadline\`) to read the bundle and get a ready version process. Expiry returns \`prepare_timeout\` before the handler runs. The execution deadline starts once the process is ready. Mutation retries, backoff and one rebind after a pre-dispatch refusal use the time left. Nested calls reuse the parent's process and take the earlier of their own and the parent's deadlines.`;
+const preparation = `After company task admission, a top-level call gets ${seconds("tier2.prepare.deadline")} seconds (\`tier2.prepare.deadline\`) to read the bundle and get a ready version process. Expiry returns \`busy\` under that limit before the handler runs. Wait one second before trying again. The execution deadline starts once the process is ready. Mutation retries, backoff and one rebind after a pre-dispatch refusal use the time left. Nested calls reuse the parent's process and take the earlier of their own and the parent's deadlines.`;
 
 export function renderLimitsMarkdown(): string {
   return [

@@ -533,10 +533,10 @@ are never replayed, and each nested mutation owns its transaction.
 The host validates arguments and results, authorises callbacks and settles admitted
 work independently of the browser connection. After company task admission a
 top-level call gets 10 seconds to prepare, including reading the bundle and
-loading the version's process. If that runs out, Patchy returns `prepare_timeout`
-before the handler runs. Once the process is ready, a query gets 3 seconds,
-a mutation 5 and an action 60. Retries, backoff and one rebind after a
-pre-dispatch refusal spend the time left. Nested calls use the parent's process
+loading the version's process. If that runs out, Patchy returns `busy` with
+`tier2.prepare.deadline` before the handler runs. Once the process is
+ready, a query gets 3 seconds, a mutation 5 and an action 60. Retries, backoff
+and one rebind after a pre-dispatch refusal spend the time left. Nested calls use the parent's process
 and the earlier of their own and the parent's deadlines.
 At the execution deadline, the host fences effects and starts bounded
 cleanup; unresolved commit outcomes remain `unknown_outcome`. The supervisor kills
@@ -2556,7 +2556,7 @@ Limits are starting values in the limits registry. Every per-person and per-comp
 
 Tier 2's admission rule is: **Patchy admits new work while a viewer has the patch open or their agent is calling it.** Already-admitted work finishes after departure.
 
-**Starting the server.** A call on a released company waits inside the request for the bind, up to 40 s, holding its in-flight slot. Past that it is refused `busy` with `retryAfterSeconds: 15`: "Acme's server is starting; try again in 15 seconds." After company task admission, preparation has its own 10 s budget for the bundle and version process. A `prepare_timeout` leaves an action's change key free, and a mutation can retry with the same key. The query's 3 s, mutation's 5 s or action's 60 s start when the process is ready.
+**Starting the server.** A call on a released company waits inside the request for the bind, up to 40 s, holding its in-flight slot. Past that it is refused `busy` with `retryAfterSeconds: 15`: "Acme's server is starting; try again in 15 seconds." After company task admission, preparation has its own 10 s budget for the bundle and version process. Expiry returns `busy` with `tier2.prepare.deadline` and a one-second retry delay. The handler never started, so an action's change key stays free and a mutation can retry with the same key. The query's 3 s, mutation's 5 s or action's 60 s start when the process is ready.
 
 **Rates and concurrency.** Keyed by person, never by address or connection, because hosted clients share egress addresses and each consent is a new connection. Counters are per host replica.
 
