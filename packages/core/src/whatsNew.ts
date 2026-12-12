@@ -60,6 +60,36 @@ export interface Release {
 /** Newest first. */
 export const releases: ReadonlyArray<Release> = [
   {
+    id: 52,
+    date: "2026-12-12",
+    through: "f4756edfcfc0b7c54b249f26c96e92dfaef1a7c5",
+    changes: [
+      {
+        kind: "Improved",
+        title: "A tool's first request gets as much time as the next",
+        detail:
+          "When you or your agent use a tool after a quiet spell, loading it no longer cuts into the time it has to answer. If loading takes too long, Patchy tells you the request didn't run.",
+        prs: [1795]
+      },
+      {
+        kind: "Fixed",
+        title: "Escape closes the dialog in front of you",
+        detail:
+          "In tools rebuilt with this release, a page shortcut can no longer stop the browser from closing an open dialog or popover when you press Escape.",
+        prs: [1775]
+      }
+    ],
+    behindTheScenes: [
+      "Patchy finds the machine running a tool without going back through its history of retired machines.",
+      "Work on AI models covered how Patchy checks answers, explains OpenRouter settings and frees a place when a waiting caller leaves. AI models remain switched off."
+    ],
+    patchChanges: [
+      'Tier 2 calls now have 10 seconds after company task admission to prepare the version. A `busy` error with `limitId: "tier2.prepare.deadline"` means the handler never ran. Check timeout handling for this refusal. The query, mutation or action deadline starts once the version is ready and stays fixed across retries.',
+      "After rebuilding with `patchy/hotkeys`, check Escape in native dialogs and popovers. Use `onCancel` on a native `<dialog>` or register Escape `within` it. A sequence in progress gets its next key before a shortcut on a nested element.",
+      "Check `patchy/hotkeys` shortcuts in text fields. Function keys can fire there by default. Use `whileTyping: false` on page shortcuts to leave editing alone. Bindings with `whileTyping: true` can now take typing keys, and a binding `within` the field itself takes its key regardless of that option. `useHotkeyList` now includes `Mod+/` when the shortcuts sheet is mounted."
+    ]
+  },
+  {
     id: 51,
     date: "2026-12-01",
     through: "8e17e644d557f2b97d777eb1a448a73b794e7888",
