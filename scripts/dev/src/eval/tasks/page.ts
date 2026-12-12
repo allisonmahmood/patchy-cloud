@@ -738,7 +738,7 @@ const DECISION_MS = 60_000;
 const MAX_CALLS = 12;
 /**
  * How long a call may stay held while the check tries it. The shell gives a
- * server call 110 s (`serverReplyTimeoutMs`) before giving up on it, so past
+ * server call 120 s (`serverReplyTimeoutMs`) before giving up on it, so past
  * this its release would come too late to count.
  */
 const HELD_MS = 90_000;

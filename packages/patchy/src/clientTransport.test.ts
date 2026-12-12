@@ -240,7 +240,7 @@ it.each([
 
 // Retry depends only on transport loss, never on what a delivered refusal says.
 it.each([
-  { source: "patchy", code: "busy" },
+  { source: "patchy", code: "busy", limitId: "tier2.prepare.deadline", retryAfter: 1 },
   { source: "patchy", code: "unknown_outcome" },
   { source: "handler", code: "unknown_outcome" }
 ])("does not retry a delivered $source $code refusal", async (error) => {
@@ -263,12 +263,12 @@ it.each([
   client.close();
 });
 
-it("keeps a server call pending through startup, the action deadline and settlement", async () => {
+it("keeps a server call pending through company binding, preparation, execution and settlement", async () => {
   vi.useFakeTimers();
   const port = new FakePort();
   const transport = createPortTransport(port, { handlerKinds: { "leads.import": "action" } });
   const result = transport.call("server.call", { handler: "leads.import", args: {} });
-  await vi.advanceTimersByTimeAsync(40_000 + 60_000 + 5_000);
+  await vi.advanceTimersByTimeAsync(40_000 + 10_000 + 60_000 + 5_000 + 4_999);
   port.reply({ v: 1, kind: "result", id: port.sent[0]!.id, value: "imported" });
   await expect(result).resolves.toBe("imported");
   expect(port.sent).toHaveLength(1);

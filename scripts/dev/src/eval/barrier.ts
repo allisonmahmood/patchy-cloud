@@ -19,7 +19,7 @@
  * fails closed.
  *
  * A held write lives as long as its page. The shell gives up on it at its
- * reply deadline (110 s for a server call, 35 s for anything else) and tells
+ * reply deadline (120 s for a server call, 35 s for anything else) and tells
  * the page its reply was lost; an error the page logs then counts, and says
  * a held write timed out. Held writes also take up the shell's outstanding
  * requests (32 a page), and past that it refuses the page's calls itself.

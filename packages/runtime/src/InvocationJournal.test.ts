@@ -89,6 +89,7 @@ const makeInvocation = (invoke: Executor.Executor["Service"]["invoke"]) =>
     }),
     Effect.provideService(ServerBundles.ServerBundles, { load: () => Effect.succeed(bundle) }),
     Effect.provideService(ContractLimits.overrides, {
+      "tier2.prepare.deadline": 500,
       "tier2.action.deadline": 500,
       "tier2.settlement.cleanup": 100
     })
@@ -148,7 +149,8 @@ it.layer(services)("Invocation journal deadlines", (it) => {
         yield* TestClock.adjust(500);
         const result = yield* Fiber.join(second);
         assert.strictEqual(result._tag, "Failure");
-        if (result._tag === "Failure") assert.strictEqual(result.failure.code, "handler_timeout");
+        if (result._tag === "Failure")
+          assert.include(result.failure, { code: "busy", limitId: "tier2.prepare.deadline" });
         yield* TestClock.adjust(100);
         yield* awaitBlocked(0);
         assert.strictEqual(yield* Queue.size(dispatched), 0);
@@ -247,9 +249,11 @@ it.layer(services)("Invocation journal deadlines", (it) => {
             const result = yield* Fiber.join(caller);
             assert.strictEqual(result._tag, "Failure");
             if (result._tag === "Failure")
-              assert.strictEqual(
-                result.failure.code,
-                phase === "begin" ? "handler_timeout" : "unknown_outcome"
+              assert.include(
+                result.failure,
+                phase === "begin"
+                  ? { code: "busy", limitId: "tier2.prepare.deadline" }
+                  : { code: "unknown_outcome" }
               );
           }
           assert.strictEqual(yield* Queue.size(dispatched), phase === "begin" ? 0 : 2);

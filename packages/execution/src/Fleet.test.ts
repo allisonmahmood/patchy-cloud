@@ -233,7 +233,7 @@ const ranFor = Effect.fn("FleetTest.ranFor")(function* (taskId: string, ms: numb
   const sql = yield* SqlClient.SqlClient;
   const now = yield* Clock.currentTimeMillis;
   yield* sql`UPDATE execution_bindings
-    SET protected_until = LEAST(protected_until, ${now - ms + 65_000}),
+    SET protected_until = LEAST(protected_until, ${now - ms + 75_000}),
       agent_activity_at = LEAST(agent_activity_at, ${now - ms})
     WHERE task_id = ${taskId}`;
 });
@@ -761,7 +761,11 @@ it.layer(services)("host fleet controller", (it) => {
           : Effect.succeed(statement);
       yield* admission.release.pipe(Effect.provideService(Statement.CurrentTransformer, lost));
       // It keeps its crash protection to the deadline, then idles out as a crashed call does.
-      yield* TestClock.adjust(65_000);
+      // Ten seconds to prepare, sixty to run and five to settle.
+      yield* TestClock.adjust(74_999);
+      yield* left.housekeeping();
+      assert.strictEqual(yield* state, "running");
+      yield* TestClock.adjust(1);
       yield* left.housekeeping();
       assert.strictEqual(yield* state, "stopped");
     }).pipe(Effect.scoped)

@@ -324,9 +324,14 @@ it.layer(harness, { excludeTestServices: true })("change_patch", (it) => {
         assert.strictEqual(refusal(yield* change(send, priya, add))["code"], "busy");
         assert.strictEqual(fake.handed.length, 1);
 
+        const sql = yield* SqlClient.SqlClient;
+        // The abandoned try holds the key through admission, preparation, execution and cleanup.
+        const [held] = yield* sql<{ seconds: number }>`SELECT
+          round(extract(epoch FROM running_until - created_at))::integer AS seconds
+          FROM change_keys WHERE patch_id = ${published.patchId}`;
+        assert.strictEqual(held?.seconds, 80);
         // Once its lease runs out, the retry runs under the same mutation key, and Runtime's
         // record of it answers.
-        const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE change_keys SET running_until = clock_timestamp()
           WHERE patch_id = ${published.patchId}`;
         assert.deepStrictEqual(structured(yield* change(send, priya, add)), {

@@ -422,12 +422,13 @@ const changeRefusal = (
 
 /**
  * Runtime refused the call before dispatch, so the handler never started: its action slots or
- * the company's server at admission, or the execution service at capacity.
+ * the company's server at admission, execution capacity or the preparation deadline.
  */
 const neverStarted = Schema.is(
   Schema.Union([
     ActionSlots.InvocationBusy,
     ExecutionLifecycle.LifecycleError,
+    Invocation.PrepareTimeout,
     Invocation.ExecutorBusy
   ])
 );

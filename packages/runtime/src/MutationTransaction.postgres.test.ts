@@ -366,6 +366,7 @@ it.layer(services)("Mutation SERIALIZABLE acceptance", (it) => {
   it.effect("keeps all three conflict attempts and the mutation key after a rebind", () =>
     Effect.gen(function* () {
       const fixture = yield* setup("mutation40017");
+      const deadlines = new Set<number>();
       let invokes = 0;
       // The first invoke finds its process reaped since bind, refused before any handler ran.
       const afterRebind =
@@ -375,12 +376,14 @@ it.layer(services)("Mutation SERIALIZABLE acceptance", (it) => {
             gateway: CallbackGateway.CallbackGateway["Service"]
           ) => Effect.Effect<GuestProtocol.InvokeReply>
         ) =>
-        (request: GuestProtocol.Invoke, gateway: CallbackGateway.CallbackGateway["Service"]) =>
-          invokes++ === 0
+        (request: GuestProtocol.Invoke, gateway: CallbackGateway.CallbackGateway["Service"]) => {
+          deadlines.add(request.deadline);
+          return invokes++ === 0
             ? Effect.fail(
                 new Executor.ExecutionError({ operation: "invoke", reason: "stale_generation" })
               )
             : run(request, gateway);
+        };
       let writes = 0;
       const contended = yield* host(
         fixture,
@@ -411,6 +414,7 @@ it.layer(services)("Mutation SERIALIZABLE acceptance", (it) => {
       assert.deepInclude(Runtime.toFailure(failure), { code: "write_conflict", value: 3 });
       assert.include(yield* Queue.take(records), { attempts: 3, rebound: true });
       assert.strictEqual(invokes, 4);
+      assert.strictEqual(deadlines.size, 1);
       assert.deepStrictEqual(yield* fixture.value, [{ value: 30 }]);
 
       invokes = 0;
