@@ -4,6 +4,8 @@ Contract limits are fixed for this release. Operating limits below are current d
 
 A frame may have 32 requests outstanding, but company connections and action admission can refuse earlier. Callbacks and subscription re-runs do not spend the per-viewer call rate. Calls never automatically retry busy; subscriptions back off.
 
+After company task admission, a top-level call gets 10 seconds (`tier2.prepare.deadline`) to read the bundle and get a ready version process. Expiry returns `prepare_timeout` before the handler runs. The execution deadline starts once the process is ready. Mutation retries, backoff and one rebind after a pre-dispatch refusal use the time left. Nested calls reuse the parent's process and take the earlier of their own and the parent's deadlines.
+
 PGlite dev has one connection. It does not reproduce production connection contention, serialization conflicts or containment. A watchdog kill is not proof of CPU abuse. Use bounded batches for long actions.
 
 <!-- prettier-ignore -->
@@ -106,9 +108,10 @@ PGlite dev has one connection. It does not reproduce production connection conte
 | `imap.text.flag` | contract | 64 | characters | viewer | One message flag; a longer one is left out | None | No | release |
 | `imap.text.folder` | contract | 1024 | characters | viewer | One folder path in a call, a ref or a listed folder | None | No | release |
 | `imap.text.search` | contract | 256 | characters | viewer | One IMAP search value: from, to, subject or text | None | No | release |
-| `tier2.query.deadline` | contract | 3000 | milliseconds | viewer | Query caller deadline; read transaction cancellation starts at this deadline | `handler_timeout` | No | release |
-| `tier2.mutation.deadline` | contract | 5000 | milliseconds | viewer | Mutation deadline including queue wait and all attempts; cancellation starts here | `handler_timeout` | No | release |
-| `tier2.action.deadline` | contract | 60000 | milliseconds | viewer | Action caller deadline; children use the lesser of their deadline and the remaining parent budget | `handler_timeout` | No | release |
+| `tier2.prepare.deadline` | contract | 10000 | milliseconds | viewer | Top-level preparation after company task admission, including the bundle read and first ready version process | `prepare_timeout` | No | release |
+| `tier2.query.deadline` | contract | 3000 | milliseconds | viewer | Query execution deadline; read transaction cancellation starts at this deadline | `handler_timeout` | No | release |
+| `tier2.mutation.deadline` | contract | 5000 | milliseconds | viewer | Mutation execution deadline including queue wait, retries and backoff; cancellation starts here | `handler_timeout` | No | release |
+| `tier2.action.deadline` | contract | 60000 | milliseconds | viewer | Action execution deadline; children use the lesser of their deadline and the remaining parent budget | `handler_timeout` | No | release |
 | `tier2.query.kill` | contract | 4000 | milliseconds | patch | Terminate query guest if still running, one second after caller deadline | None | No | release |
 | `tier2.mutation.kill` | contract | 6000 | milliseconds | patch | Terminate mutation guest if still running, one second after caller deadline | None | No | release |
 | `tier2.action.kill` | contract | 61000 | milliseconds | patch | Terminate action guest if still running, one second after caller deadline | None | No | release |

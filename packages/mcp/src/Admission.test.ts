@@ -388,7 +388,8 @@ it.layer(harness)("admission", (it) => {
           scope: "host",
           retryAfter: 2,
           cause: new Error("Every process is busy.")
-        })
+        }),
+        new Invocation.PrepareTimeout({ correlationId: "cold", value: 10_000 })
       ];
       let refusing = 0;
       const fake = yield* runtime(() =>
@@ -412,11 +413,14 @@ it.layer(harness)("admission", (it) => {
       const full = yield* digest;
       assert.include(refusal(full), { code: "busy", retryAfterSeconds: 2 });
       assert.include(full.event, { limitId: "execution.residency.processes" });
+      const cold = yield* digest;
+      assert.include(refusal(cold), { code: "prepare_timeout" });
+      assert.include(cold.event, { limitId: "tier2.prepare.deadline" });
       // None started, so the same key runs now, once.
       const ran = yield* digest;
       assert.isUndefined(answered(ran)["isError"], ran.text);
       assert.include(refusal(yield* digest), { code: "key_used" });
-      assert.strictEqual(fake.handed.length, 4);
+      assert.strictEqual(fake.handed.length, 5);
     })
   );
 });

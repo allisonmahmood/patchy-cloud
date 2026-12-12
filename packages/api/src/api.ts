@@ -1330,7 +1330,10 @@ export class RuntimeGroup extends HttpApiGroup.make("runtime", { topLevel: true 
           "Tier 2 documents cannot make name-based direct primitive or connection calls, even after rollback to tier 1 (`server_required`). " +
           "While tier 2 is served, an older tier 1 document may call only `me`. " +
           "Action concurrency defaults to eight per company and two per viewer per patch (`busy`). " +
-          "The host owns deadlines independently of the HTTP caller: 3 s for queries, 5 s for mutations, 60 s for actions, plus at most 5 s for cleanup. " +
+          "After company task admission, a top-level call has 10 s to read the bundle and get a ready version process. " +
+          "Expiry returns `prepare_timeout` (503, `tier2.prepare.deadline`) before any handler attempt. " +
+          "The host then allows 3 s for queries, 5 s for mutations and 60 s for actions, plus at most 5 s for cleanup, independently of the HTTP caller. " +
+          "Retries, backoff and a single rebind share that execution deadline. Nested calls reuse the process and take the earlier of their own and their parent's deadlines. " +
           "Unresolved effects remain `unknown_outcome`, never `handler_timeout`; a late guest reply cannot restore authority. " +
           "Mutations commit owned-table writes, their key and a validated result of at most 64 KiB in one SERIALIZABLE transaction. " +
           "A `40001` retries the whole handler up to three attempts in the original deadline; exhaustion is `write_conflict`, never `busy`. " +

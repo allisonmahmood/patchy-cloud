@@ -159,6 +159,7 @@ export const make = Effect.fn("Fleet.make")(function* (options: Options) {
   const limits = yield* OperatingLimits.OperatingLimits;
   const config = yield* DeploymentConfig.load;
   const maximumCallMs =
+    (yield* ContractLimits.get("tier2.prepare.deadline")) +
     (yield* ContractLimits.get("tier2.action.deadline")) +
     (yield* ContractLimits.get("tier2.settlement.cleanup"));
   const events = yield* WideEvents.WideEvents;

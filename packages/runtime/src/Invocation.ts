@@ -49,6 +49,19 @@ export class HandlerFailed extends Schema.TaggedError<HandlerFailed>()("HandlerF
     return "The handler failed. Use the correlation id to find its log.";
   }
 }
+/** The host never issued a capability or dispatched a handler for this call. */
+export class PrepareTimeout extends Schema.TaggedError<PrepareTimeout>()("PrepareTimeout", {
+  correlationId: Schema.String,
+  value: Schema.Number
+}) {
+  readonly code = "prepare_timeout" as const;
+  readonly status = 503;
+  readonly limitId = "tier2.prepare.deadline" as const;
+  readonly scope = "viewer" as const;
+  override get message() {
+    return "The patch took too long to prepare. The handler did not start.";
+  }
+}
 export class HandlerTimeout extends Schema.TaggedError<HandlerTimeout>()("HandlerTimeout", {
   correlationId: Schema.String
 }) {
@@ -235,6 +248,7 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
   const deployment = yield* DeploymentConfig.load;
   const mutationRetryDelay = deployment.get("tier2.mutation.retryDelayMs");
   const bounds = yield* Effect.all({
+    prepare: ContractLimits.get("tier2.prepare.deadline"),
     query: ContractLimits.get("tier2.query.deadline"),
     mutation: ContractLimits.get("tier2.mutation.deadline"),
     action: ContractLimits.get("tier2.action.deadline"),
@@ -392,22 +406,18 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
           Effect.andThen(releaseAdmission)
         );
         const startedAt = yield* Clock.currentTimeMillis;
-        const deadline = Math.min(
-          startedAt + bounds[descriptor.kind],
-          parent?.capability.attempt.deadline ?? Infinity
-        );
-        const settlementDeadline = deadline + bounds.cleanup;
+        // A child already has its parent's process. Only a root can move from preparation
+        // to execution, once, before issuing its first capability.
+        let executionStartedAt = parent === undefined ? undefined : startedAt;
+        let deadline =
+          parent === undefined
+            ? startedAt + bounds.prepare
+            : Math.min(startedAt + bounds[descriptor.kind], parent.capability.attempt.deadline);
         const id = yield* cryptography.internalId("inv").pipe(Effect.onError(() => abandon));
         let replyDelivered = true;
         let capability: InvocationCapabilities.Capability | undefined;
         let counters: InvocationCapabilities.Counters | undefined;
         const tree = parent?.capability.tree ?? { bytes: 0 };
-        let execution:
-          | Fiber.Fiber<
-              ServerCallReply,
-              Runtime.RuntimeError | Executor.ExecutionError | MutationTransaction.Failure
-            >
-          | undefined;
         let logStarted = false;
         let guestMs = 0;
         let resultBytes = 0;
@@ -429,7 +439,6 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
           parentId: parent?.capability.attempt.invocationId ?? null,
           correlationId: binding.correlationId,
           startedAt,
-          deadline,
           argsBytes
         };
         const finish = Effect.fnUntraced(function* (
@@ -456,6 +465,7 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
             observed = true;
             yield* options.dev.observe({
               ...begin,
+              deadline,
               ...settled
             });
           }
@@ -468,45 +478,76 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
             )
           );
         });
+        const prepare = Effect.gen(function* () {
+          if (!logStarted && (descriptor.kind !== "query" || parent !== undefined)) {
+            yield* log
+              .begin({ ...begin, deadline })
+              .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
+            logStarted = true;
+          }
+          if (mutationKey !== undefined) {
+            const stored = yield* mutations.lookup(binding, mutationKey);
+            if (stored !== undefined) return stored;
+          }
+          if ((yield* Clock.currentTimeMillis) >= deadline) return;
+          const bundle = parent?.bundle ?? (yield* bundles.load(binding));
+          if (
+            bundle.companyId !== binding.companyId ||
+            bundle.patchId !== binding.patchId ||
+            bundle.versionId !== (binding.executionVersionId ?? binding.versionId)
+          )
+            return yield* new HandlerFailed({ correlationId: binding.correlationId });
+          if ((yield* Clock.currentTimeMillis) >= deadline) return;
+          const bound = parent?.bound ?? (yield* executor.bind(bundle, admission?.lease.binding));
+          if (
+            bound.processGeneration === undefined ||
+            canonicalArgs(bound.binding) !==
+              canonicalArgs({
+                companyId: bundle.companyId,
+                patchId: bundle.patchId,
+                versionId: bundle.versionId,
+                sha256: bundle.sha256
+              })
+          )
+            return yield* new HandlerFailed({ correlationId: binding.correlationId });
+          return { bundle, bound, processGeneration: bound.processGeneration };
+        });
         const run = Effect.gen(function* () {
-          let outcome: Exit.Exit<ServerCallReply, Runtime.RuntimeError>;
-          while (true) {
+          type Attempt = Exit.Exit<
+            ServerCallReply,
+            Runtime.RuntimeError | Executor.ExecutionError | MutationTransaction.Failure
+          >;
+          const attempt = Effect.gen(function* (): Effect.fn.Return<Option.Option<Attempt>> {
+            const prepared = yield* awaitUntil(prepare, deadline);
+            if (Option.isNone(prepared)) return Option.none();
+            if (Exit.isFailure(prepared.value)) {
+              // The remote bind has its own transport timer. If both fire together, report
+              // the call's exhausted budget whichever timer the host observed first.
+              if ((yield* Clock.currentTimeMillis) >= deadline) return Option.none();
+              return Option.some(Exit.failCause(prepared.value.cause));
+            }
+            const ready = prepared.value.value;
+            if (ready === undefined) return Option.none();
+            if ("reply" in ready) {
+              storedOutcome = ready;
+              return Option.some(Exit.succeed(ready.reply));
+            }
+            const now = yield* Clock.currentTimeMillis;
+            if (now >= deadline) return Option.none();
+            const firstBind = executionStartedAt === undefined;
+            if (firstBind) {
+              executionStartedAt = now;
+              deadline = now + bounds[descriptor.kind];
+            }
+            const { bundle, bound, processGeneration } = ready;
             const dispatch = Effect.gen(function* () {
-              if (!logStarted && (descriptor.kind !== "query" || parent !== undefined)) {
+              if (firstBind && logStarted)
                 yield* log
-                  .begin(begin)
+                  .ready(id, deadline)
                   .pipe(Effect.mapError((cause) => new Runtime.SourceUnavailable({ cause })));
-                logStarted = true;
-              }
-              if (mutationKey !== undefined) {
-                storedOutcome = yield* mutations.lookup(binding, mutationKey);
-                if (storedOutcome !== undefined) return storedOutcome.reply;
-              }
-              if ((yield* Clock.currentTimeMillis) >= deadline)
-                return yield* new HandlerTimeout({ correlationId: binding.correlationId });
-              const bundle = parent?.bundle ?? (yield* bundles.load(binding));
-              if (
-                bundle.companyId !== binding.companyId ||
-                bundle.patchId !== binding.patchId ||
-                bundle.versionId !== (binding.executionVersionId ?? binding.versionId)
-              )
-                return yield* new HandlerFailed({ correlationId: binding.correlationId });
-              const bound =
-                parent?.bound ?? (yield* executor.bind(bundle, admission?.lease.binding));
-              if (
-                bound.processGeneration === undefined ||
-                canonicalArgs(bound.binding) !==
-                  canonicalArgs({
-                    companyId: bundle.companyId,
-                    patchId: bundle.patchId,
-                    versionId: bundle.versionId,
-                    sha256: bundle.sha256
-                  })
-              )
-                return yield* new HandlerFailed({ correlationId: binding.correlationId });
               if (parent === undefined)
                 yield* WideEvents.enrich({
-                  processGeneration: bound.processGeneration,
+                  processGeneration,
                   ...(admission === undefined ? {} : { taskId: admission.lease.binding.taskId })
                 });
               capability = yield* capabilities.issue({
@@ -514,7 +555,7 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                 attempt: {
                   invocationId: id,
                   attemptId: yield* cryptography.internalId("attempt"),
-                  processGeneration: bound.processGeneration,
+                  processGeneration,
                   deadline
                 },
                 kind: descriptor.kind,
@@ -570,6 +611,8 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                   ),
                   Effect.mapError((cause) => new Runtime.AccessDenied({ cause }))
                 );
+              if ((yield* Clock.currentTimeMillis) >= deadline)
+                return yield* new HandlerTimeout({ correlationId: binding.correlationId });
               attempts++;
               const observed = yield* executor
                 .invoke(
@@ -672,23 +715,25 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                     )
                 : validated;
             });
-            execution = yield* Effect.forkDetach(Effect.interruptible(dispatch));
-            const raced = yield* Fiber.await(execution).pipe(
-              Effect.map((exit) => ({ type: "completed" as const, exit })),
-              Effect.raceFirst(
-                Effect.sleep(Math.max(0, deadline - (yield* Clock.currentTimeMillis))).pipe(
-                  Effect.as({ type: "deadline" as const })
-                )
-              )
-            );
-            const timedOut = raced.type === "deadline";
-            const raw: Exit.Exit<
-              ServerCallReply,
-              Runtime.RuntimeError | Executor.ExecutionError | MutationTransaction.Failure
-            > =
-              raced.type === "completed"
-                ? raced.exit
-                : Exit.fail(new HandlerTimeout({ correlationId: binding.correlationId }));
+            return yield* awaitUntil(dispatch, deadline);
+          });
+          let outcome: Exit.Exit<ServerCallReply, Runtime.RuntimeError>;
+          while (true) {
+            const raced = yield* attempt;
+            const timedOut = Option.isNone(raced);
+            if (timedOut && executionStartedAt === undefined) {
+              yield* WideEvents.enrich({ limitId: "tier2.prepare.deadline" });
+              outcome = Exit.fail(
+                new PrepareTimeout({
+                  correlationId: binding.correlationId,
+                  value: bounds.prepare
+                })
+              );
+              break;
+            }
+            const raw: Attempt = timedOut
+              ? Exit.fail(new HandlerTimeout({ correlationId: binding.correlationId }))
+              : raced.value;
             const failure = Exit.isFailure(raw) ? Cause.findErrorOption(raw.cause) : Option.none();
             const conflict =
               capability?.mutation.value?.conflict !== undefined ||
@@ -702,7 +747,6 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                     failure.value.reason === "process_killed"
                   ? "process_killed"
                   : "returned";
-            if (timedOut) execution.interruptUnsafe();
             if (timedOut && parent === undefined)
               yield* WideEvents.enrich({ limitId: `tier2.${descriptor.kind}.deadline` });
             const settled =
@@ -715,7 +759,7 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                       0,
                       Math.min(
                         bounds.cleanup,
-                        settlementDeadline - (yield* Clock.currentTimeMillis)
+                        deadline + bounds.cleanup - (yield* Clock.currentTimeMillis)
                       )
                     )
                   );
@@ -729,7 +773,7 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
             if (mutationKey !== undefined && (uncertain || keyRace || timedOut)) {
               const resolved = yield* awaitUntil(
                 mutations.lookup(binding, mutationKey),
-                settlementDeadline
+                deadline + bounds.cleanup
               );
               if (
                 Option.isSome(resolved) &&
@@ -831,10 +875,12 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                 companyId: binding.companyId,
                 invocationId: storedOutcome.invocationId
               }),
-              deadline
+              executionStartedAt === undefined
+                ? Math.min(deadline, (yield* Clock.currentTimeMillis) + bounds.cleanup)
+                : deadline
             );
           }
-          const elapsed = (yield* Clock.currentTimeMillis) - startedAt;
+          const endedAt = yield* Clock.currentTimeMillis;
           const failure = Exit.isFailure(outcome)
             ? Cause.findErrorOption(outcome.cause)
             : Option.none();
@@ -868,7 +914,10 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
             !outcome.value.ok
           ) {
             if (!logStarted && descriptor.kind === "query" && parent === undefined) {
-              const admitted = yield* awaitUntil(log.begin(begin), settlementDeadline);
+              const admitted = yield* awaitUntil(
+                log.begin({ ...begin, deadline }),
+                deadline + bounds.cleanup
+              );
               if (Option.isNone(admitted))
                 return yield* new UnsettledInvocation({ correlationId: binding.correlationId });
               yield* admitted.value.pipe(
@@ -888,7 +937,7 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                         ? "success"
                         : "handler_error",
                 Exit.isSuccess(outcome) && !outcome.value.ok ? outcome.value.code : outcomeCode,
-                settlementDeadline
+                deadline + bounds.cleanup
               );
           } else if (platform !== undefined) {
             // Metering settlement belongs to the host, never to reply delivery.
@@ -921,7 +970,20 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
           for (const operation of capability?.counters.operations ?? [])
             yield* WideEvents.operation(operation);
           const peaks = [
-            [`tier2.${descriptor.kind}.deadline`, bounds[descriptor.kind], elapsed],
+            ...(parent === undefined
+              ? [
+                  [
+                    "tier2.prepare.deadline",
+                    bounds.prepare,
+                    (executionStartedAt ?? endedAt) - startedAt
+                  ] as const
+                ]
+              : []),
+            [
+              `tier2.${descriptor.kind}.deadline`,
+              bounds[descriptor.kind],
+              executionStartedAt === undefined ? 0 : endedAt - executionStartedAt
+            ],
             ...(descriptor.kind === "mutation"
               ? [["tier2.mutation.attempts", bounds.mutationAttempts, attempts] as const]
               : []),
@@ -966,9 +1028,8 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
         }).pipe(
           Effect.onInterrupt(() =>
             Effect.gen(function* () {
-              execution?.interruptUnsafe();
               const until = Math.min(
-                settlementDeadline,
+                deadline + bounds.cleanup,
                 (yield* Clock.currentTimeMillis) + bounds.cleanup
               );
               if (capability !== undefined) {
@@ -983,12 +1044,7 @@ const makeWithOptions = Effect.fn("Invocation.make")(function* (
                 yield* finish("unknown_outcome", "unknown_outcome", until).pipe(Effect.ignore);
             })
           ),
-          Effect.ensuring(
-            Effect.suspend(() => {
-              execution?.interruptUnsafe();
-              return slot?.release ?? Effect.void;
-            })
-          ),
+          Effect.ensuring(slot?.release ?? Effect.void),
           Effect.ensuring(releaseAdmission)
         );
         // Taken with the fork, so whatever the caller holds for this work is let go when the

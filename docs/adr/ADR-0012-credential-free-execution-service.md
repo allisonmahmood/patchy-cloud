@@ -364,9 +364,9 @@ Each replica uses one reserved database session for these locks, not one connect
 per document. A failed session is replaced and all still-held keys are reacquired,
 with reference counts preserved. A bounded session probe detects loss even when
 connected documents issue no requests; it does not create document presence rows.
-Admission also records protection through the maximum action deadline and cleanup
-bound. If the host dies and its session locks disappear, draining still waits
-through that bound. Normal final settlement clears this protection.
+Admission also records protection through preparation, the maximum action
+deadline and cleanup (75 seconds in all). If the host dies and its session locks
+disappear, draining still waits through that bound. Normal final settlement clears this protection.
 
 One replica's housekeeping lease replenishes the pool, releases idle companies,
 reconciles lost tasks and retires superseded deployments. Each box size has its own
@@ -787,10 +787,15 @@ call-tree budget. Mutation and integration callbacks require `RuntimeLog`; a
 missing logging layer cannot silently disable attribution.
 
 The invocation owner runs in the host service scope, independently of its HTTP
-waiter. Its absolute deadline fences the capability and starts cancellation even
-when the executor never returns. Pre-dispatch journal insertion shares that
-deadline: the executor never runs before its required row is confirmed. Final
-journal writes share the absolute deadline plus cleanup bound. Waiting on a
+waiter. After company task admission, top-level preparation has ten seconds
+for the initial journal write, mutation key lookup, bundle read and version
+process load. Expiry is `prepare_timeout` before any capability is issued.
+At readiness the owner sets one absolute execution deadline, records it on
+any pending row and issues the capability. That deadline fences every attempt,
+including backoff and a single rebind on `bundle_required` or `stale_generation`
+before dispatch. It starts cancellation even when the executor never returns.
+A child uses its parent's process without preparation or rebind. Final journal
+writes share the active deadline plus cleanup bound. Waiting on a
 detached journal fiber cannot let blocked SQL cancellation hold the owner or its
 action slot. Overdue pending journal rows read as `unknown_outcome` (invocations)
 or `unknown` (operations); stored evidence is retained for later reconciliation.

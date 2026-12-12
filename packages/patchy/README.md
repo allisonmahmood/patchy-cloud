@@ -379,6 +379,9 @@ Queries, mutations and actions run through the same handler engine and callback
 gateway with the ECS fleet in production and the pinned local executor in dev
 and tests. [Operations](../../docs/OPERATIONS.md#the-execution-service) covers
 the execution service and fleet.
+After company task admission, a top-level call has 10 seconds to read the bundle
+and get a ready version process. A `prepare_timeout` means the handler never ran.
+The execution deadline starts at readiness and holds across retries and rebinds.
 A query with declared data resources shares one read-only `REPEATABLE READ`
 company snapshot across its callbacks, with a 3-second deadline. Resource-free
 queries need no company database lease and report an empty watermark and zero

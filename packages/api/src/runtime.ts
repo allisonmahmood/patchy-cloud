@@ -629,6 +629,7 @@ export const RuntimeCode = Schema.Literals([
   "too_many_requests",
   "busy",
   "handler_failed",
+  "prepare_timeout",
   "handler_timeout",
   "write_conflict",
   "patch_paused",

@@ -531,8 +531,14 @@ and run sibling queries or mutations under their remaining deadline. Actions
 are never replayed, and each nested mutation owns its transaction.
 
 The host validates arguments and results, authorises callbacks and settles admitted
-work independently of the browser connection. Query, mutation and action deadlines
-are 3, 5 and 60 seconds. At the deadline, the host fences effects and starts bounded
+work independently of the browser connection. After company task admission a
+top-level call gets 10 seconds to prepare, including reading the bundle and
+loading the version's process. If that runs out, Patchy returns `prepare_timeout`
+before the handler runs. Once the process is ready, a query gets 3 seconds,
+a mutation 5 and an action 60. Retries, backoff and one rebind after a
+pre-dispatch refusal spend the time left. Nested calls use the parent's process
+and the earlier of their own and the parent's deadlines.
+At the execution deadline, the host fences effects and starts bounded
 cleanup; unresolved commit outcomes remain `unknown_outcome`. The supervisor kills
 work that continues a second past its deadline or stalls its event loop for six
 seconds. Guest memory may survive between calls, but is not durable state, and
@@ -2510,7 +2516,7 @@ To give agents a handler the page already uses, re-export it: `export { listDeal
 
 **Publishes between calls.** A call runs on the version served when it arrives. It is refused only when the tool is gone, its kind flipped or its arguments no longer validate, and each such refusal names the tools the patch has now and says to call `open_patch`. The existence check, the kind check and argument validation read the same version the invocation runs, so a publish can't turn a read into a write, and the agent never sends a version back. A retired patch's refusal says who retired it and when, and that they can restore it ("New Business was retired by Priya Shah on 12 Oct 2026; they can restore it."); only someone who could open the patch sees it, and anyone else gets "not found".
 
-**Change keys.** `change_patch` requires a **change key**: any string the agent picks, fresh for each change it means to make and the same when it retries one. Its scope is the agent connection and the patch, and it lives 24 hours, as a page's mutation keys do. Patchy keeps each change key with its first try's version, tool, arguments and the mutation key it was given, so every host replica answers a retry the same way and page keys are unchanged. A mutation's change key maps onto that mutation key: retrying a committed change returns the original result with `replayed: true` and writes nothing, and an `unknown_outcome` resolves on retry until a few minutes before the key's 24 hours end, after which the retry is refused `key_expired`. The same key with a different tool or arguments is refused ("that key was used for a different change; pick a new one"), as is a retry after a publish ("published since your first try; read before retrying"), Runtime's rule that a key is bound to its version. An action that writes gets no replay: a timed-out action's refusal says it may have partly happened, to read first and retry with a new key, and any later try with an action's key is refused without running, unless Patchy refused the first try before its handler started, which leaves the key unused. A try whose key's first try is still running is refused `busy` with `retryAfterSeconds: 1`.
+**Change keys.** `change_patch` requires a **change key**: any string the agent picks, fresh for each change it means to make and the same when it retries one. Its scope is the agent connection and the patch, and it lives 24 hours, as a page's mutation keys do. Patchy keeps each change key with its first try's version, tool, arguments and the mutation key it was given, so every host replica answers a retry the same way and page keys are unchanged. A mutation's change key maps onto that mutation key: retrying a committed change returns the original result with `replayed: true` and writes nothing, and an `unknown_outcome` resolves on retry until a few minutes before the key's 24 hours end, after which the retry is refused `key_expired`. The same key with a different tool or arguments is refused ("that key was used for a different change; pick a new one"), as is a retry after a publish ("published since your first try; read before retrying"), Runtime's rule that a key is bound to its version. An action that writes gets no replay. If execution times out, the refusal says it may have partly happened, to read first and retry with a new key, and any later try with an action's key is refused without running, unless Patchy refused the first try before its handler started, which leaves the key unused. A try whose key's first try is still running is refused `busy` with `retryAfterSeconds: 1`.
 
 **Result sizes.** Result caps measure the compact JSON text once, not the envelope that carries it twice. A read result over 100,000 characters is refused `too_large` ("narrow the call; the owner can add paging"). A change whose result is too large reports success with the result left out. A request body over 1 MiB plus 64 KiB (1,114,112 bytes) is HTTP 413 before parsing, the one refusal that is neither a tool result nor a 429; `args` over the runtime's argument cap after parsing is a `too_large` tool result.
 
@@ -2550,7 +2556,7 @@ Limits are starting values in the limits registry. Every per-person and per-comp
 
 Tier 2's admission rule is: **Patchy admits new work while a viewer has the patch open or their agent is calling it.** Already-admitted work finishes after departure.
 
-**Starting the server.** A call on a released company waits inside the request for the bind, up to 40 s, holding its in-flight slot. Past that it is refused `busy` with `retryAfterSeconds: 15`: "Acme's server is starting; try again in 15 seconds." Only that wait sits outside the handler's deadline; the process start that follows counts against the query's 3 s.
+**Starting the server.** A call on a released company waits inside the request for the bind, up to 40 s, holding its in-flight slot. Past that it is refused `busy` with `retryAfterSeconds: 15`: "Acme's server is starting; try again in 15 seconds." After company task admission, preparation has its own 10 s budget for the bundle and version process. A `prepare_timeout` leaves an action's change key free, and a mutation can retry with the same key. The query's 3 s, mutation's 5 s or action's 60 s start when the process is ready.
 
 **Rates and concurrency.** Keyed by person, never by address or connection, because hosted clients share egress addresses and each consent is a new connection. Counters are per host replica.
 

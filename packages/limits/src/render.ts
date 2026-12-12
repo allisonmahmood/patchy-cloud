@@ -23,6 +23,8 @@ export function renderServerSkillLimits(): string {
     "",
     `A frame may have ${registry["frame.outstanding"].default} requests outstanding, but company connections and action admission can refuse earlier. Callbacks and subscription re-runs do not spend the per-viewer call rate. Calls never automatically retry busy; subscriptions back off.`,
     "",
+    preparation,
+    "",
     "PGlite dev has one connection. It does not reproduce production connection contention, serialization conflicts or containment. A watchdog kill is not proof of CPU abuse. Use bounded batches for long actions.",
     "",
     table(
@@ -68,6 +70,8 @@ export function renderModelsSkillLimits(): string {
   ].join("\n");
 }
 
+const preparation = `After company task admission, a top-level call gets ${seconds("tier2.prepare.deadline")} seconds (\`tier2.prepare.deadline\`) to read the bundle and get a ready version process. Expiry returns \`prepare_timeout\` before the handler runs. The execution deadline starts once the process is ready. Mutation retries, backoff and one rebind after a pre-dispatch refusal use the time left. Nested calls reuse the parent's process and take the earlier of their own and the parent's deadlines.`;
+
 export function renderLimitsMarkdown(): string {
   return [
     "# Limits",
@@ -98,6 +102,8 @@ export function renderLimitsMarkdown(): string {
     "",
     "All byte limits, including process RSS and Fargate memory, are recorded in bytes. Defaults use binary multiples where the decision names KiB, MiB or GiB; Fargate memory defaults are converted from MiB. Deadlines, idle windows and retention periods are milliseconds; retry delays on the wire are seconds. A scope of viewer may be further bound to a patch or document as the measure column states.",
     "",
+    preparation,
+    "",
     "At a caller deadline, effects are fenced and cancellation begins. It does not promise rollback by that instant. An unresolved mutation commit is `unknown_outcome`, not `handler_timeout`; settlement destroys an unresolved connection after its cleanup bound. Query and mutation cancellation use their caller deadlines. No per-invocation CPU or memory guarantee is claimed.",
     "",
     "## Runaway code and residency",
@@ -116,7 +122,7 @@ export function renderLimitsMarkdown(): string {
     "",
     `The controller targets, for full spares, ceil(max(${registry["execution.pool.spares"].default}, full wakes per millisecond over ${registry["execution.pool.wakeWindow"].default} ms times measured full cold-start milliseconds)) plus distinct companies currently waiting for a full box on an empty pool (for the current revision only; staged revisions warm to the floor). While small boxes are on, the current revision also keeps small spares to ceil(max(${registry["execution.pool.smallSpares"].default}, the same for small)) plus companies waiting for a small box; a one-member company takes a full spare when no small one is ready, and a wake counts toward the size of the spare it took. Surplus ready spares above each size's target are trimmed newest-first after ${registry["execution.pool.wait"].default} ms unused. Spares, bound tasks and draining tasks share the ${registry["execution.fleet.budget"].default}-vCPU fleet budget: each counts its own vCPU, one never verified at readiness counts as a full box, and a spare is reserved only with a full box's room left. Small spares are reserved only when no full deficit was refused for budget. One replica holds the ${registry["execution.housekeeping.lease"].default} ms housekeeping lease; passes run every ${registry["execution.housekeeping.interval"].default} ms.`,
     "",
-    `A first open waits at most ${registry["execution.pool.wait"].default} ms for a binding. The shell holds calls within its normal byte and outstanding-call bounds, shows the starting cover after two seconds and refuses held calls busy on start_failed, without replay. It retries binding with backoff while open. A worker agent's call waits inside its request for the bind for as long, holding its in-flight slot; past that it is refused busy with 15 seconds to wait. Only that wait sits outside the handler's deadline; the process start that follows counts against it. Release follows ${registry["execution.company.idle"].default} ms (${registry["execution.company.smallIdle"].default} ms on a small box) with no active tier 2 documents and no admitted work, including nested calls, retries and cleanup. A worker agent's call keeps the task ${registry["execution.company.agentIdle"].default} ms after it settles, nested work and cleanup included, on a clock of its own that never touches the documents'; the task is released once no document holds it, no admitted work is in flight and both have run out. A connected document is active until it goes ${registry["execution.document.idle"].default} ms without its first stream, a change to its subscriptions or a call from its viewer; reconnects, reconciliation and other people's writes do not count. An inactive document stays ready: its next call and live updates bind the company on demand. The controller fences admissions before stopping a task; released tasks never become spares.`,
+    `A first open waits at most ${registry["execution.pool.wait"].default} ms for a company task binding. The shell holds calls within its normal byte and outstanding-call bounds, shows the starting cover after two seconds and refuses held calls busy on start_failed, without replay. It retries binding with backoff while open. A worker agent's call waits inside its request for the bind for as long, holding its in-flight slot; past that it is refused busy with 15 seconds to wait. The preparation budget begins after company task admission. Release follows ${registry["execution.company.idle"].default} ms (${registry["execution.company.smallIdle"].default} ms on a small box) with no active tier 2 documents and no admitted work, including nested calls, retries and cleanup. A worker agent's call keeps the task ${registry["execution.company.agentIdle"].default} ms after it settles, nested work and cleanup included, on a clock of its own that never touches the documents'; the task is released once no document holds it, no admitted work is in flight and both have run out. A connected document is active until it goes ${registry["execution.document.idle"].default} ms without its first stream, a change to its subscriptions or a call from its viewer; reconnects, reconciliation and other people's writes do not count. An inactive document stays ready: its next call and live updates bind the company on demand. The controller fences admissions before stopping a task; released tasks never become spares.`,
     "",
     `Across host replicas and versions, ${registry["execution.breaker.kills"].default} watchdog kills within ${registry["execution.breaker.window"].default} ms pause the patch for ${registry["execution.breaker.pause"].default} ms. Admission returns patch_paused with retryAfter. A new publish clears the pause; rollback and sharing changes do not. The breaker is off in the no-pool development executor.`,
     "",

@@ -5,6 +5,7 @@ export type LimitRefusalCode =
   | "too_many_requests"
   | "too_large"
   | "timeout"
+  | "prepare_timeout"
   | "handler_timeout"
   | "handler_failed"
   | "unknown_outcome"
@@ -955,12 +956,22 @@ export const registry = {
     refusal: null,
     overridable: false
   },
+  "tier2.prepare.deadline": {
+    kind: "contract",
+    default: 10000,
+    unit: "milliseconds",
+    scope: "viewer",
+    measure:
+      "Top-level preparation after company task admission, including the bundle read and first ready version process",
+    refusal: "prepare_timeout",
+    overridable: false
+  },
   "tier2.query.deadline": {
     kind: "contract",
     default: 3000,
     unit: "milliseconds",
     scope: "viewer",
-    measure: "Query caller deadline; read transaction cancellation starts at this deadline",
+    measure: "Query execution deadline; read transaction cancellation starts at this deadline",
     refusal: "handler_timeout",
     overridable: false
   },
@@ -969,7 +980,8 @@ export const registry = {
     default: 5000,
     unit: "milliseconds",
     scope: "viewer",
-    measure: "Mutation deadline including queue wait and all attempts; cancellation starts here",
+    measure:
+      "Mutation execution deadline including queue wait, retries and backoff; cancellation starts here",
     refusal: "handler_timeout",
     overridable: false
   },
@@ -979,7 +991,7 @@ export const registry = {
     unit: "milliseconds",
     scope: "viewer",
     measure:
-      "Action caller deadline; children use the lesser of their deadline and the remaining parent budget",
+      "Action execution deadline; children use the lesser of their deadline and the remaining parent budget",
     refusal: "handler_timeout",
     overridable: false
   },
