@@ -122,6 +122,14 @@ export interface ConsentRequest {
   readonly state: string | undefined;
 }
 
+/** A code exchanged: the new connection and its tokens, and whom and where the code was for. */
+export interface Exchanged extends AgentConnections.Connected {
+  /** The code's person, as their session names them. */
+  readonly clerkUserId: string;
+  /** The redirect the code was approved for, exactly as requested. */
+  readonly redirectUri: string;
+}
+
 export class Consents extends Context.Service<
   Consents,
   {
@@ -160,7 +168,7 @@ export class Consents extends Context.Service<
       readonly clientId: string;
       readonly redirectUri?: string | undefined;
       readonly resource?: string | undefined;
-    }) => Effect.Effect<AgentConnections.Connected, CodeRefused | ResourceRefused | SqlError>;
+    }) => Effect.Effect<Exchanged, CodeRefused | ResourceRefused | SqlError>;
     /** Whether `resource`, when a client names one, is Patchy MCP's door. */
     readonly resourceAllowed: (resource: string) => boolean;
   }
@@ -299,10 +307,11 @@ export const make = Effect.gen(function* () {
   // before this code was made, compared on the database's clock at its precision.
   const personLive = SqlSchema.findOne({
     Request: Schema.String,
-    Result: Schema.Struct({ live: Schema.Boolean }),
+    Result: Schema.Struct({ live: Schema.Boolean, clerkUserId: Schema.String }),
     execute: (codeHash) => sql`
       SELECT (u.deactivated_at IS NULL
-        AND (u.credentials_ended_at IS NULL OR u.credentials_ended_at < c.created_at)) AS live
+        AND (u.credentials_ended_at IS NULL OR u.credentials_ended_at < c.created_at)) AS live,
+        u.clerk_user_id AS "clerkUserId"
       FROM agent_consents c JOIN users u ON u.id = c.user_id
       WHERE c.code_hash = ${codeHash} FOR SHARE OF u`
   });
@@ -319,7 +328,7 @@ export const make = Effect.gen(function* () {
     const outcome = yield* sql.withTransaction(
       Effect.gen(function* (): Effect.fn.Return<
         | {
-            readonly connected: AgentConnections.Connected;
+            readonly exchanged: Exchanged;
             readonly userId: string;
             readonly companyId: string;
           }
@@ -362,13 +371,21 @@ export const make = Effect.gen(function* () {
         yield* sql`
           UPDATE agent_consents SET connection_id = ${connected.connection.id}
           WHERE code_hash = ${codeHash}`;
-        return { connected, userId: code.userId, companyId: company.value.companyId };
+        return {
+          exchanged: {
+            ...connected,
+            clerkUserId: person.clerkUserId,
+            redirectUri: code.redirectUri
+          },
+          userId: code.userId,
+          companyId: company.value.companyId
+        };
       })
     );
     if (typeof outcome === "string") return yield* new CodeRefused({ reason: outcome });
     if (isResourceRefused(outcome)) return yield* outcome;
     yield* WideEvents.enrich({ viewerId: outcome.userId, companyId: outcome.companyId });
-    return outcome.connected;
+    return outcome.exchanged;
   });
 
   return Consents.of({ check, approve, deny, exchange, resourceAllowed });

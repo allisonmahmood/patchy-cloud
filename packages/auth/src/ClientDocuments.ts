@@ -123,6 +123,9 @@ const fetchable = (clientId: string): URL | undefined => {
   return url;
 };
 
+/** Whether `clientId` is one Patchy would fetch a document for at all, whatever it then serves. */
+export const isClientId = (clientId: string) => fetchable(clientId) !== undefined;
+
 /**
  * Plain http back to this computer, without its port, when written as the URL parser writes it;
  * otherwise undefined. Only the port may vary, so a host or path the parser would rewrite, such

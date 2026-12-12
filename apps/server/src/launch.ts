@@ -22,7 +22,7 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as HttpServer from "effect/http/HttpServer";
-import { ClientDocumentNetwork, DemoLink, DevPersonas, Session } from "@patchy/auth";
+import { ClientDocumentNetwork, DemoLink, DevPersonas, OAuthMetadata, Session } from "@patchy/auth";
 import { PgCompanyDatabases } from "@patchy/company-database";
 import { S3ContentStore } from "@patchy/content-store";
 import { CredentialKeys, Models, ModelsSource } from "@patchy/integrations";
@@ -93,6 +93,7 @@ export const launch = <E, F>(
         PgCompanyDatabases.config,
         CredentialKeys.config,
         DemoLink.config,
+        OAuthMetadata.desktopClient,
         Models.enabled
       ]);
       if (yield* DevPersonas.enabled) yield* DevPersonas.config;

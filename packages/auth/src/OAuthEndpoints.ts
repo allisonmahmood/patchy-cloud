@@ -18,6 +18,13 @@
  * refused, from a hosted client's shared address included. Rotations are limited per agent
  * connection; a retry within its minute is not a rotation. In production it answers CORS for any origin without credentials; a dev instance
  * answers none, and serves it on its `127.0.0.1` alias like every route.
+ *
+ * The desktop client (`OAuthMetadata.desktopClient`) is the one client whose code exchange also
+ * hands its window a browser sign-in, as `patchy_browser_sign_in`, when it returns to this
+ * computer for Patchy MCP's door and the session offers one. Its consent page says so every
+ * time. The code is spent by then, so a sign-in that can't be made, or isn't made within
+ * `BROWSER_SIGN_IN_WAIT`, answers the grant with `patchy_browser_sign_in_error` instead. A
+ * refresh never gets one.
  */
 import * as Clock from "effect/Clock";
 import type * as Config from "effect/Config";
@@ -95,6 +102,9 @@ class TokenRequestRefused extends Schema.TaggedError<TokenRequestRefused>()("Tok
   }
 }
 
+/** How long the session may take over a browser sign-in before the grant goes back without it. */
+export const BROWSER_SIGN_IN_WAIT = Duration.seconds(5);
+
 // The account the page showed, the client name it showed and when, in epoch seconds: an answer
 // counts only as that account, for that name, and only while the page lasts.
 const decodeAnswer = Schema.decodeUnknownEffect(
@@ -114,6 +124,8 @@ interface Shown {
   readonly viewer: RequireSession.Viewer["Service"];
   /** When the page was rendered, in epoch seconds. */
   readonly at: number;
+  /** Whether Allow also signs the client's own window on this computer in: the desktop client's. */
+  readonly signsInWindow: boolean;
 }
 
 /** What changed since the page was shown, so the person is asked again. */
@@ -209,6 +221,9 @@ const consentPage = (shown: Shown, changed: Changed | undefined): DoorSpec => {
         ...(name === "" ? {} : { meta: viewer.user.email })
       }
     )}${canList([
+      ...(shown.signsInWindow
+        ? [{ can: true, text: "Its own window on this computer will be signed in as you" }]
+        : []),
       {
         can: true,
         text: "It can find the patches you can open and use the agent tools their builders added, as you"
@@ -400,6 +415,69 @@ export const layer: Layer.Layer<
     const rotationsPerMinute = deployment.get("oauth.token.rotations.perMinute");
 
     const consentsPerMinute = deployment.get("oauth.consent.perMinute");
+    const browserSignInsPerMinute = deployment.get("oauth.browserSignIn.perMinute");
+    const desktop = yield* OAuthMetadata.desktopClient;
+
+    /**
+     * Whether a code for `clientId` back to `redirectUri` also signs the client's window in: it is
+     * the desktop client, returning to this computer, and the session offers browser sign-ins.
+     */
+    const signsInWindow = (
+      session: Session.Session["Service"],
+      clientId: string,
+      redirectUri: string
+    ) =>
+      Option.isSome(desktop) &&
+      session.browserSignIn !== undefined &&
+      clientId === desktop.value &&
+      ClientDocuments.returnsToThisComputer(redirectUri);
+
+    /**
+     * The desktop client's window sign-in, as the token answer's extra fields: the address, none
+     * for any other exchange, or why the window wasn't signed in. Never a failure, since the code
+     * is spent; within the host's minute of browser sign-ins.
+     */
+    const windowSignIn = Effect.fn("OAuthEndpoints.windowSignIn")(function* (
+      exchanged: Consents.Exchanged,
+      clientId: string,
+      resource: string | undefined
+    ) {
+      const session = yield* Session.Session;
+      if (
+        resource === undefined ||
+        session.browserSignIn === undefined ||
+        !signsInWindow(session, clientId, exchanged.redirectUri)
+      )
+        return {};
+      const admitted = yield* (yield* Limits.Limits).consume({
+        key: "oauth-browser-sign-in",
+        limit: browserSignInsPerMinute,
+        window: Duration.minutes(1)
+      });
+      if (!admitted.allowed) {
+        yield* WideEvents.enrich({
+          code: "browser_sign_in_rate_limited",
+          limitId: "oauth.browserSignIn.perMinute"
+        });
+        return { patchy_browser_sign_in_error: "rate_limited" };
+      }
+      const unavailable = WideEvents.enrich({ code: "browser_sign_in_unavailable" }).pipe(
+        Effect.as({ patchy_browser_sign_in_error: "unavailable" })
+      );
+      const handed = (address: string) =>
+        WideEvents.enrich({ code: "browser_sign_in_handed" }).pipe(
+          Effect.as({ patchy_browser_sign_in: address })
+        );
+      // A client that gave up waiting would never learn its tokens, and a retried code ends them.
+      return yield* session.browserSignIn(exchanged.clerkUserId).pipe(
+        Effect.timeoutOption(BROWSER_SIGN_IN_WAIT),
+        Effect.flatMap((address): Effect.Effect<Record<string, string>> =>
+          Option.isSome(address) ? handed(address.value) : unavailable
+        ),
+        Effect.catchTags({ SessionError: () => unavailable }),
+        Effect.catchDefect(() => unavailable)
+      );
+    });
 
     const limited = (retryAfterSeconds: number, description: string) =>
       tokenResponse({ error: "rate_limited", error_description: description }, 429, {
@@ -456,7 +534,8 @@ export const layer: Layer.Layer<
           request: checked,
           search: url.search,
           viewer: yield* RequireSession.Viewer,
-          at: Math.floor((yield* Clock.currentTimeMillis) / 1_000)
+          at: Math.floor((yield* Clock.currentTimeMillis) / 1_000),
+          signsInWindow: signsInWindow(session, checked.client.clientId, checked.redirectUri)
         });
       });
 
@@ -563,14 +642,17 @@ export const layer: Layer.Layer<
       if (grantType === "authorization_code") {
         yield* required(["code", "code_verifier", "client_id"]);
         const consents = yield* Consents.Consents;
-        const connected = yield* consents.exchange({
+        const exchanged = yield* consents.exchange({
           code: sent("code")!,
           codeVerifier: sent("code_verifier")!,
           clientId: sent("client_id")!,
           redirectUri: sent("redirect_uri"),
           resource: sent("resource")
         });
-        return connected.tokens;
+        return {
+          tokens: exchanged.tokens,
+          extra: yield* windowSignIn(exchanged, sent("client_id")!, sent("resource"))
+        };
       }
       if (grantType === "refresh_token") {
         yield* required(["refresh_token"]);
@@ -599,7 +681,7 @@ export const layer: Layer.Layer<
             `This agent connection refreshed too often; try again in ${admitted.retryAfterSeconds} seconds.`
           );
         }
-        return yield* connections.refresh(refreshToken);
+        return { tokens: yield* connections.refresh(refreshToken), extra: {} };
       }
       return yield* new TokenRequestRefused(
         grantType === undefined
@@ -638,11 +720,12 @@ export const layer: Layer.Layer<
           ? answer
           : tokenResponse(
               {
-                access_token: answer.accessToken,
+                access_token: answer.tokens.accessToken,
                 token_type: "Bearer",
-                expires_in: answer.expiresIn,
-                refresh_token: answer.refreshToken,
-                scope: OAuthMetadata.SCOPE
+                expires_in: answer.tokens.expiresIn,
+                refresh_token: answer.tokens.refreshToken,
+                scope: OAuthMetadata.SCOPE,
+                ...answer.extra
               },
               200,
               cors

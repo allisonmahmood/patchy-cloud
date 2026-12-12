@@ -287,6 +287,18 @@ redirect, and the code exchanges at `/oauth/token` on `127.0.0.1`; Deny sends
 `error=access_denied`. The page and its answers are limited to 10 a minute per
 address once signed in.
 
+**The desktop app's window.** Start the runner with
+`PATCHY_DESKTOP_CLIENT_ID=<client document URL>` (`pnpm dev` or `pnpm dev up`;
+a running instance takes it once stopped with `pnpm dev stop` and started again) and the instance treats that
+client as the desktop app: any document on the internet whose redirect is a
+loopback one will do, the real app's
+`https://patchyhq.com/desktop/client.json` included. Its consent page says its
+window will be signed in, the metadata at
+`/.well-known/oauth-authorization-server` names it, and its code exchange with
+`resource=<url>/mcp` also answers `patchy_browser_sign_in`, an address at
+`/dev/browser-sign-in` that signs a fresh browser in as the code's person once,
+within a minute, and lands on Home. OPERATIONS' **Desktop app** has the rest.
+
 **Beta links.** With the env loaded,
 `PATCHY_PUBLIC_BASE_URL=$PATCHY_API_URL pnpm beta-links create --for Acme` prints
 a link on this instance, and `pnpm beta-links list` follows it. Entering an

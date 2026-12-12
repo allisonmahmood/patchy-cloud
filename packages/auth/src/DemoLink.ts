@@ -5,17 +5,15 @@
  * the link is `/signin/<secret>`, and it works until the start of that `YYYY-MM-DD` day in UTC.
  * Unset or empty, there is no link. The secret itself is never configured, only its digest.
  *
- * Each visit mints its own minute-long Clerk sign-in token, because Clerk accepts a token once,
- * and sends the browser to Clerk's sign-in page with it, which signs the account in and returns
- * to Patchy. Any other secret, and the right one after its day, gets the given not-found page.
+ * Each visit gets its own browser sign-in from the session, because each works once (on Clerk,
+ * a minute-long sign-in token), and is sent there, which signs the account in and lands on
+ * Home. Any other secret, and the right one after its day, gets the given not-found page.
  */
-import { createClerkClient } from "@clerk/backend";
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as HttpRouter from "effect/http/HttpRouter";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
@@ -24,18 +22,6 @@ import { Users } from "@patchy/companies";
 import { Cryptography } from "@patchy/core";
 import * as Session from "./Session.js";
 import { unavailableDoor } from "./page.js";
-
-export class DemoLinkTokenFailed extends Schema.TaggedError<DemoLinkTokenFailed>()(
-  "DemoLinkTokenFailed",
-  { cause: Schema.Defect() }
-) {
-  override get message() {
-    return "Clerk did not create the demo link's sign-in token.";
-  }
-}
-
-/** Long enough to follow the redirect; Clerk accepts the token once either way. */
-const TOKEN_SECONDS = 60;
 
 const SETTING = /^([0-9a-f]{64}):(user_[A-Za-z0-9]+):(\d{4}-\d{2}-\d{2})$/;
 
@@ -79,16 +65,7 @@ export const routes = (notFound: HttpServerResponse.HttpServerResponse) =>
       const configured = yield* config;
       if (Option.isNone(configured)) return;
       const link = configured.value;
-      const { publicUrl, secretKey } = yield* Config.all({
-        publicUrl: Session.publicUrlConfig,
-        secretKey: Config.Redacted("CLERK_SECRET_KEY")
-      });
       const cryptography = yield* Cryptography.Cryptography;
-      const client = createClerkClient({
-        apiUrl: yield* Session.backendApiUrl,
-        secretKey: Redacted.value(secretKey),
-        telemetry: { disabled: true }
-      });
       const open = Effect.gen(function* () {
         const { secret = "" } = yield* HttpRouter.params;
         const presented = yield* cryptography.digest("SHA-256", secret);
@@ -97,14 +74,9 @@ export const routes = (notFound: HttpServerResponse.HttpServerResponse) =>
           (yield* Clock.currentTimeMillis) >= link.endsAt
         )
           return notFound;
-        const token = yield* Effect.tryPromise({
-          try: () =>
-            client.signInTokens.createSignInToken({
-              userId: link.clerkUserId,
-              expiresInSeconds: TOKEN_SECONDS
-            }),
-          catch: (cause) => new DemoLinkTokenFailed({ cause })
-        });
+        const { browserSignIn } = yield* Session.Session;
+        if (browserSignIn === undefined) return unavailableDoor("sign-in");
+        const address = yield* browserSignIn(link.clerkUserId);
         // A business event needs a company, which the account has once it has joined one.
         const user = yield* (yield* Users.Users).findByClerkId(link.clerkUserId);
         if (user !== null)
@@ -114,9 +86,7 @@ export const routes = (notFound: HttpServerResponse.HttpServerResponse) =>
             companyId: user.companyId,
             properties: {}
           });
-        const target = new URL(token.url);
-        target.searchParams.set("redirect_url", publicUrl.href);
-        return HttpServerResponse.redirect(target.href, {
+        return HttpServerResponse.redirect(address, {
           status: 303,
           headers: { "cache-control": "no-store" }
         });
@@ -126,7 +96,7 @@ export const routes = (notFound: HttpServerResponse.HttpServerResponse) =>
         "/signin/:secret",
         open.pipe(
           Effect.catchTags({
-            DemoLinkTokenFailed: () => Effect.succeed(unavailableDoor("sign-in")),
+            SessionError: () => Effect.succeed(unavailableDoor("sign-in")),
             SqlError: () => Effect.succeed(unavailableDoor("patchy"))
           }),
           // Every answer carries the secret in its URL, so none may pass it on as a referrer.

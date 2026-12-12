@@ -1,5 +1,6 @@
 import * as Clock from "effect/Clock";
 import * as Config from "effect/Config";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -36,6 +37,10 @@ import { doorResponse, returnPath, withCookies } from "./page.js";
  * `pnpm dev eval` grades, the door opens only with `key=<it>`: the builders
  * under test meet a closed door, as a headless browser meets Clerk in
  * production, and never see the instance's other people.
+ *
+ * A browser sign-in is `/dev/browser-sign-in?ticket=<ticket>`, a random ticket this process
+ * remembers for one person: it works once for `Session.BROWSER_SIGN_IN_SECONDS`, a restart
+ * forgets it, it needs no door key, as Clerk's sign-in token needs none, and lands on Home.
  */
 
 export class DevPersonasOutsideDevelopment extends Schema.TaggedError<DevPersonasOutsideDevelopment>()(
@@ -77,6 +82,16 @@ const Claims = Schema.fromJsonString(Session.SessionClaims);
 const decodeClaims = Schema.decodeUnknownOption(Claims);
 const encodeClaims = Schema.encodeSync(Claims);
 
+/**
+ * The browser sign-ins not yet opened: each ticket's person and when it runs out, in epoch
+ * seconds. Process memory, shared by the Session that makes them and the route that takes them,
+ * so a ticket works once and a restart forgets every one.
+ */
+const tickets = Context.Reference<Map<string, { readonly sub: string; readonly exp: number }>>(
+  "@patchy/auth/DevPersonas/tickets",
+  { defaultValue: () => new Map() }
+);
+
 /** Settings checked once, plus the cookie codec both the Session and the route use. */
 const persona = Effect.gen(function* () {
   const { secret, key, publicUrl, environment } = yield* config;
@@ -101,12 +116,20 @@ const persona = Effect.gen(function* () {
         return Option.none();
       return decodeClaims(Buffer.from(payload, "base64url").toString());
     }),
+    /** A ticket that signs `sub` in, remembered for `Session.BROWSER_SIGN_IN_SECONDS`. */
+    ticketFor: Effect.fnUntraced(function* (sub: string) {
+      const ticket = yield* cryptography.token(32);
+      const exp =
+        Math.floor((yield* Clock.currentTimeMillis) / 1_000) + Session.BROWSER_SIGN_IN_SECONDS;
+      (yield* tickets).set(ticket, { sub, exp });
+      return ticket;
+    }),
     cleared: `${COOKIE}=; ${attributes}; Max-Age=0`
   };
 });
 
 export const make = Effect.gen(function* () {
-  const { publicUrl, open, cleared } = yield* persona;
+  const { publicUrl, open, cleared, ticketFor } = yield* persona;
   const signedOut = (reason: string, cookies: ReadonlyArray<string> = []) =>
     ({ status: "signed-out", reason, handshakeFailed: false, cookies }) as const;
   const authenticate = Effect.fn("DevPersonas.authenticate")(function* (request: Request) {
@@ -127,7 +150,13 @@ export const make = Effect.gen(function* () {
     // Deactivation is enforced through the users table, as it is for Clerk sessions.
     isActive: () => Effect.succeed(true),
     revoke: () => Effect.void,
-    signOutCookies: () => [cleared]
+    signOutCookies: () => [cleared],
+    browserSignIn: (sub) =>
+      Effect.map(
+        ticketFor(sub),
+        (ticket) =>
+          new URL(`/dev/browser-sign-in?ticket=${encodeURIComponent(ticket)}`, publicUrl).href
+      )
   });
 });
 
@@ -272,9 +301,57 @@ const signIn = Effect.fn("DevPersonas.signIn")(function* (
   );
 });
 
+/** A browser sign-in that can't sign anyone in: unknown, used, run out, or its person gone. */
+const ticketRefused = () =>
+  doorResponse({
+    title: "This sign-in link doesn’t work",
+    status: 410,
+    body: "<p>It was used already or ran out. Sign in again from where you started.</p>"
+  }).pipe(HttpServerResponse.setHeader("referrer-policy", "no-referrer"));
+
+/**
+ * `GET /dev/browser-sign-in?ticket=<ticket>`: the browser sign-in. A ticket this process made, in
+ * time and not yet opened, for an active person, signs them in and lands on Home. Opening one
+ * forgets it, whoever it was for, and so does its minute running out.
+ */
+const redeem = Effect.fn("DevPersonas.redeem")(function* (
+  publicUrl: URL,
+  seal: (claims: typeof Session.SessionClaims.Type) => Effect.Effect<string>
+) {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const ticket = new URL(request.url, publicUrl).searchParams.get("ticket") ?? "";
+  const now = yield* Clock.currentTimeMillis;
+  const waiting = yield* tickets;
+  for (const [made, { exp }] of waiting) if (exp * 1_000 <= now) waiting.delete(made);
+  const opened = waiting.get(ticket);
+  if (opened === undefined) return ticketRefused();
+  waiting.delete(ticket);
+  const user = yield* (yield* Users.Users).findByClerkId(opened.sub);
+  if (user === null || user.deactivatedAt !== null) return ticketRefused();
+  const claims = {
+    sub: user.clerkUserId,
+    email: user.email,
+    name: user.name,
+    sid: `dev_${yield* (yield* Cryptography.Cryptography).token(12)}`,
+    exp: Math.floor(now / 1_000) + LIFETIME_SECONDS
+  };
+  return withCookies(
+    HttpServerResponse.redirect("/", {
+      status: 303,
+      headers: { "cache-control": "private, no-store", "referrer-policy": "no-referrer" }
+    }),
+    [yield* seal(claims)]
+  );
+});
+
 /** The sign-in page; registered only alongside `layer`. Settings are checked once, on the way up. */
 export const routes = Layer.unwrap(
   Effect.map(persona, ({ publicUrl, seal, key }) =>
-    HttpRouter.use((router) => router.add("GET", "/dev/sign-in", signIn(publicUrl, seal, key)))
+    HttpRouter.use((router) =>
+      Effect.gen(function* () {
+        yield* router.add("GET", "/dev/sign-in", signIn(publicUrl, seal, key));
+        yield* router.add("GET", "/dev/browser-sign-in", redeem(publicUrl, seal));
+      })
+    )
   )
 );
