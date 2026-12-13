@@ -153,7 +153,7 @@ it.layer(Pages.services(PidgeonSource.layer))(
           const page = (yield* Pages.read(connectPath, owner.user)).html;
           for (const words of [
             "Patchy calls it for text roles only: its model list can't show that it answers a decision.",
-            "Patchy dials it only over https, on port 443, by its name, and only while that name resolves to public internet addresses",
+            "Patchy dials it only over https, on port 443, by its name, and only while that name resolves to addresses this Patchy allows",
             "Patchy never follows a redirect from it, never reaches it through a proxy, and never sends its key to another address.",
             "Calls spend on this endpoint's account, and Patchy sets no spend ceiling",
             'placeholder="https://llm.example.com/v1"'

@@ -195,7 +195,8 @@ const unreadable = unreached(new Network.AddressRefused({ reason: "form" }));
 const unchecked = (refused: Network.AddressRefused) =>
   new Check.KeyCheckRefused({
     provider: "openai-compatible",
-    reason: refused.reason === "unavailable" ? "unavailable" : "address"
+    reason: refused.reason === "unavailable" ? "unavailable" : "address",
+    ...(refused.privateDisabled ? { privateDisabled: true } : {})
   });
 
 const withheld = () =>

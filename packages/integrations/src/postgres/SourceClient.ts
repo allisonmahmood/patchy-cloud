@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off -- IP classification and certificate hostname checks require Node's network APIs.
-import { isIP } from "node:net";
+import { BlockList, isIP } from "node:net";
 import { checkServerIdentity, connect as connectTls, type TLSSocket } from "node:tls";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -7,7 +7,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Pg from "pg";
 import { MAX_SNAPSHOT_BYTES } from "@patchy/api/postgres-snapshot";
-import { isPublicAddress } from "@patchy/core";
+import * as Addresses from "../IntegrationAddresses.js";
 import * as SourceNetwork from "./SourceNetwork.js";
 
 const SecretCause = Schema.Redacted(Schema.Unknown, { disallowJsonEncode: true });
@@ -23,11 +23,15 @@ export class TlsRequired extends Schema.TaggedError<TlsRequired>()("TlsRequired"
 }
 export class PublicAddressRequired extends Schema.TaggedError<PublicAddressRequired>()(
   "PublicAddressRequired",
-  {}
+  { reason: Schema.optionalKey(Schema.Literals(["private", "instance", "reserved"])) }
 ) {
   readonly code = "public_address_required";
   readonly status = 422;
   override get message() {
+    if (this.reason === "instance")
+      return "Choose a database on a different server from this Patchy’s own databases.";
+    if (this.reason === "private") return Addresses.hint;
+    if (this.reason === "reserved") return "This Patchy can't connect to that database address.";
     return "The database must be reachable from the internet over TLS.";
   }
 }
@@ -84,18 +88,39 @@ export class SourceClient extends Context.Service<
 
 const resolve = Effect.fn("Postgres.resolve")(function* (host: string) {
   const network = yield* SourceNetwork.SourceNetwork;
-  const addresses =
-    isIP(host) !== 0
-      ? [{ address: host }]
-      : yield* network
-          .resolve(host)
+  const lookup = (name: string) =>
+    isIP(name) !== 0
+      ? Effect.succeed([{ address: name }])
+      : network
+          .resolve(name)
           .pipe(
             Effect.mapError(
               (cause) => new SourceUnavailable({ stage: "dns", cause: Redacted.make(cause) })
             )
           );
-  if (addresses.length === 0 || addresses.some(({ address }) => !isPublicAddress(address))) {
-    return yield* new PublicAddressRequired({});
+  const policy = network.policy;
+  if (policy?.databaseHosts.includes(host.toLowerCase()))
+    return yield* new PublicAddressRequired({ reason: "instance" });
+  const addresses = yield* lookup(host);
+  const refused = addresses.find(({ address }) => !Addresses.admits(policy, address));
+  if (addresses.length === 0 || refused) {
+    if (!policy) return yield* new PublicAddressRequired({});
+    return yield* new PublicAddressRequired({
+      reason: refused && Addresses.isPrivate(refused.address) ? "private" : "reserved"
+    });
+  }
+  // Check aliases too, on every dial (including cancel). The Docker database's address
+  // can change while Patchy is running. An unavailable resolver must never open access.
+  if (policy) {
+    const own = new BlockList();
+    for (const database of policy.databaseHosts) {
+      const current = yield* lookup(database);
+      if (current.length === 0) return yield* new PublicAddressRequired({ reason: "instance" });
+      for (const { address } of current)
+        own.addAddress(address, isIP(address) === 6 ? "ipv6" : "ipv4");
+    }
+    if (addresses.some(({ address }) => own.check(address, isIP(address) === 6 ? "ipv6" : "ipv4")))
+      return yield* new PublicAddressRequired({ reason: "instance" });
   }
   return addresses[0]!.address;
 });

@@ -25,6 +25,7 @@ import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import { ImapFlow, type ImapFlowError, type ImapTransport, type ListResponse } from "imapflow";
 import * as Network from "./Network.js";
+import * as Addresses from "../IntegrationAddresses.js";
 
 /**
  * One IMAP mailbox, read through a login an admin typed: host, port, security, username and
@@ -129,12 +130,14 @@ export class HostNotFound extends Schema.TaggedError<HostNotFound>()("ImapHostNo
 }
 /** One of the host's addresses isn't on the public internet. */
 export class PrivateAddress extends Schema.TaggedError<PrivateAddress>()("ImapPrivateAddress", {
+  privateDisabled: Schema.optionalKey(Schema.Boolean),
   host: Schema.String,
   address: Schema.String
 }) {
   readonly code = "imap_private_address";
   readonly status = 422;
   override get message() {
+    if (this.privateDisabled) return Addresses.hint;
     return `${this.host} resolves to ${this.address}, which isn't a public address. Patchy connects only to mail servers reachable from the internet.`;
   }
 }
@@ -716,7 +719,11 @@ export const make = Effect.gen(function* () {
     if (addresses.length === 0) return yield* new HostNotFound({ host: settings.host });
     const refused = addresses.find((address) => !network.admits(settings.host, address));
     if (refused !== undefined)
-      return yield* new PrivateAddress({ host: settings.host, address: refused });
+      return yield* new PrivateAddress({
+        host: settings.host,
+        address: refused,
+        privateDisabled: network.policy?.privateAddresses === "deny" && Addresses.isPrivate(refused)
+      });
     // IPv4 first, so a host without IPv6 egress still reaches a dual-stack server.
     return [...addresses].sort((a, b) => Number(isIP(a) !== 4) - Number(isIP(b) !== 4))[0]!;
   });

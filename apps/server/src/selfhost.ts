@@ -23,7 +23,7 @@ import { CURRENT_RELEASE } from "@patchy/api";
 import * as PasswordSignIn from "@patchy/auth/password-sign-in";
 import { InviteMail } from "@patchy/companies";
 import { NodeCryptography } from "@patchy/core";
-import { ImapNetwork, ModelsSource } from "@patchy/integrations";
+import { ImapNetwork, IntegrationAddresses, ModelsSource } from "@patchy/integrations";
 import * as Sql from "@patchy/sql";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -37,7 +37,7 @@ import * as StartedRelease from "./StartedRelease.js";
 import * as UpdateCheck from "./UpdateCheck.js";
 
 launch({
-  deployment: SelfHosted.deployment,
+  deployment: Layer.merge(SelfHosted.deployment, IntegrationAddresses.selfHosted),
   signIn: Effect.as(
     PasswordSignIn.settings,
     // Invitations are links, so no mail goes out: the mail that always fails is never reached.
