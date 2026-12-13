@@ -19,7 +19,7 @@ import {
   seedScenario,
   sourceOf
 } from "./scenario.js";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 
 const Platform = Layer.mergeAll(NodeFileSystem.layer, NodePath.layer);
 const repo = new URL("../../..", import.meta.url).pathname;
@@ -228,7 +228,10 @@ const database = Testing.layer().pipe(Layer.provideMerge(NodeCryptography.layer)
 it.layer(
   Layer.mergeAll(
     Platform,
-    Layer.mergeAll(Companies.layer, Users.layer).pipe(Layer.provideMerge(database))
+    Layer.mergeAll(
+      Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
+      Users.layer
+    ).pipe(Layer.provideMerge(database))
   )
 )("seeding a scenario", (it) => {
   it.effect("turns brightline's agent access on as its publisher, once", () =>

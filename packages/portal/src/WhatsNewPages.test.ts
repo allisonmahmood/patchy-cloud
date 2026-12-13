@@ -11,11 +11,15 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { Session } from "@patchy/auth";
 import { clerkEnv, PUBLIC_BASE_URL, signedInCookies, signSession } from "@patchy/auth/testing";
 import { Companies, Users } from "@patchy/companies";
-import { WhatsNew, WhatsNewLinks } from "@patchy/core";
+import { Deployment, WhatsNew, WhatsNewLinks } from "@patchy/core";
 import * as Testing from "@patchy/company-database/testing";
 import * as WhatsNewPages from "./WhatsNewPages.js";
 
-const services = Layer.mergeAll(Session.layer, Companies.layer, Users.layer).pipe(
+const services = Layer.mergeAll(
+  Session.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
+  Users.layer
+).pipe(
   Layer.provideMerge(Testing.layer()),
   Layer.provideMerge(Testing.resourceChangesLayer),
   Layer.provideMerge(ConfigProvider.layer(ConfigProvider.fromUnknown(clerkEnv())))

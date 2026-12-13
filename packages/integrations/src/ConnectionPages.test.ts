@@ -36,7 +36,7 @@ import * as NotionSource from "./notion/Source.js";
 import * as ImapTest from "./test/imap.js";
 import * as GithubTest from "./test/github.js";
 import { Snapshot } from "@patchy/api/postgres-snapshot";
-import { NodeCryptography } from "@patchy/core";
+import { Deployment, NodeCryptography } from "@patchy/core";
 import * as PatchVisibility from "./PatchVisibility.js";
 import * as PatchVisibilityTest from "./test/patchVisibility.js";
 import { stalledUpload } from "../../../test/socket.js";
@@ -134,7 +134,7 @@ const posthog = PostHogDouble.make((request) =>
 const events: Analytics.AnalyticsEvent[] = [];
 const services = Layer.mergeAll(
   Session.layer,
-  Companies.layer,
+  Companies.layer.pipe(Layer.provide(Deployment.layerDevelopment)),
   Users.layer,
   HttpServer.layerServices,
   SqlConnectionStore.layer,
