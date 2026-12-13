@@ -1312,3 +1312,10 @@ deployment refuses it.
 ### Integration catalogs
 
 Integration membership is declared once in `scripts/integration-manifest.mjs`. After adding an integration's own files, run `pnpm integrations:generate`; `pnpm integrations:check` verifies that the committed catalogs match. The generator writes one catalog per boundary, so provider services stay out of browser and shell bundles. See ADR-0017 for the files an integration owns and the compatibility rules. The dev runner's invented connection seeds live under `scripts/dev/src/providers/` and register through the same manifest.
+
+## Self-hosted image publication
+
+Run `node scripts/self-hosted-publish-rules.mjs` with Docker and the image
+builder's pinned crane to check the workflow shell steps, release gate,
+immutable version tags and retries on a local registry. See
+[Publishing the image](OPERATIONS.md#publishing-the-image).
