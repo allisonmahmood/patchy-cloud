@@ -139,6 +139,23 @@ describe("the exit-code ladder", async () => {
     expect(result.stderr).not.toContain("bad-token");
   });
 
+  it("points login at first-run setup without suggesting feedback or retrying an outage", async () => {
+    const instance = await stubInstance((_, respond) =>
+      respond(
+        503,
+        { ok: false, error: "This Patchy isn't set up yet." },
+        { "patchy-setup": "required" }
+      )
+    );
+    const result = await runCli(["login", "--api-url", instance.url, "--json"]);
+    expect(result.status).toBe(3);
+    expect(JSON.parse(result.stderr)).toEqual({
+      ok: false,
+      kind: "unreachable",
+      error: expect.stringContaining("private setup link from docker compose logs patchy")
+    });
+  });
+
   it("exits 3 when there was no usable answer: a 5xx, an unreadable body, or none that arrived whole", async () => {
     const hint = `If Patchy got this wrong, tell Patchy's team: patchy feedback "<what you ran and what happened>"`;
     const env = { PATCHY_API_TOKEN: "token" };

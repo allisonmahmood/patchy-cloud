@@ -25,6 +25,7 @@ import {
   formatPatchyCli,
   makeClient,
   PATCHY_CLI_HEADER,
+  PATCHY_SETUP_HEADER,
   type PatchyApi,
   PublishCreated,
   type PublishRequest,
@@ -293,6 +294,14 @@ export const classify = (
         });
       default: {
         const { status } = reason.response;
+        if (status === 503 && reason.response.headers[PATCHY_SETUP_HEADER] === "required") {
+          return yield* new UnreachableError({
+            instanceUrl: apiUrl,
+            reason: "setup",
+            message: `${apiUrl} isn't set up yet. Ask the operator to open the private setup link from docker compose logs patchy, then try again.`,
+            cause: error
+          });
+        }
         if (status >= 400 && status < 500) {
           return yield* new RejectedError({
             refusal: { ok: false, error: `${apiUrl} answered ${status}.` },

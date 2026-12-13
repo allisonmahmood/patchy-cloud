@@ -452,6 +452,9 @@ the chosen instance and follow the handoff. Resolve an overriding
 
 ### Login handoff
 
+If login says the instance needs setup, ask the operator to open the private link
+from `docker compose logs patchy` themselves. Retry after they finish setup.
+
 Run the login command `/llms.txt` printed as it stands, `--setup` included when it
 has one: that lets the person's Final step panel follow along.
 

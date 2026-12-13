@@ -29,6 +29,7 @@ import * as Ref from "effect/Ref";
 import * as FindMyWay from "effect/http/FindMyWay";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import { PATCHY_SETUP_HEADER } from "@patchy/api";
 import { unavailableDoor } from "@patchy/auth";
 import { Companies, InviteLinks, ResetLinks } from "@patchy/companies";
 import { copyScriptPath, Deployment, fontUrl, servedFonts, uiScriptPath } from "@patchy/core";
@@ -93,7 +94,13 @@ const notSetUp = "This Patchy isn't set up yet.";
  */
 const refusal = (surface: "api" | "mcp" | "oauth" | "page", unknown: boolean) => {
   const json = (body: object) =>
-    HttpServerResponse.jsonUnsafe(body, { status: 503, headers: { "cache-control": "no-store" } });
+    HttpServerResponse.jsonUnsafe(body, {
+      status: 503,
+      headers: {
+        "cache-control": "no-store",
+        ...(!unknown && surface === "api" ? { [PATCHY_SETUP_HEADER]: "required" } : {})
+      }
+    });
   switch (surface) {
     case "page":
       return unknown

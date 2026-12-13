@@ -2686,7 +2686,9 @@ segments are resolved, is the device login it routes to, and is refused.
 - Every other API, Patchy MCP or OAuth request, whatever its method, answers 503
   in that surface's own shape: `{ "ok": false, "error": "This Patchy isn't set up
 yet." }` on `/api/*`, and `{ "error": "not_set_up", "error_description": … }` on
-  `/mcp`, `/oauth/*` and `/.well-known/*`. A device login can't be started.
+  `/mcp`, `/oauth/*` and `/.well-known/*`. Before setup, the API includes
+  `Patchy-Setup: required` so CLI login can point the operator to the link.
+  An outage never sets that header.
 - While the server can't tell whether the company exists, because the database
   doesn't answer, everything but the health routes answers 503, in the same shapes;
   a page shows Patchy is unavailable. One kind of request is still answered by its

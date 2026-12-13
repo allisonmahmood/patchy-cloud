@@ -7,6 +7,8 @@
 import * as Schema from "effect/Schema";
 
 export const PATCHY_CLI_HEADER = "patchy-cli";
+/** A 503 before the first company exists, distinct from an outage. */
+export const PATCHY_SETUP_HEADER = "patchy-setup";
 
 /** A CLI release: three dot-separated numbers without leading zeros. */
 export const CliRelease = Schema.String.check(

@@ -5,6 +5,8 @@ Edit the schemas or renderer, then regenerate this file. There is no automated A
 
 Every route lives under `/api`. Most speak JSON; runtime file routes carry raw bytes. `GET /api/release`, `POST /api/login/device` and `POST /api/login/device/token` are unauthenticated. `/api/runtime/*` admits only the shell's browser requests with the runtime headers and loaded-version admission described below; machine tokens are refused. `/api/me/shortcuts` takes a browser session and answers a form post as Patchy's pages do. Other routes need `Authorization: Bearer <token>`; a missing or invalid token is a 401 with `{ ok: false, error }`. Refusals add `code` and operation-specific fields when clients branch on them. A 429 carries `Retry-After` seconds; bearer API rate-limit responses also carry `retryAfterSeconds`. The `patchy` CLI names itself on every request with `Patchy-Cli: <release> <command> <agent>`, such as `Patchy-Cli: 0.0.1 publish claude-code`. The server records the fields that parse in usage records and nothing else; no route requires or answers the header.
 
+Before first-run setup, the installer and release discovery work. Other API requests receive HTTP 503 with `Patchy-Setup: required` and `{ ok: false, error }`. An outage omits that header.
+
 ## auth
 
 ### `GET /api/me`
