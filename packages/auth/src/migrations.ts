@@ -4,7 +4,8 @@
  * before launch; id 19 records when a person's credentials ended and when each
  * device login was confirmed, id 22 adds agent connections and their tokens, id 23 the
  * codes a consent's approval issues, id 26 the sign-ins Home has seen for the Final step
- * panel, id 27 the setup links that tie an agent's setup to that panel, and id 34 beta links.
+ * panel, id 27 the setup links that tie an agent's setup to that panel, id 34 beta links, and
+ * id 52 a self-hosted instance's own accounts and browser sessions.
  */
 import { ddl, type Migrations } from "@patchy/sql";
 
@@ -158,5 +159,56 @@ export const migrations: Migrations = {
     )`,
     `CREATE UNIQUE INDEX beta_links_live_email_idx ON beta_links(email)
     WHERE revoked_at IS NULL AND email IS NOT NULL`
+  ),
+  // A self-hosted instance's own sign-in (`PasswordSignIn.ts`): better-auth's four core tables,
+  // its fields mapped to these snake_case columns. Every database gets them; only a self-hosted
+  // instance writes to them, so Patchy Cloud's stay empty. A person's `users.clerk_user_id` is
+  // their `auth_users.id`. Users' deactivation deletes their `auth_sessions` rows.
+  "0052_password_sign_in": ddl(
+    `CREATE TABLE auth_users (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE CHECK (email = lower(email)),
+    email_verified BOOLEAN NOT NULL DEFAULT false,
+    image TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    )`,
+    `CREATE TABLE auth_sessions (
+    id TEXT PRIMARY KEY,
+    token TEXT NOT NULL UNIQUE,
+    user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    ip_address TEXT,
+    user_agent TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    )`,
+    `CREATE INDEX auth_sessions_user_id_idx ON auth_sessions(user_id)`,
+    `CREATE TABLE auth_accounts (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES auth_users(id) ON DELETE CASCADE,
+    access_token TEXT,
+    refresh_token TEXT,
+    id_token TEXT,
+    access_token_expires_at TIMESTAMPTZ,
+    refresh_token_expires_at TIMESTAMPTZ,
+    scope TEXT,
+    password TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    )`,
+    `CREATE INDEX auth_accounts_user_id_idx ON auth_accounts(user_id)`,
+    `CREATE TABLE auth_verifications (
+    id TEXT PRIMARY KEY,
+    identifier TEXT NOT NULL,
+    value TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+    )`,
+    `CREATE INDEX auth_verifications_identifier_idx ON auth_verifications(identifier)`
   )
 };

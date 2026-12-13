@@ -15,6 +15,8 @@ import base from "./vitest.config.js";
  *   read that dispatcher's errors;
  * - the SDK's install tests, which spawn `process.execPath` the same way;
  * - the lint rules' tests, because Oxlint's RuleTester runs only on Node;
+ * - the entrypoints' module test, which lists what each entrypoint loads through tsx's Node loader
+ *   hooks; Bun loads the same static imports without them;
  * - the dev runner's tests, which need a real `node` first on PATH, as on a
  *   person's machine: the runner refuses a `node` that is Bun, and under
  *   `bun --bun` the `node` on PATH is Bun's shim. The Node lanes cover them,
@@ -37,6 +39,7 @@ const nodeOnly = [
   "packages/patchy/src/help.test.ts",
   "packages/sdk/src/install.test.ts",
   "lint/rules.test.ts",
+  "apps/server/src/entrypoints.test.ts",
   "scripts/dev/src/main.test.ts",
   "scripts/dev/src/runtimes.test.ts"
 ];
