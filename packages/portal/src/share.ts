@@ -69,7 +69,8 @@ export const renderShareDialog = (input: {
   /** The page behind, as a path and query: where the forms return and Close goes. */
   readonly back: string;
   readonly guests: readonly GuestGrants.Guest[];
-  readonly suggestions: readonly GuestGrants.Person[];
+  /** No invitation field on an instance that holds one company. */
+  readonly suggestions: readonly GuestGrants.Person[] | undefined;
   /** Why its guests can't open it now, while it has guests and they can't. */
   readonly turnedAway?: GuestReason;
   /** Who its audience reaches that its shared sources or connections don't. */
@@ -102,7 +103,8 @@ export const renderShareDialog = (input: {
   const refused = input.refused;
   // Inviting waits while it's public or off, unless an invite sent before was refused: that one
   // keeps its email and why.
-  const inviting = (live && !isPublic) || refused !== undefined;
+  const inviting =
+    input.suggestions !== undefined && ((live && !isPublic) || refused !== undefined);
   // Focus starts where the dialog's state needs it, never on a guest's Remove: Cancel while it
   // asks about going public, General access after a refusal there or while it can't invite, and
   // otherwise the invite field.
@@ -115,7 +117,7 @@ export const renderShareDialog = (input: {
     `<form${act === "scope" ? ' id="share-access-form"' : ""} method="post" action="${escapeAttribute(`/patches/${encodeURIComponent(patch.name)}/${act}`)}" novalidate>${hidden("expectedPatchId", patch.id)}${hidden("back", input.back)}${body}</form>`;
 
   const known = new Set(input.guests.map((guest) => guest.userId));
-  const suggestions = input.suggestions
+  const suggestions = (input.suggestions ?? [])
     .filter((person) => !known.has(person.userId))
     .map(
       (person) =>

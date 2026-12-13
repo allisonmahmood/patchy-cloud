@@ -12,6 +12,7 @@ const draw = (
   options: Partial<Omit<Parameters<typeof ConnectFrame.render>[0], "integration" | "spec">> = {}
 ) =>
   ConnectFrame.render({
+    allowGuests: true,
     integration: page.integration,
     spec: page.connect,
     submitted: {},
@@ -126,6 +127,7 @@ describe("the connect frame", () => {
       checks: false
     };
     const html = ConnectFrame.render({
+      allowGuests: true,
       integration: AttioPage.integration,
       spec,
       submitted: {},

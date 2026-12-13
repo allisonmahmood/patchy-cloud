@@ -1189,7 +1189,7 @@ const share = Command.make(
   }
 ).pipe(
   Command.withDescription(
-    "Change who can open a patch, share [file] company|public, or its guests at other companies: share [file] --add <email>, --remove <email> or --list."
+    "Change who can open a patch, share [file] company|public, or, on multi-company instances, its guests at other companies: share [file] --add <email>, --remove <email> or --list."
   )
 );
 

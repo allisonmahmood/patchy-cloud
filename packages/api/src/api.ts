@@ -578,7 +578,8 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
       error: [...ownerRouteErrors]
     }).annotateMerge(
       describe(
-        "List the guests of a patch owned by the bearer token's user: people at other companies it is " +
+        "On a single-company instance, guest sharing is unavailable and this returns 400. " +
+          "List the guests of a patch owned by the bearer token's user: people at other companies it is " +
           "shared with, oldest first, each with their user id, name, email, company and when they were " +
           "added. Grants outlast public sharing and retirement, so the list stays. A same-company " +
           "non-owner answers 403 `not_owner`, including an admin's machine token; another company answers 404."
@@ -592,7 +593,8 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
       error: [...ownerRouteErrors, NotOnPatchy, AlreadyMember, GuestsUnavailable, PayloadTooLarge]
     }).annotateMerge(
       describe(
-        "Share an owned live patch with the person who signs in to Patchy with `email`, at another " +
+        "On a single-company instance, guest sharing is unavailable and this returns 400. " +
+          "Share an owned live patch with the person who signs in to Patchy with `email`, at another " +
           "company. They can open it at once as themselves, at the returned `address`; Patchy sends " +
           "nothing. Sharing with a current guest changes nothing, and sharing with a removed one adds " +
           "them back. An email with no active Patchy account answers 422 `not_on_patchy`; someone in " +
@@ -616,7 +618,8 @@ export class PatchesGroup extends HttpApiGroup.make("patches", { topLevel: true 
       error: [...ownerRouteErrors]
     }).annotateMerge(
       describe(
-        "Stop sharing an owned patch with one guest, named by email or user id. `removed` says whether " +
+        "On a single-company instance, guest sharing is unavailable and this returns 400. " +
+          "Stop sharing an owned patch with one guest, named by email or user id. `removed` says whether " +
           "they were a guest; removing someone who isn't changes nothing. Their history in the patch " +
           "keeps their name. A same-company non-owner answers 403 `not_owner`; another company answers 404."
       )

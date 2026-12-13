@@ -1561,6 +1561,9 @@ Share uses the same credential chain as publish. With no key it exits 1 (`local`
 
 #### Guests: `patchy share [file] --add <email>`, `--remove <email-or-user-id>` or `--list`
 
+A self-hosted instance holds one company. Share with the company or a team there.
+Guest commands require an instance with multiple companies and otherwise exit 2.
+
 A patch's guests are people at other companies it is shared with. Each opens it
 as themselves, signed in to their own Patchy account; the link alone grants
 nothing. `--add` shares it at once and sends nothing, so pass the returned

@@ -389,7 +389,7 @@ view URL.
 A first publish is Company-wide unless the person specifies another audience.
 Pass `--share company|public`, or `--share teams` with a `--team <name>` for each
 team. `patchy audiences --json` lists the company's teams; never invent one, and
-never create teams while publishing. Named guests receive access to individual
+never create teams while publishing. On instances with multiple companies, guests receive access to individual
 patches with `patchy share --add`. Later publishes keep the audience; `--share` sends
 the whole new one, so `share company` opens a team patch to the company.
 Report the returned `audience` after every publish and share.
@@ -588,7 +588,7 @@ browser sign-out is a separate control, **Sign out** in the account menu.
   `patchy share --patch <id> public` (or `company`) selects an id instead of the cached
   file, exactly one target. Only the owner user may change sharing, through any of
   their machine tokens. A same-company non-owner receives `not_owner`; another company gets 404.
-- A patch can also have guests: people at other companies, each opening it as themselves
+- Only on instances with multiple companies can a patch have guests. Each opens it as themselves
   with their own Patchy account. `patchy share './plan.html' --add <email>` shares it at once
   and sends nothing, so pass on the returned `address`; `--list` shows its guests and
   `--remove <email>` stops sharing with one. Same targets as a scope change, owner only.

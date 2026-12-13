@@ -20,7 +20,7 @@ import {
   Session
 } from "@patchy/auth";
 import { ago, type Cryptography, escapeHtml } from "@patchy/core";
-import { Teams, type Companies, type Users } from "@patchy/companies";
+import { Teams, Companies, type Users } from "@patchy/companies";
 import type { Feedback } from "@patchy/feedback";
 import type { ConnectionStore, PatchVisibility } from "@patchy/integrations";
 import type { Limits } from "@patchy/limits";
@@ -287,7 +287,8 @@ export const shareOverlay = Effect.fn("Portal.shareOverlay")(function* (
     );
   if (Option.isNone(teams)) return undefined;
   const grants = yield* GuestGrants.GuestGrants;
-  const guests = yield* grants.guests(row.patch.id);
+  const allowGuests = (yield* Companies.Companies).holdsManyCompanies;
+  const guests = allowGuests ? yield* grants.guests(row.patch.id) : [];
   // Why its guests can't open it now, read only while it has any.
   const blocked =
     guests.length === 0
@@ -302,7 +303,7 @@ export const shareOverlay = Effect.fn("Portal.shareOverlay")(function* (
     publicBaseUrl: session.publicBaseUrl,
     back: pagePath(sharing.at),
     guests,
-    suggestions: yield* grants.sharedBefore(viewer.company.id),
+    suggestions: allowGuests ? yield* grants.sharedBefore(viewer.company.id) : undefined,
     reach: yield* (yield* Patches.Patches).reach(row.patch.id, {
       companyId: viewer.company.id,
       userId: viewer.user.id

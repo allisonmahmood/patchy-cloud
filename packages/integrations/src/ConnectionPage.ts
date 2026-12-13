@@ -10,7 +10,7 @@ import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { Analytics } from "@patchy/analytics";
 import { Integration, capBody, integrations } from "@patchy/api";
 import { type RequireSession, Session } from "@patchy/auth";
-import { Teams, Users } from "@patchy/companies";
+import { Companies, Teams, Users } from "@patchy/companies";
 import { ContractLimits } from "@patchy/limits";
 import { RuntimeLog } from "@patchy/runtime";
 import * as ConnectFrame from "./ConnectFrame.js";
@@ -528,6 +528,7 @@ const connectForm = Effect.fn("ConnectionPage.connectForm")(function* (
   return {
     title: `Connect ${page.integration.label}`,
     ...ConnectFrame.render({
+      allowGuests: (yield* Companies.Companies).holdsManyCompanies,
       integration: page.integration,
       spec:
         github === undefined
@@ -602,7 +603,9 @@ const connectionView = Effect.fn("ConnectionPage.connectionView")(function* (
       handle: connection.handle,
       description: connection.description,
       status: connection.status,
-      blockGuests: connection.blockGuests,
+      blockGuests: (yield* Companies.Companies).holdsManyCompanies
+        ? connection.blockGuests
+        : undefined,
       builders,
       testedAt: connection.lastTestedAt,
       addedBy:
@@ -1197,6 +1200,11 @@ const act = Effect.fn("ConnectionPage.act")(function* (
       const fields = yield* decodeDescription(form);
       yield* store.describe({ ...input, description: fields.description });
     } else if (kind === "block-guests" || kind === "allow-guests") {
+      if (!(yield* Companies.Companies).holdsManyCompanies)
+        return yield* new ConnectionStore.ConnectionNotFound({
+          companyId: viewer.company.id,
+          lookup: { id }
+        });
       yield* store.blockGuests({ ...input, block: kind === "block-guests" });
     } else if (kind === "delete") {
       const deleted = yield* store.delete(input, yield* reporter(viewer, "connection.deleted"));

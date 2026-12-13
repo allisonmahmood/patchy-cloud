@@ -9,7 +9,7 @@ import { capBody } from "@patchy/api";
 import * as WideEvents from "@patchy/analytics/wide-events";
 import { pageResponse, Receipt, RequireSession } from "@patchy/auth";
 import { patchTitle } from "@patchy/core";
-import { Users } from "@patchy/companies";
+import { Companies, Users } from "@patchy/companies";
 import { GuestGrants, Patches } from "@patchy/patches";
 import { renderLeaveConfirmation } from "./share.js";
 import {
@@ -89,7 +89,7 @@ export const layer = (pages: PagesBehind): Routes => {
    */
   const shareAct = Effect.fn("SharePages.shareAct")(function* (name: string, act: ShareAct) {
     if (name.length > maxNameLength) return yield* overlongName;
-    if (!isName(name))
+    if (!isName(name) || (act !== "scope" && !(yield* Companies.Companies).holdsManyCompanies))
       return yield* errorPage(404, "Patch not found", "The requested patch is unavailable.");
     const { viewer, session } = yield* context;
     const patches = yield* Patches.Patches;

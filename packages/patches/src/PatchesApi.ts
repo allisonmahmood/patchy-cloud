@@ -98,6 +98,11 @@ import * as GuestGrants from "./GuestGrants.js";
 import * as Patches from "./Patches.js";
 import * as PatchesConfig from "./PatchesConfig.js";
 
+const noGuests = () =>
+  refuse(BadRequest, {
+    ok: false,
+    error: "This Patchy holds one company. Share with the company or a team instead."
+  });
 const notFound = () => refuse(NotFound, { ok: false, error: "Patch not found." });
 const databaseUnavailable = () =>
   refuse(PublishUnavailable, {
@@ -1300,6 +1305,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
       )
       .handleRaw("listGuests", ({ params }) =>
         Effect.gen(function* () {
+          if (!companies.holdsManyCompanies) return noGuests();
           const identity = yield* CurrentIdentity;
           const listed = yield* guestGrants
             .list({ patchId: params.patchId, actor: { userId: identity.user.id, admin: false } })
@@ -1315,6 +1321,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
       )
       .handleRaw("addGuest", ({ params, query }) =>
         Effect.gen(function* () {
+          if (!companies.holdsManyCompanies) return noGuests();
           const identity = yield* CurrentIdentity;
           const payload = yield* readBody(maxShareBodyBytes).pipe(
             Effect.flatMap(decodeGuest),
@@ -1348,6 +1355,7 @@ export const layer = HttpApiBuilder.group(PatchyApi, "patches", (handlers) =>
       )
       .handleRaw("removeGuest", ({ params }) =>
         Effect.gen(function* () {
+          if (!companies.holdsManyCompanies) return noGuests();
           const identity = yield* CurrentIdentity;
           const removed = yield* guestGrants
             .remove({
