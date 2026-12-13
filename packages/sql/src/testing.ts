@@ -15,7 +15,11 @@ import { ddl, layerFromUrl, migrate, type Migrations } from "./index.js";
 
 declare module "vitest" {
   export interface ProvidedContext {
-    postgres: { adminUrl: string; templateDatabase: string };
+    postgres: {
+      adminUrl: string;
+      templateDatabase: string;
+      logins: { password: string; platformUrl: string; provisioningUrl: string; dataUrl: string };
+    };
   }
 }
 
