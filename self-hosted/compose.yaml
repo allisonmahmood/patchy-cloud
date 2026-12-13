@@ -1,15 +1,10 @@
-# One company's Patchy and its Postgres, from the self-hosted image: this file is the whole install.
-# Before the first start, write two generated passwords into .env beside it, Postgres's superuser's
-# and the one Patchy's three logins share; compose refuses to start without them:
-#
-#   echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" > .env
-#   echo "PATCHY_DB_PASSWORD=$(openssl rand -hex 24)" >> .env
-#   docker compose up -d
-#   docker compose logs patchy    # until it is set up, prints the link that sets it up
+# Run sh install.sh beside this file on a fresh machine. It creates a private .env
+# and prints the first admin's link. Use PATCHY_IMAGE=patchy-self-hosted:local
+# with the installer for a locally built image.
 #
 # Patchy answers on http://127.0.0.1:8470 (PATCHY_PORT, PATCHY_BIND_ADDRESS). Put HTTPS in front
 # with a proxy of your own, set PATCHY_PUBLIC_BASE_URL to the address people use, and set
-# PATCHY_TRUST_PROXY in .env to the proxy's address as Patchy sees it, comma-separated addresses or
+# PATCHY_TRUST_PROXY in .env.instance to the proxy's address as Patchy sees it, comma-separated addresses or
 # CIDR blocks: for a proxy on this host, the gateway of the patchy_default network
 # (docker network inspect patchy_default). The proxy must add each caller's address to
 # X-Forwarded-For. Without the setting every request seems to come from the proxy, so twenty wrong
@@ -23,9 +18,9 @@ services:
     environment:
       # The superuser, `postgres`. Only the image's first start, on a new volume, signs in as it, to
       # run the two configs below; nothing in this file holds it after that.
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Write a generated POSTGRES_PASSWORD into .env first}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run sh install.sh to create .env}
       # The password the first start's patchy-passwords config gives Patchy's logins.
-      PATCHY_DB_PASSWORD: ${PATCHY_DB_PASSWORD:?Write a generated PATCHY_DB_PASSWORD into .env first, as the first lines of compose.yaml show}
+      PATCHY_DB_PASSWORD: ${PATCHY_DB_PASSWORD:?Run sh install.sh to create .env}
       # initdb trusts TCP connections from this container's own loopback unless told otherwise, so
       # the superuser would sign in there with no password. Its socket stays trusted, for the first
       # start's configs and for `docker compose exec postgres psql -U postgres`.
@@ -50,7 +45,7 @@ services:
     restart: unless-stopped
 
   patchy:
-    image: ${PATCHY_IMAGE:-patchy-self-hosted:local}
+    image: ${PATCHY_IMAGE:-ghcr.io/allisonmahmood/patchy-self-hosted:latest}
     # An init process as PID 1 reaps the server's workerd children and forwards signals.
     init: true
     depends_on:
@@ -62,19 +57,16 @@ services:
       # company database, from the maintenance database, owned by the data login, which does
       # everything in it; the data login's URL names no database, as each company's is used. The
       # password goes into URLs, so it must need no escaping, as hex doesn't.
-      DATABASE_URL: postgres://patchy_platform:${PATCHY_DB_PASSWORD:?Write a generated PATCHY_DB_PASSWORD into .env first, as the first lines of compose.yaml show}@postgres:5432/patchy
-      PATCHY_COMPANY_DB_ADMIN_URL: postgres://patchy_provisioning:${PATCHY_DB_PASSWORD:?Write a generated PATCHY_DB_PASSWORD into .env first, as the first lines of compose.yaml show}@postgres:5432/postgres
-      PATCHY_COMPANY_DB_URL: postgres://patchy_data:${PATCHY_DB_PASSWORD:?Write a generated PATCHY_DB_PASSWORD into .env first, as the first lines of compose.yaml show}@postgres:5432
+      DATABASE_URL: postgres://patchy_platform:${PATCHY_DB_PASSWORD:?Run sh install.sh to create .env}@postgres:5432/patchy
+      PATCHY_COMPANY_DB_ADMIN_URL: postgres://patchy_provisioning:${PATCHY_DB_PASSWORD:?Run sh install.sh to create .env}@postgres:5432/postgres
+      PATCHY_COMPANY_DB_URL: postgres://patchy_data:${PATCHY_DB_PASSWORD:?Run sh install.sh to create .env}@postgres:5432
       PATCHY_PUBLIC_BASE_URL: ${PATCHY_PUBLIC_BASE_URL:-http://127.0.0.1:${PATCHY_PORT:-8470}}
-      # Passed only when set: unset, Patchy believes no X-Forwarded-For; empty, it won't start.
-      PATCHY_TRUST_PROXY:
-      # Once a day this instance tells Patchy its release and how much it is used, never who uses
-      # it. PATCHY_TELEMETRY=off or DO_NOT_TRACK=1, in .env or the shell, turns that off.
-      PATCHY_TELEMETRY:
-      DO_NOT_TRACK:
-      # What people and their agents send to Patchy's team, with Tell Patchy, patchy request,
-      # patchy feedback or tell_patchy, goes to Patchy's team. PATCHY_FEEDBACK=off turns that off.
-      PATCHY_FEEDBACK:
+    # Optional settings for this instance only, including its own GitHub App.
+    # Raw values keep dollar signs and PEM newline escapes literal.
+    env_file:
+      - path: .env.instance
+        required: false
+        format: raw
     ports:
       - "${PATCHY_BIND_ADDRESS:-127.0.0.1}:${PATCHY_PORT:-8470}:3000"
     volumes:
@@ -132,11 +124,11 @@ configs:
       # Refused before any login has a password: the server would hold the superuser's password,
       # or psql would read a line break as the end of one.
       if [ "$$PATCHY_DB_PASSWORD" = "$$POSTGRES_PASSWORD" ]; then
-        echo "patchy-passwords: PATCHY_DB_PASSWORD is the same as POSTGRES_PASSWORD, which would give Patchy's server the superuser's password. Write a different generated value for each into .env, then start again from new volumes: docker compose down --volumes removes this install's, which nothing has used yet." >&2
+        echo "patchy-passwords: PATCHY_DB_PASSWORD is the same as POSTGRES_PASSWORD, which would give Patchy's server the superuser's password. Write a different generated value for each into .env. See docs/OPERATIONS.md for first-start recovery." >&2
         exit 1
       fi
       if [[ $$PATCHY_DB_PASSWORD == *$$'\n'* ]]; then
-        echo "patchy-passwords: PATCHY_DB_PASSWORD holds a line break, which psql would read as the end of the password. Write a generated value without one into .env, then start again from new volumes: docker compose down --volumes removes this install's, which nothing has used yet." >&2
+        echo "patchy-passwords: PATCHY_DB_PASSWORD holds a line break, which psql would read as the end of the password. Write a generated value without one into .env. See docs/OPERATIONS.md for first-start recovery." >&2
         exit 1
       fi
       # The platform login's password comes last: a first start cut off before it leaves the
