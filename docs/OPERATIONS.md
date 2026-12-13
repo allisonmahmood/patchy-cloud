@@ -1600,6 +1600,9 @@ release gets its What's new entry and `patchy` version, landed on `main`, and
 one line saying where a rollback would go: the live commit, or the `one-way` PR
 that blocks going back (`AGENTS.md` › Deploying). The run's `revision` is the
 commit that line was reviewed against, so nothing merged later ships with it.
+For the new What's new commit only, set `publish_self_hosted=true` and give
+the full SHA of the current main head. Leave it off for all other deploys,
+including rollbacks and rotations. See [Publishing the image](#publishing-the-image).
 One run goes at a time; a second waits. A run checks the commit is on `main` and
 reads the Node its `scripts/build-server-image.mjs` requires, stopping before it
 records anything if it can't, then:
@@ -3188,3 +3191,24 @@ image the compose file runs.
 The image includes no receiver key or address. Stock installations send no heartbeat and
 disable requests and feedback. For isolated tests only, supply `PATCHY_RECEIVER_KEY` and
 `PATCHY_RECEIVER_HOST` to the server at runtime. Neither is read by the image builder.
+
+### Publishing the image
+
+Deploy records an explicit request in the run title only for a normal release
+of the exact main head at dispatch. On success, the separate **Publish self-hosted
+image** workflow checks the Deploy workflow, event, branch, title and full SHA,
+then checks that What's new advanced from that commit's first parent and matches
+the CLI version. An opted-in deploy with no bump fails publication. Other deploys
+skip it. Release numbers can have gaps.
+
+The build job has read access only. It builds that commit without cloud credentials
+and checks its revision, release and bundled Postgres setup. A serialized writer
+uses the trusted workflow revision, verifies the archive labels and publishes
+the tested bytes to the Compose repository. A numbered tag can only be reused
+with its original digest. An older rerun cannot move `latest` back.
+
+A publication failure leaves production alone. Open the failed publish run and
+rerun its failed jobs, or all jobs if its artifact expired. This reuses the
+original Deploy event and commit. Never redeploy production just to retry.
+`node scripts/self-hosted-publish-rules.mjs` exercises the rules against a
+throwaway registry bound to loopback. It never writes to GHCR.
